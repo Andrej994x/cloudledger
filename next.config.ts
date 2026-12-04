@@ -13,6 +13,11 @@ const nextConfig: NextConfig = {
   // per-user and authorization-dependent. Public marketing pages are statically rendered.
   poweredByHeader: false,
   reactStrictMode: true,
+  logging: {
+    // Development logs Server Function arguments by default. Several actions receive
+    // secrets (cloud client secrets, passwords), which must never reach a log.
+    serverFunctions: false,
+  },
   turbopack: {
     rules: {
       "*.css": {
