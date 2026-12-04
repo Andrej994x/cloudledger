@@ -1,0 +1,227 @@
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { randomUUID } from "node:crypto";
+import type { Database } from "@/types/database";
+
+export type Db = SupabaseClient<Database>;
+
+const url = () => required("NEXT_PUBLIC_SUPABASE_URL");
+const publishableKey = () => required("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY");
+const secretKey = () => required("SUPABASE_SECRET_KEY");
+
+function required(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Missing ${name}. Start local Supabase and create .env.local.`);
+  return value;
+}
+
+const noSession = { auth: { persistSession: false, autoRefreshToken: false } } as const;
+
+/** Privileged client — used ONLY to arrange fixtures, never to assert authorization. */
+export function admin(): Db {
+  return createClient<Database>(url(), secretKey(), noSession);
+}
+
+export function anon(): Db {
+  return createClient<Database>(url(), publishableKey(), noSession);
+}
+
+export const TEST_PASSWORD = "TEST_ONLY_Passw0rd!x";
+
+export interface TestUser {
+  id: string;
+  email: string;
+  client: Db;
+}
+
+export async function createTestUser(label: string): Promise<TestUser> {
+  const email = `${label}-${randomUUID().slice(0, 8)}@cloudledger.test`;
+  const { data, error } = await admin().auth.admin.createUser({
+    email,
+    password: TEST_PASSWORD,
+    email_confirm: true,
+    user_metadata: { full_name: label },
+  });
+  if (error || !data.user) throw error ?? new Error("createUser failed");
+  const client = createClient<Database>(url(), publishableKey(), noSession);
+  const { error: signInError } = await client.auth.signInWithPassword({
+    email,
+    password: TEST_PASSWORD,
+  });
+  if (signInError) throw signInError;
+  return { id: data.user.id, email, client };
+}
+
+export async function createOrg(owner: TestUser, name: string, isDemo = false): Promise<string> {
+  const { data, error } = await owner.client.rpc("create_organization", {
+    p_name: name,
+    p_type: "msp",
+    p_is_demo: isDemo,
+  });
+  if (error) throw error;
+  return data as string;
+}
+
+export async function addMember(
+  orgId: string,
+  user: TestUser,
+  role: Database["public"]["Tables"]["organization_members"]["Row"]["role"],
+  clientAccess: "all" | "restricted" = "all",
+  clientIds: string[] = [],
+) {
+  const db = admin();
+  const { error } = await db
+    .from("organization_members")
+    .insert({ organization_id: orgId, user_id: user.id, role, client_access: clientAccess });
+  if (error) throw error;
+  for (const clientId of clientIds) {
+    const { error: e } = await db
+      .from("client_members")
+      .insert({ organization_id: orgId, client_id: clientId, user_id: user.id });
+    if (e) throw e;
+  }
+}
+
+export interface EstateFixture {
+  clientId: string;
+  connectionId: string;
+  subscriptionId: string;
+  resourceId: string;
+  findingId: string;
+  recommendationId: string;
+  projectId: string;
+}
+
+/** Arranges a minimal, fully linked estate for one client using the privileged client. */
+export async function seedEstate(
+  orgId: string,
+  clientName: string,
+  synthetic = false,
+): Promise<EstateFixture> {
+  const db = admin();
+  const one = async <R extends { data: unknown; error: unknown }>(
+    p: PromiseLike<R>,
+  ): Promise<NonNullable<R["data"]>> => {
+    const { data, error } = await p;
+    if (error) throw error;
+    if (data == null) throw new Error("Expected a row");
+    return data as NonNullable<R["data"]>;
+  };
+  const client = await one(
+    db.from("clients").insert({ organization_id: orgId, name: clientName }).select("id").single(),
+  );
+  const connection = await one(
+    db
+      .from("cloud_connections")
+      .insert({
+        organization_id: orgId,
+        client_id: client.id,
+        provider: "azure",
+        display_name: `${clientName} Azure`,
+        auth_method: synthetic ? "synthetic" : "service_principal",
+        is_synthetic: synthetic,
+        external_tenant_id: randomUUID(),
+        application_id: randomUUID(),
+        status: "active",
+      })
+      .select("id")
+      .single(),
+  );
+  const subscription = await one(
+    db
+      .from("cloud_subscriptions")
+      .insert({
+        organization_id: orgId,
+        client_id: client.id,
+        connection_id: connection.id,
+        provider: "azure",
+        external_id: randomUUID(),
+        display_name: `${clientName} Production`,
+      })
+      .select("id")
+      .single(),
+  );
+  const project = await one(
+    db
+      .from("projects")
+      .insert({ organization_id: orgId, client_id: client.id, name: `${clientName} Web` })
+      .select("id")
+      .single(),
+  );
+  const resource = await one(
+    db
+      .from("resources")
+      .insert({
+        organization_id: orgId,
+        client_id: client.id,
+        connection_id: connection.id,
+        subscription_id: subscription.id,
+        provider: "azure",
+        external_id: `/subscriptions/x/resourceGroups/rg/providers/Microsoft.Web/sites/${randomUUID()}`,
+        name: "app-web",
+        provider_type: "microsoft.web/sites",
+        category: "app_hosting",
+        region: "westeurope",
+        resource_group: "rg",
+      })
+      .select("id")
+      .single(),
+  );
+  await one(
+    db.from("cost_records").insert({
+      organization_id: orgId,
+      client_id: client.id,
+      subscription_id: subscription.id,
+      resource_id: resource.id,
+      usage_date: new Date().toISOString().slice(0, 10),
+      service_name: "Azure App Service",
+      cost: 42.5,
+      currency: "EUR",
+      dedupe_key: randomUUID(),
+    }),
+  );
+  const finding = await one(
+    db
+      .from("security_findings")
+      .insert({
+        organization_id: orgId,
+        client_id: client.id,
+        subscription_id: subscription.id,
+        resource_id: resource.id,
+        rule_id: "app.https_only",
+        source: "cloudledger",
+        dedupe_key: `app.https_only:${resource.id}`,
+        title: "HTTPS-only is disabled",
+        severity: "high",
+        description: "The app accepts plain HTTP traffic.",
+      })
+      .select("id")
+      .single(),
+  );
+  const recommendation = await one(
+    db
+      .from("recommendations")
+      .insert({
+        organization_id: orgId,
+        client_id: client.id,
+        resource_id: resource.id,
+        rule_id: "cost.idle",
+        category: "cost",
+        priority: "medium",
+        title: "Review idle plan",
+        explanation: "Low utilization.",
+        recommended_action: "Downsize the plan.",
+        dedupe_key: `cost.idle:${resource.id}`,
+      })
+      .select("id")
+      .single(),
+  );
+  return {
+    clientId: client.id,
+    connectionId: connection.id,
+    subscriptionId: subscription.id,
+    resourceId: resource.id,
+    findingId: finding.id,
+    recommendationId: recommendation.id,
+    projectId: project.id,
+  };
+}
