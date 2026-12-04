@@ -72,6 +72,21 @@ function check<T>(res: {
   return res.data as NonNullable<T>;
 }
 
+/**
+ * Under RLS an UPDATE/DELETE the caller may not perform matches no rows instead of failing,
+ * so administrative writes return the affected keys and treat "none" as an error.
+ */
+function checkAffected<T>(
+  res: { data: T[] | null; error: { message: string; code?: string } | null },
+  what: string,
+): void {
+  const rows = check(res);
+  if (!Array.isArray(rows) || rows.length === 0)
+    throw new RepositoryError(
+      `${what} was not changed. It may no longer exist, or your role does not allow it.`,
+    );
+}
+
 function friendlyError(e: { message: string; code?: string }): string {
   if (e.code === "42501") return "You do not have permission to perform this action.";
   if (e.code === "23505") return "An item with the same name or key already exists.";
@@ -899,7 +914,7 @@ export class LiveRepository implements EstateRepository {
   }
 
   async updateOrganization(patch: OrganizationPatch): Promise<void> {
-    check(
+    checkAffected(
       await this.db
         .from("organizations")
         .update({
@@ -909,18 +924,22 @@ export class LiveRepository implements EstateRepository {
           timezone: patch.timezone,
           settings: patch.settings as unknown as NonNullable<Json> | undefined,
         })
-        .eq("id", this.orgId),
+        .eq("id", this.orgId)
+        .select("id"),
+      "The organization",
     );
   }
 
   async updateMember(userId: string, patch: MemberPatch): Promise<void> {
     if (patch.role !== undefined || patch.clientAccess !== undefined) {
-      check(
+      checkAffected(
         await this.db
           .from("organization_members")
           .update({ role: patch.role, client_access: patch.clientAccess })
           .eq("organization_id", this.orgId)
-          .eq("user_id", userId),
+          .eq("user_id", userId)
+          .select("user_id"),
+        "The member",
       );
     }
     if (patch.clientIds) {
@@ -952,12 +971,14 @@ export class LiveRepository implements EstateRepository {
   }
 
   async removeMember(userId: string): Promise<void> {
-    check(
+    checkAffected(
       await this.db
         .from("organization_members")
         .delete()
         .eq("organization_id", this.orgId)
-        .eq("user_id", userId),
+        .eq("user_id", userId)
+        .select("user_id"),
+      "The membership",
     );
   }
 
@@ -978,21 +999,29 @@ export class LiveRepository implements EstateRepository {
   }
 
   async revokeInvitation(id: string): Promise<void> {
-    check(
+    checkAffected(
       await this.db
         .from("organization_invitations")
         .update({ revoked_at: new Date().toISOString() })
         .eq("organization_id", this.orgId)
         .eq("id", id)
-        .is("accepted_at", null),
+        .is("accepted_at", null)
+        .is("revoked_at", null)
+        .select("id"),
+      "The invitation",
     );
   }
 
   async updateProfile(patch: { fullName: string | null }): Promise<void> {
     const { data } = await this.db.auth.getUser();
     if (!data.user) throw new RepositoryError("Not signed in");
-    check(
-      await this.db.from("profiles").update({ full_name: patch.fullName }).eq("id", data.user.id),
+    checkAffected(
+      await this.db
+        .from("profiles")
+        .update({ full_name: patch.fullName })
+        .eq("id", data.user.id)
+        .select("id"),
+      "Your profile",
     );
   }
 
