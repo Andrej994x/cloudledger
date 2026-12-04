@@ -71,6 +71,9 @@ export function DataTable<T>({
 }) {
   const router = useRouter();
   const [sorting, setSorting] = useState<SortingState>([]);
+  // TanStack Table returns non-memoizable functions; React Compiler skips this component,
+  // which is the intended behaviour (the table re-renders from its own state).
+  // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable({
     data,
     columns,
