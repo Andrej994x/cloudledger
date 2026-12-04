@@ -12,6 +12,7 @@ import {
   SeverityBadge,
 } from "@/components/shared/badges";
 import { TimeSeriesChart } from "@/components/shared/charts";
+import { CHANGE_SOURCE_LABELS, ChangeDiff } from "@/features/changes/change-diff";
 import { CurrencyAmounts } from "@/components/shared/money";
 import { DataUnavailable, EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
@@ -52,7 +53,12 @@ import {
   relativeTime,
 } from "@/lib/domain/format";
 import { expectsMetrics } from "@/lib/domain/health";
-import { METRIC_META, METRIC_NAMES, RELATIONSHIP_LABELS } from "@/lib/domain/metrics";
+import {
+  METRIC_META,
+  METRIC_NAMES,
+  RELATIONSHIP_INVERSE_LABELS,
+  RELATIONSHIP_LABELS,
+} from "@/lib/domain/metrics";
 import { CATEGORY_LABELS, portalUrl, typeLabel } from "@/lib/domain/resource-types";
 import type { MetricName, Resource } from "@/lib/domain/types";
 
@@ -332,9 +338,7 @@ function Relationships({ resource: r }: { resource: Resource }) {
                 className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm"
               >
                 <span className="w-36 shrink-0 text-muted-foreground">
-                  {outgoing
-                    ? RELATIONSHIP_LABELS[rel.type]
-                    : `${RELATIONSHIP_LABELS[rel.type]} (from)`}
+                  {outgoing ? RELATIONSHIP_LABELS[rel.type] : RELATIONSHIP_INVERSE_LABELS[rel.type]}
                 </span>
                 {other ? (
                   <Link
@@ -604,20 +608,10 @@ function Changes({ resource: r }: { resource: Resource }) {
               />
               <p className="text-sm font-medium">{c.summary}</p>
               <p className="text-xs text-muted-foreground">
-                {formatDate(c.detectedAt)} · {c.actor ?? "Unknown actor"} ·{" "}
-                {c.source.replace("_", " ")}
+                {formatDate(c.detectedAt, { time: true })} · {c.actor ?? "Actor not reported"} ·{" "}
+                {CHANGE_SOURCE_LABELS[c.source]}
               </p>
-              {c.diff.length > 0 && (
-                <ul className="mt-2 space-y-1 font-mono text-xs">
-                  {c.diff.slice(0, 8).map((d) => (
-                    <li key={d.path} className="break-all">
-                      <span className="text-muted-foreground">{d.path}:</span>{" "}
-                      <span className="text-danger line-through">{JSON.stringify(d.before)}</span> →{" "}
-                      <span className="text-success">{JSON.stringify(d.after)}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              <ChangeDiff diff={c.diff} />
             </li>
           ))}
         </ol>

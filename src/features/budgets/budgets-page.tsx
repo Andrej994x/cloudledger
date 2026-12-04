@@ -4,6 +4,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { BellRing, MoreHorizontal, PiggyBank, Plus } from "lucide-react";
 import { useState } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
+import { FormField } from "@/components/shared/form-field";
 import { PageHeader } from "@/components/shared/page-header";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
 import {
@@ -534,34 +535,6 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function FormField({
-  label,
-  htmlFor,
-  error,
-  hint,
-  children,
-}: {
-  label: string;
-  htmlFor: string;
-  error?: string;
-  hint?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="grid gap-1.5">
-      <Label htmlFor={htmlFor}>{label}</Label>
-      {children}
-      {error ? (
-        <p role="alert" className="text-xs text-danger">
-          {error}
-        </p>
-      ) : hint ? (
-        <p className="text-xs text-muted-foreground">{hint}</p>
-      ) : null}
-    </div>
   );
 }
 

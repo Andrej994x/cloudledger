@@ -66,7 +66,7 @@ export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
 export function Sidebar() {
   const href = useHref();
   return (
-    <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground lg:flex">
+    <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground lg:flex print:!hidden">
       <div className="flex h-14 items-center border-b border-sidebar-border px-5">
         <Link href={href("")} aria-label="CloudLedger dashboard">
           <Logo />

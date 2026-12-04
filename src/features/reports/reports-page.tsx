@@ -1,0 +1,367 @@
+"use client";
+
+import { ArrowLeft, Download, FileBarChart, Printer } from "lucide-react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useState } from "react";
+import { downloadText } from "@/components/shared/filters";
+import { FormField } from "@/components/shared/form-field";
+import { Logo } from "@/components/shared/logo";
+import { PageHeader } from "@/components/shared/page-header";
+import { EmptyState } from "@/components/shared/states";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { DataTable } from "@/components/shared/data-table";
+import { useClientMap, useClients, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
+import { useScope } from "@/lib/data/scope-context";
+import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
+import { csvFilename, toCsv } from "@/lib/domain/csv";
+import { RANGE_PRESET_LABELS, rangeFromPreset, type RangePreset } from "@/lib/domain/dates";
+import { formatDate } from "@/lib/domain/format";
+import type { ReportLogEntry, ReportType } from "@/lib/domain/types";
+import { ReportBody } from "./report-view";
+import {
+  REPORT_TYPES,
+  reportParamsSchema,
+  reportQueryString,
+  type ReportParams,
+} from "./report-types";
+
+const ALL = "__all__";
+
+export function ReportsPage() {
+  const can = useCan();
+  const href = useHref();
+  const router = useRouter();
+  const { clientId: scopeClient } = useScope();
+  const { data: clients = [] } = useClients();
+  const clientMap = useClientMap();
+  const [type, setType] = useState<ReportType>("executive");
+  const [client, setClient] = useState<string>(scopeClient ?? ALL);
+  const [preset, setPreset] = useState<RangePreset | "custom">("last_month");
+  const [custom, setCustom] = useState(() => rangeFromPreset("30d"));
+  const [error, setError] = useState<string | null>(null);
+  const history = useRepoQuery(["reports"], (r) => r.listReports());
+  const record = useRepoMutation((r, p: ReportParams) =>
+    r.recordReport({
+      clientId: p.client,
+      reportType: p.type,
+      dateFrom: p.from,
+      dateTo: p.to,
+      format: "html",
+    }),
+  );
+  const available = (Object.keys(REPORT_TYPES) as ReportType[]).filter((t) =>
+    can(REPORT_TYPES[t].permission),
+  );
+
+  const open = () => {
+    const range = preset === "custom" ? custom : rangeFromPreset(preset);
+    const parsed = reportParamsSchema.safeParse({
+      type,
+      client: client === ALL ? null : client,
+      ...range,
+    });
+    if (!parsed.success) {
+      setError(parsed.error.issues[0]?.message ?? "Invalid report settings");
+      return;
+    }
+    setError(null);
+    // Recording is best-effort history; failure must not block viewing the report.
+    record.mutate(parsed.data);
+    router.push(href(`/reports/view?${reportQueryString(parsed.data)}`));
+  };
+
+  return (
+    <>
+      <PageHeader
+        scoped={false}
+        title="Reports"
+        description="Client-ready reports built from the same data you see in CloudLedger. Print or save as PDF from the report view, or download the underlying rows as CSV."
+      />
+      {!can("reports.generate") ? (
+        <EmptyState
+          icon={FileBarChart}
+          title="Your role cannot generate reports"
+          description="Ask an owner or administrator for a role with report access."
+        />
+      ) : (
+        <div className="grid gap-6 xl:grid-cols-[1fr_22rem]">
+          <div className="grid gap-3 sm:grid-cols-2">
+            {available.map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => setType(t)}
+                aria-pressed={type === t}
+                className="rounded-xl border bg-card p-4 text-left transition-colors outline-none hover:border-primary/40 focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary aria-pressed:bg-primary/5"
+              >
+                <p className="font-medium">{REPORT_TYPES[t].label}</p>
+                <p className="mt-1 text-sm text-muted-foreground">{REPORT_TYPES[t].description}</p>
+              </button>
+            ))}
+          </div>
+          <Card className="h-fit">
+            <CardHeader>
+              <div>
+                <CardTitle>{REPORT_TYPES[type].label}</CardTitle>
+                <CardDescription>Choose the scope and period</CardDescription>
+              </div>
+            </CardHeader>
+            <CardContent className="grid gap-4">
+              <FormField label="Client" htmlFor="rep-client">
+                <Select value={client} onValueChange={setClient}>
+                  <SelectTrigger id="rep-client" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL}>All clients</SelectItem>
+                    {clients.map((c) => (
+                      <SelectItem key={c.id} value={c.id}>
+                        {c.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FormField>
+              {REPORT_TYPES[type].usesPeriod ? (
+                <FormField label="Period" htmlFor="rep-period">
+                  <Select
+                    value={preset}
+                    onValueChange={(v) => setPreset(v as RangePreset | "custom")}
+                  >
+                    <SelectTrigger id="rep-period" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(Object.keys(RANGE_PRESET_LABELS) as RangePreset[]).map((p) => (
+                        <SelectItem key={p} value={p}>
+                          {RANGE_PRESET_LABELS[p]}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value="custom">Custom range</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </FormField>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  This report shows the current state, as of the latest sync.
+                </p>
+              )}
+              {REPORT_TYPES[type].usesPeriod && preset === "custom" && (
+                <div className="grid grid-cols-2 gap-3">
+                  <FormField label="From" htmlFor="rep-from">
+                    <Input
+                      id="rep-from"
+                      type="date"
+                      value={custom.from}
+                      onChange={(e) => setCustom((c) => ({ ...c, from: e.target.value }))}
+                    />
+                  </FormField>
+                  <FormField label="To" htmlFor="rep-to">
+                    <Input
+                      id="rep-to"
+                      type="date"
+                      value={custom.to}
+                      onChange={(e) => setCustom((c) => ({ ...c, to: e.target.value }))}
+                    />
+                  </FormField>
+                </div>
+              )}
+              {error && (
+                <p role="alert" className="text-sm text-danger">
+                  {error}
+                </p>
+              )}
+              <Button onClick={open}>
+                <FileBarChart aria-hidden /> Open report
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+      <Card className="mt-6">
+        <CardHeader>
+          <div>
+            <CardTitle>Recently generated</CardTitle>
+            <CardDescription>
+              Every generated report is also recorded in the audit log.
+            </CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <DataTable<ReportLogEntry>
+            data={history.data ?? []}
+            isLoading={history.isLoading}
+            getRowId={(r) => r.id}
+            dense
+            pageSize={10}
+            empty="No reports generated yet."
+            rowHref={(r) =>
+              href(
+                `/reports/view?${reportQueryString({
+                  type: r.reportType,
+                  client: r.clientId,
+                  from: r.dateFrom,
+                  to: r.dateTo,
+                })}`,
+              )
+            }
+            columns={[
+              {
+                accessorKey: "generatedAt",
+                header: "Generated",
+                cell: ({ getValue }) => formatDate(getValue() as string, { time: true }),
+              },
+              {
+                accessorKey: "reportType",
+                header: "Report",
+                cell: ({ getValue }) => REPORT_TYPES[getValue() as ReportType].label,
+              },
+              {
+                id: "client",
+                header: "Client",
+                accessorFn: (r) =>
+                  r.clientId ? (clientMap.get(r.clientId)?.name ?? "—") : "All clients",
+              },
+              {
+                id: "period",
+                header: "Period",
+                accessorFn: (r) => `${r.dateFrom} – ${r.dateTo}`,
+              },
+              {
+                accessorKey: "format",
+                header: "Format",
+                cell: ({ getValue }) => String(getValue()).toUpperCase(),
+              },
+            ]}
+          />
+        </CardContent>
+      </Card>
+    </>
+  );
+}
+
+export function ReportViewPage() {
+  const params = useSearchParams();
+  const href = useHref();
+  const { organization, mode } = useWorkspace();
+  const clients = useClientMap();
+  const parsed = reportParamsSchema.safeParse({
+    type: params.get("type"),
+    client: params.get("client"),
+    from: params.get("from"),
+    to: params.get("to"),
+  });
+  const record = useRepoMutation((r, input: { p: ReportParams; format: "csv" | "pdf" }) =>
+    r.recordReport({
+      clientId: input.p.client,
+      reportType: input.p.type,
+      dateFrom: input.p.from,
+      dateTo: input.p.to,
+      format: input.format,
+    }),
+  );
+  const [generatedAt] = useState(() => new Date().toISOString());
+
+  if (!parsed.success)
+    return (
+      <EmptyState
+        icon={FileBarChart}
+        title="This report link is not valid"
+        description="The report type, client or dates in this link could not be read. Open the report again from the Reports page."
+        action={
+          <Button size="sm" asChild>
+            <Link href={href("/reports")}>Back to reports</Link>
+          </Button>
+        }
+      />
+    );
+  const p = parsed.data;
+  const meta = REPORT_TYPES[p.type];
+  const clientName = p.client ? (clients.get(p.client)?.name ?? "Client") : "All clients";
+
+  return (
+    <article className="print-page mx-auto max-w-5xl">
+      <ReportBody
+        key={p.type}
+        params={p}
+        toolbar={(csv) => (
+          <>
+            <div className="no-print mb-6 flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="ghost" asChild>
+                <Link href={href("/reports")}>
+                  <ArrowLeft aria-hidden /> Reports
+                </Link>
+              </Button>
+              <div className="ml-auto flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!csv}
+                  onClick={() => {
+                    if (!csv) return;
+                    downloadText(
+                      csvFilename(`${csv.name}-${p.from}-${p.to}`),
+                      toCsv(csv.rows, csv.columns),
+                    );
+                    record.mutate({ p, format: "csv" });
+                  }}
+                >
+                  <Download aria-hidden /> Download CSV
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    record.mutate({ p, format: "pdf" });
+                    window.print();
+                  }}
+                >
+                  <Printer aria-hidden /> Print or save as PDF
+                </Button>
+              </div>
+            </div>
+            <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <Logo />
+                <h1 className="mt-4 text-2xl font-semibold tracking-tight">{meta.label}</h1>
+                <p className="text-sm text-muted-foreground">
+                  {clientName} · {organization.name}
+                </p>
+              </div>
+              <dl className="text-right text-xs text-muted-foreground">
+                <div>
+                  <dt className="inline">Period: </dt>
+                  <dd className="inline">
+                    {meta.usesPeriod
+                      ? `${formatDate(p.from)} – ${formatDate(p.to)}`
+                      : "Current state"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="inline">Generated: </dt>
+                  <dd className="inline">{formatDate(generatedAt, { time: true })}</dd>
+                </div>
+                {mode === "demo" && (
+                  <div className="mt-1 font-medium text-warning">Synthetic demo data</div>
+                )}
+              </dl>
+            </header>
+          </>
+        )}
+      />
+      <footer className="mt-10 border-t pt-3 text-xs text-muted-foreground">
+        Generated by CloudLedger from read-only provider data. Missing data is shown as unavailable,
+        never as zero. Amounts in different currencies are never combined.
+      </footer>
+    </article>
+  );
+}

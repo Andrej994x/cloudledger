@@ -47,3 +47,18 @@ export const RELATIONSHIP_LABELS = {
   depends_on: "Depends on",
   contains: "Contains",
 } as const;
+
+/** The same relationships read from the target's side ("asp-1 hosts app-1"). */
+export const RELATIONSHIP_INVERSE_LABELS: Record<keyof typeof RELATIONSHIP_LABELS, string> = {
+  hosted_on: "Hosts",
+  attached_to: "Has attached",
+  member_of: "Has member",
+  secured_by: "Secures",
+  exposes: "Exposed by",
+  connects_to: "Receives connections from",
+  uses_identity: "Identity used by",
+  private_link: "Private link from",
+  monitors: "Monitored by",
+  depends_on: "Required by",
+  contains: "Contained in",
+};

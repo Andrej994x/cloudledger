@@ -2,6 +2,7 @@
 
 import type { ColumnDef, SortingState } from "@tanstack/react-table";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
 import { HealthBadge } from "@/components/shared/badges";
 import { DataTable } from "@/components/shared/data-table";
@@ -17,6 +18,7 @@ import { ErrorState } from "@/components/shared/states";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { useClientMap, useEnvironments, useProjects, useRepoQuery } from "@/lib/data/hooks";
+import { fetchAllResources } from "@/lib/data/fetch-all";
 import { UNASSIGNED, type ResourceQuery, type ResourceSortField } from "@/lib/data/repository";
 import { useScope } from "@/lib/data/scope-context";
 import { useHref, useRepository } from "@/lib/data/workspace-context";
@@ -51,12 +53,33 @@ const EMPTY: Filters = {
   includeDeleted: false,
 };
 
+/** Initial filters from links such as `/inventory?project=…&health=unhealthy`. */
+function filtersFromParams(params: URLSearchParams): Filters {
+  const list = (k: string) =>
+    params
+      .getAll(k)
+      .flatMap((v) => v.split(","))
+      .filter(Boolean);
+  return {
+    ...EMPTY,
+    search: params.get("q") ?? "",
+    categories: list("category"),
+    providerTypes: list("type"),
+    regions: list("region"),
+    resourceGroups: list("rg"),
+    healthStates: list("health"),
+    environmentIds: list("environment"),
+    projectIds: list("project"),
+  };
+}
+
 export function InventoryPage() {
   const { clientId } = useScope();
   const href = useHref();
   const repo = useRepository();
   const clients = useClientMap();
-  const [filters, setFilters] = useState<Filters>(EMPTY);
+  const params = useSearchParams();
+  const [filters, setFilters] = useState<Filters>(() => filtersFromParams(params));
   const [page, setPage] = useState(1);
   const [sorting, setSorting] = useState<SortingState>([{ id: "name", desc: false }]);
   const { data: projects = [] } = useProjects(clientId);
@@ -208,13 +231,7 @@ export function InventoryPage() {
             disabled={!resources.data?.total}
             load={async () => {
               // Export everything matching the filters (bounded to 5,000 rows).
-              const all: Resource[] = [];
-              for (let p = 1; p <= 10; p++) {
-                const res = await repo.listResources({ ...query, page: p, pageSize: 500 });
-                all.push(...res.rows);
-                if (all.length >= res.total || res.rows.length === 0) break;
-              }
-              return all;
+              return (await fetchAllResources(repo, query)).rows;
             }}
             columns={[
               { header: "Name", value: (r) => r.name },

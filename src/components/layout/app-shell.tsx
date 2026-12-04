@@ -40,11 +40,11 @@ export function AppShell({
       >
         Skip to content
       </a>
-      {banner}
+      {banner && <div className="print:hidden">{banner}</div>}
       <div className="flex min-h-0 flex-1">
         <Sidebar />
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b bg-background/90 px-3 backdrop-blur sm:px-5">
+          <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b bg-background/90 px-3 backdrop-blur sm:px-5 print:!hidden">
             <Button
               variant="ghost"
               size="icon-sm"
@@ -68,12 +68,12 @@ export function AppShell({
               {account}
             </div>
           </header>
-          <div className="border-b px-3 py-2 sm:hidden">
+          <div className="border-b px-3 py-2 sm:hidden print:hidden">
             <ClientSwitcher className="w-full max-w-none" />
           </div>
           <main
             id="main"
-            className="mx-auto w-full max-w-[1400px] flex-1 px-3 py-5 sm:px-6 sm:py-6"
+            className="mx-auto w-full max-w-[1400px] flex-1 px-3 py-5 sm:px-6 sm:py-6 print:max-w-none print:p-0"
           >
             <Suspense>{children}</Suspense>
           </main>
