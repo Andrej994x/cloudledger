@@ -4,7 +4,15 @@ import type { Database } from "@/types/database";
 
 export type Db = SupabaseClient<Database>;
 
-const url = () => required("NEXT_PUBLIC_SUPABASE_URL");
+const url = () => {
+  const value = required("NEXT_PUBLIC_SUPABASE_URL");
+  // These tests create users and organizations: never run them against a hosted project.
+  const host = new URL(value).hostname;
+  if (host !== "127.0.0.1" && host !== "localhost") {
+    throw new Error(`Refusing to run integration tests against non-local Supabase (${host}).`);
+  }
+  return value;
+};
 const publishableKey = () => required("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY");
 const secretKey = () => required("SUPABASE_SECRET_KEY");
 
