@@ -1,0 +1,172 @@
+import { describe, expect, it } from "vitest";
+import { buildActionItems } from "@/lib/domain/action-center";
+import { evaluateBudget } from "@/lib/domain/budgets";
+import { effectivePolicy, summarizeGovernance } from "@/lib/domain/governance";
+import { latestMetricTimes, mapAvailabilityState, summarizeHealth } from "@/lib/domain/health";
+import {
+  budget,
+  client,
+  connection,
+  dailyCpu,
+  finding,
+  policy,
+  recommendation,
+  resource,
+} from "../factories";
+
+describe("governance", () => {
+  it("prefers an enabled client policy over the organization default", () => {
+    const org = policy({ id: "org" });
+    const own = policy({ id: "own", clientId: "client-1" });
+    const disabled = policy({ id: "off", clientId: "client-2", enabled: false });
+    expect(effectivePolicy([org, own], "client-1")?.id).toBe("own");
+    expect(effectivePolicy([org, disabled], "client-2")?.id).toBe("org");
+    expect(effectivePolicy([], "client-1")).toBeNull();
+  });
+
+  it("summarizes tag coverage, ownership and budget coverage", () => {
+    const s = summarizeGovernance({
+      resources: [
+        resource({ tags: { Owner: "ana", environment: "prod" }, environmentId: "e" }),
+        resource({ tags: { owner: " " } }),
+        resource({ tags: {}, deletedAt: "2026-12-01T00:00:00Z" }),
+      ],
+      policies: [policy({ requiredTags: ["owner", "environment"] })],
+      clients: [client(), client({ id: "client-2" })],
+      budgets: [budget()],
+    });
+    expect(s.totalResources).toBe(2);
+    expect(s.fullyTagged).toBe(1);
+    expect(s.tagCoverage).toEqual([
+      { tag: "owner", covered: 1, total: 2, ratio: 0.5 },
+      { tag: "environment", covered: 1, total: 2, ratio: 0.5 },
+    ]);
+    expect(s.unowned).toBe(1);
+    expect(s.owners).toEqual([{ owner: "ana", count: 1 }]);
+    expect(s.clientsWithBudget).toBe(1);
+    expect(s.score).toBe(50);
+  });
+
+  it("has no score without data", () => {
+    expect(
+      summarizeGovernance({ resources: [], policies: [], clients: [], budgets: [] }).score,
+    ).toBeNull();
+  });
+});
+
+describe("health", () => {
+  it("counts missing and stale metrics only for metric-capable types", () => {
+    const vm = resource({
+      id: "vm",
+      providerType: "microsoft.compute/virtualmachines",
+      healthState: "warning",
+    });
+    const stale = resource({ id: "app", providerType: "microsoft.web/sites" });
+    const nic = resource({
+      id: "nic",
+      providerType: "microsoft.network/networkinterfaces",
+      healthState: "unknown",
+    });
+    const latest = latestMetricTimes([
+      ...dailyCpu("app", [1], "2026-11-01"),
+      ...dailyCpu("app", [1], "2026-10-01"),
+    ]);
+    expect(latest.get("app")).toBe("2026-11-01T00:00:00.000Z");
+    const s = summarizeHealth([vm, stale, nic], latest, new Date("2026-12-04T00:00:00Z"));
+    expect(s).toMatchObject({
+      total: 3,
+      warning: 1,
+      healthy: 1,
+      unknown: 0,
+      notReported: 1,
+      withoutMetrics: 1,
+      staleMetrics: 1,
+    });
+  });
+
+  it("does not expect metrics from stopped VMs or consumption plans", () => {
+    const vm = resource({
+      providerType: "microsoft.compute/virtualmachines",
+      status: "PowerState/deallocated",
+    });
+    const y1 = resource({ providerType: "microsoft.web/serverfarms", sku: "Y1" });
+    const s = summarizeHealth([vm, y1], new Map(), new Date("2026-12-04T00:00:00Z"));
+    expect(s.withoutMetrics).toBe(0);
+  });
+
+  it("maps Azure availability states", () => {
+    expect(mapAvailabilityState("Available")).toBe("healthy");
+    expect(mapAvailabilityState("Degraded")).toBe("warning");
+    expect(mapAvailabilityState("Unavailable")).toBe("unhealthy");
+    expect(mapAvailabilityState(undefined)).toBe("unknown");
+  });
+});
+
+describe("action center", () => {
+  const now = new Date("2026-12-04T12:00:00Z");
+  const base = {
+    now,
+    findings: [],
+    recommendations: [],
+    budgets: [],
+    connections: [],
+    syncJobs: [],
+    healthEvents: [],
+    resources: new Map(),
+    staleAfterHours: 48,
+  };
+
+  it("ranks by impact × urgency and links relative to the workspace", () => {
+    const items = buildActionItems({
+      ...base,
+      findings: [
+        finding({ id: "crit", severity: "critical" }),
+        finding({ id: "old-high", severity: "high", firstDetectedAt: "2026-10-01T00:00:00Z" }),
+        finding({ id: "low", severity: "low" }),
+        finding({ id: "resolved", severity: "critical", status: "resolved" }),
+      ],
+      recommendations: [
+        recommendation({ id: "rec", priority: "high", estimatedMonthlySavings: 500 }),
+      ],
+    });
+    expect(items.map((i) => i.id)).toEqual([
+      "finding:crit",
+      "recommendation:rec",
+      "finding:old-high",
+    ]);
+    expect(items[0]!.href).toBe("/security?finding=crit");
+    for (const i of items) expect(i.href.startsWith("/")).toBe(true);
+  });
+
+  it("includes exceeded budgets, failed syncs and expiring credentials", () => {
+    const b = budget({ id: "b1", name: "Prod" });
+    const items = buildActionItems({
+      ...base,
+      budgets: [{ budget: b, status: evaluateBudget(b, 1200, 1500) }],
+      connections: [connection({ credentialExpiresAt: "2026-12-08T00:00:00Z" })],
+      syncJobs: [
+        {
+          id: "j1",
+          clientId: "client-1",
+          connectionId: "conn-1",
+          kind: "full",
+          trigger: "scheduled",
+          status: "failed",
+          attempts: 3,
+          progress: 0,
+          stage: null,
+          capabilityResults: {},
+          stats: {},
+          errorSummary: "AuthorizationFailed",
+          createdAt: "2026-12-04T01:00:00Z",
+          startedAt: null,
+          finishedAt: "2026-12-04T01:05:00Z",
+        },
+      ],
+    });
+    const kinds = items.map((i) => i.kind).sort();
+    expect(kinds).toEqual(["budget", "credential", "sync"]);
+    expect(items.find((i) => i.kind === "budget")!.title).toContain("exceeded (120%)");
+    expect(items.find((i) => i.kind === "credential")!.severity).toBe("high");
+  });
+});

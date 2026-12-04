@@ -1,0 +1,725 @@
+import { summarizeCosts, type CostContext } from "@/lib/domain/cost-aggregate";
+import type {
+  AppNotification,
+  AuditEntry,
+  Budget,
+  Finding,
+  HistoryEntry,
+  NotificationPreference,
+  Page,
+  Recommendation,
+  ReportLogEntry,
+  Resource,
+} from "@/lib/domain/types";
+import type { DemoDataset } from "@/lib/demo";
+import {
+  DemoActionUnavailableError,
+  UNASSIGNED,
+  sanitizeSearch,
+  type AuditQuery,
+  type BudgetInput,
+  type ChangeQuery,
+  type EstateRepository,
+  type Facet,
+  type FindingQuery,
+  type FindingUpdate,
+  type HealthEventQuery,
+  type MetricQuery,
+  type RecommendationQuery,
+  type RecommendationUpdate,
+  type ResourceQuery,
+  type SyncJobQuery,
+} from "./repository";
+
+/**
+ * Browser-local, read-mostly repository for the public demo.
+ *
+ * The deterministic dataset is never mutated. The few safe interactions the demo allows
+ * (finding/recommendation status, budget edits, notification read state, manual
+ * classification, report log) are stored as an overlay in localStorage and can be wiped
+ * with "Reset demo". Nothing here performs a network request.
+ */
+
+export interface DemoOverlay {
+  v: 1;
+  findings: Record<string, Partial<Pick<Finding, "status" | "assignedTo" | "resolvedAt">>>;
+  findingHistory: Record<string, HistoryEntry[]>;
+  recommendations: Record<string, Partial<Pick<Recommendation, "status" | "assignedTo">>>;
+  recommendationHistory: Record<string, HistoryEntry[]>;
+  budgets: Record<string, Budget | null>;
+  notificationsRead: Record<string, string>;
+  preferences: NotificationPreference[] | null;
+  classification: Record<
+    string,
+    Partial<Pick<Resource, "projectId" | "environmentId" | "projectSource" | "environmentSource">>
+  >;
+  reports: ReportLogEntry[];
+  audit: AuditEntry[];
+}
+
+export const emptyOverlay = (): DemoOverlay => ({
+  v: 1,
+  findings: {},
+  findingHistory: {},
+  recommendations: {},
+  recommendationHistory: {},
+  budgets: {},
+  notificationsRead: {},
+  preferences: null,
+  classification: {},
+  reports: [],
+  audit: [],
+});
+
+export interface OverlayStore {
+  load(): DemoOverlay;
+  save(overlay: DemoOverlay): void;
+}
+
+export const STORAGE_KEY = "cloudledger.demo.overlay.v1";
+
+/** localStorage-backed overlay; tolerates unavailable or corrupted storage. */
+export const browserOverlayStore: OverlayStore = {
+  load() {
+    try {
+      if (typeof window === "undefined") return emptyOverlay();
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return emptyOverlay();
+      const parsed = JSON.parse(raw) as Partial<DemoOverlay>;
+      if (parsed?.v !== 1) return emptyOverlay();
+      return { ...emptyOverlay(), ...parsed };
+    } catch {
+      return emptyOverlay();
+    }
+  },
+  save(overlay) {
+    try {
+      if (typeof window !== "undefined")
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(overlay));
+    } catch {
+      // Storage full or blocked: the demo keeps working for this page view.
+    }
+  },
+};
+
+export function memoryOverlayStore(initial: DemoOverlay = emptyOverlay()): OverlayStore {
+  let state = initial;
+  return {
+    load: () => state,
+    save: (o) => {
+      state = o;
+    },
+  };
+}
+
+const ACTIVE_FINDING = new Set(["open", "acknowledged", "in_progress"]);
+
+function paginate<T>(rows: T[], page = 1, pageSize = 50): Page<T> {
+  const size = Math.min(Math.max(pageSize, 1), 500);
+  const start = (Math.max(page, 1) - 1) * size;
+  return { rows: rows.slice(start, start + size), total: rows.length };
+}
+
+const norm = (s: string | null | undefined) => (s ?? "").toLowerCase();
+
+export class DemoRepository implements EstateRepository {
+  readonly mode = "demo" as const;
+  private overlay: DemoOverlay;
+  private readonly resourcesById: Map<string, Resource>;
+
+  constructor(
+    private readonly data: DemoDataset,
+    private readonly store: OverlayStore = browserOverlayStore,
+  ) {
+    this.overlay = store.load();
+    this.resourcesById = new Map(data.resources.map((r) => [r.id, r]));
+  }
+
+  private costContext(): CostContext {
+    return {
+      clients: new Map(this.data.clients.map((c) => [c.id, c])),
+      subscriptions: new Map(this.data.subscriptions.map((s) => [s.id, s])),
+      // includes manual re-classification from the overlay
+      resources: new Map(this.allResources().map((r) => [r.id, r])),
+      projects: new Map(this.data.projects.map((p) => [p.id, p])),
+      environments: new Map(this.data.environments.map((e) => [e.id, e])),
+    };
+  }
+
+  // ------------------------------------------------------------------ helpers
+  private persist(mutate: (o: DemoOverlay) => void) {
+    const next = structuredClone(this.overlay);
+    mutate(next);
+    this.overlay = next;
+    this.store.save(next);
+  }
+
+  private now() {
+    return new Date().toISOString();
+  }
+
+  private actor() {
+    return (
+      this.data.members.find((m) => m.userId === this.data.currentUserId)?.fullName ?? "Demo User"
+    );
+  }
+
+  private audit(
+    action: string,
+    targetType: string,
+    targetId: string | null,
+    clientId: string | null,
+    metadata: Record<string, unknown>,
+  ) {
+    return {
+      id: crypto.randomUUID(),
+      actorLabel: this.actor(),
+      action,
+      targetType,
+      targetId,
+      clientId,
+      metadata: { ...metadata, demo: true },
+      createdAt: this.now(),
+    } satisfies AuditEntry;
+  }
+
+  private resource(id: string): Resource {
+    const base = this.resourcesById.get(id)!;
+    const o = this.overlay.classification[id];
+    return o ? { ...base, ...o } : base;
+  }
+
+  private allResources(): Resource[] {
+    return this.data.resources.map((r) => this.resource(r.id));
+  }
+
+  private finding(f: Finding): Finding {
+    const o = this.overlay.findings[f.id];
+    return o ? { ...f, ...o } : f;
+  }
+
+  private recommendation(r: Recommendation): Recommendation {
+    const o = this.overlay.recommendations[r.id];
+    return o ? { ...r, ...o } : r;
+  }
+
+  private budgets(): Budget[] {
+    const base = this.data.budgets
+      .filter((b) => this.overlay.budgets[b.id] !== null)
+      .map((b) => this.overlay.budgets[b.id] ?? b);
+    const added = Object.values(this.overlay.budgets).filter(
+      (b): b is Budget => !!b && !this.data.budgets.some((x) => x.id === b.id),
+    );
+    return [...base, ...added];
+  }
+
+  // ------------------------------------------------------------------ reference data
+  async listClients(opts?: { includeArchived?: boolean }) {
+    return this.data.clients.filter((c) => opts?.includeArchived || !c.archivedAt);
+  }
+  async listConnections(clientId?: string | null) {
+    return this.data.connections.filter((c) => !clientId || c.clientId === clientId);
+  }
+  async listSubscriptions(clientId?: string | null) {
+    return this.data.subscriptions.filter((s) => !clientId || s.clientId === clientId);
+  }
+  async listEnvironments() {
+    return [...this.data.environments].sort((a, b) => a.sortOrder - b.sortOrder);
+  }
+  async listProjects(clientId?: string | null) {
+    return this.data.projects.filter((p) => !clientId || p.clientId === clientId);
+  }
+
+  // ------------------------------------------------------------------ inventory
+  async listResources(q: ResourceQuery): Promise<Page<Resource>> {
+    const search = norm(sanitizeSearch(q.search));
+    const inSet = (values: readonly string[] | undefined, v: string | null) =>
+      !values?.length || values.includes(v ?? UNASSIGNED);
+    let rows = this.allResources().filter((r) => {
+      if (!q.includeDeleted && r.deletedAt) return false;
+      if (q.clientId && r.clientId !== q.clientId) return false;
+      if (q.subscriptionId && r.subscriptionId !== q.subscriptionId) return false;
+      if (q.categories?.length && !q.categories.includes(r.category)) return false;
+      if (q.providerTypes?.length && !q.providerTypes.includes(r.providerType)) return false;
+      if (q.regions?.length && !q.regions.includes(r.region ?? "(none)")) return false;
+      if (q.resourceGroups?.length && !q.resourceGroups.includes(norm(r.resourceGroup) || "(none)"))
+        return false;
+      if (q.healthStates?.length && !q.healthStates.includes(r.healthState)) return false;
+      if (!inSet(q.environmentIds, r.environmentId)) return false;
+      if (!inSet(q.projectIds, r.projectId)) return false;
+      if (q.tag?.key) {
+        const key = Object.keys(r.tags).find((k) => k.toLowerCase() === q.tag!.key.toLowerCase());
+        if (!key) return false;
+        if (q.tag.value && norm(r.tags[key]) !== norm(q.tag.value)) return false;
+      }
+      if (search) {
+        // Same columns as LiveRepository; each is matched on its own (ILIKE semantics).
+        const fields = [r.name, r.resourceGroup, r.providerType, r.region, r.sku];
+        if (!fields.some((f) => norm(f).includes(search))) return false;
+      }
+      return true;
+    });
+    const sort = q.sort ?? { field: "name", direction: "asc" };
+    const dir = sort.direction === "asc" ? 1 : -1;
+    rows = rows.sort((a, b) => {
+      const av = String(a[sort.field] ?? "");
+      const bv = String(b[sort.field] ?? "");
+      return (
+        av.localeCompare(bv, undefined, { sensitivity: "base", numeric: true }) * dir ||
+        a.id.localeCompare(b.id)
+      );
+    });
+    return paginate(rows, q.page, q.pageSize);
+  }
+
+  async getResource(id: string) {
+    return this.resourcesById.has(id) ? this.resource(id) : null;
+  }
+
+  async resourceFacets(clientId?: string | null): Promise<Facet[]> {
+    const counts = new Map<string, Facet>();
+    const add = (facet: Facet["facet"], value: string) => {
+      const k = `${facet}\u0000${value}`;
+      const f = counts.get(k) ?? { facet, value, count: 0 };
+      f.count++;
+      counts.set(k, f);
+    };
+    for (const r of this.allResources()) {
+      if (r.deletedAt || (clientId && r.clientId !== clientId)) continue;
+      add("category", r.category);
+      add("region", r.region ?? "(none)");
+      add("provider_type", r.providerType);
+      add("health_state", r.healthState);
+      add("resource_group", norm(r.resourceGroup) || "(none)");
+    }
+    return [...counts.values()];
+  }
+
+  async getTopology(scope: { clientId: string; subscriptionId?: string | null }) {
+    const resources = this.allResources().filter(
+      (r) =>
+        !r.deletedAt &&
+        r.clientId === scope.clientId &&
+        (!scope.subscriptionId || r.subscriptionId === scope.subscriptionId),
+    );
+    const ids = new Set(resources.map((r) => r.id));
+    const relationships = this.data.relationships.filter(
+      (x) => ids.has(x.sourceId) && ids.has(x.targetId),
+    );
+    return { resources, relationships };
+  }
+
+  async listRelationshipsFor(resourceId: string) {
+    const relationships = this.data.relationships.filter(
+      (x) => x.sourceId === resourceId || x.targetId === resourceId,
+    );
+    const relatedIds = new Set(relationships.flatMap((x) => [x.sourceId, x.targetId]));
+    relatedIds.delete(resourceId);
+    return { relationships, related: [...relatedIds].map((id) => this.resource(id)) };
+  }
+
+  // ------------------------------------------------------------------ costs & budgets
+  async costSummary(q: Parameters<EstateRepository["costSummary"]>[0]) {
+    return summarizeCosts(this.data.costs, this.costContext(), q);
+  }
+
+  async resourceDailyCosts(resourceId: string, from: string, to: string) {
+    const byDay = new Map<string, { amount: number; currency: string }>();
+    for (const c of this.data.costs) {
+      if (c.resourceId !== resourceId || c.usageDate < from || c.usageDate > to) continue;
+      const k = `${c.usageDate}|${c.currency}`;
+      const prev = byDay.get(k);
+      byDay.set(k, { amount: (prev?.amount ?? 0) + c.cost, currency: c.currency });
+    }
+    return [...byDay.entries()]
+      .map(([k, v]) => ({
+        key: k.split("|")[0]!,
+        label: null,
+        currency: v.currency,
+        amount: v.amount,
+        resourceCount: 1,
+      }))
+      .sort((a, b) => a.key.localeCompare(b.key));
+  }
+
+  async listBudgets(clientId?: string | null) {
+    return this.budgets().filter((b) => !clientId || b.clientId === clientId);
+  }
+
+  async listBudgetAlerts(budgetId?: string | null) {
+    return this.data.budgetAlerts
+      .filter((a) => !budgetId || a.budgetId === budgetId)
+      .sort((a, b) => b.triggeredAt.localeCompare(a.triggeredAt));
+  }
+
+  async saveBudget(input: BudgetInput): Promise<Budget> {
+    const existing = input.id ? this.budgets().find((b) => b.id === input.id) : undefined;
+    const budget: Budget = {
+      ...input,
+      id: input.id ?? crypto.randomUUID(),
+      createdAt: existing?.createdAt ?? this.now(),
+    };
+    this.persist((o) => {
+      o.budgets[budget.id] = budget;
+      o.audit.unshift(
+        this.audit(
+          existing ? "budget.updated" : "budget.created",
+          "budget",
+          budget.id,
+          budget.clientId,
+          { name: budget.name, amount: budget.amount, thresholds: budget.thresholds },
+        ),
+      );
+    });
+    return budget;
+  }
+
+  async deleteBudget(id: string) {
+    const b = this.budgets().find((x) => x.id === id);
+    this.persist((o) => {
+      o.budgets[id] = null;
+      o.audit.unshift(
+        this.audit("budget.deleted", "budget", id, b?.clientId ?? null, { name: b?.name }),
+      );
+    });
+  }
+
+  // ------------------------------------------------------------------ security
+  async listFindings(q: FindingQuery) {
+    return this.data.findings
+      .map((f) => this.finding(f))
+      .filter(
+        (f) =>
+          (!q.clientId || f.clientId === q.clientId) &&
+          (!q.resourceId || f.resourceId === q.resourceId) &&
+          (!q.statuses?.length || q.statuses.includes(f.status)) &&
+          (!q.severities?.length || q.severities.includes(f.severity)) &&
+          (!q.sources?.length || q.sources.includes(f.source)),
+      );
+  }
+
+  async getFindingHistory(findingId: string) {
+    return [
+      ...(this.data.findingHistory[findingId] ?? []),
+      ...(this.overlay.findingHistory[findingId] ?? []),
+    ].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async updateFinding(findingId: string, update: FindingUpdate) {
+    const current = this.data.findings.find((f) => f.id === findingId);
+    if (!current) throw new Error("Finding not found");
+    const before = this.finding(current);
+    const now = this.now();
+    this.persist((o) => {
+      const patch = { ...(o.findings[findingId] ?? {}) };
+      const history = o.findingHistory[findingId] ?? [];
+      if (update.status && update.status !== before.status) {
+        patch.status = update.status;
+        patch.resolvedAt = update.status === "resolved" ? now : null;
+        history.push({
+          id: crypto.randomUUID(),
+          eventType:
+            before.status === "resolved" && ACTIVE_FINDING.has(update.status)
+              ? "reopened"
+              : "status_changed",
+          fromStatus: before.status,
+          toStatus: update.status,
+          note: update.note ?? null,
+          actorLabel: this.actor(),
+          createdAt: now,
+        });
+        o.audit.unshift(
+          this.audit("finding.status_changed", "security_finding", findingId, current.clientId, {
+            from: before.status,
+            to: update.status,
+          }),
+        );
+      } else if (update.note) {
+        history.push({
+          id: crypto.randomUUID(),
+          eventType: "note",
+          fromStatus: null,
+          toStatus: null,
+          note: update.note,
+          actorLabel: this.actor(),
+          createdAt: now,
+        });
+      }
+      if (update.assignedTo !== undefined) {
+        patch.assignedTo = update.assignedTo;
+        const who =
+          this.data.members.find((m) => m.userId === update.assignedTo)?.fullName ?? "nobody";
+        history.push({
+          id: crypto.randomUUID(),
+          eventType: "assigned",
+          fromStatus: null,
+          toStatus: null,
+          note: `Assigned to ${who}`,
+          actorLabel: this.actor(),
+          createdAt: now,
+        });
+      }
+      o.findings[findingId] = patch;
+      o.findingHistory[findingId] = history;
+    });
+  }
+
+  // ------------------------------------------------------------------ recommendations
+  async listRecommendations(q: RecommendationQuery) {
+    return this.data.recommendations
+      .map((r) => this.recommendation(r))
+      .filter(
+        (r) =>
+          (!q.clientId || r.clientId === q.clientId) &&
+          (!q.resourceId || r.resourceId === q.resourceId) &&
+          (!q.statuses?.length || q.statuses.includes(r.status)) &&
+          (!q.categories?.length || q.categories.includes(r.category)) &&
+          (!q.priorities?.length || q.priorities.includes(r.priority)),
+      );
+  }
+
+  async getRecommendationHistory(id: string) {
+    return [
+      ...(this.data.recommendationHistory[id] ?? []),
+      ...(this.overlay.recommendationHistory[id] ?? []),
+    ].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async updateRecommendation(id: string, update: RecommendationUpdate) {
+    const current = this.data.recommendations.find((r) => r.id === id);
+    if (!current) throw new Error("Recommendation not found");
+    const before = this.recommendation(current);
+    const now = this.now();
+    this.persist((o) => {
+      const patch = { ...(o.recommendations[id] ?? {}) };
+      const history = o.recommendationHistory[id] ?? [];
+      if (update.status && update.status !== before.status) {
+        patch.status = update.status;
+        history.push({
+          id: crypto.randomUUID(),
+          eventType: "status_changed",
+          fromStatus: before.status,
+          toStatus: update.status,
+          note: update.note ?? null,
+          actorLabel: this.actor(),
+          createdAt: now,
+        });
+        o.audit.unshift(
+          this.audit("recommendation.status_changed", "recommendation", id, current.clientId, {
+            from: before.status,
+            to: update.status,
+          }),
+        );
+      } else if (update.note) {
+        history.push({
+          id: crypto.randomUUID(),
+          eventType: "note",
+          fromStatus: null,
+          toStatus: null,
+          note: update.note,
+          actorLabel: this.actor(),
+          createdAt: now,
+        });
+      }
+      if (update.assignedTo !== undefined) patch.assignedTo = update.assignedTo;
+      o.recommendations[id] = patch;
+      o.recommendationHistory[id] = history;
+    });
+  }
+
+  // ------------------------------------------------------------------ monitoring
+  async getMetrics(q: MetricQuery) {
+    return this.data.metrics.filter(
+      (m) =>
+        m.resourceId === q.resourceId &&
+        q.metrics.includes(m.metric) &&
+        m.granularity === q.granularity &&
+        m.t >= q.from &&
+        m.t <= q.to,
+    );
+  }
+
+  async latestMetricTimes(clientId?: string | null) {
+    const out = new Map<string, string>();
+    for (const m of this.data.metrics) {
+      if (clientId && this.resourcesById.get(m.resourceId)?.clientId !== clientId) continue;
+      const prev = out.get(m.resourceId);
+      if (!prev || m.t > prev) out.set(m.resourceId, m.t);
+    }
+    return out;
+  }
+
+  async listHealthEvents(q: HealthEventQuery) {
+    return this.data.healthEvents
+      .filter(
+        (h) =>
+          (!q.clientId || h.clientId === q.clientId) &&
+          (!q.resourceId || h.resourceId === q.resourceId) &&
+          (!q.activeOnly || !h.resolvedAt),
+      )
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+      .slice(0, q.limit ?? 200);
+  }
+
+  // ------------------------------------------------------------------ changes
+  async listChanges(q: ChangeQuery) {
+    const search = norm(sanitizeSearch(q.search));
+    const rows = this.data.changes.filter(
+      (c) =>
+        (!q.clientId || c.clientId === q.clientId) &&
+        (!q.resourceId || c.resourceId === q.resourceId) &&
+        (!q.changeTypes?.length || q.changeTypes.includes(c.changeType)) &&
+        (!q.from || c.detectedAt.slice(0, 10) >= q.from) &&
+        (!q.to || c.detectedAt.slice(0, 10) <= q.to) &&
+        (!search || norm(`${c.resourceName} ${c.summary} ${c.actor ?? ""}`).includes(search)),
+    );
+    return paginate(rows, q.page, q.pageSize);
+  }
+
+  // ------------------------------------------------------------------ synchronization
+  async listSyncJobs(q: SyncJobQuery) {
+    return this.data.syncJobs
+      .filter(
+        (j) =>
+          (!q.clientId || j.clientId === q.clientId) &&
+          (!q.connectionId || j.connectionId === q.connectionId),
+      )
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, q.limit ?? 50);
+  }
+
+  async requestSync(): Promise<string> {
+    throw new DemoActionUnavailableError("Starting a synchronization");
+  }
+
+  // ------------------------------------------------------------------ governance & classification
+  async listPolicies() {
+    return this.data.policies;
+  }
+  async savePolicy(): Promise<void> {
+    throw new DemoActionUnavailableError("Editing governance policies");
+  }
+  async listClassificationRules() {
+    return this.data.classificationRules;
+  }
+  async saveClassificationRule(): Promise<void> {
+    throw new DemoActionUnavailableError("Editing classification rules");
+  }
+  async deleteClassificationRule(): Promise<void> {
+    throw new DemoActionUnavailableError("Deleting classification rules");
+  }
+  async applyClassification(): Promise<number> {
+    throw new DemoActionUnavailableError("Re-applying classification rules");
+  }
+
+  async setResourceClassification(
+    resourceId: string,
+    patch: { projectId?: string | null; environmentId?: string | null },
+  ) {
+    const r = this.resourcesById.get(resourceId);
+    if (!r) throw new Error("Resource not found");
+    if (
+      patch.projectId &&
+      this.data.projects.find((p) => p.id === patch.projectId)?.clientId !== r.clientId
+    ) {
+      throw new Error("The project belongs to a different client.");
+    }
+    this.persist((o) => {
+      const cur = { ...(o.classification[resourceId] ?? {}) };
+      if (patch.projectId !== undefined) {
+        cur.projectId = patch.projectId;
+        cur.projectSource = patch.projectId ? "manual" : "none";
+      }
+      if (patch.environmentId !== undefined) {
+        cur.environmentId = patch.environmentId;
+        cur.environmentSource = patch.environmentId ? "manual" : "none";
+      }
+      o.classification[resourceId] = cur;
+      o.audit.unshift(
+        this.audit("resource.classified", "resource", resourceId, r.clientId, { ...patch }),
+      );
+    });
+  }
+
+  // ------------------------------------------------------------------ clients & projects
+  async saveClient(): Promise<never> {
+    throw new DemoActionUnavailableError("Creating or editing clients");
+  }
+  async archiveClient(): Promise<void> {
+    throw new DemoActionUnavailableError("Archiving clients");
+  }
+  async saveProject(): Promise<never> {
+    throw new DemoActionUnavailableError("Creating or editing projects");
+  }
+
+  // ------------------------------------------------------------------ notifications
+  async listNotifications(opts?: {
+    unreadOnly?: boolean;
+    limit?: number;
+  }): Promise<AppNotification[]> {
+    return this.data.notifications
+      .map((n) =>
+        this.overlay.notificationsRead[n.id] && !n.readAt
+          ? { ...n, readAt: this.overlay.notificationsRead[n.id]! }
+          : n,
+      )
+      .filter((n) => !opts?.unreadOnly || !n.readAt)
+      .slice(0, opts?.limit ?? 100);
+  }
+
+  async markNotificationsRead(ids: readonly string[] | "all") {
+    const now = this.now();
+    const targets = ids === "all" ? this.data.notifications.map((n) => n.id) : ids;
+    this.persist((o) => {
+      for (const id of targets) o.notificationsRead[id] ??= now;
+    });
+  }
+
+  async getNotificationPreferences() {
+    return this.overlay.preferences ?? this.data.notificationPreferences;
+  }
+
+  async saveNotificationPreferences(prefs: readonly NotificationPreference[]) {
+    this.persist((o) => {
+      o.preferences = [...prefs];
+    });
+  }
+
+  // ------------------------------------------------------------------ audit & reports
+  async listAuditLogs(q: AuditQuery) {
+    const rows = [...this.overlay.audit, ...this.data.auditLogs].filter(
+      (a) => (!q.clientId || a.clientId === q.clientId) && (!q.action || a.action === q.action),
+    );
+    return paginate(rows, q.page, q.pageSize);
+  }
+
+  async listReports() {
+    return [...this.overlay.reports, ...this.data.reports];
+  }
+
+  async recordReport(entry: Parameters<EstateRepository["recordReport"]>[0]) {
+    const report: ReportLogEntry = {
+      ...entry,
+      id: crypto.randomUUID(),
+      generatedAt: this.now(),
+      generatedBy: this.actor(),
+    };
+    this.persist((o) => {
+      o.reports.unshift(report);
+      o.audit.unshift(
+        this.audit("report.generated", "report", report.id, report.clientId, {
+          type: report.reportType,
+          format: report.format,
+        }),
+      );
+    });
+  }
+
+  // ------------------------------------------------------------------ organization
+  async listMembers() {
+    return this.data.members;
+  }
+  async listInvitations() {
+    return this.data.invitations;
+  }
+}

@@ -27,7 +27,13 @@ export default defineConfig([
         {
           patterns: [
             {
-              group: ["@/lib/supabase/admin*", "@/lib/encryption/*", "@/lib/cloud/providers/*"],
+              group: [
+                "@/lib/supabase/admin*",
+                "@/lib/encryption/*",
+                "@/lib/cloud/providers/*",
+                "@/lib/demo/seed*",
+                "@/server/*",
+              ],
               message: "Server-only module.",
             },
           ],

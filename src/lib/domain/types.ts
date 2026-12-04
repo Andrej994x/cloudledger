@@ -1,0 +1,556 @@
+/**
+ * Provider-independent CloudLedger domain model.
+ *
+ * Every UI component and analytics function consumes these types. They are produced either
+ * by the live data source (Supabase, RLS-scoped) or by the deterministic demo data source,
+ * which is what lets the public demo reuse the real application components unchanged.
+ */
+
+import type { Role } from "@/lib/permissions";
+
+export const PROVIDERS = ["azure", "aws", "gcp", "digitalocean", "hetzner"] as const;
+export type Provider = (typeof PROVIDERS)[number];
+
+export const RESOURCE_CATEGORIES = [
+  "compute",
+  "containers",
+  "networking",
+  "storage",
+  "databases",
+  "identity",
+  "security",
+  "monitoring",
+  "app_hosting",
+  "messaging",
+  "ai",
+  "other",
+] as const;
+export type ResourceCategory = (typeof RESOURCE_CATEGORIES)[number];
+
+export const SEVERITIES = ["critical", "high", "medium", "low", "informational"] as const;
+export type Severity = (typeof SEVERITIES)[number];
+
+export const FINDING_STATUSES = [
+  "open",
+  "acknowledged",
+  "in_progress",
+  "resolved",
+  "accepted_risk",
+  "false_positive",
+] as const;
+export type FindingStatus = (typeof FINDING_STATUSES)[number];
+
+export const RECOMMENDATION_STATUSES = [
+  "open",
+  "acknowledged",
+  "in_progress",
+  "dismissed",
+  "accepted_risk",
+  "completed",
+] as const;
+export type RecommendationStatus = (typeof RECOMMENDATION_STATUSES)[number];
+
+export const RECOMMENDATION_CATEGORIES = [
+  "cost",
+  "security",
+  "reliability",
+  "performance",
+  "operational",
+  "governance",
+] as const;
+export type RecommendationCategory = (typeof RECOMMENDATION_CATEGORIES)[number];
+
+export type Priority = "critical" | "high" | "medium" | "low";
+export type HealthState = "healthy" | "warning" | "unhealthy" | "unknown";
+export type ClassificationSource = "manual" | "rule" | "none";
+export type RelationshipOrigin = "verified" | "inferred" | "manual";
+export type RelationshipType =
+  | "hosted_on"
+  | "attached_to"
+  | "member_of"
+  | "secured_by"
+  | "exposes"
+  | "connects_to"
+  | "uses_identity"
+  | "private_link"
+  | "monitors"
+  | "depends_on"
+  | "contains";
+
+export const CAPABILITIES = [
+  "inventory",
+  "costs",
+  "metrics",
+  "advisor",
+  "security",
+  "activity",
+  "resource_health",
+  "service_health",
+] as const;
+export type Capability = (typeof CAPABILITIES)[number];
+export type CapabilityState =
+  "available" | "missing_permission" | "unsupported" | "error" | "unknown";
+export interface CapabilityStatus {
+  status: CapabilityState;
+  message?: string;
+  checkedAt?: string;
+}
+
+export type ConnectionStatus = "pending" | "active" | "degraded" | "error" | "disabled";
+export type SyncStatus = "queued" | "running" | "succeeded" | "partial" | "failed" | "cancelled";
+export type SyncKind =
+  "full" | "inventory" | "costs" | "security" | "metrics" | "activity" | "validate";
+
+export type OrganizationType = "msp" | "consulting" | "internal_it" | "other";
+
+export interface OrganizationSettings {
+  sync_interval_hours: number;
+  stale_after_hours: number;
+  retention_days: { metrics: number; changes: number; sync_events: number; notifications: number };
+}
+
+export interface Organization {
+  id: string;
+  name: string;
+  type: OrganizationType;
+  isDemo: boolean;
+  defaultCurrency: string;
+  timezone: string;
+  settings: OrganizationSettings;
+}
+
+export interface Client {
+  id: string;
+  name: string;
+  description: string | null;
+  industry: string | null;
+  color: string;
+  contactName: string | null;
+  contactEmail: string | null;
+  contactPhone: string | null;
+  website: string | null;
+  tags: string[];
+  notes: string | null;
+  archivedAt: string | null;
+  createdAt: string;
+}
+
+export interface Connection {
+  id: string;
+  clientId: string;
+  provider: Provider;
+  displayName: string;
+  authMethod: "service_principal" | "multi_tenant_consent" | "synthetic";
+  externalTenantId: string | null;
+  externalTenantName: string | null;
+  applicationId: string | null;
+  status: ConnectionStatus;
+  statusMessage: string | null;
+  capabilities: Partial<Record<Capability, CapabilityStatus>>;
+  isSynthetic: boolean;
+  credentialExpiresAt: string | null;
+  lastValidatedAt: string | null;
+  lastSyncAt: string | null;
+  lastSuccessfulSyncAt: string | null;
+  createdAt: string;
+}
+
+export interface Subscription {
+  id: string;
+  clientId: string;
+  connectionId: string;
+  provider: Provider;
+  externalId: string;
+  displayName: string;
+  state: string | null;
+  isSelected: boolean;
+  lastSyncAt: string | null;
+}
+
+export interface Environment {
+  id: string;
+  name: string;
+  kind: "production" | "staging" | "uat" | "testing" | "development" | "custom";
+  color: string;
+  sortOrder: number;
+}
+
+export interface Project {
+  id: string;
+  clientId: string;
+  name: string;
+  description: string | null;
+  ownerName: string | null;
+  color: string;
+  archivedAt: string | null;
+}
+
+export type Tags = Record<string, string>;
+
+export interface Resource {
+  id: string;
+  clientId: string;
+  connectionId: string;
+  subscriptionId: string;
+  provider: Provider;
+  externalId: string;
+  name: string;
+  providerType: string;
+  category: ResourceCategory;
+  region: string | null;
+  resourceGroup: string | null;
+  sku: string | null;
+  kind: string | null;
+  status: string | null;
+  healthState: HealthState;
+  tags: Tags;
+  properties: Record<string, unknown>;
+  projectId: string | null;
+  projectSource: ClassificationSource;
+  environmentId: string | null;
+  environmentSource: ClassificationSource;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  lastSyncedAt: string;
+  deletedAt: string | null;
+}
+
+export interface Relationship {
+  id: string;
+  clientId: string;
+  sourceId: string;
+  targetId: string;
+  type: RelationshipType;
+  origin: RelationshipOrigin;
+  evidence: string | null;
+}
+
+export interface CostRecord {
+  clientId: string;
+  subscriptionId: string;
+  resourceId: string | null;
+  usageDate: string;
+  serviceName: string;
+  resourceGroup: string | null;
+  region: string | null;
+  chargeType: "usage" | "purchase" | "refund" | "credit" | "tax" | "other";
+  cost: number;
+  currency: string;
+}
+
+export type CostGroupBy =
+  | "day"
+  | "month"
+  | "client"
+  | "subscription"
+  | "resource_group"
+  | "resource"
+  | "service"
+  | "region"
+  | "project"
+  | "environment"
+  | "category"
+  | "charge_type"
+  | "total";
+
+/** One aggregated cost bucket. Amounts are never summed across currencies. */
+export interface CostRow {
+  key: string;
+  label: string | null;
+  currency: string;
+  amount: number;
+  resourceCount: number;
+}
+
+export type BudgetScope = "organization" | "client" | "subscription" | "project" | "environment";
+export interface Budget {
+  id: string;
+  clientId: string | null;
+  scopeType: BudgetScope;
+  subscriptionId: string | null;
+  projectId: string | null;
+  environmentId: string | null;
+  name: string;
+  amount: number;
+  currency: string;
+  period: "monthly" | "quarterly" | "annual";
+  thresholds: number[];
+  active: boolean;
+  createdAt: string;
+}
+
+export interface BudgetAlert {
+  id: string;
+  budgetId: string;
+  periodStart: string;
+  threshold: number;
+  actualAmount: number;
+  forecastAmount: number | null;
+  currency: string;
+  triggeredAt: string;
+}
+
+export type FindingSource = "cloudledger" | "defender" | "advisor";
+export interface Finding {
+  id: string;
+  clientId: string;
+  subscriptionId: string | null;
+  resourceId: string | null;
+  ruleId: string;
+  source: FindingSource;
+  title: string;
+  severity: Severity;
+  description: string;
+  evidence: Record<string, unknown>;
+  risk: string | null;
+  remediation: string | null;
+  portalUrl: string | null;
+  status: FindingStatus;
+  assignedTo: string | null;
+  firstDetectedAt: string;
+  lastObservedAt: string;
+  resolvedAt: string | null;
+}
+
+export interface HistoryEntry {
+  id: string;
+  eventType: "detected" | "status_changed" | "note" | "reopened" | "auto_resolved" | "assigned";
+  fromStatus: string | null;
+  toStatus: string | null;
+  note: string | null;
+  actorLabel: string | null;
+  createdAt: string;
+}
+
+export interface Recommendation {
+  id: string;
+  clientId: string;
+  subscriptionId: string | null;
+  resourceId: string | null;
+  ruleId: string;
+  category: RecommendationCategory;
+  priority: Priority;
+  title: string;
+  explanation: string;
+  evidence: Record<string, unknown>;
+  recommendedAction: string;
+  estimatedMonthlySavings: number | null;
+  savingsCurrency: string | null;
+  confidence: "high" | "medium" | "low";
+  limitations: string | null;
+  sources: string[];
+  status: RecommendationStatus;
+  assignedTo: string | null;
+  firstDetectedAt: string;
+  lastEvaluatedAt: string;
+}
+
+export type MetricName =
+  | "cpu_percent"
+  | "memory_percent"
+  | "requests"
+  | "http_5xx"
+  | "response_time_ms"
+  | "dtu_percent"
+  | "storage_percent"
+  | "availability_percent"
+  | "network_in_bytes"
+  | "network_out_bytes"
+  | "disk_iops";
+
+export interface MetricPoint {
+  resourceId: string;
+  metric: MetricName;
+  granularity: "PT1H" | "P1D";
+  t: string;
+  value: number;
+}
+
+export interface HealthEvent {
+  id: string;
+  clientId: string;
+  subscriptionId: string | null;
+  resourceId: string | null;
+  source: "resource_health" | "service_health" | "cloudledger";
+  healthState: "available" | "degraded" | "unavailable" | "unknown";
+  title: string;
+  summary: string | null;
+  impactedService: string | null;
+  impactedRegion: string | null;
+  startedAt: string;
+  resolvedAt: string | null;
+}
+
+export type ChangeType =
+  | "created"
+  | "deleted"
+  | "config_changed"
+  | "tags_changed"
+  | "status_changed"
+  | "classification_changed"
+  | "finding_opened"
+  | "finding_resolved";
+
+export interface DiffEntry {
+  path: string;
+  before: unknown;
+  after: unknown;
+}
+
+export interface Change {
+  id: string;
+  clientId: string;
+  resourceId: string | null;
+  resourceName: string;
+  resourceType: string | null;
+  changeType: ChangeType;
+  summary: string;
+  diff: DiffEntry[];
+  detectedAt: string;
+  providerEventAt: string | null;
+  actor: string | null;
+  source: "sync" | "activity_log" | "user";
+}
+
+export interface SyncJob {
+  id: string;
+  clientId: string;
+  connectionId: string;
+  kind: SyncKind;
+  trigger: "initial" | "manual" | "scheduled" | "retry";
+  status: SyncStatus;
+  attempts: number;
+  progress: number;
+  stage: string | null;
+  capabilityResults: Partial<
+    Record<
+      Capability,
+      { status: "succeeded" | "skipped" | "failed"; message?: string; count?: number }
+    >
+  >;
+  stats: Record<string, number>;
+  errorSummary: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface GovernancePolicy {
+  id: string;
+  clientId: string | null;
+  requiredTags: string[];
+  requireEnvironment: boolean;
+  requireProject: boolean;
+  requireBudget: boolean;
+  enabled: boolean;
+}
+
+export type NotificationCategory =
+  | "budget_threshold"
+  | "cost_anomaly"
+  | "security_finding"
+  | "resource_health"
+  | "sync_failed"
+  | "credential_expiring"
+  | "infrastructure_change"
+  | "recommendation";
+export const NOTIFICATION_CATEGORIES: NotificationCategory[] = [
+  "budget_threshold",
+  "cost_anomaly",
+  "security_finding",
+  "resource_health",
+  "sync_failed",
+  "credential_expiring",
+  "infrastructure_change",
+  "recommendation",
+];
+
+export interface AppNotification {
+  id: string;
+  clientId: string | null;
+  category: NotificationCategory;
+  severity: "critical" | "high" | "medium" | "low" | "info";
+  title: string;
+  body: string | null;
+  linkPath: string | null;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface NotificationPreference {
+  category: NotificationCategory;
+  inApp: boolean;
+  email: boolean;
+}
+
+export interface AuditEntry {
+  id: string;
+  actorLabel: string;
+  action: string;
+  targetType: string;
+  targetId: string | null;
+  clientId: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface Member {
+  userId: string;
+  email: string;
+  fullName: string | null;
+  role: Role;
+  clientAccess: "all" | "restricted";
+  clientIds: string[];
+  createdAt: string;
+}
+
+export interface Invitation {
+  id: string;
+  email: string;
+  role: Role;
+  clientAccess: "all" | "restricted";
+  expiresAt: string;
+  acceptedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface ClassificationRule {
+  id: string;
+  clientId: string | null;
+  name: string;
+  matchType: "tag" | "resource_group" | "subscription" | "name_pattern";
+  matchKey: string | null;
+  matchValue: string;
+  projectId: string | null;
+  environmentId: string | null;
+  priority: number;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface ReportLogEntry {
+  id: string;
+  clientId: string | null;
+  reportType: ReportType;
+  dateFrom: string;
+  dateTo: string;
+  format: "html" | "csv" | "pdf";
+  generatedAt: string;
+  generatedBy: string | null;
+}
+
+export type ReportType =
+  | "executive"
+  | "client_infrastructure"
+  | "monthly_cost"
+  | "security_posture"
+  | "operational_health"
+  | "infrastructure_changes"
+  | "optimization"
+  | "governance";
+
+export interface Page<T> {
+  rows: T[];
+  total: number;
+}
