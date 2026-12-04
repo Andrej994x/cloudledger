@@ -67,6 +67,20 @@ function percentile(values: number[], p: number): number {
   return s[idx]!;
 }
 
+/** Rule ids produced by `evaluateRecommendations`, by the data each one needs. */
+export const RECOMMENDATION_RULES = {
+  inventory: [
+    "cost.unattached_disk",
+    "cost.unused_public_ip",
+    "cost.stopped_not_deallocated",
+    "governance.missing_required_tag",
+    "governance.unclassified_environment",
+    "governance.missing_budget",
+    "operational.stale_connection",
+  ],
+  metrics: ["cost.underutilized_vm", "cost.oversized_plan", "operational.no_monitoring_data"],
+} as const;
+
 export function recommendationKey(concern: string, scopeId: string): string {
   return `${concern}:${scopeId.toLowerCase()}`.slice(0, 300);
 }
