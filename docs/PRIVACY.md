@@ -1,0 +1,70 @@
+# Privacy and data handling
+
+This describes what data CloudLedger processes and how. It is a technical description for
+operators and reviewers, **not** a legal privacy policy; an operator running CloudLedger for
+customers must publish their own policy.
+
+## Public demo
+
+- Runs entirely in the visitor's browser on synthetic data.
+- Stores only the visitor's demo changes and the "tour seen" flag in the browser's
+  `localStorage`; _Reset Demo_ clears them.
+- Sends nothing to Supabase or any CloudLedger API, sets no analytics or tracking cookies,
+  and loads no third-party scripts.
+
+## Account data
+
+| Data                                 | Purpose                         | Where                                                            |
+| ------------------------------------ | ------------------------------- | ---------------------------------------------------------------- |
+| Email, password hash (Supabase Auth) | Sign-in                         | `auth.users` (managed by Supabase)                               |
+| Full name                            | Display in the UI and audit log | `profiles`                                                       |
+| Organization, membership, role       | Authorization                   | `organizations`, `organization_members`                          |
+| Invitations                          | Joining an organization         | Email and a SHA-256 of the token; 7-day expiry                   |
+| Audit events                         | Accountability                  | `audit_logs` — actor, action, target, time; secrets are stripped |
+
+Session cookies are strictly necessary authentication cookies (`@supabase/ssr`). The Azure
+consent flow sets one short-lived (15 minutes) `HttpOnly` cookie holding a random state value.
+
+## Cloud data
+
+CloudLedger stores a **read-only copy of metadata** from connected tenants:
+
+- resource metadata (names, types, regions, SKUs, tags, selected configuration properties),
+  relationships, health, metrics, configuration changes;
+- daily cost rows (amount, currency, service, resource, region, charge type);
+- security assessments, Advisor recommendations, administrative activity-log events
+  (operation, caller identity as reported by Azure, status, time).
+
+It does **not** read data-plane content (blobs, database rows, secrets in Key Vault, VM
+disks) and has no permission to do so with the Reader role.
+
+Activity-log entries contain the caller identity (user principal or application) as reported
+by Azure; this is personal data of the client's staff and is kept for 90 days.
+
+## Credentials
+
+Client secrets are encrypted with AES-256-GCM, stored in a schema that no client role can
+read, decrypted only in server memory for a sync or a verification, and never logged or
+returned. See [SECURITY.md](./SECURITY.md#3-credential-handling).
+
+## Retention
+
+Run by worker maintenance (`apply_retention()`), configurable per organization:
+
+| Data                     | Default retention     |
+| ------------------------ | --------------------- |
+| Metrics                  | 30 days               |
+| Resource changes         | 180 days              |
+| Sync job events          | 30 days               |
+| Notifications            | 90 days               |
+| Provider activity events | 90 days (fixed)       |
+| Cost records, audit log  | Kept (no setting yet) |
+
+Deleting a connection deletes its credential, subscriptions and all data synchronized
+through it (foreign-key cascades). Deleting an organization deletes all of its data.
+
+## Data subject requests
+
+There is no self-service account deletion in V1.0. An operator can delete a user in Supabase
+Auth; memberships cascade, while audit log entries keep the actor's ID and display label for
+accountability.

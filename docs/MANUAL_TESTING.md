@@ -1,0 +1,122 @@
+# Manual testing checklist
+
+Complements the automated suites ([TESTING.md](./TESTING.md)). Run against a local production
+build (`pnpm build && pnpm start`) with the local Supabase stack. Use test accounts on
+`@cloudledger.test`; never use real customer data. Record date, commit and result per section.
+
+Legend: ☐ to do · ✅ passed · ❌ failed (link an issue)
+
+## 1. Public site
+
+- ☐ `/` renders in light and dark at 1440, 1280, 768 and 390 px; no horizontal scrolling.
+- ☐ Header links scroll to Features, How it works, Security, Providers; GitHub opens the repository.
+- ☐ Mobile menu (≤ 1023 px) opens, links work, closes after navigation.
+- ☐ Screenshots switch with the theme; images are sharp on a high-DPI display.
+- ☐ Providers: Azure "Implemented — subject to live validation"; others "Planned".
+- ☐ Footer links resolve (docs, security, privacy, source).
+- ☐ View source: canonical URL, Open Graph and Twitter tags; `/robots.txt`, `/sitemap.xml`,
+  `/opengraph-image` load.
+
+## 2. Public demo
+
+- ☐ _Explore Live Demo_ opens `/demo` without an account; the tour opens once.
+- ☐ Banner shows "Demo Mode — Synthetic Data" on every page.
+- ☐ Each of the 18 pages loads with data; switching clients rescopes every page.
+- ☐ Change a finding status, a recommendation status, create a budget → reload → still there.
+- ☐ _Reset Demo_ → confirmation → changes gone.
+- ☐ Creating a client, inviting a member, connecting Azure → "Not available in the public demo".
+- ☐ DevTools → Network while browsing: no requests to Supabase, `/api` or `/app`.
+- ☐ Map: zoom, pan, minimap, highlight search, select a node → side panel; Relationships table.
+- ☐ Inventory: search, every filter, sort, CSV export opens in a spreadsheet without formulas
+  being executed.
+- ☐ Reports: generate each report type; print preview fits A4/Letter.
+
+## 3. Authentication
+
+- ☐ Sign up → confirmation email in the mail catcher (`http://127.0.0.1:54324`) → link signs in
+  → onboarding.
+- ☐ Sign in with a wrong password → generic error; repeated attempts → rate-limit message.
+- ☐ Forgot password → email → reset → sign in with the new password.
+- ☐ `/app/...` while signed out → `/login?next=...` → after sign-in, back to the requested page.
+- ☐ `?next=https://evil.example` is ignored (stays on the app).
+- ☐ Sign out from the account menu; back button does not show protected data.
+
+## 4. Organizations, clients and members
+
+- ☐ Onboarding: create an organization → lands on Connections.
+- ☐ Onboarding: create the demo workspace; only one per user.
+- ☐ Create, edit, archive a client; validation messages are specific.
+- ☐ Invite a member per role (email arrives in `.email-outbox/` with `EMAIL_TRANSPORT=file`).
+- ☐ Accept the invitation with the invited account; another account → "sent to a different
+  email address"; reuse → "invalid or has expired".
+- ☐ Organization switcher switches data completely.
+
+## Roles and client access
+
+For each role sign in as a member and check what is visible and editable (matrix in
+[ROLE_PERMISSIONS.md](./ROLE_PERMISSIONS.md)):
+
+- ☐ **Owner:** everything, including members and credentials.
+- ☐ **Administrator:** everything except member management.
+- ☐ **Cloud Engineer:** sync now, findings, recommendations, classification; no budgets
+  management, no connection management.
+- ☐ **Finance:** costs, budgets, reports; Security and Monitoring hidden; direct URL shows "no
+  permission", not data.
+- ☐ **Security Analyst:** security, monitoring, changes; Costs hidden.
+- ☐ **Viewer:** read-only; no edit buttons; direct API writes fail (try from DevTools).
+- ☐ **Restricted client access:** member sees only assigned clients everywhere (dashboard
+  totals, inventory, costs, search, notifications).
+- ☐ The last owner cannot be removed or demoted; nobody can change their own role.
+
+## 5. Azure connection (fixture-free part)
+
+- ☐ Wizard as Viewer/Finance → not allowed. In a demo workspace → explains demo limitation.
+- ☐ Invalid GUIDs, empty secret, past expiry date → field errors that clear when corrected.
+- ☐ Fake tenant ID → "The directory (tenant) ID was not found."; no connection left behind;
+  audit log shows created → deleted; no credential stored.
+- ☐ Server logs during submission contain no secret.
+- ☐ Consent option disabled when `AZURE_MULTITENANT_*` is not set.
+
+Live Azure steps: [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan).
+
+## 6. Intelligence pages (demo workspace)
+
+- ☐ Dashboard KPIs match the Costs and Security pages for the same scope.
+- ☐ Costs: currency toggle shows one currency at a time; multi-currency totals never summed;
+  forecast labelled as estimate; "billing data through" date shown.
+- ☐ Budgets: create per scope; thresholds; status colours plus text labels.
+- ☐ Security: filter by severity/status/client; acknowledge, accept risk with a note, false
+  positive; history recorded.
+- ☐ Monitoring: health states with icon + label; metric charts have tooltips; the resource
+  table lists the latest values.
+- ☐ Changes: diff view; deleted resources marked.
+- ☐ Recommendations: savings show currency; status changes recorded.
+- ☐ Governance: policy results, client override.
+- ☐ Action Center: items link to the right page and scope.
+- ☐ Notifications: bell count, mark read, preferences.
+- ☐ Audit log: entries for the actions above with actor and time; no secrets in metadata.
+
+## 7. Synchronization (with the local worker)
+
+- ☐ `pnpm worker --once` with no jobs exits cleanly.
+- ☐ _Sync now_ on a demo connection is refused; on a real connection queues one job even when
+  clicked repeatedly.
+- ☐ Stop the worker mid-job → after 10 minutes the job is re-queued.
+
+## 8. Accessibility
+
+- ☐ Keyboard only: skip link, sidebar, dialogs (focus trapped and restored), menus, tables,
+  map nodes reachable with Tab.
+- ☐ Visible focus ring everywhere, in both themes.
+- ☐ Screen reader (NVDA or VoiceOver): page titles, landmarks, form labels and errors,
+  status/health conveyed by text not colour only.
+- ☐ 200 % zoom: no content lost.
+- ☐ `prefers-reduced-motion`: no animated transitions.
+
+## 9. Security spot checks
+
+- ☐ Response headers on `/` and `/app`: `X-Frame-Options: DENY`, `X-Content-Type-Options`,
+  `Referrer-Policy`, `Permissions-Policy`; no `X-Powered-By`.
+- ☐ Using the publishable key from DevTools, query another organization's tables → no rows.
+- ☐ `private.cloud_credentials` not reachable through the API.
+- ☐ `git log -p | gitleaks` locally (or CI) → no findings.

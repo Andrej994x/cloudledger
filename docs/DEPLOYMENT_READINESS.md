@@ -1,0 +1,69 @@
+# Deployment readiness
+
+V1.0 is a **local release candidate**: no hosted deployment exists and no live URL is
+published. This page lists what is ready and what a production deployment still needs. It is
+a checklist, not a deployment guide for a specific host.
+
+## Ready
+
+| Area             | State                                                                                                           |
+| ---------------- | --------------------------------------------------------------------------------------------------------------- |
+| Build            | `pnpm build` + `pnpm start` (Node.js 22); the landing page and all `/demo` pages are statically prerendered     |
+| Configuration    | All settings via environment variables, validated at startup (`src/lib/env`); `.env.example` documents each one |
+| Database         | Migrations apply from scratch in CI; generated types are checked; pgTAP invariants pass                         |
+| Secrets          | Never in the repository (Gitleaks in CI); server-only variables never reach the browser                         |
+| Health           | `GET /api/health` returns `{"status":"ok"}`                                                                     |
+| Security headers | Set for every route in `next.config.ts`                                                                         |
+| Worker           | Separate process with graceful shutdown, heartbeats, stale-job recovery, retries                                |
+| Key rotation     | `pnpm credentials:rotate`                                                                                       |
+| CI               | Lint, types, unit, pgTAP, integration, build, E2E, secret and dependency scanning on every pull request         |
+
+## Required before going live
+
+### Infrastructure
+
+- ☐ A hosted Supabase project in the intended region; apply migrations with
+  `supabase db push` after reviewing the plan. **Never** run `db reset` against it.
+- ☐ Supabase Auth: site URL and redirect URLs for the production domain; email confirmation
+  on; SMTP provider configured; password policy as in `supabase/config.toml`.
+- ☐ Hosting for the Next.js server (any Node.js 22 host or a platform such as Vercel).
+- ☐ Hosting for the worker as an always-on process (container or VM) with restart policy;
+  network egress limited to Supabase and `login.microsoftonline.com` /
+  `management.azure.com`.
+- ☐ Domain and TLS; set `NEXT_PUBLIC_APP_URL` (canonical URLs, sitemap, auth redirects,
+  consent callback).
+
+### Secrets
+
+- ☐ Generate a production `CREDENTIAL_ENCRYPTION_KEYS` value in a secret manager; back it up
+  — losing it makes stored credentials unrecoverable (users would reconnect).
+- ☐ `SUPABASE_SECRET_KEY` only on the web server and the worker.
+- ☐ `AZURE_MULTITENANT_*` only if the consent flow is offered; register the production
+  redirect URI.
+
+### Security hardening
+
+- ☐ Content-Security-Policy with nonces.
+- ☐ MFA for owners and administrators.
+- ☐ Separate Supabase keys for the web server and the worker, if the platform supports it.
+- ☐ Log shipping with redaction (the application never logs secrets; keep it that way at the
+  platform level — no request body logging).
+- ☐ Backups and point-in-time recovery on the database; restore drill.
+- ☐ External security review / penetration test.
+
+### Operations
+
+- ☐ Monitoring: health endpoint, worker liveness (job heartbeats), queue depth
+  (`sync_jobs` queued), failed job rate.
+- ☐ Email provider for invitations (add a transport in `src/lib/email`).
+- ☐ Retention settings reviewed with customers (see [PRIVACY.md](./PRIVACY.md)).
+- ☐ Live Azure validation completed
+  ([test plan](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan)).
+- ☐ Status of every requirement re-checked in
+  [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).
+
+## Public demo hosting
+
+The public demo needs no backend at all: it is part of the same Next.js build and runs in the
+visitor's browser. It can be hosted with the rest of the site at no per-visitor cost; no
+demo account or key is required.
