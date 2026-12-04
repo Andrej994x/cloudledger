@@ -169,6 +169,7 @@ export class LiveRepository implements EstateRepository {
       .from("resources")
       .select(query.withProperties ? "*" : LIST_COLUMNS, { count: "exact" })
       .eq("organization_id", this.orgId);
+    if (query.ids) q = q.in("id", query.ids.slice(0, 500));
     if (!query.includeDeleted) q = q.is("deleted_at", null);
     if (query.clientId) q = q.eq("client_id", query.clientId);
     if (query.subscriptionId) q = q.eq("subscription_id", query.subscriptionId);

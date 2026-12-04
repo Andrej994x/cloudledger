@@ -235,7 +235,9 @@ export class DemoRepository implements EstateRepository {
     const search = norm(sanitizeSearch(q.search));
     const inSet = (values: readonly string[] | undefined, v: string | null) =>
       !values?.length || values.includes(v ?? UNASSIGNED);
+    const ids = q.ids ? new Set(q.ids.slice(0, 500)) : null;
     let rows = this.allResources().filter((r) => {
+      if (ids && !ids.has(r.id)) return false;
       if (!q.includeDeleted && r.deletedAt) return false;
       if (q.clientId && r.clientId !== q.clientId) return false;
       if (q.subscriptionId && r.subscriptionId !== q.subscriptionId) return false;

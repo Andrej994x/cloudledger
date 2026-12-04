@@ -1,0 +1,132 @@
+"use client";
+
+import { Building2, Search, Server } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useDeferredValue, useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { useClients, useRepoQuery } from "@/lib/data/hooks";
+import { useScope } from "@/lib/data/scope-context";
+import { useCan, useHref } from "@/lib/data/workspace-context";
+import { typeLabel } from "@/lib/domain/resource-types";
+import { ALL_NAV_ITEMS } from "./nav-config";
+
+export function CommandPalette() {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const deferred = useDeferredValue(search.trim());
+  const router = useRouter();
+  const href = useHref();
+  const can = useCan();
+  const { setClientId } = useScope();
+  const { data: clients = [] } = useClients();
+  const { data: resources } = useRepoQuery(
+    ["resources", "palette", deferred],
+    (r) => r.listResources({ search: deferred, pageSize: 8 }),
+    { enabled: open && deferred.length >= 2 },
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() === "k" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        setOpen((o) => !o);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const go = (path: string) => {
+    setOpen(false);
+    setSearch("");
+    router.push(href(path));
+  };
+
+  return (
+    <>
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => setOpen(true)}
+        className="size-8 justify-center gap-2 px-0 text-muted-foreground md:w-full md:max-w-xs md:justify-start md:px-3"
+        aria-label="Search (Ctrl+K)"
+      >
+        <Search aria-hidden />
+        <span className="hidden truncate md:inline">Search resources, pages…</span>
+        <kbd className="ml-auto hidden rounded border bg-muted px-1.5 font-mono text-[10px] md:inline">
+          Ctrl K
+        </kbd>
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="overflow-hidden p-0 sm:max-w-lg" aria-describedby={undefined}>
+          <DialogTitle className="sr-only">Search</DialogTitle>
+          <DialogDescription className="sr-only">
+            Jump to a page, switch client or find a resource.
+          </DialogDescription>
+          <Command shouldFilter={true}>
+            <CommandInput
+              placeholder="Search resources, pages, clients…"
+              value={search}
+              onValueChange={setSearch}
+            />
+            <CommandList className="max-h-96">
+              <CommandEmpty>No results.</CommandEmpty>
+              {resources && resources.rows.length > 0 && (
+                <CommandGroup heading="Resources">
+                  {resources.rows.map((r) => (
+                    <CommandItem
+                      key={r.id}
+                      value={`${r.name} ${r.providerType} ${r.resourceGroup ?? ""} ${deferred}`}
+                      onSelect={() => go(`/inventory/${r.id}`)}
+                    >
+                      <Server aria-hidden />
+                      <span className="truncate">{r.name}</span>
+                      <span className="ml-auto truncate text-xs text-muted-foreground">
+                        {typeLabel(r.providerType)}
+                      </span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              )}
+              <CommandGroup heading="Pages">
+                {ALL_NAV_ITEMS.filter((i) => !i.permission || can(i.permission)).map((i) => {
+                  const Icon = i.icon;
+                  return (
+                    <CommandItem key={i.path} value={`page ${i.label}`} onSelect={() => go(i.path)}>
+                      <Icon aria-hidden />
+                      {i.label}
+                    </CommandItem>
+                  );
+                })}
+              </CommandGroup>
+              <CommandGroup heading="Switch client">
+                {clients.map((c) => (
+                  <CommandItem
+                    key={c.id}
+                    value={`client ${c.name}`}
+                    onSelect={() => {
+                      setClientId(c.id);
+                      setOpen(false);
+                    }}
+                  >
+                    <Building2 aria-hidden />
+                    {c.name}
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </CommandList>
+          </Command>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}

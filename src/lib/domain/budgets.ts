@@ -1,4 +1,12 @@
-import { addMonths, endOfMonth, parseISODate, startOfMonth, toISODate } from "./dates";
+import {
+  addDays,
+  addMonths,
+  diffDays,
+  endOfMonth,
+  parseISODate,
+  startOfMonth,
+  toISODate,
+} from "./dates";
 import type { Budget } from "./types";
 
 /** CloudLedger budgets are internal; nothing here touches provider-side budgets. */
@@ -86,3 +94,27 @@ export const BUDGET_STATE_LABELS: Record<BudgetState, string> = {
   exceeded: "Exceeded",
   no_data: "No data",
 };
+
+/**
+ * Actual spend and end-of-period forecast for a budget, from a dense daily series in the
+ * budget's currency: actuals through the last billed day + trailing 7-day run rate × the
+ * remaining days of the period. Returns nulls when the period has no billing data.
+ */
+export function budgetSpend(
+  series: readonly { date: string; amount: number }[],
+  period: Budget["period"],
+  today: string,
+): { start: string; end: string; spent: number | null; forecast: number | null } {
+  const { start, end } = budgetPeriod(period, today);
+  const inPeriod = series.filter((p) => p.date >= start && p.date <= today);
+  let dataThrough: string | null = null;
+  for (const p of inPeriod)
+    if (p.amount !== 0 && (!dataThrough || p.date > dataThrough)) dataThrough = p.date;
+  if (!dataThrough) return { start, end, spent: null, forecast: null };
+  const spent = inPeriod.filter((p) => p.date <= dataThrough!).reduce((s, p) => s + p.amount, 0);
+  const windowStart = addDays(dataThrough, -6);
+  const window = series.filter((p) => p.date >= windowStart && p.date <= dataThrough!);
+  const runRate = window.reduce((s, p) => s + p.amount, 0) / Math.max(window.length, 1);
+  const remaining = Math.max(0, diffDays(end, dataThrough));
+  return { start, end, spent, forecast: spent + runRate * remaining };
+}

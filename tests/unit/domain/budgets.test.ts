@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { budgetPeriod, evaluateBudget, newlyCrossed } from "@/lib/domain/budgets";
+import { budgetPeriod, budgetSpend, evaluateBudget, newlyCrossed } from "@/lib/domain/budgets";
+import { addDays } from "@/lib/domain/dates";
 
 const b = { amount: 1000, thresholds: [50, 80, 90, 100] };
 
@@ -42,5 +43,29 @@ describe("budgets", () => {
 
   it("returns only thresholds that were not alerted yet", () => {
     expect(newlyCrossed(evaluateBudget(b, 950, null), [50, 80])).toEqual([90]);
+  });
+});
+
+describe("budgetSpend", () => {
+  const series = (from: string, days: number, amount: number) =>
+    Array.from({ length: days }, (_, i) => ({ date: addDays(from, i), amount }));
+
+  it("sums the period through the last billed day and projects the remainder", () => {
+    // Billing data through 2026-12-03 (today 2026-12-04 not yet billed).
+    const s = series("2026-11-01", 33, 10);
+    const r = budgetSpend(s, "monthly", "2026-12-04");
+    expect(r).toMatchObject({ start: "2026-12-01", end: "2026-12-31", spent: 30 });
+    expect(r.forecast).toBeCloseTo(30 + 10 * 28);
+  });
+
+  it("handles quarterly periods", () => {
+    const s = series("2026-10-01", 64, 5);
+    const r = budgetSpend(s, "quarterly", "2026-12-04");
+    expect(r.start).toBe("2026-10-01");
+    expect(r.spent).toBe(64 * 5);
+  });
+
+  it("returns nulls without billing data (never zero)", () => {
+    expect(budgetSpend([], "monthly", "2026-12-04")).toMatchObject({ spent: null, forecast: null });
   });
 });

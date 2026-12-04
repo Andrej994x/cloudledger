@@ -78,6 +78,8 @@ export type ResourceSortField =
 export const UNASSIGNED = "unassigned" as const;
 
 export interface ResourceQuery {
+  /** Restrict to these ids (at most 500; used to resolve names of referenced resources). */
+  ids?: readonly string[];
   clientId?: string | null;
   subscriptionId?: string | null;
   search?: string;
