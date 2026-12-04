@@ -40,6 +40,7 @@ import { useScope } from "@/lib/data/scope-context";
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { formatDate, relativeTime } from "@/lib/domain/format";
+import { ConnectionManagement } from "./connection-management";
 import {
   CAPABILITIES,
   type Capability,
@@ -251,6 +252,8 @@ export function ConnectionsPage() {
             <ConnectionDetail
               connection={current}
               jobs={(jobs.data ?? []).filter((j) => j.connectionId === current.id)}
+              manageable={mode === "live" && can("connections.manage") && !current.isSynthetic}
+              onRemoved={() => setSelected(null)}
             />
           )}
         </SheetContent>
@@ -336,7 +339,17 @@ function JobsTable({
   );
 }
 
-function ConnectionDetail({ connection: c, jobs }: { connection: Connection; jobs: SyncJob[] }) {
+function ConnectionDetail({
+  connection: c,
+  jobs,
+  manageable,
+  onRemoved,
+}: {
+  connection: Connection;
+  jobs: SyncJob[];
+  manageable: boolean;
+  onRemoved: () => void;
+}) {
   const subs = useSubscriptions(c.clientId);
   const mine = (subs.data ?? []).filter((s) => s.connectionId === c.id);
   const last = jobs.find((j) => ["succeeded", "partial", "failed"].includes(j.status));
@@ -400,9 +413,10 @@ function ConnectionDetail({ connection: c, jobs }: { connection: Connection; job
             ))}
           </ul>
         </section>
+        {manageable && <ConnectionManagement connection={c} onRemoved={onRemoved} />}
         <p className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
-          Credentials are encrypted at rest and never shown again after they are saved. To rotate a
-          secret, reconnect with the new value.
+          Credentials are encrypted at rest (AES-256-GCM) and never shown again after they are
+          saved. CloudLedger only reads from Azure.
         </p>
       </div>
     </>
