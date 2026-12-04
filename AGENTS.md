@@ -1,0 +1,37 @@
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->
+
+# CloudLedger — guidance for contributors and automated reviewers
+
+Start with these documents:
+
+- `docs/PRODUCT_SPECIFICATION.md` — the full product specification.
+- `docs/REQUIREMENTS_TRACEABILITY.md` — requirement → implementation → tests → status.
+- `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, `docs/DATABASE.md` — design and threat model.
+- `docs/PROGRESS.md` — implementation tracker and known gaps.
+
+Ground rules that every change must respect:
+
+1. **Read-only cloud access.** Provider code may only issue `GET` requests (plus the documented
+   `POST` query endpoints of Resource Graph and Cost Management, which are read operations).
+   Nothing may create, modify or delete customer cloud resources.
+2. **Tenant isolation is enforced in the database.** Every public table has RLS and explicit
+   grants (`supabase/migrations`). Application code uses the user-scoped Supabase client;
+   the secret-key client (`src/lib/supabase/admin.ts`) is reserved for the worker,
+   credential storage and demo seeding, and every call site re-validates scope.
+3. **Credentials** are AES-256-GCM encrypted (`src/lib/encryption`) and stored only in
+   `private.cloud_credentials`. Never log, return or persist plaintext secrets.
+4. **Demo isolation.** The public `/demo` runs entirely in the browser on deterministic
+   synthetic fixtures (`src/lib/demo`). It never calls authenticated APIs.
+5. **Never fabricate data.** Missing provider data is shown as unavailable, never as zero.
+   Amounts in different currencies are never summed.
+
+Commands: `pnpm check` (format, lint, types, unit tests), `pnpm test:integration` (requires
+`pnpm db:start`), `pnpm test:e2e`, `pnpm build`.

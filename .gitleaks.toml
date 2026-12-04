@@ -1,0 +1,18 @@
+title = "CloudLedger gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Documented placeholders and well-known local-development defaults"
+regexes = [
+  '''sb_publishable_replace_me''',
+  '''sb_secret_replace_me''',
+  '''REPLACE_WITH_BASE64_32_BYTE_KEY''',
+  '''ci-build-placeholder''',
+  # Deterministic, publicly documented test vectors used by unit tests only.
+  '''TEST_ONLY_[A-Za-z0-9_]+''',
+]
+paths = [
+  '''pnpm-lock\.yaml''',
+]

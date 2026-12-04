@@ -1,0 +1,64 @@
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# testing
+/coverage
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/tests/e2e/.auth/
+
+# next.js
+/.next/
+/out/
+/build
+*.tsbuildinfo
+next-env.d.ts
+
+# misc
+.DS_Store
+*.pem
+*.key
+*.pfx
+*.p12
+Thumbs.db
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# env files — never commit secrets. Only .env.example is tracked.
+.env
+.env.*
+!.env.example
+*.local
+
+# supabase local state
+supabase/.branches
+supabase/.temp
+supabase/.env
+supabase/.env.*
+
+# local Claude / MCP configuration (contains project-specific details)
+.mcp.json
+.claude/settings.local.json
+.claude/*.local.*
+
+# local credential files
+credentials*.json
+*secret*.json
+azure-credentials*
+
+# editor
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# vercel
+.vercel
+.email-outbox/

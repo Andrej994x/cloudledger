@@ -1,0 +1,12 @@
+pnpm-lock.yaml
+.next
+node_modules
+coverage
+playwright-report
+test-results
+src/types/database.ts
+supabase/.temp
+supabase/.branches
+public/screenshots
+*.sql
+docs/PRODUCT_SPECIFICATION.md
