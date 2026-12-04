@@ -65,6 +65,8 @@ jobs:
         run: supabase start
       - name: Lint database schema
         run: supabase db lint --level warning --fail-on warning
+      - name: Database security invariants (pgTAP)
+        run: supabase test db
       - name: Verify generated types are current
         run: |
           supabase gen types typescript --local --schema public > /tmp/database.ts
