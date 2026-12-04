@@ -1,0 +1,660 @@
+"use client";
+
+import { ArrowLeft, ExternalLink, Link2, Lock } from "lucide-react";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { useMemo, useState, type ReactNode } from "react";
+import {
+  FindingStatusBadge,
+  HealthBadge,
+  PriorityBadge,
+  RecommendationStatusBadge,
+  SeverityBadge,
+} from "@/components/shared/badges";
+import { TimeSeriesChart } from "@/components/shared/charts";
+import { CurrencyAmounts } from "@/components/shared/money";
+import { DataUnavailable, EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  SegmentedList,
+  SegmentedTrigger,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@/components/ui/tabs";
+import {
+  useClientMap,
+  useEnvironments,
+  useProjects,
+  useRepoMutation,
+  useRepoQuery,
+  useSubscriptions,
+} from "@/lib/data/hooks";
+import { useCan, useHref } from "@/lib/data/workspace-context";
+import { sanitizeConfig } from "@/lib/domain/config-diff";
+import { denseDailySeries, totalsByCurrency } from "@/lib/domain/costs";
+import { addDays, todayISO } from "@/lib/domain/dates";
+import {
+  formatBytes,
+  formatCurrency,
+  formatDate,
+  formatNumber,
+  relativeTime,
+} from "@/lib/domain/format";
+import { expectsMetrics } from "@/lib/domain/health";
+import { METRIC_META, METRIC_NAMES, RELATIONSHIP_LABELS } from "@/lib/domain/metrics";
+import { CATEGORY_LABELS, portalUrl, typeLabel } from "@/lib/domain/resource-types";
+import type { MetricName, Resource } from "@/lib/domain/types";
+
+const NONE = "__none__";
+
+export function ResourceDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  const href = useHref();
+  const q = useRepoQuery(["resource", id], (r) => r.getResource(id));
+
+  if (q.error) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
+  if (q.isLoading) return <LoadingBlock rows={8} />;
+  if (!q.data)
+    return (
+      <EmptyState
+        title="Resource not found"
+        description="It may belong to a client you don't have access to, or it was removed by retention."
+        action={
+          <Button asChild variant="outline" size="sm">
+            <Link href={href("/inventory")}>Back to inventory</Link>
+          </Button>
+        }
+      />
+    );
+  return <ResourceDetail resource={q.data} />;
+}
+
+function ResourceDetail({ resource: r }: { resource: Resource }) {
+  const href = useHref();
+  const clients = useClientMap();
+  const { data: connections } = useRepoQuery(["connections", r.clientId], (repo) =>
+    repo.listConnections(r.clientId),
+  );
+  const tenant = connections?.find((c) => c.id === r.connectionId)?.externalTenantId;
+  const portal = portalUrl(r.provider, r.externalId, tenant);
+  const client = clients.get(r.clientId);
+
+  return (
+    <>
+      <Button asChild variant="ghost" size="sm" className="mb-2 -ml-2">
+        <Link href={href("/inventory")}>
+          <ArrowLeft aria-hidden /> Inventory
+        </Link>
+      </Button>
+      <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <p className="mb-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+            {client?.name} · {typeLabel(r.providerType, r.kind)}
+          </p>
+          <h1 className="truncate text-xl font-semibold tracking-tight sm:text-2xl">{r.name}</h1>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <HealthBadge state={r.healthState} />
+            <Badge variant="outline">{CATEGORY_LABELS[r.category]}</Badge>
+            {r.status && <Badge variant="muted">{r.status}</Badge>}
+            {r.deletedAt && <Badge variant="danger">Deleted {relativeTime(r.deletedAt)}</Badge>}
+          </div>
+        </div>
+        {portal && (
+          <Button asChild variant="outline" size="sm">
+            <a href={portal} target="_blank" rel="noreferrer">
+              Open in Azure portal <ExternalLink aria-hidden />
+            </a>
+          </Button>
+        )}
+      </div>
+      <Tabs defaultValue="overview">
+        <TabsList className="mb-4">
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="relationships">Relationships</TabsTrigger>
+          <TabsTrigger value="costs">Costs</TabsTrigger>
+          <TabsTrigger value="metrics">Metrics</TabsTrigger>
+          <TabsTrigger value="security">Security & recommendations</TabsTrigger>
+          <TabsTrigger value="changes">Changes</TabsTrigger>
+          <TabsTrigger value="configuration">Configuration</TabsTrigger>
+        </TabsList>
+        <TabsContent value="overview">
+          <Overview resource={r} />
+        </TabsContent>
+        <TabsContent value="relationships">
+          <Relationships resource={r} />
+        </TabsContent>
+        <TabsContent value="costs">
+          <Costs resource={r} />
+        </TabsContent>
+        <TabsContent value="metrics">
+          <Metrics resource={r} />
+        </TabsContent>
+        <TabsContent value="security">
+          <SecurityAndRecs resource={r} />
+        </TabsContent>
+        <TabsContent value="changes">
+          <Changes resource={r} />
+        </TabsContent>
+        <TabsContent value="configuration">
+          <Configuration resource={r} />
+        </TabsContent>
+      </Tabs>
+    </>
+  );
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="mt-0.5 truncate text-sm">{children ?? "—"}</dd>
+    </div>
+  );
+}
+
+function Overview({ resource: r }: { resource: Resource }) {
+  const { data: subs } = useSubscriptions(r.clientId);
+  const sub = subs?.find((s) => s.id === r.subscriptionId);
+  const tags = Object.entries(r.tags);
+  return (
+    <div className="grid gap-5 xl:grid-cols-3">
+      <Card className="xl:col-span-2">
+        <CardHeader>
+          <CardTitle>Details</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <Field label="Subscription">{sub?.displayName}</Field>
+            <Field label="Resource group">
+              <span className="font-mono text-xs">{r.resourceGroup}</span>
+            </Field>
+            <Field label="Region">{r.region}</Field>
+            <Field label="SKU / size">{r.sku}</Field>
+            <Field label="Provider type">
+              <span className="font-mono text-xs">{r.providerType}</span>
+            </Field>
+            <Field label="Kind">{r.kind}</Field>
+            <Field label="First seen">{formatDate(r.firstSeenAt)}</Field>
+            <Field label="Last seen">{relativeTime(r.lastSeenAt)}</Field>
+            <Field label="Last synced">{relativeTime(r.lastSyncedAt)}</Field>
+          </dl>
+          <div className="mt-5">
+            <p className="text-xs text-muted-foreground">Resource ID</p>
+            <p className="mt-0.5 font-mono text-xs break-all">{r.externalId}</p>
+          </div>
+        </CardContent>
+      </Card>
+      <ClassificationCard resource={r} />
+      <Card className="xl:col-span-3">
+        <CardHeader>
+          <div>
+            <CardTitle>Tags</CardTitle>
+            <CardDescription>{tags.length ? `${tags.length} tags` : "No tags"}</CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {tags.length ? (
+            <ul className="flex flex-wrap gap-2">
+              {tags.map(([k, v]) => (
+                <li key={k}>
+                  <Badge variant="outline" className="font-normal">
+                    <span className="text-muted-foreground">{k}</span>
+                    <span aria-hidden>:</span> {v || <em>empty</em>}
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-muted-foreground">This resource has no tags.</p>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function ClassificationCard({ resource: r }: { resource: Resource }) {
+  const can = useCan();
+  const { data: projects = [] } = useProjects(r.clientId);
+  const { data: environments = [] } = useEnvironments();
+  const mutate = useRepoMutation(
+    (repo, patch: { projectId?: string | null; environmentId?: string | null }) =>
+      repo.setResourceClassification(r.id, patch),
+    { success: "Classification updated", invalidate: ["resource", "resources", "facets", "costs"] },
+  );
+  const editable = can("classification.manage") && !r.deletedAt;
+  const source = (s: Resource["projectSource"]) =>
+    s === "manual" ? "set manually" : s === "rule" ? "from a classification rule" : "not assigned";
+
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>Classification</CardTitle>
+          <CardDescription>Business project and environment</CardDescription>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div>
+          <label htmlFor="res-project" className="text-xs text-muted-foreground">
+            Project
+          </label>
+          <Select
+            value={r.projectId ?? NONE}
+            disabled={!editable || mutate.isPending}
+            onValueChange={(v) => mutate.mutate({ projectId: v === NONE ? null : v })}
+          >
+            <SelectTrigger id="res-project" className="mt-1 w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={NONE}>Unassigned</SelectItem>
+              {projects.map((p) => (
+                <SelectItem key={p.id} value={p.id}>
+                  {p.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="mt-1 text-xs text-muted-foreground">{source(r.projectSource)}</p>
+        </div>
+        <div>
+          <label htmlFor="res-env" className="text-xs text-muted-foreground">
+            Environment
+          </label>
+          <Select
+            value={r.environmentId ?? NONE}
+            disabled={!editable || mutate.isPending}
+            onValueChange={(v) => mutate.mutate({ environmentId: v === NONE ? null : v })}
+          >
+            <SelectTrigger id="res-env" className="mt-1 w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={NONE}>Unassigned</SelectItem>
+              {environments.map((e) => (
+                <SelectItem key={e.id} value={e.id}>
+                  {e.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="mt-1 text-xs text-muted-foreground">{source(r.environmentSource)}</p>
+        </div>
+        {!editable && (
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Lock aria-hidden className="size-3" />
+            {r.deletedAt
+              ? "Deleted resources cannot be reclassified."
+              : "Your role cannot change classifications."}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function Relationships({ resource: r }: { resource: Resource }) {
+  const href = useHref();
+  const q = useRepoQuery(["relationships", r.id], (repo) => repo.listRelationshipsFor(r.id));
+  if (q.error) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
+  if (q.isLoading) return <LoadingBlock />;
+  const byId = new Map(q.data!.related.map((x) => [x.id, x]));
+  if (!q.data!.relationships.length)
+    return (
+      <EmptyState
+        icon={Link2}
+        title="No relationships discovered"
+        description="CloudLedger derives relationships from resource configuration (NICs, subnets, private endpoints, hosting plans…)."
+      />
+    );
+  return (
+    <Card>
+      <CardContent className="pt-4">
+        <ul className="divide-y">
+          {q.data!.relationships.map((rel) => {
+            const outgoing = rel.sourceId === r.id;
+            const other = byId.get(outgoing ? rel.targetId : rel.sourceId);
+            return (
+              <li
+                key={rel.id}
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm"
+              >
+                <span className="w-36 shrink-0 text-muted-foreground">
+                  {outgoing
+                    ? RELATIONSHIP_LABELS[rel.type]
+                    : `${RELATIONSHIP_LABELS[rel.type]} (from)`}
+                </span>
+                {other ? (
+                  <Link
+                    href={href(`/inventory/${other.id}`)}
+                    className="font-medium hover:underline"
+                  >
+                    {other.name}
+                  </Link>
+                ) : (
+                  <span className="text-muted-foreground">Unknown resource</span>
+                )}
+                {other && (
+                  <span className="text-xs text-muted-foreground">
+                    {typeLabel(other.providerType, other.kind)}
+                  </span>
+                )}
+                <Badge
+                  variant={rel.origin === "verified" ? "success" : "muted"}
+                  className="ml-auto"
+                >
+                  {rel.origin}
+                </Badge>
+              </li>
+            );
+          })}
+        </ul>
+        <Button asChild variant="link" size="sm" className="mt-2 px-0">
+          <Link href={href(`/map?client=${r.clientId}&focus=${r.id}`)}>
+            View on infrastructure map
+          </Link>
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
+function Costs({ resource: r }: { resource: Resource }) {
+  const to = todayISO();
+  const from = addDays(to, -29);
+  const can = useCan();
+  const q = useRepoQuery(
+    ["resource-costs", r.id, from],
+    (repo) => repo.resourceDailyCosts(r.id, from, to),
+    {
+      enabled: can("costs.view"),
+    },
+  );
+  if (!can("costs.view"))
+    return <DataUnavailable title="Cost data is not available for your role" />;
+  if (q.error) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
+  if (q.isLoading) return <LoadingBlock />;
+  const rows = q.data ?? [];
+  const currencies = [...new Set(rows.map((x) => x.currency))];
+  if (!currencies.length)
+    return (
+      <DataUnavailable
+        title="No cost records for this resource in the last 30 days"
+        reason="Some resources are free, billed at a parent level, or cost data is not yet available."
+      />
+    );
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>Daily cost, last 30 days</CardTitle>
+          <CardDescription>
+            Total <CurrencyAmounts totals={totalsByCurrency(rows)} />
+          </CardDescription>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-6">
+        {currencies.map((c) => (
+          <TimeSeriesChart
+            key={c}
+            kind="bar"
+            data={denseDailySeries(rows, c, from, to).map((p) => ({
+              date: p.date,
+              amount: p.amount,
+            }))}
+            series={[{ key: "amount", label: `Cost (${c})` }]}
+            format={(v) => formatCurrency(v, c)}
+            summary={`Daily cost of ${r.name} in ${c} over the last 30 days.`}
+            height={220}
+          />
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
+function formatMetric(metric: MetricName, v: number): string {
+  const unit = METRIC_META[metric].unit;
+  if (unit === "percent") return `${formatNumber(v)}%`;
+  if (unit === "ms") return `${formatNumber(v, { maximumFractionDigits: 0 })} ms`;
+  if (unit === "bytes") return formatBytes(v);
+  return formatNumber(v, { maximumFractionDigits: 0 });
+}
+
+function Metrics({ resource: r }: { resource: Resource }) {
+  const [granularity, setGranularity] = useState<"PT1H" | "P1D">("PT1H");
+  const q = useRepoQuery(["metrics", r.id, granularity], (repo) => {
+    const now = Date.now();
+    const days = granularity === "PT1H" ? 2 : 30;
+    return repo.getMetrics({
+      resourceId: r.id,
+      metrics: METRIC_NAMES,
+      granularity,
+      from: new Date(now - days * 86_400_000).toISOString(),
+      to: new Date(now).toISOString(),
+    });
+  });
+  const byMetric = useMemo(() => {
+    const m = new Map<MetricName, { date: string; value: number }[]>();
+    for (const p of q.data ?? []) {
+      const list = m.get(p.metric) ?? [];
+      list.push({ date: p.t, value: p.value });
+      m.set(p.metric, list);
+    }
+    for (const list of m.values()) list.sort((a, b) => a.date.localeCompare(b.date));
+    return m;
+  }, [q.data]);
+
+  if (q.error) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
+  return (
+    <div className="space-y-4">
+      <Tabs value={granularity} onValueChange={(v) => setGranularity(v as "PT1H" | "P1D")}>
+        <SegmentedList aria-label="Time range">
+          <SegmentedTrigger value="PT1H">48 hours (hourly)</SegmentedTrigger>
+          <SegmentedTrigger value="P1D">30 days (daily)</SegmentedTrigger>
+        </SegmentedList>
+      </Tabs>
+      {q.isLoading ? (
+        <LoadingBlock />
+      ) : byMetric.size === 0 ? (
+        <DataUnavailable
+          title="No metrics available"
+          reason={
+            expectsMetrics(r)
+              ? "Azure Monitor returned no data points for this resource in the selected range."
+              : "This resource type or state does not emit platform metrics (for example stopped VMs or consumption plans)."
+          }
+        />
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {[...byMetric.entries()].map(([metric, points]) => (
+            <Card key={metric}>
+              <CardHeader className="pb-1">
+                <CardTitle>{METRIC_META[metric].label}</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <TimeSeriesChart
+                  kind="line"
+                  height={180}
+                  data={points.map((p) => ({
+                    date: granularity === "PT1H" ? p.date.slice(11, 16) : p.date.slice(0, 10),
+                    value: p.value,
+                  }))}
+                  series={[{ key: "value", label: METRIC_META[metric].label }]}
+                  format={(v) => formatMetric(metric, v)}
+                  summary={`${METRIC_META[metric].label} for ${r.name}. Latest ${formatMetric(metric, points.at(-1)!.value)}.`}
+                />
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SecurityAndRecs({ resource: r }: { resource: Resource }) {
+  const href = useHref();
+  const can = useCan();
+  const findings = useRepoQuery(
+    ["findings", "resource", r.id],
+    (repo) => repo.listFindings({ resourceId: r.id }),
+    {
+      enabled: can("security.view"),
+    },
+  );
+  const recs = useRepoQuery(["recommendations", "resource", r.id], (repo) =>
+    repo.listRecommendations({ resourceId: r.id }),
+  );
+  return (
+    <div className="grid gap-5 xl:grid-cols-2">
+      <Card>
+        <CardHeader>
+          <CardTitle>Security findings</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {!can("security.view") ? (
+            <DataUnavailable title="Security data is not available for your role" />
+          ) : findings.isLoading ? (
+            <LoadingBlock rows={3} />
+          ) : !findings.data?.length ? (
+            <p className="text-sm text-muted-foreground">No findings for this resource.</p>
+          ) : (
+            <ul className="divide-y">
+              {findings.data.map((f) => (
+                <li key={f.id} className="flex items-start gap-3 py-2.5">
+                  <SeverityBadge severity={f.severity} className="mt-0.5" />
+                  <Link
+                    href={href(`/security?finding=${f.id}`)}
+                    className="min-w-0 flex-1 text-sm hover:underline"
+                  >
+                    {f.title}
+                  </Link>
+                  <FindingStatusBadge status={f.status} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>Recommendations</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {recs.isLoading ? (
+            <LoadingBlock rows={3} />
+          ) : !recs.data?.length ? (
+            <p className="text-sm text-muted-foreground">No recommendations for this resource.</p>
+          ) : (
+            <ul className="divide-y">
+              {recs.data.map((x) => (
+                <li key={x.id} className="flex items-start gap-3 py-2.5">
+                  <PriorityBadge priority={x.priority} />
+                  <Link
+                    href={href(`/recommendations?recommendation=${x.id}`)}
+                    className="min-w-0 flex-1 text-sm hover:underline"
+                  >
+                    {x.title}
+                    {x.estimatedMonthlySavings != null && x.savingsCurrency && (
+                      <span className="ml-1 text-xs text-success">
+                        save ~{formatCurrency(x.estimatedMonthlySavings, x.savingsCurrency)}/mo
+                      </span>
+                    )}
+                  </Link>
+                  <RecommendationStatusBadge status={x.status} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function Changes({ resource: r }: { resource: Resource }) {
+  const q = useRepoQuery(["changes", "resource", r.id], (repo) =>
+    repo.listChanges({ resourceId: r.id, pageSize: 100 }),
+  );
+  if (q.error) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
+  if (q.isLoading) return <LoadingBlock />;
+  if (!q.data?.rows.length) return <EmptyState title="No changes recorded for this resource" />;
+  return (
+    <Card>
+      <CardContent className="pt-4">
+        <ol className="relative space-y-5 border-l pl-5">
+          {q.data.rows.map((c) => (
+            <li key={c.id}>
+              <span
+                aria-hidden
+                className="absolute -left-1.5 mt-1.5 size-3 rounded-full border-2 border-card bg-primary"
+              />
+              <p className="text-sm font-medium">{c.summary}</p>
+              <p className="text-xs text-muted-foreground">
+                {formatDate(c.detectedAt)} · {c.actor ?? "Unknown actor"} ·{" "}
+                {c.source.replace("_", " ")}
+              </p>
+              {c.diff.length > 0 && (
+                <ul className="mt-2 space-y-1 font-mono text-xs">
+                  {c.diff.slice(0, 8).map((d) => (
+                    <li key={d.path} className="break-all">
+                      <span className="text-muted-foreground">{d.path}:</span>{" "}
+                      <span className="text-danger line-through">{JSON.stringify(d.before)}</span> →{" "}
+                      <span className="text-success">{JSON.stringify(d.after)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
+          ))}
+        </ol>
+      </CardContent>
+    </Card>
+  );
+}
+
+function Configuration({ resource: r }: { resource: Resource }) {
+  const q = useRepoQuery(["resource", "full", r.id], async (repo) => {
+    const page = await repo.listResources({
+      ids: [r.id],
+      withProperties: true,
+      includeDeleted: true,
+    });
+    return page.rows[0] ?? null;
+  });
+  if (q.error) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
+  if (q.isLoading) return <LoadingBlock />;
+  const props = q.data?.properties ?? {};
+  if (!Object.keys(props).length) return <DataUnavailable title="No configuration captured" />;
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>Configuration snapshot</CardTitle>
+          <CardDescription>
+            Read-only properties from the provider. Values whose keys look like secrets are
+            redacted.
+          </CardDescription>
+        </div>
+      </CardHeader>
+      <CardContent>
+        <pre className="max-h-[32rem] overflow-auto rounded-md bg-muted p-4 font-mono text-xs leading-relaxed">
+          {JSON.stringify(sanitizeConfig(props), null, 2)}
+        </pre>
+      </CardContent>
+    </Card>
+  );
+}
