@@ -116,4 +116,82 @@ describe("connection management authorization", () => {
     });
     expect(error).not.toBeNull();
   });
+
+  describe("monitored subscriptions", () => {
+    const setSelected = (u: TestUser, id: string, selected: boolean) =>
+      u.client
+        .from("cloud_subscriptions")
+        .update({ is_selected: selected })
+        .eq("id", id)
+        .select("id, is_selected");
+
+    it("members with connections.manage can exclude and re-include a subscription", async () => {
+      const off = await setSelected(owner, a.subscriptionId, false);
+      expect(off.error).toBeNull();
+      expect(off.data).toEqual([{ id: a.subscriptionId, is_selected: false }]);
+      const on = await setSelected(owner, a.subscriptionId, true);
+      expect(on.data).toEqual([{ id: a.subscriptionId, is_selected: true }]);
+
+      // The database records both changes in the audit log, attributed to the member.
+      const { data: audit } = await admin()
+        .from("audit_logs")
+        .select("actor_id, target_id, client_id, metadata")
+        .eq("organization_id", orgId)
+        .eq("action", "connection.subscriptions_selected")
+        .order("created_at");
+      expect(audit).toHaveLength(2);
+      expect(audit!.map((e) => (e.metadata as { selected: boolean }).selected)).toEqual([
+        false,
+        true,
+      ]);
+      expect(
+        audit!.every(
+          (e) =>
+            e.actor_id === owner.id && e.target_id === a.connectionId && e.client_id === a.clientId,
+        ),
+      ).toBe(true);
+    });
+
+    it("changes made without a user session (worker) are not audited as member actions", async () => {
+      await admin()
+        .from("cloud_subscriptions")
+        .update({ is_selected: false })
+        .eq("id", b.subscriptionId);
+      await admin()
+        .from("cloud_subscriptions")
+        .update({ is_selected: true })
+        .eq("id", b.subscriptionId);
+      const { count } = await admin()
+        .from("audit_logs")
+        .select("id", { count: "exact", head: true })
+        .eq("organization_id", orgId)
+        .eq("action", "connection.subscriptions_selected")
+        .eq("client_id", b.clientId);
+      expect(count).toBe(0);
+    });
+
+    it("viewers, outsiders and admins of other clients change nothing", async () => {
+      for (const [user, id] of [
+        [viewer, a.subscriptionId],
+        [outsider, a.subscriptionId],
+        [restrictedAdmin, b.subscriptionId],
+      ] as const) {
+        const { data } = await setSelected(user, id, false);
+        expect(data ?? []).toEqual([]);
+      }
+      const { data } = await admin()
+        .from("cloud_subscriptions")
+        .select("is_selected")
+        .in("id", [a.subscriptionId, b.subscriptionId]);
+      expect(data!.every((r) => r.is_selected)).toBe(true);
+    });
+
+    it("only is_selected is writable", async () => {
+      const { error } = await owner.client
+        .from("cloud_subscriptions")
+        .update({ display_name: "Renamed" })
+        .eq("id", a.subscriptionId);
+      expect(error).not.toBeNull();
+    });
+  });
 });

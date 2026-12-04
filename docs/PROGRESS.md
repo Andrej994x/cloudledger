@@ -20,11 +20,11 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   application shell and all feature pages for `/demo` and `/app`, auth, onboarding, settings
   (#3); Azure read-only provider, credential vault, sync engine and worker (#4); connection
   wizard and credential lifecycle (#5); landing page, SEO, screenshots (#6); E2E coverage and
-  responsive fixes (#7).
-- **Test totals:** 215 unit, 14 component, 8 pgTAP, 110 integration, 16 E2E — all passing
+  responsive fixes (#7); V1.0 documentation set (#8); subscription selection (#9).
+- **Test totals:** 216 unit, 14 component, 8 pgTAP, 115 integration, 16 E2E — all passing
   locally and in CI.
 - **Evidence:** [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).
-- **Next:** subscription selection in the connection UI; live Azure validation with a
+- **Next:** live Azure validation with a
   dedicated test tenant (requires credentials and approval); see
   [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md).
 

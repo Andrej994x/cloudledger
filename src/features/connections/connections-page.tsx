@@ -19,6 +19,7 @@ import { DataTable } from "@/components/shared/data-table";
 import { PageHeader } from "@/components/shared/page-header";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
@@ -46,6 +47,7 @@ import {
   type Capability,
   type CapabilityState,
   type Connection,
+  type Subscription,
   type SyncJob,
 } from "@/lib/domain/types";
 
@@ -403,14 +405,26 @@ function ConnectionDetail({
         </section>
         <section>
           <h3 className="mb-2 font-medium">Subscriptions ({mine.length})</h3>
+          {manageable && mine.length > 0 && (
+            <p className="mb-2 text-xs text-muted-foreground">
+              Only monitored subscriptions are synchronized. Excluding one keeps its existing data
+              but stops updating it.
+            </p>
+          )}
           <ul className="grid gap-1.5">
-            {mine.map((s) => (
-              <li key={s.id} className="flex flex-wrap items-center gap-2">
-                <span className="font-medium">{s.displayName}</span>
-                <code className="text-xs text-muted-foreground">{s.externalId}</code>
-                {!s.isSelected && <Badge variant="muted">Excluded</Badge>}
-              </li>
-            ))}
+            {mine.map((s) =>
+              manageable ? (
+                <SubscriptionToggle key={s.id} subscription={s} />
+              ) : (
+                <li key={s.id} className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 font-medium">{s.displayName}</span>
+                  {!s.isSelected && <Badge variant="muted">Excluded</Badge>}
+                  <code className="min-w-0 truncate text-xs text-muted-foreground">
+                    {s.externalId}
+                  </code>
+                </li>
+              ),
+            )}
           </ul>
         </section>
         {manageable && <ConnectionManagement connection={c} onRemoved={onRemoved} />}
@@ -420,6 +434,35 @@ function ConnectionDetail({
         </p>
       </div>
     </>
+  );
+}
+
+function SubscriptionToggle({ subscription: s }: { subscription: Subscription }) {
+  const id = `sub-${s.id}`;
+  const toggle = useRepoMutation(
+    (r, selected: boolean) => r.setSubscriptionSelected(s.id, selected),
+    {
+      success: (_, selected) =>
+        selected ? `${s.displayName} will be synchronized` : `${s.displayName} excluded`,
+      invalidate: ["subscriptions"],
+    },
+  );
+  return (
+    <li className="flex min-w-0 items-center gap-2">
+      <Checkbox
+        id={id}
+        checked={s.isSelected}
+        disabled={toggle.isPending}
+        onCheckedChange={(v) => toggle.mutate(v === true)}
+      />
+      <label htmlFor={id} className="shrink-0 font-medium">
+        {s.displayName}
+      </label>
+      {!s.isSelected && <Badge variant="muted">Excluded</Badge>}
+      <code className="min-w-0 truncate text-xs text-muted-foreground" title={s.externalId}>
+        {s.externalId}
+      </code>
+    </li>
   );
 }
 

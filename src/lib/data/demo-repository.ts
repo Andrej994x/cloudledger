@@ -593,6 +593,9 @@ export class DemoRepository implements EstateRepository {
   async requestSync(): Promise<string> {
     throw new DemoActionUnavailableError("Starting a synchronization");
   }
+  async setSubscriptionSelected(): Promise<void> {
+    throw new DemoActionUnavailableError("Changing monitored subscriptions");
+  }
 
   // ------------------------------------------------------------------ governance & classification
   async listPolicies() {

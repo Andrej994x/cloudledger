@@ -357,6 +357,46 @@ describe("sync engine", () => {
     expect(advisor!.every((r) => r.status === "open")).toBe(true);
   });
 
+  it("skips an excluded subscription and keeps its existing data", async () => {
+    const excluded = spec.subscriptions[1]!.externalId.toLowerCase();
+    const { data: sub } = await db
+      .from("cloud_subscriptions")
+      .update({ is_selected: false })
+      .eq("connection_id", connectionId)
+      .ilike("external_id", excluded)
+      .select("id")
+      .single();
+    const liveIn = async () => {
+      const { count } = await db
+        .from("resources")
+        .select("id", { count: "exact", head: true })
+        .eq("subscription_id", sub!.id)
+        .is("deleted_at", null);
+      return count;
+    };
+    const before = await liveIn();
+    expect(before).toBeGreaterThan(0);
+
+    const queried: string[][] = [];
+    const original = reader.resourceGraph.bind(reader);
+    reader.resourceGraph = (query, subs) => {
+      queried.push([...subs]);
+      return original(query, subs);
+    };
+    try {
+      const { outcome } = await sync();
+      expect(outcome.status, JSON.stringify(outcome.capabilityResults)).toBe("succeeded");
+      expect(outcome.stats.subscriptions).toBe(spec.subscriptions.length - 1);
+    } finally {
+      reader.resourceGraph = original;
+      await db.from("cloud_subscriptions").update({ is_selected: true }).eq("id", sub!.id);
+    }
+    expect(queried.length).toBeGreaterThan(0);
+    expect(queried.flat().map((s) => s.toLowerCase())).not.toContain(excluded);
+    // Not queried means not reconciled: nothing is reported as deleted.
+    expect(await liveIn()).toBe(before);
+  });
+
   it("never writes into another organization", async () => {
     for (const table of [
       "resources",

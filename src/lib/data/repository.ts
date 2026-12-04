@@ -275,6 +275,8 @@ export interface EstateRepository {
   // synchronization
   listSyncJobs(query: SyncJobQuery): Promise<SyncJob[]>;
   requestSync(connectionId: string): Promise<string>;
+  /** Includes or excludes a subscription from synchronization (`connections.manage`). */
+  setSubscriptionSelected(subscriptionId: string, selected: boolean): Promise<void>;
 
   // governance & classification
   listPolicies(): Promise<GovernancePolicy[]>;

@@ -76,6 +76,9 @@ For each role sign in as a member and check what is visible and editable (matrix
   audit log shows created → deleted; no credential stored.
 - ☐ Server logs during submission contain no secret.
 - ☐ Consent option disabled when `AZURE_MULTITENANT_*` is not set.
+- ☐ Connection details on a real connection: clearing a subscription shows "Excluded", survives
+  a reload and adds `connection.subscriptions_selected` to the audit log. Viewers and demo
+  connections show the list read-only.
 
 Live Azure steps: [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan).
 
