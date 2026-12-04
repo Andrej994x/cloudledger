@@ -166,19 +166,18 @@ export async function seedEstate(
       .select("id")
       .single(),
   );
-  await one(
-    db.from("cost_records").insert({
-      organization_id: orgId,
-      client_id: client.id,
-      subscription_id: subscription.id,
-      resource_id: resource.id,
-      usage_date: new Date().toISOString().slice(0, 10),
-      service_name: "Azure App Service",
-      cost: 42.5,
-      currency: "EUR",
-      dedupe_key: randomUUID(),
-    }),
-  );
+  const costInsert = await db.from("cost_records").insert({
+    organization_id: orgId,
+    client_id: client.id,
+    subscription_id: subscription.id,
+    resource_id: resource.id,
+    usage_date: new Date().toISOString().slice(0, 10),
+    service_name: "Azure App Service",
+    cost: 42.5,
+    currency: "EUR",
+    dedupe_key: randomUUID(),
+  });
+  if (costInsert.error) throw costInsert.error;
   const finding = await one(
     db
       .from("security_findings")
