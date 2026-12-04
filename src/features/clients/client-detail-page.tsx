@@ -1,0 +1,466 @@
+"use client";
+
+import {
+  Archive,
+  ArchiveRestore,
+  ExternalLink,
+  FolderKanban,
+  Globe,
+  LayoutDashboard,
+  Mail,
+  Pencil,
+  Phone,
+  Plus,
+  User,
+} from "lucide-react";
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
+import { useState } from "react";
+import { ConnectionStatusBadge } from "@/components/shared/badges";
+import { TimeSeriesChart } from "@/components/shared/charts";
+import { DataTable } from "@/components/shared/data-table";
+import { CurrencyAmounts } from "@/components/shared/money";
+import { PageHeader } from "@/components/shared/page-header";
+import { StatTile } from "@/components/shared/stat-tile";
+import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  useClients,
+  useConnections,
+  useProjects,
+  useRepoMutation,
+  useRepoQuery,
+  useSubscriptions,
+} from "@/lib/data/hooks";
+import { useScope } from "@/lib/data/scope-context";
+import { useCan, useHref } from "@/lib/data/workspace-context";
+import { denseDailySeries, totalsByCurrency } from "@/lib/domain/costs";
+import { addDays, todayISO } from "@/lib/domain/dates";
+import { formatCurrency, formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
+import type { Client, Project, Subscription } from "@/lib/domain/types";
+import { ProjectDialog } from "@/features/projects/project-dialog";
+import { ClientDialog } from "./client-dialog";
+import { useClientStats } from "./client-stats";
+
+export function ClientDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  const clients = useClients({ includeArchived: true });
+  const client = clients.data?.find((c) => c.id === id);
+  if (clients.error)
+    return <ErrorState error={clients.error} onRetry={() => void clients.refetch()} />;
+  if (clients.isLoading) return <LoadingBlock rows={8} />;
+  if (!client)
+    return (
+      <EmptyState
+        title="Client not found"
+        description="It may have been removed, or you may not have access to it."
+      />
+    );
+  return <ClientDetail client={client} />;
+}
+
+function ClientDetail({ client: c }: { client: Client }) {
+  const can = useCan();
+  const href = useHref();
+  const router = useRouter();
+  const { setClientId } = useScope();
+  const [editing, setEditing] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  const stats = useClientStats([c]);
+  const s = stats.data?.get(c.id);
+  const archive = useRepoMutation((r, archived: boolean) => r.archiveClient(c.id, archived), {
+    success: (_r, archived) => (archived ? "Client archived" : "Client restored"),
+    invalidate: ["clients"],
+    onSuccess: () => setArchiving(false),
+  });
+
+  return (
+    <>
+      <PageHeader
+        scoped={false}
+        title={c.name}
+        description={c.description ?? c.industry ?? undefined}
+        actions={
+          <>
+            {!c.archivedAt && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setClientId(c.id);
+                  router.push(href("/"));
+                }}
+              >
+                <LayoutDashboard aria-hidden /> Open dashboard
+              </Button>
+            )}
+            {can("clients.manage") && (
+              <>
+                <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
+                  <Pencil aria-hidden /> Edit
+                </Button>
+                {c.archivedAt ? (
+                  <Button size="sm" variant="outline" onClick={() => archive.mutate(false)}>
+                    <ArchiveRestore aria-hidden /> Restore
+                  </Button>
+                ) : (
+                  <Button size="sm" variant="outline" onClick={() => setArchiving(true)}>
+                    <Archive aria-hidden /> Archive
+                  </Button>
+                )}
+              </>
+            )}
+          </>
+        }
+      />
+      {c.archivedAt && (
+        <p className="mb-4 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+          Archived {formatDate(c.archivedAt)}. Data is kept but the client is hidden from scopes and
+          lists.
+        </p>
+      )}
+      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatTile
+          label="Spend this month"
+          value={s ? <CurrencyAmounts totals={s.monthToDate} empty="No cost data" /> : "…"}
+          href={href("/costs")}
+        />
+        <StatTile
+          label="Resources"
+          value={s ? formatNumber(s.resources) : "…"}
+          href={href("/inventory")}
+        />
+        <StatTile
+          label="Open findings"
+          value={s ? formatNumber(s.openFindings) : "…"}
+          hint={s ? `${s.criticalFindings} critical or high` : undefined}
+          tone={s && s.criticalFindings > 0 ? "danger" : "default"}
+        />
+        <StatTile
+          label="Open recommendations"
+          value={s ? formatNumber(s.openRecommendations) : "…"}
+        />
+      </div>
+      <Tabs defaultValue="overview">
+        <TabsList>
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="cloud">Connections &amp; subscriptions</TabsTrigger>
+          <TabsTrigger value="projects">Projects</TabsTrigger>
+        </TabsList>
+        <TabsContent value="overview" className="mt-4 grid gap-4 lg:grid-cols-3">
+          <SpendCard clientId={c.id} />
+          <ContactCard client={c} />
+        </TabsContent>
+        <TabsContent value="cloud" className="mt-4">
+          <CloudCard clientId={c.id} />
+        </TabsContent>
+        <TabsContent value="projects" className="mt-4">
+          <ProjectsCard clientId={c.id} />
+        </TabsContent>
+      </Tabs>
+      {editing && <ClientDialog client={c} onClose={() => setEditing(false)} />}
+      <AlertDialog open={archiving} onOpenChange={setArchiving}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Archive {c.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The client is hidden from lists and the client switcher. Its data, connections and
+              history are kept, and you can restore it later.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => archive.mutate(true)}>
+              Archive client
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}
+
+function SpendCard({ clientId }: { clientId: string }) {
+  const to = todayISO();
+  const from = addDays(to, -29);
+  const q = useRepoQuery(["costs", "client-daily", clientId, from, to], (r) =>
+    r.costSummary({ from, to, groupBy: "day", clientId }),
+  );
+  const totals = totalsByCurrency(q.data ?? []);
+  const currencies = Object.keys(totals).sort((a, b) => totals[b]! - totals[a]!);
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader>
+        <div>
+          <CardTitle>Daily spend, last 30 days</CardTitle>
+          <CardDescription>Each currency is charted separately</CardDescription>
+        </div>
+      </CardHeader>
+      <CardContent className="grid gap-6">
+        {q.isLoading ? (
+          <LoadingBlock rows={4} />
+        ) : currencies.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No cost data has been collected for this client yet.
+          </p>
+        ) : (
+          currencies.map((cur) => (
+            <div key={cur}>
+              <p className="mb-2 text-sm text-muted-foreground">
+                {cur} · {formatCurrency(totals[cur]!, cur)} in 30 days
+              </p>
+              <TimeSeriesChart
+                kind="bar"
+                height={180}
+                data={denseDailySeries(q.data ?? [], cur, from, to).map((p) => ({
+                  date: p.date,
+                  amount: p.amount,
+                }))}
+                series={[{ key: "amount", label: `Spend (${cur})` }]}
+                format={(v) => formatCurrency(v, cur)}
+                summary={`Daily ${cur} spend from ${from} to ${to}, totalling ${formatCurrency(totals[cur]!, cur)}.`}
+              />
+            </div>
+          ))
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function ContactCard({ client: c }: { client: Client }) {
+  const rows = [
+    { icon: User, label: "Contact", value: c.contactName },
+    {
+      icon: Mail,
+      label: "Email",
+      value: c.contactEmail && <a href={`mailto:${c.contactEmail}`}>{c.contactEmail}</a>,
+    },
+    { icon: Phone, label: "Phone", value: c.contactPhone },
+    {
+      icon: Globe,
+      label: "Website",
+      value: c.website && (
+        <a
+          href={c.website}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1"
+        >
+          {c.website.replace(/^https?:\/\//, "")} <ExternalLink aria-hidden className="size-3" />
+        </a>
+      ),
+    },
+  ];
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Details</CardTitle>
+      </CardHeader>
+      <CardContent className="grid gap-4 text-sm">
+        <dl className="grid gap-2.5">
+          {rows.map(({ icon: Icon, label, value }) => (
+            <div key={label} className="flex items-start gap-2">
+              <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              <dt className="sr-only">{label}</dt>
+              <dd className="min-w-0 break-words [&_a]:text-primary [&_a]:underline-offset-2 hover:[&_a]:underline">
+                {value || <span className="text-muted-foreground">No {label.toLowerCase()}</span>}
+              </dd>
+            </div>
+          ))}
+        </dl>
+        {c.tags.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {c.tags.map((t) => (
+              <Badge key={t} variant="outline">
+                {t}
+              </Badge>
+            ))}
+          </div>
+        )}
+        {c.notes && (
+          <div>
+            <p className="mb-1 text-xs font-medium text-muted-foreground">Notes</p>
+            <p className="whitespace-pre-wrap">{c.notes}</p>
+          </div>
+        )}
+        <p className="text-xs text-muted-foreground">Client since {formatDate(c.createdAt)}</p>
+      </CardContent>
+    </Card>
+  );
+}
+
+function CloudCard({ clientId }: { clientId: string }) {
+  const href = useHref();
+  const connections = useConnections(clientId);
+  const subs = useSubscriptions(clientId);
+  const connName = new Map((connections.data ?? []).map((c) => [c.id, c.displayName]));
+  return (
+    <div className="grid gap-4">
+      <Card>
+        <CardHeader>
+          <CardTitle>Connections</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {connections.isLoading ? (
+            <LoadingBlock rows={2} />
+          ) : !connections.data?.length ? (
+            <p className="text-sm text-muted-foreground">
+              No cloud connections yet.{" "}
+              <Link
+                className="text-primary underline-offset-2 hover:underline"
+                href={href("/connections")}
+              >
+                Connect Azure
+              </Link>
+            </p>
+          ) : (
+            <ul className="divide-y">
+              {connections.data.map((c) => (
+                <li
+                  key={c.id}
+                  className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm"
+                >
+                  <Link
+                    href={href(`/connections?connection=${c.id}`)}
+                    className="font-medium hover:underline"
+                  >
+                    {c.displayName}
+                  </Link>
+                  <ConnectionStatusBadge status={c.status} />
+                  {c.isSynthetic && <Badge variant="muted">Synthetic</Badge>}
+                  <span className="text-muted-foreground">
+                    Last successful sync {relativeTime(c.lastSuccessfulSyncAt)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>Subscriptions</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <DataTable<Subscription>
+            data={subs.data ?? []}
+            isLoading={subs.isLoading}
+            dense
+            getRowId={(s) => s.id}
+            empty="No subscriptions discovered yet."
+            columns={[
+              { accessorKey: "displayName", header: "Name" },
+              {
+                accessorKey: "externalId",
+                header: "Subscription ID",
+                cell: ({ getValue }) => <code className="text-xs">{String(getValue())}</code>,
+              },
+              {
+                id: "connection",
+                header: "Connection",
+                accessorFn: (s) => connName.get(s.connectionId) ?? "—",
+              },
+              { accessorKey: "state", header: "State", cell: ({ getValue }) => getValue() ?? "—" },
+              {
+                accessorKey: "isSelected",
+                header: "Synced",
+                cell: ({ getValue }) => (getValue() ? "Yes" : "Excluded"),
+              },
+              {
+                accessorKey: "lastSyncAt",
+                header: "Last sync",
+                cell: ({ getValue }) => relativeTime(getValue() as string | null),
+              },
+            ]}
+          />
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function ProjectsCard({ clientId }: { clientId: string }) {
+  const can = useCan();
+  const href = useHref();
+  const projects = useProjects(clientId);
+  const [editing, setEditing] = useState<Project | "new" | null>(null);
+  return (
+    <Card>
+      <CardHeader className="flex-row items-center justify-between">
+        <div>
+          <CardTitle>Projects</CardTitle>
+          <CardDescription>
+            Manage classification rules on the{" "}
+            <Link href={href("/projects")} className="text-primary hover:underline">
+              Projects &amp; Environments
+            </Link>{" "}
+            page
+          </CardDescription>
+        </div>
+        {can("projects.manage") && (
+          <Button size="sm" variant="outline" onClick={() => setEditing("new")}>
+            <Plus aria-hidden /> New project
+          </Button>
+        )}
+      </CardHeader>
+      <CardContent>
+        {projects.isLoading ? (
+          <LoadingBlock rows={3} />
+        ) : !projects.data?.length ? (
+          <EmptyState icon={FolderKanban} title="No projects for this client" />
+        ) : (
+          <ul className="divide-y">
+            {projects.data.map((p) => (
+              <li key={p.id} className="flex items-center gap-3 py-2.5 text-sm">
+                <span
+                  aria-hidden
+                  className="size-2.5 rounded-full"
+                  style={{ background: p.color }}
+                />
+                <div className="min-w-0 flex-1">
+                  <Link
+                    href={href(`/inventory?project=${p.id}`)}
+                    className="font-medium hover:underline"
+                  >
+                    {p.name}
+                  </Link>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {[p.ownerName && `Owner: ${p.ownerName}`, p.description]
+                      .filter(Boolean)
+                      .join(" · ") || "No description"}
+                  </p>
+                </div>
+                {can("projects.manage") && (
+                  <Button size="sm" variant="ghost" onClick={() => setEditing(p)}>
+                    Edit
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+      {editing && (
+        <ProjectDialog
+          project={editing === "new" ? null : editing}
+          clientId={clientId}
+          onClose={() => setEditing(null)}
+        />
+      )}
+    </Card>
+  );
+}

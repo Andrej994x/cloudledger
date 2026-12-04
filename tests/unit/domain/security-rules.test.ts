@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  combinePosture,
   evaluateResources,
   findingDedupeKey,
   getPath,
   postureScore,
+  postureStats,
   reconcileFindings,
   ruleById,
   SECURITY_RULES,
@@ -242,5 +244,20 @@ describe("postureScore", () => {
   it("is null when nothing could be assessed", () => {
     expect(postureScore([mk("low", "unknown")]).score).toBeNull();
     expect(postureScore([]).score).toBeNull();
+  });
+
+  it("persisted totals reproduce the score and combine across connections", () => {
+    const a = [mk("critical", "fail"), mk("low", "pass"), mk("low", "unknown")];
+    const b = [mk("low", "fail"), mk("critical", "pass"), mk("low", "not_applicable")];
+    expect(combinePosture([postureStats(a)])).toEqual(postureScore(a));
+    expect(combinePosture([postureStats(a), postureStats(b)])).toEqual(postureScore([...a, ...b]));
+    expect(combinePosture([{}]).score).toBeNull();
+  });
+
+  it("credits findings accepted after the sync as passed", () => {
+    const evals = [mk("critical", "fail"), mk("critical", "pass")];
+    expect(combinePosture([postureStats(evals)]).score).toBe(50);
+    const credited = combinePosture([postureStats(evals)], [{ severity: "critical" }]);
+    expect(credited).toMatchObject({ score: 100, failed: 0, passed: 2 });
   });
 });

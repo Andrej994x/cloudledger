@@ -1,0 +1,171 @@
+"use client";
+
+import { Archive, Building2, Cable, Plus, Server, ShieldAlert } from "lucide-react";
+import Link from "next/link";
+import { useState } from "react";
+import { CurrencyAmounts } from "@/components/shared/money";
+import { PageHeader } from "@/components/shared/page-header";
+import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Switch } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import { useClients } from "@/lib/data/hooks";
+import { useCan, useHref } from "@/lib/data/workspace-context";
+import { formatNumber, pluralize } from "@/lib/domain/format";
+import type { Client } from "@/lib/domain/types";
+import { ClientDialog } from "./client-dialog";
+import { useClientStats, type ClientStats } from "./client-stats";
+
+export function ClientsPage() {
+  const can = useCan();
+  const href = useHref();
+  const [showArchived, setShowArchived] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const clients = useClients({ includeArchived: showArchived });
+  const stats = useClientStats(clients.data);
+  const list = clients.data ?? [];
+
+  return (
+    <>
+      <PageHeader
+        scoped={false}
+        title="Clients"
+        description="Every customer or business unit you manage, with its connections, spend and open risk."
+        actions={
+          <>
+            <div className="flex items-center gap-2">
+              <Switch id="show-archived" checked={showArchived} onCheckedChange={setShowArchived} />
+              <Label htmlFor="show-archived" className="text-sm font-normal">
+                Show archived
+              </Label>
+            </div>
+            {can("clients.manage") && (
+              <Button size="sm" onClick={() => setCreating(true)}>
+                <Plus aria-hidden /> New client
+              </Button>
+            )}
+          </>
+        }
+      />
+      {clients.error ? (
+        <ErrorState error={clients.error} onRetry={() => void clients.refetch()} />
+      ) : clients.isLoading ? (
+        <LoadingBlock rows={6} />
+      ) : list.length === 0 ? (
+        <EmptyState
+          icon={Building2}
+          title="No clients yet"
+          description="Add a client, then connect its Azure tenant to start building the inventory."
+          action={
+            can("clients.manage") && (
+              <Button size="sm" onClick={() => setCreating(true)}>
+                Add client
+              </Button>
+            )
+          }
+        />
+      ) : (
+        <ul className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
+          {list.map((c) => (
+            <li key={c.id}>
+              <ClientCard
+                client={c}
+                stats={stats.data?.get(c.id)}
+                loading={stats.isLoading}
+                href={href(`/clients/${c.id}`)}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+      {creating && <ClientDialog client={null} onClose={() => setCreating(false)} />}
+    </>
+  );
+}
+
+function ClientCard({
+  client: c,
+  stats,
+  loading,
+  href,
+}: {
+  client: Client;
+  stats?: ClientStats;
+  loading: boolean;
+  href: string;
+}) {
+  return (
+    <Link href={href} className="group block h-full rounded-xl outline-none">
+      <Card className="h-full p-5 transition-colors group-hover:border-primary/40 group-focus-visible:ring-2 group-focus-visible:ring-ring">
+        <div className="flex items-start gap-3">
+          <span
+            aria-hidden
+            className="mt-1 size-3 shrink-0 rounded-full"
+            style={{ background: c.color }}
+          />
+          <div className="min-w-0 flex-1">
+            <p className="truncate font-semibold">{c.name}</p>
+            <p className="truncate text-xs text-muted-foreground">
+              {c.industry ?? "No industry set"}
+            </p>
+          </div>
+          {c.archivedAt && (
+            <Badge variant="muted">
+              <Archive aria-hidden /> Archived
+            </Badge>
+          )}
+        </div>
+        <p className="mt-4 text-xs text-muted-foreground">Spend this month</p>
+        <p className="text-xl font-semibold">
+          {stats ? (
+            <CurrencyAmounts totals={stats.monthToDate} empty="No cost data yet" />
+          ) : loading ? (
+            "…"
+          ) : (
+            "—"
+          )}
+        </p>
+        <dl className="mt-4 grid grid-cols-3 gap-2 text-xs">
+          <div className="flex items-center gap-1.5">
+            <Server aria-hidden className="size-3.5 text-muted-foreground" />
+            <dt className="sr-only">Resources</dt>
+            <dd>{stats ? pluralize(stats.resources, "resource") : "—"}</dd>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Cable aria-hidden className="size-3.5 text-muted-foreground" />
+            <dt className="sr-only">Connections</dt>
+            <dd>
+              {stats ? pluralize(stats.connections, "connection") : "—"}
+              {stats && stats.degradedConnections > 0 && (
+                <span className="text-warning"> ({stats.degradedConnections} need attention)</span>
+              )}
+            </dd>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <ShieldAlert
+              aria-hidden
+              className={
+                stats && stats.criticalFindings > 0
+                  ? "size-3.5 text-danger"
+                  : "size-3.5 text-muted-foreground"
+              }
+            />
+            <dt className="sr-only">Open findings</dt>
+            <dd>{stats ? `${formatNumber(stats.openFindings)} open findings` : "—"}</dd>
+          </div>
+        </dl>
+        {c.tags.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-1">
+            {c.tags.slice(0, 5).map((t) => (
+              <Badge key={t} variant="outline">
+                {t}
+              </Badge>
+            ))}
+          </div>
+        )}
+      </Card>
+    </Link>
+  );
+}

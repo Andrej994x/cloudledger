@@ -78,6 +78,8 @@ export type ResourceSortField =
 export const UNASSIGNED = "unassigned" as const;
 
 export interface ResourceQuery {
+  /** Restrict to these ids (at most 500; used to resolve names of referenced resources). */
+  ids?: readonly string[];
   clientId?: string | null;
   subscriptionId?: string | null;
   search?: string;
@@ -313,4 +315,30 @@ export interface EstateRepository {
   // organization administration
   listMembers(): Promise<Member[]>;
   listInvitations(): Promise<Invitation[]>;
+  updateOrganization(patch: OrganizationPatch): Promise<void>;
+  /** Role and client access. The database keeps at least one owner per organization. */
+  updateMember(userId: string, patch: MemberPatch): Promise<void>;
+  removeMember(userId: string): Promise<void>;
+  /** Server-side token generation and email; returns a link the inviter can share. */
+  createInvitation(input: InvitationInput): Promise<{ inviteUrl: string; emailSent: boolean }>;
+  revokeInvitation(id: string): Promise<void>;
+  updateProfile(patch: { fullName: string | null }): Promise<void>;
+}
+
+export type OrganizationPatch = Partial<
+  Pick<Organization, "name" | "type" | "defaultCurrency" | "timezone" | "settings">
+>;
+
+export interface InvitationInput {
+  email: string;
+  role: Role;
+  clientAccess: "all" | "restricted";
+  clientIds: readonly string[];
+}
+
+export interface MemberPatch {
+  role?: Role;
+  clientAccess?: "all" | "restricted";
+  /** Replaces the member's client list (only meaningful with restricted access). */
+  clientIds?: readonly string[];
 }

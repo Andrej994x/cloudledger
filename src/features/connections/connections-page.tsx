@@ -1,0 +1,419 @@
+"use client";
+
+import {
+  AlertTriangle,
+  Ban,
+  Cable,
+  CheckCircle2,
+  CircleHelp,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  XCircle,
+  type LucideIcon,
+} from "lucide-react";
+import Link from "next/link";
+import { toast } from "sonner";
+import { ConnectionStatusBadge, SyncStatusBadge } from "@/components/shared/badges";
+import { DataTable } from "@/components/shared/data-table";
+import { PageHeader } from "@/components/shared/page-header";
+import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import {
+  useClientMap,
+  useConnections,
+  useRepoMutation,
+  useRepoQuery,
+  useSubscriptions,
+} from "@/lib/data/hooks";
+import { useScope } from "@/lib/data/scope-context";
+import { useQueryParam } from "@/lib/data/use-query-param";
+import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
+import { formatDate, relativeTime } from "@/lib/domain/format";
+import {
+  CAPABILITIES,
+  type Capability,
+  type CapabilityState,
+  type Connection,
+  type SyncJob,
+} from "@/lib/domain/types";
+
+export const CAPABILITY_LABELS: Record<Capability, string> = {
+  inventory: "Inventory (Resource Graph)",
+  costs: "Costs (Cost Management)",
+  metrics: "Metrics (Azure Monitor)",
+  advisor: "Recommendations (Advisor)",
+  security: "Security (Defender for Cloud)",
+  activity: "Activity Log",
+  resource_health: "Resource Health",
+  service_health: "Service Health",
+};
+
+const CAPABILITY_STATE: Record<CapabilityState, [string, LucideIcon, string]> = {
+  available: ["Available", CheckCircle2, "text-success"],
+  missing_permission: ["Missing permission", KeyRound, "text-warning"],
+  unsupported: ["Not available for this tenant", Ban, "text-muted-foreground"],
+  error: ["Error", XCircle, "text-danger"],
+  unknown: ["Not checked yet", CircleHelp, "text-muted-foreground"],
+};
+
+const AUTH_LABEL: Record<Connection["authMethod"], string> = {
+  service_principal: "Service principal",
+  multi_tenant_consent: "Multi-tenant app consent",
+  synthetic: "Synthetic demo data",
+};
+
+export function ConnectionsPage() {
+  const { clientId } = useScope();
+  const { mode } = useWorkspace();
+  const can = useCan();
+  const href = useHref();
+  const clients = useClientMap();
+  const connections = useConnections(clientId);
+  const jobs = useRepoQuery(
+    ["sync-jobs", clientId],
+    (r) => r.listSyncJobs({ clientId, limit: 200 }),
+    {
+      refetchInterval: (q) =>
+        q.state.data?.some((j) => j.status === "queued" || j.status === "running") ? 5_000 : false,
+    },
+  );
+  const [selected, setSelected] = useQueryParam("connection");
+  const sync = useRepoMutation((r, id: string) => r.requestSync(id), {
+    success: "Synchronization queued",
+    invalidate: ["sync-jobs", "connections"],
+  });
+  const latestJob = (id: string) => jobs.data?.find((j) => j.connectionId === id);
+  const current = connections.data?.find((c) => c.id === selected) ?? null;
+
+  return (
+    <>
+      <PageHeader
+        title="Cloud connections"
+        description="Read-only connections to client cloud tenants. CloudLedger only reads; it never creates, changes or deletes cloud resources."
+        actions={
+          can("connections.manage") &&
+          (mode === "live" ? (
+            <Button size="sm" asChild>
+              <Link href={href("/connections/new")}>
+                <Plus aria-hidden /> Connect Azure
+              </Link>
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              onClick={() =>
+                toast.info("Not available in the public demo", {
+                  description:
+                    "Connecting a real Azure tenant needs an account. The demo never touches real cloud credentials.",
+                })
+              }
+            >
+              <Plus aria-hidden /> Connect Azure
+            </Button>
+          ))
+        }
+      />
+      {connections.error ? (
+        <ErrorState error={connections.error} onRetry={() => void connections.refetch()} />
+      ) : connections.isLoading ? (
+        <LoadingBlock rows={5} />
+      ) : !connections.data?.length ? (
+        <EmptyState
+          icon={Cable}
+          title="No connections yet"
+          description="Connect a client's Azure tenant with a read-only service principal or multi-tenant consent."
+          action={
+            can("connections.manage") &&
+            mode === "live" && (
+              <Button size="sm" asChild>
+                <Link href={href("/connections/new")}>Connect Azure</Link>
+              </Button>
+            )
+          }
+        />
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {connections.data.map((c) => {
+            const job = latestJob(c.id);
+            const active = job && (job.status === "queued" || job.status === "running");
+            const caps = CAPABILITIES.map((k) => c.capabilities[k]?.status ?? "unknown");
+            const ok = caps.filter((s) => s === "available").length;
+            return (
+              <Card key={c.id} className="p-5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setSelected(c.id)}
+                      className="truncate text-left font-semibold hover:underline"
+                    >
+                      {c.displayName}
+                    </button>
+                    <p className="text-xs text-muted-foreground">
+                      {clients.get(c.clientId)?.name} · {AUTH_LABEL[c.authMethod]}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {c.isSynthetic && <Badge variant="muted">Synthetic</Badge>}
+                    <ConnectionStatusBadge status={c.status} />
+                  </div>
+                </div>
+                {c.statusMessage && (
+                  <p className="mt-2 flex items-start gap-1.5 text-sm text-warning">
+                    <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" />{" "}
+                    {c.statusMessage}
+                  </p>
+                )}
+                <dl className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
+                  <div>
+                    <dt className="text-muted-foreground">Last successful sync</dt>
+                    <dd className="font-medium">{relativeTime(c.lastSuccessfulSyncAt)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Capabilities</dt>
+                    <dd className="font-medium">
+                      {ok} of {CAPABILITIES.length} available
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Credential expires</dt>
+                    <dd className="font-medium">
+                      {c.credentialExpiresAt
+                        ? formatDate(c.credentialExpiresAt)
+                        : c.isSynthetic
+                          ? "Not applicable"
+                          : "Not reported"}
+                    </dd>
+                  </div>
+                </dl>
+                {active && (
+                  <div className="mt-4">
+                    <p className="mb-1 text-xs text-muted-foreground">
+                      {job.status === "queued"
+                        ? "Queued"
+                        : `Syncing${job.stage ? `: ${job.stage}` : ""}`}
+                    </p>
+                    <Progress value={job.progress} aria-label="Sync progress" className="h-1.5" />
+                  </div>
+                )}
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <Button size="sm" variant="outline" onClick={() => setSelected(c.id)}>
+                    Details
+                  </Button>
+                  {can("sync.trigger") && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!!active || sync.isPending || c.status === "disabled"}
+                      onClick={() => sync.mutate(c.id)}
+                    >
+                      <RefreshCw aria-hidden className={active ? "animate-spin" : undefined} /> Sync
+                      now
+                    </Button>
+                  )}
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+      <Card className="mt-6">
+        <CardHeader>
+          <div>
+            <CardTitle>Synchronization history</CardTitle>
+            <CardDescription>
+              Most recent first. Partial runs keep the data that did succeed.
+            </CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <JobsTable
+            jobs={jobs.data ?? []}
+            loading={jobs.isLoading}
+            connections={connections.data ?? []}
+          />
+        </CardContent>
+      </Card>
+      <Sheet open={!!current} onOpenChange={(o) => !o && setSelected(null)}>
+        <SheetContent className="w-full overflow-y-auto sm:max-w-lg">
+          {current && (
+            <ConnectionDetail
+              connection={current}
+              jobs={(jobs.data ?? []).filter((j) => j.connectionId === current.id)}
+            />
+          )}
+        </SheetContent>
+      </Sheet>
+    </>
+  );
+}
+
+function JobsTable({
+  jobs,
+  loading,
+  connections,
+}: {
+  jobs: SyncJob[];
+  loading: boolean;
+  connections: Connection[];
+}) {
+  const name = new Map(connections.map((c) => [c.id, c.displayName]));
+  return (
+    <DataTable<SyncJob>
+      data={jobs}
+      isLoading={loading}
+      getRowId={(j) => j.id}
+      dense
+      pageSize={15}
+      empty="No synchronizations yet."
+      columns={[
+        {
+          accessorKey: "createdAt",
+          header: "Started",
+          cell: ({ row }) => (
+            <span className="whitespace-nowrap">
+              {formatDate(row.original.startedAt ?? row.original.createdAt, { time: true })}
+            </span>
+          ),
+        },
+        {
+          id: "connection",
+          header: "Connection",
+          accessorFn: (j) => name.get(j.connectionId) ?? "—",
+        },
+        {
+          accessorKey: "kind",
+          header: "Kind",
+          cell: ({ getValue }) => <span className="capitalize">{String(getValue())}</span>,
+        },
+        {
+          accessorKey: "trigger",
+          header: "Trigger",
+          cell: ({ getValue }) => <span className="capitalize">{String(getValue())}</span>,
+        },
+        {
+          accessorKey: "status",
+          header: "Status",
+          cell: ({ row }) => <SyncStatusBadge status={row.original.status} />,
+        },
+        {
+          id: "duration",
+          header: "Duration",
+          accessorFn: (j) =>
+            j.startedAt && j.finishedAt ? Date.parse(j.finishedAt) - Date.parse(j.startedAt) : -1,
+          cell: ({ getValue }) => {
+            const ms = getValue() as number;
+            return ms < 0
+              ? "—"
+              : ms < 60_000
+                ? `${Math.round(ms / 1000)} s`
+                : `${Math.round(ms / 60_000)} min`;
+          },
+        },
+        {
+          accessorKey: "errorSummary",
+          header: "Notes",
+          enableSorting: false,
+          cell: ({ getValue }) => (
+            <span className="line-clamp-2 max-w-xs text-xs text-muted-foreground">
+              {(getValue() as string | null) ?? ""}
+            </span>
+          ),
+        },
+      ]}
+    />
+  );
+}
+
+function ConnectionDetail({ connection: c, jobs }: { connection: Connection; jobs: SyncJob[] }) {
+  const subs = useSubscriptions(c.clientId);
+  const mine = (subs.data ?? []).filter((s) => s.connectionId === c.id);
+  const last = jobs.find((j) => ["succeeded", "partial", "failed"].includes(j.status));
+  return (
+    <>
+      <SheetHeader>
+        <SheetTitle>{c.displayName}</SheetTitle>
+        <SheetDescription>{AUTH_LABEL[c.authMethod]} · read-only access</SheetDescription>
+      </SheetHeader>
+      <div className="grid gap-6 px-4 pb-6 text-sm">
+        <dl className="grid grid-cols-2 gap-3">
+          <Detail label="Status" value={<ConnectionStatusBadge status={c.status} />} />
+          <Detail
+            label="Tenant"
+            value={c.externalTenantName ?? c.externalTenantId ?? "—"}
+            mono={!c.externalTenantName}
+          />
+          <Detail label="Application (client) ID" value={c.applicationId ?? "—"} mono />
+          <Detail label="Last validated" value={formatDate(c.lastValidatedAt, { time: true })} />
+          <Detail label="Last sync" value={formatDate(c.lastSyncAt, { time: true })} />
+          <Detail label="Connected" value={formatDate(c.createdAt)} />
+        </dl>
+        <section>
+          <h3 className="mb-2 font-medium">Capabilities</h3>
+          <ul className="grid gap-2">
+            {CAPABILITIES.map((k) => {
+              const cap = c.capabilities[k];
+              const [label, Icon, color] = CAPABILITY_STATE[cap?.status ?? "unknown"];
+              const run = last?.capabilityResults[k];
+              return (
+                <li key={k} className="flex items-start gap-2">
+                  <Icon aria-hidden className={`mt-0.5 size-4 shrink-0 ${color}`} />
+                  <div className="min-w-0">
+                    <p>
+                      {CAPABILITY_LABELS[k]}{" "}
+                      <span className="text-muted-foreground">· {label}</span>
+                    </p>
+                    {cap?.message && <p className="text-xs text-muted-foreground">{cap.message}</p>}
+                    {run && (
+                      <p className="text-xs text-muted-foreground">
+                        Last run: {run.status}
+                        {run.count != null && ` · ${run.count} items`}
+                        {run.message && ` · ${run.message}`}
+                      </p>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+        <section>
+          <h3 className="mb-2 font-medium">Subscriptions ({mine.length})</h3>
+          <ul className="grid gap-1.5">
+            {mine.map((s) => (
+              <li key={s.id} className="flex flex-wrap items-center gap-2">
+                <span className="font-medium">{s.displayName}</span>
+                <code className="text-xs text-muted-foreground">{s.externalId}</code>
+                {!s.isSelected && <Badge variant="muted">Excluded</Badge>}
+              </li>
+            ))}
+          </ul>
+        </section>
+        <p className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
+          Credentials are encrypted at rest and never shown again after they are saved. To rotate a
+          secret, reconnect with the new value.
+        </p>
+      </div>
+    </>
+  );
+}
+
+function Detail({ label, value, mono }: { label: string; value: React.ReactNode; mono?: boolean }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className={mono ? "truncate font-mono text-xs" : "truncate"}>{value}</dd>
+    </div>
+  );
+}

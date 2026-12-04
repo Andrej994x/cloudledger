@@ -1,0 +1,304 @@
+"use client";
+
+import { Activity, CheckCircle2, CircleHelp, Gauge, TriangleAlert, XCircle } from "lucide-react";
+import Link from "next/link";
+import { useState } from "react";
+import { HealthBadge } from "@/components/shared/badges";
+import { DataTable } from "@/components/shared/data-table";
+import { PageHeader } from "@/components/shared/page-header";
+import { StatTile } from "@/components/shared/stat-tile";
+import { ErrorState, LoadingBlock } from "@/components/shared/states";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { fetchAllResources } from "@/lib/data/fetch-all";
+import { useClientMap, useRepoQuery } from "@/lib/data/hooks";
+import { useScope } from "@/lib/data/scope-context";
+import { useHref } from "@/lib/data/workspace-context";
+import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
+import { expectsMetrics, reportsHealth, summarizeHealth } from "@/lib/domain/health";
+import { typeLabel } from "@/lib/domain/resource-types";
+import type { HealthEvent, Resource } from "@/lib/domain/types";
+
+const EVENT_STATE: Record<
+  HealthEvent["healthState"],
+  { label: string; variant: "danger" | "warning" | "success" | "muted" }
+> = {
+  unavailable: { label: "Unavailable", variant: "danger" },
+  degraded: { label: "Degraded", variant: "warning" },
+  available: { label: "Available", variant: "success" },
+  unknown: { label: "Unknown", variant: "muted" },
+};
+
+const SOURCE_LABEL: Record<HealthEvent["source"], string> = {
+  resource_health: "Resource Health",
+  service_health: "Service Health",
+  cloudledger: "CloudLedger",
+};
+
+export function MonitoringPage() {
+  const { clientId } = useScope();
+  const href = useHref();
+  const [now] = useState(() => new Date());
+  const data = useRepoQuery(["monitoring", clientId], async (r) => {
+    const [res, latest, events] = await Promise.all([
+      fetchAllResources(r, { clientId }),
+      r.latestMetricTimes(clientId),
+      r.listHealthEvents({ clientId, limit: 200 }),
+    ]);
+    return { ...res, latest, events };
+  });
+
+  if (data.error) return <ErrorState error={data.error} onRetry={() => void data.refetch()} />;
+  const resources = data.data?.rows ?? [];
+  const latest = data.data?.latest ?? new Map<string, string>();
+  const summary = data.data ? summarizeHealth(resources, latest, now) : null;
+  const attention = resources
+    .filter(
+      (r) =>
+        !r.deletedAt &&
+        reportsHealth(r.providerType) &&
+        (r.healthState === "unhealthy" || r.healthState === "warning"),
+    )
+    .sort((a, b) =>
+      a.healthState === b.healthState
+        ? a.name.localeCompare(b.name)
+        : a.healthState === "unhealthy"
+          ? -1
+          : 1,
+    );
+  const gaps = resources
+    .filter((r) => !r.deletedAt && expectsMetrics(r))
+    .map((r) => ({ resource: r, latest: latest.get(r.id) ?? null }))
+    .filter((g) => !g.latest || now.getTime() - new Date(g.latest).getTime() > 48 * 3_600_000);
+  const events = data.data?.events ?? [];
+  const active = events.filter((e) => !e.resolvedAt);
+
+  return (
+    <>
+      <PageHeader
+        title="Monitoring"
+        description="Availability from Azure Resource Health and Service Health, plus whether platform metrics are arriving. Resource types Azure does not report on are counted separately, never as healthy."
+      />
+      {!summary ? (
+        <LoadingBlock rows={8} />
+      ) : (
+        <>
+          <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
+            <StatTile
+              label="Healthy"
+              value={formatNumber(summary.healthy)}
+              icon={<CheckCircle2 />}
+              tone="success"
+            />
+            <StatTile
+              label="Warning"
+              value={formatNumber(summary.warning)}
+              icon={<TriangleAlert />}
+              tone={summary.warning ? "warning" : "default"}
+            />
+            <StatTile
+              label="Unhealthy"
+              value={formatNumber(summary.unhealthy)}
+              icon={<XCircle />}
+              tone={summary.unhealthy ? "danger" : "default"}
+            />
+            <StatTile
+              label="Unknown"
+              value={formatNumber(summary.unknown)}
+              icon={<CircleHelp />}
+              hint="Health not yet reported"
+            />
+            <StatTile
+              label="Not covered by Resource Health"
+              value={formatNumber(summary.notReported)}
+              hint={`of ${formatNumber(summary.total)} resources`}
+            />
+            <StatTile
+              label="Metric gaps"
+              value={formatNumber(summary.withoutMetrics + summary.staleMetrics)}
+              icon={<Gauge />}
+              tone={summary.withoutMetrics + summary.staleMetrics ? "warning" : "default"}
+              hint={`${summary.withoutMetrics} none · ${summary.staleMetrics} older than 48 h`}
+            />
+          </div>
+          {data.data?.truncated && (
+            <p className="mb-4 text-sm text-warning">
+              Only the first 5,000 resources are summarized here.
+            </p>
+          )}
+          <div className="grid gap-6 xl:grid-cols-2">
+            <Card>
+              <CardHeader>
+                <div>
+                  <CardTitle>Active health events</CardTitle>
+                  <CardDescription>
+                    Open incidents affecting resources or regions in scope
+                  </CardDescription>
+                </div>
+              </CardHeader>
+              <CardContent>
+                {active.length === 0 ? (
+                  <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <CheckCircle2 aria-hidden className="size-4 text-success" /> No active events.
+                  </p>
+                ) : (
+                  <EventList events={active} href={href} />
+                )}
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <div>
+                  <CardTitle>Needs attention</CardTitle>
+                  <CardDescription>
+                    Resources currently reported as unhealthy or degraded
+                  </CardDescription>
+                </div>
+              </CardHeader>
+              <CardContent>
+                {attention.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    Every reporting resource is healthy or unknown.
+                  </p>
+                ) : (
+                  <ul className="divide-y">
+                    {attention.slice(0, 12).map((r) => (
+                      <li key={r.id} className="flex items-center gap-3 py-2 text-sm">
+                        <HealthBadge state={r.healthState} />
+                        <Link
+                          href={href(`/inventory/${r.id}`)}
+                          className="min-w-0 flex-1 truncate font-medium hover:underline"
+                        >
+                          {r.name}
+                        </Link>
+                        <span className="hidden truncate text-xs text-muted-foreground sm:inline">
+                          {typeLabel(r.providerType, r.kind)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+          <Tabs defaultValue="gaps" className="mt-6">
+            <TabsList>
+              <TabsTrigger value="gaps">Metric gaps ({gaps.length})</TabsTrigger>
+              <TabsTrigger value="history">Event history ({events.length})</TabsTrigger>
+            </TabsList>
+            <TabsContent value="gaps" className="mt-4">
+              <Card>
+                <CardContent className="pt-6">
+                  <DataTable<{ resource: Resource; latest: string | null }>
+                    data={gaps}
+                    getRowId={(g) => g.resource.id}
+                    dense
+                    empty="Metrics are arriving for every resource that should emit them."
+                    columns={[
+                      {
+                        id: "name",
+                        header: "Resource",
+                        accessorFn: (g) => g.resource.name,
+                        cell: ({ row }) => (
+                          <Link
+                            href={href(`/inventory/${row.original.resource.id}`)}
+                            className="font-medium hover:underline"
+                          >
+                            {row.original.resource.name}
+                          </Link>
+                        ),
+                      },
+                      {
+                        id: "type",
+                        header: "Type",
+                        accessorFn: (g) => typeLabel(g.resource.providerType, g.resource.kind),
+                      },
+                      {
+                        id: "status",
+                        header: "Status",
+                        accessorFn: (g) => g.resource.status ?? "—",
+                      },
+                      {
+                        id: "latest",
+                        header: "Latest metric",
+                        accessorFn: (g) => g.latest ?? "",
+                        cell: ({ row }) =>
+                          row.original.latest ? (
+                            <span className="text-warning">
+                              {relativeTime(row.original.latest, now)}
+                            </span>
+                          ) : (
+                            <Badge variant="muted">None received</Badge>
+                          ),
+                      },
+                    ]}
+                  />
+                </CardContent>
+              </Card>
+            </TabsContent>
+            <TabsContent value="history" className="mt-4">
+              <Card>
+                <CardContent className="pt-6">
+                  {events.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">No health events recorded.</p>
+                  ) : (
+                    <EventList events={events} href={href} showResolved />
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+          </Tabs>
+        </>
+      )}
+    </>
+  );
+}
+
+function EventList({
+  events,
+  href,
+  showResolved,
+}: {
+  events: HealthEvent[];
+  href: (p: string) => string;
+  showResolved?: boolean;
+}) {
+  const clients = useClientMap();
+  return (
+    <ul className="divide-y">
+      {events.map((e) => {
+        const state = EVENT_STATE[e.healthState];
+        return (
+          <li key={e.id} className="grid gap-1 py-3 text-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <Activity aria-hidden className="size-4 text-muted-foreground" />
+              <span className="font-medium">{e.title}</span>
+              <Badge variant={state.variant}>{state.label}</Badge>
+              {showResolved && e.resolvedAt && <Badge variant="outline">Resolved</Badge>}
+            </div>
+            {e.summary && <p className="text-muted-foreground">{e.summary}</p>}
+            <p className="text-xs text-muted-foreground">
+              {SOURCE_LABEL[e.source]} · {clients.get(e.clientId)?.name ?? "Client"}
+              {e.impactedService && ` · ${e.impactedService}`}
+              {e.impactedRegion && ` · ${e.impactedRegion}`} · started{" "}
+              {formatDate(e.startedAt, { time: true })}
+              {e.resolvedAt && ` · resolved ${formatDate(e.resolvedAt, { time: true })}`}
+              {e.resourceId && (
+                <>
+                  {" · "}
+                  <Link
+                    href={href(`/inventory/${e.resourceId}`)}
+                    className="text-primary hover:underline"
+                  >
+                    View resource
+                  </Link>
+                </>
+              )}
+            </p>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}

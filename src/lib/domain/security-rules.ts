@@ -632,3 +632,91 @@ export function postureScore(
 export function ruleById(id: string): SecurityRule | undefined {
   return SECURITY_RULES.find((r) => r.id === id);
 }
+
+/**
+ * Posture totals persisted in `sync_jobs.stats` by every sync that evaluated security rules
+ * (keys below). Totals from several connections can be combined, and findings accepted as
+ * risk after the sync are credited back without re-reading resource configuration.
+ */
+export const POSTURE_KEYS = {
+  weightAssessed: "posture_weight_assessed",
+  weightFailed: "posture_weight_failed",
+  passed: "posture_passed",
+  failed: "posture_failed",
+  unknown: "posture_unknown",
+  notApplicable: "posture_not_applicable",
+} as const;
+
+export function postureStats(
+  evaluations: readonly Pick<Evaluation, "rule" | "outcome">[],
+): Record<string, number> {
+  const out = {
+    [POSTURE_KEYS.weightAssessed]: 0,
+    [POSTURE_KEYS.weightFailed]: 0,
+    [POSTURE_KEYS.passed]: 0,
+    [POSTURE_KEYS.failed]: 0,
+    [POSTURE_KEYS.unknown]: 0,
+    [POSTURE_KEYS.notApplicable]: 0,
+  };
+  for (const e of evaluations) {
+    const w = SEVERITY_WEIGHT[e.rule.severity];
+    const r = e.outcome.result;
+    if (r === "unknown") out[POSTURE_KEYS.unknown]!++;
+    else if (r === "not_applicable") out[POSTURE_KEYS.notApplicable]!++;
+    else {
+      out[POSTURE_KEYS.weightAssessed]! += w;
+      if (r === "fail") {
+        out[POSTURE_KEYS.failed]!++;
+        out[POSTURE_KEYS.weightFailed]! += w;
+      } else out[POSTURE_KEYS.passed]!++;
+    }
+  }
+  return out;
+}
+
+export function hasPostureStats(stats: Record<string, number> | null | undefined): boolean {
+  return !!stats && typeof stats[POSTURE_KEYS.weightAssessed] === "number";
+}
+
+/**
+ * Combines persisted posture totals. `accepted` lists CloudLedger findings that are
+ * currently accepted as risk or marked false positive; they count as passed.
+ */
+export function combinePosture(
+  stats: readonly Record<string, number>[],
+  accepted: readonly { severity: Severity }[] = [],
+): PostureScore {
+  let wAssessed = 0;
+  let wFailed = 0;
+  let passed = 0;
+  let failed = 0;
+  let unknownCount = 0;
+  let na = 0;
+  for (const s of stats) {
+    if (!hasPostureStats(s)) continue;
+    wAssessed += s[POSTURE_KEYS.weightAssessed] ?? 0;
+    wFailed += s[POSTURE_KEYS.weightFailed] ?? 0;
+    passed += s[POSTURE_KEYS.passed] ?? 0;
+    failed += s[POSTURE_KEYS.failed] ?? 0;
+    unknownCount += s[POSTURE_KEYS.unknown] ?? 0;
+    na += s[POSTURE_KEYS.notApplicable] ?? 0;
+  }
+  for (const a of accepted) {
+    if (failed === 0) break;
+    wFailed = Math.max(0, wFailed - SEVERITY_WEIGHT[a.severity]);
+    failed--;
+    passed++;
+  }
+  const assessed = passed + failed;
+  const applicable = assessed + unknownCount;
+  return {
+    score:
+      wAssessed === 0 ? (assessed > 0 ? 100 : null) : Math.round(100 * (1 - wFailed / wAssessed)),
+    assessed,
+    passed,
+    failed,
+    unknown: unknownCount,
+    notApplicable: na,
+    coverage: applicable === 0 ? null : assessed / applicable,
+  };
+}

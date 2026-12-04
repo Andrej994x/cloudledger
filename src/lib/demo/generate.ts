@@ -17,7 +17,12 @@ import {
   type RecommendationDraft,
 } from "@/lib/domain/recommendations";
 import { portalUrl } from "@/lib/domain/resource-types";
-import { evaluateResources, findingDedupeKey, toFindingDraft } from "@/lib/domain/security-rules";
+import {
+  evaluateResources,
+  findingDedupeKey,
+  postureStats,
+  toFindingDraft,
+} from "@/lib/domain/security-rules";
 import type {
   AppNotification,
   AuditEntry,
@@ -1763,6 +1768,10 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
                 findings: findings.filter(
                   (f) => f.clientId === conn.clientId && f.status !== "resolved",
                 ).length,
+                // Security rules are evaluated only when the security capability succeeded.
+                ...(status === "partial"
+                  ? {}
+                  : postureStats(evaluations.filter((e) => e.resource.connectionId === conn.id))),
               },
         errorSummary: error,
         createdAt: new Date(started - 60_000).toISOString(),

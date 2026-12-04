@@ -1,0 +1,884 @@
+"use client";
+
+import type { ReactNode } from "react";
+import { SeverityBadge } from "@/components/shared/badges";
+import { BarList, TimeSeriesChart } from "@/components/shared/charts";
+import { LoadingBlock } from "@/components/shared/states";
+import { CHANGE_TYPE_LABELS } from "@/features/changes/change-diff";
+import {
+  ACTIVE_FINDING_STATUSES,
+  ACTIVE_RECOMMENDATION_STATUSES,
+  useBudgetStatuses,
+  usePosture,
+} from "@/features/shared/insights";
+import { fetchAllResources } from "@/lib/data/fetch-all";
+import { useRepoQuery } from "@/lib/data/hooks";
+import { BUDGET_STATE_LABELS } from "@/lib/domain/budgets";
+import {
+  compare,
+  denseDailySeries,
+  totalsByCurrency,
+  type CurrencyTotals,
+} from "@/lib/domain/costs";
+import type { CsvColumn } from "@/lib/domain/csv";
+import { addDays, diffDays } from "@/lib/domain/dates";
+import {
+  formatCurrency,
+  formatDate,
+  formatNumber,
+  formatPercent,
+  formatSignedPercent,
+  titleCase,
+} from "@/lib/domain/format";
+import { summarizeGovernance } from "@/lib/domain/governance";
+import { expectsMetrics, summarizeHealth } from "@/lib/domain/health";
+import { CATEGORY_LABELS, typeLabel } from "@/lib/domain/resource-types";
+import {
+  SEVERITIES,
+  type Change,
+  type CostGroupBy,
+  type CostRow,
+  type Finding,
+  type Recommendation,
+  type ReportType,
+  type Resource,
+} from "@/lib/domain/types";
+import type { ReportParams } from "./report-types";
+
+/** Rows offered as the CSV download for a report, alongside the printable view. */
+export interface ReportCsv {
+  name: string;
+  rows: readonly unknown[];
+  columns: CsvColumn<unknown>[];
+}
+
+interface Built {
+  body: ReactNode;
+  csv: ReportCsv | null;
+}
+
+function csv<T>(name: string, rows: readonly T[], columns: CsvColumn<T>[]): ReportCsv {
+  return { name, rows, columns: columns as CsvColumn<unknown>[] };
+}
+
+export function Section({
+  title,
+  children,
+  note,
+}: {
+  title: string;
+  children: ReactNode;
+  note?: string;
+}) {
+  return (
+    <section className="break-inside-avoid-page border-t pt-5">
+      <h2 className="text-base font-semibold">{title}</h2>
+      {note && <p className="mt-0.5 text-xs text-muted-foreground">{note}</p>}
+      <div className="mt-3">{children}</div>
+    </section>
+  );
+}
+
+function Kpis({ items }: { items: { label: string; value: ReactNode; hint?: ReactNode }[] }) {
+  return (
+    <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      {items.map((i) => (
+        <div key={i.label} className="rounded-md border p-3">
+          <dt className="text-xs text-muted-foreground">{i.label}</dt>
+          <dd className="mt-1 text-lg font-semibold tabular-nums">{i.value}</dd>
+          {i.hint && <dd className="text-xs text-muted-foreground">{i.hint}</dd>}
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function SimpleTable<T>({
+  rows,
+  columns,
+  limit = 200,
+  empty = "None",
+}: {
+  rows: readonly T[];
+  columns: { header: string; cell: (r: T) => ReactNode; className?: string }[];
+  limit?: number;
+  empty?: string;
+}) {
+  if (!rows.length) return <p className="text-sm text-muted-foreground">{empty}</p>;
+  return (
+    <>
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs">
+          <thead className="border-b text-muted-foreground">
+            <tr>
+              {columns.map((c) => (
+                <th
+                  key={c.header}
+                  scope="col"
+                  className={`py-1.5 pr-3 font-medium ${c.className ?? ""}`}
+                >
+                  {c.header}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y">
+            {rows.slice(0, limit).map((r, i) => (
+              <tr key={i} className="break-inside-avoid">
+                {columns.map((c) => (
+                  <td key={c.header} className={`py-1.5 pr-3 align-top ${c.className ?? ""}`}>
+                    {c.cell(r)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {rows.length > limit && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          Showing {limit} of {formatNumber(rows.length)} rows. The CSV download contains all of
+          them.
+        </p>
+      )}
+    </>
+  );
+}
+
+function money(totals: CurrencyTotals): string {
+  const e = Object.entries(totals).sort((a, b) => b[1] - a[1]);
+  return e.length ? e.map(([c, a]) => formatCurrency(a, c)).join(" + ") : "No cost data";
+}
+
+function byKey(rows: readonly CostRow[], currency: string, n = 10) {
+  return rows
+    .filter((r) => r.currency === currency)
+    .sort((a, b) => b.amount - a.amount)
+    .slice(0, n)
+    .map((r) => ({ key: r.key, label: r.label ?? r.key, value: r.amount }));
+}
+
+function savingsTotals(recs: readonly Recommendation[]): CurrencyTotals {
+  const out: CurrencyTotals = {};
+  for (const r of recs)
+    if (r.estimatedMonthlySavings && r.savingsCurrency)
+      out[r.savingsCurrency] = (out[r.savingsCurrency] ?? 0) + r.estimatedMonthlySavings;
+  return out;
+}
+
+function RecTable({ rows }: { rows: readonly Recommendation[] }) {
+  return (
+    <SimpleTable
+      rows={rows}
+      empty="No open recommendations."
+      columns={[
+        { header: "Recommendation", cell: (r) => <span className="font-medium">{r.title}</span> },
+        { header: "Category", cell: (r) => titleCase(r.category) },
+        { header: "Priority", cell: (r) => titleCase(r.priority) },
+        {
+          header: "Est. monthly savings",
+          cell: (r) =>
+            r.estimatedMonthlySavings != null && r.savingsCurrency
+              ? formatCurrency(r.estimatedMonthlySavings, r.savingsCurrency)
+              : "Not estimated",
+          className: "whitespace-nowrap",
+        },
+        { header: "Confidence", cell: (r) => titleCase(r.confidence) },
+        { header: "Action", cell: (r) => r.recommendedAction },
+      ]}
+    />
+  );
+}
+
+// ---------------------------------------------------------------- executive
+function useExecutive(p: ReportParams): Built | null {
+  const clientId = p.client;
+  const days = diffDays(p.to, p.from) + 1;
+  const q = useRepoQuery(["report", "executive", p], async (r) => {
+    const [cur, prev, services, findings, recs, res, latest, connections] = await Promise.all([
+      r.costSummary({ from: p.from, to: p.to, groupBy: "total", clientId }),
+      r.costSummary({
+        from: addDays(p.from, -days),
+        to: addDays(p.from, -1),
+        groupBy: "total",
+        clientId,
+      }),
+      r.costSummary({ from: p.from, to: p.to, groupBy: "service", clientId }),
+      r.listFindings({ clientId, statuses: ACTIVE_FINDING_STATUSES }),
+      r.listRecommendations({ clientId, statuses: ACTIVE_RECOMMENDATION_STATUSES }),
+      fetchAllResources(r, { clientId }),
+      r.latestMetricTimes(clientId),
+      r.listConnections(clientId),
+    ]);
+    return { cur, prev, services, findings, recs, res, latest, connections };
+  });
+  const posture = usePosture(clientId);
+  const budgets = useBudgetStatuses(clientId);
+  if (!q.data || posture.isLoading || budgets.isLoading) return null;
+  const d = q.data;
+  const totals = totalsByCurrency(d.cur);
+  const prev = totalsByCurrency(d.prev);
+  const primary = Object.keys(totals).sort((a, b) => totals[b]! - totals[a]!)[0];
+  const health = summarizeHealth(d.res.rows, d.latest, new Date(`${p.to}T23:59:59Z`));
+  const savings = savingsTotals(d.recs);
+  const topRecs = [...d.recs]
+    .sort((a, b) => (b.estimatedMonthlySavings ?? 0) - (a.estimatedMonthlySavings ?? 0))
+    .slice(0, 5);
+  const change = primary && prev[primary] ? compare(totals[primary]!, prev[primary]!) : null;
+  return {
+    csv: csv("executive-summary", Object.entries(totals), [
+      { header: "Currency", value: ([c]) => c },
+      { header: "Spend in period", value: ([, a]) => a.toFixed(2) },
+      { header: "Previous period", value: ([c]) => (prev[c] != null ? prev[c].toFixed(2) : "") },
+    ]),
+    body: (
+      <>
+        <Section title="Headline">
+          <Kpis
+            items={[
+              {
+                label: "Spend in period",
+                value: money(totals),
+                hint:
+                  change?.change != null
+                    ? `${formatSignedPercent(change.change)} vs previous ${days} days (${primary})`
+                    : "No comparable previous period",
+              },
+              {
+                label: "Security posture",
+                value: posture.data?.score != null ? `${posture.data.score}/100` : "Not evaluated",
+                hint: `${d.findings.length} open findings`,
+              },
+              {
+                label: "Potential monthly savings",
+                value: Object.keys(savings).length ? money(savings) : "None estimated",
+                hint: `${d.recs.length} open recommendations`,
+              },
+              {
+                label: "Resources",
+                value: formatNumber(health.total),
+                hint: `${health.unhealthy} unhealthy · ${health.warning} warning`,
+              },
+            ]}
+          />
+        </Section>
+        {primary && (
+          <Section title={`Top services (${primary})`}>
+            <BarList
+              items={byKey(d.services, primary, 6)}
+              format={(v) => formatCurrency(v, primary)}
+            />
+          </Section>
+        )}
+        <Section title="Budgets" note="Status as of today for the current budget period.">
+          <SimpleTable
+            rows={budgets.data ?? []}
+            empty="No active budgets."
+            columns={[
+              { header: "Budget", cell: (b) => b.budget.name },
+              { header: "Period", cell: (b) => `${b.period.start} – ${b.period.end}` },
+              {
+                header: "Spent",
+                cell: (b) =>
+                  b.status.spent != null
+                    ? formatCurrency(b.status.spent, b.budget.currency)
+                    : "No data",
+              },
+              {
+                header: "Amount",
+                cell: (b) => formatCurrency(b.budget.amount, b.budget.currency),
+              },
+              { header: "Status", cell: (b) => BUDGET_STATE_LABELS[b.status.state] },
+            ]}
+          />
+        </Section>
+        <Section title="Open security findings by severity">
+          <div className="flex flex-wrap gap-3 text-sm">
+            {SEVERITIES.map((s) => (
+              <span key={s} className="flex items-center gap-1.5">
+                <SeverityBadge severity={s} /> {d.findings.filter((f) => f.severity === s).length}
+              </span>
+            ))}
+          </div>
+        </Section>
+        <Section title="Most valuable recommendations">
+          <RecTable rows={topRecs} />
+        </Section>
+        <Section title="Connections">
+          <SimpleTable
+            rows={d.connections}
+            columns={[
+              { header: "Connection", cell: (c) => c.displayName },
+              { header: "Status", cell: (c) => titleCase(c.status) },
+              {
+                header: "Last successful sync",
+                cell: (c) => formatDate(c.lastSuccessfulSyncAt, { time: true }),
+              },
+              { header: "Note", cell: (c) => c.statusMessage ?? "" },
+            ]}
+          />
+        </Section>
+      </>
+    ),
+  };
+}
+
+// ---------------------------------------------------------------- infrastructure
+function useInfrastructure(p: ReportParams): Built | null {
+  const q = useRepoQuery(["report", "infra", p.client], async (r) => {
+    const [res, subs, envs, projects] = await Promise.all([
+      fetchAllResources(r, { clientId: p.client }),
+      r.listSubscriptions(p.client),
+      r.listEnvironments(),
+      r.listProjects(p.client),
+    ]);
+    return { res, subs, envs, projects };
+  });
+  if (!q.data) return null;
+  const { res, subs } = q.data;
+  const env = new Map(q.data.envs.map((e) => [e.id, e.name]));
+  const proj = new Map(q.data.projects.map((x) => [x.id, x.name]));
+  const count = (f: (r: Resource) => string | null | undefined) => {
+    const m = new Map<string, number>();
+    for (const r of res.rows) {
+      const k = f(r) ?? "(none)";
+      m.set(k, (m.get(k) ?? 0) + 1);
+    }
+    return [...m].sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ key: k, label: k, value: v }));
+  };
+  const envOf = (r: Resource) => (r.environmentId ? env.get(r.environmentId) : "Unassigned");
+  const projOf = (r: Resource) => (r.projectId ? proj.get(r.projectId) : "Unassigned");
+  return {
+    csv: csv("infrastructure", res.rows, [
+      { header: "Name", value: (r) => r.name },
+      { header: "Type", value: (r) => r.providerType },
+      { header: "Category", value: (r) => r.category },
+      { header: "Resource group", value: (r) => r.resourceGroup ?? "" },
+      { header: "Region", value: (r) => r.region ?? "" },
+      { header: "SKU", value: (r) => r.sku ?? "" },
+      { header: "Environment", value: (r) => envOf(r) ?? "" },
+      { header: "Project", value: (r) => projOf(r) ?? "" },
+      { header: "Health", value: (r) => r.healthState },
+      { header: "Resource ID", value: (r) => r.externalId },
+    ]),
+    body: (
+      <>
+        <Section title="Overview">
+          <Kpis
+            items={[
+              { label: "Resources", value: formatNumber(res.total) },
+              { label: "Subscriptions", value: formatNumber(subs.length) },
+              {
+                label: "Regions",
+                value: formatNumber(new Set(res.rows.map((r) => r.region)).size),
+              },
+              {
+                label: "Resource groups",
+                value: formatNumber(
+                  new Set(res.rows.map((r) => r.resourceGroup?.toLowerCase())).size,
+                ),
+              },
+            ]}
+          />
+        </Section>
+        <div className="grid gap-x-8 sm:grid-cols-2">
+          <Section title="By category">
+            <BarList items={count((r) => CATEGORY_LABELS[r.category])} format={formatNumber} />
+          </Section>
+          <Section title="By region">
+            <BarList items={count((r) => r.region)} format={formatNumber} colorIndex={1} />
+          </Section>
+          <Section title="By environment">
+            <BarList items={count(envOf)} format={formatNumber} colorIndex={2} />
+          </Section>
+          <Section title="By project">
+            <BarList items={count(projOf)} format={formatNumber} colorIndex={3} />
+          </Section>
+        </div>
+        <Section title="Subscriptions">
+          <SimpleTable
+            rows={subs}
+            columns={[
+              { header: "Name", cell: (s) => s.displayName },
+              { header: "Subscription ID", cell: (s) => <code>{s.externalId}</code> },
+              { header: "State", cell: (s) => s.state ?? "—" },
+              { header: "Synced", cell: (s) => (s.isSelected ? "Yes" : "Excluded") },
+            ]}
+          />
+        </Section>
+        <Section title="Resources">
+          <SimpleTable
+            rows={[...res.rows].sort((a, b) => a.name.localeCompare(b.name))}
+            columns={[
+              { header: "Name", cell: (r) => r.name },
+              { header: "Type", cell: (r) => typeLabel(r.providerType, r.kind) },
+              { header: "Resource group", cell: (r) => r.resourceGroup ?? "—" },
+              { header: "Region", cell: (r) => r.region ?? "—" },
+              { header: "Environment", cell: (r) => envOf(r) ?? "—" },
+            ]}
+          />
+        </Section>
+      </>
+    ),
+  };
+}
+
+// ---------------------------------------------------------------- costs
+function useCostReport(p: ReportParams): Built | null {
+  const clientId = p.client;
+  const q = useRepoQuery(["report", "costs", p], async (r) => {
+    const g = (groupBy: CostGroupBy) =>
+      r.costSummary({ from: p.from, to: p.to, groupBy, clientId });
+    const [day, service, subscription, rg, resource] = await Promise.all([
+      g("day"),
+      g("service"),
+      g("subscription"),
+      g("resource_group"),
+      g("resource"),
+    ]);
+    return { day, service, subscription, rg, resource };
+  });
+  if (!q.data) return null;
+  const d = q.data;
+  const totals = totalsByCurrency(d.day);
+  const currencies = Object.keys(totals).sort((a, b) => totals[b]! - totals[a]!);
+  return {
+    csv: csv("costs-by-resource", d.resource, [
+      { header: "Resource", value: (r) => r.label ?? r.key },
+      { header: "Currency", value: (r) => r.currency },
+      { header: "Amount", value: (r) => r.amount.toFixed(2) },
+    ]),
+    body:
+      currencies.length === 0 ? (
+        <Section title="Spend">
+          <p className="text-sm text-muted-foreground">
+            No cost data is available for this period.
+          </p>
+        </Section>
+      ) : (
+        <>
+          <Section
+            title="Spend in period"
+            note="Currencies are reported separately and never converted."
+          >
+            <Kpis
+              items={currencies.map((c) => ({ label: c, value: formatCurrency(totals[c]!, c) }))}
+            />
+          </Section>
+          {currencies.map((c) => (
+            <div key={c}>
+              <Section title={`Daily spend (${c})`}>
+                <TimeSeriesChart
+                  kind="bar"
+                  height={200}
+                  data={denseDailySeries(d.day, c, p.from, p.to).map((x) => ({
+                    date: x.date,
+                    amount: x.amount,
+                  }))}
+                  series={[{ key: "amount", label: `Spend (${c})` }]}
+                  format={(v) => formatCurrency(v, c)}
+                  summary={`Daily ${c} spend from ${p.from} to ${p.to}, total ${formatCurrency(totals[c]!, c)}.`}
+                />
+              </Section>
+              <div className="grid gap-x-8 sm:grid-cols-2">
+                <Section title={`By service (${c})`}>
+                  <BarList items={byKey(d.service, c)} format={(v) => formatCurrency(v, c)} />
+                </Section>
+                <Section title={`By subscription (${c})`}>
+                  <BarList
+                    items={byKey(d.subscription, c)}
+                    format={(v) => formatCurrency(v, c)}
+                    colorIndex={1}
+                  />
+                </Section>
+                <Section title={`By resource group (${c})`}>
+                  <BarList
+                    items={byKey(d.rg, c)}
+                    format={(v) => formatCurrency(v, c)}
+                    colorIndex={2}
+                  />
+                </Section>
+                <Section title={`Top resources (${c})`}>
+                  <BarList
+                    items={byKey(d.resource, c)}
+                    format={(v) => formatCurrency(v, c)}
+                    colorIndex={3}
+                  />
+                </Section>
+              </div>
+            </div>
+          ))}
+        </>
+      ),
+  };
+}
+
+// ---------------------------------------------------------------- security
+function useSecurity(p: ReportParams): Built | null {
+  const q = useRepoQuery(["report", "security", p.client], (r) =>
+    r.listFindings({ clientId: p.client, statuses: ACTIVE_FINDING_STATUSES }),
+  );
+  const posture = usePosture(p.client);
+  if (!q.data || posture.isLoading) return null;
+  const rank = (f: Finding) => SEVERITIES.indexOf(f.severity);
+  const rows = [...q.data].sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title));
+  return {
+    csv: csv("security-findings", rows, [
+      { header: "Severity", value: (f) => f.severity },
+      { header: "Title", value: (f) => f.title },
+      { header: "Status", value: (f) => f.status },
+      { header: "Source", value: (f) => f.source },
+      { header: "Remediation", value: (f) => f.remediation ?? "" },
+      { header: "First detected", value: (f) => f.firstDetectedAt },
+    ]),
+    body: (
+      <>
+        <Section title="Posture">
+          <Kpis
+            items={[
+              {
+                label: "Posture score",
+                value: posture.data?.score != null ? `${posture.data.score}/100` : "Not evaluated",
+                hint: posture.data?.asOf ? `As of ${formatDate(posture.data.asOf)}` : undefined,
+              },
+              ...SEVERITIES.slice(0, 3).map((s) => ({
+                label: `${titleCase(s)} findings`,
+                value: formatNumber(rows.filter((f) => f.severity === s).length),
+              })),
+            ]}
+          />
+        </Section>
+        <Section title="Open findings">
+          <SimpleTable
+            rows={rows}
+            empty="No open findings."
+            columns={[
+              { header: "Severity", cell: (f) => <SeverityBadge severity={f.severity} /> },
+              { header: "Finding", cell: (f) => <span className="font-medium">{f.title}</span> },
+              { header: "Status", cell: (f) => titleCase(f.status) },
+              { header: "Remediation", cell: (f) => f.remediation ?? "—" },
+              {
+                header: "Detected",
+                cell: (f) => formatDate(f.firstDetectedAt),
+                className: "whitespace-nowrap",
+              },
+            ]}
+          />
+        </Section>
+      </>
+    ),
+  };
+}
+
+// ---------------------------------------------------------------- health
+function useHealth(p: ReportParams): Built | null {
+  const q = useRepoQuery(["report", "health", p], async (r) => {
+    const [res, latest, events] = await Promise.all([
+      fetchAllResources(r, { clientId: p.client }),
+      r.latestMetricTimes(p.client),
+      r.listHealthEvents({ clientId: p.client, limit: 500 }),
+    ]);
+    return { res, latest, events };
+  });
+  if (!q.data) return null;
+  const { res, latest } = q.data;
+  const s = summarizeHealth(res.rows, latest, new Date(`${p.to}T23:59:59Z`));
+  const events = q.data.events.filter(
+    (e) =>
+      e.startedAt.slice(0, 10) <= p.to && (!e.resolvedAt || e.resolvedAt.slice(0, 10) >= p.from),
+  );
+  const gaps = res.rows.filter((r) => expectsMetrics(r) && !latest.has(r.id));
+  return {
+    csv: csv("resource-health", res.rows, [
+      { header: "Resource", value: (r) => r.name },
+      { header: "Type", value: (r) => r.providerType },
+      { header: "Health", value: (r) => r.healthState },
+      { header: "Latest metric", value: (r) => latest.get(r.id) ?? "" },
+    ]),
+    body: (
+      <>
+        <Section
+          title="Current availability"
+          note="Health as of the latest sync. Resource types Azure Resource Health does not cover are counted separately."
+        >
+          <Kpis
+            items={[
+              { label: "Healthy", value: formatNumber(s.healthy) },
+              { label: "Warning", value: formatNumber(s.warning) },
+              { label: "Unhealthy", value: formatNumber(s.unhealthy) },
+              {
+                label: "Not covered",
+                value: formatNumber(s.notReported),
+                hint: `${s.unknown} unknown`,
+              },
+            ]}
+          />
+        </Section>
+        <Section title="Health events in period">
+          <SimpleTable
+            rows={events}
+            empty="No health events in this period."
+            columns={[
+              { header: "Event", cell: (e) => <span className="font-medium">{e.title}</span> },
+              { header: "State", cell: (e) => titleCase(e.healthState) },
+              {
+                header: "Started",
+                cell: (e) => formatDate(e.startedAt, { time: true }),
+                className: "whitespace-nowrap",
+              },
+              {
+                header: "Resolved",
+                cell: (e) => (e.resolvedAt ? formatDate(e.resolvedAt, { time: true }) : "Ongoing"),
+                className: "whitespace-nowrap",
+              },
+              { header: "Summary", cell: (e) => e.summary ?? "" },
+            ]}
+          />
+        </Section>
+        <Section
+          title="Resources without metrics"
+          note="Only resources that should emit platform metrics in their current state are listed."
+        >
+          <SimpleTable
+            rows={gaps}
+            empty="Metrics arrive for every resource that should emit them."
+            columns={[
+              { header: "Resource", cell: (r) => r.name },
+              { header: "Type", cell: (r) => typeLabel(r.providerType, r.kind) },
+              { header: "Status", cell: (r) => r.status ?? "—" },
+            ]}
+          />
+        </Section>
+      </>
+    ),
+  };
+}
+
+// ---------------------------------------------------------------- changes
+function useChanges(p: ReportParams): Built | null {
+  const q = useRepoQuery(["report", "changes", p], async (r) => {
+    const rows: Change[] = [];
+    let total = 0;
+    for (let page = 1; page <= 10; page++) {
+      const res = await r.listChanges({
+        clientId: p.client,
+        from: p.from,
+        to: p.to,
+        page,
+        pageSize: 200,
+      });
+      total = res.total;
+      rows.push(...res.rows);
+      if (rows.length >= res.total || res.rows.length === 0) break;
+    }
+    return { rows, total };
+  });
+  if (!q.data) return null;
+  const { rows, total } = q.data;
+  const counts = new Map<Change["changeType"], number>();
+  for (const c of rows) counts.set(c.changeType, (counts.get(c.changeType) ?? 0) + 1);
+  return {
+    csv: csv("changes", rows, [
+      { header: "Detected", value: (c) => c.detectedAt },
+      { header: "Resource", value: (c) => c.resourceName },
+      { header: "Type", value: (c) => c.changeType },
+      { header: "Summary", value: (c) => c.summary },
+      { header: "Actor", value: (c) => c.actor ?? "" },
+      { header: "Source", value: (c) => c.source },
+    ]),
+    body: (
+      <>
+        <Section title="Summary">
+          <BarList
+            items={[...counts]
+              .sort((a, b) => b[1] - a[1])
+              .map(([k, v]) => ({ key: k, label: CHANGE_TYPE_LABELS[k], value: v }))}
+            format={formatNumber}
+            emptyLabel="No changes detected in this period."
+          />
+          {total > rows.length && (
+            <p className="mt-2 text-xs text-warning">
+              Only the {formatNumber(rows.length)} most recent of {formatNumber(total)} changes are
+              included.
+            </p>
+          )}
+        </Section>
+        <Section title="Changes">
+          <SimpleTable
+            rows={rows}
+            empty="No changes detected in this period."
+            columns={[
+              {
+                header: "Detected",
+                cell: (c) => formatDate(c.detectedAt, { time: true }),
+                className: "whitespace-nowrap",
+              },
+              { header: "Resource", cell: (c) => c.resourceName },
+              { header: "Type", cell: (c) => CHANGE_TYPE_LABELS[c.changeType] },
+              { header: "Summary", cell: (c) => c.summary },
+              { header: "Actor", cell: (c) => c.actor ?? "Not reported" },
+            ]}
+          />
+        </Section>
+      </>
+    ),
+  };
+}
+
+// ---------------------------------------------------------------- optimization
+function useOptimization(p: ReportParams): Built | null {
+  const q = useRepoQuery(["report", "optimization", p.client], (r) =>
+    r.listRecommendations({ clientId: p.client, statuses: ACTIVE_RECOMMENDATION_STATUSES }),
+  );
+  if (!q.data) return null;
+  const rows = [...q.data].sort(
+    (a, b) => (b.estimatedMonthlySavings ?? -1) - (a.estimatedMonthlySavings ?? -1),
+  );
+  const savings = savingsTotals(rows);
+  return {
+    csv: csv("recommendations", rows, [
+      { header: "Title", value: (r) => r.title },
+      { header: "Category", value: (r) => r.category },
+      { header: "Priority", value: (r) => r.priority },
+      {
+        header: "Estimated monthly savings",
+        value: (r) => r.estimatedMonthlySavings?.toFixed(2) ?? "",
+      },
+      { header: "Currency", value: (r) => r.savingsCurrency ?? "" },
+      { header: "Confidence", value: (r) => r.confidence },
+      { header: "Recommended action", value: (r) => r.recommendedAction },
+    ]),
+    body: (
+      <>
+        <Section
+          title="Summary"
+          note="Savings are estimates from list prices and observed usage, reported per currency."
+        >
+          <Kpis
+            items={[
+              { label: "Open recommendations", value: formatNumber(rows.length) },
+              {
+                label: "Estimated monthly savings",
+                value: Object.keys(savings).length ? money(savings) : "None estimated",
+              },
+              {
+                label: "High priority",
+                value: formatNumber(
+                  rows.filter((r) => r.priority === "high" || r.priority === "critical").length,
+                ),
+              },
+              {
+                label: "High confidence",
+                value: formatNumber(rows.filter((r) => r.confidence === "high").length),
+              },
+            ]}
+          />
+        </Section>
+        <Section title="Recommendations">
+          <RecTable rows={rows} />
+        </Section>
+      </>
+    ),
+  };
+}
+
+// ---------------------------------------------------------------- governance
+function useGovernanceReport(p: ReportParams): Built | null {
+  const q = useRepoQuery(["report", "governance", p.client], async (r) => {
+    const [res, policies, clients, budgets] = await Promise.all([
+      fetchAllResources(r, { clientId: p.client }),
+      r.listPolicies(),
+      r.listClients(),
+      r.listBudgets(p.client),
+    ]);
+    return summarizeGovernance({
+      resources: res.rows,
+      policies,
+      clients: p.client ? clients.filter((c) => c.id === p.client) : clients,
+      budgets,
+    });
+  });
+  if (!q.data) return null;
+  const s = q.data;
+  const pct = (n: number) => (s.totalResources ? formatPercent(n / s.totalResources) : "—");
+  return {
+    csv: csv("governance-missing-tags", s.missingTagResources, [
+      { header: "Resource", value: (x) => x.resource.name },
+      { header: "Type", value: (x) => x.resource.providerType },
+      { header: "Resource group", value: (x) => x.resource.resourceGroup ?? "" },
+      { header: "Missing tags", value: (x) => x.missing.join("; ") },
+    ]),
+    body: (
+      <>
+        <Section title="Summary">
+          <Kpis
+            items={[
+              { label: "Governance score", value: s.score === null ? "—" : `${s.score}/100` },
+              { label: "Fully tagged", value: pct(s.fullyTagged) },
+              { label: "Environment assigned", value: pct(s.environmentClassified) },
+              {
+                label: "Clients with a budget",
+                value: `${s.clientsWithBudget} of ${s.totalClients}`,
+              },
+            ]}
+          />
+        </Section>
+        <Section title="Required tag coverage">
+          <BarList
+            items={s.tagCoverage.map((t) => ({
+              key: t.tag,
+              label: t.tag,
+              value: t.ratio * 100,
+              hint: `${t.covered}/${t.total}`,
+            }))}
+            format={(v) => `${Math.round(v)}%`}
+            emptyLabel="No required tags configured."
+          />
+        </Section>
+        <Section title="Resources missing required tags">
+          <SimpleTable
+            rows={s.missingTagResources}
+            empty="Every taggable resource has its required tags."
+            columns={[
+              { header: "Resource", cell: (x) => x.resource.name },
+              { header: "Type", cell: (x) => typeLabel(x.resource.providerType, x.resource.kind) },
+              { header: "Resource group", cell: (x) => x.resource.resourceGroup ?? "—" },
+              { header: "Missing", cell: (x) => x.missing.join(", ") },
+            ]}
+          />
+        </Section>
+      </>
+    ),
+  };
+}
+
+const BUILDERS: Record<ReportType, (p: ReportParams) => Built | null> = {
+  executive: useExecutive,
+  client_infrastructure: useInfrastructure,
+  monthly_cost: useCostReport,
+  security_posture: useSecurity,
+  operational_health: useHealth,
+  infrastructure_changes: useChanges,
+  optimization: useOptimization,
+  governance: useGovernanceReport,
+};
+
+/**
+ * Renders one report. The parent keys this component by report type, so each mounted
+ * instance always calls the same builder hook.
+ */
+export function ReportBody({
+  params,
+  toolbar,
+}: {
+  params: ReportParams;
+  toolbar: (csv: ReportCsv | null) => ReactNode;
+}) {
+  const built = BUILDERS[params.type](params);
+  return (
+    <>
+      {toolbar(built?.csv ?? null)}
+      {built ? <div className="grid gap-6">{built.body}</div> : <LoadingBlock rows={10} />}
+    </>
+  );
+}

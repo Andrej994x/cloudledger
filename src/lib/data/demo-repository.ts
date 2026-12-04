@@ -235,7 +235,9 @@ export class DemoRepository implements EstateRepository {
     const search = norm(sanitizeSearch(q.search));
     const inSet = (values: readonly string[] | undefined, v: string | null) =>
       !values?.length || values.includes(v ?? UNASSIGNED);
+    const ids = q.ids ? new Set(q.ids.slice(0, 500)) : null;
     let rows = this.allResources().filter((r) => {
+      if (ids && !ids.has(r.id)) return false;
       if (!q.includeDeleted && r.deletedAt) return false;
       if (q.clientId && r.clientId !== q.clientId) return false;
       if (q.subscriptionId && r.subscriptionId !== q.subscriptionId) return false;
@@ -721,5 +723,23 @@ export class DemoRepository implements EstateRepository {
   }
   async listInvitations() {
     return this.data.invitations;
+  }
+  async updateOrganization(): Promise<void> {
+    throw new DemoActionUnavailableError("Changing organization settings");
+  }
+  async updateMember(): Promise<void> {
+    throw new DemoActionUnavailableError("Changing member roles");
+  }
+  async removeMember(): Promise<void> {
+    throw new DemoActionUnavailableError("Removing members");
+  }
+  async createInvitation(): Promise<never> {
+    throw new DemoActionUnavailableError("Inviting members");
+  }
+  async revokeInvitation(): Promise<void> {
+    throw new DemoActionUnavailableError("Revoking invitations");
+  }
+  async updateProfile(): Promise<void> {
+    throw new DemoActionUnavailableError("Editing the profile");
   }
 }
