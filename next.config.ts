@@ -13,6 +13,14 @@ const nextConfig: NextConfig = {
   // per-user and authorization-dependent. Public marketing pages are statically rendered.
   poweredByHeader: false,
   reactStrictMode: true,
+  // Loaded from node_modules at runtime instead of bundled: @azure/identity's optional
+  // interactive-browser dependencies reference OS binaries that the bundler cannot trace.
+  serverExternalPackages: ["@azure/identity"],
+  logging: {
+    // Development logs Server Function arguments by default. Several actions receive
+    // secrets (cloud client secrets, passwords), which must never reach a log.
+    serverFunctions: false,
+  },
   turbopack: {
     rules: {
       "*.css": {

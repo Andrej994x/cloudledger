@@ -870,6 +870,9 @@ isOneToOne: false
 "apply_retention":
 { Args: Record<PropertyKey, never>; Returns: Json
                            },
+"can_manage_connection":
+{ Args: { "p_connection_id": string }; Returns: boolean
+                           },
 "check_rate_limit":
 { Args: { "p_action": string,"p_limit"?: number,"p_window_seconds"?: number }; Returns: boolean
                            },
