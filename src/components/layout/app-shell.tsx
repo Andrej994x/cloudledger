@@ -60,7 +60,7 @@ export function AppShell({
             {orgSwitcher}
             <ClientSwitcher className="hidden sm:inline-flex" />
             <div className="ml-auto flex flex-1 items-center justify-end gap-1.5 sm:gap-2">
-              <div className="flex justify-end md:max-w-xs md:flex-1">
+              <div className="flex justify-end lg:max-w-xs lg:flex-1">
                 <CommandPalette />
               </div>
               <NotificationsBell />
