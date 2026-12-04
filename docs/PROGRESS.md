@@ -5,14 +5,27 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 
 | Milestone             | Scope                                                                      | Status      |
 | --------------------- | -------------------------------------------------------------------------- | ----------- |
-| M0 Foundation         | Preflight, repository, toolchain, CI baseline, local Supabase              | In progress |
-| M1 Identity & tenancy | Auth, organizations, roles, clients, RLS, security tests                   | Not started |
+| M0 Foundation         | Preflight, repository, toolchain, CI baseline, local Supabase              | Complete    |
+| M1 Identity & tenancy | Auth, organizations, roles, clients, RLS, security tests                   | In progress |
 | M2 Cloud integration  | Provider contracts, Azure auth, wizard, encryption, sync engine            | Not started |
-| M3 Infrastructure     | Inventory, details, projects, environments, classification, maps           | Not started |
-| M4 Intelligence       | Costs, budgets, security, monitoring, changes, recommendations, governance | Not started |
+| M3 Infrastructure     | Inventory, details, projects, environments, classification, maps           | In progress |
+| M4 Intelligence       | Costs, budgets, security, monitoring, changes, recommendations, governance | In progress |
 | M5 Management         | Dashboard, reports, notifications, audit, settings, onboarding, auth demo  | Not started |
-| M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | Not started |
+| M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | In progress |
 | M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Not started |
+
+## Current state (2026-12-04)
+
+- **Done and verified:** schema, RLS and grants (PR #1); permission matrix (TS ↔ SQL); domain
+  engines (classification, costs, forecasts, anomalies, budgets, security rules,
+  recommendations, governance, health, config diff, CSV); Azure ARM normalization and
+  relationship extraction; deterministic demo dataset; repository layer (demo + live) with a
+  live-database parity suite; authenticated demo workspace seeding.
+- **Next:** application shell and feature pages (`/app` and `/demo` share components), auth
+  pages, onboarding, settings; then the Azure provider, credential encryption and the sync
+  worker; then landing page, documentation, E2E tests and visual QA.
+- **Known gaps:** no UI yet; no Azure provider or worker; retention runs only on demand
+  (`apply_retention()`), no scheduler.
 
 ## Environment preflight (2026-12-04)
 
