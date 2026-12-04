@@ -112,6 +112,8 @@ describe("governance and operational recommendations", () => {
       "governance.missing_budget",
       "governance.missing_required_tag",
       "governance.unclassified_environment",
+      // the fixtures are storage accounts, which publish platform metrics
+      "operational.no_monitoring_data",
     ]);
     expect(out.find((d) => d.ruleId === "governance.missing_required_tag")!.evidence).toMatchObject(
       { missing: 1, total: 2 },

@@ -1,3 +1,5 @@
+import { expectsMetrics } from "./health";
+import { isTaggable } from "./resource-types";
 import { getPath } from "./security-rules";
 import type {
   Budget,
@@ -271,7 +273,7 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
     input.policies.find((p) => p.clientId === null && p.enabled);
   for (const client of input.clients) {
     if (client.archivedAt) continue;
-    const res = active.filter((r) => r.clientId === client.id);
+    const res = active.filter((r) => r.clientId === client.id && isTaggable(r.providerType));
     if (res.length === 0) continue;
     const policy = policyFor(client.id);
     if (policy?.requiredTags.length) {
@@ -359,11 +361,7 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
         sources: ["cloudledger"],
       });
     }
-    const monitored = res.filter(
-      (r) =>
-        ["compute", "databases", "app_hosting"].includes(r.category) &&
-        r.providerType !== "microsoft.web/serverfarms",
-    );
+    const monitored = active.filter((r) => r.clientId === client.id && expectsMetrics(r));
     const unmonitored = monitored.filter((r) => !metricsByResource.has(r.id));
     if (monitored.length > 0 && unmonitored.length > 0) {
       drafts.push({

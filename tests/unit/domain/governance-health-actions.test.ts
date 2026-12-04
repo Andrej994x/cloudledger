@@ -77,10 +77,21 @@ describe("health", () => {
       total: 3,
       warning: 1,
       healthy: 1,
-      unknown: 1,
+      unknown: 0,
+      notReported: 1,
       withoutMetrics: 1,
       staleMetrics: 1,
     });
+  });
+
+  it("does not expect metrics from stopped VMs or consumption plans", () => {
+    const vm = resource({
+      providerType: "microsoft.compute/virtualmachines",
+      status: "PowerState/deallocated",
+    });
+    const y1 = resource({ providerType: "microsoft.web/serverfarms", sku: "Y1" });
+    const s = summarizeHealth([vm, y1], new Map(), new Date("2026-12-04T00:00:00Z"));
+    expect(s.withoutMetrics).toBe(0);
   });
 
   it("maps Azure availability states", () => {

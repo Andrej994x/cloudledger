@@ -1,0 +1,2230 @@
+import {
+  armKey,
+  extractAzureRelationships,
+  normalizeAzureResource,
+} from "@/lib/cloud/normalization/azure";
+import { planClassification } from "@/lib/domain/classification";
+import { diffConfig } from "@/lib/domain/config-diff";
+import { reportsHealth } from "@/lib/domain/health";
+import { forecastMonthEnd } from "@/lib/domain/costs";
+import { addDays, DAY_MS, eachDay, endOfMonth, startOfMonth, toISODate } from "@/lib/domain/dates";
+import {
+  advisorCategory,
+  advisorConcern,
+  dedupeRecommendations,
+  evaluateRecommendations,
+  recommendationKey,
+  type RecommendationDraft,
+} from "@/lib/domain/recommendations";
+import { portalUrl } from "@/lib/domain/resource-types";
+import { evaluateResources, findingDedupeKey, toFindingDraft } from "@/lib/domain/security-rules";
+import type {
+  AppNotification,
+  AuditEntry,
+  Budget,
+  BudgetAlert,
+  Capability,
+  CapabilityStatus,
+  Change,
+  ClassificationRule,
+  Client,
+  Connection,
+  CostRecord,
+  Environment,
+  Finding,
+  FindingStatus,
+  GovernancePolicy,
+  HealthEvent,
+  HistoryEntry,
+  Invitation,
+  Member,
+  MetricName,
+  MetricPoint,
+  NotificationPreference,
+  Organization,
+  Project,
+  Recommendation,
+  RecommendationStatus,
+  Relationship,
+  ReportLogEntry,
+  Resource,
+  Subscription,
+  SyncJob,
+} from "@/lib/domain/types";
+import { NOTIFICATION_CATEGORIES } from "@/lib/domain/types";
+import type { DemoResourceSpec } from "./builder";
+import { demoEstate } from "./estate";
+import { hash32, Rng, stableUuid } from "./prng";
+
+/**
+ * Deterministic synthetic dataset for the public demo and authenticated demo workspaces.
+ *
+ * The estate is described as Azure Resource Graph documents and pushed through the same
+ * normalization, relationship extraction, classification, security rules and
+ * recommendation engines as real data. Costs, metrics, changes and history are generated
+ * from seeded pseudo-random series around realistic baselines and are consistent with the
+ * story told by the resources (e.g. a database scale-up appears as a configuration change,
+ * a cost anomaly, a health event and a notification).
+ *
+ * Output depends only on the (hour-truncated) anchor time, so every visitor sees the same
+ * data, shifted to look current.
+ */
+
+export const DEMO_DATASET_VERSION = 1;
+const HISTORY_DAYS = 90;
+const FIRST_SYNC_DAYS_AGO = 88;
+const METRIC_DAYS = 30;
+
+export interface DemoDataset {
+  version: number;
+  generatedAt: string;
+  today: string;
+  organization: Organization;
+  currentUserId: string;
+  members: Member[];
+  invitations: Invitation[];
+  clients: Client[];
+  connections: Connection[];
+  subscriptions: Subscription[];
+  environments: Environment[];
+  projects: Project[];
+  classificationRules: ClassificationRule[];
+  resources: Resource[];
+  relationships: Relationship[];
+  costs: CostRecord[];
+  budgets: Budget[];
+  budgetAlerts: BudgetAlert[];
+  findings: Finding[];
+  findingHistory: Record<string, HistoryEntry[]>;
+  recommendations: Recommendation[];
+  recommendationHistory: Record<string, HistoryEntry[]>;
+  metrics: MetricPoint[];
+  healthEvents: HealthEvent[];
+  changes: Change[];
+  syncJobs: SyncJob[];
+  policies: GovernancePolicy[];
+  notifications: AppNotification[];
+  notificationPreferences: NotificationPreference[];
+  auditLogs: AuditEntry[];
+  reports: ReportLogEntry[];
+}
+
+const round = (n: number, d = 2) => Math.round(n * 10 ** d) / 10 ** d;
+
+interface Story {
+  /** days ago when a finding with this `${ruleId}|${resourceName}` was first detected */
+  findingDetected: Record<string, number>;
+}
+
+const STORY: Story = {
+  findingDetected: {
+    "storage.public_blob_access|stmeridianassets": 18,
+    "sql.firewall_open_to_internet|sql-meridian-prod": 16,
+    "nsg.management_ports_open|nsg-web": 14,
+    "app.https_only|app-portal-dev": 3,
+    "acr.admin_user|crmeridian": 22,
+    "keyvault.network_open|kv-horizon-hosting": 5,
+    "storage.min_tls|stnorthstarstg": 45,
+    "storage.https_only|sthorizonmedia": 8,
+  },
+};
+
+export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
+  const now = new Date(Math.floor(anchor.getTime() / 3_600_000) * 3_600_000);
+  const nowMs = now.getTime();
+  const today = toISODate(now);
+  const dataThrough = addDays(today, -1);
+  /** ISO timestamp `days` (fractional allowed) before now. */
+  const ago = (days: number, hours = 0) =>
+    new Date(nowMs - days * DAY_MS - hours * 3_600_000).toISOString();
+  const dateAgo = (days: number) => addDays(today, -days);
+
+  const estate = demoEstate();
+
+  // ---------------------------------------------------------------- organization & people
+  const organization: Organization = {
+    id: stableUuid("organization"),
+    name: "Atlas Cloud Partners",
+    type: "msp",
+    isDemo: true,
+    defaultCurrency: "EUR",
+    timezone: "Europe/Berlin",
+    settings: {
+      sync_interval_hours: 24,
+      stale_after_hours: 48,
+      retention_days: { metrics: 30, changes: 180, sync_events: 30, notifications: 90 },
+    },
+  };
+  const currentUserId = stableUuid("user:demo");
+  const people = [
+    {
+      key: "demo",
+      name: "Demo User",
+      email: "you@demo.cloudledger.example",
+      role: "owner",
+      days: 90,
+    },
+    {
+      key: "elena",
+      name: "Elena Novak",
+      email: "elena.novak@atlas-cloud.example",
+      role: "admin",
+      days: 89,
+    },
+    {
+      key: "marco",
+      name: "Marco Rossi",
+      email: "marco.rossi@atlas-cloud.example",
+      role: "cloud_engineer",
+      days: 80,
+    },
+    {
+      key: "priya",
+      name: "Priya Shah",
+      email: "priya.shah@atlas-cloud.example",
+      role: "finance",
+      days: 75,
+    },
+    {
+      key: "tom",
+      name: "Tom Becker",
+      email: "tom.becker@atlas-cloud.example",
+      role: "security_analyst",
+      days: 60,
+    },
+    {
+      key: "ana",
+      name: "Ana Petrovska",
+      email: "ana.petrovska@atlas-cloud.example",
+      role: "viewer",
+      days: 21,
+    },
+  ] as const;
+  const userId = (key: string) => (key === "demo" ? currentUserId : stableUuid(`user:${key}`));
+  const label = (key: (typeof people)[number]["key"]) => people.find((p) => p.key === key)!.name;
+
+  // ---------------------------------------------------------------- environments
+  const environments: Environment[] = (
+    [
+      ["Production", "production", "#e03131", 10],
+      ["Staging", "staging", "#f08c00", 20],
+      ["UAT", "uat", "#ae3ec9", 30],
+      ["Testing", "testing", "#1c7ed6", 40],
+      ["Development", "development", "#2f9e44", 50],
+    ] as const
+  ).map(([name, kind, color, sortOrder]) => ({
+    id: stableUuid(`env:${kind}`),
+    name,
+    kind,
+    color,
+    sortOrder,
+  }));
+  const envId = (kind: Environment["kind"]) => environments.find((e) => e.kind === kind)!.id;
+
+  // ---------------------------------------------------------------- clients, connections, subscriptions
+  const clients: Client[] = [];
+  const connections: Connection[] = [];
+  const subscriptions: Subscription[] = [];
+  const projects: Project[] = [];
+  const clientByKey = new Map<string, Client>();
+  const currencyByClient = new Map<string, string>();
+  const tenantByClient = new Map<string, string>();
+  const lastSync = (key: string) => ago(0, key === "northstar" ? 1 : 3);
+
+  for (const c of estate) {
+    const client: Client = {
+      id: stableUuid(`client:${c.key}`),
+      name: c.name,
+      description: c.description,
+      industry: c.industry,
+      color: c.color,
+      contactName: c.contactName,
+      contactEmail: c.contactEmail,
+      contactPhone: null,
+      website: c.website,
+      tags: c.tags,
+      notes: "Synthetic demonstration client — all data is fictional.",
+      archivedAt: null,
+      createdAt: ago(89, 2),
+    };
+    clients.push(client);
+    clientByKey.set(c.key, client);
+    currencyByClient.set(client.id, c.currency);
+    tenantByClient.set(client.id, c.tenantId);
+    const caps = Object.fromEntries(
+      (
+        [
+          "inventory",
+          "costs",
+          "metrics",
+          "advisor",
+          "security",
+          "activity",
+          "resource_health",
+          "service_health",
+        ] as Capability[]
+      ).map((cap) => [
+        cap,
+        { status: "available", checkedAt: lastSync(c.key) } satisfies CapabilityStatus,
+      ]),
+    ) as Partial<Record<Capability, CapabilityStatus>>;
+    if (c.key === "horizon") {
+      caps.security = {
+        status: "missing_permission",
+        message:
+          "Security Reader is not assigned on the subscriptions; Microsoft Defender for Cloud data is unavailable.",
+        checkedAt: lastSync(c.key),
+      };
+    }
+    connections.push({
+      id: stableUuid(`connection:${c.key}`),
+      clientId: client.id,
+      provider: "azure",
+      displayName: c.connectionName,
+      authMethod: "synthetic",
+      externalTenantId: c.tenantId,
+      externalTenantName: c.tenantName,
+      applicationId: null,
+      status: c.key === "horizon" ? "degraded" : "active",
+      statusMessage:
+        c.key === "horizon"
+          ? "Last synchronization completed with warnings (security data unavailable)."
+          : null,
+      capabilities: caps,
+      isSynthetic: true,
+      credentialExpiresAt: c.key === "horizon" ? ago(-12) : null,
+      lastValidatedAt: ago(2),
+      lastSyncAt: lastSync(c.key),
+      lastSuccessfulSyncAt: lastSync(c.key),
+      createdAt: ago(FIRST_SYNC_DAYS_AGO, 1),
+    });
+    for (const s of c.subscriptions) {
+      subscriptions.push({
+        id: stableUuid(`subscription-row:${s.key}`),
+        clientId: client.id,
+        connectionId: stableUuid(`connection:${c.key}`),
+        provider: "azure",
+        externalId: s.externalId,
+        displayName: s.name,
+        state: "Enabled",
+        isSelected: true,
+        lastSyncAt: lastSync(c.key),
+      });
+    }
+    for (const p of c.projects) {
+      projects.push({
+        id: stableUuid(`project:${c.key}:${p.key}`),
+        clientId: client.id,
+        name: p.name,
+        description: p.description,
+        ownerName: p.owner,
+        color: p.color,
+        archivedAt: null,
+      });
+    }
+  }
+  const projectId = (clientKey: string, key: string) => stableUuid(`project:${clientKey}:${key}`);
+  const clientId = (key: string) => clientByKey.get(key)!.id;
+  const clientKeyOf = (id: string) => estate.find((c) => clientId(c.key) === id)!.key;
+  const subIdByExternal = new Map(subscriptions.map((s) => [s.externalId.toLowerCase(), s]));
+
+  // ---------------------------------------------------------------- classification rules
+  const rule = (
+    key: string,
+    r: Omit<ClassificationRule, "id" | "enabled" | "createdAt"> & { daysAgo?: number },
+  ): ClassificationRule => ({
+    id: stableUuid(`rule:${key}`),
+    enabled: true,
+    createdAt: ago(r.daysAgo ?? 87),
+    clientId: r.clientId,
+    name: r.name,
+    matchType: r.matchType,
+    matchKey: r.matchKey,
+    matchValue: r.matchValue,
+    projectId: r.projectId,
+    environmentId: r.environmentId,
+    priority: r.priority,
+  });
+  const envRules = (
+    [
+      ["production", "production", "prod*"],
+      ["staging", "staging", "stag*"],
+      ["testing", "testing", "test*"],
+      ["development", "development", "dev*"],
+      ["uat", "uat", "uat"],
+    ] as const
+  ).map(([k, kind, pattern]) =>
+    rule(`env-tag-${k}`, {
+      clientId: null,
+      name: `Environment tag → ${kind[0]!.toUpperCase()}${kind.slice(1)}`,
+      matchType: "tag",
+      matchKey: "Environment",
+      matchValue: pattern,
+      projectId: null,
+      environmentId: envId(kind),
+      priority: 100,
+    }),
+  );
+  const classificationRules: ClassificationRule[] = [
+    ...envRules,
+    rule("rg-prod", {
+      clientId: null,
+      name: "Resource groups ending in -prod → Production",
+      matchType: "resource_group",
+      matchKey: null,
+      matchValue: "*-prod",
+      projectId: null,
+      environmentId: envId("production"),
+      priority: 100,
+    }),
+    rule("horizon-internal-env", {
+      clientId: clientId("horizon"),
+      name: "Internal tools are production workloads",
+      matchType: "resource_group",
+      matchKey: null,
+      matchValue: "rg-internal-*",
+      projectId: null,
+      environmentId: envId("production"),
+      priority: 100,
+      daysAgo: 40,
+    }),
+    ...estate.flatMap((c) =>
+      c.projects.map((p) =>
+        rule(`project-${c.key}-${p.key}`, {
+          clientId: clientId(c.key),
+          name: `Project tag "${p.key}" → ${p.name}`,
+          matchType: "tag",
+          matchKey: "Project",
+          matchValue: p.key,
+          projectId: projectId(c.key, p.key),
+          environmentId: null,
+          priority: 100,
+        }),
+      ),
+    ),
+  ];
+
+  // ---------------------------------------------------------------- resources
+  interface Built {
+    spec: DemoResourceSpec;
+    clientKey: string;
+    resource: Resource;
+  }
+  const built: Built[] = [];
+  const byExternal = new Map<string, Built>();
+  for (const c of estate) {
+    const client = clientByKey.get(c.key)!;
+    for (const s of c.subscriptions) {
+      const subRow = subIdByExternal.get(s.externalId.toLowerCase())!;
+      for (const group of s.groups) {
+        for (const spec of group.specs) {
+          for (const n of normalizeAzureResource(spec.arm)) {
+            const firstSeenDays = Math.min(spec.createdDaysAgo, FIRST_SYNC_DAYS_AGO);
+            const deleted = spec.deletedDaysAgo !== undefined;
+            const resource: Resource = {
+              id: stableUuid(`resource:${armKey(n.externalId)}`),
+              clientId: client.id,
+              connectionId: subRow.connectionId,
+              subscriptionId: subRow.id,
+              provider: "azure",
+              externalId: n.externalId,
+              name: n.name,
+              providerType: n.providerType,
+              category: n.category,
+              region: n.region,
+              resourceGroup: n.resourceGroup,
+              sku: n.sku,
+              kind: n.kind,
+              status: n.status,
+              healthState: reportsHealth(n.providerType) ? spec.health : "unknown",
+              tags: n.derived ? {} : n.tags,
+              properties: n.properties,
+              projectId: null,
+              projectSource: "none",
+              environmentId: null,
+              environmentSource: "none",
+              firstSeenAt: ago(firstSeenDays, -6),
+              lastSeenAt: deleted ? ago(spec.deletedDaysAgo! + 1, -6) : lastSync(c.key),
+              lastSyncedAt: deleted ? ago(spec.deletedDaysAgo! + 1, -6) : lastSync(c.key),
+              deletedAt: deleted ? ago(spec.deletedDaysAgo!, -6) : null,
+            };
+            const b: Built = { spec, clientKey: c.key, resource };
+            built.push(b);
+            byExternal.set(armKey(n.externalId), b);
+          }
+        }
+      }
+    }
+  }
+
+  // Classification via the real rule engine, plus one manual assignment.
+  const resources = built.map((b) => b.resource);
+  const byName = (name: string) => {
+    const r = resources.find((x) => x.name === name);
+    if (!r) throw new Error(`Demo resource ${name} not found`);
+    return r;
+  };
+  const jumpbox = byName("vm-dev-jumpbox");
+  jumpbox.environmentId = envId("development");
+  jumpbox.environmentSource = "manual";
+  const changesPlan = planClassification(resources, classificationRules, subscriptions);
+  const byId = new Map(resources.map((r) => [r.id, r]));
+  for (const ch of changesPlan) {
+    const r = byId.get(ch.id)!;
+    if (r.projectId !== ch.project_id) {
+      r.projectId = ch.project_id;
+      r.projectSource = ch.project_id ? "rule" : "none";
+    }
+    if (r.environmentId !== ch.environment_id && r.environmentSource !== "manual") {
+      r.environmentId = ch.environment_id;
+      r.environmentSource = ch.environment_id ? "rule" : "none";
+    }
+  }
+
+  // ---------------------------------------------------------------- relationships
+  const relationships: Relationship[] = [];
+  const relSeen = new Set<string>();
+  for (const b of built) {
+    if (b.resource.deletedAt) continue;
+    if (b.resource.externalId !== b.spec.arm.id) continue; // derived subnet entries
+    for (const ref of extractAzureRelationships(b.spec.arm)) {
+      const src = byExternal.get(armKey(ref.sourceExternalId))?.resource;
+      const tgt = byExternal.get(armKey(ref.targetExternalId))?.resource;
+      if (!src || !tgt || src.deletedAt || tgt.deletedAt) continue;
+      const key = `${src.id}|${tgt.id}|${ref.type}`;
+      if (relSeen.has(key)) continue;
+      relSeen.add(key);
+      relationships.push({
+        id: stableUuid(`relationship:${key}`),
+        clientId: src.clientId,
+        sourceId: src.id,
+        targetId: tgt.id,
+        type: ref.type,
+        origin: ref.origin,
+        evidence: ref.evidence,
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------- costs
+  const costs: CostRecord[] = [];
+  const weekend = (date: string) => {
+    const d = new Date(`${date}T00:00:00Z`).getUTCDay();
+    return d === 0 || d === 6;
+  };
+  const costFactor = (b: Built, d: number, date: string, rng: Rng): number => {
+    const name = b.resource.name;
+    let f = 1;
+    switch (b.spec.costPattern) {
+      case "weekday":
+        f = weekend(date) ? 0.84 : 1.06;
+        break;
+      case "growth":
+        f = 0.86 + 0.26 * (1 - d / HISTORY_DAYS);
+        break;
+      case "usage":
+        f = (weekend(date) ? 0.74 : 1.1) * (1 + 0.08 * rng.normal());
+        break;
+      default:
+        break;
+    }
+    if (name === "sqldb-orders" && d >= 6 && d <= 9) f *= 4; // temporary scale-up to P4
+    if (name === "aks-portal-prod" && d > 25) f *= 0.69; // node pool scaled 2 → 3 nodes
+    if (name === "log-horizon" && d >= 2 && d <= 3) f *= 3.6; // debug logging left enabled
+    if (name === "asp-storefront-test" && d > 4) f *= 0.5; // scaled S1 → S2 four days ago
+    return Math.max(0, f * (1 + 0.035 * rng.normal()));
+  };
+  const subscriptionTotals = new Map<string, number>();
+  for (const b of built) {
+    if (b.spec.monthlyCost <= 0 || b.resource.externalId !== b.spec.arm.id) continue;
+    const rng = new Rng(`cost:${b.resource.externalId}`);
+    const created = b.spec.createdDaysAgo;
+    const deleted = b.spec.deletedDaysAgo;
+    const currency = currencyByClient.get(b.resource.clientId)!;
+    for (let d = HISTORY_DAYS; d >= 1; d--) {
+      const date = dateAgo(d);
+      const f = costFactor(b, d, date, rng);
+      if (d > created || (deleted !== undefined && d < deleted)) continue;
+      const amount = round((b.spec.monthlyCost / 30.4) * f, 4);
+      costs.push({
+        clientId: b.resource.clientId,
+        subscriptionId: b.resource.subscriptionId,
+        resourceId: b.resource.id,
+        usageDate: date,
+        serviceName: b.spec.service,
+        resourceGroup: b.resource.resourceGroup,
+        region: b.resource.region,
+        chargeType: "usage",
+        cost: amount,
+        currency,
+      });
+      subscriptionTotals.set(
+        `${b.resource.subscriptionId}|${date}`,
+        (subscriptionTotals.get(`${b.resource.subscriptionId}|${date}`) ?? 0) + amount,
+      );
+    }
+  }
+  // Unattributed data-transfer charges (no resource id), as they appear in Cost Management.
+  for (const s of subscriptions) {
+    const rng = new Rng(`bandwidth:${s.externalId}`);
+    const region = resources.find((r) => r.subscriptionId === s.id)?.region ?? null;
+    for (let d = HISTORY_DAYS; d >= 1; d--) {
+      const date = dateAgo(d);
+      const total = subscriptionTotals.get(`${s.id}|${date}`) ?? 0;
+      if (total <= 0) continue;
+      costs.push({
+        clientId: s.clientId,
+        subscriptionId: s.id,
+        resourceId: null,
+        usageDate: date,
+        serviceName: "Bandwidth",
+        resourceGroup: null,
+        region,
+        chargeType: "usage",
+        cost: round(total * 0.018 * (1 + 0.1 * rng.normal()), 4),
+        currency: currencyByClient.get(s.clientId)!,
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------- metrics
+  const metrics: MetricPoint[] = [];
+  const push = (
+    resourceId: string,
+    metric: MetricName,
+    granularity: "PT1H" | "P1D",
+    t: string,
+    value: number,
+  ) => metrics.push({ resourceId, metric, granularity, t, value: round(value, 2) });
+  const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  for (const b of built) {
+    const m = b.spec.metrics;
+    if (!m) continue;
+    const r = b.resource;
+    const power = String(r.status ?? "").toLowerCase();
+    if (power.includes("deallocated") || power.includes("stopped")) continue;
+    const rng = new Rng(`metrics:${r.externalId}`);
+    const deleted = b.spec.deletedDaysAgo;
+    for (let d = METRIC_DAYS; d >= 1; d--) {
+      if (d > b.spec.createdDaysAgo || (deleted !== undefined && d < deleted)) continue;
+      const date = dateAgo(d);
+      const t = `${date}T00:00:00.000Z`;
+      const wk = weekend(date) ? 0.78 : 1.07;
+      if (m.cpu !== undefined) {
+        let cpu = m.cpu * wk * (1 + 0.12 * rng.normal());
+        if (r.name === "vm-web-02" && d === 1) cpu = 86;
+        push(r.id, "cpu_percent", "P1D", t, clamp(cpu, 0.5, 99));
+      }
+      if (m.memory !== undefined)
+        push(r.id, "memory_percent", "P1D", t, clamp(m.memory * (1 + 0.05 * rng.normal()), 5, 98));
+      if (m.requests !== undefined) {
+        const req = Math.round(m.requests * wk * (1 + 0.1 * rng.normal()));
+        push(r.id, "requests", "P1D", t, req);
+        const errPct = (m.errorRate ?? 0.5) * (r.name === "app-storefront-api" && d === 6 ? 9 : 1);
+        push(
+          r.id,
+          "http_5xx",
+          "P1D",
+          t,
+          Math.round(((req * errPct) / 100) * (1 + 0.2 * rng.normal())),
+        );
+        push(
+          r.id,
+          "response_time_ms",
+          "P1D",
+          t,
+          clamp((m.responseMs ?? 200) * (1 + 0.08 * rng.normal()), 20, 5000),
+        );
+        push(
+          r.id,
+          "availability_percent",
+          "P1D",
+          t,
+          r.name === "app-storefront-api" && d === 6
+            ? 98.26
+            : clamp(99.97 + 0.02 * rng.normal(), 99.5, 100),
+        );
+      }
+      if (m.dtu !== undefined) {
+        const scaled = r.name === "sqldb-orders" && d >= 6 && d <= 9;
+        push(
+          r.id,
+          "dtu_percent",
+          "P1D",
+          t,
+          clamp((scaled ? 17 : m.dtu) * wk * (1 + 0.1 * rng.normal()), 1, 99),
+        );
+      }
+      if (m.storagePct !== undefined)
+        push(
+          r.id,
+          "storage_percent",
+          "P1D",
+          t,
+          clamp(m.storagePct * (0.97 + 0.03 * (1 - d / METRIC_DAYS)), 1, 99),
+        );
+      if (m.availability !== undefined && m.requests === undefined)
+        push(
+          r.id,
+          "availability_percent",
+          "P1D",
+          t,
+          clamp(99.99 + 0.005 * rng.normal(), 99.9, 100),
+        );
+    }
+    // Hourly series for the last 48 hours (CPU and requests).
+    if (deleted === undefined && (m.cpu !== undefined || m.requests !== undefined)) {
+      for (let h = 48; h >= 1; h--) {
+        const t = new Date(nowMs - h * 3_600_000).toISOString();
+        const hour = new Date(nowMs - h * 3_600_000).getUTCHours();
+        const diurnal = 0.55 + 0.9 * Math.max(0, Math.sin(((hour - 6) / 24) * 2 * Math.PI));
+        if (m.cpu !== undefined) {
+          let cpu = m.cpu * diurnal * (1 + 0.1 * rng.normal());
+          if (r.name === "vm-web-02" && h <= 6) cpu = 82 + 6 * rng.next();
+          push(r.id, "cpu_percent", "PT1H", t, clamp(cpu, 0.5, 99));
+        }
+        if (m.requests !== undefined)
+          push(
+            r.id,
+            "requests",
+            "PT1H",
+            t,
+            Math.round((m.requests / 24) * diurnal * (1 + 0.1 * rng.normal())),
+          );
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- policies & budgets
+  const policies: GovernancePolicy[] = [
+    {
+      id: stableUuid("policy:org"),
+      clientId: null,
+      requiredTags: ["Owner", "Environment", "CostCenter"],
+      requireEnvironment: true,
+      requireProject: false,
+      requireBudget: true,
+      enabled: true,
+    },
+    {
+      id: stableUuid("policy:meridian"),
+      clientId: clientId("meridian"),
+      requiredTags: ["Owner", "Environment", "Project", "CostCenter"],
+      requireEnvironment: true,
+      requireProject: true,
+      requireBudget: true,
+      enabled: true,
+    },
+  ];
+
+  const resourceById = new Map(resources.map((r) => [r.id, r]));
+  const budgetMatches = (b: Budget, c: CostRecord) => {
+    if (c.currency !== b.currency) return false;
+    if (b.clientId && c.clientId !== b.clientId) return false;
+    switch (b.scopeType) {
+      case "subscription":
+        return c.subscriptionId === b.subscriptionId;
+      case "project":
+        return !!c.resourceId && resourceById.get(c.resourceId)?.projectId === b.projectId;
+      case "environment":
+        return !!c.resourceId && resourceById.get(c.resourceId)?.environmentId === b.environmentId;
+      default:
+        return true;
+    }
+  };
+  const dailySeries = (pred: (c: CostRecord) => boolean) => {
+    const map = new Map<string, number>();
+    for (const c of costs) if (pred(c)) map.set(c.usageDate, (map.get(c.usageDate) ?? 0) + c.cost);
+    return eachDay(dateAgo(HISTORY_DAYS), today).map((date) => ({
+      date,
+      amount: map.get(date) ?? 0,
+    }));
+  };
+  const budgetDraft = (
+    key: string,
+    b: Omit<Budget, "id" | "amount" | "active" | "createdAt" | "thresholds" | "period">,
+    factor: number,
+  ): Budget => {
+    const draft: Budget = {
+      ...b,
+      id: stableUuid(`budget:${key}`),
+      amount: 1,
+      period: "monthly",
+      thresholds: [50, 80, 90, 100],
+      active: true,
+      createdAt: ago(80),
+    };
+    const series = dailySeries((c) => budgetMatches(draft, c));
+    const forecast = forecastMonthEnd(series, today)?.forecast ?? 0;
+    const prevMonth = series
+      .filter(
+        (p) =>
+          p.date >= startOfMonth(addDays(startOfMonth(today), -1)) && p.date < startOfMonth(today),
+      )
+      .reduce((s, p) => s + p.amount, 0);
+    const basis = Math.max(forecast, prevMonth);
+    draft.amount = Math.max(100, Math.round((basis * factor) / 100) * 100);
+    return draft;
+  };
+  const budgets: Budget[] = [
+    budgetDraft(
+      "northstar",
+      {
+        clientId: clientId("northstar"),
+        scopeType: "client",
+        subscriptionId: null,
+        projectId: null,
+        environmentId: null,
+        name: "Northstar — monthly",
+        currency: "EUR",
+      },
+      1.15,
+    ),
+    budgetDraft(
+      "northstar-portal",
+      {
+        clientId: clientId("northstar"),
+        scopeType: "project",
+        subscriptionId: null,
+        projectId: projectId("northstar", "customer-portal"),
+        environmentId: null,
+        name: "Customer Portal",
+        currency: "EUR",
+      },
+      1.04,
+    ),
+    budgetDraft(
+      "meridian",
+      {
+        clientId: clientId("meridian"),
+        scopeType: "client",
+        subscriptionId: null,
+        projectId: null,
+        environmentId: null,
+        name: "Meridian — monthly",
+        currency: "EUR",
+      },
+      0.96,
+    ),
+    budgetDraft(
+      "meridian-prod",
+      {
+        clientId: clientId("meridian"),
+        scopeType: "subscription",
+        subscriptionId: stableUuid("subscription-row:meridian-prod"),
+        projectId: null,
+        environmentId: null,
+        name: "Meridian Production subscription",
+        currency: "EUR",
+      },
+      0.9,
+    ),
+  ];
+  const budgetAlerts: BudgetAlert[] = [];
+  for (const b of budgets) {
+    const series = dailySeries((c) => budgetMatches(b, c));
+    for (const monthStart of [
+      startOfMonth(addDays(startOfMonth(today), -1)),
+      startOfMonth(today),
+    ]) {
+      let cum = 0;
+      const crossed = new Set<number>();
+      for (const p of series.filter(
+        (x) => x.date >= monthStart && x.date <= endOfMonth(monthStart),
+      )) {
+        cum += p.amount;
+        for (const t of b.thresholds) {
+          if (!crossed.has(t) && cum >= (b.amount * t) / 100) {
+            crossed.add(t);
+            const triggered = `${addDays(p.date, 1)}T07:00:00.000Z`;
+            if (Date.parse(triggered) > nowMs) continue;
+            budgetAlerts.push({
+              id: stableUuid(`budget-alert:${b.id}:${monthStart}:${t}`),
+              budgetId: b.id,
+              periodStart: monthStart,
+              threshold: t,
+              actualAmount: round(cum),
+              forecastAmount: null,
+              currency: b.currency,
+              triggeredAt: triggered,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- security findings
+  const active = resources.filter((r) => !r.deletedAt);
+  const evaluations = evaluateResources(active, relationships);
+  const findings: Finding[] = [];
+  const findingHistory: Record<string, HistoryEntry[]> = {};
+  const hist = (key: string, entries: Omit<HistoryEntry, "id">[]) =>
+    entries.map((e, i) => ({ ...e, id: stableUuid(`history:${key}:${i}`) }));
+  const findingOverrides: Record<
+    string,
+    {
+      status: FindingStatus;
+      actor: (typeof people)[number]["key"];
+      daysAgo: number;
+      note: string;
+      assignee?: string;
+    }
+  > = {
+    "storage.public_blob_access|stmeridianassets": {
+      status: "accepted_risk",
+      actor: "tom",
+      daysAgo: 17,
+      note: "Product images are intentionally public. Migration to Azure Front Door with a private origin is planned for next quarter.",
+    },
+    "sql.allow_azure_services|sql-northstar-prod": {
+      status: "acknowledged",
+      actor: "tom",
+      daysAgo: 30,
+      note: "Required by the reporting service until it moves to the private endpoint.",
+    },
+    "nsg.management_ports_open|nsg-sandbox": {
+      status: "in_progress",
+      actor: "marco",
+      daysAgo: 4,
+      note: "Replacing direct RDP with Azure Bastion for the sandbox jump box.",
+      assignee: "marco",
+    },
+    "aks.public_api_server|aks-portal-prod": {
+      status: "acknowledged",
+      actor: "marco",
+      daysAgo: 12,
+      note: "Authorized IP ranges for the CI/CD agents are being collected.",
+    },
+    "vm.no_backup|vm-build-agent-01": {
+      status: "accepted_risk",
+      actor: "tom",
+      daysAgo: 40,
+      note: "Build agents are disposable and rebuilt from images.",
+    },
+  };
+  for (const e of evaluations) {
+    if (e.outcome.result !== "fail") continue;
+    const r = e.resource;
+    const storyKey = `${e.rule.id}|${r.name}`;
+    const createdDays = Math.min(
+      built.find((b) => b.resource.id === r.id)!.spec.createdDaysAgo,
+      FIRST_SYNC_DAYS_AGO,
+    );
+    const detectedDays = STORY.findingDetected[storyKey] ?? createdDays;
+    const draft = toFindingDraft(e, tenantByClient.get(r.clientId));
+    const id = stableUuid(`finding:${draft.dedupeKey}`);
+    const o = findingOverrides[storyKey];
+    const finding: Finding = {
+      id,
+      clientId: r.clientId,
+      subscriptionId: r.subscriptionId,
+      resourceId: r.id,
+      ruleId: e.rule.id,
+      source: "cloudledger",
+      title: e.rule.title,
+      severity: e.rule.severity,
+      description: e.rule.description,
+      evidence: draft.evidence,
+      risk: e.rule.risk,
+      remediation: e.rule.remediation,
+      portalUrl: draft.portalUrl,
+      status: o?.status ?? "open",
+      assignedTo: o?.assignee ? userId(o.assignee) : null,
+      firstDetectedAt: ago(detectedDays, -6),
+      lastObservedAt: lastSync(clientKeyOf(r.clientId)),
+      resolvedAt: null,
+    };
+    findings.push(finding);
+    const entries: Omit<HistoryEntry, "id">[] = [
+      {
+        eventType: "detected",
+        fromStatus: null,
+        toStatus: "open",
+        note: null,
+        actorLabel: "CloudLedger",
+        createdAt: finding.firstDetectedAt,
+      },
+    ];
+    if (o) {
+      if (o.assignee)
+        entries.push({
+          eventType: "assigned",
+          fromStatus: null,
+          toStatus: null,
+          note: `Assigned to ${label(o.assignee as (typeof people)[number]["key"])}`,
+          actorLabel: label(o.actor),
+          createdAt: ago(o.daysAgo, 1),
+        });
+      entries.push({
+        eventType: "status_changed",
+        fromStatus: "open",
+        toStatus: o.status,
+        note: o.note,
+        actorLabel: label(o.actor),
+        createdAt: ago(o.daysAgo),
+      });
+    }
+    findingHistory[id] = hist(id, entries);
+  }
+  // Historical findings that have since been fixed (current configuration passes).
+  const resolvedStories = [
+    {
+      ruleId: "storage.https_only",
+      name: "stnorthstarportal",
+      detected: 70,
+      resolved: 41,
+      by: null,
+      title: "Storage account accepts insecure HTTP traffic",
+      severity: "medium" as const,
+    },
+    {
+      ruleId: "nsg.management_ports_open",
+      name: "nsg-app-prod",
+      detected: 52,
+      resolved: 47,
+      by: "marco" as const,
+      title: "Network security group exposes management ports to the internet",
+      severity: "critical" as const,
+    },
+    {
+      ruleId: "keyvault.purge_protection",
+      name: "kv-northstar-prod",
+      detected: 88,
+      resolved: 30,
+      by: null,
+      title: "Key Vault purge protection is disabled",
+      severity: "medium" as const,
+    },
+  ];
+  for (const s of resolvedStories) {
+    const r = byName(s.name);
+    const ruleDef = evaluations.find((e) => e.rule.id === s.ruleId)?.rule;
+    if (!ruleDef) continue;
+    const key = findingDedupeKey(s.ruleId, r);
+    const id = stableUuid(`finding:${key}`);
+    findings.push({
+      id,
+      clientId: r.clientId,
+      subscriptionId: r.subscriptionId,
+      resourceId: r.id,
+      ruleId: s.ruleId,
+      source: "cloudledger",
+      title: ruleDef.title,
+      severity: ruleDef.severity,
+      description: ruleDef.description,
+      evidence: {},
+      risk: ruleDef.risk,
+      remediation: ruleDef.remediation,
+      portalUrl: portalUrl("azure", r.externalId, tenantByClient.get(r.clientId)),
+      status: "resolved",
+      assignedTo: null,
+      firstDetectedAt: ago(s.detected, -6),
+      lastObservedAt: ago(s.resolved + 1, -6),
+      resolvedAt: ago(s.resolved, -6),
+    });
+    findingHistory[id] = hist(id, [
+      {
+        eventType: "detected",
+        fromStatus: null,
+        toStatus: "open",
+        note: null,
+        actorLabel: "CloudLedger",
+        createdAt: ago(s.detected, -6),
+      },
+      s.by
+        ? {
+            eventType: "status_changed",
+            fromStatus: "open",
+            toStatus: "resolved",
+            note: "Rule removed; verified by the next synchronization.",
+            actorLabel: label(s.by),
+            createdAt: ago(s.resolved, -5),
+          }
+        : {
+            eventType: "auto_resolved",
+            fromStatus: "open",
+            toStatus: "resolved",
+            note: "The configuration now passes this check.",
+            actorLabel: "CloudLedger",
+            createdAt: ago(s.resolved, -6),
+          },
+    ]);
+  }
+  // Provider (Microsoft Defender for Cloud) assessments for clients that granted Security Reader.
+  const defender = [
+    {
+      client: "northstar",
+      sub: "northstar-prod",
+      resource: null,
+      title: "Microsoft Defender for Servers should be enabled",
+      severity: "high" as const,
+      days: 60,
+      description:
+        "Defender for Servers provides threat detection and vulnerability assessment for Azure virtual machines.",
+      remediation:
+        "Enable the Defender for Servers plan on the subscription in Microsoft Defender for Cloud → Environment settings.",
+    },
+    {
+      client: "meridian",
+      sub: "meridian-devtest",
+      resource: "vm-build-agent-01",
+      title: "Machines should have vulnerability findings resolved",
+      severity: "medium" as const,
+      days: 11,
+      description:
+        "The vulnerability assessment found outdated packages with known CVEs on this machine.",
+      remediation:
+        "Review the findings in Defender for Cloud and update the affected packages or rebuild the agent from the latest image.",
+    },
+    {
+      client: "meridian",
+      sub: "meridian-prod",
+      resource: "aks-orders-prod",
+      title: "Azure Kubernetes Service clusters should have Defender profile enabled",
+      severity: "medium" as const,
+      days: 33,
+      description:
+        "The Defender sensor provides runtime threat protection for the cluster's workloads.",
+      remediation: "Enable the Defender profile on the cluster (Defender for Containers plan).",
+    },
+  ];
+  for (const d of defender) {
+    const r = d.resource ? byName(d.resource) : null;
+    const sub = subscriptions.find((s) => s.id === stableUuid(`subscription-row:${d.sub}`))!;
+    const id = stableUuid(`finding:defender:${d.title}:${d.resource ?? d.sub}`);
+    findings.push({
+      id,
+      clientId: clientId(d.client),
+      subscriptionId: sub.id,
+      resourceId: r?.id ?? null,
+      ruleId: `defender:${stableUuid(`assessment:${d.title}`)}`,
+      source: "defender",
+      title: d.title,
+      severity: d.severity,
+      description: d.description,
+      evidence: { assessmentStatus: "Unhealthy", source: "Microsoft Defender for Cloud" },
+      risk: null,
+      remediation: d.remediation,
+      portalUrl: "https://portal.azure.com/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/5",
+      status: "open",
+      assignedTo: null,
+      firstDetectedAt: ago(d.days, -6),
+      lastObservedAt: lastSync(d.client),
+      resolvedAt: null,
+    });
+    findingHistory[id] = hist(id, [
+      {
+        eventType: "detected",
+        fromStatus: null,
+        toStatus: "open",
+        note: null,
+        actorLabel: "Microsoft Defender for Cloud",
+        createdAt: ago(d.days, -6),
+      },
+    ]);
+  }
+
+  // ---------------------------------------------------------------- recommendations
+  const resourceMonthlyCost = new Map<string, { amount: number; currency: string }>();
+  const from30 = dateAgo(30);
+  for (const c of costs) {
+    if (!c.resourceId || c.usageDate < from30) continue;
+    const prev = resourceMonthlyCost.get(c.resourceId);
+    resourceMonthlyCost.set(c.resourceId, {
+      amount: (prev?.amount ?? 0) + c.cost,
+      currency: c.currency,
+    });
+  }
+  const drafts: RecommendationDraft[] = evaluateRecommendations({
+    today,
+    clients,
+    connections,
+    resources: active,
+    relationships,
+    budgets,
+    policies,
+    metrics: metrics.filter((m) => m.granularity === "P1D"),
+    resourceMonthlyCost,
+    staleAfterHours: organization.settings.stale_after_hours,
+  });
+  const advisor = (a: {
+    category: string;
+    impactedField: string;
+    problem: string;
+    solution: string;
+    impact: "High" | "Medium" | "Low";
+    resource?: string;
+    sub?: string;
+    client: string;
+    savings?: number;
+  }): RecommendationDraft => {
+    const r = a.resource ? byName(a.resource) : null;
+    const subRow = a.sub
+      ? subscriptions.find((s) => s.id === stableUuid(`subscription-row:${a.sub}`))!
+      : null;
+    const concern = advisorConcern(a);
+    const currency = currencyByClient.get(clientId(a.client))!;
+    return {
+      dedupeKey: recommendationKey(concern, r?.externalId ?? subRow?.externalId ?? a.client),
+      ruleId: `advisor.${a.category.toLowerCase()}`,
+      concern,
+      clientId: clientId(a.client),
+      subscriptionId: r?.subscriptionId ?? subRow?.id ?? null,
+      resourceId: r?.id ?? null,
+      category: advisorCategory(a.category),
+      priority: a.impact === "High" ? "high" : a.impact === "Medium" ? "medium" : "low",
+      title: a.problem,
+      explanation: `Azure Advisor: ${a.problem}.`,
+      evidence: { impact: a.impact, impactedField: a.impactedField },
+      recommendedAction: a.solution,
+      estimatedMonthlySavings: a.savings ?? null,
+      savingsCurrency: a.savings ? currency : null,
+      confidence: "medium",
+      limitations: a.savings ? "Savings estimated by Azure Advisor at retail prices." : null,
+      sources: ["advisor"],
+    };
+  };
+  const etl2Cost = resourceMonthlyCost.get(byName("vm-etl-02").id)?.amount ?? 0;
+  const nsComputeCost = costs
+    .filter(
+      (c) =>
+        c.usageDate >= from30 &&
+        c.subscriptionId === stableUuid("subscription-row:northstar-prod") &&
+        (c.serviceName === "Virtual Machines" || c.serviceName === "Azure Kubernetes Service"),
+    )
+    .reduce((s, c) => s + c.cost, 0);
+  drafts.push(
+    advisor({
+      category: "Cost",
+      impactedField: "Microsoft.Compute/virtualMachines",
+      problem: "Right-size or shutdown underutilized virtual machines",
+      solution:
+        "Resize vm-etl-02 to Standard_D2s_v5 or schedule it to run only during the nightly ETL window.",
+      impact: "High",
+      resource: "vm-etl-02",
+      client: "northstar",
+      savings: round(etl2Cost * 0.5),
+    }),
+    advisor({
+      category: "Cost",
+      impactedField: "Microsoft.Subscriptions/subscriptions",
+      problem: "Consider virtual machine reserved instances to save over your on-demand costs",
+      solution:
+        "Purchase 1-year reserved instances for the steady-state AKS node pool and ETL virtual machines.",
+      impact: "Medium",
+      sub: "northstar-prod",
+      client: "northstar",
+      savings: round(nsComputeCost * 0.28),
+    }),
+    advisor({
+      category: "HighAvailability",
+      impactedField: "Microsoft.Web/serverFarms",
+      problem: "Enable zone redundancy for the App Service plan",
+      solution:
+        "Recreate the plan as zone-redundant with at least three instances to survive a zonal outage.",
+      impact: "Medium",
+      resource: "asp-storefront-prod",
+      client: "meridian",
+    }),
+    advisor({
+      category: "HighAvailability",
+      impactedField: "Microsoft.Storage/storageAccounts",
+      problem: "Enable soft delete for blobs",
+      solution:
+        "Turn on blob soft delete (7–14 days) so accidentally deleted product images can be recovered.",
+      impact: "Medium",
+      resource: "stmeridianassets",
+      client: "meridian",
+    }),
+    advisor({
+      category: "Performance",
+      impactedField: "Microsoft.DBforPostgreSQL/flexibleServers",
+      problem: "Increase the storage limit before it is exhausted",
+      solution: "Enable storage autogrow on psql-horizon-sites.",
+      impact: "Low",
+      resource: "psql-horizon-sites",
+      client: "horizon",
+    }),
+  );
+  const merged = dedupeRecommendations(drafts);
+  const recStory: Record<
+    string,
+    {
+      detected: number;
+      status?: RecommendationStatus;
+      actor?: (typeof people)[number]["key"];
+      changed?: number;
+      note?: string;
+    }
+  > = {
+    "cost.stopped_not_deallocated": { detected: 9 },
+    "cost.unattached_disk": { detected: 85 },
+    "cost.unused_public_ip": {
+      detected: 85,
+      status: "dismissed",
+      actor: "marco",
+      changed: 60,
+      note: "Reserved for the planned DNS cut-over of the legacy gateway.",
+    },
+    "cost.underutilized_vm": {
+      detected: 21,
+      status: "in_progress",
+      actor: "marco",
+      changed: 6,
+      note: "Testing the ETL job on a D2s_v5 in staging.",
+    },
+    "cost.oversized_plan": { detected: 2 },
+    "governance.missing_required_tag": { detected: 60 },
+    "governance.unclassified_environment": { detected: 60 },
+    "governance.missing_budget": {
+      detected: 70,
+      status: "acknowledged",
+      actor: "priya",
+      changed: 50,
+      note: "Waiting for Horizon's FY budget numbers.",
+    },
+    "operational.no_monitoring_data": { detected: 9 },
+    "advisor.cost": {
+      detected: 40,
+      status: "acknowledged",
+      actor: "priya",
+      changed: 25,
+      note: "Discussing a 1-year reservation with the client.",
+    },
+  };
+  const recommendations: Recommendation[] = [];
+  const recommendationHistory: Record<string, HistoryEntry[]> = {};
+  for (const d of merged) {
+    const id = stableUuid(`recommendation:${d.dedupeKey}`);
+    const st = recStory[d.ruleId] ?? { detected: 30 + (hash32(d.dedupeKey) % 20) };
+    recommendations.push({
+      id,
+      clientId: d.clientId,
+      subscriptionId: d.subscriptionId,
+      resourceId: d.resourceId,
+      ruleId: d.ruleId,
+      category: d.category,
+      priority: d.priority,
+      title: d.title,
+      explanation: d.explanation,
+      evidence: d.evidence,
+      recommendedAction: d.recommendedAction,
+      estimatedMonthlySavings: d.estimatedMonthlySavings,
+      savingsCurrency: d.savingsCurrency,
+      confidence: d.confidence,
+      limitations: d.limitations,
+      sources: d.sources,
+      status: st.status ?? "open",
+      assignedTo: st.status === "in_progress" && st.actor ? userId(st.actor) : null,
+      firstDetectedAt: ago(st.detected, -6),
+      lastEvaluatedAt: lastSync(clientKeyOf(d.clientId)),
+    });
+    const entries: Omit<HistoryEntry, "id">[] = [
+      {
+        eventType: "detected",
+        fromStatus: null,
+        toStatus: "open",
+        note: null,
+        actorLabel: d.sources.includes("cloudledger") ? "CloudLedger" : "Azure Advisor",
+        createdAt: ago(st.detected, -6),
+      },
+    ];
+    if (st.status && st.actor)
+      entries.push({
+        eventType: "status_changed",
+        fromStatus: "open",
+        toStatus: st.status,
+        note: st.note ?? null,
+        actorLabel: label(st.actor),
+        createdAt: ago(st.changed ?? 1),
+      });
+    recommendationHistory[id] = hist(id, entries);
+  }
+
+  // ---------------------------------------------------------------- health events
+  const he = (
+    key: string,
+    e: Omit<HealthEvent, "id" | "clientId" | "subscriptionId" | "resourceId"> & {
+      client: string;
+      resource?: string;
+      sub?: string;
+    },
+  ): HealthEvent => {
+    const r = e.resource ? byName(e.resource) : null;
+    return {
+      id: stableUuid(`health:${key}`),
+      clientId: clientId(e.client),
+      subscriptionId: r?.subscriptionId ?? (e.sub ? stableUuid(`subscription-row:${e.sub}`) : null),
+      resourceId: r?.id ?? null,
+      source: e.source,
+      healthState: e.healthState,
+      title: e.title,
+      summary: e.summary,
+      impactedService: e.impactedService,
+      impactedRegion: e.impactedRegion,
+      startedAt: e.startedAt,
+      resolvedAt: e.resolvedAt,
+    };
+  };
+  const healthEvents: HealthEvent[] = [
+    he("vm-web-02", {
+      client: "horizon",
+      resource: "vm-web-02",
+      source: "resource_health",
+      healthState: "degraded",
+      title: "Degraded performance",
+      summary:
+        "The virtual machine is running but disk latency on the host is elevated. Azure is investigating; consider redeploying if the issue persists.",
+      impactedService: "Virtual Machines",
+      impactedRegion: "eastus",
+      startedAt: ago(0, 5),
+      resolvedAt: null,
+    }),
+    he("storefront-api-restart", {
+      client: "meridian",
+      resource: "app-storefront-api",
+      source: "resource_health",
+      healthState: "unavailable",
+      title: "Application unavailable",
+      summary:
+        "The app was restarted after the platform detected repeated health-check failures (HTTP 503).",
+      impactedService: "App Service",
+      impactedRegion: "germanywestcentral",
+      startedAt: ago(6, -14),
+      resolvedAt: ago(6, -14.42),
+    }),
+    he("sql-orders-scale", {
+      client: "meridian",
+      resource: "sqldb-orders",
+      source: "resource_health",
+      healthState: "degraded",
+      title: "Degraded during service tier change",
+      summary:
+        "Connections were briefly dropped while the database moved to the Premium P4 service objective.",
+      impactedService: "SQL Database",
+      impactedRegion: "germanywestcentral",
+      startedAt: ago(9, -10),
+      resolvedAt: ago(9, -10.2),
+    }),
+    he("gwc-sql-incident", {
+      client: "meridian",
+      sub: "meridian-prod",
+      source: "service_health",
+      healthState: "degraded",
+      title: "SQL Database — connectivity failures in Germany West Central",
+      summary:
+        "A subset of customers experienced intermittent login failures. Mitigated by failing over a gateway cluster.",
+      impactedService: "SQL Database",
+      impactedRegion: "germanywestcentral",
+      startedAt: ago(12, -8),
+      resolvedAt: ago(12, -8.8),
+    }),
+    he("aks-upgrade", {
+      client: "northstar",
+      resource: "aks-portal-prod",
+      source: "resource_health",
+      healthState: "degraded",
+      title: "Node pool upgrade in progress",
+      summary: "Nodes were cordoned and drained during the scheduled node image upgrade.",
+      impactedService: "Azure Kubernetes Service",
+      impactedRegion: "westeurope",
+      startedAt: ago(20, -2),
+      resolvedAt: ago(20, -3.1),
+    }),
+    he("weu-appservice-maintenance", {
+      client: "northstar",
+      sub: "northstar-prod",
+      source: "service_health",
+      healthState: "available",
+      title: "Planned maintenance completed — App Service West Europe",
+      summary: "Platform maintenance completed without customer impact.",
+      impactedService: "App Service",
+      impactedRegion: "westeurope",
+      startedAt: ago(16, -1),
+      resolvedAt: ago(16, -5),
+    }),
+  ];
+
+  // ---------------------------------------------------------------- changes
+  const changes: Change[] = [];
+  const change = (
+    key: string,
+    name: string,
+    c: {
+      type: Change["changeType"];
+      days: number;
+      summary: string;
+      before?: unknown;
+      after?: unknown;
+      path?: string;
+      actor: string | null;
+      source?: Change["source"];
+    },
+  ) => {
+    const r = resources.find((x) => x.name === name)!;
+    const diff =
+      c.before !== undefined || c.after !== undefined
+        ? diffConfig(c.before ?? null, c.after ?? null, c.path ?? "properties")
+        : [];
+    changes.push({
+      id: stableUuid(`change:${key}`),
+      clientId: r.clientId,
+      resourceId: r.id,
+      resourceName: r.name,
+      resourceType: r.providerType,
+      changeType: c.type,
+      summary: c.summary,
+      diff,
+      detectedAt: ago(c.days, -6.2),
+      providerEventAt: c.source === "user" ? null : ago(c.days, -(1 + (hash32(key) % 5))),
+      actor: c.actor,
+      source: c.source ?? "activity_log",
+    });
+  };
+  change("aks-scale", "aks-portal-prod", {
+    type: "config_changed",
+    days: 25,
+    summary: "Node pool 'system' scaled from 2 to 3 nodes",
+    before: { agentPoolProfiles: [{ name: "system", count: 2 }] },
+    after: { agentPoolProfiles: [{ name: "system", count: 3 }] },
+    actor: "github-actions-northstar (service principal)",
+  });
+  change("func-created", "func-order-events", {
+    type: "created",
+    days: 20,
+    summary: "Function app func-order-events created",
+    actor: "azure-devops-meridian (service principal)",
+  });
+  change("assets-public", "stmeridianassets", {
+    type: "config_changed",
+    days: 18,
+    summary: "Anonymous blob access enabled",
+    path: "properties.allowBlobPublicAccess",
+    before: false,
+    after: true,
+    actor: "jana.kovac@meridian-commerce.example",
+  });
+  change("sql-vendor-rule", "sql-meridian-prod", {
+    type: "config_changed",
+    days: 16,
+    summary: "Firewall rule 'temp-vendor-access' (0.0.0.0–255.255.255.255) added",
+    path: "properties.firewallRules",
+    before: ["AllowAllWindowsAzureIps"],
+    after: ["AllowAllWindowsAzureIps", "temp-vendor-access"],
+    actor: "d.weber@meridian-commerce.example",
+  });
+  change("nsg-ssh", "nsg-web", {
+    type: "config_changed",
+    days: 14,
+    summary: "Inbound rule 'allow-ssh-any' (TCP 22 from any source) added",
+    path: "properties.securityRules",
+    before: ["allow-http", "allow-https"],
+    after: ["allow-http", "allow-https", "allow-ssh-any"],
+    actor: "sam.okafor@horizon-digital.example",
+  });
+  change("test-runner-stop", "vm-test-runner", {
+    type: "status_changed",
+    days: 10,
+    summary: "Virtual machine stopped from the guest OS (still allocated)",
+    path: "status",
+    before: "PowerState/running",
+    after: "PowerState/stopped",
+    actor: "m.keller@northstar.example",
+  });
+  change("orders-scale-up", "sqldb-orders", {
+    type: "config_changed",
+    days: 9,
+    summary: "Service objective changed from P1 to P4",
+    path: "sku.name",
+    before: "P1",
+    after: "P4",
+    actor: "jana.kovac@meridian-commerce.example",
+  });
+  change("orders-scale-down", "sqldb-orders", {
+    type: "config_changed",
+    days: 5,
+    summary: "Service objective changed from P4 to P1",
+    path: "sku.name",
+    before: "P4",
+    after: "P1",
+    actor: "jana.kovac@meridian-commerce.example",
+  });
+  change("temp-migration-created", "vm-temp-migration", {
+    type: "created",
+    days: 30,
+    summary: "Virtual machine vm-temp-migration created",
+    actor: "sam.okafor@horizon-digital.example",
+  });
+  change("temp-migration-deleted", "vm-temp-migration", {
+    type: "deleted",
+    days: 7,
+    summary: "Virtual machine vm-temp-migration deleted",
+    actor: "sam.okafor@horizon-digital.example",
+  });
+  change("web-03-created", "vm-web-03", {
+    type: "created",
+    days: 34,
+    summary: "Virtual machine vm-web-03 created and added to the load-balanced pool",
+    actor: "sam.okafor@horizon-digital.example",
+  });
+  change("portal-dev-https", "app-portal-dev", {
+    type: "config_changed",
+    days: 3,
+    summary: "HTTPS Only disabled",
+    path: "properties.httpsOnly",
+    before: true,
+    after: false,
+    actor: "m.keller@northstar.example",
+  });
+  change("kv-horizon-network", "kv-horizon-hosting", {
+    type: "config_changed",
+    days: 5,
+    summary: "Network default action changed from Deny to Allow",
+    path: "properties.networkAcls.defaultAction",
+    before: "Deny",
+    after: "Allow",
+    actor: "sam.okafor@horizon-digital.example",
+  });
+  change("etl02-tags", "vm-etl-02", {
+    type: "tags_changed",
+    days: 12,
+    summary: "Tag 'Owner' added",
+    path: "tags",
+    before: {},
+    after: { Owner: "data-team@northstar.example" },
+    actor: "lena.hoffmann@northstar.example",
+  });
+  change("redis-tags", "redis-portal-prod", {
+    type: "tags_changed",
+    days: 27,
+    summary: "Tag 'CostCenter' changed",
+    path: "tags",
+    before: { CostCenter: "CC-1000" },
+    after: { CostCenter: "CC-1001" },
+    actor: "lena.hoffmann@northstar.example",
+  });
+  change("jumpbox-class", "vm-dev-jumpbox", {
+    type: "classification_changed",
+    days: 2,
+    summary: "Environment manually set to Development",
+    path: "environment",
+    before: null,
+    after: "Development",
+    actor: label("demo"),
+    source: "user",
+  });
+  change("storefront-runtime", "app-storefront-web", {
+    type: "config_changed",
+    days: 1,
+    summary: "Runtime stack updated from Node 18 to Node 20",
+    path: "properties.siteConfig.linuxFxVersion",
+    before: "NODE|18-lts",
+    after: "NODE|20-lts",
+    actor: "azure-devops-meridian (service principal)",
+  });
+  change("test-plan-scale", "asp-storefront-test", {
+    type: "config_changed",
+    days: 4,
+    summary: "App Service plan scaled up from S1 to S2",
+    path: "sku.name",
+    before: "S1",
+    after: "S2",
+    actor: "qa-lead@meridian-commerce.example",
+  });
+  change("acr-admin", "crmeridian", {
+    type: "config_changed",
+    days: 22,
+    summary: "Admin user enabled on the container registry",
+    path: "properties.adminUserEnabled",
+    before: false,
+    after: true,
+    actor: "d.weber@meridian-commerce.example",
+  });
+  change("stg-tls", "stnorthstarstg", {
+    type: "config_changed",
+    days: 45,
+    summary: "Minimum TLS version lowered to TLS 1.0 for a legacy test client",
+    path: "properties.minimumTlsVersion",
+    before: "TLS1_2",
+    after: "TLS1_0",
+    actor: "m.keller@northstar.example",
+  });
+  change("media-https", "sthorizonmedia", {
+    type: "config_changed",
+    days: 8,
+    summary: "Secure transfer (HTTPS only) disabled",
+    path: "properties.supportsHttpsTrafficOnly",
+    before: true,
+    after: false,
+    actor: "sam.okafor@horizon-digital.example",
+  });
+  change("portal-https-fixed", "stnorthstarportal", {
+    type: "config_changed",
+    days: 41,
+    summary: "Secure transfer (HTTPS only) enabled",
+    path: "properties.supportsHttpsTrafficOnly",
+    before: false,
+    after: true,
+    actor: "marco.rossi@atlas-cloud.example",
+  });
+  change("kv-purge", "kv-northstar-prod", {
+    type: "config_changed",
+    days: 30,
+    summary: "Purge protection enabled",
+    path: "properties.enablePurgeProtection",
+    before: null,
+    after: true,
+    actor: "marco.rossi@atlas-cloud.example",
+  });
+  change("nsg-app-fixed", "nsg-app-prod", {
+    type: "config_changed",
+    days: 47,
+    summary: "Inbound rule 'allow-rdp-temp' removed",
+    path: "properties.securityRules",
+    before: ["allow-https-inbound", "allow-lb-probe", "allow-rdp-temp"],
+    after: ["allow-https-inbound", "allow-lb-probe"],
+    actor: "marco.rossi@atlas-cloud.example",
+  });
+  change("storefront-api-restart", "app-storefront-api", {
+    type: "status_changed",
+    days: 6,
+    summary: "App restarted by the platform after failed health checks",
+    actor: null,
+    source: "sync",
+  });
+  changes.sort((a, b) => b.detectedAt.localeCompare(a.detectedAt));
+
+  // ---------------------------------------------------------------- synchronization jobs
+  const syncJobs: SyncJob[] = [];
+  for (const c of estate) {
+    const conn = connections.find((x) => x.id === stableUuid(`connection:${c.key}`))!;
+    const resCount = active.filter((r) => r.clientId === conn.clientId).length;
+    const job = (
+      key: string,
+      trigger: SyncJob["trigger"],
+      startAgo: string,
+      status: SyncJob["status"],
+      minutes: number,
+      error: string | null = null,
+    ): SyncJob => {
+      const started = Date.parse(startAgo);
+      const allCaps: Capability[] = [
+        "inventory",
+        "costs",
+        "metrics",
+        "advisor",
+        "security",
+        "activity",
+        "resource_health",
+        "service_health",
+      ];
+      const results = Object.fromEntries(
+        allCaps.map((cap) => {
+          if (status === "failed")
+            return [
+              cap,
+              {
+                status: cap === "inventory" ? "failed" : "skipped",
+                message: cap === "inventory" ? (error ?? undefined) : undefined,
+              },
+            ];
+          if (status === "partial" && cap === "security")
+            return [
+              cap,
+              {
+                status: "failed",
+                message:
+                  "AuthorizationFailed: the service principal lacks Security Reader on the subscriptions.",
+              },
+            ];
+          return [cap, { status: "succeeded", count: cap === "inventory" ? resCount : undefined }];
+        }),
+      ) as SyncJob["capabilityResults"];
+      return {
+        id: stableUuid(`sync:${c.key}:${key}`),
+        clientId: conn.clientId,
+        connectionId: conn.id,
+        kind: "full",
+        trigger,
+        status,
+        attempts: status === "failed" ? 5 : 1,
+        progress: status === "failed" ? 15 : 100,
+        stage: status === "failed" ? "inventory" : "completed",
+        capabilityResults: results,
+        stats:
+          status === "failed"
+            ? {}
+            : {
+                resources: resCount,
+                costRecords: costs.filter(
+                  (x) => x.clientId === conn.clientId && x.usageDate === dataThrough,
+                ).length,
+                findings: findings.filter(
+                  (f) => f.clientId === conn.clientId && f.status !== "resolved",
+                ).length,
+              },
+        errorSummary: error,
+        createdAt: new Date(started - 60_000).toISOString(),
+        startedAt: new Date(started).toISOString(),
+        finishedAt: new Date(started + minutes * 60_000).toISOString(),
+      };
+    };
+    syncJobs.push(job("initial", "initial", ago(FIRST_SYNC_DAYS_AGO, 0.5), "succeeded", 11));
+    for (let d = 13; d >= 0; d--) {
+      const hoursOffset = c.key === "northstar" ? 1 : 3;
+      const start = ago(d, hoursOffset + 0.1);
+      if (c.key === "meridian" && d === 4) {
+        syncJobs.push(
+          job(
+            `d${d}`,
+            "scheduled",
+            start,
+            "failed",
+            7,
+            "Azure Resource Manager throttled the requests (HTTP 429) and the retry budget was exhausted.",
+          ),
+        );
+        syncJobs.push(job(`d${d}-retry`, "retry", ago(d, hoursOffset - 0.6), "succeeded", 5));
+        continue;
+      }
+      const status = c.key === "horizon" && d <= 3 ? "partial" : "succeeded";
+      syncJobs.push(
+        job(
+          `d${d}`,
+          c.key === "northstar" && d === 0 ? "manual" : "scheduled",
+          start,
+          status,
+          3 + (hash32(`${c.key}${d}`) % 4),
+        ),
+      );
+    }
+    if (c.key === "horizon") {
+      const latest = syncJobs.filter((j) => j.connectionId === conn.id).at(-1)!;
+      latest.errorSummary =
+        "Completed with warnings: Microsoft Defender for Cloud data is unavailable (missing Security Reader role).";
+    }
+  }
+
+  // ---------------------------------------------------------------- members & invitations
+  const members: Member[] = people.map((p) => ({
+    userId: userId(p.key),
+    email: p.email,
+    fullName: p.name,
+    role: p.role,
+    clientAccess: p.key === "ana" ? "restricted" : "all",
+    clientIds: p.key === "ana" ? [clientId("horizon")] : [],
+    createdAt: ago(p.days),
+  }));
+  const invitations: Invitation[] = [
+    {
+      id: stableUuid("invitation:finance"),
+      email: "d.kim@atlas-cloud.example",
+      role: "finance",
+      clientAccess: "all",
+      expiresAt: ago(-5),
+      acceptedAt: null,
+      revokedAt: null,
+      createdAt: ago(2),
+    },
+  ];
+
+  // ---------------------------------------------------------------- notifications
+  const f = (rule: string, name: string) =>
+    findings.find((x) => x.ruleId === rule && x.resourceId === byName(name).id)!;
+  const meridianBudget = budgets.find((b) => b.id === stableUuid("budget:meridian-prod"))!;
+  const meridianAlert = budgetAlerts
+    .filter((a) => a.budgetId === meridianBudget.id)
+    .sort((a, b) => b.triggeredAt.localeCompare(a.triggeredAt))[0];
+  const notification = (key: string, n: Omit<AppNotification, "id">): AppNotification => ({
+    id: stableUuid(`notification:${key}`),
+    ...n,
+  });
+  const notifications: AppNotification[] = [
+    notification("sql-open", {
+      clientId: clientId("meridian"),
+      category: "security_finding",
+      severity: "critical",
+      title: "Critical: SQL server firewall allows the entire internet",
+      body: "sql-meridian-prod — rule 'temp-vendor-access' allows 0.0.0.0–255.255.255.255.",
+      linkPath: `/security?finding=${f("sql.firewall_open_to_internet", "sql-meridian-prod").id}`,
+      readAt: ago(15),
+      createdAt: ago(16, -6.3),
+    }),
+    notification("nsg-ssh", {
+      clientId: clientId("horizon"),
+      category: "security_finding",
+      severity: "critical",
+      title: "Critical: SSH open to the internet on nsg-web",
+      body: "Rule 'allow-ssh-any' exposes TCP 22 to any source.",
+      linkPath: `/security?finding=${f("nsg.management_ports_open", "nsg-web").id}`,
+      readAt: ago(13),
+      createdAt: ago(14, -6.3),
+    }),
+    notification("orders-anomaly", {
+      clientId: clientId("meridian"),
+      category: "cost_anomaly",
+      severity: "high",
+      title: "Cost anomaly: sqldb-orders",
+      body: "Daily cost is about 4× the 14-day baseline after the service objective change to P4.",
+      linkPath: `/inventory/${byName("sqldb-orders").id}?tab=costs`,
+      readAt: ago(7),
+      createdAt: ago(7, -8),
+    }),
+    notification("horizon-logs-anomaly", {
+      clientId: clientId("horizon"),
+      category: "cost_anomaly",
+      severity: "medium",
+      title: "Cost anomaly: log-horizon",
+      body: "Log Analytics ingestion is about 3.6× the usual daily volume.",
+      linkPath: `/inventory/${byName("log-horizon").id}?tab=costs`,
+      readAt: null,
+      createdAt: ago(1, -8),
+    }),
+    notification("vm-web-02", {
+      clientId: clientId("horizon"),
+      category: "resource_health",
+      severity: "medium",
+      title: "vm-web-02 is degraded",
+      body: "Azure Resource Health reports elevated disk latency on the host.",
+      linkPath: `/inventory/${byName("vm-web-02").id}?tab=monitoring`,
+      readAt: null,
+      createdAt: ago(0, 4.8),
+    }),
+    notification("horizon-partial", {
+      clientId: clientId("horizon"),
+      category: "sync_failed",
+      severity: "medium",
+      title: "Horizon Digital: synchronization completed with warnings",
+      body: "Microsoft Defender for Cloud data is unavailable — assign the Security Reader role.",
+      linkPath: `/connections/${stableUuid("connection:horizon")}`,
+      readAt: null,
+      createdAt: ago(0, 2.8),
+    }),
+    notification("meridian-throttled", {
+      clientId: clientId("meridian"),
+      category: "sync_failed",
+      severity: "high",
+      title: "Meridian Commerce: synchronization failed",
+      body: "Azure Resource Manager throttled the requests (HTTP 429). An automatic retry succeeded.",
+      linkPath: `/connections/${stableUuid("connection:meridian")}`,
+      readAt: ago(3),
+      createdAt: ago(4, 2.7),
+    }),
+    notification("horizon-secret", {
+      clientId: clientId("horizon"),
+      category: "credential_expiring",
+      severity: "high",
+      title: "Horizon Digital: client secret expires in 12 days",
+      body: "Create a new client secret in Microsoft Entra ID and replace it in CloudLedger.",
+      linkPath: `/connections/${stableUuid("connection:horizon")}`,
+      readAt: null,
+      createdAt: ago(0, 2.9),
+    }),
+    notification("portal-dev-https", {
+      clientId: clientId("northstar"),
+      category: "infrastructure_change",
+      severity: "high",
+      title: "HTTPS Only disabled on app-portal-dev",
+      body: "Changed by m.keller@northstar.example. A high-severity finding was opened.",
+      linkPath: `/changes?resource=${byName("app-portal-dev").id}`,
+      readAt: null,
+      createdAt: ago(3, -6.3),
+    }),
+    notification("northstar-recs", {
+      clientId: clientId("northstar"),
+      category: "recommendation",
+      severity: "low",
+      title: "New cost recommendations for Northstar Technologies",
+      body: "Stopped (still allocated) VM, unattached disk and right-sizing opportunities were identified.",
+      linkPath: "/recommendations?category=cost",
+      readAt: ago(8),
+      createdAt: ago(9, -6.4),
+    }),
+  ];
+  if (meridianAlert) {
+    notifications.push(
+      notification("meridian-budget", {
+        clientId: clientId("meridian"),
+        category: "budget_threshold",
+        severity: meridianAlert.threshold >= 100 ? "high" : "medium",
+        title: `Budget "${meridianBudget.name}" reached ${meridianAlert.threshold}%`,
+        body: `Actual spend ${meridianAlert.actualAmount.toFixed(2)} ${meridianAlert.currency} of ${meridianBudget.amount.toFixed(2)} ${meridianAlert.currency}.`,
+        linkPath: `/costs?tab=budgets&budget=${meridianBudget.id}`,
+        readAt: null,
+        createdAt: meridianAlert.triggeredAt,
+      }),
+    );
+  }
+  notifications.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const notificationPreferences: NotificationPreference[] = NOTIFICATION_CATEGORIES.map(
+    (category) => ({
+      category,
+      inApp: true,
+      email: [
+        "security_finding",
+        "budget_threshold",
+        "sync_failed",
+        "credential_expiring",
+      ].includes(category),
+    }),
+  );
+
+  // ---------------------------------------------------------------- audit log
+  const audit = (key: string, a: Omit<AuditEntry, "id">): AuditEntry => ({
+    id: stableUuid(`audit:${key}`),
+    ...a,
+  });
+  const auditLogs: AuditEntry[] = [
+    audit("org", {
+      actorLabel: label("demo"),
+      action: "organization.created",
+      targetType: "organization",
+      targetId: organization.id,
+      clientId: null,
+      metadata: { name: organization.name },
+      createdAt: ago(90),
+    }),
+    ...clients.map((c, i) =>
+      audit(`client-${c.id}`, {
+        actorLabel: label("elena"),
+        action: "client.created",
+        targetType: "client",
+        targetId: c.id,
+        clientId: c.id,
+        metadata: { name: c.name },
+        createdAt: ago(89, 2 - i * 0.2),
+      }),
+    ),
+    ...connections.map((c, i) =>
+      audit(`conn-${c.id}`, {
+        actorLabel: label("marco"),
+        action: "connection.created",
+        targetType: "connection",
+        targetId: c.id,
+        clientId: c.clientId,
+        metadata: { name: c.displayName, provider: "azure" },
+        createdAt: ago(FIRST_SYNC_DAYS_AGO, 1.2 - i * 0.1),
+      }),
+    ),
+    ...connections.map((c, i) =>
+      audit(`validated-${c.id}`, {
+        actorLabel: label("marco"),
+        action: "connection.validated",
+        targetType: "connection",
+        targetId: c.id,
+        clientId: c.clientId,
+        metadata: { result: c.status === "degraded" ? "partial" : "ok" },
+        createdAt: ago(2, 1 - i * 0.1),
+      }),
+    ),
+    ...people.slice(1).map((p) =>
+      audit(`member-${p.key}`, {
+        actorLabel: label("demo"),
+        action: "member.created",
+        targetType: "member",
+        targetId: userId(p.key),
+        clientId: null,
+        metadata: { role: p.role },
+        createdAt: ago(p.days),
+      }),
+    ),
+    audit("invite-finance", {
+      actorLabel: label("elena"),
+      action: "invitation.created",
+      targetType: "invitation",
+      targetId: invitations[0]!.id,
+      clientId: null,
+      metadata: { role: "finance" },
+      createdAt: invitations[0]!.createdAt,
+    }),
+    audit("role-ana", {
+      actorLabel: label("elena"),
+      action: "member.updated",
+      targetType: "member",
+      targetId: userId("ana"),
+      clientId: null,
+      metadata: { changes: { client_access: { from: "all", to: "restricted" } } },
+      createdAt: ago(20),
+    }),
+    ...budgets.map((b) =>
+      audit(`budget-${b.id}`, {
+        actorLabel: label("priya"),
+        action: "budget.created",
+        targetType: "budget",
+        targetId: b.id,
+        clientId: b.clientId,
+        metadata: { name: b.name, amount: b.amount, currency: b.currency },
+        createdAt: b.createdAt,
+      }),
+    ),
+    ...classificationRules
+      .filter((r) => r.clientId)
+      .slice(0, 4)
+      .map((r) =>
+        audit(`rule-${r.id}`, {
+          actorLabel: label("marco"),
+          action: "classification_rule.created",
+          targetType: "classification_rule",
+          targetId: r.id,
+          clientId: r.clientId,
+          metadata: { name: r.name },
+          createdAt: r.createdAt,
+        }),
+      ),
+    audit("classification-applied", {
+      actorLabel: label("marco"),
+      action: "classification.applied",
+      targetType: "organization",
+      targetId: organization.id,
+      clientId: null,
+      metadata: { changed: resources.filter((r) => r.environmentId || r.projectId).length },
+      createdAt: ago(40, 1),
+    }),
+    audit("policy", {
+      actorLabel: label("elena"),
+      action: "governance_policy.updated",
+      targetType: "governance_policy",
+      targetId: policies[0]!.id,
+      clientId: null,
+      metadata: {
+        changes: {
+          required_tags: {
+            from: ["Owner", "Environment"],
+            to: ["Owner", "Environment", "CostCenter"],
+          },
+        },
+      },
+      createdAt: ago(61),
+    }),
+    ...Object.entries(findingOverrides).map(([k, o]) => {
+      const [ruleId, name] = k.split("|") as [string, string];
+      const fi = findings.find((x) => x.ruleId === ruleId && x.resourceId === byName(name).id);
+      return audit(`finding-${k}`, {
+        actorLabel: label(o.actor),
+        action: "finding.status_changed",
+        targetType: "security_finding",
+        targetId: fi?.id ?? null,
+        clientId: fi?.clientId ?? null,
+        metadata: { from: "open", to: o.status },
+        createdAt: ago(o.daysAgo),
+      });
+    }),
+    audit("sync-manual", {
+      actorLabel: label("demo"),
+      action: "sync.requested",
+      targetType: "connection",
+      targetId: stableUuid("connection:northstar"),
+      clientId: clientId("northstar"),
+      metadata: { kind: "full" },
+      createdAt: ago(0, 1.15),
+    }),
+    audit("report-exec", {
+      actorLabel: label("priya"),
+      action: "report.generated",
+      targetType: "report",
+      targetId: stableUuid("report:exec"),
+      clientId: null,
+      metadata: { type: "executive" },
+      createdAt: ago(3, 2),
+    }),
+    audit("report-export", {
+      actorLabel: label("priya"),
+      action: "report.exported",
+      targetType: "report",
+      targetId: stableUuid("report:cost-meridian"),
+      clientId: clientId("meridian"),
+      metadata: { type: "monthly_cost", format: "csv" },
+      createdAt: ago(1, 4),
+    }),
+    audit("settings", {
+      actorLabel: label("demo"),
+      action: "settings.updated",
+      targetType: "organization",
+      targetId: organization.id,
+      clientId: null,
+      metadata: { changed: ["stale_after_hours"] },
+      createdAt: ago(55),
+    }),
+  ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  // ---------------------------------------------------------------- reports
+  const monthStart = startOfMonth(today);
+  const prevMonth = startOfMonth(addDays(monthStart, -1));
+  const reports: ReportLogEntry[] = [
+    {
+      id: stableUuid("report:exec"),
+      clientId: null,
+      reportType: "executive",
+      dateFrom: dateAgo(30),
+      dateTo: dataThrough,
+      format: "html",
+      generatedAt: ago(3, 2),
+      generatedBy: label("priya"),
+    },
+    {
+      id: stableUuid("report:cost-meridian"),
+      clientId: clientId("meridian"),
+      reportType: "monthly_cost",
+      dateFrom: prevMonth,
+      dateTo: endOfMonth(prevMonth),
+      format: "csv",
+      generatedAt: ago(1, 4),
+      generatedBy: label("priya"),
+    },
+    {
+      id: stableUuid("report:security-horizon"),
+      clientId: clientId("horizon"),
+      reportType: "security_posture",
+      dateFrom: dateAgo(30),
+      dateTo: dataThrough,
+      format: "pdf",
+      generatedAt: ago(13, 1),
+      generatedBy: label("tom"),
+    },
+    {
+      id: stableUuid("report:changes-northstar"),
+      clientId: clientId("northstar"),
+      reportType: "infrastructure_changes",
+      dateFrom: dateAgo(14),
+      dateTo: dataThrough,
+      format: "html",
+      generatedAt: ago(6, 3),
+      generatedBy: label("marco"),
+    },
+  ];
+
+  return {
+    version: DEMO_DATASET_VERSION,
+    generatedAt: now.toISOString(),
+    today,
+    organization,
+    currentUserId,
+    members,
+    invitations,
+    clients,
+    connections,
+    subscriptions,
+    environments,
+    projects,
+    classificationRules,
+    resources,
+    relationships,
+    costs,
+    budgets,
+    budgetAlerts,
+    findings,
+    findingHistory,
+    recommendations,
+    recommendationHistory,
+    metrics,
+    healthEvents,
+    changes,
+    syncJobs,
+    policies,
+    notifications,
+    notificationPreferences,
+    auditLogs,
+    reports,
+  };
+}

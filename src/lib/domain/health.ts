@@ -5,6 +5,8 @@ export interface HealthSummary {
   warning: number;
   unhealthy: number;
   unknown: number;
+  /** Resources whose type Azure Resource Health does not report on. */
+  notReported: number;
   withoutMetrics: number;
   staleMetrics: number;
   total: number;
@@ -24,8 +26,45 @@ export const METRIC_CAPABLE_TYPES = new Set([
   "microsoft.network/loadbalancers",
 ]);
 
-export function expectsMetrics(r: Pick<Resource, "providerType">): boolean {
-  return METRIC_CAPABLE_TYPES.has(r.providerType.toLowerCase());
+/** Resource types for which Azure Resource Health reports an availability state. */
+export const HEALTH_REPORTING_TYPES = new Set([
+  "microsoft.compute/virtualmachines",
+  "microsoft.web/sites",
+  "microsoft.web/serverfarms",
+  "microsoft.sql/servers/databases",
+  "microsoft.storage/storageaccounts",
+  "microsoft.keyvault/vaults",
+  "microsoft.network/loadbalancers",
+  "microsoft.network/applicationgateways",
+  "microsoft.network/publicipaddresses",
+  "microsoft.containerservice/managedclusters",
+  "microsoft.containerregistry/registries",
+  "microsoft.cache/redis",
+  "microsoft.dbforpostgresql/flexibleservers",
+  "microsoft.dbformysql/flexibleservers",
+  "microsoft.servicebus/namespaces",
+  "microsoft.eventhub/namespaces",
+  "microsoft.operationalinsights/workspaces",
+  "microsoft.insights/components",
+  "microsoft.documentdb/databaseaccounts",
+]);
+
+export function reportsHealth(providerType: string): boolean {
+  return HEALTH_REPORTING_TYPES.has(providerType.toLowerCase());
+}
+
+/**
+ * Whether platform metrics should exist for this resource right now. Stopped or deallocated
+ * VMs and consumption (Y1) plans emit no metrics, so their absence is not a monitoring gap.
+ */
+export function expectsMetrics(r: Pick<Resource, "providerType" | "status" | "sku">): boolean {
+  const type = r.providerType.toLowerCase();
+  if (!METRIC_CAPABLE_TYPES.has(type)) return false;
+  const status = (r.status ?? "").toLowerCase();
+  if (type === "microsoft.compute/virtualmachines" && /stopped|deallocated/.test(status))
+    return false;
+  if (type === "microsoft.web/serverfarms" && /^y1$/i.test(r.sku ?? "")) return false;
+  return true;
 }
 
 /**
@@ -43,6 +82,7 @@ export function summarizeHealth(
     warning: 0,
     unhealthy: 0,
     unknown: 0,
+    notReported: 0,
     withoutMetrics: 0,
     staleMetrics: 0,
     total: 0,
@@ -50,7 +90,8 @@ export function summarizeHealth(
   for (const r of resources) {
     if (r.deletedAt) continue;
     s.total++;
-    s[r.healthState]++;
+    if (reportsHealth(r.providerType)) s[r.healthState]++;
+    else s.notReported++;
     if (expectsMetrics(r)) {
       const latest = latestMetricAt.get(r.id);
       if (!latest) s.withoutMetrics++;

@@ -131,6 +131,13 @@ export function typeLabel(providerType: string, kind?: string | null): string {
   return last.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^\w/, (c) => c.toUpperCase());
 }
 
+/** Types that cannot carry Azure tags; governance tag/ownership checks skip them. */
+const UNTAGGABLE_TYPES = new Set(["microsoft.network/virtualnetworks/subnets"]);
+
+export function isTaggable(providerType: string): boolean {
+  return !UNTAGGABLE_TYPES.has(normalizeProviderType(providerType));
+}
+
 export function isKnownType(providerType: string): boolean {
   return normalizeProviderType(providerType) in AZURE_TYPES;
 }

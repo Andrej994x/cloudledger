@@ -1,3 +1,4 @@
+import { isTaggable } from "./resource-types";
 import type { Budget, Client, GovernancePolicy, Resource } from "./types";
 
 export interface TagCoverage {
@@ -44,7 +45,8 @@ export function summarizeGovernance(input: {
   clients: readonly Client[];
   budgets: readonly Budget[];
 }): GovernanceSummary {
-  const resources = input.resources.filter((r) => !r.deletedAt);
+  // Subnets and other untaggable child resources are governed through their parent.
+  const resources = input.resources.filter((r) => !r.deletedAt && isTaggable(r.providerType));
   const tags = new Map<string, { covered: number; total: number }>();
   const missingTagResources: GovernanceSummary["missingTagResources"] = [];
   let fullyTagged = 0;
