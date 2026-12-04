@@ -87,11 +87,24 @@ const ResourceNode = memo(function ResourceNode({
       title={`${r.name} · ${typeLabel(r.providerType, r.kind)} · ${r.healthState}`}
     >
       <Handle type="target" position={Position.Left} className="!size-1.5 !border-0 !bg-border" />
+      {/* Extra handles so same-column and right-to-left edges do not loop around nodes. */}
+      <Handle
+        id="out-left"
+        type="source"
+        position={Position.Left}
+        className="!size-1.5 !border-0 !bg-border"
+      />
       <span className="block w-full truncate text-xs font-medium">{r.name}</span>
       <span className="block w-full truncate text-[11px] text-muted-foreground">
         {typeLabel(r.providerType, r.kind)}
       </span>
       <Handle type="source" position={Position.Right} className="!size-1.5 !border-0 !bg-border" />
+      <Handle
+        id="in-right"
+        type="target"
+        position={Position.Right}
+        className="!size-1.5 !border-0 !bg-border"
+      />
     </button>
   );
 });
@@ -207,6 +220,10 @@ function MapView({
         draggable: false,
         selectable: false,
         focusable: false,
+        // Explicit dimensions: controlled nodes never receive measured sizes, and the minimap
+        // only draws nodes whose size is known.
+        width: c.width,
+        height: 20,
         style: { width: c.width },
       })),
       ...model.visible.map<Node<ResourceNodeData>>((r) => ({
@@ -221,15 +238,28 @@ function MapView({
         selected: r.id === selected,
         // The node renders its own button, so the wrapper is not a second tab stop.
         focusable: false,
+        width: NODE_WIDTH,
+        height: NODE_HEIGHT,
         style: { width: NODE_WIDTH, height: NODE_HEIGHT },
       })),
     ];
     const edges: Edge[] = model.edges.map((x) => {
       const active = selected === x.sourceId || selected === x.targetId;
+      const sx = layout.positions.get(x.sourceId)!.x;
+      const tx = layout.positions.get(x.targetId)!.x;
+      // Forward: right → left (default handles). Same column: a bracket on the left side.
+      // Backward: left → right.
+      const routing: Partial<Edge> =
+        sx < tx
+          ? {}
+          : sx === tx
+            ? { sourceHandle: "out-left", type: "smoothstep" }
+            : { sourceHandle: "out-left", targetHandle: "in-right" };
       return {
         id: x.id,
         source: x.sourceId,
         target: x.targetId,
+        ...routing,
         label: active ? RELATIONSHIP_LABELS[x.type] : undefined,
         animated: false,
         style: {
@@ -375,7 +405,17 @@ function MapView({
             >
               <Background gap={24} size={1} />
               <Controls showInteractive={false} />
-              <MiniMap pannable zoomable nodeStrokeWidth={2} className="!hidden md:!block" />
+              <MiniMap
+                pannable
+                zoomable
+                nodeStrokeWidth={2}
+                nodeColor={(n) =>
+                  n.type === "resource"
+                    ? HEALTH_COLOR[(n.data as ResourceNodeData).resource.healthState]
+                    : "transparent"
+                }
+                className="!hidden md:!block"
+              />
             </ReactFlow>
             <MapLegend />
           </Card>
