@@ -1,0 +1,113 @@
+# Local development
+
+Everything runs locally: Next.js, a local Supabase stack in Docker and the sync worker. No
+paid service, no cloud account and no hosted Supabase project are needed. Connecting a real
+Azure tenant is optional.
+
+## Prerequisites
+
+| Tool         | Version                     | Notes                                                              |
+| ------------ | --------------------------- | ------------------------------------------------------------------ |
+| Node.js      | 22 or newer                 |                                                                    |
+| pnpm         | 10.20 (pinned)              | Through Corepack: `corepack pnpm …` works without a global install |
+| Docker       | Docker Desktop or Engine    | For the local Supabase stack                                       |
+| Supabase CLI | 3.1 (project devDependency) | Invoked through the `pnpm db:*` scripts                            |
+
+On Windows, if PowerShell's execution policy blocks `pnpm.ps1`, use `corepack pnpm …` or
+`pnpm.cmd …` instead of changing the policy.
+
+## First run
+
+```powershell
+corepack pnpm install
+corepack pnpm db:start
+```
+
+`db:start` starts Postgres, Auth, the API and a local mail catcher, and applies every
+migration. Create `.env.local` from [`.env.example`](../.env.example):
+
+1. Copy the API URL, publishable key and secret key printed by `db:start` (or
+   `npx supabase status`) into `NEXT_PUBLIC_SUPABASE_URL`,
+   `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` and `SUPABASE_SECRET_KEY`.
+2. Generate an encryption key and set `CREDENTIAL_ENCRYPTION_KEYS=1:<key>`:
+
+   ```powershell
+   node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+   ```
+
+3. Keep `EMAIL_TRANSPORT=file` to write invitation emails to `.email-outbox/`.
+
+`.env.local` is git-ignored. Never commit it, and never put hosted-project keys in it while
+running tests.
+
+```powershell
+corepack pnpm dev        # http://localhost:3000
+```
+
+- `/` landing page, `/demo` public demo (works without Supabase running).
+- `/signup` creates an account. Confirmation emails from Supabase Auth arrive in the local
+  mail catcher at <http://127.0.0.1:54324>.
+
+### Optional: a ready-made account
+
+```powershell
+$env:DEV_USER_EMAIL = "owner@cloudledger.test"
+$env:DEV_USER_PASSWORD = "<choose a local password>"
+corepack pnpm seed:dev
+```
+
+Creates (or reuses) a confirmed local account with a synthetic demo workspace. The script
+refuses to run against a non-local Supabase URL and never prints the password.
+
+## Synchronization worker
+
+```powershell
+corepack pnpm worker          # continuous
+corepack pnpm worker --once   # drain the queue and exit
+```
+
+Without a real Azure connection there is nothing to sync; demo-workspace connections are
+synthetic and are never queued. See [SYNCHRONIZATION.md](./SYNCHRONIZATION.md) and
+[AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md).
+
+## Everyday commands
+
+| Command                           | Purpose                                                               |
+| --------------------------------- | --------------------------------------------------------------------- |
+| `pnpm check`                      | Format check, lint, typecheck, unit and component tests               |
+| `pnpm test:integration`           | Database, RLS and sync-engine tests against the local stack           |
+| `pnpm build` then `pnpm test:e2e` | Production build and Playwright end-to-end tests                      |
+| `pnpm screenshots`                | Regenerates `public/screenshots` from the public demo (after a build) |
+| `pnpm db:reset`                   | Recreates the **local** database from migrations                      |
+| `pnpm db:types`                   | Regenerates `src/types/database.ts` after a migration                 |
+| `pnpm credentials:rotate`         | Re-encrypts stored credentials with the current key version           |
+
+See [TESTING.md](./TESTING.md) for details.
+
+## Project layout
+
+```text
+src/app              routes (/, /demo, /app, auth, API route handlers, metadata files)
+src/features         page-level components shared by /demo and /app
+src/components       design system (ui/), layout, shared widgets
+src/lib/domain       pure business logic (costs, budgets, rules, topology, …)
+src/lib/data         Repository interface, DemoRepository, LiveRepository, hooks
+src/lib/cloud        Azure transport/auth/client and normalization
+src/lib/sync         sync engine and worker
+src/lib/encryption   AES-256-GCM cipher and credential vault
+src/lib/demo         deterministic synthetic estate
+src/server           Server Actions and server-only helpers
+supabase/migrations  schema, grants, RLS, functions
+tests/               unit, integration, e2e
+scripts/             worker, credential rotation, dev seed
+```
+
+## Troubleshooting
+
+| Symptom                                               | Fix                                                                    |
+| ----------------------------------------------------- | ---------------------------------------------------------------------- |
+| Environment validation error at startup               | `.env.local` missing or incomplete; compare with `.env.example`        |
+| Sign-in says "Confirm your email address first"       | Open the confirmation email in the mail catcher (port 54324)           |
+| `ERR_PNPM_OUTDATED_LOCKFILE` in CI                    | Run `pnpm install` locally and commit `pnpm-lock.yaml`                 |
+| Generated types check fails in CI                     | Run `pnpm db:types` after changing migrations                          |
+| Worker: "No credential is stored for this connection" | The connection was created without completing the wizard; reconnect it |

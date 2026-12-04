@@ -1,0 +1,119 @@
+# Database
+
+PostgreSQL 17 on Supabase. Schema, grants, policies and functions are defined only in
+version-controlled migrations (`supabase/migrations`); nothing is configured by hand.
+`src/types/database.ts` is generated from the local database (`pnpm db:types`) and CI fails if
+it is stale.
+
+## Migrations
+
+| Migration                                     | Contents                                                                                                                                                 |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `20261204000100_foundation.sql`               | Profiles, organizations, members, clients, client members, invitations; permission matrix; RLS helpers; audit triggers                                   |
+| `20261204000200_cloud_and_estate.sql`         | Connections, encrypted credentials, subscriptions, sync jobs/events, environments, projects, classification, resources, relationships, changes, activity |
+| `20261204000300_intelligence.sql`             | Costs, budgets and alerts, security findings, recommendations, metrics, health events, governance policies                                               |
+| `20261204000400_management.sql`               | Notifications, preferences, audit log, reports, rate limits, invitations acceptance, retention, cost summary RPC                                         |
+| `20261204000500_invitation_token_privacy.sql` | Hides invitation token hashes from clients (column-level grants)                                                                                         |
+| `20261204000600_connection_management.sql`    | `can_manage_connection()` for the connection wizard and credential lifecycle                                                                             |
+| `20261204000700_clients_select_policy.sql`    | Fixes client creation through PostgREST (`INSERT … RETURNING` applies the SELECT policy)                                                                 |
+
+## Tenancy model
+
+```mermaid
+erDiagram
+  organizations ||--o{ organization_members : has
+  profiles ||--o{ organization_members : "is member"
+  organizations ||--o{ clients : manages
+  clients ||--o{ client_members : "restricted access"
+  organizations ||--o{ organization_invitations : sends
+  clients ||--o{ cloud_connections : owns
+  cloud_connections ||--o| cloud_credentials : "private schema"
+  cloud_connections ||--o{ cloud_subscriptions : discovers
+  cloud_connections ||--o{ sync_jobs : runs
+  sync_jobs ||--o{ sync_job_events : logs
+  cloud_subscriptions ||--o{ resources : contains
+  resources ||--o{ resource_relationships : "source / target"
+  resources ||--o{ resource_changes : history
+  clients ||--o{ projects : groups
+  organizations ||--o{ environments : defines
+  resources }o--o| projects : "classified into"
+  resources }o--o| environments : "classified into"
+  cloud_subscriptions ||--o{ cost_records : bills
+  clients ||--o{ budgets : tracks
+  budgets ||--o{ budget_alerts : fires
+  resources ||--o{ security_findings : has
+  resources ||--o{ recommendations : has
+  resources ||--o{ metric_records : measures
+```
+
+Every tenant-owned row carries `organization_id`, and every client-scoped row also carries
+`client_id`. These columns are denormalized on purpose: RLS policies decide from the row's own
+columns plus the caller's membership, without joins through other tenant tables. Composite
+foreign keys and the `forbid_tenant_change` trigger keep them consistent and immutable.
+
+### Access model
+
+- `organization_members(role, client_access)` — `client_access = 'all'` or `'restricted'`.
+- `client_members` — the clients a restricted member may see.
+- `private.role_permissions(role)` — the permission list per role (see
+  [ROLE_PERMISSIONS.md](./ROLE_PERMISSIONS.md)).
+- Policies use `private.has_permission(org, permission)`, `private.can_access_client(client,
+permission)` and `private.accessible_client_ids(permission)`, all `security definer` with
+  a pinned `search_path`.
+
+## Tables by area
+
+| Area         | Tables                                                                                                  |
+| ------------ | ------------------------------------------------------------------------------------------------------- |
+| Identity     | `profiles` (1:1 with `auth.users`, created by trigger)                                                  |
+| Tenancy      | `organizations`, `organization_members`, `clients`, `client_members`, `organization_invitations`        |
+| Connections  | `cloud_connections`, `private.cloud_credentials`, `cloud_subscriptions`, `sync_jobs`, `sync_job_events` |
+| Estate       | `resources`, `resource_relationships`, `resource_changes`, `provider_activity_events`, `saved_views`    |
+| Organization | `projects`, `environments`, `classification_rules`                                                      |
+| FinOps       | `cost_records`, `budgets`, `budget_alerts`                                                              |
+| Security     | `security_findings`, `security_finding_history`                                                         |
+| Operations   | `metric_records`, `health_events`, `recommendations`, `recommendation_history`, `governance_policies`   |
+| Management   | `notifications`, `notification_preferences`, `audit_logs`, `reports`, `private.rate_limits`             |
+
+Notable constraints:
+
+- `resources` is unique on `(subscription_id, external_id_key)` (lower-cased provider ID), so
+  re-syncs upsert rather than duplicate. Deleted resources are soft-deleted (`deleted_at`).
+- `cost_records` is unique on `(subscription_id, usage_date, dedupe_key)`; the key is a SHA-256
+  of the grouping dimensions, which makes cost ingestion idempotent and supports restatement.
+- `cloud_connections.is_synthetic` marks demo-workspace connections; triggers forbid storing
+  credentials for them, and the worker refuses to run them.
+
+## Database functions (RPC)
+
+| Function                                                                                                                    | Caller        | Purpose                                                            |
+| --------------------------------------------------------------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------ |
+| `create_organization`                                                                                                       | authenticated | Creates an organization and its owner membership atomically        |
+| `accept_invitation`                                                                                                         | authenticated | Validates token hash, expiry, single use and matching email        |
+| `current_permissions`                                                                                                       | authenticated | The caller's permissions in an organization                        |
+| `can_manage_connection`                                                                                                     | authenticated | Authorization check used before admin-client credential operations |
+| `request_sync`                                                                                                              | authenticated | Queues a sync (`sync.trigger`), de-duplicating queued/running jobs |
+| `cost_summary`, `inventory_facets`                                                                                          | authenticated | Aggregations evaluated under the caller's RLS                      |
+| `apply_classification`                                                                                                      | authenticated | Re-applies classification rules (`classification.manage`)          |
+| `record_audit_event`, `create_notification`, `check_rate_limit`                                                             | authenticated | Audit, notifications and rate limiting with server-side checks     |
+| `claim_sync_job`, `recover_stale_sync_jobs`, `enqueue_scheduled_syncs`, `apply_retention`                                   | service_role  | Worker queue and maintenance                                       |
+| `store_connection_credential`, `get_connection_credential`, `revoke_connection_credential`, `list_credentials_for_rotation` | service_role  | Credential vault                                                   |
+
+## Retention
+
+`apply_retention()` deletes, per organization setting (`settings.retention_days`): metrics
+(default 30 days), resource changes (180), sync job events (30), notifications (90); provider
+activity events after 90 days. Cost records and audit logs are kept.
+
+## Working with the schema
+
+```powershell
+pnpm db:start      # start local Supabase and apply all migrations
+pnpm db:reset      # LOCAL ONLY: recreate the local database from migrations
+pnpm db:lint       # plpgsql_check / schema lint
+pnpm db:types      # regenerate src/types/database.ts
+npx supabase test db   # pgTAP security invariants
+```
+
+New migrations must keep RLS enabled on every new table, grant explicitly, and come with
+integration tests for cross-tenant access. Never run a reset against a hosted project.

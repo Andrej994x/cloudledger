@@ -1,0 +1,62 @@
+# Known limitations (V1.0 release candidate)
+
+CloudLedger V1.0 is a locally runnable release candidate. This page lists what it does not
+do yet, so nothing is mistaken for a feature.
+
+## Cloud integration
+
+- **Azure has not been validated against a live tenant.** The provider, wizard and sync engine
+  are tested with recorded ARM fixtures, a fake reader and the real local database. The live
+  test plan is in [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan).
+- **Azure only.** AWS, Google Cloud, DigitalOcean and Hetzner are planned; the data model
+  accepts them but no provider code exists. See
+  [CLOUD_PROVIDER_EXTENSION_GUIDE.md](./CLOUD_PROVIDER_EXTENSION_GUIDE.md).
+- The sync engine consumes an Azure-specific reader interface; a provider-neutral interface is
+  the first step for a second provider.
+- Service principals authenticate with client secrets only (no certificates, no workload
+  identity federation).
+- Inventory reads at most 50,000 resources per connection per sync; if Azure returns more,
+  the sync records truncation and does **not** infer deletions.
+- Metrics are collected for at most 200 resources per sync (14 days daily, 48 hours hourly).
+- Activity log: administrative (management-plane) events only.
+- Defender for Cloud and Advisor data appear only when the tenant produces them (for example,
+  Defender plans enabled).
+- Resource relationships are derived from configuration (verified) and naming/placement
+  (inferred, labelled); network flow data is not used.
+
+## FinOps
+
+- **No currency conversion.** Multi-currency estates show one total per currency.
+- Forecasts are a simple, explainable run-rate estimate, not a seasonal model.
+- Budgets are internal to CloudLedger; Azure budgets are neither read nor created.
+- Amortized cost, reservations utilization and savings-plan coverage are not shown
+  (`ActualCost` only).
+
+## Platform
+
+- **No production deployment.** Hosting, domains, a production Supabase project, production
+  email and production scheduling are out of scope for V1.0. See
+  [DEPLOYMENT_READINESS.md](./DEPLOYMENT_READINESS.md).
+- The worker is a single long-running Node.js process that polls the queue; horizontal scaling
+  works (`SKIP LOCKED`) but has not been load-tested.
+- Email: `file` and `console` transports only (invitations). Notifications are in-app; email
+  delivery of notifications is not implemented.
+- No scheduled or emailed reports; reports are generated on demand as CSV or a print-optimized
+  page (use the browser's "Save as PDF").
+- English only; dates and numbers follow the browser locale.
+- Cost records and audit logs are kept indefinitely (no retention setting yet).
+
+## Security
+
+- No Content-Security-Policy header yet (needs nonce support for Next.js inline scripts).
+- Multi-factor authentication is not enforced or offered in the UI.
+- Microsoft sign-in (Supabase `azure` provider) is wired but has not been tested end to end.
+- No external penetration test or certification.
+
+## Quality
+
+- Accessibility is reviewed manually (keyboard, labels, contrast, reduced motion); there is
+  no automated axe scan in CI.
+- No load or performance test suite.
+- Visual QA was done at 1440, 1280, 768 and 390 px in Chromium; other browsers were not
+  systematically tested.

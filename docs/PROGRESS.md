@@ -3,29 +3,30 @@
 This tracker is updated as work lands. Requirement-level evidence lives in
 [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).
 
-| Milestone             | Scope                                                                      | Status      |
-| --------------------- | -------------------------------------------------------------------------- | ----------- |
-| M0 Foundation         | Preflight, repository, toolchain, CI baseline, local Supabase              | Complete    |
-| M1 Identity & tenancy | Auth, organizations, roles, clients, RLS, security tests                   | In progress |
-| M2 Cloud integration  | Provider contracts, Azure auth, wizard, encryption, sync engine            | Not started |
-| M3 Infrastructure     | Inventory, details, projects, environments, classification, maps           | In progress |
-| M4 Intelligence       | Costs, budgets, security, monitoring, changes, recommendations, governance | In progress |
-| M5 Management         | Dashboard, reports, notifications, audit, settings, onboarding, auth demo  | Not started |
-| M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | In progress |
-| M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Not started |
+| Milestone             | Scope                                                                      | Status                                                   |
+| --------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------- |
+| M0 Foundation         | Preflight, repository, toolchain, CI baseline, local Supabase              | Complete                                                 |
+| M1 Identity & tenancy | Auth, organizations, roles, clients, RLS, security tests                   | Complete                                                 |
+| M2 Cloud integration  | Provider contracts, Azure auth, wizard, encryption, sync engine            | Complete (fixture-tested); live Azure validation pending |
+| M3 Infrastructure     | Inventory, details, projects, environments, classification, maps           | Complete                                                 |
+| M4 Intelligence       | Costs, budgets, security, monitoring, changes, recommendations, governance | Complete                                                 |
+| M5 Management         | Dashboard, reports, notifications, audit, settings, onboarding, auth demo  | Complete (notification emails not implemented)           |
+| M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | Complete                                                 |
+| M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Complete except automated accessibility and load testing |
 
 ## Current state (2026-12-04)
 
-- **Done and verified:** schema, RLS and grants (PR #1); permission matrix (TS ↔ SQL); domain
-  engines (classification, costs, forecasts, anomalies, budgets, security rules,
-  recommendations, governance, health, config diff, CSV); Azure ARM normalization and
-  relationship extraction; deterministic demo dataset; repository layer (demo + live) with a
-  live-database parity suite; authenticated demo workspace seeding.
-- **Next:** application shell and feature pages (`/app` and `/demo` share components), auth
-  pages, onboarding, settings; then the Azure provider, credential encryption and the sync
-  worker; then landing page, documentation, E2E tests and visual QA.
-- **Known gaps:** no UI yet; no Azure provider or worker; retention runs only on demand
-  (`apply_retention()`), no scheduler.
+- **Merged:** schema, RLS and grants (#1); domain engines, demo dataset, repositories (#2);
+  application shell and all feature pages for `/demo` and `/app`, auth, onboarding, settings
+  (#3); Azure read-only provider, credential vault, sync engine and worker (#4); connection
+  wizard and credential lifecycle (#5); landing page, SEO, screenshots (#6); E2E coverage and
+  responsive fixes (#7).
+- **Test totals:** 215 unit, 14 component, 8 pgTAP, 110 integration, 16 E2E — all passing
+  locally and in CI.
+- **Evidence:** [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).
+- **Next:** subscription selection in the connection UI; live Azure validation with a
+  dedicated test tenant (requires credentials and approval); see
+  [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md).
 
 ## Environment preflight (2026-12-04)
 

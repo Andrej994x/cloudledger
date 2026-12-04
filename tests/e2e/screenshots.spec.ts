@@ -9,6 +9,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 const OUT = "public/screenshots";
 const PAGES = [
+  { name: "landing", path: "/", ready: "One clear view" },
   { name: "dashboard", path: "/demo", ready: "Daily spend" },
   { name: "inventory", path: "/demo/inventory", ready: "Inventory" },
   { name: "map", path: "/demo/map", ready: "Infrastructure map" },

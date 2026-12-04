@@ -1,0 +1,180 @@
+# Security
+
+CloudLedger holds read access to other organizations' cloud tenants, so its security model
+is built around three guarantees:
+
+1. **Read-only cloud access.** Nothing in CloudLedger can create, change or delete a cloud
+   resource.
+2. **Tenant isolation in the database.** A user can only ever read or change data of
+   organizations and clients they belong to, whatever the client code does.
+3. **Credentials never leave the server in plaintext.** Secrets are encrypted at rest, never
+   logged, never returned to a browser.
+
+This document describes how each guarantee is implemented and tested. Reporting a
+vulnerability: open a GitHub security advisory on the repository (do not file a public
+issue).
+
+> CloudLedger has **not** been externally audited or certified. Everything below is a
+> design property you can verify in the source and the test suites.
+
+## 1. Read-only cloud access
+
+- All Azure Resource Manager traffic goes through `ArmTransport`
+  (`src/lib/cloud/providers/azure/transport.ts`). `assertReadOnly()` runs **before** every
+  request and rejects:
+  - any origin other than `https://management.azure.com`;
+  - any method other than `GET`, except `POST` to the two documented query endpoints
+    (`Microsoft.ResourceGraph/resources` and `Microsoft.CostManagement/query`), which are read
+    operations.
+- The connection wizard asks only for **Reader** (required) and **Cost Management Reader**
+  (recommended). It explicitly tells the user never to grant Contributor or Owner, so the
+  guarantee also holds independently of CloudLedger's code.
+- Tests: `tests/unit/azure-transport.test.ts` (blocked methods, blocked origins, allowed query
+  POSTs).
+
+## 2. Tenant isolation and authorization
+
+```mermaid
+flowchart LR
+  U["User JWT"] --> PG["PostgREST"]
+  PG --> RLS{"RLS policy"}
+  RLS -->|private.has_permission / can_access_client| OK["Rows of permitted<br/>organizations & clients"]
+  RLS -->|otherwise| NO["No rows / error"]
+```
+
+- **Every** table in `public` has RLS enabled and explicit grants; there are no implicit
+  `anon` privileges. `private` is not exposed through the API.
+- Policies call `security definer` helpers in the `private` schema (`has_permission`,
+  `can_access_client`, `can_view_client`, `accessible_client_ids`) that check
+  `organization_members` (role, client access mode) and `client_members`.
+- The permission matrix lives in SQL (`private.role_permissions`); the TypeScript copy
+  (`src/lib/permissions`) only drives the UI. `tests/integration/permissions.test.ts` proves
+  the two are identical. See [ROLE_PERMISSIONS.md](./ROLE_PERMISSIONS.md).
+- Triggers protect invariants that policies cannot express: no changing a row's organization
+  (`forbid_tenant_change`), no removing or demoting the last owner (`guard_membership_change`),
+  no credentials for synthetic connections, connection mode consistency.
+- The secret-key (admin) client (`src/lib/supabase/admin.ts`) is used only by the sync
+  worker, the credential vault, demo-workspace seeding and a few post-authorization updates.
+  Each call site first verifies the caller's permission through the database (for example
+  `can_manage_connection`) and scopes the admin query by the verified IDs.
+- Tests:
+  - `tests/integration/rls.test.ts` — cross-tenant reads and writes with real user JWTs for
+    every table, restricted client access, role escalation attempts.
+  - `supabase/tests/database/001_security_invariants.test.sql` (pgTAP) — RLS enabled
+    everywhere, no `anon` table or function privileges, nothing in `private` granted to client
+    roles, clients cannot write the audit log, every security-definer function pins its
+    `search_path`, worker and credential functions are not executable by client roles.
+  - `tests/integration/connections.test.ts`, `clients.test.ts`, `sync-engine.test.ts`
+    (tenant scoping of the worker).
+
+## 3. Credential handling
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant SA as Server Action
+  participant AZ as Microsoft Entra / ARM
+  participant DB as Supabase
+  B->>SA: tenant ID, application ID, client secret (HTTPS)
+  SA->>DB: check_rate_limit, insert pending connection (RLS)
+  SA->>AZ: token request + list subscriptions (read-only)
+  alt access verified
+    SA->>SA: AES-256-GCM encrypt (AAD = connection id)
+    SA->>DB: store_connection_credential (service role only)
+    SA-->>B: connected (secret is never returned)
+  else failed
+    SA->>DB: delete pending connection
+    SA-->>B: actionable error (no secret echoed)
+  end
+```
+
+- **Encryption:** AES-256-GCM (`src/lib/encryption/cipher.ts`), a fresh 96-bit IV per
+  encryption, 128-bit tag, and additional authenticated data bound to the connection ID — a
+  ciphertext copied to another connection fails to decrypt.
+- **Key versioning and rotation:** `CREDENTIAL_ENCRYPTION_KEYS="1:<b64>,2:<b64>"` with
+  `CREDENTIAL_ENCRYPTION_KEY_VERSION` selecting the key for new ciphertext.
+  `pnpm credentials:rotate` re-encrypts every active credential that uses an older version.
+  Remove an old key only after rotation reports zero remaining.
+- **Storage:** only in `private.cloud_credentials`, which `anon` and `authenticated` cannot
+  read. The RPCs that store, read, revoke and list credentials are executable by
+  `service_role` only.
+- **Lifetime of plaintext:** in memory for the duration of one Server Action or one sync job.
+- **Never logged:** `logging.serverFunctions` is disabled in `next.config.ts` because Next.js
+  development logs Server Function arguments by default (which would include the secret).
+  Error messages returned to the browser are mapped from Entra error codes and never include
+  submitted values.
+- **Revocation:** _Revoke credential_ deletes the ciphertext and disables the connection;
+  _Replace secret_ verifies the new secret against Azure before storing it.
+- **Multi-tenant consent:** the CloudLedger operator's own application credentials
+  (`AZURE_MULTITENANT_*`) are server-only environment variables. The consent `state` is a
+  random value stored in an `HttpOnly`, `SameSite=Lax` cookie scoped to the callback path and
+  compared in constant time; the callback also checks that the same user is still signed in
+  and may manage the connection.
+- Tests: `tests/unit/encryption.test.ts` (round trip, tampering, wrong AAD, unknown key
+  version, rotation), `tests/integration/connections.test.ts`, pgTAP grant checks.
+
+## 4. Application security controls
+
+| Control               | Implementation                                                                                                                                                            |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Authentication        | Supabase Auth (email + password with confirmation; optional Microsoft sign-in). Passwords ≥ 10 characters with upper, lower and digits.                                   |
+| Session handling      | `@supabase/ssr` cookies, refreshed by `src/proxy.ts` on authenticated routes only                                                                                         |
+| Open redirects        | `safeNext()` accepts only same-origin relative paths (`tests/unit/safe-next.test.ts`)                                                                                     |
+| Rate limiting         | `check_rate_limit` (database-backed, per user): credential validation 15/hour, invitations 30/hour, invitation acceptance; Supabase Auth limits sign-in and email sending |
+| Invitations           | Random token, only its SHA-256 is stored; the hash column is not selectable by clients; single use; expiry; email must match the signed-in account                        |
+| Audit log             | Triggers and `record_audit_event` record membership, roles, connections, credentials, settings and exports with actor and time; append-only for clients                   |
+| Security headers      | `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`; `X-Powered-By` removed                          |
+| Input validation      | Zod schemas on every form and Server Action (`src/lib/validation`)                                                                                                        |
+| CSV injection         | Exported cells starting with `= + - @` are prefixed (`src/lib/domain/csv.ts`, unit-tested)                                                                                |
+| Secret scanning       | Gitleaks in CI on every push and pull request; dependency audit (`pnpm audit`) in CI                                                                                      |
+| Public demo isolation | Browser-only, no Supabase client, verified by E2E (`tests/e2e/demo.spec.ts`) — see [DEMO_MODE.md](./DEMO_MODE.md)                                                         |
+
+## 5. Data minimization and retention
+
+- Activity-log events and metrics keep only the fields CloudLedger displays.
+- `apply_retention()` (run by worker maintenance) deletes metrics, changes, sync events and
+  notifications older than the organization's configured retention, and provider activity
+  events older than 90 days. See [PRIVACY.md](./PRIVACY.md).
+
+## 6. Known gaps
+
+See [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md). Security-relevant items:
+
+- No Content-Security-Policy header yet (Next.js inline runtime scripts need nonces; planned
+  with the deployment work).
+- No multi-factor authentication enforcement (Supabase Auth supports TOTP; not wired into the
+  UI).
+- The worker uses the Supabase secret key; in production it should run in an isolated
+  environment with its own key and network egress restricted to Azure and Supabase.
+
+## 7. Security review log
+
+### 2026-12-04 — V1.0 release candidate review
+
+Scope: every privileged code path and every boundary between users, tenants and Azure.
+
+| Area reviewed                                                                                              | Result                                                                                                                                                            |
+| ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Admin (secret-key) client call sites (consent callback, connection actions, demo workspace, vault, worker) | Each runs only after a database authorization check (`can_manage_connection`, RLS-checked insert, demo ownership) and filters by the verified IDs                 |
+| Server Actions (`src/server/*.ts`)                                                                         | All authenticate (`authed()` / `requireUser()`), validate input with Zod and rely on RLS or explicit permission RPCs                                              |
+| Route handlers (`/api/invitations`, `/api/azure/consent/callback`, `/api/health`, `/auth/callback`)        | Authenticated where needed; rate-limited invitations; constant-time consent state check; `safeNext()` on redirects; health returns no internals                   |
+| Credential flow                                                                                            | Secret never logged (verified in dev server logs with `logging.serverFunctions: false`), never returned, never echoed in errors (`tests/unit/azure-auth.test.ts`) |
+| Email                                                                                                      | Console transport logs only a redacted recipient and subject; invitation tokens appear only in the email body                                                     |
+| Public demo                                                                                                | No Supabase client and no authenticated requests (`tests/e2e/demo.spec.ts`)                                                                                       |
+| Database                                                                                                   | pgTAP invariants and 36 RLS tests pass; no `anon` privileges; `private` unreachable                                                                               |
+| Repository hygiene                                                                                         | Gitleaks over full history clean in CI; `.env*` ignored except `.env.example`                                                                                     |
+
+Fixes made during the V1.0 work and covered by regression tests:
+
+- Next.js development logged Server Function arguments, which would have included client
+  secrets → `logging.serverFunctions: false`.
+- Client creation failed under RLS because `INSERT … RETURNING` applied a SELECT policy that
+  could not see the new row → `private.can_view_client()` (`tests/integration/clients.test.ts`).
+- Invitation token hashes were selectable by administrators → column-level grants
+  (`20261204000500_invitation_token_privacy.sql`).
+- Integration tests could, in principle, run against a hosted project → the helpers now refuse
+  non-local Supabase URLs.
+
+Open items (accepted for a local release candidate, tracked in
+[KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md)): no Content-Security-Policy, no MFA, no
+external penetration test, Azure flows not yet exercised against a live tenant.
