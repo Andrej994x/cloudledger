@@ -1,0 +1,41 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { AuthCard } from "@/components/layout/auth-card";
+import { OnboardingChoices } from "@/features/onboarding/onboarding-choices";
+import { requireUser } from "@/server/workspace";
+
+export const metadata: Metadata = { title: "Get started", robots: { index: false } };
+
+export default async function OnboardingPage() {
+  const { supabase, user } = await requireUser("/onboarding");
+  const { data: memberships } = await supabase
+    .from("organization_members")
+    .select("organization_id, organizations!inner(is_demo)")
+    .eq("user_id", user.id);
+  const hasDemo = (memberships ?? []).some(
+    (m) => (m.organizations as { is_demo: boolean } | null)?.is_demo,
+  );
+  const hasAny = (memberships ?? []).length > 0;
+  return (
+    <AuthCard
+      wide
+      title={hasAny ? "Add a workspace" : "Welcome to CloudLedger"}
+      description={
+        <>
+          Set up your organization or start with synthetic data. Invited by a colleague? Open the
+          link from your invitation email instead.
+          {hasAny && (
+            <>
+              {" "}
+              <Link href="/app" className="text-primary hover:underline">
+                Back to the app
+              </Link>
+            </>
+          )}
+        </>
+      }
+    >
+      <OnboardingChoices hasDemo={hasDemo} />
+    </AuthCard>
+  );
+}

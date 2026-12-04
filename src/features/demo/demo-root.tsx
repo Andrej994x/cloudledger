@@ -5,9 +5,8 @@ import { UserPlus } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AppShell } from "@/components/layout/app-shell";
-import { Logo } from "@/components/shared/logo";
+import { AppSkeleton } from "@/components/layout/app-skeleton";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 import { browserOverlayStore, DemoRepository, emptyOverlay } from "@/lib/data/demo-repository";
 import type { Workspace } from "@/lib/data/repository";
 import { ScopeProvider } from "@/lib/data/scope-context";
@@ -63,7 +62,7 @@ export function DemoRoot({ children }: { children: ReactNode }) {
     };
   }, [data]);
 
-  if (!data || !repository || !workspace) return <DemoSkeleton />;
+  if (!data || !repository || !workspace) return <AppSkeleton banner label="Loading demo" />;
 
   const reset = () => {
     browserOverlayStore.save(emptyOverlay());
@@ -104,28 +103,6 @@ function DemoAccount({ name }: { name: string }) {
         {initials(name)}
         <span className="sr-only">Signed in as {name}, demo user</span>
       </span>
-    </div>
-  );
-}
-
-function DemoSkeleton() {
-  return (
-    <div className="flex min-h-dvh flex-col" aria-busy="true" aria-label="Loading demo">
-      <div className="h-10 border-b bg-warning-soft" />
-      <div className="flex flex-1">
-        <div className="hidden w-60 border-r bg-sidebar p-5 lg:block">
-          <Logo className="text-sidebar-foreground" />
-        </div>
-        <div className="flex-1 space-y-4 p-6">
-          <Skeleton className="h-8 w-64" />
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            {Array.from({ length: 4 }, (_, i) => (
-              <Skeleton key={i} className="h-28" />
-            ))}
-          </div>
-          <Skeleton className="h-72" />
-        </div>
-      </div>
     </div>
   );
 }

@@ -1,0 +1,72 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { isRole, ROLE_PERMISSIONS } from "@/lib/permissions";
+import type { Database } from "@/types/database";
+import { toOrganization } from "./mappers";
+import type { Workspace } from "./repository";
+
+type Db = SupabaseClient<Database>;
+
+/**
+ * Resolves the signed-in user's active workspace through their own session (RLS applies).
+ * Used by the `/app` server layout for the first render and by the browser to refresh it
+ * after organization or profile changes.
+ *
+ * `preferredOrgId` (the active-organization cookie) wins when the user is still a member;
+ * otherwise the profile default, then the first membership. Returns null when the user
+ * belongs to no organization (onboarding).
+ *
+ * Permissions here only drive UI affordances; the database re-checks every operation.
+ */
+export async function loadLiveWorkspace(
+  db: Db,
+  userId: string,
+  preferredOrgId: string | null,
+): Promise<Workspace | null> {
+  const [profileRes, membershipsRes] = await Promise.all([
+    db
+      .from("profiles")
+      .select("email, full_name, default_organization_id")
+      .eq("id", userId)
+      .maybeSingle(),
+    db
+      .from("organization_members")
+      .select("organization_id, role, organizations!inner(name, is_demo)")
+      .eq("user_id", userId)
+      .order("created_at"),
+  ]);
+  if (profileRes.error) throw profileRes.error;
+  if (membershipsRes.error) throw membershipsRes.error;
+
+  const memberships = (membershipsRes.data ?? []).flatMap((m) => {
+    const org = m.organizations as { name: string; is_demo: boolean } | null;
+    if (!org || !isRole(m.role)) return [];
+    return [
+      { organizationId: m.organization_id, name: org.name, role: m.role, isDemo: org.is_demo },
+    ];
+  });
+  if (memberships.length === 0) return null;
+
+  const profile = profileRes.data;
+  const active =
+    memberships.find((m) => m.organizationId === preferredOrgId) ??
+    memberships.find((m) => m.organizationId === profile?.default_organization_id) ??
+    memberships.find((m) => !m.isDemo) ??
+    memberships[0]!;
+
+  const { data: orgRow, error } = await db
+    .from("organizations")
+    .select("*")
+    .eq("id", active.organizationId)
+    .single();
+  if (error) throw error;
+
+  return {
+    mode: "live",
+    basePath: "/app",
+    organization: toOrganization(orgRow),
+    user: { id: userId, email: profile?.email ?? "", fullName: profile?.full_name ?? null },
+    role: active.role,
+    permissions: ROLE_PERMISSIONS[active.role],
+    memberships,
+  };
+}

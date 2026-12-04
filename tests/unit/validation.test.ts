@@ -170,3 +170,28 @@ describe("settings schemas", () => {
     expect(inviteFormSchema.safeParse({ ...base, role: "superuser" }).success).toBe(false);
   });
 });
+
+describe("auth schemas", () => {
+  it("enforces the password policy", async () => {
+    const { passwordSchema } = await import("@/lib/validation/auth");
+    expect(passwordSchema.safeParse("short1A").success).toBe(false);
+    expect(passwordSchema.safeParse("alllowercase1").success).toBe(false);
+    expect(passwordSchema.safeParse("NoDigitsHere").success).toBe(false);
+    expect(passwordSchema.safeParse("Valid-Passw0rd").success).toBe(true);
+  });
+
+  it("normalizes email and checks password confirmation", async () => {
+    const { signupSchema, resetPasswordSchema } = await import("@/lib/validation/auth");
+    const s = signupSchema.parse({
+      fullName: " Ana ",
+      email: " Ana@Example.COM ",
+      password: "Valid-Passw0rd",
+    });
+    expect(s).toMatchObject({ fullName: "Ana", email: "ana@example.com" });
+    const r = resetPasswordSchema.safeParse({
+      password: "Valid-Passw0rd",
+      confirm: "Other-Passw0rd",
+    });
+    expect(r.success).toBe(false);
+  });
+});

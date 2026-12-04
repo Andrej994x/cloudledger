@@ -134,6 +134,7 @@ function OrganizationCard() {
   const save = useRepoMutation((r, v: OrganizationFormValues) => r.updateOrganization(v), {
     success: "Organization updated",
     invalidate: ["workspace"],
+    onSuccess: (_, v) => form.reset(v),
   });
   const err = form.formState.errors;
   return (
@@ -238,7 +239,19 @@ function DataCard() {
           },
         },
       }),
-    { success: "Settings saved", invalidate: ["workspace"] },
+    {
+      success: "Settings saved",
+      invalidate: ["workspace"],
+      onSuccess: (_, v) =>
+        form.reset({
+          syncIntervalHours: String(v.syncIntervalHours),
+          staleAfterHours: String(v.staleAfterHours),
+          metricsDays: String(v.metricsDays),
+          changesDays: String(v.changesDays),
+          syncEventsDays: String(v.syncEventsDays),
+          notificationsDays: String(v.notificationsDays),
+        }),
+    },
   );
   const err = form.formState.errors;
   const field = (name: keyof DataSettingsInput, label: string, hint: string) => (
@@ -699,6 +712,7 @@ function ProfileCard() {
   const save = useRepoMutation((r, v: ProfileFormValues) => r.updateProfile(v), {
     success: "Profile updated",
     invalidate: ["workspace", "members"],
+    onSuccess: (_, v) => form.reset({ fullName: v.fullName ?? "" }),
   });
   return (
     <div className="grid max-w-2xl gap-6">

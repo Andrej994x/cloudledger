@@ -38,6 +38,7 @@ export const config = {
     "/login",
     "/signup",
     "/forgot-password",
+    "/reset-password",
     "/auth/:path*",
     "/invite/:path*",
   ],
