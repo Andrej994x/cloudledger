@@ -512,6 +512,11 @@ describe("invitations", () => {
       invited_by: ownerA.id,
     });
     expect(error).toBeNull();
+    // Even the inviting owner cannot read token hashes back.
+    const leak = await ownerA.client.from("organization_invitations").select("token_hash");
+    expect(leak.error).not.toBeNull();
+    const listed = await ownerA.client.from("organization_invitations").select("id, email");
+    expect(listed.error).toBeNull();
 
     const wrongUser = await stranger.client.rpc("accept_invitation", { p_token: token });
     expect(wrongUser.error).not.toBeNull();

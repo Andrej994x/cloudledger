@@ -1,0 +1,905 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { CostSummaryQuery } from "@/lib/domain/cost-aggregate";
+import type {
+  Budget,
+  Client,
+  CostRow,
+  HistoryEntry,
+  Member,
+  NotificationPreference,
+  Page,
+  Project,
+  Resource,
+} from "@/lib/domain/types";
+import type { Role } from "@/lib/permissions";
+import type { Database, Json } from "@/types/database";
+import * as m from "./mappers";
+
+export { sanitizeSearch };
+import {
+  UNASSIGNED,
+  sanitizeSearch,
+  type AuditQuery,
+  type BudgetInput,
+  type ChangeQuery,
+  type ClassificationRuleInput,
+  type ClientInput,
+  type EstateRepository,
+  type Facet,
+  type FindingQuery,
+  type FindingUpdate,
+  type HealthEventQuery,
+  type MetricQuery,
+  type PolicyInput,
+  type ProjectInput,
+  type RecommendationQuery,
+  type RecommendationUpdate,
+  type ResourceQuery,
+  type ResourceSortField,
+  type SyncJobQuery,
+} from "./repository";
+
+/**
+ * Live data access through the user's own Supabase session.
+ *
+ * Every query is additionally filtered by organization for clarity and index usage, but the
+ * security boundary is Row Level Security in the database: this code holds no privileges
+ * the signed-in user does not have, and never sees provider credentials.
+ */
+
+type Db = SupabaseClient<Database>;
+
+export class RepositoryError extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+    this.name = "RepositoryError";
+  }
+}
+
+function check<T>(res: {
+  data: T;
+  error: { message: string; code?: string } | null;
+}): NonNullable<T> {
+  if (res.error) throw new RepositoryError(friendlyError(res.error), res.error.code);
+  return res.data as NonNullable<T>;
+}
+
+function friendlyError(e: { message: string; code?: string }): string {
+  if (e.code === "42501") return "You do not have permission to perform this action.";
+  if (e.code === "23505") return "An item with the same name or key already exists.";
+  if (e.code === "23503") return "A referenced item no longer exists or belongs to another client.";
+  if (e.code === "PGRST116") return "The item was not found or you no longer have access to it.";
+  return e.message;
+}
+
+/** Columns matched by free-text resource search (kept identical in DemoRepository). */
+const RESOURCE_SEARCH_COLUMNS = ["name", "resource_group", "provider_type", "region", "sku"];
+
+const SORT_COLUMNS: Record<ResourceSortField, string> = {
+  name: "name",
+  providerType: "provider_type",
+  resourceGroup: "resource_group",
+  region: "region",
+  healthState: "health_state",
+  lastSeenAt: "last_seen_at",
+  category: "category",
+};
+
+const LIST_COLUMNS =
+  "id, client_id, connection_id, subscription_id, provider, external_id, name, provider_type, category, region, resource_group, sku, kind, status, health_state, tags, project_id, project_source, environment_id, environment_source, first_seen_at, last_seen_at, last_synced_at, deleted_at";
+
+export class LiveRepository implements EstateRepository {
+  readonly mode = "live" as const;
+  private profileCache = new Map<string, string>();
+
+  constructor(
+    private readonly db: Db,
+    private readonly orgId: string,
+    private readonly userId: string,
+  ) {}
+
+  // ------------------------------------------------------------------ helpers
+  private async actorLabels(ids: readonly (string | null)[]): Promise<Map<string, string>> {
+    const missing = [...new Set(ids.filter((x): x is string => !!x && !this.profileCache.has(x)))];
+    if (missing.length) {
+      const rows = check(
+        await this.db.from("profiles").select("id, full_name, email").in("id", missing),
+      );
+      for (const p of rows) this.profileCache.set(p.id, p.full_name || p.email);
+    }
+    return this.profileCache;
+  }
+
+  // ------------------------------------------------------------------ reference data
+  async listClients(opts?: { includeArchived?: boolean }) {
+    let q = this.db.from("clients").select("*").eq("organization_id", this.orgId).order("name");
+    if (!opts?.includeArchived) q = q.is("archived_at", null);
+    return check(await q).map(m.toClient);
+  }
+
+  async listConnections(clientId?: string | null) {
+    let q = this.db
+      .from("cloud_connections")
+      .select("*")
+      .eq("organization_id", this.orgId)
+      .order("display_name");
+    if (clientId) q = q.eq("client_id", clientId);
+    return check(await q).map(m.toConnection);
+  }
+
+  async listSubscriptions(clientId?: string | null) {
+    let q = this.db
+      .from("cloud_subscriptions")
+      .select("*")
+      .eq("organization_id", this.orgId)
+      .order("display_name");
+    if (clientId) q = q.eq("client_id", clientId);
+    return check(await q).map(m.toSubscription);
+  }
+
+  async listEnvironments() {
+    return check(
+      await this.db
+        .from("environments")
+        .select("*")
+        .eq("organization_id", this.orgId)
+        .order("sort_order"),
+    ).map(m.toEnvironment);
+  }
+
+  async listProjects(clientId?: string | null) {
+    let q = this.db
+      .from("projects")
+      .select("*")
+      .eq("organization_id", this.orgId)
+      .is("archived_at", null)
+      .order("name");
+    if (clientId) q = q.eq("client_id", clientId);
+    return check(await q).map(m.toProject);
+  }
+
+  // ------------------------------------------------------------------ inventory
+  async listResources(query: ResourceQuery): Promise<Page<Resource>> {
+    const pageSize = Math.min(Math.max(query.pageSize ?? 50, 1), 500);
+    const page = Math.max(query.page ?? 1, 1);
+    let q = this.db
+      .from("resources")
+      .select(query.withProperties ? "*" : LIST_COLUMNS, { count: "exact" })
+      .eq("organization_id", this.orgId);
+    if (!query.includeDeleted) q = q.is("deleted_at", null);
+    if (query.clientId) q = q.eq("client_id", query.clientId);
+    if (query.subscriptionId) q = q.eq("subscription_id", query.subscriptionId);
+    if (query.categories?.length) q = q.in("category", [...query.categories]);
+    if (query.providerTypes?.length) q = q.in("provider_type", [...query.providerTypes]);
+    if (query.healthStates?.length) q = q.in("health_state", [...query.healthStates]);
+    if (query.regions?.length) {
+      const regions = query.regions.filter((r) => r !== "(none)");
+      q = query.regions.includes("(none)")
+        ? q.or(
+            `region.is.null${regions.length ? `,region.in.(${regions.map(sanitizeSearch).join(",")})` : ""}`,
+          )
+        : q.in("region", regions);
+    }
+    if (query.resourceGroups?.length) {
+      // resource groups are case-insensitive in Azure; the facet values are lower-cased
+      const groups = query.resourceGroups.map(sanitizeSearch).filter(Boolean);
+      q = q.or(
+        groups
+          .map((g) => (g === "(none)" ? "resource_group.is.null" : `resource_group.ilike.${g}`))
+          .join(","),
+      );
+    }
+    for (const [column, values] of [
+      ["environment_id", query.environmentIds],
+      ["project_id", query.projectIds],
+    ] as const) {
+      if (!values?.length) continue;
+      const ids = values.filter((v) => v !== UNASSIGNED);
+      const parts = [
+        ...(values.includes(UNASSIGNED) ? [`${column}.is.null`] : []),
+        ...(ids.length ? [`${column}.in.(${ids.join(",")})`] : []),
+      ];
+      q = q.or(parts.join(","));
+    }
+    if (query.tag?.key) {
+      const key = sanitizeSearch(query.tag.key);
+      q = query.tag.value
+        ? q.contains("tags", { [key]: query.tag.value })
+        : q.not(`tags->>${key}`, "is", null);
+    }
+    const search = sanitizeSearch(query.search);
+    if (search) {
+      q = q.or(RESOURCE_SEARCH_COLUMNS.map((c) => `${c}.ilike.*${search}*`).join(","));
+    }
+    const sort = query.sort ?? { field: "name", direction: "asc" };
+    q = q
+      .order(SORT_COLUMNS[sort.field], { ascending: sort.direction === "asc", nullsFirst: false })
+      .order("id");
+    const res = await q.range((page - 1) * pageSize, page * pageSize - 1);
+    const rows = check(res) as unknown as Database["public"]["Tables"]["resources"]["Row"][];
+    return { rows: rows.map(m.toResource), total: res.count ?? rows.length };
+  }
+
+  async getResource(id: string) {
+    const row = check(await this.db.from("resources").select("*").eq("id", id).maybeSingle());
+    return row ? m.toResource(row) : null;
+  }
+
+  async resourceFacets(clientId?: string | null): Promise<Facet[]> {
+    const rows = check(
+      await this.db.rpc("inventory_facets", { p_org: this.orgId, p_client: clientId ?? undefined }),
+    );
+    return rows.map((r) => ({
+      facet: r.facet as Facet["facet"],
+      value: r.value,
+      count: Number(r.count),
+    }));
+  }
+
+  async getTopology(scope: { clientId: string; subscriptionId?: string | null }) {
+    let q = this.db
+      .from("resources")
+      .select(LIST_COLUMNS)
+      .eq("organization_id", this.orgId)
+      .eq("client_id", scope.clientId)
+      .is("deleted_at", null)
+      .limit(2000);
+    if (scope.subscriptionId) q = q.eq("subscription_id", scope.subscriptionId);
+    const resources = (
+      check(await q) as unknown as Database["public"]["Tables"]["resources"]["Row"][]
+    ).map(m.toResource);
+    const ids = new Set(resources.map((r) => r.id));
+    const rels = check(
+      await this.db
+        .from("resource_relationships")
+        .select("*")
+        .eq("organization_id", this.orgId)
+        .eq("client_id", scope.clientId)
+        .limit(5000),
+    ).map(m.toRelationship);
+    return {
+      resources,
+      relationships: rels.filter((r) => ids.has(r.sourceId) && ids.has(r.targetId)),
+    };
+  }
+
+  async listRelationshipsFor(resourceId: string) {
+    const relationships = check(
+      await this.db
+        .from("resource_relationships")
+        .select("*")
+        .or(`source_resource_id.eq.${resourceId},target_resource_id.eq.${resourceId}`),
+    ).map(m.toRelationship);
+    const ids = [...new Set(relationships.flatMap((r) => [r.sourceId, r.targetId]))].filter(
+      (x) => x !== resourceId,
+    );
+    const related = ids.length
+      ? (
+          check(
+            await this.db.from("resources").select(LIST_COLUMNS).in("id", ids),
+          ) as unknown as Database["public"]["Tables"]["resources"]["Row"][]
+        ).map(m.toResource)
+      : [];
+    return { relationships, related };
+  }
+
+  // ------------------------------------------------------------------ costs & budgets
+  async costSummary(q: CostSummaryQuery): Promise<CostRow[]> {
+    const rows = check(
+      await this.db.rpc("cost_summary", {
+        p_org: this.orgId,
+        p_from: q.from,
+        p_to: q.to,
+        p_group: q.groupBy,
+        p_client: q.clientId ?? undefined,
+        p_subscription: q.subscriptionId ?? undefined,
+        p_project: q.projectId ?? undefined,
+        p_environment: q.environmentId ?? undefined,
+      }),
+    );
+    return rows.map((r) => ({
+      key: r.key,
+      label: r.label,
+      currency: r.currency,
+      amount: Number(r.amount),
+      resourceCount: Number(r.resource_count),
+    }));
+  }
+
+  async resourceDailyCosts(resourceId: string, from: string, to: string): Promise<CostRow[]> {
+    const rows = check(
+      await this.db
+        .from("cost_records")
+        .select("usage_date, cost, currency")
+        .eq("resource_id", resourceId)
+        .gte("usage_date", from)
+        .lte("usage_date", to)
+        .limit(10000),
+    );
+    const byDay = new Map<string, CostRow>();
+    for (const r of rows) {
+      const k = `${r.usage_date}|${r.currency}`;
+      const row = byDay.get(k) ?? {
+        key: r.usage_date,
+        label: null,
+        currency: r.currency,
+        amount: 0,
+        resourceCount: 1,
+      };
+      row.amount += Number(r.cost);
+      byDay.set(k, row);
+    }
+    return [...byDay.values()].sort((a, b) => a.key.localeCompare(b.key));
+  }
+
+  async listBudgets(clientId?: string | null) {
+    let q = this.db.from("budgets").select("*").eq("organization_id", this.orgId).order("name");
+    if (clientId) q = q.eq("client_id", clientId);
+    return check(await q).map(m.toBudget);
+  }
+
+  async listBudgetAlerts(budgetId?: string | null) {
+    let q = this.db
+      .from("budget_alerts")
+      .select("*")
+      .eq("organization_id", this.orgId)
+      .order("triggered_at", { ascending: false })
+      .limit(500);
+    if (budgetId) q = q.eq("budget_id", budgetId);
+    return check(await q).map(m.toBudgetAlert);
+  }
+
+  async saveBudget(input: BudgetInput): Promise<Budget> {
+    if (input.id) {
+      const row = check(
+        await this.db
+          .from("budgets")
+          .update({
+            name: input.name,
+            amount: input.amount,
+            currency: input.currency,
+            period: input.period,
+            thresholds: input.thresholds,
+            active: input.active,
+          })
+          .eq("id", input.id)
+          .select("*")
+          .single(),
+      );
+      return m.toBudget(row);
+    }
+    const row = check(
+      await this.db
+        .from("budgets")
+        .insert({
+          organization_id: this.orgId,
+          client_id: input.clientId,
+          scope_type: input.scopeType,
+          subscription_id: input.subscriptionId,
+          project_id: input.projectId,
+          environment_id: input.environmentId,
+          name: input.name,
+          amount: input.amount,
+          currency: input.currency,
+          period: input.period,
+          thresholds: input.thresholds,
+          active: input.active,
+          created_by: this.userId,
+        })
+        .select("*")
+        .single(),
+    );
+    return m.toBudget(row);
+  }
+
+  async deleteBudget(id: string) {
+    check(await this.db.from("budgets").delete().eq("id", id));
+  }
+
+  // ------------------------------------------------------------------ security
+  async listFindings(q: FindingQuery) {
+    let query = this.db
+      .from("security_findings")
+      .select("*")
+      .eq("organization_id", this.orgId)
+      .limit(5000);
+    if (q.clientId) query = query.eq("client_id", q.clientId);
+    if (q.resourceId) query = query.eq("resource_id", q.resourceId);
+    if (q.statuses?.length) query = query.in("status", [...q.statuses]);
+    if (q.severities?.length) query = query.in("severity", [...q.severities]);
+    if (q.sources?.length) query = query.in("source", [...q.sources]);
+    return check(await query.order("last_observed_at", { ascending: false })).map(m.toFinding);
+  }
+
+  async getFindingHistory(findingId: string): Promise<HistoryEntry[]> {
+    const rows = check(
+      await this.db
+        .from("security_finding_history")
+        .select("*")
+        .eq("finding_id", findingId)
+        .order("created_at"),
+    );
+    const labels = await this.actorLabels(rows.map((r) => r.actor_id));
+    return rows.map((r) =>
+      m.toHistory(
+        r,
+        r.actor_id
+          ? (labels.get(r.actor_id) ?? "Former member")
+          : r.event_type === "auto_resolved" || r.event_type === "detected"
+            ? "CloudLedger"
+            : null,
+      ),
+    );
+  }
+
+  async updateFinding(findingId: string, update: FindingUpdate) {
+    const patch: Database["public"]["Tables"]["security_findings"]["Update"] = {};
+    if (update.status) patch.status = update.status;
+    if (update.assignedTo !== undefined) patch.assigned_to = update.assignedTo;
+    if (Object.keys(patch).length)
+      check(
+        await this.db
+          .from("security_findings")
+          .update(patch)
+          .eq("id", findingId)
+          .select("id")
+          .single(),
+      );
+    if (update.note) {
+      const f = check(
+        await this.db
+          .from("security_findings")
+          .select("organization_id, client_id")
+          .eq("id", findingId)
+          .single(),
+      );
+      check(
+        await this.db.from("security_finding_history").insert({
+          organization_id: f.organization_id,
+          client_id: f.client_id,
+          finding_id: findingId,
+          event_type: "note",
+          note: update.note.slice(0, 2000),
+          actor_id: this.userId,
+        }),
+      );
+    }
+  }
+
+  // ------------------------------------------------------------------ recommendations
+  async listRecommendations(q: RecommendationQuery) {
+    let query = this.db
+      .from("recommendations")
+      .select("*")
+      .eq("organization_id", this.orgId)
+      .limit(5000);
+    if (q.clientId) query = query.eq("client_id", q.clientId);
+    if (q.resourceId) query = query.eq("resource_id", q.resourceId);
+    if (q.statuses?.length) query = query.in("status", [...q.statuses]);
+    if (q.categories?.length) query = query.in("category", [...q.categories]);
+    if (q.priorities?.length) query = query.in("priority", [...q.priorities]);
+    return check(await query.order("first_detected_at", { ascending: false })).map(
+      m.toRecommendation,
+    );
+  }
+
+  async getRecommendationHistory(id: string): Promise<HistoryEntry[]> {
+    const rows = check(
+      await this.db
+        .from("recommendation_history")
+        .select("*")
+        .eq("recommendation_id", id)
+        .order("created_at"),
+    );
+    const labels = await this.actorLabels(rows.map((r) => r.actor_id));
+    return rows.map((r) =>
+      m.toHistory(r, r.actor_id ? (labels.get(r.actor_id) ?? "Former member") : "CloudLedger"),
+    );
+  }
+
+  async updateRecommendation(id: string, update: RecommendationUpdate) {
+    const patch: Database["public"]["Tables"]["recommendations"]["Update"] = {};
+    if (update.status) patch.status = update.status;
+    if (update.assignedTo !== undefined) patch.assigned_to = update.assignedTo;
+    if (Object.keys(patch).length)
+      check(await this.db.from("recommendations").update(patch).eq("id", id).select("id").single());
+    if (update.note) {
+      const r = check(
+        await this.db
+          .from("recommendations")
+          .select("organization_id, client_id")
+          .eq("id", id)
+          .single(),
+      );
+      check(
+        await this.db.from("recommendation_history").insert({
+          organization_id: r.organization_id,
+          client_id: r.client_id,
+          recommendation_id: id,
+          event_type: "note",
+          note: update.note.slice(0, 2000),
+          actor_id: this.userId,
+        }),
+      );
+    }
+  }
+
+  // ------------------------------------------------------------------ monitoring
+  async getMetrics(q: MetricQuery) {
+    const rows = check(
+      await this.db
+        .from("metric_records")
+        .select("resource_id, metric, granularity, bucket_start, value")
+        .eq("resource_id", q.resourceId)
+        .in("metric", [...q.metrics])
+        .eq("granularity", q.granularity)
+        .gte("bucket_start", q.from)
+        .lte("bucket_start", q.to)
+        .order("bucket_start")
+        .limit(20000),
+    );
+    return rows.map(m.toMetric);
+  }
+
+  async latestMetricTimes(clientId?: string | null) {
+    // Bounded scan of the recent daily buckets; sufficient to compute coverage/staleness.
+    const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
+    let q = this.db
+      .from("metric_records")
+      .select("resource_id, bucket_start")
+      .eq("organization_id", this.orgId)
+      .eq("granularity", "P1D")
+      .gte("bucket_start", since)
+      .limit(50000);
+    if (clientId) q = q.eq("client_id", clientId);
+    const out = new Map<string, string>();
+    for (const r of check(await q)) {
+      const prev = out.get(r.resource_id);
+      if (!prev || r.bucket_start > prev) out.set(r.resource_id, r.bucket_start);
+    }
+    return out;
+  }
+
+  async listHealthEvents(q: HealthEventQuery) {
+    let query = this.db
+      .from("health_events")
+      .select("*")
+      .eq("organization_id", this.orgId)
+      .order("started_at", { ascending: false })
+      .limit(q.limit ?? 200);
+    if (q.clientId) query = query.eq("client_id", q.clientId);
+    if (q.resourceId) query = query.eq("resource_id", q.resourceId);
+    if (q.activeOnly) query = query.is("resolved_at", null);
+    return check(await query).map(m.toHealthEvent);
+  }
+
+  // ------------------------------------------------------------------ changes
+  async listChanges(q: ChangeQuery) {
+    const pageSize = Math.min(Math.max(q.pageSize ?? 50, 1), 500);
+    const page = Math.max(q.page ?? 1, 1);
+    let query = this.db
+      .from("resource_changes")
+      .select("*", { count: "exact" })
+      .eq("organization_id", this.orgId);
+    if (q.clientId) query = query.eq("client_id", q.clientId);
+    if (q.resourceId) query = query.eq("resource_id", q.resourceId);
+    if (q.changeTypes?.length) query = query.in("change_type", [...q.changeTypes]);
+    if (q.from) query = query.gte("detected_at", `${q.from}T00:00:00Z`);
+    if (q.to) query = query.lte("detected_at", `${q.to}T23:59:59.999Z`);
+    const search = sanitizeSearch(q.search);
+    if (search)
+      query = query.or(
+        ["resource_name", "summary", "actor"].map((c) => `${c}.ilike.*${search}*`).join(","),
+      );
+    const res = await query
+      .order("detected_at", { ascending: false })
+      .range((page - 1) * pageSize, page * pageSize - 1);
+    const rows = check(res);
+    return { rows: rows.map(m.toChange), total: res.count ?? rows.length };
+  }
+
+  // ------------------------------------------------------------------ synchronization
+  async listSyncJobs(q: SyncJobQuery) {
+    let query = this.db
+      .from("sync_jobs")
+      .select("*")
+      .eq("organization_id", this.orgId)
+      .order("created_at", { ascending: false })
+      .limit(q.limit ?? 50);
+    if (q.clientId) query = query.eq("client_id", q.clientId);
+    if (q.connectionId) query = query.eq("connection_id", q.connectionId);
+    return check(await query).map(m.toSyncJob);
+  }
+
+  async requestSync(connectionId: string) {
+    return check(
+      await this.db.rpc("request_sync", { p_connection_id: connectionId, p_kind: "full" }),
+    );
+  }
+
+  // ------------------------------------------------------------------ governance & classification
+  async listPolicies() {
+    return check(
+      await this.db.from("governance_policies").select("*").eq("organization_id", this.orgId),
+    ).map(m.toPolicy);
+  }
+
+  async savePolicy(input: PolicyInput) {
+    const values = {
+      required_tags: input.requiredTags
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .slice(0, 20),
+      require_environment: input.requireEnvironment,
+      require_project: input.requireProject,
+      require_budget: input.requireBudget,
+      enabled: input.enabled,
+      updated_by: this.userId,
+    };
+    if (input.id)
+      check(await this.db.from("governance_policies").update(values).eq("id", input.id));
+    else
+      check(
+        await this.db
+          .from("governance_policies")
+          .insert({ ...values, organization_id: this.orgId, client_id: input.clientId }),
+      );
+  }
+
+  async listClassificationRules() {
+    return check(
+      await this.db
+        .from("classification_rules")
+        .select("*")
+        .eq("organization_id", this.orgId)
+        .order("priority"),
+    ).map(m.toRule);
+  }
+
+  async saveClassificationRule(input: ClassificationRuleInput) {
+    const values = {
+      name: input.name,
+      match_type: input.matchType,
+      match_key: input.matchType === "tag" ? input.matchKey : null,
+      match_value: input.matchValue,
+      project_id: input.projectId,
+      environment_id: input.environmentId,
+      priority: input.priority,
+      enabled: input.enabled,
+    };
+    if (input.id)
+      check(await this.db.from("classification_rules").update(values).eq("id", input.id));
+    else
+      check(
+        await this.db
+          .from("classification_rules")
+          .insert({ ...values, organization_id: this.orgId, client_id: input.clientId }),
+      );
+  }
+
+  async deleteClassificationRule(id: string) {
+    check(await this.db.from("classification_rules").delete().eq("id", id));
+  }
+
+  async applyClassification(
+    assignments: { id: string; project_id: string | null; environment_id: string | null }[],
+  ) {
+    return Number(
+      check(
+        await this.db.rpc("apply_classification", {
+          p_assignments: assignments as unknown as Json,
+        }),
+      ),
+    );
+  }
+
+  async setResourceClassification(
+    resourceId: string,
+    patch: { projectId?: string | null; environmentId?: string | null },
+  ) {
+    const values: Database["public"]["Tables"]["resources"]["Update"] = {};
+    if (patch.projectId !== undefined) {
+      values.project_id = patch.projectId;
+      values.project_source = patch.projectId ? "manual" : "none";
+    }
+    if (patch.environmentId !== undefined) {
+      values.environment_id = patch.environmentId;
+      values.environment_source = patch.environmentId ? "manual" : "none";
+    }
+    check(
+      await this.db.from("resources").update(values).eq("id", resourceId).select("id").single(),
+    );
+  }
+
+  // ------------------------------------------------------------------ clients & projects
+  async saveClient(input: ClientInput): Promise<Client> {
+    const values = {
+      name: input.name,
+      description: input.description,
+      industry: input.industry,
+      color: input.color,
+      contact_name: input.contactName,
+      contact_email: input.contactEmail,
+      contact_phone: input.contactPhone,
+      website: input.website,
+      tags: input.tags,
+      notes: input.notes,
+    };
+    const res = input.id
+      ? await this.db.from("clients").update(values).eq("id", input.id).select("*").single()
+      : await this.db
+          .from("clients")
+          .insert({ ...values, organization_id: this.orgId, created_by: this.userId })
+          .select("*")
+          .single();
+    return m.toClient(check(res));
+  }
+
+  async archiveClient(id: string, archived: boolean) {
+    check(
+      await this.db
+        .from("clients")
+        .update({ archived_at: archived ? new Date().toISOString() : null })
+        .eq("id", id),
+    );
+  }
+
+  async saveProject(input: ProjectInput): Promise<Project> {
+    const values = {
+      name: input.name,
+      description: input.description,
+      owner_name: input.ownerName,
+      color: input.color,
+    };
+    const res = input.id
+      ? await this.db.from("projects").update(values).eq("id", input.id).select("*").single()
+      : await this.db
+          .from("projects")
+          .insert({ ...values, organization_id: this.orgId, client_id: input.clientId })
+          .select("*")
+          .single();
+    return m.toProject(check(res));
+  }
+
+  // ------------------------------------------------------------------ notifications
+  async listNotifications(opts?: { unreadOnly?: boolean; limit?: number }) {
+    let q = this.db
+      .from("notifications")
+      .select("*")
+      .eq("organization_id", this.orgId)
+      .eq("user_id", this.userId)
+      .order("created_at", { ascending: false })
+      .limit(opts?.limit ?? 100);
+    if (opts?.unreadOnly) q = q.is("read_at", null);
+    return check(await q).map(m.toNotification);
+  }
+
+  async markNotificationsRead(ids: readonly string[] | "all") {
+    let q = this.db
+      .from("notifications")
+      .update({ read_at: new Date().toISOString() })
+      .eq("organization_id", this.orgId)
+      .eq("user_id", this.userId)
+      .is("read_at", null);
+    if (ids !== "all") {
+      if (ids.length === 0) return;
+      q = q.in("id", [...ids]);
+    }
+    check(await q);
+  }
+
+  async getNotificationPreferences(): Promise<NotificationPreference[]> {
+    return check(
+      await this.db
+        .from("notification_preferences")
+        .select("*")
+        .eq("organization_id", this.orgId)
+        .eq("user_id", this.userId),
+    ).map(m.toPreference);
+  }
+
+  async saveNotificationPreferences(prefs: readonly NotificationPreference[]) {
+    check(
+      await this.db.from("notification_preferences").upsert(
+        prefs.map((p) => ({
+          organization_id: this.orgId,
+          user_id: this.userId,
+          category: p.category,
+          in_app: p.inApp,
+          email: p.email,
+        })),
+        { onConflict: "user_id,organization_id,category" },
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------------ audit & reports
+  async listAuditLogs(q: AuditQuery) {
+    const pageSize = Math.min(Math.max(q.pageSize ?? 50, 1), 200);
+    const page = Math.max(q.page ?? 1, 1);
+    let query = this.db
+      .from("audit_logs")
+      .select("*", { count: "exact" })
+      .eq("organization_id", this.orgId);
+    if (q.clientId) query = query.eq("client_id", q.clientId);
+    if (q.action) query = query.eq("action", q.action);
+    const res = await query
+      .order("created_at", { ascending: false })
+      .range((page - 1) * pageSize, page * pageSize - 1);
+    const rows = check(res);
+    return { rows: rows.map(m.toAudit), total: res.count ?? rows.length };
+  }
+
+  async listReports() {
+    const rows = check(
+      await this.db
+        .from("reports")
+        .select("*")
+        .eq("organization_id", this.orgId)
+        .order("generated_at", { ascending: false })
+        .limit(200),
+    );
+    const labels = await this.actorLabels(rows.map((r) => r.generated_by));
+    return rows.map((r) => m.toReport(r, labels.get(r.generated_by) ?? null));
+  }
+
+  async recordReport(entry: Parameters<EstateRepository["recordReport"]>[0]) {
+    check(
+      await this.db.from("reports").insert({
+        organization_id: this.orgId,
+        client_id: entry.clientId,
+        report_type: entry.reportType,
+        date_from: entry.dateFrom,
+        date_to: entry.dateTo,
+        format: entry.format,
+        generated_by: this.userId,
+      }),
+    );
+  }
+
+  // ------------------------------------------------------------------ organization
+  async listMembers(): Promise<Member[]> {
+    const members = check(
+      await this.db.from("organization_members").select("*").eq("organization_id", this.orgId),
+    );
+    const clientRows = check(
+      await this.db
+        .from("client_members")
+        .select("user_id, client_id")
+        .eq("organization_id", this.orgId),
+    );
+    const profiles = check(
+      await this.db
+        .from("profiles")
+        .select("id, email, full_name")
+        .in(
+          "id",
+          members.map((x) => x.user_id),
+        ),
+    );
+    const byId = new Map(profiles.map((p) => [p.id, p]));
+    return members.map((x) => ({
+      userId: x.user_id,
+      email: byId.get(x.user_id)?.email ?? "",
+      fullName: byId.get(x.user_id)?.full_name ?? null,
+      role: x.role as Role,
+      clientAccess: x.client_access as Member["clientAccess"],
+      clientIds: clientRows.filter((c) => c.user_id === x.user_id).map((c) => c.client_id),
+      createdAt: x.created_at,
+    }));
+  }
+
+  async listInvitations() {
+    return check(
+      await this.db
+        .from("organization_invitations")
+        // token_hash is deliberately not readable by clients (column-level grant)
+        .select("id, email, role, client_access, expires_at, accepted_at, revoked_at, created_at")
+        .eq("organization_id", this.orgId)
+        .order("created_at", { ascending: false }),
+    ).map(m.toInvitation);
+  }
+}
