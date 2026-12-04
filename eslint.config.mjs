@@ -32,6 +32,8 @@ export default defineConfig([
                 "@/lib/encryption/*",
                 "@/lib/cloud/providers/*",
                 "@/lib/demo/seed*",
+                "@/lib/sync/*",
+                "@/lib/env/server*",
                 "@/server/*",
               ],
               message: "Server-only module.",

@@ -1,0 +1,53 @@
+/**
+ * CloudLedger synchronization worker.
+ *
+ *   pnpm worker            # run continuously
+ *   pnpm worker --once     # process the queue until empty, then exit
+ *
+ * Requires NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
+ * SUPABASE_SECRET_KEY and CREDENTIAL_ENCRYPTION_KEYS (see .env.example).
+ */
+import { hostname } from "node:os";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { processNextJob, runMaintenance } from "@/lib/sync/worker";
+
+const once = process.argv.includes("--once");
+const POLL_MS = 5_000;
+const MAINTENANCE_MS = 5 * 60_000;
+const workerId = `${hostname()}:${process.pid}`;
+const log = (m: string) => console.log(`[worker ${new Date().toISOString()}] ${m}`);
+
+let stopping = false;
+for (const signal of ["SIGINT", "SIGTERM"] as const)
+  process.on(signal, () => {
+    log("stopping after the current job");
+    stopping = true;
+  });
+
+async function main() {
+  const db = createAdminClient();
+  log(`started as ${workerId}${once ? " (once)" : ""}`);
+  let lastMaintenance = 0;
+  while (!stopping) {
+    if (Date.now() - lastMaintenance > MAINTENANCE_MS) {
+      await runMaintenance(db, log).catch((e) => log(`maintenance failed: ${String(e)}`));
+      lastMaintenance = Date.now();
+    }
+    const result = await processNextJob({ db, workerId, log }).catch((e) => {
+      log(String(e instanceof Error ? e.message : e));
+      return null;
+    });
+    if (result) {
+      log(`job ${result.jobId}: ${result.outcome.status}`);
+      continue;
+    }
+    if (once) break;
+    await new Promise((r) => setTimeout(r, POLL_MS));
+  }
+  log("stopped");
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
