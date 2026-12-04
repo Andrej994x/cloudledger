@@ -7,15 +7,16 @@ it is stale.
 
 ## Migrations
 
-| Migration                                     | Contents                                                                                                                                                 |
-| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `20261204000100_foundation.sql`               | Profiles, organizations, members, clients, client members, invitations; permission matrix; RLS helpers; audit triggers                                   |
-| `20261204000200_cloud_and_estate.sql`         | Connections, encrypted credentials, subscriptions, sync jobs/events, environments, projects, classification, resources, relationships, changes, activity |
-| `20261204000300_intelligence.sql`             | Costs, budgets and alerts, security findings, recommendations, metrics, health events, governance policies                                               |
-| `20261204000400_management.sql`               | Notifications, preferences, audit log, reports, rate limits, invitations acceptance, retention, cost summary RPC                                         |
-| `20261204000500_invitation_token_privacy.sql` | Hides invitation token hashes from clients (column-level grants)                                                                                         |
-| `20261204000600_connection_management.sql`    | `can_manage_connection()` for the connection wizard and credential lifecycle                                                                             |
-| `20261204000700_clients_select_policy.sql`    | Fixes client creation through PostgREST (`INSERT … RETURNING` applies the SELECT policy)                                                                 |
+| Migration                                         | Contents                                                                                                                                                 |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `20261204000100_foundation.sql`                   | Profiles, organizations, members, clients, client members, invitations; permission matrix; RLS helpers; audit triggers                                   |
+| `20261204000200_cloud_and_estate.sql`             | Connections, encrypted credentials, subscriptions, sync jobs/events, environments, projects, classification, resources, relationships, changes, activity |
+| `20261204000300_intelligence.sql`                 | Costs, budgets and alerts, security findings, recommendations, metrics, health events, governance policies                                               |
+| `20261204000400_management.sql`                   | Notifications, preferences, audit log, reports, rate limits, invitations acceptance, retention, cost summary RPC                                         |
+| `20261204000500_invitation_token_privacy.sql`     | Hides invitation token hashes from clients (column-level grants)                                                                                         |
+| `20261204000600_connection_management.sql`        | `can_manage_connection()` for the connection wizard and credential lifecycle                                                                             |
+| `20261204000700_clients_select_policy.sql`        | Fixes client creation through PostgREST (`INSERT … RETURNING` applies the SELECT policy)                                                                 |
+| `20261204000800_subscription_selection_audit.sql` | Audits including or excluding a subscription (`connection.subscriptions_selected`), written by a trigger                                                 |
 
 ## Tenancy model
 

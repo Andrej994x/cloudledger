@@ -2,10 +2,10 @@
 
 | Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-04) |
 | ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | ------------------ |
-| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 215                |
+| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 216                |
 | Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 14                 |
 | Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 8                  |
-| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 110                |
+| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 115                |
 | End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 16                 |
 
 CI (`.github/workflows/ci.yml`) runs all of them on every pull request and push to `main`, in
@@ -61,11 +61,12 @@ authorization assertions use those users' own JWTs, never the admin client.
   test per role).
 - `live-admin.test.ts`: `LiveRepository` operations under RLS.
 - `demo-workspace.test.ts`: demo workspace ownership and isolation; live/demo repository parity.
-- `connections.test.ts`, `clients.test.ts`: connection management authorization; client
-  creation regression.
+- `connections.test.ts`, `clients.test.ts`: connection management authorization; monitored
+  subscription selection (who may change it, only `is_selected` writable, audit entries);
+  client creation regression.
 - `sync-engine.test.ts`: the real sync engine against the local database with a fake Azure
   reader fed from ARM fixtures — initial sync, created/changed/deleted resources, cost
-  restatement, partial permissions (403 → `missing_permission`, connection `degraded`, data
+  restatement, excluded subscriptions skipped without deleting their data, partial permissions (403 → `missing_permission`, connection `degraded`, data
   kept), tenant scoping, worker claim and completion.
 
 ### End-to-end (`pnpm test:e2e`)

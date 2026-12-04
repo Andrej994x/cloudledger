@@ -530,6 +530,12 @@ export function ConnectAzureWizard({
                 ))}
               </ul>
             )}
+            {result.subscriptions.length > 1 && (
+              <p className="text-muted-foreground">
+                All visible subscriptions are monitored. To exclude some, open the connection and
+                clear them under Subscriptions.
+              </p>
+            )}
             <div>
               <Button
                 onClick={() => router.push(`/app/connections?connection=${result.connectionId}`)}

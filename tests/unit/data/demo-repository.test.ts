@@ -160,6 +160,7 @@ describe("DemoRepository overlay mutations", () => {
 describe("DemoRepository refuses privileged actions", () => {
   it.each([
     ["requestSync", (r: DemoRepository) => r.requestSync()],
+    ["setSubscriptionSelected", (r: DemoRepository) => r.setSubscriptionSelected()],
     ["saveClient", (r: DemoRepository) => r.saveClient()],
     ["archiveClient", (r: DemoRepository) => r.archiveClient()],
     ["saveProject", (r: DemoRepository) => r.saveProject()],

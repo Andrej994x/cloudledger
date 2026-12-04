@@ -55,6 +55,14 @@ Without Cost Management Reader the connection is **degraded**, not broken: cost 
 If verification fails nothing is stored: the pending connection is removed and the secret is
 discarded.
 
+### Choosing monitored subscriptions
+
+Every subscription the application can read is monitored by default. To exclude one, open
+**Connections → (connection) → Details** and clear it under **Subscriptions** (requires the
+`connections.manage` permission). Excluded subscriptions are skipped by the next sync; data
+already collected from them is kept but no longer updated. Each change is recorded in the
+audit log. A subscription that appears later is monitored once discovered.
+
 | Message                                                                               | Likely cause                                                                     |
 | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | The directory (tenant) ID was not found.                                              | Typo in the tenant ID, or a domain name instead of the GUID                      |

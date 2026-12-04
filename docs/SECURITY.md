@@ -115,19 +115,19 @@ sequenceDiagram
 
 ## 4. Application security controls
 
-| Control               | Implementation                                                                                                                                                            |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Authentication        | Supabase Auth (email + password with confirmation; optional Microsoft sign-in). Passwords ≥ 10 characters with upper, lower and digits.                                   |
-| Session handling      | `@supabase/ssr` cookies, refreshed by `src/proxy.ts` on authenticated routes only                                                                                         |
-| Open redirects        | `safeNext()` accepts only same-origin relative paths (`tests/unit/safe-next.test.ts`)                                                                                     |
-| Rate limiting         | `check_rate_limit` (database-backed, per user): credential validation 15/hour, invitations 30/hour, invitation acceptance; Supabase Auth limits sign-in and email sending |
-| Invitations           | Random token, only its SHA-256 is stored; the hash column is not selectable by clients; single use; expiry; email must match the signed-in account                        |
-| Audit log             | Triggers and `record_audit_event` record membership, roles, connections, credentials, settings and exports with actor and time; append-only for clients                   |
-| Security headers      | `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`; `X-Powered-By` removed                          |
-| Input validation      | Zod schemas on every form and Server Action (`src/lib/validation`)                                                                                                        |
-| CSV injection         | Exported cells starting with `= + - @` are prefixed (`src/lib/domain/csv.ts`, unit-tested)                                                                                |
-| Secret scanning       | Gitleaks in CI on every push and pull request; dependency audit (`pnpm audit`) in CI                                                                                      |
-| Public demo isolation | Browser-only, no Supabase client, verified by E2E (`tests/e2e/demo.spec.ts`) — see [DEMO_MODE.md](./DEMO_MODE.md)                                                         |
+| Control               | Implementation                                                                                                                                                                   |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Authentication        | Supabase Auth (email + password with confirmation; optional Microsoft sign-in). Passwords ≥ 10 characters with upper, lower and digits.                                          |
+| Session handling      | `@supabase/ssr` cookies, refreshed by `src/proxy.ts` on authenticated routes only                                                                                                |
+| Open redirects        | `safeNext()` accepts only same-origin relative paths (`tests/unit/safe-next.test.ts`)                                                                                            |
+| Rate limiting         | `check_rate_limit` (database-backed, per user): credential validation 15/hour, invitations 30/hour, invitation acceptance; Supabase Auth limits sign-in and email sending        |
+| Invitations           | Random token, only its SHA-256 is stored; the hash column is not selectable by clients; single use; expiry; email must match the signed-in account                               |
+| Audit log             | Triggers and `record_audit_event` record membership, roles, connections, monitored subscriptions, credentials, settings and exports with actor and time; append-only for clients |
+| Security headers      | `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`; `X-Powered-By` removed                                 |
+| Input validation      | Zod schemas on every form and Server Action (`src/lib/validation`)                                                                                                               |
+| CSV injection         | Exported cells starting with `= + - @` are prefixed (`src/lib/domain/csv.ts`, unit-tested)                                                                                       |
+| Secret scanning       | Gitleaks in CI on every push and pull request; dependency audit (`pnpm audit`) in CI                                                                                             |
+| Public demo isolation | Browser-only, no Supabase client, verified by E2E (`tests/e2e/demo.spec.ts`) — see [DEMO_MODE.md](./DEMO_MODE.md)                                                                |
 
 ## 5. Data minimization and retention
 
@@ -174,6 +174,9 @@ Fixes made during the V1.0 work and covered by regression tests:
   (`20261204000500_invitation_token_privacy.sql`).
 - Integration tests could, in principle, run against a hosted project → the helpers now refuse
   non-local Supabase URLs.
+- Changing monitored subscriptions was not audited → a database trigger records
+  `connection.subscriptions_selected` for every member change
+  (`20261204000800_subscription_selection_audit.sql`, `tests/integration/connections.test.ts`).
 
 Open items (accepted for a local release candidate, tracked in
 [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md)): no Content-Security-Policy, no MFA, no

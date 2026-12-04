@@ -641,6 +641,18 @@ export class LiveRepository implements EstateRepository {
     );
   }
 
+  async setSubscriptionSelected(subscriptionId: string, selected: boolean) {
+    checkAffected(
+      await this.db
+        .from("cloud_subscriptions")
+        .update({ is_selected: selected })
+        .eq("id", subscriptionId)
+        .eq("organization_id", this.orgId)
+        .select("id"),
+      "The subscription",
+    );
+  }
+
   // ------------------------------------------------------------------ governance & classification
   async listPolicies() {
     return check(
