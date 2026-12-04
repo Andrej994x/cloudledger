@@ -29,7 +29,10 @@ import {
   type FindingQuery,
   type FindingUpdate,
   type HealthEventQuery,
+  type InvitationInput,
+  type MemberPatch,
   type MetricQuery,
+  type OrganizationPatch,
   type PolicyInput,
   type ProjectInput,
   type RecommendationQuery,
@@ -58,6 +61,8 @@ export class RepositoryError extends Error {
     this.name = "RepositoryError";
   }
 }
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function check<T>(res: {
   data: T;
@@ -891,6 +896,104 @@ export class LiveRepository implements EstateRepository {
       clientIds: clientRows.filter((c) => c.user_id === x.user_id).map((c) => c.client_id),
       createdAt: x.created_at,
     }));
+  }
+
+  async updateOrganization(patch: OrganizationPatch): Promise<void> {
+    check(
+      await this.db
+        .from("organizations")
+        .update({
+          name: patch.name,
+          type: patch.type,
+          default_currency: patch.defaultCurrency,
+          timezone: patch.timezone,
+          settings: patch.settings as unknown as NonNullable<Json> | undefined,
+        })
+        .eq("id", this.orgId),
+    );
+  }
+
+  async updateMember(userId: string, patch: MemberPatch): Promise<void> {
+    if (patch.role !== undefined || patch.clientAccess !== undefined) {
+      check(
+        await this.db
+          .from("organization_members")
+          .update({ role: patch.role, client_access: patch.clientAccess })
+          .eq("organization_id", this.orgId)
+          .eq("user_id", userId),
+      );
+    }
+    if (patch.clientIds) {
+      const wanted: string[] = [...new Set(patch.clientIds)];
+      // The ids are interpolated into a PostgREST filter below, so only accept UUIDs.
+      if (wanted.some((id) => !UUID_RE.test(id))) throw new RepositoryError("Invalid client id");
+      // Remove clients no longer granted, then add new ones. Composite foreign keys reject
+      // clients that belong to another organization.
+      let del = this.db
+        .from("client_members")
+        .delete()
+        .eq("organization_id", this.orgId)
+        .eq("user_id", userId);
+      if (wanted.length) del = del.not("client_id", "in", `(${wanted.join(",")})`);
+      check(await del);
+      if (wanted.length) {
+        check(
+          await this.db.from("client_members").upsert(
+            wanted.map((client_id) => ({
+              organization_id: this.orgId,
+              client_id,
+              user_id: userId,
+            })),
+            { onConflict: "client_id,user_id", ignoreDuplicates: true },
+          ),
+        );
+      }
+    }
+  }
+
+  async removeMember(userId: string): Promise<void> {
+    check(
+      await this.db
+        .from("organization_members")
+        .delete()
+        .eq("organization_id", this.orgId)
+        .eq("user_id", userId),
+    );
+  }
+
+  async createInvitation(input: InvitationInput) {
+    const res = await fetch("/api/invitations", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ organizationId: this.orgId, ...input }),
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      inviteUrl?: string;
+      emailSent?: boolean;
+      error?: string;
+    };
+    if (!res.ok || !body.inviteUrl)
+      throw new RepositoryError(body.error ?? "The invitation could not be created");
+    return { inviteUrl: body.inviteUrl, emailSent: !!body.emailSent };
+  }
+
+  async revokeInvitation(id: string): Promise<void> {
+    check(
+      await this.db
+        .from("organization_invitations")
+        .update({ revoked_at: new Date().toISOString() })
+        .eq("organization_id", this.orgId)
+        .eq("id", id)
+        .is("accepted_at", null),
+    );
+  }
+
+  async updateProfile(patch: { fullName: string | null }): Promise<void> {
+    const { data } = await this.db.auth.getUser();
+    if (!data.user) throw new RepositoryError("Not signed in");
+    check(
+      await this.db.from("profiles").update({ full_name: patch.fullName }).eq("id", data.user.id),
+    );
   }
 
   async listInvitations() {

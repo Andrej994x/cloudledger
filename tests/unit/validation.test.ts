@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { budgetFormSchema, normalizeBudgetScope } from "@/lib/validation/budget";
+import { classificationRuleSchema, clientFormSchema } from "@/lib/validation/estate";
+import { reportParamsSchema, reportQueryString } from "@/features/reports/report-types";
+import {
+  dataSettingsSchema,
+  inviteFormSchema,
+  organizationFormSchema,
+} from "@/lib/validation/settings";
 
 const base = {
   name: "Production",
@@ -41,5 +48,125 @@ describe("budgetFormSchema", () => {
     );
     expect(v.clientId).toBeNull();
     expect(v.subscriptionId).toBeNull();
+  });
+});
+
+describe("estate form schemas", () => {
+  it("normalizes optional client fields and tags", () => {
+    const v = clientFormSchema.parse({
+      name: "  Acme  ",
+      description: "",
+      industry: "Retail",
+      color: "#112233",
+      contactName: "",
+      contactEmail: "",
+      contactPhone: "",
+      website: "",
+      tags: "gold, eu, gold, ",
+      notes: "",
+    });
+    expect(v.name).toBe("Acme");
+    expect(v.description).toBeNull();
+    expect(v.contactEmail).toBeNull();
+    expect(v.tags).toEqual(["gold", "eu"]);
+  });
+
+  it("rejects malformed client contact data", () => {
+    const base = {
+      name: "Acme",
+      description: "",
+      industry: "",
+      color: "#112233",
+      contactName: "",
+      contactPhone: "",
+      notes: "",
+      tags: "",
+    };
+    expect(clientFormSchema.safeParse({ ...base, contactEmail: "nope", website: "" }).success).toBe(
+      false,
+    );
+    expect(
+      clientFormSchema.safeParse({ ...base, contactEmail: "", website: "ftp://x" }).success,
+    ).toBe(false);
+    expect(
+      clientFormSchema.safeParse({ ...base, contactEmail: "", website: "", color: "red" }).success,
+    ).toBe(false);
+  });
+
+  it("enforces classification rule invariants", () => {
+    const base = {
+      name: "Prod by tag",
+      clientId: null,
+      matchType: "tag" as const,
+      matchKey: "env",
+      matchValue: "prod",
+      projectId: null,
+      environmentId: "e1",
+      priority: "10",
+      enabled: true,
+    };
+    expect(classificationRuleSchema.parse(base).priority).toBe(10);
+    expect(classificationRuleSchema.safeParse({ ...base, environmentId: null }).success).toBe(
+      false,
+    );
+    expect(classificationRuleSchema.safeParse({ ...base, projectId: "p1" }).success).toBe(false);
+    expect(classificationRuleSchema.safeParse({ ...base, matchKey: "" }).success).toBe(false);
+    expect(
+      classificationRuleSchema.safeParse({ ...base, matchType: "resource_group", matchKey: "" })
+        .success,
+    ).toBe(true);
+  });
+});
+
+describe("report parameters", () => {
+  const ok = { type: "monthly_cost", client: null, from: "2026-11-01", to: "2026-11-30" };
+  it("accepts a valid request and round-trips through the query string", () => {
+    const p = reportParamsSchema.parse(ok);
+    const back = new URLSearchParams(reportQueryString(p));
+    expect(back.get("type")).toBe("monthly_cost");
+    expect(back.has("client")).toBe(false);
+  });
+  it("rejects unknown types, bad dates, inverted and over-long ranges", () => {
+    expect(reportParamsSchema.safeParse({ ...ok, type: "everything" }).success).toBe(false);
+    expect(reportParamsSchema.safeParse({ ...ok, from: "2026-13-01x" }).success).toBe(false);
+    expect(reportParamsSchema.safeParse({ ...ok, from: "2026-12-01" }).success).toBe(false);
+    expect(reportParamsSchema.safeParse({ ...ok, from: "2024-01-01" }).success).toBe(false);
+    expect(reportParamsSchema.safeParse({ ...ok, client: "not-a-uuid" }).success).toBe(false);
+  });
+});
+
+describe("settings schemas", () => {
+  it("normalizes organization fields and rejects unknown time zones", () => {
+    const v = organizationFormSchema.parse({
+      name: " Atlas ",
+      type: "msp",
+      defaultCurrency: "eur",
+      timezone: "Europe/Berlin",
+    });
+    expect(v).toMatchObject({ name: "Atlas", defaultCurrency: "EUR" });
+    expect(organizationFormSchema.safeParse({ ...v, timezone: "Mars/Olympus_Mons" }).success).toBe(
+      false,
+    );
+  });
+
+  it("keeps the stale threshold above the sync interval", () => {
+    const base = {
+      syncIntervalHours: "24",
+      staleAfterHours: "48",
+      metricsDays: "30",
+      changesDays: "180",
+      syncEventsDays: "30",
+      notificationsDays: "90",
+    };
+    expect(dataSettingsSchema.parse(base).staleAfterHours).toBe(48);
+    expect(dataSettingsSchema.safeParse({ ...base, staleAfterHours: "12" }).success).toBe(false);
+    expect(dataSettingsSchema.safeParse({ ...base, metricsDays: "1" }).success).toBe(false);
+  });
+
+  it("requires clients for restricted invitations", () => {
+    const base = { email: "A@Example.com ", role: "viewer", clientAccess: "all", clientIds: [] };
+    expect(inviteFormSchema.parse(base).email).toBe("a@example.com");
+    expect(inviteFormSchema.safeParse({ ...base, clientAccess: "restricted" }).success).toBe(false);
+    expect(inviteFormSchema.safeParse({ ...base, role: "superuser" }).success).toBe(false);
   });
 });

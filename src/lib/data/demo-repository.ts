@@ -724,4 +724,22 @@ export class DemoRepository implements EstateRepository {
   async listInvitations() {
     return this.data.invitations;
   }
+  async updateOrganization(): Promise<void> {
+    throw new DemoActionUnavailableError("Changing organization settings");
+  }
+  async updateMember(): Promise<void> {
+    throw new DemoActionUnavailableError("Changing member roles");
+  }
+  async removeMember(): Promise<void> {
+    throw new DemoActionUnavailableError("Removing members");
+  }
+  async createInvitation(): Promise<never> {
+    throw new DemoActionUnavailableError("Inviting members");
+  }
+  async revokeInvitation(): Promise<void> {
+    throw new DemoActionUnavailableError("Revoking invitations");
+  }
+  async updateProfile(): Promise<void> {
+    throw new DemoActionUnavailableError("Editing the profile");
+  }
 }

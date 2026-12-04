@@ -1,0 +1,768 @@
+"use client";
+
+import { zodResolver } from "@hookform/resolvers/zod";
+import { Copy, MoreHorizontal, UserPlus } from "lucide-react";
+import { useTheme } from "next-themes";
+import { useState } from "react";
+import { Controller, useForm, useWatch } from "react-hook-form";
+import { toast } from "sonner";
+import { FormField } from "@/components/shared/form-field";
+import { PageHeader } from "@/components/shared/page-header";
+import { LoadingBlock } from "@/components/shared/states";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useClients, useMembers, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
+import { useQueryParam } from "@/lib/data/use-query-param";
+import { useCan, useWorkspace } from "@/lib/data/workspace-context";
+import { formatDate } from "@/lib/domain/format";
+import type { Member, OrganizationType } from "@/lib/domain/types";
+import { ROLE_DESCRIPTIONS, ROLE_LABELS, ROLES, type Role } from "@/lib/permissions";
+import {
+  dataSettingsSchema,
+  inviteFormSchema,
+  organizationFormSchema,
+  profileFormSchema,
+  type DataSettingsInput,
+  type DataSettingsValues,
+  type InviteFormValues,
+  type OrganizationFormInput,
+  type OrganizationFormValues,
+  type ProfileFormInput,
+  type ProfileFormValues,
+} from "@/lib/validation/settings";
+
+const ORG_TYPES: Record<OrganizationType, string> = {
+  msp: "Managed service provider",
+  consulting: "Consulting firm",
+  internal_it: "Internal IT team",
+  other: "Other",
+};
+
+const TABS = ["organization", "members", "data", "profile"] as const;
+
+export function SettingsPage() {
+  const [tab, setTab] = useQueryParam("tab");
+  const current = TABS.includes(tab as (typeof TABS)[number]) ? tab! : "organization";
+  return (
+    <>
+      <PageHeader
+        scoped={false}
+        title="Settings"
+        description="Organization profile, members and access, data retention and your own profile."
+      />
+      <Tabs value={current} onValueChange={(v) => setTab(v === "organization" ? null : v)}>
+        <TabsList>
+          <TabsTrigger value="organization">Organization</TabsTrigger>
+          <TabsTrigger value="members">Members &amp; access</TabsTrigger>
+          <TabsTrigger value="data">Sync &amp; retention</TabsTrigger>
+          <TabsTrigger value="profile">Your profile</TabsTrigger>
+        </TabsList>
+        <TabsContent value="organization" className="mt-4">
+          <OrganizationCard />
+        </TabsContent>
+        <TabsContent value="members" className="mt-4">
+          <MembersCard />
+        </TabsContent>
+        <TabsContent value="data" className="mt-4">
+          <DataCard />
+        </TabsContent>
+        <TabsContent value="profile" className="mt-4">
+          <ProfileCard />
+        </TabsContent>
+      </Tabs>
+    </>
+  );
+}
+
+function ReadOnlyNote({ permission }: { permission: string }) {
+  return (
+    <p className="text-sm text-muted-foreground">
+      Your role can view these settings but not change them ({permission} required).
+    </p>
+  );
+}
+
+function OrganizationCard() {
+  const { organization } = useWorkspace();
+  const can = useCan();
+  const editable = can("org.manage");
+  const form = useForm<OrganizationFormInput, unknown, OrganizationFormValues>({
+    resolver: zodResolver(organizationFormSchema),
+    defaultValues: {
+      name: organization.name,
+      type: organization.type,
+      defaultCurrency: organization.defaultCurrency,
+      timezone: organization.timezone,
+    },
+  });
+  const save = useRepoMutation((r, v: OrganizationFormValues) => r.updateOrganization(v), {
+    success: "Organization updated",
+    invalidate: ["workspace"],
+  });
+  const err = form.formState.errors;
+  return (
+    <Card className="max-w-2xl">
+      <CardHeader>
+        <div>
+          <CardTitle>Organization</CardTitle>
+          <CardDescription>
+            {organization.isDemo
+              ? "This is a demo workspace with synthetic data."
+              : "Shown on reports and in invitations."}
+          </CardDescription>
+        </div>
+      </CardHeader>
+      <CardContent>
+        <form noValidate className="grid gap-4" onSubmit={form.handleSubmit((v) => save.mutate(v))}>
+          <fieldset disabled={!editable} className="grid gap-4">
+            <FormField label="Name" htmlFor="o-name" error={err.name?.message}>
+              <Input id="o-name" {...form.register("name")} aria-invalid={!!err.name} />
+            </FormField>
+            <FormField label="Type" htmlFor="o-type">
+              <Controller
+                control={form.control}
+                name="type"
+                render={({ field }) => (
+                  <Select value={field.value} onValueChange={field.onChange} disabled={!editable}>
+                    <SelectTrigger id="o-type" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(ORG_TYPES).map(([v, l]) => (
+                        <SelectItem key={v} value={v}>
+                          {l}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              />
+            </FormField>
+            <div className="grid gap-4 sm:grid-cols-[8rem_1fr]">
+              <FormField
+                label="Default currency"
+                htmlFor="o-currency"
+                error={err.defaultCurrency?.message}
+              >
+                <Input id="o-currency" maxLength={3} {...form.register("defaultCurrency")} />
+              </FormField>
+              <FormField
+                label="Time zone"
+                htmlFor="o-tz"
+                error={err.timezone?.message}
+                hint="IANA name, e.g. Europe/Berlin"
+              >
+                <Input id="o-tz" {...form.register("timezone")} />
+              </FormField>
+            </div>
+          </fieldset>
+          {editable ? (
+            <div>
+              <Button type="submit" disabled={save.isPending || !form.formState.isDirty}>
+                {save.isPending ? "Saving…" : "Save changes"}
+              </Button>
+            </div>
+          ) : (
+            <ReadOnlyNote permission="org.manage" />
+          )}
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+function DataCard() {
+  const { organization } = useWorkspace();
+  const can = useCan();
+  const editable = can("org.manage");
+  const s = organization.settings;
+  const form = useForm<DataSettingsInput, unknown, DataSettingsValues>({
+    resolver: zodResolver(dataSettingsSchema),
+    defaultValues: {
+      syncIntervalHours: String(s.sync_interval_hours),
+      staleAfterHours: String(s.stale_after_hours),
+      metricsDays: String(s.retention_days.metrics),
+      changesDays: String(s.retention_days.changes),
+      syncEventsDays: String(s.retention_days.sync_events),
+      notificationsDays: String(s.retention_days.notifications),
+    },
+  });
+  const save = useRepoMutation(
+    (r, v: DataSettingsValues) =>
+      r.updateOrganization({
+        settings: {
+          ...s,
+          sync_interval_hours: v.syncIntervalHours,
+          stale_after_hours: v.staleAfterHours,
+          retention_days: {
+            metrics: v.metricsDays,
+            changes: v.changesDays,
+            sync_events: v.syncEventsDays,
+            notifications: v.notificationsDays,
+          },
+        },
+      }),
+    { success: "Settings saved", invalidate: ["workspace"] },
+  );
+  const err = form.formState.errors;
+  const field = (name: keyof DataSettingsInput, label: string, hint: string) => (
+    <FormField label={label} htmlFor={`d-${name}`} error={err[name]?.message} hint={hint}>
+      <Input id={`d-${name}`} inputMode="numeric" {...form.register(name)} />
+    </FormField>
+  );
+  return (
+    <Card className="max-w-2xl">
+      <CardHeader>
+        <div>
+          <CardTitle>Synchronization &amp; retention</CardTitle>
+          <CardDescription>
+            Scheduled syncs run from the CloudLedger worker. Older data is removed by the retention
+            job; the audit log is kept separately.
+          </CardDescription>
+        </div>
+      </CardHeader>
+      <CardContent>
+        <form noValidate onSubmit={form.handleSubmit((v) => save.mutate(v))} className="grid gap-4">
+          <fieldset disabled={!editable} className="grid gap-4 sm:grid-cols-2">
+            {field("syncIntervalHours", "Sync every (hours)", "1–168")}
+            {field("staleAfterHours", "Mark data stale after (hours)", "Longer than the interval")}
+            {field("metricsDays", "Keep metrics (days)", "7–400")}
+            {field("changesDays", "Keep change history (days)", "30–730")}
+            {field("syncEventsDays", "Keep sync logs (days)", "7–365")}
+            {field("notificationsDays", "Keep notifications (days)", "7–365")}
+          </fieldset>
+          {editable ? (
+            <div>
+              <Button type="submit" disabled={save.isPending || !form.formState.isDirty}>
+                {save.isPending ? "Saving…" : "Save changes"}
+              </Button>
+            </div>
+          ) : (
+            <ReadOnlyNote permission="org.manage" />
+          )}
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+function MembersCard() {
+  const { user } = useWorkspace();
+  const can = useCan();
+  const manage = can("members.manage");
+  const members = useMembers();
+  const invitations = useRepoQuery(["invitations"], (r) => r.listInvitations(), {
+    enabled: manage,
+  });
+  const { data: clients = [] } = useClients();
+  const clientName = new Map(clients.map((c) => [c.id, c.name]));
+  const [inviting, setInviting] = useState(false);
+  const [editing, setEditing] = useState<Member | null>(null);
+  const [removing, setRemoving] = useState<Member | null>(null);
+  const remove = useRepoMutation((r, id: string) => r.removeMember(id), {
+    success: "Member removed",
+    invalidate: ["members"],
+    onSuccess: () => setRemoving(null),
+  });
+  const revoke = useRepoMutation((r, id: string) => r.revokeInvitation(id), {
+    success: "Invitation revoked",
+    invalidate: ["invitations"],
+  });
+  const pending = (invitations.data ?? []).filter(
+    (i) => !i.acceptedAt && !i.revokedAt && i.expiresAt > new Date().toISOString(),
+  );
+
+  return (
+    <div className="grid gap-6">
+      <Card>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+          <div>
+            <CardTitle>Members</CardTitle>
+            <CardDescription>
+              Roles decide what each person can do; client access limits which clients they see.
+              Both are enforced by the database.
+            </CardDescription>
+          </div>
+          {manage && (
+            <Button size="sm" onClick={() => setInviting(true)}>
+              <UserPlus aria-hidden /> Invite member
+            </Button>
+          )}
+        </CardHeader>
+        <CardContent>
+          {members.isLoading ? (
+            <LoadingBlock rows={4} />
+          ) : (
+            <ul className="divide-y">
+              {(members.data ?? []).map((m) => (
+                <li key={m.userId} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium">
+                      {m.fullName ?? m.email}
+                      {m.userId === user.id && (
+                        <span className="ml-2 text-xs text-muted-foreground">(you)</span>
+                      )}
+                    </p>
+                    <p className="text-xs text-muted-foreground">{m.email}</p>
+                  </div>
+                  <Badge variant="outline">{ROLE_LABELS[m.role]}</Badge>
+                  <span className="w-48 text-xs text-muted-foreground">
+                    {m.clientAccess === "all"
+                      ? "All clients"
+                      : m.clientIds.map((id) => clientName.get(id) ?? "Client").join(", ") ||
+                        "No clients"}
+                  </span>
+                  <span className="hidden w-28 text-xs text-muted-foreground md:inline">
+                    Joined {formatDate(m.createdAt)}
+                  </span>
+                  {manage && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`Actions for ${m.fullName ?? m.email}`}
+                        >
+                          <MoreHorizontal aria-hidden />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem onSelect={() => setEditing(m)}>
+                          Change role or access
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          className="text-destructive"
+                          onSelect={() => setRemoving(m)}
+                        >
+                          {m.userId === user.id ? "Leave organization" : "Remove"}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+      {manage && (
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>Pending invitations</CardTitle>
+              <CardDescription>Invitation links expire after 7 days and work once.</CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent>
+            {pending.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No pending invitations.</p>
+            ) : (
+              <ul className="divide-y">
+                {pending.map((i) => (
+                  <li
+                    key={i.id}
+                    className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2.5 text-sm"
+                  >
+                    <span className="min-w-0 flex-1 font-medium">{i.email}</span>
+                    <Badge variant="outline">{ROLE_LABELS[i.role]}</Badge>
+                    <span className="text-xs text-muted-foreground">
+                      Expires {formatDate(i.expiresAt)}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={revoke.isPending}
+                      onClick={() => revoke.mutate(i.id)}
+                    >
+                      Revoke
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+      )}
+      <Card>
+        <CardHeader>
+          <CardTitle>Roles</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <dl className="grid gap-3 text-sm sm:grid-cols-2">
+            {ROLES.map((r) => (
+              <div key={r}>
+                <dt className="font-medium">{ROLE_LABELS[r]}</dt>
+                <dd className="text-muted-foreground">{ROLE_DESCRIPTIONS[r]}</dd>
+              </div>
+            ))}
+          </dl>
+        </CardContent>
+      </Card>
+      {inviting && <InviteDialog onClose={() => setInviting(false)} />}
+      {editing && <MemberDialog member={editing} onClose={() => setEditing(null)} />}
+      <AlertDialog open={!!removing} onOpenChange={(o) => !o && setRemoving(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {removing?.userId === user.id
+                ? "Leave this organization?"
+                : `Remove ${removing?.fullName ?? removing?.email}?`}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Access ends immediately. Their past actions stay in the audit log. An organization
+              must always keep at least one owner.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => removing && remove.mutate(removing.userId)}
+            >
+              {removing?.userId === user.id ? "Leave" : "Remove member"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
+function RoleSelect({
+  id,
+  value,
+  onChange,
+}: {
+  id: string;
+  value: Role;
+  onChange: (r: Role) => void;
+}) {
+  return (
+    <Select value={value} onValueChange={(v) => onChange(v as Role)}>
+      <SelectTrigger id={id} className="w-full">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {ROLES.map((r) => (
+          <SelectItem key={r} value={r}>
+            {ROLE_LABELS[r]}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function ClientAccessFields({
+  access,
+  clientIds,
+  onAccess,
+  onClients,
+  error,
+}: {
+  access: "all" | "restricted";
+  clientIds: string[];
+  onAccess: (a: "all" | "restricted") => void;
+  onClients: (ids: string[]) => void;
+  error?: string;
+}) {
+  const { data: clients = [] } = useClients();
+  return (
+    <fieldset className="grid gap-2">
+      <legend className="mb-1 text-sm font-medium">Client access</legend>
+      <Select value={access} onValueChange={(v) => onAccess(v as "all" | "restricted")}>
+        <SelectTrigger className="w-full" aria-label="Client access">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">All clients, including future ones</SelectItem>
+          <SelectItem value="restricted">Only selected clients</SelectItem>
+        </SelectContent>
+      </Select>
+      {access === "restricted" && (
+        <div className="grid max-h-40 gap-1.5 overflow-y-auto rounded-md border p-2">
+          {clients.map((c) => (
+            <div key={c.id} className="flex items-center gap-2">
+              <Checkbox
+                id={`ca-${c.id}`}
+                checked={clientIds.includes(c.id)}
+                onCheckedChange={(v) =>
+                  onClients(v ? [...clientIds, c.id] : clientIds.filter((x) => x !== c.id))
+                }
+              />
+              <Label htmlFor={`ca-${c.id}`} className="font-normal">
+                {c.name}
+              </Label>
+            </div>
+          ))}
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="text-xs text-danger">
+          {error}
+        </p>
+      )}
+    </fieldset>
+  );
+}
+
+function InviteDialog({ onClose }: { onClose: () => void }) {
+  const [link, setLink] = useState<{ url: string; emailSent: boolean } | null>(null);
+  const form = useForm<InviteFormValues>({
+    resolver: zodResolver(inviteFormSchema),
+    defaultValues: { email: "", role: "viewer", clientAccess: "all", clientIds: [] },
+  });
+  const access = useWatch({ control: form.control, name: "clientAccess" });
+  const invite = useRepoMutation((r, v: InviteFormValues) => r.createInvitation(v), {
+    invalidate: ["invitations"],
+    onSuccess: (res) => setLink({ url: res.inviteUrl, emailSent: res.emailSent }),
+  });
+  const err = form.formState.errors;
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Invite a member</DialogTitle>
+          <DialogDescription>
+            They join with this role after signing in with the invited email address.
+          </DialogDescription>
+        </DialogHeader>
+        {link ? (
+          <div className="grid gap-3 text-sm">
+            <p>
+              {link.emailSent
+                ? "Invitation sent. You can also share this one-time link directly:"
+                : "The invitation was created but the email could not be sent. Share this one-time link:"}
+            </p>
+            <div className="flex gap-2">
+              <Input
+                readOnly
+                value={link.url}
+                aria-label="Invitation link"
+                className="font-mono text-xs"
+              />
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label="Copy link"
+                onClick={() =>
+                  void navigator.clipboard
+                    .writeText(link.url)
+                    .then(() => toast.success("Link copied"))
+                }
+              >
+                <Copy aria-hidden />
+              </Button>
+            </div>
+            <DialogFooter>
+              <Button onClick={onClose}>Done</Button>
+            </DialogFooter>
+          </div>
+        ) : (
+          <>
+            <form
+              id="invite-form"
+              noValidate
+              className="grid gap-4"
+              onSubmit={form.handleSubmit((v) => invite.mutate(v))}
+            >
+              <FormField label="Email" htmlFor="i-email" error={err.email?.message}>
+                <Input id="i-email" type="email" autoComplete="off" {...form.register("email")} />
+              </FormField>
+              <FormField label="Role" htmlFor="i-role">
+                <Controller
+                  control={form.control}
+                  name="role"
+                  render={({ field }) => (
+                    <RoleSelect id="i-role" value={field.value} onChange={field.onChange} />
+                  )}
+                />
+              </FormField>
+              <Controller
+                control={form.control}
+                name="clientIds"
+                render={({ field }) => (
+                  <ClientAccessFields
+                    access={access}
+                    clientIds={field.value}
+                    onAccess={(a) => form.setValue("clientAccess", a)}
+                    onClients={field.onChange}
+                    error={err.clientIds?.message}
+                  />
+                )}
+              />
+            </form>
+            <DialogFooter>
+              <Button variant="outline" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button type="submit" form="invite-form" disabled={invite.isPending}>
+                {invite.isPending ? "Sending…" : "Send invitation"}
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function MemberDialog({ member, onClose }: { member: Member; onClose: () => void }) {
+  const [role, setRole] = useState<Role>(member.role);
+  const [access, setAccess] = useState(member.clientAccess);
+  const [clientIds, setClientIds] = useState<string[]>(member.clientIds);
+  const save = useRepoMutation(
+    (r, _: void) =>
+      r.updateMember(member.userId, {
+        role,
+        clientAccess: access,
+        clientIds: access === "restricted" ? clientIds : [],
+      }),
+    { success: "Member updated", invalidate: ["members"], onSuccess: onClose },
+  );
+  const invalid = access === "restricted" && clientIds.length === 0;
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{member.fullName ?? member.email}</DialogTitle>
+          <DialogDescription>{ROLE_DESCRIPTIONS[role]}</DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-4">
+          <FormField label="Role" htmlFor="m-role">
+            <RoleSelect id="m-role" value={role} onChange={setRole} />
+          </FormField>
+          <ClientAccessFields
+            access={access}
+            clientIds={clientIds}
+            onAccess={setAccess}
+            onClients={setClientIds}
+            error={invalid ? "Choose at least one client" : undefined}
+          />
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button disabled={invalid || save.isPending} onClick={() => save.mutate()}>
+            {save.isPending ? "Saving…" : "Save"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ProfileCard() {
+  const { user, mode } = useWorkspace();
+  const { theme, setTheme } = useTheme();
+  const form = useForm<ProfileFormInput, unknown, ProfileFormValues>({
+    resolver: zodResolver(profileFormSchema),
+    defaultValues: { fullName: user.fullName ?? "" },
+  });
+  const save = useRepoMutation((r, v: ProfileFormValues) => r.updateProfile(v), {
+    success: "Profile updated",
+    invalidate: ["workspace", "members"],
+  });
+  return (
+    <div className="grid max-w-2xl gap-6">
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Profile</CardTitle>
+            <CardDescription>
+              {mode === "demo"
+                ? "The demo user is fictional."
+                : "Visible to members of your organizations."}
+            </CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <form
+            noValidate
+            className="grid gap-4"
+            onSubmit={form.handleSubmit((v) => save.mutate(v))}
+          >
+            <FormField
+              label="Full name"
+              htmlFor="p-name"
+              error={form.formState.errors.fullName?.message}
+            >
+              <Input id="p-name" autoComplete="name" {...form.register("fullName")} />
+            </FormField>
+            <FormField
+              label="Email"
+              htmlFor="p-email"
+              hint="Change your email from the sign-in provider."
+            >
+              <Input id="p-email" value={user.email} readOnly disabled />
+            </FormField>
+            <div>
+              <Button type="submit" disabled={save.isPending || !form.formState.isDirty}>
+                {save.isPending ? "Saving…" : "Save profile"}
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Appearance</CardTitle>
+            <CardDescription>Stored in this browser.</CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <FormField label="Theme" htmlFor="p-theme">
+            <Select value={theme ?? "system"} onValueChange={setTheme}>
+              <SelectTrigger id="p-theme" className="w-48">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="system">Match system</SelectItem>
+                <SelectItem value="light">Light</SelectItem>
+                <SelectItem value="dark">Dark</SelectItem>
+              </SelectContent>
+            </Select>
+          </FormField>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
