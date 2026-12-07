@@ -54,6 +54,7 @@ import {
 import { CATEGORY_LABELS } from "@/lib/domain/resource-types";
 import type { CostGroupBy, CostRow, ResourceCategory } from "@/lib/domain/types";
 import { useCostOverview } from "@/features/shared/insights";
+import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
 
 const GROUPS: { value: CostGroupBy; label: string; clientOnly?: boolean }[] = [
   { value: "service", label: "Service" },
@@ -118,6 +119,9 @@ export function CostsPage() {
   const label = (row: CostRow): string => {
     if (groupBy === "client") return clients.get(row.key)?.name ?? row.label ?? row.key;
     if (groupBy === "category") return CATEGORY_LABELS[row.key as ResourceCategory] ?? row.key;
+    // Several services and charge types on one resource and day that Azure's documented
+    // queries cannot separate (F-01): the amount is exact, the charge-type split is not known.
+    if (groupBy === "charge_type" && row.key === "mixed") return "Mixed (split not reported)";
     if (row.key === "(unassigned)") return "Unassigned";
     if (row.key === "(unattributed)") return "Not attributed to a resource";
     if (row.key === "(none)") return "None";
@@ -260,6 +264,7 @@ export function CostsPage() {
           </Tabs>
         )}
       </FilterBar>
+      <CostCoverageNotice clientId={clientId} />
 
       <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile

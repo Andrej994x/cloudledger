@@ -112,11 +112,12 @@ recorded against its capability and the next stage still runs.
 6. **Defender** — Microsoft Defender for Cloud assessments (`securityresources`), a separate
    capability (F-188): its failure is shown as such and never hidden behind the local rules.
    Defender findings are resolved by absence only from a complete result.
-7. **Costs** — Cost Management query, daily `ActualCost` grouped by resource, service,
-   meter category, resource group, location and charge type. See
-   [COST_MANAGEMENT.md](./COST_MANAGEMENT.md). A malformed, cyclic or capped cost result
-   fails that subscription's cost read; restated rows are pruned only after a complete read
-   (F-02).
+7. **Costs** — two Cost Management queries per subscription, daily `ActualCost` by
+   (resource, service) and (resource, charge type), joined exactly (F-01). See
+   [COST_MANAGEMENT.md](./COST_MANAGEMENT.md). A malformed, inconsistent, cyclic or capped
+   result, or HTTP 204, fails that subscription's cost read and keeps its data; a window is
+   replaced atomically (F-02, F-03, F-156). Some subscriptions failing makes the capability
+   partial (F-503); per-subscription coverage drives backfill after recovery (F-504).
 8. **Metrics** — Azure Monitor metrics for at most 200 resources per run, **oldest collection
    first** (`resources.metrics_collected_at`), so every resource is covered over successive
    runs: daily points for 14 days and hourly points for 48 hours. Coverage ("200 of 350

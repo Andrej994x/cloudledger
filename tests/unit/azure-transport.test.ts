@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { AzureReadClient, parseCostRows } from "@/lib/cloud/providers/azure/client";
+import {
+  AzureReadClient,
+  joinCostQueries,
+  parseCostRows,
+} from "@/lib/cloud/providers/azure/client";
 import {
   ArmTransport,
   assertReadOnly,
@@ -325,7 +329,7 @@ describe("read completeness", () => {
     await expect(
       cost({
         properties: {
-          columns: [{ name: "Cost" }, { name: "UsageDate" }, { name: "Currency" }],
+          columns: COLS("ServiceName"),
           rows: [],
           nextLink: `https://management.azure.com/subscriptions/${SUB}/providers/Microsoft.CostManagement/query?x=1`,
         },
@@ -344,35 +348,204 @@ describe("read completeness", () => {
   });
 });
 
-describe("parseCostRows", () => {
-  it("reads rows by column name and normalizes dates and currency", () => {
-    const rows = parseCostRows(
-      [
-        { name: "Cost" },
-        { name: "UsageDate" },
-        { name: "ResourceId" },
-        { name: "ServiceName" },
-        { name: "ChargeType" },
-        { name: "Currency" },
-      ],
-      [
-        [12.3, 20261201, "/subscriptions/x/r", "Virtual Machines", "Usage", "eur"],
-        ["bad", 20261201, null, "X", "Usage", "EUR"],
-        [1, 20261202, null, null, "Purchase", "XX"],
-      ],
+describe("cost query contract (F-01, F-156)", () => {
+  it("sends two documented queries with at most two group-by clauses each, and joins them", async () => {
+    const { t, fetchMock } = transport((_url, init) => {
+      const body = JSON.parse(String(init.body)) as {
+        dataset: { grouping: { name: string }[] };
+      };
+      const dim = body.dataset.grouping[1]!.name;
+      return json({
+        properties: {
+          columns: COLS(dim),
+          rows:
+            dim === "ServiceName"
+              ? [[7.5, 20261201, "/subscriptions/x/rg/r", "Storage", "EUR"]]
+              : [
+                  [8, 20261201, "/subscriptions/x/rg/r", "Usage", "EUR"],
+                  [-0.5, 20261201, "/subscriptions/x/rg/r", "Refund", "EUR"],
+                ],
+        },
+      });
+    });
+    const rows = await new AzureReadClient(t).dailyCosts(SUB, "2026-12-01", "2026-12-02");
+    const bodies = fetchMock.mock.calls.map(
+      ([, init]) =>
+        JSON.parse(String(init!.body)) as {
+          type: string;
+          dataset: { granularity: string; grouping: { type: string; name: string }[] };
+        },
     );
-    expect(rows).toEqual([
+    expect(bodies).toHaveLength(2);
+    for (const b of bodies) {
+      expect(b.type).toBe("ActualCost");
+      expect(b.dataset.granularity).toBe("Daily");
+      expect(b.dataset.grouping.length).toBeLessThanOrEqual(2);
+    }
+    expect(bodies.map((b) => b.dataset.grouping.map((g) => g.name))).toEqual([
+      ["ResourceId", "ServiceName"],
+      ["ResourceId", "ChargeType"],
+    ]);
+    expect(rows.map((r) => [r.serviceName, r.chargeType, r.cost])).toEqual([
+      ["Storage", "usage", 8],
+      ["Storage", "refund", -0.5],
+    ]);
+  });
+
+  it("reports the documented HTTP 204 as unavailable, never as zero cost", async () => {
+    const { t } = transport(() => new Response(null, { status: 204 }));
+    const err = await new AzureReadClient(t)
+      .dailyCosts(SUB, "2026-12-01", "2026-12-02")
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AzureApiError);
+    expect(err).toMatchObject({ status: 204, capabilityStatus: "unsupported" });
+    expect((err as Error).message).toMatch(/no data is available/);
+  });
+});
+
+const COLS = (dim: string) => [
+  { name: "Cost" },
+  { name: "UsageDate" },
+  { name: "ResourceId" },
+  { name: dim },
+  { name: "Currency" },
+];
+
+describe("parseCostRows (F-03)", () => {
+  const parse = (row: unknown[]) => parseCostRows(COLS("ChargeType"), [row], "ChargeType");
+
+  it("reads rows by column name and normalizes dates and currency", () => {
+    expect(
+      parseCostRows(
+        COLS("ServiceName"),
+        [
+          [12.3, 20261201, "/subscriptions/x/r", "Virtual Machines", "eur"],
+          ["-4.5", "2026-12-02T00:00:00", null, null, "USD"],
+          [0, 20261203, null, "Storage", "EUR"],
+        ],
+        "ServiceName",
+      ),
+    ).toEqual([
       {
         usageDate: "2026-12-01",
         resourceId: "/subscriptions/x/r",
-        serviceName: "Virtual Machines",
-        meterCategory: null,
-        resourceGroup: null,
-        region: null,
-        chargeType: "usage",
+        value: "Virtual Machines",
         cost: 12.3,
         currency: "EUR",
       },
+      { usageDate: "2026-12-02", resourceId: null, value: null, cost: -4.5, currency: "USD" },
+      { usageDate: "2026-12-03", resourceId: null, value: "Storage", cost: 0, currency: "EUR" },
     ]);
+  });
+
+  it.each([
+    ["null amount", [null, 20261201, null, "Usage", "EUR"]],
+    ["empty amount", ["", 20261201, null, "Usage", "EUR"]],
+    ["whitespace amount", ["  ", 20261201, null, "Usage", "EUR"]],
+    ["non-numeric amount", ["12,5", 20261201, null, "Usage", "EUR"]],
+    ["infinite amount", ["1e999", 20261201, null, "Usage", "EUR"]],
+    ["missing currency", [1, 20261201, null, "Usage", null]],
+    ["invalid currency", [1, 20261201, null, "Usage", "EURO"]],
+    ["invalid date", [1, "yesterday", null, "Usage", "EUR"]],
+    ["not a row", "x"],
+  ])("rejects a %s instead of dropping it or reading zero", (_label, row) => {
+    expect(() => parse(row as unknown[])).toThrow(IncompleteResultError);
+  });
+
+  it("rejects a page without the required columns", () => {
+    expect(() =>
+      parseCostRows(
+        [{ name: "Cost" }, { name: "UsageDate" }, { name: "Currency" }],
+        [],
+        "ServiceName",
+      ),
+    ).toThrow(IncompleteResultError);
+  });
+});
+
+describe("joinCostQueries (F-01)", () => {
+  const g = (
+    resourceId: string | null,
+    value: string,
+    cost: number,
+    currency = "EUR",
+    day = "2026-12-01",
+  ) => ({
+    usageDate: day,
+    resourceId,
+    value,
+    cost,
+    currency,
+  });
+
+  it("splits a single service by charge type, and a single charge type by service", () => {
+    const rows = joinCostQueries(
+      [g("/r/vm", "Virtual Machines", 10), g("/r/sa", "Storage", 3), g("/r/sa", "Bandwidth", 1)],
+      [g("/r/vm", "Usage", 12), g("/r/vm", "Refund", -2), g("/R/SA", "Usage", 4)],
+    );
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          resourceId: "/r/vm",
+          serviceName: "Virtual Machines",
+          chargeType: "usage",
+          cost: 12,
+        }),
+        expect.objectContaining({
+          resourceId: "/r/vm",
+          serviceName: "Virtual Machines",
+          chargeType: "refund",
+          cost: -2,
+        }),
+        expect.objectContaining({
+          resourceId: "/r/sa",
+          serviceName: "Storage",
+          chargeType: "usage",
+          cost: 3,
+        }),
+        expect.objectContaining({
+          resourceId: "/r/sa",
+          serviceName: "Bandwidth",
+          chargeType: "usage",
+          cost: 1,
+        }),
+      ]),
+    );
+    expect(rows).toHaveLength(4);
+  });
+
+  it("marks a split it cannot determine as mixed, keeping exact service amounts", () => {
+    const rows = joinCostQueries(
+      [g(null, "Reservations", 100), g(null, "Marketplace", 20)],
+      [g(null, "Purchase", 110), g(null, "Refund", 10)],
+    );
+    expect(rows.map((r) => [r.serviceName, r.chargeType, r.cost])).toEqual([
+      ["Reservations", "mixed", 100],
+      ["Marketplace", "mixed", 20],
+    ]);
+  });
+
+  it("keeps currencies and days apart and sums exactly in micro-units", () => {
+    const rows = joinCostQueries(
+      [
+        g("/r", "S", 0.1),
+        g("/r", "S", 0.2),
+        g("/r", "S", 5, "USD"),
+        g("/r", "S", 1, "EUR", "2026-12-02"),
+      ],
+      [g("/r", "Usage", 0.3), g("/r", "Usage", 5, "USD"), g("/r", "Usage", 1, "EUR", "2026-12-02")],
+    );
+    expect(rows.map((r) => [r.usageDate, r.currency, r.cost])).toEqual([
+      ["2026-12-01", "EUR", 0.3],
+      ["2026-12-01", "USD", 5],
+      ["2026-12-02", "EUR", 1],
+    ]);
+  });
+
+  it("treats breakdowns that do not add up as an incomplete read", () => {
+    expect(() => joinCostQueries([g("/r", "S", 10)], [g("/r", "Usage", 9)])).toThrow(
+      expect.objectContaining({ reason: "inconsistent" }),
+    );
+    expect(() => joinCostQueries([g("/r", "S", 10)], [])).toThrow(IncompleteResultError);
   });
 });

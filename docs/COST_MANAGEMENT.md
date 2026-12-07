@@ -19,18 +19,57 @@ Two rules apply everywhere:
 The sync engine queries Azure Cost Management for each selected subscription
 (`POST …/providers/Microsoft.CostManagement/query`, a read operation):
 
-| Setting     | Value                                                                              |
-| ----------- | ---------------------------------------------------------------------------------- |
-| Type        | `ActualCost` (what was billed, including purchases, in the billing currency)       |
-| Granularity | Daily                                                                              |
-| Grouping    | Resource ID, service name, meter category, resource group, location, charge type   |
-| Window      | 90 days on the first sync, then the last 10 days on each sync (restatement window) |
-| Permission  | Cost Management Reader on the subscription                                         |
+| Setting     | Value                                                                             |
+| ----------- | --------------------------------------------------------------------------------- |
+| Type        | `ActualCost` (what was billed, including purchases, in the billing currency)      |
+| Granularity | Daily                                                                             |
+| Grouping    | Two queries, each within the documented limit of two group-by clauses (see below) |
+| Window      | Per subscription (see "Coverage and backfill")                                    |
+| Permission  | Cost Management Reader on the subscription                                        |
 
-Each row gets a `dedupe_key` (SHA-256 of its grouping dimensions); rows are
-upserted on `(subscription_id, usage_date, dedupe_key)`. Azure restates recent days as billing
-settles, so after each sync rows inside the queried window that were **not** returned again
-are deleted. Re-running a sync is idempotent.
+**Two queries (F-01).** The Query API accepts at most two group-by clauses
+([Query – Usage, 2023-11-01](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage?view=rest-cost-management-2023-11-01),
+verified 2026-12-07). CloudLedger therefore asks for (ResourceId, ServiceName) and
+(ResourceId, ChargeType) and joins them per resource, day and currency:
+
+- both breakdowns must add up to the same total (compared in exact micro-units), otherwise
+  the read is treated as incomplete and the previous data is kept;
+- with one service the charge-type split applies to it; with one charge type the service
+  split applies; when Azure reports several of both for one resource and day, the service
+  amounts are kept exactly and the charge type is stored as `mixed` ("Mixed (split not
+  reported)") — the split is never guessed;
+- the **resource group** is taken from the ARM resource ID (exact); the **region** is the
+  location of the inventoried resource, and "None" when the resource is not in inventory;
+  the meter category is no longer collected.
+
+The Cost Details API (`generateCostDetailsReport`) would return every column in one report, but
+Microsoft documents it only for Enterprise Agreement and Microsoft Customer Agreement
+customers, so it cannot replace the query for pay-as-you-go, MSDN or Visual Studio
+subscriptions.
+
+**Strict parsing (F-02, F-03).** Every row must carry a numeric amount, a date and a
+three-letter currency, and the required columns must be present; otherwise the whole read is
+treated as malformed. A missing amount is never read as zero and no row is silently dropped.
+A documented **HTTP 204** ("Resource is not available") is reported as cost data unavailable
+for that subscription (capability "unsupported"), never as zero cost (F-156).
+
+**Atomic replacement (F-02).** The rows of one subscription and window are staged and then
+replaced in one database transaction (`sync_commit_costs`), together with the subscription's
+coverage. A failure keeps the previous rows and coverage. Re-running a sync is idempotent.
+
+**Coverage and backfill (F-504).** `cloud_subscriptions.cost_history_from` and
+`cost_complete_at` record each subscription's contiguous history of complete reads. A
+subscription whose history does not reach 90 days back (first sync, missing permission, an
+unavailable or failed read) is read for the full 90 days on the next run. Otherwise the
+window starts at the earliest of: 10 days back, the start of the current month (and of the
+previous month during the first 5 days of a month, while it can still be restated), and the
+day before the last complete read, so missed runs never leave a gap.
+
+**Partial results (F-503).** When some subscriptions can be read and others cannot, the cost
+capability, the job and the connection are reported as partial with the affected
+subscriptions named; their previous data is kept, and budget evaluation and anomaly detection
+are skipped for that run. The Costs and Budgets pages show which connections' cost data is
+incomplete or unavailable, so totals are never presented as complete.
 
 Cost rows are linked to inventory resources by resource ID, which lets costs roll up to
 projects and environments through classification.

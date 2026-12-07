@@ -66,6 +66,7 @@ import {
   type BudgetFormValues,
 } from "@/lib/validation/budget";
 import { useBudgetStatuses, type BudgetWithStatus } from "@/features/shared/insights";
+import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
 
 const STATE_VARIANT: Record<BudgetState, "success" | "warning" | "danger" | "muted"> = {
   on_track: "success",
@@ -105,6 +106,7 @@ export function BudgetsPage() {
           )
         }
       />
+      <CostCoverageNotice clientId={clientId} />
       {budgets.error ? (
         <ErrorState error={budgets.error} onRetry={() => void budgets.refetch()} />
       ) : budgets.isLoading ? (

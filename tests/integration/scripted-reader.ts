@@ -91,17 +91,22 @@ export class ScriptedReader implements AzureReader {
   metricError: string | null = null;
   metricCalls = new Set<string>();
 
+  /** Further subscriptions discovered besides the current one (cost tests). */
+  extraSubscriptions: string[] = [];
+  /** Per-subscription cost answers; falls back to `costs`. */
+  costsBySub = new Map<string, CostQueryRow[] | Error>();
+  /** Every cost window requested: [subscription, from, to]. */
+  costWindows: [string, string, string][] = [];
+
   async listSubscriptions() {
     this.requestCount++;
-    return [
-      {
-        subscriptionId: SUB,
-        displayName: "Sub",
-        state: "Enabled",
-        offerType: null,
-        tenantId: TENANT,
-      },
-    ];
+    return [SUB, ...this.extraSubscriptions].map((id, i) => ({
+      subscriptionId: id,
+      displayName: i === 0 ? "Sub" : `Sub ${i + 1}`,
+      state: "Enabled",
+      offerType: null,
+      tenantId: TENANT,
+    }));
   }
 
   async resourceGraph<T>(query: string): Promise<ReadResult<T>> {
@@ -139,10 +144,12 @@ export class ScriptedReader implements AzureReader {
     );
   }
 
-  async dailyCosts() {
+  async dailyCosts(sub: string, from: string, to: string) {
     this.requestCount++;
-    if (this.costs instanceof Error) throw this.costs;
-    return this.costs;
+    this.costWindows.push([sub, from, to]);
+    const answer = this.costsBySub.get(sub) ?? this.costs;
+    if (answer instanceof Error) throw answer;
+    return answer.filter((c) => c.usageDate >= from && c.usageDate <= to);
   }
 
   async activityLog(_sub: string, from: string) {

@@ -24,6 +24,7 @@ it is stale.
 | `20261207000500_consent_binding.sql`              | Remediation B1-W8 (F-155): one-time consent transactions, tenant bound only from a verified Microsoft identity, `consent_verified_at`, unverified consent connections disabled |
 | `20261207000600_read_completeness.sql`            | Remediation B2-W1: `resources.missing_since` (unconfirmed deletions) and `metrics_collected_at` (metric rotation)                                                              |
 | `20261207000700_transactional_snapshots.sql`      | Remediation B2-W2 (F-505): staged inventory snapshots (`private.sync_snapshot_rows`) committed atomically with deletions and change events by `sync_commit_inventory`          |
+| `20261207000800_cost_contract.sql`                | Remediation B2-W3: `cost_records.charge_type` `mixed`, per-subscription cost coverage (`cost_history_from`, `cost_complete_at`), atomic `sync_commit_costs`                    |
 
 ## Tenancy model
 

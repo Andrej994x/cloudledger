@@ -7,6 +7,7 @@ import {
   anon,
   createOrg,
   createTestUser,
+  failingFetch,
   leaseClient,
   rawDb,
   type Db,
@@ -27,25 +28,6 @@ const configured = (d: ArmResource, setting: string): ArmResource => ({
   ...d,
   properties: { provisioningState: "Succeeded", setting },
 });
-
-/** Fetch that fails matching requests: before sending them, or after (the response is lost). */
-function failingFetch(rule: { path: string; nth?: number; after?: boolean }) {
-  let seen = 0;
-  const state = { failed: 0 };
-  const impl: typeof fetch = async (input, init) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    if (url.includes(rule.path) && ++seen === (rule.nth ?? 1)) {
-      state.failed++;
-      if (rule.after) await fetch(input, init);
-      return new Response(JSON.stringify({ code: "XX000", message: "injected failure" }), {
-        status: 500,
-        headers: { "content-type": "application/json" },
-      });
-    }
-    return fetch(input, init);
-  };
-  return { impl, state };
-}
 
 describe("B2-W2: transactional inventory snapshots (F-505)", () => {
   const db = admin();
