@@ -52,6 +52,13 @@ stateDiagram-v2
   `max_attempts` (default 3) with back-off `min(3600, 60 × 2^attempts)` seconds, respecting
   Azure `Retry-After`. Permanent failures — no stored credential, invalid secret, tenant not
   found, consent missing — are not retried.
+- **Throttling within a request (F-151).** The transport reads `Retry-After` (seconds or
+  HTTP date) and the Cost Management headers
+  `x-ms-ratelimit-microsoft.costmanagement-{qpu,entity,tenant}-retry-after` and
+  `x-ms-ratelimit-microsoft.consumption-retry-after`, waits for the longest requested delay
+  and never retries earlier (Microsoft: a request sent before the delay expires is not
+  processed). A delay longer than 5 minutes is not waited out in place: the read fails with
+  "Azure asked to wait N seconds … deferred to the next run", and the capability reports it.
 
 ## Job kinds and stages
 
@@ -127,11 +134,21 @@ recorded against its capability and the next stage still runs.
 9. **Activity** — administrative activity-log events since the last **complete** activity
    read, with one hour of overlap (7 days on the first run, at most 89 days back). All pages
    are read up to a page bound; a capped read is partial and is caught up in the next run
-   (F-150).
+   (F-150). The Administrative category records create, update, delete and **action**
+   operations (Microsoft); every event except explicit `/read` operations is kept, including
+   state-changing actions such as VM start, deallocate, restart or `listKeys` (F-152).
 10. **Recommendations** — CloudLedger rules plus Azure Advisor (`advisorresources`).
     Recommendations that no longer apply are completed automatically, but only when their
     source answered completely; if Advisor was unavailable or incomplete, its existing
-    recommendations stay open.
+    recommendations stay open. Advisor's lifecycle state (`properties.recommendationStatus`,
+    F-185) is respected: Completed, Postponed or Dismissed never creates or reopens an item
+    and closes an open one (completed, or dismissed for Postponed/Dismissed) with the state
+    recorded in `provider_status`; when Advisor reactivates it, it is reopened. Security
+    recommendations are exempt (Microsoft supports only the Active state for them), a
+    missing or undocumented state is treated as active and shown as "not reported", and a
+    dismissal made in CloudLedger is never overridden.
+    Lifecycle history of findings and recommendations is written by database triggers in the
+    same statement as each status change (N-02); the worker only supplies the note.
 11. **Budgets and anomalies** — budget utilization and forecasts are re-evaluated, threshold
     alerts and cost anomalies create notifications.
 12. **Finish** — connection status, capability statuses and `last_successful_sync_at` are

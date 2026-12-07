@@ -143,11 +143,17 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
     }
 
     if (type === "microsoft.network/publicipaddresses") {
-      // Normalization records association explicitly (null when unassociated).
+      // F-07: Azure omits the association properties of an unassociated address. Their
+      // absence is only taken as "unassociated" when the address's own property set was
+      // returned (allocation method and provisioning state present); otherwise it is unknown
+      // and nothing is recommended.
       const associated =
         getPath(r.properties, "ipConfiguration") != null ||
         getPath(r.properties, "natGateway") != null;
-      if (!associated && "ipConfiguration" in r.properties) {
+      const propertiesReturned =
+        getPath(r.properties, "publicIPAllocationMethod") != null &&
+        getPath(r.properties, "provisioningState") != null;
+      if (!associated && propertiesReturned) {
         drafts.push({
           dedupeKey: recommendationKey("cost.unused_public_ip", r.externalId),
           ruleId: "cost.unused_public_ip",
@@ -169,8 +175,9 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
             "Release the address if it is not reserved for a planned workload or DNS record.",
           estimatedMonthlySavings: c ? round2(c.amount) : null,
           savingsCurrency: c ? c.currency : null,
-          confidence: "high",
-          limitations: null,
+          confidence: "medium",
+          limitations:
+            "Inferred from Azure returning the address without an IP configuration or NAT gateway; confirm in the Azure portal before releasing it.",
           sources: ["cloudledger"],
         });
       }

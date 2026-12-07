@@ -183,9 +183,20 @@ export class ArmTransport {
       // 204 No Content carries no body; callers interpret it (e.g. cost data unavailable).
       if (res.status === 204) return null as T;
       if (res.ok) return (await res.json()) as T;
-      if (RETRYABLE.has(res.status) && attempt < this.maxRetries) {
-        await this.sleep(retryAfter(res) ?? backoff(attempt));
-        continue;
+      if (RETRYABLE.has(res.status)) {
+        const wait = retryAfter(res);
+        if (wait !== null && wait > MAX_RETRY_WAIT_MS) {
+          await res.body?.cancel();
+          throw new AzureThrottledError(res.status, wait);
+        }
+        if (attempt < this.maxRetries) {
+          await res.body?.cancel();
+          // The server's delay is a minimum: a small jitter is only ever added (F-151).
+          await this.sleep(
+            wait !== null ? wait + Math.floor(Math.random() * 250) : backoff(attempt),
+          );
+          continue;
+        }
       }
       throw await toApiError(res);
     }
@@ -219,16 +230,56 @@ function backoff(attempt: number): number {
   return Math.min(30_000, 1000 * 2 ** attempt) + Math.floor(Math.random() * 250);
 }
 
-function retryAfter(res: Response): number | null {
-  const header =
-    res.headers.get("retry-after") ??
-    res.headers.get("x-ms-ratelimit-microsoft.costmanagement-entity-retry-after") ??
-    res.headers.get("x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after");
-  if (!header) return null;
-  const seconds = Number(header);
-  if (Number.isFinite(seconds)) return Math.min(60, Math.max(1, seconds)) * 1000;
-  const date = Date.parse(header);
-  return Number.isFinite(date) ? Math.min(60_000, Math.max(1000, date - Date.now())) : null;
+/**
+ * Headers that tell how long to wait before retrying (seconds or an HTTP date). ARM uses
+ * `Retry-After` ("Request limits and throttling"); Cost Management uses
+ * `x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after` ("Manage costs with automation")
+ * and, for other quotas, the entity/tenant variants; the Consumption-backed Query path
+ * returns `x-ms-ratelimit-microsoft.consumption-retry-after`.
+ */
+const RETRY_HEADERS = [
+  "retry-after",
+  "x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after",
+  "x-ms-ratelimit-microsoft.costmanagement-entity-retry-after",
+  "x-ms-ratelimit-microsoft.costmanagement-tenant-retry-after",
+  "x-ms-ratelimit-microsoft.consumption-retry-after",
+] as const;
+
+/** Longest wait a request waits in place; a longer one defers the read (F-151). */
+export const MAX_RETRY_WAIT_MS = 5 * 60_000;
+
+/**
+ * The longest valid delay any retry header asks for, in milliseconds, or null when none is
+ * valid. A request sent before the delay expires is not processed (Microsoft), so the delay
+ * is never shortened (F-151).
+ */
+export function retryAfter(res: Pick<Response, "headers">, now = Date.now()): number | null {
+  let wait: number | null = null;
+  for (const name of RETRY_HEADERS) {
+    const header = res.headers.get(name)?.trim();
+    if (!header) continue;
+    let ms: number | null = null;
+    if (/^\d+(\.\d+)?$/.test(header)) ms = Math.ceil(Number(header) * 1000);
+    // HTTP-date (e.g. "Mon, 07 Dec 2026 12:00:00 GMT"); bare numbers such as "-5" are invalid.
+    else if (/^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(header)) {
+      const date = Date.parse(header);
+      if (Number.isFinite(date)) ms = Math.max(0, date - now);
+    }
+    if (ms !== null && Number.isFinite(ms) && (wait === null || ms > wait)) wait = ms;
+  }
+  return wait;
+}
+
+/** Azure asked for a longer wait than a sync waits in place; the read is deferred (F-151). */
+export class AzureThrottledError extends AzureApiError {
+  constructor(
+    status: number,
+    readonly retryAfterMs: number,
+  ) {
+    super(status, "TooManyRequests");
+    this.message = `Azure asked to wait ${Math.ceil(retryAfterMs / 1000)} seconds before retrying; the read was deferred to the next run`;
+    this.name = "AzureThrottledError";
+  }
 }
 
 function networkCode(e: unknown): string {

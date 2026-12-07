@@ -50,16 +50,28 @@ describe("cost recommendations", () => {
     expect(evaluateRecommendations(inputs({ resources: [attached] }))).toEqual([]);
   });
 
-  it("only flags public IPs whose association is explicitly known to be empty", () => {
+  it("flags a public IP as unassociated only when its property set was returned (F-07)", () => {
     const pip = (properties: Record<string, unknown>) =>
       resource({ providerType: "microsoft.network/publicipaddresses", properties });
+    const returned = { publicIPAllocationMethod: "Static", provisioningState: "Succeeded" };
+    const [unused] = evaluateRecommendations(inputs({ resources: [pip(returned)] }));
+    expect(unused).toMatchObject({ ruleId: "cost.unused_public_ip", confidence: "medium" });
+    expect(unused!.limitations).toMatch(/confirm in the Azure portal/);
     expect(
-      rules(evaluateRecommendations(inputs({ resources: [pip({ ipConfiguration: null })] }))),
+      rules(
+        evaluateRecommendations(
+          inputs({ resources: [pip({ ...returned, ipConfiguration: null })] }),
+        ),
+      ),
     ).toEqual(["cost.unused_public_ip"]);
-    expect(
-      evaluateRecommendations(inputs({ resources: [pip({ ipConfiguration: { id: "x" } })] })),
-    ).toEqual([]);
-    expect(evaluateRecommendations(inputs({ resources: [pip({})] }))).toEqual([]);
+    for (const props of [
+      { ...returned, ipConfiguration: { id: "x" } },
+      { ...returned, natGateway: { id: "n" } },
+      {}, // nothing returned: unknown
+      { ipConfiguration: null }, // no evidence the property set was returned
+      { publicIPAllocationMethod: "Static" },
+    ])
+      expect(evaluateRecommendations(inputs({ resources: [pip(props)] }))).toEqual([]);
   });
 
   it("flags VMs that are stopped but still allocated", () => {
