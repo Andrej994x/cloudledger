@@ -4,6 +4,7 @@ import { AzureAuthError, clientSecretTokenProvider } from "@/lib/cloud/providers
 import { AzureReadClient, type AzureReader } from "@/lib/cloud/providers/azure/client";
 import { ArmTransport } from "@/lib/cloud/providers/azure/transport";
 import { loadCredential } from "@/lib/encryption/vault";
+import { safeDbCode, safeErrorName } from "@/lib/errors/safe";
 import { serverEnv } from "@/lib/env/server";
 import type { Database, Json, Tables } from "@/types/database";
 import {
@@ -172,7 +173,7 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
   const { db, workerId } = opts;
   const log = opts.log ?? (() => {});
   const { data, error } = await db.rpc("claim_sync_job", { p_worker: workerId });
-  if (error) throw new Error(`Claiming a job failed: ${error.message}`);
+  if (error) throw new WorkerDbError(`Claiming a job failed (database error ${safeDbCode(error)})`);
   const job = (data ?? [])[0] as Job | undefined;
   if (!job) return null;
 
@@ -239,8 +240,9 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
         e instanceof ConnectionConfigError || e instanceof AzureAuthError
           ? e.message
           : "Unexpected worker error";
+      // Never the exception itself: its message, cause or properties may hold secrets (F-240).
       if (!(e instanceof ConnectionConfigError || e instanceof AzureAuthError))
-        console.error(`[worker] job ${job.id} crashed`, e);
+        console.error(`[worker] job ${job.id} crashed (${safeErrorName(e)})`);
       outcome = { status: "failed", capabilityResults: {}, stats: {}, errorSummary: message };
       retry = !isPermanent(e) && job.attempts < job.max_attempts;
       // Never overwrite a disabled (revoked) connection; the fence rejects it in any case.
@@ -293,20 +295,31 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
     log(`job ${job.id}: lease lost before the result was recorded; result discarded`);
     return { jobId: job.id, outcome, recorded: false };
   }
-  if (finishError) throw new Error(`Recording the job result failed: ${finishError.message}`);
+  if (finishError)
+    throw new WorkerDbError(
+      `Recording the job result failed (database error ${safeDbCode(finishError)})`,
+    );
   return { jobId: job.id, outcome, recorded: true };
+}
+
+/** A queue failure whose message carries only a database error code, so it may be logged. */
+export class WorkerDbError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WorkerDbError";
+  }
 }
 
 /** Periodic maintenance; each step is independent and failures are only logged. */
 export async function runMaintenance(db: Db, log: (m: string) => void = () => {}) {
   const recovered = await db.rpc("recover_stale_sync_jobs", { p_stale_seconds: 600 });
-  if (recovered.error) log(`recover_stale_sync_jobs failed: ${recovered.error.message}`);
+  if (recovered.error) log(`recover_stale_sync_jobs failed (${safeDbCode(recovered.error)})`);
   else if (recovered.data) log(`recovered ${recovered.data} stale job(s)`);
   const enqueued = await db.rpc("enqueue_scheduled_syncs");
-  if (enqueued.error) log(`enqueue_scheduled_syncs failed: ${enqueued.error.message}`);
+  if (enqueued.error) log(`enqueue_scheduled_syncs failed (${safeDbCode(enqueued.error)})`);
   else if (enqueued.data) log(`enqueued ${enqueued.data} scheduled sync(s)`);
   const retention = await db.rpc("apply_retention");
-  if (retention.error) log(`apply_retention failed: ${retention.error.message}`);
+  if (retention.error) log(`apply_retention failed (${safeDbCode(retention.error)})`);
   else {
     // Organizations are processed independently; one that could not be processed (for
     // example unreadable settings) is reported without blocking the others (F-22).

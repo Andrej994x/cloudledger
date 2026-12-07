@@ -9,7 +9,8 @@
  */
 import { hostname } from "node:os";
 import { createAdminClient, createSyncLeaseClient } from "@/lib/supabase/admin";
-import { processNextJob, runMaintenance } from "@/lib/sync/worker";
+import { safeErrorName } from "@/lib/errors/safe";
+import { processNextJob, runMaintenance, WorkerDbError } from "@/lib/sync/worker";
 
 const once = process.argv.includes("--once");
 const POLL_MS = 5_000;
@@ -30,7 +31,7 @@ async function main() {
   let lastMaintenance = 0;
   while (!stopping) {
     if (Date.now() - lastMaintenance > MAINTENANCE_MS) {
-      await runMaintenance(db, log).catch((e) => log(`maintenance failed: ${String(e)}`));
+      await runMaintenance(db, log).catch((e) => log(`maintenance failed (${safeErrorName(e)})`));
       lastMaintenance = Date.now();
     }
     const result = await processNextJob({
@@ -39,7 +40,8 @@ async function main() {
       workerId,
       log,
     }).catch((e) => {
-      log(String(e instanceof Error ? e.message : e));
+      // Queue failures carry only a database error code; anything else is named only (F-240).
+      log(e instanceof WorkerDbError ? e.message : `job processing failed (${safeErrorName(e)})`);
       return null;
     });
     if (result) {
@@ -57,6 +59,6 @@ async function main() {
 }
 
 main().catch((e) => {
-  console.error(e);
+  console.error(`[worker] stopped unexpectedly (${safeErrorName(e)})`);
   process.exit(1);
 });

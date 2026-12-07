@@ -7,6 +7,7 @@ import { useState, useTransition } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import type { z } from "zod";
+import { CredentialForm } from "@/components/shared/credential-form";
 import { FormField } from "@/components/shared/form-field";
 import {
   AlertDialog,
@@ -126,7 +127,7 @@ export function ConnectionManagement({
               secret in Azure afterwards.
             </DialogDescription>
           </DialogHeader>
-          <form noValidate className="grid gap-4" onSubmit={replace}>
+          <CredentialForm className="grid gap-4" onSubmit={replace}>
             <fieldset disabled={pending} className="grid gap-4">
               <FormField
                 label="New client secret value"
@@ -158,7 +159,7 @@ export function ConnectionManagement({
                 {pending ? "Verifying…" : "Verify and replace"}
               </Button>
             </DialogFooter>
-          </form>
+          </CredentialForm>
         </DialogContent>
       </Dialog>
 

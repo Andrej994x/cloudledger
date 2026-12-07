@@ -112,6 +112,18 @@ sequenceDiagram
   development logs Server Function arguments by default (which would include the secret).
   Error messages returned to the browser are mapped from Entra error codes and never include
   submitted values.
+- **Credential forms (F-401):** sign-in, sign-up, password reset and the client-secret forms
+  use `CredentialForm` (`src/components/shared/credential-form.tsx`): `method="post"`, and
+  every control stays disabled until the client handler is hydrated, so native, pre-hydration
+  or script-less submission can never put a password or secret into a URL. Sign-in and sign-up
+  render client-side only and show a no-JavaScript notice instead.
+- **Error redaction (F-240):** provider error text, database error text and exception objects
+  are never logged, persisted (job events, error summaries, connection status, notifications)
+  or returned. `src/lib/errors/safe.ts` reduces them to the HTTP status, an allowlisted Azure
+  error code, a SQLSTATE/PostgREST code or an exception class name; jobs and connections are
+  correlated by id.
+- **Session refresh (O-02):** the proxy copies rotated session cookies and Supabase's cache
+  headers onto every response it builds itself, including redirects.
 - **Revocation:** _Revoke credential_ deletes the ciphertext and disables the connection;
   _Replace secret_ verifies the new secret against Azure before storing it.
 - **Multi-tenant consent:** the CloudLedger operator's own application credentials
@@ -124,19 +136,19 @@ sequenceDiagram
 
 ## 4. Application security controls
 
-| Control               | Implementation                                                                                                                                                                                                                                            |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Authentication        | Supabase Auth (email + password with confirmation; optional Microsoft sign-in). Passwords ≥ 10 characters with upper, lower and digits.                                                                                                                   |
-| Session handling      | `@supabase/ssr` cookies, refreshed by `src/proxy.ts` on authenticated routes only                                                                                                                                                                         |
-| Open redirects        | `safeNext()` accepts only same-origin relative paths (`tests/unit/safe-next.test.ts`)                                                                                                                                                                     |
-| Rate limiting         | `check_rate_limit` (database-backed, per user): credential validation 15/hour, invitations 30/hour, invitation acceptance 20/hour (failed attempts included); Supabase Auth limits sign-in and email sending                                              |
-| Invitations           | Random token, only its SHA-256 is stored; the hash column is not selectable by clients; single use; expiry; email must match the signed-in account                                                                                                        |
-| Audit log             | Triggers and the operations themselves (credential, consent and report functions) record membership, roles, connections, monitored subscriptions, credentials, settings and exports with actor and time; no caller-chosen events; append-only for clients |
-| Security headers      | `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`; `X-Powered-By` removed                                                                                                          |
-| Input validation      | Zod schemas on every form and Server Action (`src/lib/validation`)                                                                                                                                                                                        |
-| CSV injection         | Exported cells starting with `= + - @` are prefixed (`src/lib/domain/csv.ts`, unit-tested)                                                                                                                                                                |
-| Secret scanning       | Gitleaks in CI on every push and pull request; dependency audit (`pnpm audit`) in CI                                                                                                                                                                      |
-| Public demo isolation | Browser-only, no Supabase client, verified by E2E (`tests/e2e/demo.spec.ts`) — see [DEMO_MODE.md](./DEMO_MODE.md)                                                                                                                                         |
+| Control               | Implementation                                                                                                                                                                                                                                                                                                                                                                |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Authentication        | Supabase Auth (email + password with confirmation; optional Microsoft sign-in). Passwords ≥ 10 characters with upper, lower and digits.                                                                                                                                                                                                                                       |
+| Session handling      | `@supabase/ssr` cookies, refreshed by `src/proxy.ts` on authenticated routes only                                                                                                                                                                                                                                                                                             |
+| Open redirects        | `safeNext()` accepts only same-origin relative paths (`tests/unit/safe-next.test.ts`)                                                                                                                                                                                                                                                                                         |
+| Rate limiting         | `check_rate_limit` (database-backed, per user): credential validation 15/hour, invitations 30/hour, invitation acceptance 20/hour (failed attempts included); Supabase Auth limits sign-in and email sending                                                                                                                                                                  |
+| Invitations           | Random token, only its SHA-256 is stored; the hash column is not selectable by clients; single use; expiry; email must match the signed-in account                                                                                                                                                                                                                            |
+| Audit log             | Triggers and the operations themselves (credential, consent and report functions) record membership, roles, connections, monitored subscriptions, credentials, settings and exports with actor and time; no caller-chosen events; append-only for clients                                                                                                                     |
+| Security headers      | `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`; `X-Powered-By` removed                                                                                                                                                                                                                              |
+| Input validation      | Zod schemas on every form and Server Action (`src/lib/validation`)                                                                                                                                                                                                                                                                                                            |
+| CSV injection         | Text cells starting with `= + - @`, their full-width/small-form variants, or tab/CR/LF — also after leading whitespace — are prefixed with `'` (`src/lib/domain/csv.ts`, unit-tested, F-241). Intended for Microsoft Excel, LibreOffice Calc and Google Sheets; behaviour in those applications (including save and reopen) is an owner-run check that has not been performed |
+| Secret scanning       | Gitleaks in CI on every push and pull request; dependency audit (`pnpm audit`) in CI                                                                                                                                                                                                                                                                                          |
+| Public demo isolation | Browser-only, no Supabase client, verified by E2E (`tests/e2e/demo.spec.ts`) — see [DEMO_MODE.md](./DEMO_MODE.md)                                                                                                                                                                                                                                                             |
 
 ## 5. Data minimization and retention
 

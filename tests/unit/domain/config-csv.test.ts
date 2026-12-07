@@ -72,6 +72,34 @@ describe("CSV export", () => {
     },
   );
 
+  // F-241: line feed, full-width / small-form variants and whitespace-led triggers.
+  it.each([
+    "\nx",
+    "\n=1+1",
+    "\uFF1D1+1",
+    "\uFF0Bcmd",
+    "\uFF0D2+3",
+    "\uFF20SUM(A1)",
+    "\uFE661+1",
+    "\uFE62cmd",
+    "\uFE632",
+    "\uFE6BSUM(A1)",
+    " =1+1",
+    "\u00A0=1+1",
+    "\u3000\uFF1D1+1",
+    "  @SUM(A1)",
+  ])("neutralizes formula prefix %j (F-241)", (v) => {
+    const out = sanitizeCsvCell(v);
+    expect(out.replace(/^"/, "")).toMatch(/^'/);
+    // The original text is preserved after the guard.
+    expect(out.replace(/^"'?|"$/g, "").replace(/^'/, "")).toBe(v);
+  });
+
+  it("leaves ordinary text, including text with inner symbols, unchanged", () => {
+    for (const v of ["web-01", "a=b", "rg-prod", "user@example.com", "Cost (EUR)", "x - y"])
+      expect(sanitizeCsvCell(v)).toBe(v.includes(",") ? `"${v}"` : v);
+  });
+
   it("keeps numbers, including negatives, numeric", () => {
     expect(sanitizeCsvCell(-12.5)).toBe("-12.5");
     expect(sanitizeCsvCell(Number.NaN)).toBe("");

@@ -17,6 +17,7 @@ import { useState, useTransition } from "react";
 import { Controller, useForm } from "react-hook-form";
 import type { z } from "zod";
 import { toast } from "sonner";
+import { CredentialForm } from "@/components/shared/credential-form";
 import { FormField } from "@/components/shared/form-field";
 import { PageHeader } from "@/components/shared/page-header";
 import { EmptyState, LoadingBlock } from "@/components/shared/states";
@@ -429,7 +430,7 @@ export function ConnectAzureWizard({
             </div>
           </CardHeader>
           <CardContent>
-            <form noValidate className="grid gap-4" onSubmit={submit}>
+            <CredentialForm className="grid gap-4" onSubmit={submit}>
               <fieldset disabled={pending} className="grid gap-4">
                 <FormField
                   label="Directory (tenant) ID"
@@ -497,7 +498,7 @@ export function ConnectAzureWizard({
                   {pending ? "Verifying access…" : "Verify and connect"}
                 </Button>
               </div>
-            </form>
+            </CredentialForm>
           </CardContent>
         </Card>
       )}

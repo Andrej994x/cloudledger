@@ -193,6 +193,33 @@ describe("demo provisioning never reports a clean failure it cannot verify (F-25
     await expect(provisionDemoWorkspace()).rejects.toThrow(/empty demo workspace was left behind/);
   });
 
+  it("a cleanup that throws is contained and nothing of it is logged (F-240)", async () => {
+    const { provisionDemoWorkspace } = await import("@/server/demo-workspace");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    userRpc.mockImplementation(async () => ok("00000000-0000-4000-8000-0000000000f1"));
+    adminRpc.mockImplementation(async () => fail());
+    adminFrom.mockImplementation((table: string) => {
+      if (table === "organization_members")
+        return chain(ok({ role: "owner", organizations: { id: "x", is_demo: true } }));
+      if (table === "environments") return chain(ok([]));
+      if (table === "organizations")
+        return {
+          delete: () => ({
+            eq: () => ({
+              eq: () => ({
+                select: () => Promise.reject(new Error("TEST_ONLY_CANARY cleanup")),
+              }),
+            }),
+          }),
+        };
+      throw new Error(`unexpected table ${table}`);
+    });
+    const err = (await provisionDemoWorkspace().catch((e: Error) => e)) as Error;
+    expect(err.message).toMatch(/empty demo workspace was left behind/);
+    expect(JSON.stringify(errors.mock.calls)).not.toContain("TEST_ONLY_CANARY");
+    errors.mockRestore();
+  });
+
   it("success returns the organization", async () => {
     const { provisionDemoWorkspace } = await import("@/server/demo-workspace");
     scriptDemo(ok(), ok([]));

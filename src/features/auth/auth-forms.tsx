@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
+import { CredentialForm } from "@/components/shared/credential-form";
 import { FormField } from "@/components/shared/form-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -114,7 +115,11 @@ export function LoginForm() {
   return (
     <div className="grid gap-4">
       <MicrosoftButton next={next} />
-      <form noValidate onSubmit={form.handleSubmit(onSubmit)} className="grid gap-4">
+      <CredentialForm
+        onSubmit={form.handleSubmit(onSubmit)}
+        className="grid gap-4"
+        noScriptMessage="JavaScript is required to sign in."
+      >
         <FormError message={error} />
         <FormField label="Email" htmlFor="email" error={err.email?.message}>
           <Input id="email" type="email" autoComplete="email" {...form.register("email")} />
@@ -135,7 +140,7 @@ export function LoginForm() {
         <Button type="submit" disabled={form.formState.isSubmitting}>
           {form.formState.isSubmitting ? "Signing in…" : "Sign in"}
         </Button>
-      </form>
+      </CredentialForm>
       <p className="text-center text-sm text-muted-foreground">
         New to CloudLedger?{" "}
         <Link
@@ -211,7 +216,11 @@ export function SignupForm() {
   return (
     <div className="grid gap-4">
       <MicrosoftButton next={next} />
-      <form noValidate onSubmit={form.handleSubmit(onSubmit)} className="grid gap-4">
+      <CredentialForm
+        onSubmit={form.handleSubmit(onSubmit)}
+        className="grid gap-4"
+        noScriptMessage="JavaScript is required to create an account."
+      >
         <FormError message={error} />
         <FormField label="Full name" htmlFor="fullName" error={err.fullName?.message}>
           <Input id="fullName" autoComplete="name" {...form.register("fullName")} />
@@ -242,7 +251,7 @@ export function SignupForm() {
           </Link>{" "}
           without an account.
         </p>
-      </form>
+      </CredentialForm>
       <p className="text-center text-sm text-muted-foreground">
         Already have an account?{" "}
         <Link href="/login" className="text-primary hover:underline">
@@ -279,7 +288,11 @@ export function ForgotPasswordForm() {
     );
 
   return (
-    <form noValidate onSubmit={form.handleSubmit(onSubmit)} className="grid gap-4">
+    <CredentialForm
+      onSubmit={form.handleSubmit(onSubmit)}
+      className="grid gap-4"
+      noScriptMessage="JavaScript is required to request a reset link."
+    >
       <FormError message={error} />
       <FormField label="Email" htmlFor="email" error={form.formState.errors.email?.message}>
         <Input id="email" type="email" autoComplete="email" {...form.register("email")} />
@@ -292,7 +305,7 @@ export function ForgotPasswordForm() {
           Back to sign in
         </Link>
       </p>
-    </form>
+    </CredentialForm>
   );
 }
 
@@ -321,7 +334,11 @@ export function ResetPasswordForm() {
   };
 
   return (
-    <form noValidate onSubmit={form.handleSubmit(onSubmit)} className="grid gap-4">
+    <CredentialForm
+      onSubmit={form.handleSubmit(onSubmit)}
+      className="grid gap-4"
+      noScriptMessage="JavaScript is required to set a new password."
+    >
       <FormError message={error} />
       <FormField
         label="New password"
@@ -347,6 +364,6 @@ export function ResetPasswordForm() {
       <Button type="submit" disabled={form.formState.isSubmitting}>
         {form.formState.isSubmitting ? "Saving…" : "Set new password"}
       </Button>
-    </form>
+    </CredentialForm>
   );
 }

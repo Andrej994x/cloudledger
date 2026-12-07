@@ -9,8 +9,11 @@
  *   the bearer token can never be sent to another origin.
  * - Throttling (429) and transient errors (5xx) are retried with `Retry-After` / exponential
  *   backoff; every request has a timeout.
- * - Errors carry status and Azure error code only; tokens and response bodies are not logged.
+ * - Errors carry status and an allowlisted Azure error code only; tokens and response bodies
+ *   (including provider error messages) are never kept, logged or persisted (F-240).
  */
+
+import { safeAzureCode } from "@/lib/errors/safe";
 
 export const ARM_ORIGIN = "https://management.azure.com";
 
@@ -30,28 +33,43 @@ export class ReadOnlyViolationError extends Error {
 
 export type CapabilityStatus = "available" | "missing_permission" | "unsupported" | "error";
 
+/**
+ * A failed Azure request. The provider's error text is untrusted and may echo request data,
+ * so it is never kept (F-240): the message is built from the HTTP status and an allowlisted
+ * error code only. Status 0 means no response (network failure or timeout).
+ */
 export class AzureApiError extends Error {
+  /** Allowlisted Azure error code ("Other" for unknown codes), safe to log and persist. */
+  readonly code: string | null;
+  /** How this failure should be reported for a capability (derived from the raw code). */
+  readonly capabilityStatus: CapabilityStatus;
+
   constructor(
     readonly status: number,
-    readonly code: string | null,
-    message: string,
+    rawCode: string | null,
   ) {
-    super(message);
+    const code = safeAzureCode(rawCode);
+    super(
+      status === 0
+        ? code === "Timeout"
+          ? "Azure did not respond in time"
+          : "Azure could not be reached"
+        : `Azure returned HTTP ${status}${code ? ` (${code})` : ""}`,
+    );
     this.name = "AzureApiError";
+    this.code = code;
+    this.capabilityStatus = classify(status, typeof rawCode === "string" ? rawCode : "");
   }
+}
 
-  /** How this failure should be reported for a capability. */
-  get capabilityStatus(): CapabilityStatus {
-    if (this.status === 401 || this.status === 403) return "missing_permission";
-    if (
-      this.status === 404 ||
-      /NotRegistered|NotSupported|Unsupported|BillingAccessDenied|IndirectCostDisabled/i.test(
-        this.code ?? "",
-      )
-    )
-      return this.status === 403 ? "missing_permission" : "unsupported";
-    return "error";
-  }
+function classify(status: number, rawCode: string): CapabilityStatus {
+  if (status === 401 || status === 403) return "missing_permission";
+  if (
+    status === 404 ||
+    /NotRegistered|NotSupported|Unsupported|BillingAccessDenied|IndirectCostDisabled/i.test(rawCode)
+  )
+    return "unsupported";
+  return "error";
 }
 
 export function assertReadOnly(method: string, url: URL): void {
@@ -122,7 +140,7 @@ export class ArmTransport {
           await this.sleep(backoff(attempt));
           continue;
         }
-        throw new AzureApiError(0, "NetworkError", networkMessage(e));
+        throw new AzureApiError(0, networkCode(e));
       }
       if (res.ok) return (await res.json()) as T;
       if (RETRYABLE.has(res.status) && attempt < this.maxRetries) {
@@ -161,20 +179,18 @@ function retryAfter(res: Response): number | null {
   return Number.isFinite(date) ? Math.min(60_000, Math.max(1000, date - Date.now())) : null;
 }
 
-function networkMessage(e: unknown): string {
-  if (e instanceof Error && e.name === "TimeoutError") return "Azure did not respond in time";
-  return "Azure could not be reached";
+function networkCode(e: unknown): string {
+  return e instanceof Error && e.name === "TimeoutError" ? "Timeout" : "NetworkError";
 }
 
+/** Reads only the error code of the response body; its message is discarded unread. */
 async function toApiError(res: Response): Promise<AzureApiError> {
   let code: string | null = null;
-  let message = `Azure returned HTTP ${res.status}`;
   try {
-    const body = (await res.json()) as { error?: { code?: string; message?: string } };
-    code = body.error?.code ?? null;
-    if (body.error?.message) message = `${message}: ${body.error.message.slice(0, 300)}`;
+    const body = (await res.json()) as { error?: { code?: unknown } };
+    if (typeof body.error?.code === "string") code = body.error.code;
   } catch {
     // non-JSON error body
   }
-  return new AzureApiError(res.status, code, message);
+  return new AzureApiError(res.status, code);
 }

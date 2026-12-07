@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { AuthCard } from "@/components/layout/auth-card";
+import { NoScriptNotice } from "@/components/shared/credential-form";
 import { LoginForm } from "@/features/auth/auth-forms";
 
 export const metadata: Metadata = {
@@ -12,7 +13,8 @@ export const metadata: Metadata = {
 export default function LoginPage() {
   return (
     <AuthCard title="Sign in" description="Welcome back to CloudLedger.">
-      <Suspense>
+      {/* Rendered client-side (search params); the fallback explains the no-JavaScript case. */}
+      <Suspense fallback={<NoScriptNotice message="JavaScript is required to sign in." />}>
         <LoginForm />
       </Suspense>
     </AuthCard>

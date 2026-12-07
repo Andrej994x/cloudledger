@@ -109,7 +109,7 @@ describe("retries and errors", () => {
   });
 
   it("maps unregistered providers to unsupported", () => {
-    expect(new AzureApiError(409, "SubscriptionNotRegistered", "x").capabilityStatus).toBe(
+    expect(new AzureApiError(409, "SubscriptionNotRegistered").capabilityStatus).toBe(
       "unsupported",
     );
   });
