@@ -238,15 +238,36 @@ describe("F-155 step 3: /api/azure/consent/callback", () => {
   const cookie = () => (jar.value = JSON.stringify({ state: STATE, userId: USER }));
   const success = { state: STATE, admin_consent: "True", tenant: VERIFIED };
 
-  it("binds the verified tenant and requests a sync", async () => {
+  it("binds the verified tenant, records the capability check and requests a sync", async () => {
     cookie();
     transaction("consent");
+    const capabilities = {
+      inventory: {
+        status: "available",
+        checkedAt: "2026-12-07T12:00:00Z",
+        source: "connection_check",
+      },
+    };
+    checkAzureAccess.mockResolvedValue({
+      ok: true,
+      subscriptions: [{ subscriptionId: "s1", displayName: "S1", state: "Enabled" }],
+      capabilities,
+    });
     const res = await callback(req("/api/azure/consent/callback", success));
-    expect(checkAzureAccess).toHaveBeenCalledWith(expect.objectContaining({ tenantId: VERIFIED }));
+    // G-02: every capability is checked (read-only) with the verified tenant.
+    expect(checkAzureAccess).toHaveBeenCalledWith(expect.objectContaining({ tenantId: VERIFIED }), {
+      probe: true,
+    });
     expect(called("complete_consent_connection")[0]![1]).toMatchObject({
       p_state_hash: hash(STATE),
       p_actor: USER,
       p_subscription_ids: ["s1"],
+    });
+    // Recorded for the bound connection, with the actor re-checked by the database.
+    expect(called("record_connection_check")[0]![1]).toEqual({
+      p_connection_id: CONN,
+      p_actor: USER,
+      p_capabilities: capabilities,
     });
     expect(userRpc).toHaveBeenCalledWith("request_sync", { p_connection_id: CONN, p_kind: "full" });
     expect(location(res)).toContain(`/app/connections?connection=${CONN}&connected=1`);

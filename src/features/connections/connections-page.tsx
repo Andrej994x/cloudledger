@@ -1,18 +1,6 @@
 "use client";
 
-import {
-  AlertTriangle,
-  Ban,
-  Cable,
-  CheckCircle2,
-  CircleDashed,
-  CircleHelp,
-  KeyRound,
-  Plus,
-  RefreshCw,
-  XCircle,
-  type LucideIcon,
-} from "lucide-react";
+import { AlertTriangle, Cable, Plus, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { ConnectionStatusBadge, SyncStatusBadge } from "@/components/shared/badges";
@@ -43,35 +31,8 @@ import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { formatDate, relativeTime } from "@/lib/domain/format";
 import { ConnectionManagement } from "./connection-management";
-import {
-  CAPABILITIES,
-  type Capability,
-  type CapabilityState,
-  type Connection,
-  type Subscription,
-  type SyncJob,
-} from "@/lib/domain/types";
-
-export const CAPABILITY_LABELS: Record<Capability, string> = {
-  inventory: "Inventory (Resource Graph)",
-  costs: "Costs (Cost Management)",
-  metrics: "Metrics (Azure Monitor)",
-  advisor: "Recommendations (Advisor)",
-  security: "Security configuration rules (CloudLedger)",
-  defender: "Microsoft Defender for Cloud",
-  activity: "Activity Log",
-  resource_health: "Resource Health",
-  service_health: "Service Health",
-};
-
-const CAPABILITY_STATE: Record<CapabilityState, [string, LucideIcon, string]> = {
-  available: ["Available", CheckCircle2, "text-success"],
-  partial: ["Incomplete", CircleDashed, "text-warning"],
-  missing_permission: ["Missing permission", KeyRound, "text-warning"],
-  unsupported: ["Not available for this tenant", Ban, "text-muted-foreground"],
-  error: ["Error", XCircle, "text-danger"],
-  unknown: ["Not checked yet", CircleHelp, "text-muted-foreground"],
-};
+import { CAPABILITIES, type Connection, type Subscription, type SyncJob } from "@/lib/domain/types";
+import { CAPABILITY_LABELS, CAPABILITY_STATE, CONNECTION_CHECK_NOTE } from "./capability-status";
 
 const AUTH_LABEL: Record<Connection["authMethod"], string> = {
   service_principal: "Service principal",
@@ -396,14 +357,20 @@ function ConnectionDetail({
                       <span className="text-muted-foreground">· {label}</span>
                     </p>
                     {cap?.message && <p className="text-xs text-muted-foreground">{cap.message}</p>}
-                    {cap && cap.status !== "available" && cap.status !== "unknown" && (
-                      <p className="text-xs text-muted-foreground">
-                        Last complete result:{" "}
-                        {cap.lastCompleteAt
-                          ? formatDate(cap.lastCompleteAt, { time: true })
-                          : "never"}
-                      </p>
+                    {cap?.source === "connection_check" && (
+                      <p className="text-xs text-muted-foreground">{CONNECTION_CHECK_NOTE}</p>
                     )}
+                    {cap &&
+                      cap.source !== "connection_check" &&
+                      cap.status !== "available" &&
+                      cap.status !== "unknown" && (
+                        <p className="text-xs text-muted-foreground">
+                          Last complete result:{" "}
+                          {cap.lastCompleteAt
+                            ? formatDate(cap.lastCompleteAt, { time: true })
+                            : "never"}
+                        </p>
+                      )}
                     {run && (
                       <p className="text-xs text-muted-foreground">
                         Last run: {run.status}

@@ -970,6 +970,9 @@ isOneToOne: false
               "auth_tag": string,"ciphertext": string,"connection_id": string,"iv": string,"key_version": number,"revision": number
             }[]
                            },
+"record_connection_check":
+{ Args: { "p_actor": string,"p_capabilities": Json,"p_connection_id": string }; Returns: undefined
+                           },
 "recover_stale_sync_jobs":
 { Args: { "p_stale_seconds"?: number }; Returns: number
                            },

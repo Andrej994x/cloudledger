@@ -48,12 +48,22 @@ vi.mock("@/lib/env/public", () => ({ appUrl: () => "http://localhost:3000" }));
 vi.mock("@/lib/encryption/vault", () => ({
   sealCredential: () => ({ keyVersion: 1, iv: "iv", authTag: "tag", ciphertext: "ct" }),
 }));
-vi.mock("@/server/azure-access", () => ({
-  checkAzureAccess: async () => ({
-    ok: true,
-    subscriptions: [{ subscriptionId: "s", displayName: "S", state: "Enabled" }],
-  }),
-}));
+const access = {
+  ok: true,
+  subscriptions: [{ subscriptionId: "s", displayName: "S", state: "Enabled" }],
+};
+const checkAzureAccess = vi.fn<(input: unknown, opts?: unknown) => Promise<unknown>>(
+  async () => access,
+);
+vi.mock("@/server/azure-access", () => ({ checkAzureAccess }));
+const CHECK = {
+  inventory: { status: "available", checkedAt: "2026-12-07T12:00:00Z", source: "connection_check" },
+  costs: {
+    status: "missing_permission",
+    checkedAt: "2026-12-07T12:00:00Z",
+    source: "connection_check",
+  },
+};
 vi.mock("@/lib/demo", () => ({ generateDemoDataset: () => ({}) }));
 vi.mock("@/lib/demo/seed", () => ({
   buildDemoSeedRows: () => ({}),
@@ -99,6 +109,54 @@ describe("connection actions report the actual outcome (F-254)", () => {
     const res = await connectServicePrincipal(spInput);
     expect(res).toMatchObject({ ok: true, syncQueued: true });
     expect(userRpc.mock.calls.map((c) => c[0])).toContain("create_service_principal_connection");
+    expect(createAdminClient).not.toHaveBeenCalled();
+  });
+
+  it("connect checks each capability and records it only after the transaction (G-02)", async () => {
+    const { connectServicePrincipal } = await import("@/server/connection-actions");
+    checkAzureAccess.mockResolvedValueOnce({ ...access, capabilities: CHECK });
+    scriptUserRpc({ check_rate_limit: ok(true), can_create_connection: ok(true) });
+    adminRpc.mockResolvedValue(ok());
+    const res = await connectServicePrincipal(spInput);
+    expect(checkAzureAccess.mock.calls[0]![1]).toEqual({ probe: true });
+    expect(res).toMatchObject({ ok: true, capabilities: CHECK });
+    // The credential is still stored by the user's transactional RPC; the admin client only
+    // records the check, for the created connection and the signed-in actor.
+    expect(userRpc.mock.calls.map((c) => c[0])).toContain("create_service_principal_connection");
+    expect(adminRpc.mock.calls).toEqual([
+      [
+        "record_connection_check",
+        {
+          p_connection_id: expect.any(String),
+          p_actor: "00000000-0000-4000-8000-0000000000aa",
+          p_capabilities: CHECK,
+        },
+      ],
+    ]);
+    const created = userRpc.mock.calls.find((c) => c[0] === "create_service_principal_connection");
+    expect((adminRpc.mock.calls[0]![1] as { p_connection_id: string }).p_connection_id).toBe(
+      (created![1] as { p_id: string }).p_id,
+    );
+  });
+
+  it("connect still succeeds when the capability check cannot be recorded (G-02)", async () => {
+    const { connectServicePrincipal } = await import("@/server/connection-actions");
+    checkAzureAccess.mockResolvedValueOnce({ ...access, capabilities: CHECK });
+    scriptUserRpc({ check_rate_limit: ok(true), can_create_connection: ok(true) });
+    adminRpc.mockResolvedValue(fail("42501"));
+    const res = await connectServicePrincipal(spInput);
+    expect(res).toMatchObject({ ok: true, syncQueued: true, capabilities: CHECK });
+  });
+
+  it("connect records no capability check when the transaction fails (G-02)", async () => {
+    const { connectServicePrincipal } = await import("@/server/connection-actions");
+    checkAzureAccess.mockResolvedValueOnce({ ...access, capabilities: CHECK });
+    scriptUserRpc({
+      check_rate_limit: ok(true),
+      can_create_connection: ok(true),
+      create_service_principal_connection: fail("42501"),
+    });
+    await connectServicePrincipal(spInput);
     expect(createAdminClient).not.toHaveBeenCalled();
   });
 

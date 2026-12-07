@@ -1,0 +1,67 @@
+import {
+  Ban,
+  CheckCircle2,
+  CircleDashed,
+  CircleHelp,
+  KeyRound,
+  XCircle,
+  type LucideIcon,
+} from "lucide-react";
+import {
+  CAPABILITIES,
+  type Capability,
+  type CapabilityState,
+  type CapabilityStatus,
+} from "@/lib/domain/types";
+
+export const CAPABILITY_LABELS: Record<Capability, string> = {
+  inventory: "Inventory (Resource Graph)",
+  costs: "Costs (Cost Management)",
+  metrics: "Metrics (Azure Monitor)",
+  advisor: "Recommendations (Advisor)",
+  security: "Security configuration rules (CloudLedger)",
+  defender: "Microsoft Defender for Cloud",
+  activity: "Activity Log",
+  resource_health: "Resource Health",
+  service_health: "Service Health",
+};
+
+export const CAPABILITY_STATE: Record<CapabilityState, [string, LucideIcon, string]> = {
+  available: ["Available", CheckCircle2, "text-success"],
+  partial: ["Incomplete", CircleDashed, "text-warning"],
+  missing_permission: ["Missing permission", KeyRound, "text-warning"],
+  unsupported: ["Not available for this tenant", Ban, "text-muted-foreground"],
+  error: ["Error", XCircle, "text-danger"],
+  unknown: ["Not checked yet", CircleHelp, "text-muted-foreground"],
+};
+
+/** Note shown for a capability recorded by the connect-time check (G-02). */
+export const CONNECTION_CHECK_NOTE =
+  "Checked with one read-only request when the connection was made; the first synchronization replaces this result.";
+
+/** Connect-time capability results, shown before the wizard completes (G-02, R11.3). */
+export function CapabilityCheckList({
+  capabilities,
+}: {
+  capabilities: Partial<Record<Capability, CapabilityStatus>>;
+}) {
+  return (
+    <ul className="grid gap-2" aria-label="Capability check">
+      {CAPABILITIES.map((k) => {
+        const cap = capabilities[k];
+        const [label, Icon, color] = CAPABILITY_STATE[cap?.status ?? "unknown"];
+        return (
+          <li key={k} className="flex items-start gap-2" data-testid={`capability-${k}`}>
+            <Icon aria-hidden className={`mt-0.5 size-4 shrink-0 ${color}`} />
+            <div className="min-w-0">
+              <p>
+                {CAPABILITY_LABELS[k]} <span className="text-muted-foreground">· {label}</span>
+              </p>
+              {cap?.message && <p className="text-xs text-muted-foreground">{cap.message}</p>}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}

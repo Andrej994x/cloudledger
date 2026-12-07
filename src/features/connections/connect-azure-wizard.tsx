@@ -37,6 +37,7 @@ import { useScope } from "@/lib/data/scope-context";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
 import { AZURE_ROLES, nonReadDisclosure } from "@/lib/domain/azure-roles";
 import { cn } from "@/lib/utils";
+import { CapabilityCheckList } from "./capability-status";
 import { servicePrincipalSchema, type ServicePrincipalInput } from "@/lib/validation/connections";
 import {
   connectServicePrincipal,
@@ -549,6 +550,19 @@ export function ConnectAzureWizard({
                   </li>
                 ))}
               </ul>
+            )}
+            {result.capabilities && (
+              <section aria-labelledby="capability-check-title" className="grid gap-2">
+                <h3 id="capability-check-title" className="font-medium">
+                  Capability check
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Each capability was checked with one read-only request. Missing permissions do not
+                  block the connection: the affected data is shown as unavailable until the role is
+                  assigned. Resource Graph only returns what the application may read.
+                </p>
+                <CapabilityCheckList capabilities={result.capabilities} />
+              </section>
             )}
             {result.subscriptions.length > 1 && (
               <p className="text-muted-foreground">

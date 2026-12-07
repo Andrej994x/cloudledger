@@ -205,6 +205,7 @@ describe("sync engine", () => {
   let otherOrgId: string;
   let clientId: string;
   let connectionId: string;
+  let ownerId: string;
   const reader = new FakeReader();
 
   async function sync() {
@@ -216,6 +217,7 @@ describe("sync engine", () => {
 
   beforeAll(async () => {
     const owner = await createTestUser("sync-owner");
+    ownerId = owner.id;
     orgId = await createOrg(owner, "Sync Engine Org");
     otherOrgId = await createOrg(await createTestUser("sync-other"), "Unrelated Org");
     const client = await db
@@ -251,6 +253,31 @@ describe("sync engine", () => {
     }));
   });
 
+  it("shows the connect-time capability check until the first sync (G-02)", async () => {
+    const check = Object.fromEntries(
+      ["inventory", "costs", "metrics"].map((k) => [
+        k,
+        {
+          status: "missing_permission",
+          checkedAt: new Date().toISOString(),
+          source: "connection_check",
+        },
+      ]),
+    );
+    const { error } = await db.rpc("record_connection_check", {
+      p_connection_id: connectionId,
+      p_actor: ownerId,
+      p_capabilities: check,
+    });
+    expect(error).toBeNull();
+    const { data } = await db
+      .from("cloud_connections")
+      .select("capabilities")
+      .eq("id", connectionId)
+      .single();
+    expect(data!.capabilities).toEqual(check);
+  });
+
   it("performs an initial full sync of every capability", async () => {
     const { outcome } = await sync();
     expect(outcome.status, JSON.stringify(outcome.capabilityResults)).toBe("succeeded");
@@ -284,6 +311,9 @@ describe("sync engine", () => {
     expect((conn!.capabilities as Record<string, { status: string }>).inventory!.status).toBe(
       "available",
     );
+    // G-02: the synchronization replaces every connect-time result.
+    for (const [k, v] of Object.entries(conn!.capabilities as Record<string, { source?: string }>))
+      expect(v.source, k).toBeUndefined();
 
     const { data: costs } = await db
       .from("cost_records")

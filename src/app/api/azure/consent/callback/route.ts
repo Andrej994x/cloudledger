@@ -5,6 +5,7 @@ import { serverEnv } from "@/lib/env/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient, getAuthenticatedUser } from "@/lib/supabase/server";
 import { checkAzureAccess } from "@/server/azure-access";
+import { recordConnectionCheck } from "@/server/connection-check";
 import { CONSENT_COOKIE, parseConsentCookie, sameState } from "@/server/azure-consent";
 import { sha256Hex } from "@/server/azure-identity";
 
@@ -58,11 +59,14 @@ export async function GET(request: NextRequest) {
     return to("/app/connections/new?consent=unconfigured");
   }
 
-  const access = await checkAzureAccess({
-    tenantId: tenant,
-    clientId: env.AZURE_MULTITENANT_CLIENT_ID,
-    clientSecret: env.AZURE_MULTITENANT_CLIENT_SECRET,
-  });
+  const access = await checkAzureAccess(
+    {
+      tenantId: tenant,
+      clientId: env.AZURE_MULTITENANT_CLIENT_ID,
+      clientSecret: env.AZURE_MULTITENANT_CLIENT_SECRET,
+    },
+    { probe: true },
+  );
   const ready = access.ok && access.subscriptions.length > 0;
   // One transaction: consumes the consent transaction, re-checks that this user may still
   // manage the connection, binds the verified tenant and records the audit event.
@@ -86,6 +90,8 @@ export async function GET(request: NextRequest) {
       error?.code === "23505" ? "duplicate" : error?.code === "CL001" ? "scope" : "invalid";
     return to(`/app/connections/new?consent=${reason}`);
   }
+  // Connect-time capability check (G-02), shown on the connection until the first sync.
+  if (access.ok) await recordConnectionCheck(bound.connection_id, user.id, access.capabilities);
   if (ready)
     await supabase.rpc("request_sync", { p_connection_id: bound.connection_id, p_kind: "full" });
   return to(`/app/connections?connection=${bound.connection_id}${ready ? "&connected=1" : ""}`);
