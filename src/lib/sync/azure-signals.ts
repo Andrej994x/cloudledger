@@ -236,3 +236,99 @@ export function parseAdvisorRow(row: { id?: unknown; properties?: unknown }): Ad
     savingsCurrency: hasSavings ? currency : null,
   };
 }
+
+/** Azure Service Health event kinds CloudLedger records (F-14). */
+export const SERVICE_HEALTH_TYPES = [
+  "ServiceIssue",
+  "PlannedMaintenance",
+  "HealthAdvisory",
+  "SecurityAdvisory",
+] as const;
+export type ServiceHealthType = (typeof SERVICE_HEALTH_TYPES)[number];
+
+export interface ServiceHealthSignal {
+  /** ARG id of the event under one subscription (unique per subscription). */
+  externalId: string;
+  trackingId: string;
+  subscriptionId: string;
+  eventType: ServiceHealthType;
+  /** "Active" / "Resolved" as reported; null when absent or unrecognized. */
+  status: "Active" | "Resolved" | null;
+  title: string;
+  summary: string | null;
+  services: string[];
+  regions: string[];
+  startedAt: string | null;
+  mitigatedAt: string | null;
+  lastUpdatedAt: string | null;
+}
+
+const isoOrNull = (v: unknown): string | null => {
+  if (typeof v !== "string" || v === "") return null;
+  const t = Date.parse(v);
+  return Number.isNaN(t) ? null : new Date(t).toISOString();
+};
+
+/** Row of `RG_QUERIES.serviceHealth`; null when it is not a recognizable event. */
+export function parseServiceHealthRow(row: Record<string, unknown>): ServiceHealthSignal | null {
+  const id = typeof row.id === "string" ? row.id : null;
+  const sub = typeof row.subscriptionId === "string" ? row.subscriptionId.toLowerCase() : null;
+  const type = SERVICE_HEALTH_TYPES.find((t) => t === row.eventType);
+  if (!id || !sub || !type) return null;
+  const impact = Array.isArray(row.impact) ? row.impact : [];
+  const services = new Set<string>();
+  const regions = new Set<string>();
+  for (const i of impact) {
+    if (!i || typeof i !== "object") continue;
+    const rec = i as Record<string, unknown>;
+    // ARG keeps the event document's casing; both spellings are read.
+    const svc = rec.ImpactedService ?? rec.impactedService;
+    if (typeof svc === "string" && svc) services.add(svc);
+    const regs = rec.ImpactedRegions ?? rec.impactedRegions;
+    if (Array.isArray(regs))
+      for (const r of regs) {
+        const name =
+          r && typeof r === "object"
+            ? ((r as Record<string, unknown>).ImpactedRegion ??
+              (r as Record<string, unknown>).impactedRegion)
+            : null;
+        if (typeof name === "string" && name) regions.add(name);
+      }
+  }
+  const title = typeof row.title === "string" && row.title.trim() ? row.title.trim() : null;
+  return {
+    externalId: id.toLowerCase(),
+    trackingId: typeof row.name === "string" ? row.name : id.split("/").at(-1)!,
+    subscriptionId: sub,
+    eventType: type,
+    status: row.status === "Active" || row.status === "Resolved" ? row.status : null,
+    title: (title ?? `Azure ${type}`).slice(0, 280),
+    // Service Health summaries are HTML; CloudLedger shows plain text.
+    summary:
+      typeof row.summary === "string" && row.summary.trim()
+        ? row.summary
+            .replace(/<[^>]*>/g, " ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 4000) || null
+        : null,
+    services: [...services].sort(),
+    regions: [...regions].sort(),
+    startedAt: isoOrNull(row.impactStart),
+    mitigatedAt: isoOrNull(row.impactMitigation),
+    lastUpdatedAt: isoOrNull(row.lastUpdate),
+  };
+}
+
+/**
+ * Whether the event is still in effect at `now`: a service issue while Azure reports it
+ * Active; maintenance and advisories until their mitigation (end) time, or while Active when
+ * no end time is given. Unknown status without an end time is treated as in effect (it is
+ * shown, never hidden).
+ */
+export function serviceHealthOpen(s: ServiceHealthSignal, now: Date): boolean {
+  if (s.status === "Resolved") return false;
+  if (s.eventType === "ServiceIssue") return true;
+  if (s.mitigatedAt) return Date.parse(s.mitigatedAt) > now.getTime();
+  return true;
+}

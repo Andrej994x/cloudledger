@@ -62,15 +62,15 @@ stateDiagram-v2
 
 ## Job kinds and stages
 
-| Kind        | Capabilities                                                                      |
-| ----------- | --------------------------------------------------------------------------------- |
-| `full`      | inventory, resource health, security, Defender, costs, metrics, activity, Advisor |
-| `inventory` | inventory, resource health                                                        |
-| `costs`     | costs                                                                             |
-| `security`  | security, Defender                                                                |
-| `metrics`   | metrics                                                                           |
-| `activity`  | activity                                                                          |
-| `validate`  | none (authenticates and refreshes the subscription list)                          |
+| Kind        | Capabilities                                                                                      |
+| ----------- | ------------------------------------------------------------------------------------------------- |
+| `full`      | inventory, resource health, Service Health, security, Defender, costs, metrics, activity, Advisor |
+| `inventory` | inventory, resource health, Service Health                                                        |
+| `costs`     | costs                                                                                             |
+| `security`  | security, Defender                                                                                |
+| `metrics`   | metrics                                                                                           |
+| `activity`  | activity                                                                                          |
+| `validate`  | none (authenticates and refreshes the subscription list)                                          |
 
 A `full` job runs these stages in order. **Each stage fails in isolation**: an error is
 recorded against its capability and the next stage still runs.
@@ -113,6 +113,15 @@ recorded against its capability and the next stage still runs.
    resource's state and `health_checked_at` change only when a signal for it arrives; open
    health events are resolved only by a current "Available" signal. VMs without a signal and
    incomplete results make the capability partial.
+   **Service Health** (F-14) — Resource Graph `servicehealthresources`, type
+   `Microsoft.ResourceHealth/events`: service issues, planned maintenance, health and security
+   advisories, recorded per subscription (`source = service_health`, no resource). A service
+   issue is open while Azure reports it Active; maintenance and advisories until their end
+   time. An event without a readable start time is not recorded and makes the capability
+   partial; open events Azure no longer reports are resolved only from a complete result.
+   Emerging issues are not subscription-bound and are not available through Resource Graph.
+   It is a separate capability (`service_health`): a refused read is shown as missing
+   permission and does not affect Resource Health.
 5. **Security** — CloudLedger's configuration checks (`src/lib/domain/security-rules.ts`;
    per-rule sources, evidence and exceptions in [SECURITY_RULES.md](./SECURITY_RULES.md)).
    Before the rules run, evidence that Resource Graph does not return is collected read-only

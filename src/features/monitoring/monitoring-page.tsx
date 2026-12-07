@@ -19,7 +19,7 @@ import { useHref } from "@/lib/data/workspace-context";
 import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
 import { expectsMetrics, reportsHealth, summarizeHealth } from "@/lib/domain/health";
 import { typeLabel } from "@/lib/domain/resource-types";
-import type { HealthEvent, Resource } from "@/lib/domain/types";
+import type { Connection, HealthEvent, Resource } from "@/lib/domain/types";
 
 const EVENT_STATE: Record<
   HealthEvent["healthState"],
@@ -42,12 +42,13 @@ export function MonitoringPage() {
   const href = useHref();
   const [now] = useState(() => new Date());
   const data = useRepoQuery(["monitoring", clientId], async (r) => {
-    const [res, latest, events] = await Promise.all([
+    const [res, latest, events, connections] = await Promise.all([
       fetchAllResources(r, { clientId }),
       r.latestMetricTimes(clientId),
       r.listHealthEvents({ clientId, limit: 200 }),
+      r.listConnections(clientId),
     ]);
-    return { ...res, latest, events };
+    return { ...res, latest, events, connections };
   });
 
   if (data.error) return <ErrorState error={data.error} onRetry={() => void data.refetch()} />;
@@ -79,8 +80,9 @@ export function MonitoringPage() {
     <>
       <PageHeader
         title="Monitoring"
-        description="Availability from Azure Resource Health and Service Health, plus whether platform metrics are arriving. Resource types Azure does not report on are counted separately, never as healthy."
+        description="Availability from Azure Resource Health, Azure Service Health events for the connected subscriptions, and whether platform metrics are arriving. Resource types Azure does not report on are counted separately, never as healthy."
       />
+      {data.data && <SourceCoverage connections={data.data.connections} />}
       {!summary ? (
         <LoadingBlock rows={8} />
       ) : (
@@ -252,6 +254,32 @@ export function MonitoringPage() {
   );
 }
 
+/**
+ * Which health sources actually delivered data (F-14): Resource Health and Service Health are
+ * separate reads, and a source that was not collected for a connection is said so, never
+ * implied by an empty event list.
+ */
+export function SourceCoverage({ connections }: { connections: readonly Connection[] }) {
+  const live = connections.filter((c) => c.status !== "disabled");
+  if (live.length === 0) return null;
+  const line = (cap: "resource_health" | "service_health", label: string) => {
+    const ok = live.filter((c) => {
+      const s = c.capabilities[cap]?.status;
+      return s === "available" || s === "partial";
+    }).length;
+    return ok === live.length
+      ? `${label}: collected for every connection`
+      : `${label}: collected for ${ok} of ${live.length} connection${live.length === 1 ? "" : "s"}`;
+  };
+  return (
+    <p className="-mt-2 mb-4 text-xs text-muted-foreground" data-testid="health-source-coverage">
+      {line("resource_health", "Resource Health")} · {line("service_health", "Service Health")}. A
+      source not collected shows no events for that connection; that is not the same as no
+      incidents.
+    </p>
+  );
+}
+
 function EventList({
   events,
   href,
@@ -265,7 +293,11 @@ function EventList({
   return (
     <ul className="divide-y">
       {events.map((e) => {
-        const state = EVENT_STATE[e.healthState];
+        // Maintenance and advisories have no health state of their own (F-14).
+        const state =
+          e.source === "service_health" && e.healthState === "unknown"
+            ? { label: "In effect", variant: "muted" as const }
+            : EVENT_STATE[e.healthState];
         return (
           <li key={e.id} className="grid gap-1 py-3 text-sm">
             <div className="flex flex-wrap items-center gap-2">

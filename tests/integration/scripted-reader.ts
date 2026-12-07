@@ -86,6 +86,9 @@ export class ScriptedReader implements AzureReader {
   defenderReason: IncompleteReason | null = null;
   advisor: unknown[] = [];
   advisorReason: IncompleteReason | null = null;
+  /** Rows of the Service Health query (F-14); an Error is thrown. */
+  serviceHealth: unknown[] | Error = [];
+  serviceHealthReason: IncompleteReason | null = null;
   costs: CostQueryRow[] | Error = [];
   activity: ReadResult<ActivityEvent> = { rows: [], complete: true };
   activityWindows: string[] = [];
@@ -128,6 +131,10 @@ export class ScriptedReader implements AzureReader {
     if (query === RG_QUERIES.backupItems) {
       if (this.backupItems instanceof Error) throw this.backupItems;
       return pick(this.backupItems, null);
+    }
+    if (query === RG_QUERIES.serviceHealth) {
+      if (this.serviceHealth instanceof Error) throw this.serviceHealth;
+      return pick(this.serviceHealth, this.serviceHealthReason);
     }
     if (query === RG_QUERIES.defender) {
       if (this.defender instanceof Error) throw this.defender;

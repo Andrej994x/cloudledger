@@ -9,7 +9,7 @@ CloudLedger has two demo experiences. Neither ever touches a real cloud account.
 | Changes               | Budgets, finding and recommendation status, classification, saved state — browser only | Everything a real workspace allows, except cloud connections and syncs |
 | Account-level actions | Refused (clients, projects, members, invitations, settings, connections)               | Allowed inside the demo organization                                   |
 | Reset                 | _Reset Demo_ clears `localStorage`                                                     | _Reset demo workspace_ re-seeds the organization                       |
-| Cost per visitor      | None (static assets only)                                                              | A few thousand rows in the user's organization                         |
+| Cost per visitor      | No database, worker or Azure use; page and asset delivery counts against the host plan | A few thousand rows in the user's organization                         |
 
 ## The synthetic estate
 

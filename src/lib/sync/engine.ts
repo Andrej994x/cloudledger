@@ -58,8 +58,11 @@ import {
   parseAdvisorRow,
   parseDefenderRow,
   parseHealthRow,
+  parseServiceHealthRow,
+  serviceHealthOpen,
   type AdvisorStatus,
   type HealthSignal,
+  type ServiceHealthType,
 } from "./azure-signals";
 
 /**
@@ -117,6 +120,7 @@ const KIND_CAPABILITIES: Record<string, readonly Capability[]> = {
   full: [
     "inventory",
     "resource_health",
+    "service_health",
     "security",
     "defender",
     "costs",
@@ -124,7 +128,7 @@ const KIND_CAPABILITIES: Record<string, readonly Capability[]> = {
     "activity",
     "advisor",
   ],
-  inventory: ["inventory", "resource_health"],
+  inventory: ["inventory", "resource_health", "service_health"],
   costs: ["costs"],
   security: ["security", "defender"],
   metrics: ["metrics"],
@@ -142,6 +146,13 @@ interface StageResult {
   count: number;
   partial?: string;
 }
+const SERVICE_HEALTH_LABEL: Record<ServiceHealthType, string> = {
+  ServiceIssue: "Service issue",
+  PlannedMaintenance: "Planned maintenance",
+  HealthAdvisory: "Health advisory",
+  SecurityAdvisory: "Security advisory",
+};
+
 const partialText = (what: string, reason: IncompleteReason) =>
   `${what} is incomplete: ${incompleteText(reason)}`;
 
@@ -305,6 +316,7 @@ class SyncRun {
     const stages: [Capability, number, () => Promise<number | void | StageResult>][] = [
       ["inventory", 15, () => this.syncInventory()],
       ["resource_health", 35, () => this.syncHealth()],
+      ["service_health", 40, () => this.syncServiceHealth()],
       ["security", 45, () => this.syncSecurity()],
       ["defender", 50, () => this.syncDefender()],
       ["costs", 55, () => this.syncCosts()],
@@ -1119,6 +1131,103 @@ class SyncRun {
         ? `${partialText("The Resource Health result", graph.reason)}; resources without a signal keep their last known state`
         : expectedWithoutSignal > 0
           ? `Resource Health reported no status for ${expectedWithoutSignal} resource(s) it covers; they keep their last known state`
+          : undefined,
+    };
+  }
+
+  /**
+   * Azure Service Health events for the connection's subscriptions (F-14): service issues,
+   * planned maintenance, health and security advisories, one row per event and subscription.
+   * An event without a readable start time is not recorded (reported instead). Open events
+   * that Azure no longer reports are resolved only from a complete result.
+   */
+  private async syncServiceHealth(): Promise<number | StageResult> {
+    if (this.subscriptions.length === 0) return 0;
+    const graph = await this.reader.resourceGraph<Record<string, unknown>>(
+      RG_QUERIES.serviceHealth,
+      this.subscriptions.map((s) => s.external_id),
+    );
+    const nowIso = this.now.toISOString();
+    const subByExternal = new Map(this.subscriptions.map((s) => [s.external_id.toLowerCase(), s]));
+    const events: TablesInsert<"health_events">[] = [];
+    const reported = new Set<string>();
+    let withoutStart = 0;
+    for (const row of graph.rows) {
+      const sig = parseServiceHealthRow(row);
+      const sub = sig ? subByExternal.get(sig.subscriptionId) : undefined;
+      if (!sig || !sub) continue;
+      const externalId = sig.externalId.slice(0, 300);
+      reported.add(externalId);
+      if (!sig.startedAt) {
+        withoutStart++;
+        continue;
+      }
+      const open = serviceHealthOpen(sig, this.now);
+      events.push({
+        ...this.scope,
+        subscription_id: sub.id,
+        resource_id: null,
+        source: "service_health",
+        external_id: externalId,
+        // A service issue degrades the service; maintenance and advisories carry no health
+        // state of their own. Their kind is in the title.
+        health_state: open
+          ? sig.eventType === "ServiceIssue"
+            ? "degraded"
+            : "unknown"
+          : "available",
+        title: `${SERVICE_HEALTH_LABEL[sig.eventType]}: ${sig.title}`.slice(0, 300),
+        summary: sig.summary,
+        impacted_service: sig.services.join(", ").slice(0, 300) || null,
+        impacted_region: sig.regions.join(", ").slice(0, 300) || null,
+        started_at: sig.startedAt,
+        resolved_at: open ? null : (sig.mitigatedAt ?? sig.lastUpdatedAt ?? nowIso),
+        last_observed_at: nowIso,
+      });
+    }
+    for (const part of chunk(events, 200))
+      must(
+        await this.db
+          .from("health_events")
+          .upsert(part, { onConflict: "organization_id,client_id,source,external_id" }),
+        "Saving Service Health events failed",
+      );
+    let closed = 0;
+    if (!graph.reason) {
+      const open = await this.selectAll<Pick<Tables<"health_events">, "id" | "external_id">>(
+        (from, to) =>
+          this.db
+            .from("health_events")
+            .select("id, external_id")
+            .eq("organization_id", this.job.organization_id)
+            .eq("client_id", this.job.client_id)
+            .eq("source", "service_health")
+            .is("resolved_at", null)
+            .order("id")
+            .range(from, to),
+        "Loading Service Health events",
+      );
+      const gone = open.filter((e) => !reported.has(e.external_id)).map((e) => e.id);
+      closed = gone.length;
+      for (const part of chunk(gone, 100))
+        must(
+          await this.db
+            .from("health_events")
+            .update({ resolved_at: nowIso, health_state: "available" })
+            .eq("organization_id", this.job.organization_id)
+            .eq("client_id", this.job.client_id)
+            .in("id", part),
+          "Resolving Service Health events failed",
+        );
+    }
+    this.stats.service_health_events = events.length;
+    this.stats.service_health_closed = closed;
+    return {
+      count: events.length,
+      partial: graph.reason
+        ? `${partialText("The Service Health result", graph.reason)}; no event was resolved by absence`
+        : withoutStart > 0
+          ? `${withoutStart} Service Health event(s) had no readable start time and were not recorded`
           : undefined,
     };
   }

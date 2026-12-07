@@ -137,6 +137,23 @@ export const RG_QUERIES = {
 | where type =~ 'microsoft.recoveryservices/vaults/backupfabrics/protectioncontainers/protecteditems'
 | where tostring(properties.backupManagementType) =~ 'AzureIaasVM'
 | project id, sourceResourceId = tolower(tostring(properties.sourceResourceId)), state = tostring(properties.currentProtectionState)`,
+  /**
+   * Azure Service Health events of the queried subscriptions (F-14). Microsoft's Resource
+   * Graph samples query ServiceHealthResources with type Microsoft.ResourceHealth/events and
+   * read properties.EventType, Status, Title, Summary, ImpactStartTime and
+   * ImpactMitigationTime; the samples convert times with todatetime(tolong(...)), so both
+   * forms are accepted. Emerging issues are not subscription-bound and are not available here.
+   */
+  serviceHealth: `servicehealthresources
+| where type =~ 'microsoft.resourcehealth/events'
+| extend eventType = tostring(properties.EventType)
+| where eventType in ('ServiceIssue', 'PlannedMaintenance', 'HealthAdvisory', 'SecurityAdvisory')
+| extend impactStart = coalesce(todatetime(properties.ImpactStartTime), todatetime(tolong(properties.ImpactStartTime))),
+    impactMitigation = coalesce(todatetime(properties.ImpactMitigationTime), todatetime(tolong(properties.ImpactMitigationTime))),
+    lastUpdate = coalesce(todatetime(properties.LastUpdateTime), todatetime(tolong(properties.LastUpdateTime)))
+| project id, name, subscriptionId, eventType, status = tostring(properties.Status),
+    title = tostring(properties.Title), summary = tostring(properties.Summary),
+    impact = properties.Impact, impactStart, impactMitigation, lastUpdate`,
   advisor: `advisorresources
 | where type =~ 'microsoft.advisor/recommendations'
 | project id, name, properties`,

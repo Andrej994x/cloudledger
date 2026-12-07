@@ -14,10 +14,10 @@ supported:
 
 ## Permissions CloudLedger needs
 
-| Role (Azure RBAC)          | Scope             | Required? | Unlocks                                                                                                                         |
-| -------------------------- | ----------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| **Reader**                 | each subscription | Required  | Inventory, relationships, resource health, metrics, Advisor, activity log, Defender assessments, configuration evidence, backup |
-| **Cost Management Reader** | each subscription | Optional  | Daily costs, budgets, anomalies — only if cost reads fail with Reader alone (see below)                                         |
+| Role (Azure RBAC)          | Scope             | Required? | Unlocks                                                                                                                                                |
+| -------------------------- | ----------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Reader**                 | each subscription | Required  | Inventory, relationships, Resource Health, Service Health events, metrics, Advisor, activity log, Defender assessments, configuration evidence, backup |
+| **Cost Management Reader** | each subscription | Optional  | Daily costs, budgets, anomalies — only if cost reads fail with Reader alone (see below)                                                                |
 
 Never assign Contributor, Owner or any role with write actions. CloudLedger refuses write
 operations in code (see [SECURITY.md](./SECURITY.md#1-read-only-cloud-access)), and
@@ -185,17 +185,22 @@ workloads, after explicit approval. No real credentials are needed before then.
    costs (against Cost analysis for the same days), metrics and activity log with the portal.
 3. **Least privilege:** remove whichever role granted cost access → next sync is `partial`,
    costs show "missing permission", inventory still updates.
-4. **Change detection:** change a tag and a SKU, delete a resource → changes with diffs; the
+4. **Service Health (F-14):** with Reader only, confirm `service_health` is available and
+   that events listed under Service Health → Service issues / Planned maintenance / Health
+   advisories for the subscriptions appear on the Monitoring page with matching titles, regions
+   and start times (`Microsoft.ResourceHealth/events/read` is expected to be covered by
+   `*/read`; not yet validated live).
+5. **Change detection:** change a tag and a SKU, delete a resource → changes with diffs; the
    deleted resource is marked deleted.
-5. **Credential lifecycle:** replace the secret; revoke it → connection disabled, worker job
+6. **Credential lifecycle:** replace the secret; revoke it → connection disabled, worker job
    fails permanently without retries; expired secret → actionable error.
-6. **Wrong inputs:** wrong tenant, Secret ID instead of value, app without role assignment.
-7. **Multi-tenant consent:** operator app in tenant A, client tenant B; consent, deny, and
+7. **Wrong inputs:** wrong tenant, Secret ID instead of value, app without role assignment.
+8. **Multi-tenant consent:** operator app in tenant A, client tenant B; consent, deny, and
    consent without role assignment.
-8. **Read-only proof:** export the Azure activity log for the test subscription during the
+9. **Read-only proof:** export the Azure activity log for the test subscription during the
    test window and confirm there are no write operations by the CloudLedger application.
-9. **Throttling:** sync a subscription with several hundred resources; confirm 429 handling
-   and that resource limits (metrics for at most 200 resources) are reported.
+10. **Throttling:** sync a subscription with several hundred resources; confirm 429 handling
+    and that resource limits (metrics for at most 200 resources) are reported.
 
 Record the results in [MANUAL_TESTING.md](./MANUAL_TESTING.md) and update the status in
 [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md) from "fixture-tested" to
