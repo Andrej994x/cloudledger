@@ -1,0 +1,26 @@
+### F-271 as owner 2026-12-07T09:21:04+01:00
+BEGIN
+              set_config              |  set_config   |              set_config              |              set_config              
+--------------------------------------+---------------+--------------------------------------+--------------------------------------
+ e2ef75c3-33b3-481d-a952-3e0aa8bd89a2 | authenticated | 14832534-2582-482e-8782-f023ddbaa99e | ad432b67-a93f-47c2-be10-65a84188b560
+(1 row)
+
+SET
+INSERT 0 1
+INSERT 0 1
+  display_name  | status  |      status_message      | credential_expires_at  | credential_updated_at  |   last_validated_at    |          created_at           |          updated_at           
+----------------+---------+--------------------------+------------------------+------------------------+------------------------+-------------------------------+-------------------------------
+ VDB1 baseline  | pending |                          |                        |                        |                        | 2026-12-07 08:21:04.422685+00 | 2026-12-07 08:21:04.422685+00
+ VDB1 candidate | pending | Synthetic status message | 2040-01-01 00:00:00+00 | 2039-01-01 00:00:00+00 | 2038-01-01 00:00:00+00 | 2000-01-01 00:00:00+00        | 2001-01-01 00:00:00+00
+(2 rows)
+
+ROLLBACK
+### F-271 denial control as viewer (expected: RLS denial)
+BEGIN
+              set_config              |  set_config   |              set_config              |              set_config              
+--------------------------------------+---------------+--------------------------------------+--------------------------------------
+ 75d2637b-1b0b-451e-a141-f3eceff39ac2 | authenticated | 14832534-2582-482e-8782-f023ddbaa99e | ad432b67-a93f-47c2-be10-65a84188b560
+(1 row)
+
+SET
+psql:02-connection-metadata.sql:8: ERROR:  new row violates row-level security policy for table "cloud_connections"

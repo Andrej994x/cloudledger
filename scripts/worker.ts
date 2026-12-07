@@ -8,7 +8,7 @@
  * SUPABASE_SECRET_KEY and CREDENTIAL_ENCRYPTION_KEYS (see .env.example).
  */
 import { hostname } from "node:os";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { createAdminClient, createSyncLeaseClient } from "@/lib/supabase/admin";
 import { processNextJob, runMaintenance } from "@/lib/sync/worker";
 
 const once = process.argv.includes("--once");
@@ -33,12 +33,21 @@ async function main() {
       await runMaintenance(db, log).catch((e) => log(`maintenance failed: ${String(e)}`));
       lastMaintenance = Date.now();
     }
-    const result = await processNextJob({ db, workerId, log }).catch((e) => {
+    const result = await processNextJob({
+      db,
+      leaseClient: createSyncLeaseClient,
+      workerId,
+      log,
+    }).catch((e) => {
       log(String(e instanceof Error ? e.message : e));
       return null;
     });
     if (result) {
-      log(`job ${result.jobId}: ${result.outcome.status}`);
+      log(
+        result.recorded
+          ? `job ${result.jobId}: ${result.outcome.status}`
+          : `job ${result.jobId}: lease lost, result discarded`,
+      );
       continue;
     }
     if (once) break;

@@ -8,7 +8,8 @@ never in a browser request.
 Code: `src/lib/sync/engine.ts` (stages), `src/lib/sync/worker.ts` (queue, retries,
 maintenance), `scripts/worker.ts` (process loop). Tests: `tests/integration/sync-engine.test.ts`
 drives the real engine against a local database with a fake Azure reader fed from ARM
-fixtures.
+fixtures; `tests/integration/sync-fencing.test.ts` and
+`supabase/tests/database/002_sync_fencing.test.sql` cover job fencing.
 
 ## Lifecycle
 
@@ -33,8 +34,18 @@ stateDiagram-v2
   queues a `full` sync for every active, non-synthetic connection whose last success is
   older than the organization's `sync_interval_hours` (default 24, minimum 1).
 - **Claiming.** `claim_sync_job(worker_id)` atomically takes the oldest due job; several
-  workers can run side by side.
-- **Heartbeat.** The worker updates `heartbeat_at` every 30 seconds; jobs without a heartbeat
+  workers can run side by side. Every claim increments the job's `claim_generation`.
+- **Fencing (lease).** All reads and writes of a claimed job go through a client that sends
+  `x-cloudledger-lease: <job id>:<claim generation>`. A statement trigger
+  (`private.enforce_sync_lease`, migration `20261207000100_sync_job_fencing`) on every table a
+  sync writes rejects the write with `PT409` once the job is no longer `running` under that
+  generation (recovered or re-claimed — even by a worker with the same id), and rejects estate
+  writes with `PT410` once the job's connection is `disabled` (credential revoked); the job may
+  still record its own failure. The check locks the job and connection rows `FOR SHARE`, so
+  recovery and revocation are serialized against in-flight writes. The worker aborts the run on
+  the first rejected write; a run whose lease was lost records nothing.
+- **Heartbeat.** The worker updates `heartbeat_at` every 30 seconds (each beat awaited, matched
+  on the claim generation); a beat that matches no row stops the run. Jobs without a heartbeat
   for 10 minutes are re-queued by `recover_stale_sync_jobs`.
 - **Retries.** Transient failures (throttling, 5xx, network) are retried up to
   `max_attempts` (default 3) with back-off `min(3600, 60 × 2^attempts)` seconds, respecting

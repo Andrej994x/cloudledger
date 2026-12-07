@@ -6,7 +6,14 @@ import { ArmTransport } from "@/lib/cloud/providers/azure/transport";
 import { loadCredential } from "@/lib/encryption/vault";
 import { serverEnv } from "@/lib/env/server";
 import type { Database, Json, Tables } from "@/types/database";
-import { runSyncJob, type SyncOutcome } from "./engine";
+import {
+  ConnectionDisabledError,
+  fenceErrorFromDb,
+  isFenceError,
+  LeaseLostError,
+  runSyncJob,
+  type SyncOutcome,
+} from "./engine";
 
 /**
  * The background synchronization worker. One process claims queued jobs with
@@ -54,12 +61,32 @@ export const azureReaderFactory: ReaderFactory = async (connection) => {
   return new AzureReadClient(new ArmTransport(getToken));
 };
 
+/**
+ * Builds the client used for every write of one claimed job. It must send the lease as the
+ * `x-cloudledger-lease` header and use the given fetch (which detects a rejected lease).
+ * Production: `createSyncLeaseClient` from `@/lib/supabase/admin`.
+ */
+export type LeaseClientFactory = (lease: string, fetchImpl: typeof fetch) => Db;
+
 export interface WorkerOptions {
+  /** Privileged client WITHOUT a lease: claiming jobs and maintenance only. */
   db: Db;
+  /** Client for the job's own reads and writes, fenced by its lease. */
+  leaseClient: LeaseClientFactory;
   workerId: string;
   readerFactory?: ReaderFactory;
   heartbeatMs?: number;
   log?: (message: string) => void;
+}
+
+export interface JobRunResult {
+  jobId: string;
+  outcome: SyncOutcome;
+  /**
+   * False when the job's lease was lost (recovered and possibly re-claimed by another worker):
+   * nothing was recorded and the job belongs to its new owner.
+   */
+  recorded: boolean;
 }
 
 /** Errors that will not go away by retrying (bad credential, missing configuration). */
@@ -71,30 +98,92 @@ function isPermanent(e: unknown) {
 }
 
 /**
- * Claims and runs at most one job. Returns the job id and outcome, or null when the queue
- * was empty.
+ * A fetch that aborts `controller` with the fence error as soon as the database rejects a
+ * write of this job's lease, so the engine stops at its next checkpoint instead of carrying on
+ * with Azure reads whose results can no longer be stored.
  */
-export async function processNextJob(
-  opts: WorkerOptions,
-): Promise<{ jobId: string; outcome: SyncOutcome } | null> {
+function fencedFetch(controller: AbortController): typeof fetch {
+  return async (input, init) => {
+    const res = await fetch(input, init);
+    if (!res.ok && (res.status === 409 || res.status === 410) && !controller.signal.aborted) {
+      const body = (await res
+        .clone()
+        .json()
+        .catch(() => null)) as { code?: string } | null;
+      const fence = fenceErrorFromDb(body);
+      if (fence) controller.abort(fence);
+    }
+    return res;
+  };
+}
+
+/**
+ * Sends a heartbeat every `ms` while the job runs. Each beat is awaited before the next is
+ * scheduled; a beat that matches no row (the job was recovered or re-claimed) or is rejected
+ * by the fence aborts the run. Transient failures are logged and retried at the next beat.
+ */
+function startHeartbeat(
+  db: Db,
+  job: Job,
+  ms: number,
+  controller: AbortController,
+  log: (m: string) => void,
+) {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let inflight: Promise<void> = Promise.resolve();
+  const beat = async () => {
+    const { data, error } = await db
+      .from("sync_jobs")
+      .update({ heartbeat_at: new Date().toISOString() })
+      .eq("id", job.id)
+      .eq("claim_generation", job.claim_generation)
+      .eq("status", "running")
+      .select("id");
+    if (controller.signal.aborted) return;
+    const fence = fenceErrorFromDb(error);
+    if (fence) controller.abort(fence);
+    else if (error) log(`heartbeat for job ${job.id} failed; retrying at the next interval`);
+    else if (!data?.length) controller.abort(new LeaseLostError());
+  };
+  const schedule = () => {
+    if (stopped || controller.signal.aborted) return;
+    timer = setTimeout(() => {
+      inflight = beat()
+        .catch(() => log(`heartbeat for job ${job.id} failed; retrying at the next interval`))
+        .finally(schedule);
+    }, ms);
+  };
+  schedule();
+  return {
+    async stop() {
+      stopped = true;
+      clearTimeout(timer);
+      await inflight;
+    },
+  };
+}
+
+/**
+ * Claims and runs at most one job. Returns the job id and outcome, or null when the queue
+ * was empty. Every read and write of the job goes through a client fenced by the job's lease.
+ */
+export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult | null> {
   const { db, workerId } = opts;
+  const log = opts.log ?? (() => {});
   const { data, error } = await db.rpc("claim_sync_job", { p_worker: workerId });
   if (error) throw new Error(`Claiming a job failed: ${error.message}`);
   const job = (data ?? [])[0] as Job | undefined;
   if (!job) return null;
 
-  const heartbeat = setInterval(() => {
-    void db
-      .from("sync_jobs")
-      .update({ heartbeat_at: new Date().toISOString() })
-      .eq("id", job.id)
-      .eq("locked_by", workerId);
-  }, opts.heartbeatMs ?? 30_000);
+  const fence = new AbortController();
+  const jobDb = opts.leaseClient(`${job.id}:${job.claim_generation}`, fencedFetch(fence));
+  const heartbeat = startHeartbeat(jobDb, job, opts.heartbeatMs ?? 30_000, fence, log);
 
   let outcome: SyncOutcome;
   let retry = false;
   try {
-    const { data: connection, error: connError } = await db
+    const { data: connection, error: connError } = await jobDb
       .from("cloud_connections")
       .select("*")
       .eq("id", job.connection_id)
@@ -102,8 +191,15 @@ export async function processNextJob(
       .eq("client_id", job.client_id)
       .single();
     if (connError || !connection) throw new ConnectionConfigError("Connection not found");
+    if (connection.status === "disabled")
+      throw new ConnectionDisabledError("Connection is disabled");
     const reader = await (opts.readerFactory ?? azureReaderFactory)(connection);
-    outcome = await runSyncJob(job, { db, reader, onLog: (_l, m) => opts.log?.(m) });
+    outcome = await runSyncJob(job, {
+      db: jobDb,
+      reader,
+      signal: fence.signal,
+      onLog: (_l, m) => log(m),
+    });
     // A run that failed before any capability ran (e.g. Azure unreachable) is retried.
     retry =
       outcome.status === "failed" &&
@@ -111,22 +207,53 @@ export async function processNextJob(
       job.attempts < job.max_attempts &&
       !/disabled|synthetic|not found/i.test(outcome.errorSummary ?? "");
   } catch (e) {
-    const message =
-      e instanceof ConnectionConfigError || e instanceof AzureAuthError
-        ? e.message
-        : "Unexpected worker error";
-    if (!(e instanceof ConnectionConfigError || e instanceof AzureAuthError))
-      console.error(`[worker] job ${job.id} crashed`, e);
-    outcome = { status: "failed", capabilityResults: {}, stats: {}, errorSummary: message };
-    retry = !isPermanent(e) && job.attempts < job.max_attempts;
-    if (isPermanent(e))
-      await db
-        .from("cloud_connections")
-        .update({ status: "error", status_message: message })
-        .eq("id", job.connection_id)
-        .eq("organization_id", job.organization_id);
+    // A fence error, or any failure after the fence tripped, means the lease decides.
+    const stopReason: unknown = isFenceError(e)
+      ? e
+      : fence.signal.aborted
+        ? fence.signal.reason
+        : null;
+    if (stopReason instanceof LeaseLostError) {
+      log(`job ${job.id}: lease lost (recovered or re-claimed); result discarded`);
+      return {
+        jobId: job.id,
+        outcome: {
+          status: "failed",
+          capabilityResults: {},
+          stats: {},
+          errorSummary: "Synchronization lease lost",
+        },
+        recorded: false,
+      };
+    }
+    if (stopReason instanceof ConnectionDisabledError) {
+      outcome = {
+        status: "failed",
+        capabilityResults: {},
+        stats: {},
+        errorSummary: "The connection was disabled; synchronization stopped",
+      };
+      retry = false;
+    } else {
+      const message =
+        e instanceof ConnectionConfigError || e instanceof AzureAuthError
+          ? e.message
+          : "Unexpected worker error";
+      if (!(e instanceof ConnectionConfigError || e instanceof AzureAuthError))
+        console.error(`[worker] job ${job.id} crashed`, e);
+      outcome = { status: "failed", capabilityResults: {}, stats: {}, errorSummary: message };
+      retry = !isPermanent(e) && job.attempts < job.max_attempts;
+      // Never overwrite a disabled (revoked) connection; the fence rejects it in any case.
+      if (isPermanent(e))
+        await jobDb
+          .from("cloud_connections")
+          .update({ status: "error", status_message: message })
+          .eq("id", job.connection_id)
+          .eq("organization_id", job.organization_id)
+          .neq("status", "disabled");
+    }
   } finally {
-    clearInterval(heartbeat);
+    await heartbeat.stop();
   }
 
   const now = new Date();
@@ -152,13 +279,22 @@ export async function processNextJob(
         stats: outcome.stats as NonNullable<Json>,
         error_summary: outcome.errorSummary?.slice(0, 2000) ?? null,
       };
-  const { error: finishError } = await db
+  const { data: finished, error: finishError } = await jobDb
     .from("sync_jobs")
     .update(update)
     .eq("id", job.id)
-    .eq("locked_by", workerId);
+    .eq("claim_generation", job.claim_generation)
+    .eq("status", "running")
+    .select("id");
+  if (
+    fenceErrorFromDb(finishError) instanceof LeaseLostError ||
+    (!finishError && !finished?.length)
+  ) {
+    log(`job ${job.id}: lease lost before the result was recorded; result discarded`);
+    return { jobId: job.id, outcome, recorded: false };
+  }
   if (finishError) throw new Error(`Recording the job result failed: ${finishError.message}`);
-  return { jobId: job.id, outcome };
+  return { jobId: job.id, outcome, recorded: true };
 }
 
 /** Periodic maintenance; each step is independent and failures are only logged. */

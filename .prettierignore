@@ -10,3 +10,6 @@ supabase/.branches
 public/screenshots
 *.sql
 docs/PRODUCT_SPECIFICATION.md
+# Audit evidence is preserved verbatim.
+docs/audit
+docs/remediation
