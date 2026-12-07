@@ -237,7 +237,7 @@ export interface CostRecord {
   serviceName: string;
   resourceGroup: string | null;
   region: string | null;
-  chargeType: "usage" | "purchase" | "refund" | "credit" | "tax" | "other";
+  chargeType: "usage" | "purchase" | "refund" | "credit" | "tax" | "other" | "mixed";
   cost: number;
   currency: string;
 }

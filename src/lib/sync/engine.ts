@@ -98,6 +98,8 @@ export interface SyncOutcome {
 
 const COST_DAYS_INITIAL = 90;
 const COST_DAYS_INCREMENTAL = 10;
+/** Days into a month during which the previous month is still read again (restatements). */
+const COST_PREVIOUS_MONTH_DAYS = 5;
 const METRIC_DAYS = 14;
 const MAX_METRIC_RESOURCES = 200;
 const ACTIVITY_DAYS_INITIAL = 7;
@@ -169,6 +171,12 @@ function topLevelArmId(key: string): string {
   const parts = key.split("/");
   const i = parts.indexOf("providers");
   return i < 0 ? key : parts.slice(0, i + 4).join("/");
+}
+
+/** Resource group name of an ARM resource id, or null when the id has none. */
+function resourceGroupOf(id: string): string | null {
+  const m = /\/resourcegroups\/([^/]+)/i.exec(id);
+  return m ? m[1]! : null;
 }
 
 function chunk<T>(items: readonly T[], size: number): T[][] {
@@ -1313,110 +1321,142 @@ class SyncRun {
   // Costs
   // ---------------------------------------------------------------------------------------
 
-  private async syncCosts(): Promise<number> {
-    const days = this.connection.last_successful_sync_at
-      ? COST_DAYS_INCREMENTAL
-      : COST_DAYS_INITIAL;
-    const from = addDays(this.today, -days);
+  /**
+   * The cost window of one subscription (F-504). A subscription whose complete history does
+   * not reach the initial window (first sync, or an earlier read that failed) is backfilled.
+   * Otherwise the window starts at the earliest of: the incremental window, the start of the
+   * current month (and of the previous month during the first days of a month, while the
+   * previous month can still be restated), and the day before the last complete read, so a
+   * gap between runs is always read again.
+   */
+  private costWindow(sub: Tables<"cloud_subscriptions">) {
+    const initialFrom = addDays(this.today, -COST_DAYS_INITIAL);
+    const history = sub.cost_history_from;
+    const lastComplete = sub.cost_complete_at ? toISODate(new Date(sub.cost_complete_at)) : null;
+    if (!history || !lastComplete || history > initialFrom || lastComplete < initialFrom)
+      return { from: initialFrom, historyFrom: initialFrom, backfill: true };
+    const monthStart = `${this.today.slice(0, 8)}01`;
+    const openMonth =
+      Number(this.today.slice(8, 10)) <= COST_PREVIOUS_MONTH_DAYS
+        ? `${addDays(monthStart, -1).slice(0, 8)}01`
+        : monthStart;
+    const from = [
+      addDays(this.today, -COST_DAYS_INCREMENTAL),
+      openMonth,
+      addDays(lastComplete, -1),
+    ].sort()[0]!;
+    return { from, historyFrom: history < from ? history : from, backfill: false };
+  }
+
+  private async syncCosts(): Promise<StageResult> {
     const to = this.today;
-    const resourceByKey = new Map<string, string>();
+    const resourceByKey = new Map<string, { id: string; region: string | null }>();
     const clientResources = await this.selectAll<
-      Pick<Tables<"resources">, "id" | "external_id_key">
+      Pick<Tables<"resources">, "id" | "external_id_key" | "region">
     >((f, t) =>
       this.db
         .from("resources")
-        .select("id, external_id_key")
+        .select("id, external_id_key, region")
         .eq("organization_id", this.job.organization_id)
         .eq("connection_id", this.connection.id)
         .range(f, t),
     );
     for (const r of clientResources)
-      if (r.external_id_key) resourceByKey.set(r.external_id_key, r.id);
+      if (r.external_id_key) resourceByKey.set(r.external_id_key, { id: r.id, region: r.region });
 
     const runStart = this.now.toISOString();
     let total = 0;
-    let failures = 0;
-    let lastError: unknown = null;
+    const failed: { name: string; error: unknown }[] = [];
     for (const sub of this.subscriptions) {
       this.assertLease();
+      const { from, historyFrom } = this.costWindow(sub);
       let rows;
       try {
         rows = await this.reader.dailyCosts(sub.external_id, from, to);
       } catch (e) {
         if (isFenceError(e)) throw e;
-        failures++;
-        lastError = e;
+        failed.push({ name: sub.display_name, error: e });
         await this.log("warn", `Costs for ${sub.display_name}: ${describe(e)}`);
         continue;
       }
-      // Aggregate identical keys (Cost Management can split rows by hidden dimensions).
       const merged = new Map<string, TablesInsert<"cost_records">>();
       for (const c of rows) {
         const charge = (
-          ["usage", "purchase", "refund", "credit", "tax"].includes(c.chargeType)
+          ["usage", "purchase", "refund", "credit", "tax", "mixed"].includes(c.chargeType)
             ? c.chargeType
             : "other"
         ) as TablesInsert<"cost_records">["charge_type"];
         const resKey = c.resourceId ? armKey(c.resourceId) : null;
-        const dedupe = sha(
-          [
-            resKey ?? "",
-            c.serviceName,
-            c.meterCategory ?? "",
-            (c.resourceGroup ?? "").toLowerCase(),
-            c.region ?? "",
-            charge,
-            c.currency,
-          ].join("|"),
-        );
+        const known = resKey ? resourceByKey.get(resKey) : undefined;
+        const dedupe = sha([resKey ?? "", c.serviceName, charge, c.currency].join("|"));
         const k = `${c.usageDate}|${dedupe}`;
         const prev = merged.get(k);
         if (prev) {
-          prev.cost = Number(prev.cost) + c.cost;
+          // Charge types mapped to "other" are combined, in exact micro-units.
+          prev.cost = (Math.round(Number(prev.cost) * 1e6) + Math.round(c.cost * 1e6)) / 1e6;
           continue;
         }
         merged.set(k, {
           ...this.scope,
           subscription_id: sub.id,
-          resource_id: resKey ? (resourceByKey.get(resKey) ?? null) : null,
+          resource_id: known?.id ?? null,
           resource_external_id: c.resourceId,
           usage_date: c.usageDate,
           service_name: c.serviceName.slice(0, 200),
-          meter_category: c.meterCategory,
-          resource_group: c.resourceGroup,
-          region: c.region,
+          meter_category: null,
+          // Exact from the ARM id; the region is the inventoried resource's location.
+          resource_group: c.resourceId ? resourceGroupOf(c.resourceId) : null,
+          region: known?.region ?? null,
           charge_type: charge,
           cost: c.cost,
           currency: c.currency,
           dedupe_key: dedupe,
           source: "provider",
-          ingested_at: runStart,
         });
       }
-      for (const part of chunk([...merged.values()], 500))
+      // F-02: the window's rows are replaced atomically with the complete result, together
+      // with the subscription's coverage (F-504). A failure keeps the previous rows.
+      must(
+        await this.db.rpc("sync_stage_reset", { p_job_id: this.job.id }),
+        "Preparing costs failed",
+      );
+      for (const part of chunk([...merged.values()], 1000))
         must(
-          await this.db
-            .from("cost_records")
-            .upsert(part, { onConflict: "subscription_id,usage_date,dedupe_key" }),
+          await this.db.rpc("sync_stage_rows", {
+            p_job_id: this.job.id,
+            p_kind: "cost",
+            p_rows: part as unknown as JsonValue,
+          }),
           "Saving costs failed",
         );
-      // Rows Azure no longer reports for the refreshed window were restated away.
       must(
-        await this.db
-          .from("cost_records")
-          .delete()
-          .eq("organization_id", this.job.organization_id)
-          .eq("subscription_id", sub.id)
-          .gte("usage_date", from)
-          .lte("usage_date", to)
-          .lt("ingested_at", runStart),
-        "Pruning restated costs failed",
+        await this.db.rpc("sync_commit_costs", {
+          p_job_id: this.job.id,
+          p_subscription_id: sub.id,
+          p_from: from,
+          p_to: to,
+          p_history_from: historyFrom,
+          p_now: runStart,
+        }),
+        "Saving costs failed",
       );
       total += merged.size;
     }
-    if (failures > 0 && failures === this.subscriptions.length && lastError) throw lastError;
     this.stats.cost_records = total;
-    return total;
+    // All subscriptions failed: the stage fails with the (classified) error of the last one.
+    if (failed.length > 0 && failed.length === this.subscriptions.length)
+      throw failed[failed.length - 1]!.error;
+    // F-503: some subscriptions failed. Their previous rows are kept, and the capability (and
+    // with it budgets and anomaly detection, which need complete costs) is reported partial.
+    if (failed.length > 0)
+      return {
+        count: total,
+        partial: `Costs could not be read for ${failed.length} of ${this.subscriptions.length} subscriptions (${failed
+          .slice(0, 5)
+          .map((f) => `${f.name}: ${describe(f.error)}`)
+          .join("; ")}${failed.length > 5 ? "; …" : ""}); their previous data is kept`,
+      };
+    return { count: total };
   }
 
   // ---------------------------------------------------------------------------------------

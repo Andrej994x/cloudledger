@@ -37,13 +37,15 @@ export interface AzureSubscription {
   tenantId: string | null;
 }
 
+/**
+ * One daily ActualCost amount at the grain (date, resource, service, charge type, currency).
+ * `chargeType` is `mixed` when Azure reported several services and several charge types for
+ * the same resource and day: the two documented queries cannot separate them (F-01).
+ */
 export interface CostQueryRow {
   usageDate: string; // YYYY-MM-DD
   resourceId: string | null;
   serviceName: string;
-  meterCategory: string | null;
-  resourceGroup: string | null;
-  region: string | null;
   chargeType: string;
   cost: number;
   currency: string;
@@ -210,7 +212,30 @@ export class AzureReadClient implements AzureReader {
     return reason ? { rows, complete: false, reason } : { rows, complete: true };
   }
 
+  /**
+   * Daily ActualCost of one subscription, complete or throwing (F-01, F-02, F-03, F-156).
+   *
+   * The Cost Management Query API accepts at most two group-by clauses (Microsoft, Query -
+   * Usage, 2023-11-01). Two queries are therefore made: by (ResourceId, ServiceName) and by
+   * (ResourceId, ChargeType). Per resource, day and currency they must have the same total,
+   * otherwise the read is treated as incomplete. They are joined exactly: with a single
+   * service the charge-type split applies to it, with a single charge type the service split
+   * does; when both have several values the split is not available and the service amounts
+   * are kept with charge type `mixed` (never guessed). HTTP 204 ("Resource is not
+   * available") throws `AzureApiError(204)`, reported as unsupported, never as zero cost.
+   */
   async dailyCosts(subscriptionId: string, from: string, to: string): Promise<CostQueryRow[]> {
+    const byService = await this.costQuery(subscriptionId, from, to, "ServiceName");
+    const byCharge = await this.costQuery(subscriptionId, from, to, "ChargeType");
+    return joinCostQueries(byService, byCharge);
+  }
+
+  private async costQuery(
+    subscriptionId: string,
+    from: string,
+    to: string,
+    dimension: "ServiceName" | "ChargeType",
+  ): Promise<GroupedCost[]> {
     let url: URL | null = ArmTransport.url(
       `/subscriptions/${subscriptionId}/providers/Microsoft.CostManagement/query`,
       { "api-version": API_VERSIONS.costManagement },
@@ -224,15 +249,11 @@ export class AzureReadClient implements AzureReader {
         aggregation: { totalCost: { name: "Cost", function: "Sum" } },
         grouping: [
           { type: "Dimension", name: "ResourceId" },
-          { type: "Dimension", name: "ServiceName" },
-          { type: "Dimension", name: "MeterCategory" },
-          { type: "Dimension", name: "ResourceGroupName" },
-          { type: "Dimension", name: "ResourceLocation" },
-          { type: "Dimension", name: "ChargeType" },
+          { type: "Dimension", name: dimension },
         ],
       },
     };
-    const out: CostQueryRow[] = [];
+    const out: GroupedCost[] = [];
     const seen = new Set<string>();
     for (let page = 0; url; page++) {
       // A capped, cyclic or malformed result must never be treated as complete: the caller
@@ -242,17 +263,17 @@ export class AzureReadClient implements AzureReader {
         throw new IncompleteResultError("repeated_token", "Cost Management");
       seen.add(url.toString());
       const res: {
-        properties?: {
-          columns?: unknown;
-          rows?: unknown;
-          nextLink?: string | null;
-        };
+        properties?: { columns?: unknown; rows?: unknown; nextLink?: string | null };
       } | null = await this.http.request("POST", url, body);
+      // Documented HTTP 204: the scope has no cost data available (F-156).
+      if (res === null) throw new AzureApiError(204, "NoContent");
       const props: { columns?: unknown; rows?: unknown; nextLink?: string | null } | undefined =
-        res?.properties;
+        res.properties;
       if (!props || !Array.isArray(props.columns) || !Array.isArray(props.rows))
         throw new IncompleteResultError("malformed", "Cost Management");
-      out.push(...parseCostRows(props.columns as { name: string }[], props.rows as unknown[][]));
+      out.push(
+        ...parseCostRows(props.columns as { name: string }[], props.rows as unknown[][], dimension),
+      );
       url = props.nextLink ? ArmTransport.url(props.nextLink) : null;
     }
     return out;
@@ -381,41 +402,130 @@ export class AzureReadClient implements AzureReader {
 }
 
 /** Parses Cost Management column/row tables by column name (column order is not fixed). */
-export function parseCostRows(columns: readonly { name: string }[], rows: readonly unknown[][]) {
+/** One row of a two-dimension cost query: (date, resource, `value` of the second dimension). */
+export interface GroupedCost {
+  usageDate: string;
+  resourceId: string | null;
+  value: string | null;
+  cost: number;
+  currency: string;
+}
+
+const MICRO = 1_000_000;
+
+/** A cost amount as Azure returns it (JSON number or numeric string); null if not one (F-03). */
+function costValue(v: unknown): number | null {
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (typeof v === "string" && /^\s*[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?\s*$/.test(v)) {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+/**
+ * Parses a Cost Management query page. Every row must carry a numeric amount, a date and a
+ * three-letter currency, and the required columns must be present: anything else throws
+ * `malformed`, so a missing amount is never read as zero and no row is silently dropped
+ * (F-02, F-03).
+ */
+export function parseCostRows(
+  columns: readonly { name: string }[],
+  rows: readonly unknown[][],
+  dimension: "ServiceName" | "ChargeType",
+): GroupedCost[] {
   const idx = (name: string) =>
-    columns.findIndex((c) => c.name.toLowerCase() === name.toLowerCase());
-  const cCost = idx("Cost") >= 0 ? idx("Cost") : idx("PreTaxCost");
+    columns.findIndex(
+      (c) => typeof c?.name === "string" && c.name.toLowerCase() === name.toLowerCase(),
+    );
+  const cCost = [idx("Cost"), idx("PreTaxCost"), idx("totalCost")].find((i) => i >= 0) ?? -1;
   const cDate = idx("UsageDate");
   const cRes = idx("ResourceId");
-  const cSvc = idx("ServiceName");
-  const cMeter = idx("MeterCategory");
-  const cRg = idx("ResourceGroupName");
-  const cLoc = idx("ResourceLocation");
-  const cCharge = idx("ChargeType");
+  const cDim = idx(dimension);
   const cCur = idx("Currency");
-  const out: CostQueryRow[] = [];
-  if (cCost < 0 || cDate < 0 || cCur < 0) return out;
+  if (cCost < 0 || cDate < 0 || cCur < 0 || cRes < 0 || cDim < 0)
+    throw new IncompleteResultError("malformed", "Cost Management");
+  const out: GroupedCost[] = [];
   for (const row of rows) {
-    const cost = Number(row[cCost]);
+    if (!Array.isArray(row)) throw new IncompleteResultError("malformed", "Cost Management");
+    const cost = costValue(row[cCost]);
+    const currency = typeof row[cCur] === "string" ? row[cCur].trim().toUpperCase() : "";
     const rawDate = String(row[cDate] ?? "");
-    const currency = String(row[cCur] ?? "").toUpperCase();
-    if (!Number.isFinite(cost) || !/^[A-Z]{3}$/.test(currency)) continue;
     const date = /^\d{8}$/.test(rawDate)
       ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`
-      : rawDate.slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-    const str = (i: number) => (i >= 0 && row[i] != null && row[i] !== "" ? String(row[i]) : null);
-    out.push({
-      usageDate: date,
-      resourceId: str(cRes),
-      serviceName: str(cSvc) ?? "Unassigned",
-      meterCategory: str(cMeter),
-      resourceGroup: str(cRg),
-      region: str(cLoc)?.toLowerCase() ?? null,
-      chargeType: (str(cCharge) ?? "Usage").toLowerCase(),
-      cost,
-      currency,
-    });
+      : /^\d{4}-\d{2}-\d{2}/.test(rawDate)
+        ? rawDate.slice(0, 10)
+        : "";
+    if (cost === null || !/^[A-Z]{3}$/.test(currency) || !date)
+      throw new IncompleteResultError("malformed", "Cost Management");
+    const str = (i: number) =>
+      row[i] != null && String(row[i]).trim() !== "" ? String(row[i]) : null;
+    out.push({ usageDate: date, resourceId: str(cRes), value: str(cDim), cost, currency });
+  }
+  return out;
+}
+
+/** Sums amounts in integer micro-units, so totals compare exactly at six decimals. */
+const micros = (n: number) => Math.round(n * MICRO);
+
+/**
+ * Joins the (ResourceId, ServiceName) and (ResourceId, ChargeType) results (F-01). Both must
+ * have the same total per resource, day and currency, or the read is `inconsistent`.
+ */
+export function joinCostQueries(
+  byService: readonly GroupedCost[],
+  byCharge: readonly GroupedCost[],
+): CostQueryRow[] {
+  type Cell = { services: Map<string, number>; charges: Map<string, number> };
+  const cells = new Map<
+    string,
+    Cell & { date: string; resourceId: string | null; currency: string }
+  >();
+  const cell = (c: GroupedCost) => {
+    const key = `${c.usageDate}|${(c.resourceId ?? "").toLowerCase()}|${c.currency}`;
+    let x = cells.get(key);
+    if (!x) {
+      x = {
+        date: c.usageDate,
+        resourceId: c.resourceId,
+        currency: c.currency,
+        services: new Map(),
+        charges: new Map(),
+      };
+      cells.set(key, x);
+    }
+    return x;
+  };
+  for (const c of byService) {
+    const x = cell(c);
+    const k = c.value ?? "Unassigned";
+    x.services.set(k, (x.services.get(k) ?? 0) + micros(c.cost));
+  }
+  for (const c of byCharge) {
+    const x = cell(c);
+    const k = (c.value ?? "unknown").toLowerCase();
+    x.charges.set(k, (x.charges.get(k) ?? 0) + micros(c.cost));
+  }
+  const out: CostQueryRow[] = [];
+  for (const x of cells.values()) {
+    const total = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
+    // Rounding to micro-units can differ by at most one unit per summed row.
+    const tolerance = x.services.size + x.charges.size;
+    if (Math.abs(total(x.services) - total(x.charges)) > tolerance)
+      throw new IncompleteResultError("inconsistent", "Cost Management");
+    const base = { usageDate: x.date, resourceId: x.resourceId, currency: x.currency };
+    if (x.services.size === 1) {
+      const [serviceName] = x.services.keys();
+      for (const [chargeType, m] of x.charges)
+        out.push({ ...base, serviceName: serviceName!, chargeType, cost: m / MICRO });
+    } else if (x.charges.size === 1) {
+      const [chargeType] = x.charges.keys();
+      for (const [serviceName, m] of x.services)
+        out.push({ ...base, serviceName, chargeType: chargeType!, cost: m / MICRO });
+    } else {
+      for (const [serviceName, m] of x.services)
+        out.push({ ...base, serviceName, chargeType: "mixed", cost: m / MICRO });
+    }
   }
   return out;
 }

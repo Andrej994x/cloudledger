@@ -297,3 +297,25 @@ export async function consentTransaction(
   return { signInState, nonce, consentState };
 }
 export { sha256 as consentHash };
+
+/**
+ * Fetch for a test client that fails matching requests with HTTP 500: before sending them, or
+ * after sending them (the response is lost). Used to inject write failures (F-505, F-02).
+ */
+export function failingFetch(rule: { path: string; nth?: number; after?: boolean }) {
+  let seen = 0;
+  const state = { failed: 0 };
+  const impl: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes(rule.path) && ++seen === (rule.nth ?? 1)) {
+      state.failed++;
+      if (rule.after) await fetch(input, init);
+      return new Response(JSON.stringify({ code: "XX000", message: "injected failure" }), {
+        status: 500,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return fetch(input, init);
+  };
+  return { impl, state };
+}

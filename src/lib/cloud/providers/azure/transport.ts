@@ -50,11 +50,13 @@ export class AzureApiError extends Error {
   ) {
     const code = safeAzureCode(rawCode);
     super(
-      status === 0
-        ? code === "Timeout"
-          ? "Azure did not respond in time"
-          : "Azure could not be reached"
-        : `Azure returned HTTP ${status}${code ? ` (${code})` : ""}`,
+      status === 204
+        ? "Azure reported that no data is available for this scope"
+        : status === 0
+          ? code === "Timeout"
+            ? "Azure did not respond in time"
+            : "Azure could not be reached"
+          : `Azure returned HTTP ${status}${code ? ` (${code})` : ""}`,
     );
     this.name = "AzureApiError";
     this.code = code;
@@ -64,6 +66,8 @@ export class AzureApiError extends Error {
 
 function classify(status: number, rawCode: string): CapabilityStatus {
   if (status === 401 || status === 403) return "missing_permission";
+  // Documented 204 of Cost Management Query: "Resource is not available" (F-156).
+  if (status === 204) return "unsupported";
   if (
     status === 404 ||
     /NotRegistered|NotSupported|Unsupported|BillingAccessDenied|IndirectCostDisabled/i.test(rawCode)
@@ -83,7 +87,7 @@ export type TokenProvider = () => Promise<string>;
 
 /** Why a provider read could not be shown to be complete (F-12, F-150, F-256, F-02). */
 export type IncompleteReason =
-  "page_limit" | "repeated_token" | "result_truncated" | "row_limit" | "malformed";
+  "page_limit" | "repeated_token" | "result_truncated" | "row_limit" | "malformed" | "inconsistent";
 
 const INCOMPLETE_TEXT: Record<IncompleteReason, string> = {
   page_limit: "the page limit was reached with more results outstanding",
@@ -91,6 +95,7 @@ const INCOMPLETE_TEXT: Record<IncompleteReason, string> = {
   result_truncated: "Azure reported a truncated result",
   row_limit: "the row limit was reached",
   malformed: "the response did not have the documented shape",
+  inconsistent: "the queried breakdowns did not add up to the same total",
 };
 
 /**
@@ -175,6 +180,8 @@ export class ArmTransport {
         }
         throw new AzureApiError(0, networkCode(e));
       }
+      // 204 No Content carries no body; callers interpret it (e.g. cost data unavailable).
+      if (res.status === 204) return null as T;
       if (res.ok) return (await res.json()) as T;
       if (RETRYABLE.has(res.status) && attempt < this.maxRetries) {
         await this.sleep(retryAfter(res) ?? backoff(attempt));
