@@ -155,9 +155,8 @@ export function normalizeAzureResource(r: ArmResource): NormalizedResource[] {
       type: r.identity.type ?? "None",
       userAssignedIdentities: Object.keys(r.identity.userAssignedIdentities ?? {}),
     };
-  else if (providerType === "microsoft.web/sites") properties.identity = { type: "None" };
-  if (providerType === "microsoft.network/publicipaddresses" && !("ipConfiguration" in properties))
-    properties.ipConfiguration = null;
+  // F-07: nothing is recorded for a property Azure did not return. Resource Graph may omit
+  // properties, so a missing identity or association is unknown, not "none".
   if (r.sku) properties.sku = r.sku;
   if (r.managedBy) properties.managedBy = r.managedBy;
   const sanitized = sanitizeConfig(properties) as Record<string, unknown>;

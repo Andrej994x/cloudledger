@@ -168,8 +168,35 @@ export function parseDefenderRow(row: {
   };
 }
 
+/**
+ * Advisor lifecycle state, `properties.recommendationStatus` in Resource Graph (Microsoft:
+ * "Query Azure Advisor data with Azure Resource Graph", verified 2026-12-07): New,
+ * InProgress, Completed, Postponed, Dismissed. Null when absent or not a documented value.
+ */
+export type AdvisorStatus = "New" | "InProgress" | "Completed" | "Postponed" | "Dismissed";
+const ADVISOR_STATUSES: readonly AdvisorStatus[] = [
+  "New",
+  "InProgress",
+  "Completed",
+  "Postponed",
+  "Dismissed",
+];
+
+/**
+ * Whether an Advisor state means "not currently actionable" (F-185). Security
+ * recommendations are exempt: Microsoft supports only the Active state for that category and
+ * notes their Completed state "may not reflect the current status".
+ */
+export function advisorInactive(a: Pick<AdvisorSignal, "status" | "category">): boolean {
+  return (
+    (a.status === "Completed" || a.status === "Postponed" || a.status === "Dismissed") &&
+    a.category.toLowerCase() !== "security"
+  );
+}
+
 export interface AdvisorSignal {
   externalId: string;
+  status: AdvisorStatus | null;
   category: string;
   impact: "High" | "Medium" | "Low";
   impactedField: string;
@@ -193,8 +220,12 @@ export function parseAdvisorRow(row: { id?: unknown; properties?: unknown }): Ad
     typeof ext.savingsCurrency === "string" ? ext.savingsCurrency.toUpperCase() : null;
   const hasSavings =
     Number.isFinite(savings) && savings > 0 && !!currency && /^[A-Z]{3}$/.test(currency);
+  const rawStatus = typeof p.recommendationStatus === "string" ? p.recommendationStatus : "";
+  const status =
+    ADVISOR_STATUSES.find((s) => s.toLowerCase() === rawStatus.trim().toLowerCase()) ?? null;
   return {
     externalId: row.id,
+    status,
     category: String(p.category ?? "OperationalExcellence"),
     impact: impact === "High" || impact === "Low" ? impact : "Medium",
     impactedField: String(p.impactedField ?? ""),

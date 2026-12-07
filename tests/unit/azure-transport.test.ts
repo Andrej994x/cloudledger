@@ -8,8 +8,11 @@ import {
   ArmTransport,
   assertReadOnly,
   AzureApiError,
+  AzureThrottledError,
   IncompleteResultError,
+  MAX_RETRY_WAIT_MS,
   ReadOnlyViolationError,
+  retryAfter,
 } from "@/lib/cloud/providers/azure/transport";
 
 const SUB = "11111111-2222-4333-8444-555555555555";
@@ -101,7 +104,97 @@ describe("retries and errors", () => {
     await expect(t.request("GET", ArmTransport.url("/subscriptions"))).resolves.toEqual({
       ok: true,
     });
-    expect(sleeps).toEqual([2000, 2000]);
+    expect(sleeps).toHaveLength(2);
+    for (const ms of sleeps) expect(ms).toBeGreaterThanOrEqual(2000);
+  });
+
+  describe("server retry delays are never shortened (F-151)", () => {
+    const headers = (h: Record<string, string>) => ({ headers: new Headers(h) });
+    const now = Date.parse("2026-12-07T12:00:00Z");
+
+    it("reads seconds and HTTP dates from every documented header, taking the longest", () => {
+      expect(retryAfter(headers({ "retry-after": "120" }), now)).toBe(120_000);
+      expect(retryAfter(headers({ "retry-after": "1.5" }), now)).toBe(1500);
+      expect(
+        retryAfter(headers({ "retry-after": new Date(now + 90_000).toUTCString() }), now),
+      ).toBe(90_000);
+      expect(
+        retryAfter(
+          headers({
+            "retry-after": "5",
+            "x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after": "40",
+          }),
+          now,
+        ),
+      ).toBe(40_000);
+      for (const name of [
+        "x-ms-ratelimit-microsoft.costmanagement-entity-retry-after",
+        "x-ms-ratelimit-microsoft.costmanagement-tenant-retry-after",
+        "x-ms-ratelimit-microsoft.consumption-retry-after",
+      ])
+        expect(retryAfter(headers({ [name]: "30" }), now)).toBe(30_000);
+    });
+
+    it("treats zero and past dates as no wait, and ignores invalid values", () => {
+      expect(retryAfter(headers({ "retry-after": "0" }), now)).toBe(0);
+      expect(
+        retryAfter(headers({ "retry-after": new Date(now - 60_000).toUTCString() }), now),
+      ).toBe(0);
+      expect(retryAfter(headers({ "retry-after": "-5" }), now)).toBeNull();
+      expect(retryAfter(headers({ "retry-after": "soon" }), now)).toBeNull();
+      expect(retryAfter(headers({}), now)).toBeNull();
+    });
+
+    it("waits the full 120 seconds before retrying", async () => {
+      let n = 0;
+      const sleeps: number[] = [];
+      const t = new ArmTransport(async () => "t", {
+        fetch: (async () =>
+          ++n < 2
+            ? json({}, { status: 429, headers: { "retry-after": "120" } })
+            : json({ ok: true })) as unknown as typeof fetch,
+        sleep: async (ms) => void sleeps.push(ms),
+      });
+      await expect(t.request("GET", ArmTransport.url("/subscriptions"))).resolves.toEqual({
+        ok: true,
+      });
+      expect(sleeps).toHaveLength(1);
+      expect(sleeps[0]).toBeGreaterThanOrEqual(120_000);
+    });
+
+    it("defers a read whose wait exceeds the budget instead of retrying early", async () => {
+      const sleeps: number[] = [];
+      const fetchMock = vi.fn(async () =>
+        json({}, { status: 429, headers: { "retry-after": String(MAX_RETRY_WAIT_MS / 1000 + 1) } }),
+      );
+      const t = new ArmTransport(async () => "t", {
+        fetch: fetchMock as unknown as typeof fetch,
+        sleep: async (ms) => void sleeps.push(ms),
+      });
+      const err = await t.request("GET", ArmTransport.url("/subscriptions")).catch((e) => e);
+      expect(err).toBeInstanceOf(AzureThrottledError);
+      expect(err).toBeInstanceOf(AzureApiError);
+      expect((err as Error).message).toMatch(/wait 301 seconds.*deferred to the next run/);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(sleeps).toEqual([]);
+    });
+
+    it("gives up after the retry limit and reports the throttling", async () => {
+      const fetchMock = vi.fn(async () =>
+        json(
+          { error: { code: "TooManyRequests" } },
+          { status: 429, headers: { "retry-after": "1" } },
+        ),
+      );
+      const t = new ArmTransport(async () => "t", {
+        fetch: fetchMock as unknown as typeof fetch,
+        sleep: async () => {},
+        maxRetries: 2,
+      });
+      const err = await t.request("GET", ArmTransport.url("/subscriptions")).catch((e) => e);
+      expect(err).toMatchObject({ status: 429 });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
   });
 
   it("maps permission errors to missing_permission without retrying", async () => {

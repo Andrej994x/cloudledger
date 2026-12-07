@@ -383,7 +383,8 @@ export class ResourceGroup {
       spec.identity === undefined || spec.identity === "SystemAssigned"
         ? { type: "SystemAssigned" }
         : spec.identity === "None"
-          ? null
+          ? // Explicitly reported "no identity" (F-07: an absent identity is unknown).
+            { type: "None" }
           : { type: "UserAssigned", userAssignedIdentities: { [spec.identity]: {} } };
     return this.add(
       "Microsoft.Web/sites",

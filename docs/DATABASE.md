@@ -7,24 +7,25 @@ it is stale.
 
 ## Migrations
 
-| Migration                                         | Contents                                                                                                                                                                       |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `20261204000100_foundation.sql`                   | Profiles, organizations, members, clients, client members, invitations; permission matrix; RLS helpers; audit triggers                                                         |
-| `20261204000200_cloud_and_estate.sql`             | Connections, encrypted credentials, subscriptions, sync jobs/events, environments, projects, classification, resources, relationships, changes, activity                       |
-| `20261204000300_intelligence.sql`                 | Costs, budgets and alerts, security findings, recommendations, metrics, health events, governance policies                                                                     |
-| `20261204000400_management.sql`                   | Notifications, preferences, audit log, reports, rate limits, invitations acceptance, retention, cost summary RPC                                                               |
-| `20261204000500_invitation_token_privacy.sql`     | Hides invitation token hashes from clients (column-level grants)                                                                                                               |
-| `20261204000600_connection_management.sql`        | `can_manage_connection()` for the connection wizard and credential lifecycle                                                                                                   |
-| `20261204000700_clients_select_policy.sql`        | Fixes client creation through PostgREST (`INSERT … RETURNING` applies the SELECT policy)                                                                                       |
-| `20261204000800_subscription_selection_audit.sql` | Audits including or excluding a subscription (`connection.subscriptions_selected`), written by a trigger                                                                       |
-| `20261207000100_sync_job_fencing.sql`             | Remediation B1-W1: sync job claim generations and lease fencing on every sync-written table                                                                                    |
-| `20261207000200_credential_lifecycle.sql`         | Remediation B1-W2: transactional, re-authorized credential creation, replacement, revocation and rotation; single-call demo seeding                                            |
-| `20261207000300_tenant_isolation.sql`             | Remediation B1-W3: membership-bound views and preferences, tenant-consistent budgets and child rows, server-derived attribution, consent connection functions                  |
-| `20261207000400_org_admin.sql`                    | Remediation B1-W4: per-organization serialization of owner changes, validated organization settings, per-tenant maintenance isolation, rate-limited invitation failures        |
-| `20261207000500_consent_binding.sql`              | Remediation B1-W8 (F-155): one-time consent transactions, tenant bound only from a verified Microsoft identity, `consent_verified_at`, unverified consent connections disabled |
-| `20261207000600_read_completeness.sql`            | Remediation B2-W1: `resources.missing_since` (unconfirmed deletions) and `metrics_collected_at` (metric rotation)                                                              |
-| `20261207000700_transactional_snapshots.sql`      | Remediation B2-W2 (F-505): staged inventory snapshots (`private.sync_snapshot_rows`) committed atomically with deletions and change events by `sync_commit_inventory`          |
-| `20261207000800_cost_contract.sql`                | Remediation B2-W3: `cost_records.charge_type` `mixed`, per-subscription cost coverage (`cost_history_from`, `cost_complete_at`), atomic `sync_commit_costs`                    |
+| Migration                                         | Contents                                                                                                                                                                          |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `20261204000100_foundation.sql`                   | Profiles, organizations, members, clients, client members, invitations; permission matrix; RLS helpers; audit triggers                                                            |
+| `20261204000200_cloud_and_estate.sql`             | Connections, encrypted credentials, subscriptions, sync jobs/events, environments, projects, classification, resources, relationships, changes, activity                          |
+| `20261204000300_intelligence.sql`                 | Costs, budgets and alerts, security findings, recommendations, metrics, health events, governance policies                                                                        |
+| `20261204000400_management.sql`                   | Notifications, preferences, audit log, reports, rate limits, invitations acceptance, retention, cost summary RPC                                                                  |
+| `20261204000500_invitation_token_privacy.sql`     | Hides invitation token hashes from clients (column-level grants)                                                                                                                  |
+| `20261204000600_connection_management.sql`        | `can_manage_connection()` for the connection wizard and credential lifecycle                                                                                                      |
+| `20261204000700_clients_select_policy.sql`        | Fixes client creation through PostgREST (`INSERT … RETURNING` applies the SELECT policy)                                                                                          |
+| `20261204000800_subscription_selection_audit.sql` | Audits including or excluding a subscription (`connection.subscriptions_selected`), written by a trigger                                                                          |
+| `20261207000100_sync_job_fencing.sql`             | Remediation B1-W1: sync job claim generations and lease fencing on every sync-written table                                                                                       |
+| `20261207000200_credential_lifecycle.sql`         | Remediation B1-W2: transactional, re-authorized credential creation, replacement, revocation and rotation; single-call demo seeding                                               |
+| `20261207000300_tenant_isolation.sql`             | Remediation B1-W3: membership-bound views and preferences, tenant-consistent budgets and child rows, server-derived attribution, consent connection functions                     |
+| `20261207000400_org_admin.sql`                    | Remediation B1-W4: per-organization serialization of owner changes, validated organization settings, per-tenant maintenance isolation, rate-limited invitation failures           |
+| `20261207000500_consent_binding.sql`              | Remediation B1-W8 (F-155): one-time consent transactions, tenant bound only from a verified Microsoft identity, `consent_verified_at`, unverified consent connections disabled    |
+| `20261207000600_read_completeness.sql`            | Remediation B2-W1: `resources.missing_since` (unconfirmed deletions) and `metrics_collected_at` (metric rotation)                                                                 |
+| `20261207000700_transactional_snapshots.sql`      | Remediation B2-W2 (F-505): staged inventory snapshots (`private.sync_snapshot_rows`) committed atomically with deletions and change events by `sync_commit_inventory`             |
+| `20261207000800_cost_contract.sql`                | Remediation B2-W3: `cost_records.charge_type` `mixed`, per-subscription cost coverage (`cost_history_from`, `cost_complete_at`), atomic `sync_commit_costs`                       |
+| `20261207000900_signal_semantics.sql`             | Remediation B2-W4/W5: `recommendations.provider_status` (F-185), removal of injected property defaults (F-07), trigger-written atomic lifecycle history with `status_note` (N-02) |
 
 ## Tenancy model
 

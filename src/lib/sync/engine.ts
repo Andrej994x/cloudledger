@@ -48,10 +48,12 @@ import type {
 } from "@/lib/domain/types";
 import type { Database, Json, Tables, TablesInsert } from "@/types/database";
 import {
+  advisorInactive,
   METRIC_SPECS,
   parseAdvisorRow,
   parseDefenderRow,
   parseHealthRow,
+  type AdvisorStatus,
   type HealthSignal,
 } from "./azure-signals";
 
@@ -177,6 +179,20 @@ function topLevelArmId(key: string): string {
 function resourceGroupOf(id: string): string | null {
   const m = /\/resourcegroups\/([^/]+)/i.exec(id);
   return m ? m[1]! : null;
+}
+
+/**
+ * Lifecycle history of findings and recommendations is written by database triggers in the
+ * same statement as each status change (detected on insert, transitions on update), so a
+ * state can never be saved without its event (N-02). The engine only supplies the note of a
+ * transition through `status_note`.
+ */
+function withStatusNotes<T extends { id?: string; status_note?: string | null }>(
+  upserts: T[],
+  transitions: [string, string | null | undefined][],
+) {
+  const notes = new Map(transitions.map(([id, note]) => [id, note ?? null]));
+  for (const u of upserts) if (u.id && notes.has(u.id)) u.status_note = notes.get(u.id)!;
 }
 
 function chunk<T>(items: readonly T[], size: number): T[][] {
@@ -1163,17 +1179,16 @@ class SyncRun {
         }
       }
       void byKey;
+      withStatusNotes(
+        upserts,
+        history.map((h) => [h.finding_id, h.note]),
+      );
       for (const part of chunk(upserts, 200))
         must(
           await this.db
             .from("security_findings")
             .upsert(part, { onConflict: "id", defaultToNull: false }),
           "Saving findings failed",
-        );
-      for (const part of chunk(history, 500))
-        must(
-          await this.db.from("security_finding_history").insert(part, { defaultToNull: false }),
-          "Saving finding history failed",
         );
       for (const f of newSevere.slice(0, 20))
         await this.notify(
@@ -1295,17 +1310,16 @@ class SyncRun {
           note: "No longer reported by Defender for Cloud.",
         });
       }
+    withStatusNotes(
+      upserts,
+      history.map((h) => [h.finding_id, h.note]),
+    );
     for (const part of chunk(upserts, 200))
       must(
         await this.db
           .from("security_findings")
           .upsert(part, { onConflict: "id", defaultToNull: false }),
         "Saving Defender findings failed",
-      );
-    for (const part of chunk(history, 500))
-      must(
-        await this.db.from("security_finding_history").insert(part, { defaultToNull: false }),
-        "Saving finding history failed",
       );
     this.stats.defender_findings = seen.size;
     this.stats.defender_opened = opened;
@@ -1613,12 +1627,10 @@ class SyncRun {
       if (!read.complete) reason ??= read.reason;
       const events = read.rows;
       const rows: TablesInsert<"provider_activity_events">[] = events
-        // Read operations are noise for change tracking.
-        .filter(
-          (e) =>
-            (!/\/read$/i.test(e.operationName) && !/\/action$/i.test(e.operationName)) ||
-            /delete|write/i.test(e.operationName),
-        )
+        // F-152: the Administrative category records create, update, delete and action
+        // operations (Microsoft, Activity Log schema). `/action` operations such as VM start,
+        // deallocate, restart or listKeys are kept; only explicit reads are skipped.
+        .filter((e) => !/\/read$/i.test(e.operationName))
         .map((e) => ({
           ...this.scope,
           connection_id: this.connection.id,
@@ -1732,6 +1744,7 @@ class SyncRun {
     let advisorOk = false;
     let advisorError: unknown = null;
     let advisorReason: IncompleteReason | undefined;
+    const advisorInactiveKeys = new Map<string, AdvisorStatus>();
     try {
       const graph = await this.reader.resourceGraph(
         RG_QUERIES.advisor,
@@ -1749,8 +1762,16 @@ class SyncRun {
         const sub = subExt ? subs.get(subExt) : undefined;
         if (!sub) continue;
         const concern = advisorConcern(a);
+        const dedupeKey = recommendationKey(concern, r?.externalId ?? sub.external_id);
+        // F-185: completed, postponed or dismissed in Advisor → not actionable; never created
+        // or reopened from Advisor (security recommendations excepted, see advisorInactive).
+        if (advisorInactive(a)) {
+          advisorInactiveKeys.set(dedupeKey, a.status!);
+          evaluatedRules.add(`advisor.${a.category.toLowerCase()}`.slice(0, 120));
+          continue;
+        }
         drafts.push({
-          dedupeKey: recommendationKey(concern, r?.externalId ?? sub.external_id),
+          dedupeKey,
           ruleId: `advisor.${a.category.toLowerCase()}`.slice(0, 120),
           concern,
           clientId: this.job.client_id,
@@ -1760,7 +1781,11 @@ class SyncRun {
           priority: a.impact === "High" ? "high" : a.impact === "Medium" ? "medium" : "low",
           title: a.problem,
           explanation: `Azure Advisor: ${a.problem}.`,
-          evidence: { impact: a.impact, impactedField: a.impactedField },
+          evidence: {
+            impact: a.impact,
+            impactedField: a.impactedField,
+            advisorStatus: a.status ?? "not reported",
+          },
           recommendedAction: a.solution,
           estimatedMonthlySavings: a.savings,
           savingsCurrency: a.savingsCurrency,
@@ -1825,14 +1850,20 @@ class SyncRun {
           event_type: "detected",
           to_status: "open",
         });
-      } else if (cur.status === "completed") {
-        upserts.push({ ...cur, ...fields, status: "open" });
+      } else if (
+        cur.status === "completed" ||
+        (cur.status === "dismissed" && cur.provider_status !== null)
+      ) {
+        // Reopened when it applies again: after a CloudLedger completion, or after Advisor
+        // had postponed or dismissed it (a dismissal made in CloudLedger is kept).
+        upserts.push({ ...cur, ...fields, status: "open", provider_status: null });
         history.push({
           ...this.scope,
           recommendation_id: cur.id,
           event_type: "reopened",
-          from_status: "completed",
+          from_status: cur.status,
           to_status: "open",
+          ...(cur.provider_status ? { note: "Active again in Azure Advisor." } : {}),
         });
       } else {
         upserts.push({ ...cur, ...fields });
@@ -1856,10 +1887,32 @@ class SyncRun {
       new Set(merged.map((d) => d.dedupeKey)),
       evaluatedRules,
     );
+    // F-185: an Advisor state of Completed/Postponed/Dismissed closes the matching open
+    // recommendation (unless CloudLedger's own rules still raise it), recording the provider
+    // state so a later reactivation in Advisor reopens it.
+    const providerClosed = new Set<string>();
+    const mergedKeys = new Set(merged.map((d) => d.dedupeKey));
+    for (const [key, status] of advisorInactiveKeys) {
+      const cur = byKey.get(key);
+      if (!cur || mergedKeys.has(key)) continue;
+      if (!["open", "acknowledged", "in_progress"].includes(cur.status)) continue;
+      const to = status === "Completed" ? "completed" : "dismissed";
+      providerClosed.add(cur.id);
+      upserts.push({ ...cur, status: to, provider_status: status, last_evaluated_at: nowIso });
+      history.push({
+        ...this.scope,
+        recommendation_id: cur.id,
+        event_type: "status_changed",
+        from_status: cur.status,
+        to_status: to,
+        note: `${status} in Azure Advisor.`,
+      });
+    }
     // Only retire recommendations whose resource belongs to this connection (or is client-wide).
     const own = new Set(this.resources.map((r) => r.id));
     const ownSubs = new Set(this.subscriptions.map((s) => s.id));
     for (const id of stale) {
+      if (providerClosed.has(id)) continue;
       const cur = existing.find((r) => r.id === id)!;
       if (cur.resource_id && !own.has(cur.resource_id)) continue;
       if (!cur.resource_id && cur.subscription_id && !ownSubs.has(cur.subscription_id)) continue;
@@ -1873,17 +1926,16 @@ class SyncRun {
         note: "The condition no longer applies.",
       });
     }
+    withStatusNotes(
+      upserts,
+      history.map((h) => [h.recommendation_id, h.note]),
+    );
     for (const part of chunk(upserts, 200))
       must(
         await this.db
           .from("recommendations")
           .upsert(part, { onConflict: "id", defaultToNull: false }),
         "Saving recommendations failed",
-      );
-    for (const part of chunk(history, 500))
-      must(
-        await this.db.from("recommendation_history").insert(part, { defaultToNull: false }),
-        "Saving recommendation history failed",
       );
     this.stats.recommendations = merged.length;
     // Surfaces the Advisor failure (with its original status) after CloudLedger's own

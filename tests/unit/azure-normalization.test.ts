@@ -88,7 +88,23 @@ describe("normalizeAzureResource", () => {
       type: "Microsoft.Network/publicIPAddresses",
       properties: {},
     });
-    expect(pip!.properties).toHaveProperty("ipConfiguration", null);
+    // F-07: a property Azure did not return is not recorded with a default meaning.
+    expect(pip!.properties).not.toHaveProperty("ipConfiguration");
+    const [site] = normalizeAzureResource({
+      id: id("Microsoft.Web/sites", "app1"),
+      name: "app1",
+      type: "Microsoft.Web/sites",
+      properties: {},
+    });
+    expect(site!.properties).not.toHaveProperty("identity");
+    const [withIdentity] = normalizeAzureResource({
+      id: id("Microsoft.Web/sites", "app2"),
+      name: "app2",
+      type: "Microsoft.Web/sites",
+      identity: { type: "None" },
+      properties: {},
+    });
+    expect(withIdentity!.properties).toHaveProperty("identity.type", "None");
   });
 
   it("has a stable configuration hash", () => {
