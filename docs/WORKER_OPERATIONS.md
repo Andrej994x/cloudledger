@@ -1,0 +1,220 @@
+# Worker operations
+
+The synchronization worker (`scripts/worker.ts`) is a separate Node.js 22 process. It:
+
+- claims and runs sync jobs;
+- recovers stale jobs;
+- enqueues scheduled syncs;
+- applies retention;
+- delivers notification emails.
+
+The Next.js app never runs jobs: it only queues them. This page describes the supported ways
+to host the worker, its configuration, health signal and runbooks. **No hosting has been
+deployed or load-tested**, and no vendor, price or quota is asserted here. Production hosting
+remains deployment work (see [DEPLOYMENT_READINESS.md](./DEPLOYMENT_READINESS.md)).
+
+## Hosting architecture
+
+```mermaid
+flowchart LR
+  U["Browser"] --> W["Next.js app<br/>(any Node host or Vercel)"]
+  W -- "request_sync (user client, RLS)" --> DB[("Supabase<br/>Postgres + Data API")]
+  K["Worker<br/>container or VM"] -- "claim / heartbeat / finish<br/>(secret key)" --> DB
+  K -- "read-only GET / documented POST queries" --> AZ["Azure Resource Manager<br/>login.microsoftonline.com"]
+  K -- "EmailTransport" --> M["Email provider"]
+  H["Host health check"] -. "GET /health" .-> K
+```
+
+The worker needs a process that can run a job for as long as it takes. One full synchronization
+can make hundreds of Azure requests (at most 600 configuration reads alone). Two models are
+supported:
+
+| Model                                  | How it runs                                                                                     | Use when                                                                                   |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| **Always-on (recommended)**            | One or more long-running containers or VMs: `pnpm worker` (image entrypoint without arguments). | Production: jobs start within 5 s, emails go out every 30 s, maintenance runs every 5 min. |
+| **Bounded scheduled job**              | A scheduler starts `--once --max-seconds N` every few minutes.                                  | Low-volume or cost-sensitive deployments; the host supports scheduled jobs.                |
+| Not supported: request-bound functions | Serverless HTTP functions (for example Vercel Functions) have duration limits.                  | —                                                                                          |
+
+**Request-bound functions.** A job cut off mid-run loses its heartbeat. The job is then
+recovered only after 10 minutes and retried, so a job longer than the platform limit never
+finishes. Host the Next.js app on such a platform if you like, but not the worker.
+
+**Bounded mode.** `--max-seconds N` stops claiming new jobs after N seconds. The job in
+progress finishes, queued emails are delivered, and the process exits with code 0.
+
+- Set the scheduler's own timeout to N plus the longest expected job.
+- Set the interval to at most 5 minutes, so scheduled syncs and retention keep their cadence.
+- Never let two runs overlap on a host that cannot run them side by side. Overlap is safe for
+  the data (see Scaling), but it wastes capacity.
+
+**Scaling.** Several workers may run at once:
+
+- `claim_sync_job` uses `FOR UPDATE SKIP LOCKED`.
+- Every claim gets a new `claim_generation`.
+- Writes are fenced by the worker lease.
+- Email claims use `SKIP LOCKED` with a 5-minute claim.
+
+Add workers when the queue backs up (see Monitoring). Azure throttling is per tenant, so extra
+workers do not speed up a single large tenant.
+
+## Container image
+
+`Dockerfile.worker` builds the worker image, using the same `tsx` runtime as `pnpm worker`.
+`.dockerignore` sends only `package.json`, `pnpm-lock.yaml`, `tsconfig.json`,
+`scripts/worker.ts` and `src/` to the build context.
+
+```powershell
+docker build -f Dockerfile.worker -t cloudledger-worker .
+docker run --env-file worker.env -p 127.0.0.1:8081:8081 cloudledger-worker
+docker run --env-file worker.env cloudledger-worker --once --max-seconds 840
+```
+
+The image:
+
+- runs as the unprivileged `node` user;
+- has no secrets baked in;
+- declares a `HEALTHCHECK` against `/health`.
+
+The image has not been built in the audit environment: that would require pulling
+`node:22-slim`. Build and scan it in CI or on the deployment host before first use.
+
+## Configuration
+
+| Variable                                                          | Required              | Notes                                                                                                                                                      |
+| ----------------------------------------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NEXT_PUBLIC_SUPABASE_URL`                                        | yes                   | Same project as the app.                                                                                                                                   |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`                            | yes                   | Used for the per-job lease client.                                                                                                                         |
+| `SUPABASE_SECRET_KEY`                                             | yes                   | Secret. Only the app server and the worker may hold it.                                                                                                    |
+| `CREDENTIAL_ENCRYPTION_KEYS`, `CREDENTIAL_ENCRYPTION_KEY_VERSION` | yes                   | Secret. Must include every key version stored credentials use (see key rotation).                                                                          |
+| `NEXT_PUBLIC_APP_URL`                                             | yes                   | Base of links in notification emails.                                                                                                                      |
+| `AZURE_MULTITENANT_CLIENT_ID`, `AZURE_MULTITENANT_CLIENT_SECRET`  | if consent is offered | Secret. Needed for connections created through admin consent.                                                                                              |
+| `EMAIL_TRANSPORT`, `EMAIL_FROM`                                   | no                    | `none` drops queued emails as `transport_disabled`. A production provider implements `EmailTransport` (`src/lib/email`) at deployment (specification §27). |
+| `WORKER_HEALTH_PORT`                                              | no                    | Turns on `GET /health` (off by default; the image sets 8081).                                                                                              |
+| `WORKER_HEALTH_HOST`                                              | no                    | Default `127.0.0.1`; the image uses `0.0.0.0` so the orchestrator can probe it. Never expose the port publicly.                                            |
+| `WORKER_MAX_JOB_MINUTES`                                          | no                    | Default 120. A single job running longer makes `/health` report `job_overrun`.                                                                             |
+
+**Network egress.** Allow only the Supabase project, `login.microsoftonline.com`,
+`management.azure.com` and the email provider. The transport refuses non-read requests
+before they are sent, regardless of egress rules.
+
+## Health signal
+
+`GET /health` returns `200` with `{"status":"ok", …}` or `503` with `{"status":"unhealthy",
+"reason": …}`. The body holds only:
+
+- `uptimeSeconds`;
+- `jobRunning`;
+- `lastPollSecondsAgo`.
+
+It carries no organization, job or connection data. Only `GET` and `HEAD` are answered.
+
+| Reason              | Meaning                                                          | Host action                               |
+| ------------------- | ---------------------------------------------------------------- | ----------------------------------------- |
+| `queue_unreachable` | Three consecutive queue polls failed (database or network down). | Alert; restart only if the database is up |
+| `poll_stale`        | No poll for 2 minutes while no job runs (loop stuck).            | Restart                                   |
+| `starting`          | No poll completed within 2 minutes of start.                     | Restart; check configuration              |
+| `job_overrun`       | One job has run longer than `WORKER_MAX_JOB_MINUTES`.            | Restart (see runbook)                     |
+| `stopping`          | A stop signal was received; the current job is finishing.        | Wait for exit                             |
+
+## Shutdown and deploys
+
+`SIGTERM` and `SIGINT` stop new claims and wake the idle poll. The current job finishes, its
+result is recorded, and the process exits.
+
+- Give the host a stop grace period longer than a typical job.
+- If the host kills the worker anyway, the job's heartbeat stops. After 10 minutes,
+  `recover_stale_sync_jobs` re-queues it with back-off, and the fenced lease discards any late
+  write from the killed worker.
+- Rolling deploys are safe.
+
+## Monitoring
+
+Run these as `service_role` (for example in the Supabase SQL editor). They return counts only.
+
+```sql
+-- Queue depth and age of the oldest due job.
+select count(*) filter (where status = 'queued' and run_after <= now()) as due,
+       min(run_after) filter (where status = 'queued' and run_after <= now()) as oldest_due,
+       count(*) filter (where status = 'running') as running,
+       count(*) filter (where status = 'running' and heartbeat_at < now() - interval '2 minutes') as quiet_running
+from public.sync_jobs;
+
+-- Failed job rate over the last day.
+select status, count(*) from public.sync_jobs
+where finished_at > now() - interval '1 day' group by status;
+
+-- Email outbox.
+select count(*) filter (where sent_at is null and failed_at is null) as pending,
+       count(*) filter (where sent_at is null and failed_at is null and attempts > 2) as retrying,
+       count(*) filter (where failed_at > now() - interval '1 day') as failed_last_day,
+       count(*) filter (where sent_at > now() - interval '1 day') as sent_last_day
+from private.notification_email_outbox;
+```
+
+Alert on any of:
+
+- `/health` returning 503 for more than 2 minutes;
+- an oldest due job older than 15 minutes;
+- `quiet_running` greater than 0 for 10 minutes;
+- failed jobs above the usual rate;
+- `retrying` emails greater than 0 for an hour.
+
+Worker logs are single lines prefixed with `[worker <timestamp>]`. They never contain
+credentials, tokens, provider response bodies or email addresses (F-240). Ship them with
+request-body logging off.
+
+## Runbooks
+
+### Queue backs up
+
+1. Check `/health` on each worker and the queue query above.
+2. If the workers are healthy and busy, add a worker.
+3. If the jobs wait on `run_after`, they are backing off after failures. Check the
+   failed jobs' `error_summary` in the app's sync history.
+
+### `job_overrun`
+
+1. Restart the worker. The job is recovered after 10 minutes and retried with back-off.
+2. If the same connection overruns again, check its tenant for Azure throttling (repeated
+   `429` capability messages) and its resource count.
+
+### `queue_unreachable`
+
+1. Check the Supabase project status and the worker's egress.
+2. Check that `SUPABASE_SECRET_KEY` is valid and has not been rotated away.
+3. The worker resumes polling by itself once the database is reachable.
+
+### Credentials cannot be decrypted
+
+Jobs fail with a credential error after a key change.
+
+1. Make sure `CREDENTIAL_ENCRYPTION_KEYS` lists every key version still referenced.
+2. Run `pnpm credentials:rotate` from a trusted host with the same keys
+   ([SECURITY.md](./SECURITY.md)).
+
+### Emails not arriving
+
+1. Check `EMAIL_TRANSPORT` on the worker (`none` drops emails as `transport_disabled`).
+2. Check the outbox counts above.
+3. Failures are recorded as short codes (`send_failed`). The provider's own logs hold the
+   detail.
+
+## Verification status
+
+What is covered:
+
+- `tests/unit/worker-runtime.test.ts`: argument parsing, configuration defaults, every health
+  state, the HTTP endpoint (status codes, method check, no tenant fields), the drain-once mode,
+  the time budget, stop-signal handling and queue-failure reporting.
+- A local process smoke run against an unreachable database:
+  - healthy at start;
+  - `503 queue_unreachable` after three failed polls;
+  - `405` for POST;
+  - clean exit when the budget ran out.
+
+What has not been verified:
+
+- building or running the container image;
+- running the worker on any hosting platform;
+- a scheduler-driven bounded deployment;
+- behaviour under production load.

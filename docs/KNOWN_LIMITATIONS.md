@@ -37,10 +37,14 @@ do yet, so nothing is mistaken for a feature.
 - **No production deployment.** Hosting, domains, a production Supabase project, production
   email and production scheduling are out of scope for V1.0. See
   [DEPLOYMENT_READINESS.md](./DEPLOYMENT_READINESS.md).
-- The worker is a single long-running Node.js process that polls the queue; horizontal scaling
-  works (`SKIP LOCKED`) but has not been load-tested.
-- Email: `file` and `console` transports only (invitations). Notifications are in-app; email
-  delivery of notifications is not implemented.
+- The worker is a long-running Node.js process that polls the queue, or a bounded scheduled run
+  (`--once --max-seconds`). It has a `/health` endpoint and a container definition
+  (`Dockerfile.worker`), but the image has not been built here and no hosting has been
+  deployed. Horizontal scaling works (`SKIP LOCKED`, fenced leases) but has not been
+  load-tested. See [WORKER_OPERATIONS.md](./WORKER_OPERATIONS.md).
+- Email: invitations and notification emails (per-category preference, G-03) go through the
+  provider-independent `EmailTransport`; only the local `file` and `console` transports are
+  bundled. A production email provider is added at deployment.
 - No scheduled or emailed reports; reports are generated on demand as CSV or a print-optimized
   page (use the browser's "Save as PDF").
 - English only; dates and numbers follow the browser locale.

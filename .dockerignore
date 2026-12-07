@@ -1,0 +1,9 @@
+# Only package.json, pnpm-lock.yaml, tsconfig.json, scripts/worker.ts and src/ are copied.
+# Everything else stays out of the build context (including local secrets and docs, whose
+# audit folder contains node_modules junctions).
+**
+!package.json
+!pnpm-lock.yaml
+!tsconfig.json
+!scripts/worker.ts
+!src/**
