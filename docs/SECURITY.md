@@ -129,6 +129,14 @@ sequenceDiagram
   it. Revocation also disables the connection and cancels its queued and running syncs in the
   same transaction. Reading, listing and rotating credentials are `service_role` only.
 - **Lifetime of plaintext:** in memory for the duration of one Server Action or one sync job.
+- **Connect-time capability check (G-02):** after sign-in succeeds, the same in-memory
+  credential makes one read-only request per capability (Resource Graph and Cost Management
+  query endpoints, Activity Log and metric definitions `GET`s), through the read-only
+  transport. The result is stored by `record_connection_check`, which is `service_role` only
+  and re-checks the actor's `connections.manage` with the connection row locked. The recorder
+  (`src/server/connection-check.ts`) is `server-only` and deliberately not in a `"use server"`
+  file, so it can never be called from the browser; entries must be marked
+  `connection_check` and can never replace a synchronization result.
 - **Never logged:** `logging.serverFunctions` is disabled in `next.config.ts` because Next.js
   development logs Server Function arguments by default (which would include the secret).
   Error messages returned to the browser are mapped from Entra error codes and never include
