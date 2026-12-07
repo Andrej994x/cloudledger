@@ -26,7 +26,7 @@ The sync engine queries Azure Cost Management for each selected subscription
 | Granularity | Daily                                                                             |
 | Grouping    | Two queries, each within the documented limit of two group-by clauses (see below) |
 | Window      | Per subscription (see "Coverage and backfill")                                    |
-| Permission  | Cost Management Reader on the subscription                                        |
+| Permission  | Cost read on the subscription: Reader (`*/read`), else Cost Management Reader     |
 
 **What the amounts are (F-154).** CloudLedger shows Cost Management's actual-cost data, not
 invoice amounts. Microsoft

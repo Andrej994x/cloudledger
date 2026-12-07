@@ -18,6 +18,8 @@ export type CheckResult = "pass" | "fail" | "not_applicable" | "unknown";
 export interface RuleContext {
   relationships: readonly Relationship[];
   resourcesById: ReadonlyMap<string, Resource>;
+  /** Resources by lower-cased provider id (ARM id), for evidence that references them. */
+  resourcesByExternalId?: ReadonlyMap<string, Resource>;
 }
 
 export interface RuleOutcome {
@@ -25,6 +27,18 @@ export interface RuleOutcome {
   evidence?: Record<string, unknown>;
 }
 
+/** An official Microsoft source a rule is based on. */
+export interface RuleSource {
+  title: string;
+  url: string;
+}
+
+/**
+ * A CloudLedger security rule (F-08). Every rule records the official Microsoft sources it
+ * follows (opened and checked on `verifiedOn`), the evidence it reads, where it applies, the
+ * documented exceptions and why it has its severity. Severities are CloudLedger-defined, not
+ * Microsoft scores.
+ */
 export interface SecurityRule {
   id: string;
   title: string;
@@ -33,6 +47,14 @@ export interface SecurityRule {
   description: string;
   risk: string;
   remediation: string;
+  sources: readonly RuleSource[];
+  /** Date the sources were last checked against this rule (YYYY-MM-DD). */
+  verifiedOn: string;
+  /** Properties or collected evidence the rule reads, and how a missing value is treated. */
+  evidence: string;
+  applicability: string;
+  exceptions: string;
+  severityRationale: string;
   evaluate: (resource: Resource, ctx: RuleContext) => RuleOutcome;
 }
 
@@ -48,18 +70,151 @@ export function getPath(obj: unknown, path: string): unknown {
   return cur;
 }
 
+const VERIFIED = "2026-12-07";
 const p = (r: Resource, path: string) => getPath(r.properties, path);
-const unknown = (missing: string): RuleOutcome => ({ result: "unknown", evidence: { missing } });
-const OLD_TLS = new Set(["tls1_0", "tls1_1", "1.0", "1.1", "tls10", "tls11"]);
-const isOldTls = (v: unknown) =>
-  typeof v === "string" && OLD_TLS.has(v.toLowerCase().replace(/\s/g, ""));
-const MGMT_PORTS: Record<string, string> = {
-  "22": "SSH",
-  "3389": "RDP",
-  "5985": "WinRM",
-  "5986": "WinRM",
-};
-const ANY_SOURCES = new Set(["*", "internet", "0.0.0.0/0", "any", "::/0"]);
+
+/**
+ * Unknown with the reason: the value was not returned, was null, could not be collected
+ * (`_cloudledger.unavailable`), or is not a value the rule recognizes (F-19). Unknown never
+ * creates or resolves a finding.
+ */
+function unknownFor(r: Resource, path: string, value?: unknown): RuleOutcome {
+  const collected = path.startsWith("_cloudledger.") ? path.split(".")[1]! : null;
+  const unavailable = collected ? p(r, `_cloudledger.unavailable.${collected}`) : undefined;
+  if (typeof unavailable === "string")
+    return { result: "unknown", evidence: { missing: path, reason: unavailable } };
+  if (value === undefined) return { result: "unknown", evidence: { missing: path } };
+  if (value === null) return { result: "unknown", evidence: { missing: path, value: null } };
+  return {
+    result: "unknown",
+    evidence: { unrecognized: path, value: JSON.stringify(value).slice(0, 200) },
+  };
+}
+
+/** The canonical spelling of `v` among `allowed` (case-insensitive), or null. */
+function oneOf<T extends string>(v: unknown, allowed: readonly T[]): T | null {
+  if (typeof v !== "string") return null;
+  const key = v.replace(/\s/g, "").toLowerCase();
+  return allowed.find((a) => a.replace(/\s/g, "").toLowerCase() === key) ?? null;
+}
+
+/**
+ * A strict boolean rule: an explicit `failWhen` fails, the opposite boolean passes, anything
+ * else (missing, null, a string, a number) is unknown (F-19).
+ */
+function booleanRule(path: string, failWhen: boolean) {
+  return (r: Resource): RuleOutcome => {
+    const v = p(r, path);
+    const name = path.split(".").pop()!;
+    if (v === failWhen) return { result: "fail", evidence: { [name]: v } };
+    if (v === !failWhen) return { result: "pass", evidence: { [name]: v } };
+    return unknownFor(r, path, v);
+  };
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  v != null && typeof v === "object" && !Array.isArray(v);
+
+/**
+ * Whether the resource's configuration document is the complete provider document: a
+ * property Azure always returns for the type is present. Only then can an absent setting
+ * mean "not set" — and only where Microsoft documents what "not set" means.
+ */
+function completeDocument(r: Resource, marker: string): boolean {
+  const v = p(r, marker);
+  return v !== undefined && v !== null;
+}
+
+// --- IPv4 helpers -------------------------------------------------------------------------
+
+function ipv4(v: unknown): number | null {
+  if (typeof v !== "string") return null;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(v.trim());
+  if (!m) return null;
+  const parts = m.slice(1).map(Number);
+  if (parts.some((x) => x > 255)) return null;
+  return ((parts[0]! * 256 + parts[1]!) * 256 + parts[2]!) * 256 + parts[3]!;
+}
+
+const IP_1_0_0_0 = ipv4("1.0.0.0")!;
+const IP_223_255_255_255 = ipv4("223.255.255.255")!;
+
+/** A CIDR (`a.b.c.d/n`) or single IPv4 address, or an IPv6 prefix. */
+function validCidr(v: unknown): boolean {
+  if (typeof v !== "string") return false;
+  const [addr, bits, extra] = v.trim().split("/");
+  if (extra !== undefined || !addr) return false;
+  if (addr.includes(":"))
+    return /^[0-9a-f:]+$/i.test(addr) && (bits === undefined || /^\d+$/.test(bits));
+  if (ipv4(addr) === null) return false;
+  return bits === undefined || (/^\d+$/.test(bits) && Number(bits) <= 32);
+}
+
+// --- NSG ------------------------------------------------------------------------------------
+
+const MGMT_PORTS: readonly [number, string][] = [
+  [22, "SSH"],
+  [3389, "RDP"],
+  [5985, "WinRM"],
+  [5986, "WinRM"],
+];
+
+/** Sources that stand for every internet address. */
+const INTERNET_WIDE = new Set(["*", "internet", "0.0.0.0/0", "::/0", "any"]);
+const NSG_PROTOCOLS = ["*", "Tcp", "Udp", "Icmp", "Esp", "Ah"] as const;
+const PORT_RANGE = /^(\*|\d{1,5}(-\d{1,5})?)$/;
+
+interface NsgRule {
+  name: string;
+  access: "Allow" | "Deny";
+  direction: "Inbound" | "Outbound";
+  priority: number;
+  protocol: (typeof NSG_PROTOCOLS)[number];
+  internetWide: boolean;
+  sources: string[];
+  ports: string[];
+}
+
+/** One security rule, or null when a field needed to place it in the order is malformed. */
+function nsgRule(raw: unknown): NsgRule | null {
+  const field = (k: string) => getPath(raw, `properties.${k}`) ?? getPath(raw, k);
+  const access = oneOf(field("access"), ["Allow", "Deny"] as const);
+  const direction = oneOf(field("direction"), ["Inbound", "Outbound"] as const);
+  const priority = field("priority");
+  const protocol = oneOf(field("protocol"), NSG_PROTOCOLS);
+  if (!access || !direction || !protocol) return null;
+  if (typeof priority !== "number" || !Number.isInteger(priority)) return null;
+  const single = field("sourceAddressPrefix");
+  const plural = field("sourceAddressPrefixes");
+  const asgs = field("sourceApplicationSecurityGroups");
+  if (plural !== undefined && plural !== null && !Array.isArray(plural)) return null;
+  const sources = [
+    ...(typeof single === "string" && single !== "" ? [single] : []),
+    ...((Array.isArray(plural) ? plural : []) as unknown[]),
+  ];
+  if (sources.some((s) => typeof s !== "string")) return null;
+  if (sources.length === 0 && !(Array.isArray(asgs) && asgs.length > 0)) return null;
+  const portSingle = field("destinationPortRange");
+  const portPlural = field("destinationPortRanges");
+  if (portPlural !== undefined && portPlural !== null && !Array.isArray(portPlural)) return null;
+  const ports = [
+    ...(typeof portSingle === "string" && portSingle !== "" ? [portSingle] : []),
+    ...((Array.isArray(portPlural) ? portPlural : []) as unknown[]),
+  ];
+  if (ports.length === 0 || ports.some((x) => typeof x !== "string" || !PORT_RANGE.test(x)))
+    return null;
+  const name = getPath(raw, "name");
+  return {
+    name: typeof name === "string" ? name : "(unnamed)",
+    access,
+    direction,
+    priority,
+    protocol,
+    internetWide: (sources as string[]).some((s) => INTERNET_WIDE.has(s.trim().toLowerCase())),
+    sources: sources as string[],
+    ports: ports as string[],
+  };
+}
 
 function portIncludes(range: string, port: number): boolean {
   if (range === "*") return true;
@@ -68,6 +223,258 @@ function portIncludes(range: string, port: number): boolean {
   return b === undefined || Number.isNaN(b) ? a === port : port >= a && port <= b;
 }
 
+// --- Diagnostics ----------------------------------------------------------------------------
+
+/** Log categories that carry each type's security events (Microsoft per-service docs). */
+const SECURITY_LOG_CATEGORIES: Record<string, readonly string[]> = {
+  "microsoft.keyvault/vaults": ["AuditEvent"],
+  "microsoft.network/networksecuritygroups": [
+    "NetworkSecurityGroupEvent",
+    "NetworkSecurityGroupRuleCounter",
+  ],
+};
+
+function diagnosticsOutcome(r: Resource): RuleOutcome {
+  const wanted = SECURITY_LOG_CATEGORIES[r.providerType.toLowerCase()] ?? [];
+  const settings = p(r, "_cloudledger.diagnosticSettings");
+  if (!Array.isArray(settings)) return unknownFor(r, "_cloudledger.diagnosticSettings", settings);
+  let unrecognizedGroup: string | null = null;
+  for (const s of settings) {
+    const logs = getPath(s, "logs");
+    const destination = getPath(s, "destination");
+    if (!Array.isArray(logs) || typeof destination !== "boolean")
+      return unknownFor(r, "_cloudledger.diagnosticSettings", s);
+    if (!destination) continue;
+    for (const l of logs) {
+      if (getPath(l, "enabled") !== true) continue;
+      const category = getPath(l, "category");
+      const group = getPath(l, "categoryGroup");
+      if (
+        typeof category === "string" &&
+        wanted.some((w) => w.toLowerCase() === category.toLowerCase())
+      )
+        return { result: "pass", evidence: { setting: getPath(s, "name"), category } };
+      if (typeof group === "string" && group.toLowerCase() === "alllogs")
+        return { result: "pass", evidence: { setting: getPath(s, "name"), categoryGroup: group } };
+      if (typeof group === "string") unrecognizedGroup = group;
+    }
+  }
+  // A category group whose contents CloudLedger has not verified for this type: not judged.
+  if (unrecognizedGroup) return unknownFor(r, "_cloudledger.diagnosticSettings", unrecognizedGroup);
+  return {
+    result: "fail",
+    evidence: { diagnosticSettings: settings.length, requiredCategories: wanted },
+  };
+}
+
+function sqlAuditingOutcome(r: Resource): RuleOutcome {
+  const state = oneOf(p(r, "_cloudledger.sqlAuditing.state"), ["Enabled", "Disabled"] as const);
+  if (!state)
+    return unknownFor(r, "_cloudledger.sqlAuditing", p(r, "_cloudledger.sqlAuditing.state"));
+  return state === "Enabled"
+    ? { result: "pass", evidence: { serverAuditing: state } }
+    : { result: "fail", evidence: { serverAuditing: state } };
+}
+
+// --- SQL network ----------------------------------------------------------------------------
+
+/** Public network access of a SQL server, or an outcome when it decides the rule. */
+function sqlAccess(r: Resource): RuleOutcome | null {
+  const v = p(r, "publicNetworkAccess");
+  const access = oneOf(v, ["Enabled", "Disabled", "SecuredByPerimeter"] as const);
+  if (access === "Disabled")
+    return {
+      result: "pass",
+      evidence: {
+        publicNetworkAccess: access,
+        note: "Connections from public endpoints are denied; firewall rules do not apply.",
+      },
+    };
+  if (access === "SecuredByPerimeter")
+    return {
+      result: "unknown",
+      evidence: {
+        publicNetworkAccess: access,
+        reason:
+          "Access is governed by network security perimeter rules, which CloudLedger does not read.",
+      },
+    };
+  if (access === "Enabled") return null;
+  return unknownFor(r, "publicNetworkAccess", v);
+}
+
+interface FirewallRule {
+  name: string;
+  start: number;
+  end: number;
+  startIpAddress: string;
+  endIpAddress: string;
+}
+
+/** The server's firewall rules as collected, or an unknown outcome. */
+function sqlFirewall(r: Resource): FirewallRule[] | RuleOutcome {
+  const rules = p(r, "_cloudledger.sqlFirewall.rules");
+  if (!Array.isArray(rules)) return unknownFor(r, "_cloudledger.sqlFirewall", rules);
+  const out: FirewallRule[] = [];
+  for (const fr of rules) {
+    const startIpAddress = getPath(fr, "startIpAddress");
+    const endIpAddress = getPath(fr, "endIpAddress");
+    const start = ipv4(startIpAddress);
+    const end = ipv4(endIpAddress);
+    if (start === null || end === null) return unknownFor(r, "_cloudledger.sqlFirewall", fr);
+    const name = getPath(fr, "name");
+    out.push({
+      name: typeof name === "string" ? name : "(unnamed)",
+      start,
+      end,
+      startIpAddress: startIpAddress as string,
+      endIpAddress: endIpAddress as string,
+    });
+  }
+  return out;
+}
+
+// --- Sources ---------------------------------------------------------------------------------
+
+const SRC = {
+  storageAnonymous: {
+    title: "Remediate anonymous read access to blob data (Azure Resource Manager deployments)",
+    url: "https://learn.microsoft.com/en-us/azure/storage/blobs/anonymous-read-access-prevent",
+  },
+  storagePolicyAnonymous: {
+    title: "Azure Policy built-in: Storage account public access should be disallowed",
+    url: "https://github.com/Azure/azure-policy/blob/master/built-in-policies/policyDefinitions/Storage/ASC_Storage_DisallowPublicBlobAccess_Audit.json",
+  },
+  storageSecureTransfer: {
+    title: "Require secure transfer to ensure secure connections",
+    url: "https://learn.microsoft.com/en-us/azure/storage/common/storage-require-secure-transfer",
+  },
+  storageTls: {
+    title: "Enforce a minimum required version of TLS for requests to a storage account",
+    url: "https://learn.microsoft.com/en-us/azure/storage/common/transport-layer-security-configure-minimum-version",
+  },
+  storagePolicyTls: {
+    title: "Azure Policy built-in: Storage accounts should have the specified minimum TLS version",
+    url: "https://github.com/Azure/azure-policy/blob/master/built-in-policies/policyDefinitions/Storage/StorageAccountMinimumTLSVersion_Audit.json",
+  },
+  storageRest: {
+    title: "Storage Accounts – Get Properties (REST)",
+    url: "https://learn.microsoft.com/en-us/rest/api/storagerp/storage-accounts/get-properties",
+  },
+  storagePerimeter: {
+    title: "Network security perimeter for Azure Storage",
+    url: "https://learn.microsoft.com/en-us/azure/storage/common/storage-network-security-perimeter",
+  },
+  sqlFirewall: {
+    title: "Azure SQL Database and Azure Synapse IP firewall rules",
+    url: "https://learn.microsoft.com/en-us/azure/azure-sql/database/firewall-configure?view=azuresql",
+  },
+  sqlFirewallRest: {
+    title: "Firewall Rules – List By Server (REST, 2023-08-01)",
+    url: "https://learn.microsoft.com/en-us/rest/api/sql/firewall-rules/list-by-server?view=rest-sql-2023-08-01",
+  },
+  sqlConnectivity: {
+    title: "Azure SQL connectivity settings",
+    url: "https://learn.microsoft.com/en-us/azure/azure-sql/database/connectivity-settings?view=azuresql",
+  },
+  sqlAuditing: {
+    title: "Auditing for Azure SQL Database and Azure Synapse Analytics",
+    url: "https://learn.microsoft.com/en-us/azure/azure-sql/database/auditing-overview?view=azuresql",
+  },
+  sqlAuditingRest: {
+    title: "Server Blob Auditing Policies – Get (REST, 2023-08-01)",
+    url: "https://learn.microsoft.com/en-us/rest/api/sql/server-blob-auditing-policies/get?view=rest-sql-2023-08-01",
+  },
+  appTls: {
+    title: "Azure App Service TLS overview",
+    url: "https://learn.microsoft.com/en-us/azure/app-service/overview-tls",
+  },
+  appHttps: {
+    title: "Secure a custom DNS name with a TLS/SSL binding in Azure App Service",
+    url: "https://learn.microsoft.com/en-us/azure/app-service/configure-ssl-bindings",
+  },
+  appConfigRest: {
+    title: "Web Apps – Get Configuration (REST)",
+    url: "https://learn.microsoft.com/en-us/rest/api/appservice/web-apps/get-configuration",
+  },
+  appFtp: {
+    title: "Deploy your app to Azure App Service using FTP/S",
+    url: "https://learn.microsoft.com/en-us/azure/app-service/deploy-ftp",
+  },
+  appIdentity: {
+    title: "Use managed identities for App Service and Azure Functions",
+    url: "https://learn.microsoft.com/en-us/azure/app-service/overview-managed-identity",
+  },
+  kvRest: {
+    title: "Vaults – Get (Key Vault REST, 2024-11-01)",
+    url: "https://learn.microsoft.com/en-us/rest/api/keyvault/keyvault/vaults/get",
+  },
+  kvPolicy: {
+    title: "Integrate Azure Key Vault with Azure Policy",
+    url: "https://learn.microsoft.com/en-us/azure/key-vault/general/azure-policy",
+  },
+  kvLogging: {
+    title: "Azure Key Vault logging",
+    url: "https://learn.microsoft.com/en-us/azure/key-vault/general/logging",
+  },
+  nsgOverview: {
+    title: "Network security groups overview",
+    url: "https://learn.microsoft.com/en-us/azure/virtual-network/network-security-groups-overview",
+  },
+  nsgRest: {
+    title: "Network Security Groups – Get (REST)",
+    url: "https://learn.microsoft.com/en-us/rest/api/virtualnetwork/network-security-groups/get",
+  },
+  nsgLogging: {
+    title: "Resource logging for a network security group",
+    url: "https://learn.microsoft.com/en-us/azure/virtual-network/virtual-network-nsg-manage-log",
+  },
+  nicRest: {
+    title: "Network Interfaces – Get (REST)",
+    url: "https://learn.microsoft.com/en-us/rest/api/virtualnetwork/network-interfaces/get",
+  },
+  vmNetwork: {
+    title: "Run a Windows VM on Azure (reference architecture: network)",
+    url: "https://learn.microsoft.com/en-us/azure/architecture/reference-architectures/n-tier/windows-vm",
+  },
+  backupArg: {
+    title: "Query your backups using Azure Resource Graph",
+    url: "https://learn.microsoft.com/en-us/azure/backup/query-backups-using-azure-resource-graph",
+  },
+  backupMatrix: {
+    title: "Support matrix for Azure VM backups",
+    url: "https://learn.microsoft.com/en-us/azure/backup/backup-support-matrix-iaas",
+  },
+  aksRest: {
+    title: "Managed Clusters – Get (AKS REST)",
+    url: "https://learn.microsoft.com/en-us/rest/api/aks/managed-clusters/get",
+  },
+  aksIdentity: {
+    title: "Access and identity options for Azure Kubernetes Service",
+    url: "https://learn.microsoft.com/en-us/azure/aks/concepts-identity",
+  },
+  aksRanges: {
+    title: "Secure access to the API server using authorized IP address ranges in AKS",
+    url: "https://learn.microsoft.com/en-us/azure/aks/api-server-authorized-ip-ranges",
+  },
+  aksPrivate: {
+    title: "Create a private Azure Kubernetes Service cluster",
+    url: "https://learn.microsoft.com/en-us/azure/aks/private-clusters",
+  },
+  acrAuth: {
+    title: "Authenticate with an Azure container registry (admin account)",
+    url: "https://learn.microsoft.com/en-us/azure/container-registry/container-registry-authentication",
+  },
+  diagnosticsRest: {
+    title: "Diagnostic Settings – List (REST, 2021-05-01-preview)",
+    url: "https://learn.microsoft.com/en-us/rest/api/monitor/diagnostic-settings/list",
+  },
+} as const satisfies Record<string, RuleSource>;
+
+/** Backup protection states of an Azure VM backup item (Azure Backup Resource Graph docs). */
+const BACKUP_PROTECTED = ["ProtectionConfigured"] as const;
+const BACKUP_STOPPED = ["ProtectionStopped", "SoftDeleted"] as const;
+
 export const SECURITY_RULES: readonly SecurityRule[] = [
   {
     id: "storage.public_blob_access",
@@ -75,16 +482,32 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     severity: "high",
     appliesTo: ["microsoft.storage/storageaccounts"],
     description:
-      "The storage account permits containers to be configured for anonymous (public) read access.",
-    risk: "Any container set to public access exposes its blobs to anyone on the internet without authentication. Data leaks through misconfigured containers are a common cause of breaches.",
+      "The storage account does not disallow anonymous (public) read access: containers in it can be configured for anonymous access.",
+    risk: "A container set to anonymous access exposes its blobs to anyone on the internet without authentication. This setting allows it; it does not prove a container is public.",
     remediation:
-      "Disable 'Allow Blob anonymous access' on the storage account (Configuration blade) unless public static content is an explicit requirement; serve public content through a CDN instead.",
+      "Set 'Allow Blob anonymous access' to Disabled in the storage account's Configuration settings unless anonymous access is an explicit requirement. Check first that no application relies on anonymous access.",
+    sources: [SRC.storageAnonymous, SRC.storagePolicyAnonymous],
+    verifiedOn: VERIFIED,
+    evidence:
+      "allowBlobPublicAccess. true fails, false passes. Not set (null or absent) fails only when the account document is complete (primaryEndpoints present): Microsoft's remediation script treats an unset value as not disallowing anonymous access and the built-in policy treats it as non-compliant. Any other value is unknown.",
+    applicability: "Every Azure Resource Manager storage account.",
+    exceptions:
+      "Accounts that intentionally serve anonymous content (for example public static assets) — accept the finding as risk with a justification.",
+    severityRationale:
+      "High: anonymous access needs no credentials and data leaks through public containers are a common cause of breaches; the setting is the account-wide control.",
     evaluate: (r) => {
       const v = p(r, "allowBlobPublicAccess");
-      if (v === undefined) return unknown("allowBlobPublicAccess");
-      return v === true
-        ? { result: "fail", evidence: { allowBlobPublicAccess: true } }
-        : { result: "pass" };
+      if (v === true) return { result: "fail", evidence: { allowBlobPublicAccess: true } };
+      if (v === false) return { result: "pass", evidence: { allowBlobPublicAccess: false } };
+      if ((v === undefined || v === null) && completeDocument(r, "primaryEndpoints"))
+        return {
+          result: "fail",
+          evidence: {
+            allowBlobPublicAccess: "not set",
+            note: "An unset value does not disallow anonymous access (Microsoft).",
+          },
+        };
+      return unknownFor(r, "allowBlobPublicAccess", v);
     },
   },
   {
@@ -92,55 +515,96 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     title: "Storage account accepts insecure HTTP traffic",
     severity: "medium",
     appliesTo: ["microsoft.storage/storageaccounts"],
-    description: "Secure transfer (HTTPS only) is disabled.",
-    risk: "Requests and shared access signatures can be sent in clear text and intercepted.",
-    remediation: "Enable 'Secure transfer required' on the storage account.",
-    evaluate: (r) => {
-      const v = p(r, "supportsHttpsTrafficOnly");
-      if (v === undefined) return unknown("supportsHttpsTrafficOnly");
-      return v === false
-        ? { result: "fail", evidence: { supportsHttpsTrafficOnly: false } }
-        : { result: "pass" };
-    },
+    description: "Secure transfer required (HTTPS only) is disabled.",
+    risk: "Requests and shared access signatures can be sent over HTTP in clear text and intercepted.",
+    remediation:
+      "Enable 'Secure transfer required' in the storage account's Configuration settings after confirming no client uses HTTP.",
+    sources: [SRC.storageSecureTransfer, SRC.storageRest],
+    verifiedOn: VERIFIED,
+    evidence:
+      "supportsHttpsTrafficOnly. false fails, true passes; missing, null or any other value is unknown (Microsoft does not document an unset meaning for current API versions).",
+    applicability: "Every storage account. Enabled by default for new accounts (Microsoft).",
+    exceptions:
+      "Custom domains on blob endpoints served over HTTP; Azure Files over SMB without encryption-capable clients.",
+    severityRationale:
+      "Medium: interception requires a network position; data and SAS tokens are still exposed in transit.",
+    evaluate: booleanRule("supportsHttpsTrafficOnly", false),
   },
   {
     id: "storage.min_tls",
-    title: "Storage account allows outdated TLS versions",
+    title: "Storage account minimum TLS version is below TLS 1.2",
     severity: "medium",
     appliesTo: ["microsoft.storage/storageaccounts"],
-    description: "The minimum TLS version is below TLS 1.2.",
-    risk: "TLS 1.0 and 1.1 have known weaknesses and are deprecated by Microsoft and most compliance frameworks.",
-    remediation: "Set 'Minimum TLS version' to TLS 1.2 after confirming that clients support it.",
+    description: "The account's minimum TLS version setting is TLS 1.0 or 1.1, or is not set.",
+    risk: "The setting does not require TLS 1.2, which Microsoft recommends; older TLS versions have known weaknesses.",
+    remediation:
+      "Set 'Minimum TLS version' to Version 1.2 in the storage account's Configuration settings after confirming that clients support it.",
+    sources: [SRC.storageTls, SRC.storagePolicyTls],
+    verifiedOn: VERIFIED,
+    evidence:
+      "minimumTlsVersion. TLS1_0 or TLS1_1 fails; TLS1_2 or TLS1_3 passes. Not set fails only on a complete account document: Microsoft documents that an unset value permits TLS 1.0 or greater, and the built-in policy treats it as non-compliant. Other values are unknown.",
+    applicability: "Every storage account.",
+    exceptions:
+      "Legacy clients that cannot use TLS 1.2 (migrate them before changing the setting).",
+    severityRationale:
+      "Medium: a weaker protocol is negotiable only by clients that request it; it reduces transport security rather than exposing data directly.",
     evaluate: (r) => {
       const v = p(r, "minimumTlsVersion");
-      if (v === undefined) return unknown("minimumTlsVersion");
-      return isOldTls(v)
-        ? { result: "fail", evidence: { minimumTlsVersion: v } }
-        : { result: "pass", evidence: { minimumTlsVersion: v } };
+      const tls = oneOf(v, ["TLS1_0", "TLS1_1", "TLS1_2", "TLS1_3"] as const);
+      if (tls === "TLS1_0" || tls === "TLS1_1")
+        return { result: "fail", evidence: { minimumTlsVersion: tls } };
+      if (tls) return { result: "pass", evidence: { minimumTlsVersion: tls } };
+      if ((v === undefined || v === null) && completeDocument(r, "primaryEndpoints"))
+        return {
+          result: "fail",
+          evidence: {
+            minimumTlsVersion: "not set",
+            note: "When it isn't set, the account permits TLS 1.0 or greater (Microsoft).",
+          },
+        };
+      return unknownFor(r, "minimumTlsVersion", v);
     },
   },
   {
     id: "storage.network_open",
-    title: "Storage account is reachable from all networks",
+    title: "Storage account firewall allows all networks",
     severity: "low",
     appliesTo: ["microsoft.storage/storageaccounts"],
     description:
-      "Public network access is enabled and the network rule set allows all networks by default.",
-    risk: "Authentication still applies, but the data endpoint is exposed to the internet; leaked keys or SAS tokens can be used from anywhere.",
+      "Public network access is Enabled and the storage firewall's default action is Allow, so requests from any network reach the account's endpoints.",
+    risk: "Authentication still applies, but leaked keys or SAS tokens can be used from anywhere.",
     remediation:
-      "Restrict access to selected virtual networks and IP ranges, or use private endpoints. This may be intentional for public workloads.",
+      "Restrict access in the storage account's Networking settings to selected virtual networks and IP ranges, or disable public network access and use private endpoints. Public access may be intentional for public workloads.",
+    sources: [SRC.storageRest, SRC.storagePerimeter],
+    verifiedOn: VERIFIED,
+    evidence:
+      "publicNetworkAccess (Enabled, Disabled, SecuredByPerimeter) and networkAcls.defaultAction (Allow, Deny). Disabled passes; Enabled with Allow fails, with Deny passes. SecuredByPerimeter is unknown: perimeter rules override the storage firewall and CloudLedger does not read them (F-104). Missing or unrecognized values are unknown.",
+    applicability: "Every storage account.",
+    exceptions:
+      "Workloads that must be reachable from the internet; resource instance and trusted-service exceptions are not evaluated.",
+    severityRationale:
+      "Low: authentication remains required; network restriction is defense in depth.",
     evaluate: (r) => {
-      const access = p(r, "publicNetworkAccess");
-      const def = p(r, "networkAcls.defaultAction");
-      if (def === undefined) return unknown("networkAcls.defaultAction");
-      if (typeof access === "string" && access.toLowerCase() === "disabled")
+      const accessValue = p(r, "publicNetworkAccess");
+      const access = oneOf(accessValue, ["Enabled", "Disabled", "SecuredByPerimeter"] as const);
+      if (access === "Disabled")
         return { result: "pass", evidence: { publicNetworkAccess: access } };
-      return String(def).toLowerCase() === "allow"
-        ? {
-            result: "fail",
-            evidence: { publicNetworkAccess: access ?? "Enabled", defaultAction: def },
-          }
-        : { result: "pass", evidence: { defaultAction: def } };
+      if (access === "SecuredByPerimeter")
+        return {
+          result: "unknown",
+          evidence: {
+            publicNetworkAccess: access,
+            reason:
+              "Network security perimeter rules govern access and override the storage firewall; CloudLedger does not read them.",
+          },
+        };
+      if (!access) return unknownFor(r, "publicNetworkAccess", accessValue);
+      const defValue = p(r, "networkAcls.defaultAction");
+      const def = oneOf(defValue, ["Allow", "Deny"] as const);
+      if (!def) return unknownFor(r, "networkAcls.defaultAction", defValue);
+      return def === "Allow"
+        ? { result: "fail", evidence: { publicNetworkAccess: access, defaultAction: def } }
+        : { result: "pass", evidence: { publicNetworkAccess: access, defaultAction: def } };
     },
   },
   {
@@ -148,20 +612,32 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     title: "SQL server firewall allows the entire internet",
     severity: "critical",
     appliesTo: ["microsoft.sql/servers"],
-    description: "A server-level firewall rule allows connections from 0.0.0.0 to 255.255.255.255.",
-    risk: "The database endpoint is reachable from any IP address and is exposed to credential stuffing and brute-force attacks.",
+    description:
+      "Public network access is enabled and a server-level firewall rule covers the whole public IPv4 address space (for example 0.0.0.0–255.255.255.255).",
+    risk: "The server endpoint accepts connection attempts from any IP address and is exposed to credential stuffing and brute-force attacks.",
     remediation:
-      "Remove the broad rule and allow only required client IP ranges, or disable public network access and use a private endpoint.",
+      "Remove the broad rule in the server's Networking settings and allow only required client IP ranges, or disable public network access and use a private endpoint.",
+    sources: [SRC.sqlFirewall, SRC.sqlFirewallRest, SRC.sqlConnectivity],
+    verifiedOn: VERIFIED,
+    evidence:
+      "publicNetworkAccess and the server's firewall rules, read from the firewallRules child collection (properties.startIpAddress / endIpAddress, all pages). Disabled passes (public connections are denied). A rule from ≤ 1.0.0.0 to ≥ 223.255.255.255 fails. Uncollected rules, malformed addresses or SecuredByPerimeter are unknown.",
+    applicability: "Azure SQL Database logical servers.",
+    exceptions: "None documented; database-level firewall rules are not evaluated.",
+    severityRationale:
+      "Critical: a directly reachable database endpoint open to every address is a frequent target of automated attacks.",
     evaluate: (r) => {
-      const rules = p(r, "firewallRules");
-      if (!Array.isArray(rules)) return unknown("firewallRules");
-      const open = rules.filter(
-        (fr) =>
-          getPath(fr, "startIpAddress") === "0.0.0.0" &&
-          getPath(fr, "endIpAddress") === "255.255.255.255",
-      );
+      const gate = sqlAccess(r);
+      if (gate) return gate;
+      const rules = sqlFirewall(r);
+      if (!Array.isArray(rules)) return rules;
+      const open = rules.filter((fr) => fr.start <= IP_1_0_0_0 && fr.end >= IP_223_255_255_255);
       return open.length
-        ? { result: "fail", evidence: { rules: open.map((fr) => getPath(fr, "name")) } }
+        ? {
+            result: "fail",
+            evidence: {
+              rules: open.map((fr) => `${fr.name} (${fr.startIpAddress}–${fr.endIpAddress})`),
+            },
+          }
         : { result: "pass", evidence: { ruleCount: rules.length } };
     },
   },
@@ -171,36 +647,61 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     severity: "medium",
     appliesTo: ["microsoft.sql/servers"],
     description:
-      "The 'Allow Azure services and resources to access this server' rule (0.0.0.0–0.0.0.0) is enabled.",
-    risk: "Any Azure resource — including resources in other customers' subscriptions — can reach the server endpoint. Authentication still applies.",
+      "The 'Allow Azure services and resources to access this server' rule (start and end 0.0.0.0) is enabled.",
+    risk: "Connections from any Azure service — including services in other customers' subscriptions — reach the server endpoint. Authentication still applies.",
     remediation:
-      "Disable the rule and use virtual network rules or private endpoints for the specific services that need access.",
+      "Turn off 'Allow Azure services and resources to access this server' in the server's Networking settings and use virtual network rules or private endpoints for the services that need access.",
+    sources: [SRC.sqlFirewall, SRC.sqlFirewallRest],
+    verifiedOn: VERIFIED,
+    evidence:
+      "publicNetworkAccess and the firewallRules child collection. Disabled passes; a rule with start and end 0.0.0.0 fails. Uncollected or malformed rules are unknown.",
+    applicability: "Azure SQL Database logical servers.",
+    exceptions:
+      "Azure services without virtual network or private endpoint support that must connect to the server.",
+    severityRationale:
+      "Medium: the exposure is limited to Azure-hosted sources, but it includes other tenants; authentication still applies.",
     evaluate: (r) => {
-      const rules = p(r, "firewallRules");
-      if (!Array.isArray(rules)) return unknown("firewallRules");
-      const azure = rules.some(
-        (fr) =>
-          getPath(fr, "startIpAddress") === "0.0.0.0" && getPath(fr, "endIpAddress") === "0.0.0.0",
-      );
+      const gate = sqlAccess(r);
+      if (gate) return gate;
+      const rules = sqlFirewall(r);
+      if (!Array.isArray(rules)) return rules;
+      const azure = rules.find((fr) => fr.start === 0 && fr.end === 0);
       return azure
-        ? { result: "fail", evidence: { rule: "AllowAllWindowsAzureIps" } }
-        : { result: "pass" };
+        ? { result: "fail", evidence: { rule: azure.name } }
+        : { result: "pass", evidence: { ruleCount: rules.length } };
     },
   },
   {
     id: "sql.min_tls",
-    title: "SQL server allows outdated TLS versions",
+    title: "SQL server accepts TLS versions below 1.2",
     severity: "medium",
     appliesTo: ["microsoft.sql/servers"],
-    description: "The minimal TLS version is below 1.2.",
-    risk: "Older TLS versions are deprecated and weaken transport security.",
-    remediation: "Set the minimum TLS version to 1.2 on the server's Networking blade.",
+    description:
+      "Checks the server's minimal TLS version against Microsoft's current behavior: TLS 1.0 and 1.1 are retired for Azure SQL Database and the lowest supported version is TLS 1.2, so no recognized setting (including the default 'None') accepts an older version.",
+    risk: "Older TLS versions have known weaknesses.",
+    remediation:
+      "No change is needed for TLS 1.0/1.1: Microsoft no longer accepts them. Setting an explicit minimum is optional and cannot be reverted to the default afterwards.",
+    sources: [SRC.sqlConnectivity],
+    verifiedOn: VERIFIED,
+    evidence:
+      "minimalTlsVersion (None, 1.0, 1.1, 1.2, 1.3). Every recognized value passes with the effective minimum TLS 1.2 (F-11: 'None' is not a failure). Missing or unrecognized values are unknown.",
+    applicability: "Azure SQL Database logical servers.",
+    exceptions:
+      "None needed: since 31 August 2025 Azure SQL refuses TLS 1.0 and 1.1 for every server, so no server can fail this check.",
+    severityRationale:
+      "Medium, were an older protocol accepted; currently the platform enforces TLS 1.2.",
     evaluate: (r) => {
       const v = p(r, "minimalTlsVersion");
-      if (v === undefined) return unknown("minimalTlsVersion");
-      return isOldTls(v) || v === "None"
-        ? { result: "fail", evidence: { minimalTlsVersion: v } }
-        : { result: "pass", evidence: { minimalTlsVersion: v } };
+      const tls = oneOf(v, ["None", "0", "1.0", "1.1", "1.2", "1.3"] as const);
+      if (!tls) return unknownFor(r, "minimalTlsVersion", v);
+      return {
+        result: "pass",
+        evidence: {
+          minimalTlsVersion: tls,
+          effectiveMinimum: tls === "1.3" ? "1.3" : "1.2",
+          note: "TLS 1.0 and 1.1 are retired for Azure SQL Database (Microsoft).",
+        },
+      };
     },
   },
   {
@@ -208,29 +709,46 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     title: "App Service accepts plain HTTP",
     severity: "high",
     appliesTo: ["microsoft.web/sites"],
-    description: "HTTPS Only is disabled, so the app serves content over unencrypted HTTP.",
+    description:
+      "HTTPS Only is off, so the app answers HTTP requests without redirecting them to HTTPS.",
     risk: "Session cookies and user data can be intercepted or modified in transit.",
-    remediation: "Enable 'HTTPS Only' in the app's Configuration > General settings.",
-    evaluate: (r) => {
-      const v = p(r, "httpsOnly");
-      if (v === undefined) return unknown("httpsOnly");
-      return v === false ? { result: "fail", evidence: { httpsOnly: false } } : { result: "pass" };
-    },
+    remediation:
+      "Turn on 'HTTPS Only' in the app's Configuration > General settings (Microsoft: HTTP requests are then redirected to HTTPS).",
+    sources: [SRC.appHttps, SRC.appConfigRest],
+    verifiedOn: VERIFIED,
+    evidence: "httpsOnly (site property). false fails, true passes; anything else is unknown.",
+    applicability: "Web apps, API apps and function apps.",
+    exceptions: "Apps behind a gateway that terminates TLS and forwards only internal traffic.",
+    severityRationale:
+      "High: user sessions and data cross the internet in clear text by default when HTTP is served.",
+    evaluate: booleanRule("httpsOnly", false),
   },
   {
     id: "app.min_tls",
-    title: "App Service allows outdated TLS versions",
+    title: "App Service allows TLS 1.0 or 1.1",
     severity: "medium",
     appliesTo: ["microsoft.web/sites"],
-    description: "The minimum inbound TLS version is below 1.2.",
-    risk: "Clients may negotiate deprecated TLS versions.",
-    remediation: "Set 'Minimum Inbound TLS Version' to 1.2 or higher.",
+    description:
+      "The minimum inbound TLS version of the app (or of its SCM/Kudu site) is 1.0 or 1.1.",
+    risk: "Microsoft describes TLS 1.0 and 1.1 as legacy protocols that are no longer considered secure.",
+    remediation:
+      "Set 'Minimum Inbound TLS Version' (and the SCM site's minimum) to 1.2 or higher in Configuration > General settings after migrating clients.",
+    sources: [SRC.appTls, SRC.appConfigRest],
+    verifiedOn: VERIFIED,
+    evidence:
+      "minTlsVersion and scmMinTlsVersion from the app's configuration (GET …/config/web, collected per app; Resource Graph does not return them). 1.0 or 1.1 fails; 1.2 or 1.3 passes. Uncollected or unrecognized values are unknown.",
+    applicability: "Web apps, API apps and function apps. The default minimum is TLS 1.2.",
+    exceptions: "Clients that cannot use TLS 1.2 (migrate them first).",
+    severityRationale: "Medium: weaker protocols are negotiated only by clients that request them.",
     evaluate: (r) => {
-      const v = p(r, "siteConfig.minTlsVersion");
-      if (v === undefined) return unknown("siteConfig.minTlsVersion");
-      return isOldTls(v)
-        ? { result: "fail", evidence: { minTlsVersion: v } }
-        : { result: "pass", evidence: { minTlsVersion: v } };
+      const VERSIONS = ["1.0", "1.1", "1.2", "1.3"] as const;
+      const mainValue = p(r, "_cloudledger.webConfig.minTlsVersion");
+      const main = oneOf(mainValue, VERSIONS);
+      if (!main) return unknownFor(r, "_cloudledger.webConfig", mainValue);
+      const scm = oneOf(p(r, "_cloudledger.webConfig.scmMinTlsVersion"), VERSIONS);
+      const old = (v: string | null) => v === "1.0" || v === "1.1";
+      const evidence = { minTlsVersion: main, ...(scm ? { scmMinTlsVersion: scm } : {}) };
+      return old(main) || old(scm) ? { result: "fail", evidence } : { result: "pass", evidence };
     },
   },
   {
@@ -238,15 +756,24 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     title: "App Service allows unencrypted FTP deployments",
     severity: "medium",
     appliesTo: ["microsoft.web/sites"],
-    description: "FTP state is 'AllAllowed', permitting plain FTP in addition to FTPS.",
-    risk: "Deployment credentials can be captured in transit.",
-    remediation: "Set FTP state to 'FTPS only' or 'Disabled' and prefer CI/CD or zip deployment.",
+    description: "The FTP state is AllAllowed, so plain FTP is accepted in addition to FTPS.",
+    risk: "Deployment credentials and content can be captured in transit.",
+    remediation:
+      "Set FTP state to 'FTPS only' or, if FTP deployment is not used, 'Disabled' in Configuration > General settings.",
+    sources: [SRC.appFtp, SRC.appConfigRest],
+    verifiedOn: VERIFIED,
+    evidence:
+      "ftpsState from the app's configuration (collected per app). AllAllowed fails; FtpsOnly or Disabled passes; uncollected or unrecognized values are unknown.",
+    applicability: "Web apps, API apps and function apps.",
+    exceptions: "None documented.",
+    severityRationale: "Medium: exposure requires a network position during a deployment.",
     evaluate: (r) => {
-      const v = p(r, "siteConfig.ftpsState");
-      if (v === undefined) return unknown("siteConfig.ftpsState");
-      return String(v).toLowerCase() === "allallowed"
-        ? { result: "fail", evidence: { ftpsState: v } }
-        : { result: "pass", evidence: { ftpsState: v } };
+      const v = p(r, "_cloudledger.webConfig.ftpsState");
+      const state = oneOf(v, ["AllAllowed", "FtpsOnly", "Disabled"] as const);
+      if (!state) return unknownFor(r, "_cloudledger.webConfig", v);
+      return state === "AllAllowed"
+        ? { result: "fail", evidence: { ftpsState: state } }
+        : { result: "pass", evidence: { ftpsState: state } };
     },
   },
   {
@@ -254,32 +781,64 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     title: "App Service has no managed identity",
     severity: "informational",
     appliesTo: ["microsoft.web/sites"],
-    description: "The app has no system- or user-assigned managed identity.",
+    description: "Azure reports that the app has no system- or user-assigned managed identity.",
     risk: "Not a vulnerability by itself. Apps without a managed identity usually authenticate to other services with stored secrets, which must be rotated and protected.",
     remediation:
-      "Enable a managed identity and use it to access Key Vault, storage and databases instead of connection strings with secrets.",
+      "Where the app calls Azure services that support Microsoft Entra authentication, enable a managed identity and use it instead of stored secrets.",
+    sources: [SRC.appIdentity],
+    verifiedOn: VERIFIED,
+    evidence:
+      "identity.type as reported by Azure (None, SystemAssigned, UserAssigned, or both). None fails; an identity passes. An absent identity is unknown (F-07: Resource Graph may omit it).",
+    applicability: "Web apps, API apps and function apps.",
+    exceptions:
+      "Apps that call no other service, or only services without Microsoft Entra support.",
+    severityRationale: "Informational: a hygiene improvement, not an exposure.",
     evaluate: (r) => {
       const v = p(r, "identity.type") ?? p(r, "identityType");
-      if (v === undefined) return unknown("identity.type");
-      return String(v).toLowerCase() === "none"
+      if (typeof v !== "string") return unknownFor(r, "identity.type", v);
+      const parts = v.split(",").map((x) => x.trim().toLowerCase());
+      const known = ["none", "systemassigned", "userassigned"];
+      if (parts.some((x) => !known.includes(x))) return unknownFor(r, "identity.type", v);
+      return parts.length === 1 && parts[0] === "none"
         ? { result: "fail", evidence: { identityType: "None" } }
         : { result: "pass", evidence: { identityType: v } };
     },
   },
   {
     id: "keyvault.purge_protection",
-    title: "Key Vault purge protection is disabled",
+    title: "Key Vault purge protection is not enabled",
     severity: "medium",
     appliesTo: ["microsoft.keyvault/vaults"],
-    description: "Purge protection is not enabled.",
-    risk: "Deleted secrets, keys and certificates can be permanently purged during the retention period, by mistake or by an attacker.",
-    remediation: "Enable purge protection (it cannot be disabled afterwards).",
+    description: "Purge protection is not enabled on the vault.",
+    risk: "Deleted keys, secrets and certificates can be purged permanently during the soft-delete retention period, by mistake or by an attacker.",
+    remediation:
+      "Enable purge protection in the vault's Properties after checking retention needs: it cannot be disabled afterwards.",
+    sources: [SRC.kvRest, SRC.kvPolicy],
+    verifiedOn: VERIFIED,
+    evidence:
+      "enablePurgeProtection. true passes. Azure never stores false (the property does not accept false), so a vault without purge protection returns no value: absent or null fails only when the vault document is complete (tenantId and vaultUri present); false fails; anything else is unknown (F-05).",
+    applicability: "Every key vault (soft delete is a prerequisite).",
+    exceptions:
+      "Vaults whose contents must be purgeable before the retention period ends (for example short-lived test vaults).",
+    severityRationale:
+      "Medium: needs a deletion first (by mistake or by a privileged attacker), but the loss is permanent.",
     evaluate: (r) => {
       const v = p(r, "enablePurgeProtection");
-      if (v === true) return { result: "pass" };
-      const soft = p(r, "enableSoftDelete");
-      if (v === undefined && soft === undefined) return unknown("enablePurgeProtection");
-      return { result: "fail", evidence: { enablePurgeProtection: v ?? false } };
+      if (v === true) return { result: "pass", evidence: { enablePurgeProtection: true } };
+      if (v === false) return { result: "fail", evidence: { enablePurgeProtection: false } };
+      if (
+        (v === undefined || v === null) &&
+        completeDocument(r, "tenantId") &&
+        completeDocument(r, "vaultUri")
+      )
+        return {
+          result: "fail",
+          evidence: {
+            enablePurgeProtection: "not set",
+            note: "Azure returns no value unless purge protection is enabled (it does not accept false).",
+          },
+        };
+      return unknownFor(r, "enablePurgeProtection", v);
     },
   },
   {
@@ -287,93 +846,139 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     title: "Key Vault is reachable from all networks",
     severity: "medium",
     appliesTo: ["microsoft.keyvault/vaults"],
-    description: "Public network access is enabled with a default 'Allow' network rule.",
-    risk: "The vault endpoint is exposed to the internet. Access still requires authorization, but network restrictions provide defense in depth for high-value secrets.",
-    remediation: "Restrict the firewall to selected networks or use a private endpoint.",
+    description:
+      "Public network access is enabled and the vault firewall's default action is Allow.",
+    risk: "The vault endpoint accepts requests from any network. Access still requires authorization, but network restrictions provide defense in depth for high-value secrets.",
+    remediation:
+      "In the vault's Networking settings allow access from selected networks only, or disable public access and use a private endpoint.",
+    sources: [SRC.kvRest],
+    verifiedOn: VERIFIED,
+    evidence:
+      "publicNetworkAccess (enabled, disabled; default enabled per the REST reference when not set on a complete vault document) and networkAcls.defaultAction (Allow, Deny). Disabled passes; enabled with Allow fails, with Deny passes. Missing networkAcls or unrecognized values are unknown.",
+    applicability: "Every key vault.",
+    exceptions:
+      "Trusted Microsoft services can bypass the firewall when bypass is AzureServices; vaults that must be reachable from the internet.",
+    severityRationale: "Medium: secrets are high value; authorization still applies.",
     evaluate: (r) => {
-      const access = p(r, "publicNetworkAccess");
-      const def = p(r, "networkAcls.defaultAction");
-      if (typeof access === "string" && access.toLowerCase() === "disabled")
-        return { result: "pass" };
-      if (def === undefined) return unknown("networkAcls.defaultAction");
-      return String(def).toLowerCase() === "allow"
-        ? { result: "fail", evidence: { defaultAction: def } }
-        : { result: "pass" };
+      const accessValue = p(r, "publicNetworkAccess");
+      let access = oneOf(accessValue, ["Enabled", "Disabled"] as const);
+      if (
+        !access &&
+        (accessValue === undefined || accessValue === null) &&
+        completeDocument(r, "vaultUri")
+      )
+        access = "Enabled";
+      if (access === "Disabled")
+        return { result: "pass", evidence: { publicNetworkAccess: access } };
+      if (!access) return unknownFor(r, "publicNetworkAccess", accessValue);
+      const defValue = p(r, "networkAcls.defaultAction");
+      const def = oneOf(defValue, ["Allow", "Deny"] as const);
+      if (!def) return unknownFor(r, "networkAcls.defaultAction", defValue);
+      const evidence = {
+        publicNetworkAccess: accessValue ?? "not set (default enabled)",
+        defaultAction: def,
+      };
+      return def === "Allow" ? { result: "fail", evidence } : { result: "pass", evidence };
     },
   },
   {
     id: "nsg.management_ports_open",
-    title: "Network security group exposes management ports to the internet",
+    title: "Network security group allows management ports from the internet",
     severity: "critical",
     appliesTo: ["microsoft.network/networksecuritygroups"],
-    description: "An inbound allow rule permits SSH, RDP or WinRM from any source.",
+    description:
+      "Processing this group's inbound rules in priority order, the first rule matching internet traffic to SSH (22), RDP (3389) or WinRM (5985/5986) over TCP allows it.",
     risk: "Internet-exposed management ports are continuously scanned and brute-forced; RDP exposure in particular is a leading ransomware entry point.",
     remediation:
       "Remove the rule and use Azure Bastion, just-in-time VM access or a VPN; otherwise restrict the source to known IP ranges.",
+    sources: [SRC.nsgOverview, SRC.nsgRest],
+    verifiedOn: VERIFIED,
+    evidence:
+      "securityRules (access, direction, priority, protocol, sourceAddressPrefix and sourceAddressPrefixes, destinationPortRange and destinationPortRanges). Rules are processed by priority and processing stops at the first match (Microsoft). A source of *, Internet, 0.0.0.0/0 or ::/0 is internet-wide; a deny from such a source before the allow blocks it. Malformed or missing rule fields are unknown. This is the configuration of this group only: the other group on the subnet or NIC and routing also decide reachability.",
+    applicability: "Every network security group. The default rules never allow internet traffic.",
+    exceptions:
+      "Non-default management ports; sources narrower than the whole internet are not flagged.",
+    severityRationale:
+      "Critical: directly reachable administrative services are among the most exploited entry points.",
     evaluate: (r) => {
-      const rules = p(r, "securityRules");
-      if (!Array.isArray(rules)) return unknown("securityRules");
+      const raw = p(r, "securityRules");
+      if (!Array.isArray(raw)) return unknownFor(r, "securityRules", raw);
+      const parsed = raw.map(nsgRule);
+      const bad = parsed.findIndex((x) => x === null);
+      if (bad >= 0) return unknownFor(r, `securityRules[${bad}]`, raw[bad]);
+      const inbound = (parsed as NsgRule[])
+        .filter((x) => x.direction === "Inbound" && (x.protocol === "*" || x.protocol === "Tcp"))
+        .sort((a, b) => a.priority - b.priority);
       const exposed: string[] = [];
-      for (const rule of rules) {
-        const access = String(
-          getPath(rule, "properties.access") ?? getPath(rule, "access") ?? "",
-        ).toLowerCase();
-        const dir = String(
-          getPath(rule, "properties.direction") ?? getPath(rule, "direction") ?? "",
-        ).toLowerCase();
-        if (access !== "allow" || dir !== "inbound") continue;
-        const src = String(
-          getPath(rule, "properties.sourceAddressPrefix") ??
-            getPath(rule, "sourceAddressPrefix") ??
-            "",
-        ).toLowerCase();
-        if (!ANY_SOURCES.has(src)) continue;
-        const ranges = [
-          getPath(rule, "properties.destinationPortRange") ?? getPath(rule, "destinationPortRange"),
-          ...((getPath(rule, "properties.destinationPortRanges") ??
-            getPath(rule, "destinationPortRanges") ??
-            []) as unknown[]),
-        ].filter((x): x is string => typeof x === "string");
-        for (const [port, name] of Object.entries(MGMT_PORTS)) {
-          if (ranges.some((rg) => portIncludes(rg, Number(port))))
-            exposed.push(`${name} (${port}) via ${String(getPath(rule, "name"))}`);
+      for (const [port, service] of MGMT_PORTS) {
+        for (const rule of inbound) {
+          if (!rule.internetWide || !rule.ports.some((rg) => portIncludes(rg, port))) continue;
+          if (rule.access === "Allow")
+            exposed.push(
+              `${service} (${port}) via ${rule.name} (priority ${rule.priority}, source ${rule.sources.join(", ")})`,
+            );
+          break;
         }
       }
-      return exposed.length ? { result: "fail", evidence: { exposed } } : { result: "pass" };
+      return exposed.length
+        ? { result: "fail", evidence: { exposed } }
+        : { result: "pass", evidence: { inboundRules: inbound.length } };
     },
   },
   {
     id: "vm.public_ip_exposure",
-    title: "Virtual machine is directly reachable through a public IP",
+    title: "Virtual machine has a public IP address on a network interface",
     severity: "low",
     appliesTo: ["microsoft.compute/virtualmachines"],
-    description: "A public IP address is associated with one of the VM's network interfaces.",
-    risk: "Direct exposure increases the attack surface. This can be intentional; review it together with the NSG rules on the NIC and subnet.",
+    description:
+      "A public IP address is associated with an IP configuration of one of the VM's network interfaces.",
+    risk: "Direct exposure increases the attack surface. This can be intentional; review it together with the network security groups on the NIC and subnet.",
     remediation:
       "Front the workload with a load balancer, application gateway or Bastion where possible and remove the direct public IP.",
+    sources: [SRC.nicRest, SRC.vmNetwork],
+    verifiedOn: VERIFIED,
+    evidence:
+      "The VM's networkProfile.networkInterfaces and, for each, the inventoried NIC's ipConfigurations[].properties.publicIPAddress.id. Fails on any association; passes only when every NIC is inventoried and each IP configuration is complete without one (F-101). A NIC missing from inventory or an incomplete IP configuration is unknown.",
+    applicability: "Every virtual machine.",
+    exceptions: "Intentionally internet-facing VMs protected by network security groups.",
+    severityRationale:
+      "Low: association alone does not prove reachable services; it widens exposure.",
     evaluate: (r, ctx) => {
-      const nics = ctx.relationships.filter(
-        (rel) =>
-          rel.type === "attached_to" &&
-          rel.targetId === r.id &&
-          ctx.resourcesById.get(rel.sourceId)?.providerType ===
-            "microsoft.network/networkinterfaces",
-      );
-      if (nics.length === 0) return { result: "not_applicable" };
-      const nicIds = new Set(nics.map((n) => n.sourceId));
-      const pips = ctx.relationships.filter(
-        (rel) =>
-          rel.type === "attached_to" &&
-          nicIds.has(rel.targetId) &&
-          ctx.resourcesById.get(rel.sourceId)?.providerType ===
-            "microsoft.network/publicipaddresses",
-      );
-      return pips.length
-        ? {
-            result: "fail",
-            evidence: { publicIps: pips.map((x) => ctx.resourcesById.get(x.sourceId)?.name) },
-          }
-        : { result: "pass" };
+      const refs = p(r, "networkProfile.networkInterfaces");
+      if (!Array.isArray(refs) || refs.length === 0)
+        return unknownFor(r, "networkProfile.networkInterfaces", refs);
+      const byExternal =
+        ctx.resourcesByExternalId ??
+        new Map([...ctx.resourcesById.values()].map((x) => [x.externalId.toLowerCase(), x]));
+      const publicIps: string[] = [];
+      for (const ref of refs) {
+        const id = getPath(ref, "id");
+        if (typeof id !== "string") return unknownFor(r, "networkProfile.networkInterfaces", ref);
+        const nic = byExternal.get(id.toLowerCase());
+        if (!nic || nic.deletedAt)
+          return { result: "unknown", evidence: { missing: "network interface", nic: id } };
+        const configs = getPath(nic.properties, "ipConfigurations");
+        if (!Array.isArray(configs) || configs.length === 0)
+          return { result: "unknown", evidence: { missing: "ipConfigurations", nic: nic.name } };
+        for (const c of configs) {
+          const props = getPath(c, "properties");
+          // A complete IP configuration always has its private address allocation.
+          if (!isObject(props) || getPath(props, "privateIPAllocationMethod") === undefined)
+            return { result: "unknown", evidence: { missing: "ipConfiguration", nic: nic.name } };
+          const pip = getPath(props, "publicIPAddress");
+          if (pip === undefined || pip === null) continue;
+          const pipId = getPath(pip, "id");
+          if (typeof pipId !== "string")
+            return {
+              result: "unknown",
+              evidence: { unrecognized: "publicIPAddress", nic: nic.name },
+            };
+          publicIps.push(byExternal.get(pipId.toLowerCase())?.name ?? pipId.split("/").pop()!);
+        }
+      }
+      return publicIps.length
+        ? { result: "fail", evidence: { publicIps } }
+        : { result: "pass", evidence: { networkInterfaces: refs.length } };
     },
   },
   {
@@ -381,16 +986,36 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     title: "Virtual machine is not protected by Azure Backup",
     severity: "medium",
     appliesTo: ["microsoft.compute/virtualmachines"],
-    description: "No backup protection was found for this virtual machine.",
+    description:
+      "No active Azure Backup protection for this VM was found in the subscriptions this connection can read.",
     risk: "Without backups, ransomware, accidental deletion or disk corruption can cause permanent data loss.",
     remediation:
-      "Enable Azure Backup with a Recovery Services vault policy appropriate to the workload's recovery objectives.",
+      "Enable Azure Backup for the VM with a Recovery Services vault in the same region and a policy that matches its recovery objectives.",
+    sources: [SRC.backupArg, SRC.backupMatrix],
+    verifiedOn: VERIFIED,
+    evidence:
+      "Azure VM backup items from Resource Graph (RecoveryServicesResources, protectedItems with backupManagementType AzureIaasVM, properties.sourceResourceId and currentProtectionState) across the connection's subscriptions. ProtectionConfigured passes; no item, or only ProtectionStopped/SoftDeleted items, fails; other states or an incomplete query are unknown.",
+    applicability: "Every virtual machine.",
+    exceptions:
+      "VMs protected by another backup product, stateless VMs that are rebuilt from images, or a vault in a subscription this connection cannot read (cross-subscription backup is supported within a tenant).",
+    severityRationale: "Medium: data loss is permanent, but it needs a destructive event first.",
     evaluate: (r) => {
-      const v = p(r, "_cloudledger.backupProtected");
-      if (v === undefined) return unknown("backup protection status");
-      return v === false
-        ? { result: "fail", evidence: { backupProtected: false } }
-        : { result: "pass" };
+      const backup = p(r, "_cloudledger.backup");
+      const items = getPath(backup, "items");
+      if (!Array.isArray(items)) return unknownFor(r, "_cloudledger.backup", backup);
+      const states = items.map((i) => getPath(i, "state"));
+      if (states.some((s) => oneOf(s, BACKUP_PROTECTED)))
+        return { result: "pass", evidence: { protectionState: "ProtectionConfigured" } };
+      if (states.every((s) => oneOf(s, BACKUP_STOPPED)))
+        return {
+          result: "fail",
+          evidence: {
+            backupItems: states.length,
+            ...(states.length ? { protectionStates: states } : {}),
+            searchedSubscriptions: getPath(backup, "subscriptions"),
+          },
+        };
+      return { result: "unknown", evidence: { protectionStates: states } };
     },
   },
   {
@@ -398,32 +1023,57 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     title: "AKS cluster has Kubernetes RBAC disabled",
     severity: "high",
     appliesTo: ["microsoft.containerservice/managedclusters"],
-    description: "Kubernetes role-based access control is not enabled.",
-    risk: "All authenticated users have broad cluster permissions.",
+    description: "Kubernetes role-based access control (enableRBAC) is false.",
+    risk: "Without Kubernetes RBAC, Role, ClusterRole and RoleBinding objects cannot limit what authenticated users can do in the cluster.",
     remediation:
-      "RBAC cannot be enabled in place; plan a migration to a new cluster with RBAC and Microsoft Entra integration.",
-    evaluate: (r) => {
-      const v = p(r, "enableRBAC");
-      if (v === undefined) return unknown("enableRBAC");
-      return v === false ? { result: "fail" } : { result: "pass" };
-    },
+      "Run clusters with Kubernetes RBAC enabled. If the cluster cannot be updated to enable it, deploy a new cluster with RBAC (and Microsoft Entra integration) and migrate the workloads.",
+    sources: [SRC.aksRest, SRC.aksIdentity],
+    verifiedOn: VERIFIED,
+    evidence: "enableRBAC. false fails, true passes; anything else is unknown (F-19).",
+    applicability: "Every AKS cluster.",
+    exceptions: "None documented.",
+    severityRationale:
+      "High: without RBAC every authenticated identity has broad control over workloads and secrets.",
+    evaluate: booleanRule("enableRBAC", false),
   },
   {
     id: "aks.public_api_server",
-    title: "AKS API server is publicly accessible without IP restrictions",
+    title: "AKS API server is public without authorized IP ranges",
     severity: "medium",
     appliesTo: ["microsoft.containerservice/managedclusters"],
-    description: "The cluster is not private and no authorized IP ranges restrict the API server.",
-    risk: "The Kubernetes API endpoint is reachable from the internet.",
-    remediation: "Configure authorized IP ranges or use a private cluster.",
+    description:
+      "The cluster is explicitly not private and no authorized IP ranges restrict its public API server.",
+    risk: "The Kubernetes API endpoint accepts connections from any address; authentication still applies.",
+    remediation:
+      "Configure authorized IP ranges for the API server, or use a private cluster (authorized ranges cannot be used with private clusters).",
+    sources: [SRC.aksRanges, SRC.aksPrivate, SRC.aksRest],
+    verifiedOn: VERIFIED,
+    evidence:
+      "apiServerAccessProfile.enablePrivateCluster and authorizedIPRanges. A private cluster passes; a non-empty list of valid ranges passes (0.0.0.0/32 means only the load balancer's outbound IP). enablePrivateCluster false with no ranges fails. A missing private flag without ranges, or malformed ranges, is unknown (F-26).",
+    applicability: "Every AKS cluster.",
+    exceptions: "Clusters whose API server must be reachable from changing public addresses.",
+    severityRationale:
+      "Medium: the control plane is exposed to the internet, but requests still need valid credentials.",
     evaluate: (r) => {
       const priv = p(r, "apiServerAccessProfile.enablePrivateCluster");
       const ranges = p(r, "apiServerAccessProfile.authorizedIPRanges");
-      if (priv === true) return { result: "pass" };
-      if (priv === undefined && ranges === undefined) return unknown("apiServerAccessProfile");
-      return Array.isArray(ranges) && ranges.length > 0
-        ? { result: "pass" }
-        : { result: "fail", evidence: { privateCluster: false, authorizedIPRanges: [] } };
+      if (priv === true) return { result: "pass", evidence: { privateCluster: true } };
+      if (Array.isArray(ranges) && ranges.length > 0) {
+        if (!ranges.every(validCidr))
+          return unknownFor(r, "apiServerAccessProfile.authorizedIPRanges", ranges);
+        return { result: "pass", evidence: { authorizedIPRanges: ranges.length } };
+      }
+      if (ranges !== undefined && ranges !== null && !Array.isArray(ranges))
+        return unknownFor(r, "apiServerAccessProfile.authorizedIPRanges", ranges);
+      if (priv === false)
+        return {
+          result: "fail",
+          evidence: {
+            privateCluster: false,
+            authorizedIPRanges: Array.isArray(ranges) ? [] : "not set",
+          },
+        };
+      return unknownFor(r, "apiServerAccessProfile.enablePrivateCluster", priv);
     },
   },
   {
@@ -431,18 +1081,23 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     title: "Container registry admin user is enabled",
     severity: "medium",
     appliesTo: ["microsoft.containerregistry/registries"],
-    description: "The registry's shared admin account is enabled.",
-    risk: "The admin account uses shared credentials with full push/pull rights and no per-user audit trail.",
-    remediation: "Disable the admin user and use Microsoft Entra identities or scoped tokens.",
-    evaluate: (r) => {
-      const v = p(r, "adminUserEnabled");
-      if (v === undefined) return unknown("adminUserEnabled");
-      return v === true ? { result: "fail" } : { result: "pass" };
-    },
+    description: "The registry's admin account is enabled.",
+    risk: "The admin account has full permissions to the registry through shared credentials and is designed for a single user and testing.",
+    remediation:
+      "Disable the admin user in the registry's Access keys settings and use Microsoft Entra identities, service principals or scoped tokens.",
+    sources: [SRC.acrAuth],
+    verifiedOn: VERIFIED,
+    evidence: "adminUserEnabled. true fails, false passes; anything else is unknown (F-19).",
+    applicability: "Every container registry. Disabled by default.",
+    exceptions:
+      "Services that can only authenticate with the admin credentials (Microsoft: enable it only when necessary).",
+    severityRationale:
+      "Medium: shared credentials with push rights can poison images, but they still have to leak first.",
+    evaluate: booleanRule("adminUserEnabled", true),
   },
   {
     id: "monitoring.no_diagnostics",
-    title: "No diagnostic settings on a sensitive resource",
+    title: "Security audit logging is not configured",
     severity: "low",
     appliesTo: [
       "microsoft.keyvault/vaults",
@@ -450,17 +1105,30 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
       "microsoft.network/networksecuritygroups",
     ],
     description:
-      "No diagnostic setting sends this resource's logs to a workspace, storage account or event hub.",
-    risk: "Security investigations lack audit logs (for example Key Vault access events).",
+      "Key vaults: no diagnostic setting sends AuditEvent logs to a destination. Network security groups: no diagnostic setting sends the group's event or rule-counter logs. SQL servers: server-level auditing is disabled.",
+    risk: "Security investigations lack the resource's audit trail.",
     remediation:
-      "Create a diagnostic setting that sends audit and security log categories to Log Analytics.",
-    evaluate: (r) => {
-      const v = p(r, "_cloudledger.diagnosticSettingsCount");
-      if (typeof v !== "number") return unknown("diagnostic settings");
-      return v === 0
-        ? { result: "fail", evidence: { diagnosticSettings: 0 } }
-        : { result: "pass", evidence: { diagnosticSettings: v } };
-    },
+      "Key Vault / NSG: create a diagnostic setting that sends the audit categories (or allLogs) to Log Analytics, a storage account or an event hub. SQL: enable server-level auditing in the server's Auditing settings.",
+    sources: [
+      SRC.kvLogging,
+      SRC.nsgLogging,
+      SRC.diagnosticsRest,
+      SRC.sqlAuditing,
+      SRC.sqlAuditingRest,
+    ],
+    verifiedOn: VERIFIED,
+    evidence:
+      "Key Vault / NSG: the resource's diagnostic settings (GET {resource}/providers/Microsoft.Insights/diagnosticSettings, collected per resource): an enabled log category of the type (AuditEvent; NetworkSecurityGroupEvent or NetworkSecurityGroupRuleCounter) or allLogs with a destination passes; none fails; another category group is unknown. SQL: auditingSettings/default state Enabled passes, Disabled fails. Uncollected evidence is unknown.",
+    applicability:
+      "Key vaults, network security groups and SQL logical servers (server-level auditing covers all databases).",
+    exceptions:
+      "Database-level auditing instead of server-level auditing; logs collected by another tool.",
+    severityRationale:
+      "Low: missing logs do not expose anything themselves; they limit detection and investigation.",
+    evaluate: (r) =>
+      r.providerType.toLowerCase() === "microsoft.sql/servers"
+        ? sqlAuditingOutcome(r)
+        : diagnosticsOutcome(r),
   },
 ];
 
@@ -477,6 +1145,7 @@ export function evaluateResources(
   const ctx: RuleContext = {
     relationships,
     resourcesById: new Map(resources.map((r) => [r.id, r])),
+    resourcesByExternalId: new Map(resources.map((r) => [r.externalId.toLowerCase(), r])),
   };
   const out: Evaluation[] = [];
   for (const resource of resources) {
@@ -645,12 +1314,20 @@ export const POSTURE_KEYS = {
   failed: "posture_failed",
   unknown: "posture_unknown",
   notApplicable: "posture_not_applicable",
+  /**
+   * When the rules were evaluated (epoch ms). Every failing evaluation of that run stamps its
+   * finding's last observation with the same instant, which is how an accepted finding is
+   * matched to a failure of this snapshot (F-102).
+   */
+  evaluatedAt: "posture_evaluated_at",
 } as const;
 
 export function postureStats(
   evaluations: readonly Pick<Evaluation, "rule" | "outcome">[],
+  evaluatedAt?: string,
 ): Record<string, number> {
-  const out = {
+  const out: Record<string, number> = {
+    ...(evaluatedAt ? { [POSTURE_KEYS.evaluatedAt]: Date.parse(evaluatedAt) } : {}),
     [POSTURE_KEYS.weightAssessed]: 0,
     [POSTURE_KEYS.weightFailed]: 0,
     [POSTURE_KEYS.passed]: 0,
@@ -678,34 +1355,65 @@ export function hasPostureStats(stats: Record<string, number> | null | undefined
   return !!stats && typeof stats[POSTURE_KEYS.weightAssessed] === "number";
 }
 
+/** A snapshot's persisted posture totals and the client it belongs to. */
+export interface PostureSnapshot {
+  clientId: string;
+  stats: Record<string, number>;
+}
+
+/** A CloudLedger finding currently accepted as risk or marked false positive. */
+export interface AcceptedFinding {
+  id: string;
+  clientId: string;
+  severity: Severity;
+  lastObservedAt: string;
+}
+
 /**
- * Combines persisted posture totals. `accepted` lists CloudLedger findings that are
- * currently accepted as risk or marked false positive; they count as passed.
+ * Combines persisted posture totals. An accepted (or false-positive) finding counts as passed
+ * only against a failure of the same snapshot: same client, and observed failing by that
+ * evaluation (its last observation is the snapshot's evaluation instant). Stale, unmatched,
+ * duplicate or other-client acceptances change nothing (F-102). Each snapshot is credited at
+ * most its own number of failures.
  */
+export interface CombinedPosture extends PostureScore {
+  /** Accepted / false-positive findings credited as passing (F-102), for provenance. */
+  acceptedCounted: number;
+}
+
 export function combinePosture(
-  stats: readonly Record<string, number>[],
-  accepted: readonly { severity: Severity }[] = [],
-): PostureScore {
+  snapshots: readonly PostureSnapshot[],
+  accepted: readonly AcceptedFinding[] = [],
+): CombinedPosture {
   let wAssessed = 0;
   let wFailed = 0;
   let passed = 0;
   let failed = 0;
   let unknownCount = 0;
   let na = 0;
-  for (const s of stats) {
+  const credited = new Set<string>();
+  for (const { clientId, stats: s } of snapshots) {
     if (!hasPostureStats(s)) continue;
+    let snapFailed = s[POSTURE_KEYS.failed] ?? 0;
+    let snapWFailed = s[POSTURE_KEYS.weightFailed] ?? 0;
+    let snapPassed = s[POSTURE_KEYS.passed] ?? 0;
+    const at = s[POSTURE_KEYS.evaluatedAt];
+    if (typeof at === "number")
+      for (const a of accepted) {
+        if (snapFailed === 0) break;
+        if (credited.has(a.id) || a.clientId !== clientId || Date.parse(a.lastObservedAt) !== at)
+          continue;
+        credited.add(a.id);
+        snapWFailed = Math.max(0, snapWFailed - SEVERITY_WEIGHT[a.severity]);
+        snapFailed--;
+        snapPassed++;
+      }
     wAssessed += s[POSTURE_KEYS.weightAssessed] ?? 0;
-    wFailed += s[POSTURE_KEYS.weightFailed] ?? 0;
-    passed += s[POSTURE_KEYS.passed] ?? 0;
-    failed += s[POSTURE_KEYS.failed] ?? 0;
+    wFailed += snapWFailed;
+    passed += snapPassed;
+    failed += snapFailed;
     unknownCount += s[POSTURE_KEYS.unknown] ?? 0;
     na += s[POSTURE_KEYS.notApplicable] ?? 0;
-  }
-  for (const a of accepted) {
-    if (failed === 0) break;
-    wFailed = Math.max(0, wFailed - SEVERITY_WEIGHT[a.severity]);
-    failed--;
-    passed++;
   }
   const assessed = passed + failed;
   const applicable = assessed + unknownCount;
@@ -718,5 +1426,6 @@ export function combinePosture(
     unknown: unknownCount,
     notApplicable: na,
     coverage: applicable === 0 ? null : assessed / applicable,
+    acceptedCounted: credited.size,
   };
 }

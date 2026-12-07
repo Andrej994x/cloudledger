@@ -20,6 +20,12 @@ export const API_VERSIONS = {
   activityLog: "2015-04-01",
   metrics: "2023-10-01",
   resources: "2021-04-01",
+  /** SQL firewall rules and server auditing (verified 2026-12-07). */
+  sql: "2023-08-01",
+  /** App Service site configuration (`…/config/web`). */
+  web: "2023-12-01",
+  /** Diagnostic settings (the version Microsoft's REST reference documents). */
+  diagnosticSettings: "2021-05-01-preview",
 } as const;
 
 /** A provider listing with explicit completeness (F-12, F-150, F-256). */
@@ -106,6 +112,13 @@ export interface AzureReader {
       aggregation: "Average" | "Total" | "Maximum";
     },
   ): Promise<Map<string, MetricSeries>>;
+  /**
+   * One ARM resource or sub-resource (GET only, through the read-only transport). Used for
+   * configuration evidence Resource Graph does not return (F-15).
+   */
+  armGet<T = Record<string, unknown>>(path: string, apiVersion: string): Promise<T>;
+  /** Every item of an ARM list (all `nextLink` pages); throws unless complete. */
+  armList<T = Record<string, unknown>>(path: string, apiVersion: string): Promise<T[]>;
   readonly requestCount: number;
 }
 
@@ -119,6 +132,11 @@ export const RG_QUERIES = {
 | where type =~ 'microsoft.security/assessments'
 | where tostring(properties.status.code) =~ 'Unhealthy'
 | project id, name, properties`,
+  /** Azure VM backup items (Azure Backup: "Query your backups using Azure Resource Graph"). */
+  backupItems: `recoveryservicesresources
+| where type =~ 'microsoft.recoveryservices/vaults/backupfabrics/protectioncontainers/protecteditems'
+| where tostring(properties.backupManagementType) =~ 'AzureIaasVM'
+| project id, sourceResourceId = tolower(tostring(properties.sourceResourceId)), state = tostring(properties.currentProtectionState)`,
   advisor: `advisorresources
 | where type =~ 'microsoft.advisor/recommendations'
 | project id, name, properties`,
@@ -323,6 +341,17 @@ export class AzureReadClient implements AzureReader {
       throw e;
     }
     return { rows: out, complete: true };
+  }
+
+  async armGet<T = Record<string, unknown>>(path: string, apiVersion: string): Promise<T> {
+    return this.http.request<T>("GET", ArmTransport.url(path, { "api-version": apiVersion }));
+  }
+
+  async armList<T = Record<string, unknown>>(path: string, apiVersion: string): Promise<T[]> {
+    const out: T[] = [];
+    const url = ArmTransport.url(path, { "api-version": apiVersion });
+    for await (const page of this.http.pages<T>(url, "configuration list")) out.push(...page);
+    return out;
   }
 
   async resourceGroupResourceIds(

@@ -26,11 +26,32 @@ issue).
   - any method other than `GET`, except `POST` to the two documented query endpoints
     (`Microsoft.ResourceGraph/resources` and `Microsoft.CostManagement/query`), which are read
     operations.
-- The connection wizard asks only for **Reader** (required) and **Cost Management Reader**
-  (recommended). It explicitly tells the user never to grant Contributor or Owner, so the
-  guarantee also holds independently of CloudLedger's code.
+- The connection wizard asks only for **Reader** (required) and, if cost data stays unavailable
+  with Reader alone, **Cost Management Reader** (optional), disclosing that the latter also
+  grants `Microsoft.Support/*` (support tickets). It never suggests Monitoring Reader or
+  Security Reader, which include non-read actions Reader does not need (F-25; role facts in
+  `src/lib/domain/azure-roles.ts`, sources in
+  [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#what-each-built-in-role-actually-grants-f-25)).
+  It explicitly tells the user never to grant Contributor or Owner, so the guarantee also
+  holds independently of CloudLedger's code.
+- Configuration evidence for the security rules (SQL firewall and auditing, App Service
+  configuration, diagnostic settings, backup items) is read with `GET` through the same
+  transport (`AzureReader.armGet` / `armList`), plus one Resource Graph query
+  (`src/lib/sync/security-evidence.ts`).
 - Tests: `tests/unit/azure-transport.test.ts` (blocked methods, blocked origins, allowed query
-  POSTs).
+  POSTs), `tests/unit/azure-evidence-client.test.ts` (evidence reads are GET-only, at the
+  documented paths and API versions, with complete paging).
+
+### Security posture rules
+
+The 20 CloudLedger checks, their Microsoft sources, evidence, exceptions and severity
+rationale are in [SECURITY_RULES.md](./SECURITY_RULES.md), generated from the rule definitions
+and checked by `tests/unit/domain/security-rule-catalog.test.ts`. Missing or unreadable
+evidence is **unknown**, never pass or fail; a missing value yields a verdict only where
+Microsoft documents what absence means and the resource document is complete. The posture
+score is CloudLedger's own severity-weighted measure — not Microsoft Secure Score — and every
+place that shows it states its method, coverage, unknown and not-applicable counts, unassessed
+connections and evaluation time (F-103).
 
 ## 2. Tenant isolation and authorization
 

@@ -11,6 +11,7 @@ import {
   useBudgetStatuses,
   usePosture,
 } from "@/features/shared/insights";
+import { POSTURE_SHORT, postureProvenance } from "@/features/shared/posture-provenance";
 import { fetchAllResources, truncationNotice, type AllResources } from "@/lib/data/fetch-all";
 import { TruncationNotice } from "@/features/shared/truncation-notice";
 import { useRepoQuery } from "@/lib/data/hooks";
@@ -46,7 +47,8 @@ import {
   type Resource,
 } from "@/lib/domain/types";
 import type { ReportParams } from "./report-types";
-import { overlapNote, savingsSummary } from "@/lib/domain/recommendations";
+import { overlapNote, recommendationOrigin, savingsSummary } from "@/lib/domain/recommendations";
+import { useWorkspace } from "@/lib/data/workspace-context";
 
 /** Rows offered as the CSV download for a report, alongside the printable view. */
 export interface ReportCsv {
@@ -242,7 +244,10 @@ function useExecutive(p: ReportParams): Built | null {
     ]),
     body: (
       <>
-        <Section title="Headline">
+        <Section
+          title="Headline"
+          note={`Security posture: ${postureProvenance(posture.data)} It reflects the latest evaluation, not the report period.`}
+        >
           <Kpis
             items={[
               {
@@ -256,7 +261,7 @@ function useExecutive(p: ReportParams): Built | null {
               {
                 label: "Security posture",
                 value: posture.data?.score != null ? `${posture.data.score}/100` : "Not evaluated",
-                hint: `${d.findings.length} open findings`,
+                hint: `${POSTURE_SHORT} · ${d.findings.length} open findings`,
               },
               {
                 label: "Potential monthly savings",
@@ -551,13 +556,15 @@ function useSecurity(p: ReportParams): Built | null {
     ]),
     body: (
       <>
-        <Section title="Posture">
+        <Section title="Posture" note={postureProvenance(posture.data)}>
           <Kpis
             items={[
               {
                 label: "Posture score",
                 value: posture.data?.score != null ? `${posture.data.score}/100` : "Not evaluated",
-                hint: posture.data?.asOf ? `As of ${formatDate(posture.data.asOf)}` : undefined,
+                hint: posture.data?.asOf
+                  ? `${POSTURE_SHORT} · as of ${formatDate(posture.data.asOf)}`
+                  : POSTURE_SHORT,
               },
               ...SEVERITIES.slice(0, 3).map((s) => ({
                 label: `${titleCase(s)} findings`,
@@ -746,6 +753,7 @@ function useChanges(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- optimization
 function useOptimization(p: ReportParams): Built | null {
+  const { organization } = useWorkspace();
   const q = useRepoQuery(["report", "optimization", p.client], (r) =>
     r.listRecommendations({ clientId: p.client, statuses: ACTIVE_RECOMMENDATION_STATUSES }),
   );
@@ -766,6 +774,7 @@ function useOptimization(p: ReportParams): Built | null {
       { header: "Currency", value: (r) => r.savingsCurrency ?? "" },
       { header: "Confidence", value: (r) => r.confidence },
       { header: "Recommended action", value: (r) => r.recommendedAction },
+      { header: "Source", value: (r) => recommendationOrigin(r, { demo: organization.isDemo }) },
     ]),
     body: (
       <>

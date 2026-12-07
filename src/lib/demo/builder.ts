@@ -67,6 +67,15 @@ export function vmMonthlyPrice(size: string, os: "Linux" | "Windows"): number {
   return os === "Windows" ? Math.round(base * 1.6) : base;
 }
 
+/** `count` diagnostic settings sending `category` to a workspace (collector shape). */
+function auditSettings(count: number, category: string) {
+  return Array.from({ length: count }, (_, i) => ({
+    name: `to-workspace-${i + 1}`,
+    destination: true,
+    logs: [{ category, categoryGroup: null, enabled: true }],
+  }));
+}
+
 export class ResourceGroup {
   readonly specs: DemoResourceSpec[] = [];
 
@@ -173,7 +182,8 @@ export class ResourceGroup {
             destinationPortRange: r.port,
           },
         })),
-        _cloudledger: { diagnosticSettingsCount: 0 },
+        // Collected evidence, same shape as the worker's collectors (F-15): no setting.
+        _cloudledger: { diagnosticSettings: [] },
       },
       { ...opts, service: "Virtual Network" },
     );
@@ -330,7 +340,12 @@ export class ResourceGroup {
         networkProfile: { networkInterfaces: [{ id: nicId }] },
         securityProfile: { securityType: "TrustedLaunch" },
         extended: { instanceView: { powerState: { code: `PowerState/${power}` } } },
-        _cloudledger: { backupProtected: spec.backup ?? false },
+        _cloudledger: {
+          backup: {
+            subscriptions: 1,
+            items: spec.backup ? [{ state: "ProtectionConfigured" }] : [],
+          },
+        },
       },
       {
         identity: spec.identity
@@ -402,6 +417,14 @@ export class ResourceGroup {
           linuxFxVersion: spec.runtime ?? "NODE|20-lts",
           alwaysOn: true,
         },
+        // What the worker collects from …/config/web (Resource Graph omits it, F-15).
+        _cloudledger: {
+          webConfig: {
+            minTlsVersion: spec.minTls ?? "1.2",
+            scmMinTlsVersion: "1.2",
+            ftpsState: spec.ftps ?? "Disabled",
+          },
+        },
       },
       {
         kind: spec.kind ?? "app,linux",
@@ -469,7 +492,7 @@ export class ResourceGroup {
         publicNetworkAccess: spec.publicAccess ?? "Enabled",
         networkAcls: { bypass: "AzureServices", defaultAction: spec.defaultAction, ipRules: [] },
         vaultUri: `https://${name}.vault.azure.net/`,
-        _cloudledger: { diagnosticSettingsCount: spec.diagnostics ?? 1 },
+        _cloudledger: { diagnosticSettings: auditSettings(spec.diagnostics ?? 1, "AuditEvent") },
       },
       { monthlyCost: 2.5, service: "Key Vault", costPattern: "usage", ...opts },
     );
@@ -498,6 +521,10 @@ export class ResourceGroup {
         minimumTlsVersion: spec.minTls ?? "TLS1_2",
         publicNetworkAccess: spec.publicAccess ?? "Enabled",
         networkAcls: { bypass: "AzureServices", defaultAction: spec.defaultAction ?? "Deny" },
+        primaryEndpoints: {
+          blob: `https://${name}.blob.core.windows.net/`,
+          file: `https://${name}.file.core.windows.net/`,
+        },
         isHnsEnabled: spec.hns ?? false,
         accessTier: "Hot",
         encryption: { keySource: "Microsoft.Storage" },
@@ -532,12 +559,16 @@ export class ResourceGroup {
         fullyQualifiedDomainName: `${name}.database.windows.net`,
         minimalTlsVersion: spec.minTls ?? "1.2",
         publicNetworkAccess: spec.publicAccess ?? "Enabled",
-        firewallRules: spec.firewall.map((f) => ({
-          name: f.name,
-          startIpAddress: f.start,
-          endIpAddress: f.end,
-        })),
-        _cloudledger: { diagnosticSettingsCount: spec.diagnostics ?? 1 },
+        _cloudledger: {
+          sqlFirewall: {
+            rules: spec.firewall.map((f) => ({
+              name: f.name,
+              startIpAddress: f.start,
+              endIpAddress: f.end,
+            })),
+          },
+          sqlAuditing: { state: (spec.diagnostics ?? 1) > 0 ? "Enabled" : "Disabled" },
+        },
       },
       { service: "SQL Database", ...opts },
     );

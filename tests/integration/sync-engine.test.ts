@@ -34,6 +34,14 @@ function estateDocs(): ArmResource[] {
 
 class FakeReader implements AzureReader {
   requestCount = 0;
+  async armGet<T>(): Promise<T> {
+    this.requestCount++;
+    return { properties: {} } as T;
+  }
+  async armList<T>(): Promise<T[]> {
+    this.requestCount++;
+    return [];
+  }
   docs = estateDocs();
   costs: CostQueryRow[] = [];
   failAdvisor: AzureApiError | null = null;

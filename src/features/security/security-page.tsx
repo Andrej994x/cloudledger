@@ -61,6 +61,8 @@ import {
   type Severity,
 } from "@/lib/domain/types";
 import { ACTIVE_FINDING_STATUSES, usePosture } from "@/features/shared/insights";
+import { POSTURE_SHORT, postureProvenance } from "@/features/shared/posture-provenance";
+import { RuleBasis } from "@/features/security/rule-basis";
 
 const SOURCE_LABELS: Record<FindingSource, string> = {
   cloudledger: "CloudLedger rule",
@@ -230,8 +232,8 @@ export function SecurityPage() {
           }
           hint={
             p?.asOf
-              ? `As of ${relativeTime(p.asOf)}${p.coverage != null ? ` · ${formatPercent(p.coverage)} coverage` : ""}`
-              : "Weighted by severity; not Microsoft Secure Score"
+              ? `${POSTURE_SHORT} · as of ${relativeTime(p.asOf)}${p.coverage != null ? ` · ${formatPercent(p.coverage)} coverage` : ""}`
+              : POSTURE_SHORT
           }
         />
         <StatTile
@@ -260,6 +262,11 @@ export function SecurityPage() {
           )}
         />
       </div>
+      {p && (
+        <p className="-mt-2 mb-4 text-xs text-muted-foreground" data-testid="posture-provenance">
+          {postureProvenance(p)}
+        </p>
+      )}
       {p && p.missingConnections > 0 && (
         <DataUnavailable
           className="mb-4"
@@ -427,6 +434,7 @@ function FindingSheet({
                   </p>
                 </section>
               )}
+              {f.source === "cloudledger" && <RuleBasis ruleId={f.ruleId} />}
               {Object.keys(f.evidence).length > 0 && (
                 <section>
                   <h3 className="text-sm font-semibold">Evidence</h3>

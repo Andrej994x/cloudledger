@@ -124,11 +124,40 @@ export class ScriptedReader implements AzureReader {
             .map((d) => availability(d)),
         this.healthReason,
       );
+    if (query === RG_QUERIES.backupItems) {
+      if (this.backupItems instanceof Error) throw this.backupItems;
+      return pick(this.backupItems, null);
+    }
     if (query === RG_QUERIES.defender) {
       if (this.defender instanceof Error) throw this.defender;
       return pick(this.defender, this.defenderReason);
     }
     return pick(this.advisor, this.advisorReason);
+  }
+
+  /**
+   * Configuration evidence by lower-cased ARM path (without query): an object or array is
+   * returned, an Error thrown. Unlisted paths answer like an empty configuration.
+   */
+  config = new Map<string, unknown>();
+  /** Backup items Resource Graph returns ({ sourceResourceId, state }), or an Error. */
+  backupItems: unknown[] | Error = [];
+  configCalls: string[] = [];
+
+  async armGet<T>(path: string): Promise<T> {
+    this.requestCount++;
+    this.configCalls.push(path.toLowerCase());
+    const v = this.config.get(path.toLowerCase());
+    if (v instanceof Error) throw v;
+    return (v ?? { properties: {} }) as T;
+  }
+
+  async armList<T>(path: string): Promise<T[]> {
+    this.requestCount++;
+    this.configCalls.push(path.toLowerCase());
+    const v = this.config.get(path.toLowerCase());
+    if (v instanceof Error) throw v;
+    return (v ?? []) as T[];
   }
 
   async resourceGroupResourceIds(_sub: string, group: string) {

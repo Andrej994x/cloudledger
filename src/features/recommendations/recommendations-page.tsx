@@ -50,7 +50,7 @@ import {
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useQueryParam } from "@/lib/data/use-query-param";
-import { useCan, useHref } from "@/lib/data/workspace-context";
+import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import {
   formatCurrency,
   formatDate,
@@ -66,12 +66,13 @@ import {
   type RecommendationStatus,
 } from "@/lib/domain/types";
 import { ACTIVE_RECOMMENDATION_STATUSES } from "@/features/shared/insights";
-import { overlapNote, savingsSummary } from "@/lib/domain/recommendations";
+import { overlapNote, recommendationOrigin, savingsSummary } from "@/lib/domain/recommendations";
 
 const PRIORITY_RANK: Record<Priority, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 
 export function RecommendationsPage() {
   const { clientId } = useScope();
+  const { organization } = useWorkspace();
   const href = useHref();
   const clients = useClientMap();
   const [selectedId, setSelectedId] = useQueryParam("recommendation");
@@ -203,6 +204,10 @@ export function RecommendationsPage() {
               { header: "Currency", value: (x) => x.savingsCurrency },
               { header: "Confidence", value: (x) => x.confidence },
               { header: "Recommended action", value: (x) => x.recommendedAction },
+              {
+                header: "Source",
+                value: (x) => recommendationOrigin(x, { demo: organization.isDemo }),
+              },
             ]}
           />
         }
@@ -324,6 +329,7 @@ function RecommendationSheet({
   onClose: () => void;
 }) {
   const can = useCan();
+  const { organization } = useWorkspace();
   const memberName = useMemberName();
   const { data: members = [] } = useMembers();
   const [status, setStatus] = useState<RecommendationStatus | "">("");
@@ -401,7 +407,7 @@ function RecommendationSheet({
                   <p className="mt-1 text-xs text-muted-foreground">{x.limitations}</p>
                 )}
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Sources: {x.sources.join(", ") || "CloudLedger"}
+                  Source: {recommendationOrigin(x, { demo: organization.isDemo })}
                 </p>
               </section>
               {Object.keys(x.evidence).length > 0 && (

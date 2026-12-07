@@ -35,6 +35,7 @@ import {
 import { useClients, useWorkspaceKey } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
+import { AZURE_ROLES, nonReadDisclosure } from "@/lib/domain/azure-roles";
 import { cn } from "@/lib/utils";
 import { servicePrincipalSchema, type ServicePrincipalInput } from "@/lib/validation/connections";
 import {
@@ -72,16 +73,18 @@ const CONSENT_ERRORS: Record<string, string> = {
 /** Roles the read-only service principal needs, with what each one unlocks. */
 const ROLES = [
   {
-    role: "Reader",
+    role: AZURE_ROLES.reader.role,
     scope: "each subscription",
     unlocks: "Inventory, health, metrics, Advisor, activity log, Defender assessments",
     required: true,
+    note: "Read-only (*/read).",
   },
   {
-    role: "Cost Management Reader",
+    role: AZURE_ROLES.costManagementReader.role,
     scope: "each subscription",
     unlocks: "Daily costs, budgets and anomalies",
     required: false,
+    note: `Only if cost data stays unavailable with Reader alone. ${nonReadDisclosure(AZURE_ROLES.costManagementReader)}`,
   },
 ] as const;
 
@@ -393,11 +396,14 @@ export function ConnectAzureWizard({
                       <td className="py-2 pr-4 font-medium">
                         {r.role}{" "}
                         <Badge variant={r.required ? "default" : "muted"}>
-                          {r.required ? "Required" : "Recommended"}
+                          {r.required ? "Required" : "Optional"}
                         </Badge>
                       </td>
                       <td className="py-2 pr-4">{r.scope}</td>
-                      <td className="py-2">{r.unlocks}</td>
+                      <td className="py-2">
+                        {r.unlocks}
+                        <span className="mt-0.5 block text-xs text-muted-foreground">{r.note}</span>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -406,7 +412,8 @@ export function ConnectAzureWizard({
             <p className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
               Never assign Contributor or Owner. CloudLedger only sends read requests and refuses
               any write operation in code; least-privilege roles make that guarantee independent of
-              CloudLedger.
+              CloudLedger. Monitoring Reader and Security Reader are not needed: Reader already
+              covers metrics and Defender assessments, and both roles include non-read actions.
             </p>
             <div className="flex justify-between">
               <Button type="button" variant="ghost" onClick={() => setStep("details")}>
