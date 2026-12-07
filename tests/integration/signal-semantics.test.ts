@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ArmResource } from "@/lib/cloud/normalization/azure";
 import { runSyncJob } from "@/lib/sync/engine";
-import { admin, createOrg, createTestUser, rawDb } from "./helpers";
+import { admin, createOrg, createTestUser, rawDb, type TestUser } from "./helpers";
 import { advice, assessment, ScriptedReader, setSubscription, TENANT, vm } from "./scripted-reader";
 
 /**
@@ -26,9 +26,11 @@ const advisorRow = (d: ArmResource, n: string, status?: string, category = "High
 describe("B2-W4/W5: provider signal semantics", () => {
   const db = admin();
   let orgId: string;
+  let owner: TestUser;
 
   beforeAll(async () => {
-    orgId = await createOrg(await createTestUser("signals-owner"), "Signals Org");
+    owner = await createTestUser("signals-owner");
+    orgId = await createOrg(owner, "Signals Org");
   });
 
   async function connection() {
@@ -244,6 +246,66 @@ describe("B2-W4/W5: provider signal semantics", () => {
       ["detected", "open", null],
       ["auto_resolved", "resolved", "No longer reported by Defender for Cloud."],
       ["reopened", "open", null],
+    ]);
+  });
+
+  it("rolls a recommendation back with its failed history event, and records it once on retry (F-508)", async () => {
+    const c = await connection();
+    const row = advisorRow(vm("a"), "atomic", "New");
+    c.reader.advisor = [row];
+    const sql = rawDb();
+    const fn = `test_fail_history_${randomUUID().replaceAll("-", "")}`;
+    try {
+      await sql.unsafe(`create function public.${fn}() returns trigger language plpgsql as $$
+        begin
+          if new.client_id = '${c.clientId}' then raise exception 'injected history failure'; end if;
+          return new;
+        end $$`);
+      await sql.unsafe(`create trigger ${fn} before insert on public.recommendation_history
+        for each row execute function public.${fn}()`);
+      const failed = await c.sync();
+      expect(failed.capabilityResults.advisor?.status).toBe("failed");
+      // The state was not saved without its event.
+      expect(await c.recommendation(row.id)).toBeNull();
+    } finally {
+      await sql.unsafe(`drop trigger if exists ${fn} on public.recommendation_history`);
+      await sql.unsafe(`drop function if exists public.${fn}()`);
+      await sql.end();
+    }
+    await c.sync();
+    await c.sync();
+    const rec = (await c.recommendation(row.id))!;
+    expect((await c.history(rec.id)).map((h) => [h.event_type, h.to_status])).toEqual([
+      ["detected", "open"],
+    ]);
+  });
+
+  it("records a user's transition once, with the user as actor (F-509)", async () => {
+    const c = await connection();
+    const row = advisorRow(vm("a"), "user", "New");
+    c.reader.advisor = [row];
+    await c.sync();
+    const rec = (await c.recommendation(row.id))!;
+    const { error } = await owner.client
+      .from("recommendations")
+      .update({ status: "dismissed" })
+      .eq("id", rec.id);
+    expect(error).toBeNull();
+    await c.sync(); // Advisor still lists it as New: the user's dismissal is kept, no event.
+    const { data } = await db
+      .from("recommendation_history")
+      .select("event_type, from_status, to_status, actor_id, note")
+      .eq("recommendation_id", rec.id)
+      .order("created_at");
+    expect(data).toEqual([
+      { event_type: "detected", from_status: null, to_status: "open", actor_id: null, note: null },
+      {
+        event_type: "status_changed",
+        from_status: "open",
+        to_status: "dismissed",
+        actor_id: owner.id,
+        note: null,
+      },
     ]);
   });
 
