@@ -430,35 +430,33 @@ describe("audit log integrity", () => {
     expect(data).toEqual([]);
   });
 
-  it("record_audit_event only accepts allow-listed actions and strips secrets", async () => {
-    const bad = await ownerA.client.rpc("record_audit_event", {
-      p_org: orgA,
-      p_action: "client.deleted",
-      p_target_type: "client",
-      p_target_id: a1.clientId,
+  it("members cannot write audit events directly (F-09)", async () => {
+    // The former caller-chosen event RPC is gone; every event is written by its operation.
+    const forged = await ownerA.client.rpc(
+      "record_audit_event" as never,
+      {
+        p_org: orgA,
+        p_action: "connection.credentials_revoked",
+        p_target_type: "connection",
+        p_target_id: a1.connectionId,
+      } as never,
+    );
+    expect(forged.error).not.toBeNull();
+    const insert = await ownerA.client.from("audit_logs").insert({
+      organization_id: orgA,
+      action: "connection.credentials_revoked",
+      target_type: "connection",
+      target_id: a1.connectionId,
+      actor_label: "forged",
     });
-    expect(bad.error).not.toBeNull();
-    const good = await ownerA.client.rpc("record_audit_event", {
-      p_org: orgA,
-      p_action: "report.exported",
-      p_target_type: "report",
-      p_target_id: "csv",
-      p_metadata: { format: "csv", client_secret: "TEST_ONLY_should_be_removed" },
-    });
-    expect(good.error).toBeNull();
-    const { data } = await ownerA.client
+    expect(insert.error).not.toBeNull();
+    const { count } = await admin()
       .from("audit_logs")
-      .select("metadata")
-      .eq("action", "report.exported")
-      .single();
-    expect(data?.metadata).toEqual({ format: "csv" });
-    const outsider = await ownerB.client.rpc("record_audit_event", {
-      p_org: orgA,
-      p_action: "report.exported",
-      p_target_type: "report",
-      p_target_id: "csv",
-    });
-    expect(outsider.error).not.toBeNull();
+      .select("id", { count: "exact", head: true })
+      .eq("organization_id", orgA)
+      .eq("action", "connection.credentials_revoked")
+      .eq("target_id", a1.connectionId);
+    expect(count).toBe(0);
   });
 });
 

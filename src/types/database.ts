@@ -38,11 +38,11 @@ isOneToOne: false
                   }
                   Relationships: [
                     {
-      foreignKeyName: "budget_alerts_budget_id_fkey"
-      columns: ["budget_id"]
+      foreignKeyName: "budget_alerts_budget_fkey"
+      columns: ["organization_id","budget_id"]
 isOneToOne: false
       referencedRelation: "budgets"
-      referencedColumns: ["id"]
+      referencedColumns: ["organization_id","id"]
     },{
       foreignKeyName: "budget_alerts_organization_id_fkey"
       columns: ["organization_id"]
@@ -642,11 +642,11 @@ isOneToOne: false
       referencedRelation: "clients"
       referencedColumns: ["organization_id","id"]
     },{
-      foreignKeyName: "resource_changes_sync_job_id_fkey"
-      columns: ["sync_job_id"]
+      foreignKeyName: "resource_changes_sync_job_fkey"
+      columns: ["organization_id","sync_job_id"]
 isOneToOne: false
       referencedRelation: "sync_jobs"
-      referencedColumns: ["id"]
+      referencedColumns: ["organization_id","id"]
     }
                   ]
                 },"resource_relationships": {
@@ -816,11 +816,11 @@ isOneToOne: false
                   }
                   Relationships: [
                     {
-      foreignKeyName: "sync_job_events_job_id_fkey"
-      columns: ["job_id"]
+      foreignKeyName: "sync_job_events_job_fkey"
+      columns: ["organization_id","job_id"]
 isOneToOne: false
       referencedRelation: "sync_jobs"
-      referencedColumns: ["id"]
+      referencedColumns: ["organization_id","id"]
     },{
       foreignKeyName: "sync_job_events_organization_id_fkey"
       columns: ["organization_id"]
@@ -912,6 +912,9 @@ isOneToOne: false
         isOneToOne: false
         isSetofReturn: true
       } },
+"complete_consent_connection":
+{ Args: { "p_actor": string,"p_connection_id": string,"p_status_message": string,"p_subscription_count": number,"p_tenant_id": string }; Returns: undefined
+                           },
 "cost_summary":
 { Args: { "p_client"?: string,"p_environment"?: string,"p_from": string,"p_group": string,"p_org": string,"p_project"?: string,"p_provider"?: string,"p_subscription"?: string,"p_to": string }; Returns: {
               "amount": number,"currency": string,"key": string,"label": string,"resource_count": number
@@ -947,9 +950,6 @@ isOneToOne: false
               "auth_tag": string,"ciphertext": string,"connection_id": string,"iv": string,"key_version": number,"revision": number
             }[]
                            },
-"record_audit_event":
-{ Args: { "p_action": string,"p_client"?: string,"p_metadata"?: Json,"p_org": string,"p_target_id": string,"p_target_type": string }; Returns: undefined
-                           },
 "recover_stale_sync_jobs":
 { Args: { "p_stale_seconds"?: number }; Returns: number
                            },
@@ -967,6 +967,9 @@ isOneToOne: false
                            },
 "seed_demo_workspace":
 { Args: { "p_org": string,"p_owner": string,"p_seed": Json }; Returns: undefined
+                           },
+"start_consent_connection":
+{ Args: { "p_application_id": string,"p_client": string,"p_display_name": string }; Returns: string
                            }
           }
           Enums: {

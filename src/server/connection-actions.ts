@@ -262,28 +262,17 @@ export async function startAzureConsent(
   if (!env.AZURE_MULTITENANT_CLIENT_ID || !env.AZURE_MULTITENANT_CLIENT_SECRET)
     return { ok: false, error: "Multi-tenant consent is not configured on this server." };
   const { supabase, user } = await authed("/app/connections/new");
-  const { data: client } = await supabase
-    .from("clients")
-    .select("id, organization_id")
-    .eq("id", parsed.data.clientId)
-    .maybeSingle();
-  if (!client) return { ok: false, error: "Choose a client you can manage.", field: "clientId" };
-  const { data: row, error } = await supabase
-    .from("cloud_connections")
-    .insert({
-      organization_id: client.organization_id,
-      client_id: client.id,
-      provider: "azure",
-      display_name: parsed.data.displayName,
-      auth_method: "multi_tenant_consent",
-      application_id: env.AZURE_MULTITENANT_CLIENT_ID.toLowerCase(),
-      status: "pending",
-      status_message: "Waiting for administrator consent in Microsoft Entra ID.",
-      created_by: user.id,
-    })
-    .select("id")
-    .single();
-  if (error || !row) return { ok: false, error: insertError(error?.code) };
+  // One transaction that re-checks `connections.manage` on the client for the caller.
+  const { data: connectionId, error } = await supabase.rpc("start_consent_connection", {
+    p_client: parsed.data.clientId,
+    p_display_name: parsed.data.displayName,
+    p_application_id: env.AZURE_MULTITENANT_CLIENT_ID,
+  });
+  if (error || !connectionId)
+    return error?.code === "42501" || !error
+      ? { ok: false, error: "Choose a client you can manage.", field: "clientId" }
+      : { ok: false, error: insertError(error.code) };
+  const row = { id: connectionId };
 
   const state = randomBytes(32).toString("base64url");
   const payload: ConsentState = { connectionId: row.id, state, userId: user.id };

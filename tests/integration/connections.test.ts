@@ -70,44 +70,62 @@ describe("connection management authorization", () => {
   });
 
   it("only users with connections.manage can create a pending connection", async () => {
-    const row = (u: TestUser) => ({
+    const start = (u: TestUser, clientId: string) =>
+      u.client.rpc("start_consent_connection", {
+        p_client: clientId,
+        p_display_name: "Wizard test",
+        p_application_id: randomUUID(),
+      });
+    expect((await start(viewer, a.clientId)).error?.code).toBe("42501");
+    expect((await start(restrictedAdmin, b.clientId)).error?.code).toBe("42501");
+    const ok = await start(restrictedAdmin, a.clientId);
+    expect(ok.error).toBeNull();
+    const id = ok.data!;
+    // System columns are set by the database, never by the caller.
+    const { data: created } = await admin()
+      .from("cloud_connections")
+      .select("status, created_by, external_tenant_id, last_validated_at, credential_updated_at")
+      .eq("id", id)
+      .single();
+    expect(created).toEqual({
+      status: "pending",
+      created_by: restrictedAdmin.id,
+      external_tenant_id: null,
+      last_validated_at: null,
+      credential_updated_at: null,
+    });
+    // ... and identity fields cannot be changed afterwards (the tenant is set by the server).
+    const tamper = await restrictedAdmin.client
+      .from("cloud_connections")
+      .update({ external_tenant_id: randomUUID() })
+      .eq("id", id)
+      .select("id");
+    expect(tamper.error).not.toBeNull();
+    await admin().from("cloud_connections").delete().eq("id", id);
+  });
+
+  it("F-271: nobody can insert a connection row directly with forged system columns", async () => {
+    const forged = {
       organization_id: orgId,
       client_id: a.clientId,
       provider: "azure",
-      display_name: "Wizard test",
+      display_name: "Forged",
       auth_method: "service_principal",
       external_tenant_id: randomUUID(),
       application_id: randomUUID(),
       status: "pending",
-      created_by: u.id,
-    });
-    const denied = await viewer.client.from("cloud_connections").insert(row(viewer)).select("id");
-    expect(denied.error).not.toBeNull();
-    const deniedOtherClient = await restrictedAdmin.client
-      .from("cloud_connections")
-      .insert({ ...row(restrictedAdmin), client_id: b.clientId })
-      .select("id");
-    expect(deniedOtherClient.error).not.toBeNull();
-    // Users cannot create a connection that claims to be active or impersonates the creator.
-    const forged = await owner.client
-      .from("cloud_connections")
-      .insert({ ...row(owner), status: "active" })
-      .select("id");
-    expect(forged.error).not.toBeNull();
-    const ok = await restrictedAdmin.client
-      .from("cloud_connections")
-      .insert(row(restrictedAdmin))
-      .select("id")
-      .single();
-    expect(ok.error).toBeNull();
-    // ... and cannot change identity fields afterwards (tenant id is set by the server only).
-    const tamper = await restrictedAdmin.client
-      .from("cloud_connections")
-      .update({ external_tenant_id: randomUUID() })
-      .eq("id", ok.data!.id)
-      .select("id");
-    expect(tamper.error).not.toBeNull();
-    await admin().from("cloud_connections").delete().eq("id", ok.data!.id);
+      status_message: "Validated by Microsoft",
+      last_validated_at: "2000-01-01T00:00:00Z",
+      credential_updated_at: "2000-01-01T00:00:00Z",
+      created_at: "2000-01-01T00:00:00Z",
+    };
+    for (const u of [owner, restrictedAdmin]) {
+      const res = await u.client
+        .from("cloud_connections")
+        .insert({ ...forged, created_by: u.id })
+        .select("id");
+      expect(res.error).not.toBeNull();
+    }
   });
 
   it("users never read stored credentials", async () => {
