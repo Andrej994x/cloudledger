@@ -569,7 +569,7 @@ describe("worker and system functions", () => {
       p_severity: "high",
       p_title: "New high finding",
       p_body: "HTTPS-only disabled",
-      p_link: `/app/security?finding=${a2.findingId}`,
+      p_link: `/security?finding=${a2.findingId}`,
       p_dedupe_key: `finding:${a2.findingId}`,
       p_permission: "security.view",
     };

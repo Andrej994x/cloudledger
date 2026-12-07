@@ -36,7 +36,12 @@ migration. Create `.env.local` from [`.env.example`](../.env.example):
    node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
    ```
 
-3. Keep `EMAIL_TRANSPORT=file` to write invitation emails to `.email-outbox/`.
+3. Keep `EMAIL_TRANSPORT=file` to write invitation and notification emails to
+   `.email-outbox/` (a safe local preview: open the HTML files in a browser). Notification
+   emails are sent by the worker (`pnpm worker`) for categories a member turned email on.
+   `console` logs a redacted one-line summary instead; `none` turns email off (queued
+   notification emails are then dropped as `transport_disabled`, never reported as sent).
+   No paid provider is needed; the production provider is configured at deployment.
 
 `.env.local` is git-ignored. Never commit it, and never put hosted-project keys in it while
 running tests.

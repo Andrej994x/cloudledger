@@ -50,14 +50,37 @@ export function invitationEmail(input: {
   };
 }
 
+const SEVERITY_LABEL: Record<string, string> = {
+  critical: "Critical",
+  high: "High",
+  medium: "Medium",
+  low: "Low",
+  info: "Information",
+};
+
+/**
+ * One notification by email (G-03). Title and body come from the notification; the link is
+ * built by the application from the notification's workspace-relative path.
+ */
 export function notificationEmail(input: {
   title: string;
   body: string | null;
   url: string | null;
+  organizationName?: string;
+  severity?: string;
 }): RenderedEmail {
-  const lines = [input.body ?? "", "Manage which alerts you receive under Notifications."].filter(
-    Boolean,
-  );
+  const severity = input.severity ? SEVERITY_LABEL[input.severity] : undefined;
+  const context = [
+    input.organizationName ? `Organization: ${input.organizationName}` : null,
+    severity ? `Severity: ${severity}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const lines = [
+    context,
+    input.body ?? "",
+    "Manage which alerts you receive by email under Notifications.",
+  ].filter(Boolean);
   return {
     subject: safeSubject(`CloudLedger: ${input.title}`),
     text: `${input.title}\n\n${lines.join("\n\n")}${input.url ? `\n\n${input.url}` : ""}\n`,

@@ -425,7 +425,7 @@ class SyncRun {
         message,
         `sync-failed:${this.job.id}`,
         "connections.view",
-        "/app/connections",
+        "/connections",
       );
     await this.log("info", `Sync finished: ${status}`);
     return { status, capabilityResults: this.results, stats: this.stats, errorSummary: message };
@@ -441,7 +441,7 @@ class SyncRun {
         message,
         `sync-failed:${this.job.id}`,
         "connections.view",
-        "/app/connections",
+        "/connections",
       ).catch(() => {});
     return {
       status: "failed",
@@ -1121,7 +1121,7 @@ class SyncRun {
         "Azure Resource Health reports the resource as unavailable.",
         `health:${r.id}:${this.today}`,
         "monitoring.view",
-        `/app/inventory/${r.id}`,
+        `/inventory/${r.id}`,
       );
     this.stats.health_signals = this.healthByResource.size;
     this.stats.health_without_signal = expectedWithoutSignal;
@@ -1368,7 +1368,7 @@ class SyncRun {
           f.resource ? `Detected on ${f.resource}.` : null,
           `finding:${f.id}`,
           "security.view",
-          "/app/security",
+          "/security",
         );
     }
 
@@ -2245,7 +2245,7 @@ class SyncRun {
             `Spent ${Math.round(spend.spent ?? 0)} ${b.currency} of ${b.amount} ${b.currency} this period.`,
             `budget:${b.id}:${spend.start}:${t}`,
             "costs.view",
-            "/app/budgets",
+            "/budgets",
             b.clientId,
           );
       }
@@ -2288,7 +2288,7 @@ class SyncRun {
           `${Math.round(a.actual)} ${currency} vs about ${Math.round(a.expected)} ${currency} expected.`,
           `anomaly:${this.job.client_id}:${a.date}:${currency}`,
           "costs.view",
-          "/app/costs",
+          "/costs",
         );
     }
   }
