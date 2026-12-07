@@ -100,7 +100,10 @@ describe("N-01: one Azure estate under two clients of one organization", () => {
   const rows = async (
     table: "security_findings" | "recommendations" | "health_events",
     clientId: string,
-  ) => (await db.from(table).select("id, client_id").eq("client_id", clientId)).data!;
+  ) =>
+    // Ordered: without ORDER BY Postgres may return the same rows in another order once the
+    // plan changes as the tables grow, which made this comparison flaky in CI (N-04).
+    (await db.from(table).select("id, client_id").eq("client_id", clientId).order("id")).data!;
 
   it("keeps each client's findings, recommendations and health events", async () => {
     const a = await client(`Client A ${randomUUID().slice(0, 6)}`);
