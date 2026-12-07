@@ -1069,7 +1069,7 @@ class SyncRun {
       must(
         await this.db
           .from("health_events")
-          .upsert(part, { onConflict: "organization_id,source,external_id" }),
+          .upsert(part, { onConflict: "organization_id,client_id,source,external_id" }),
         "Saving health events failed",
       );
     // Events are resolved only by a current "available" signal, never by absence.

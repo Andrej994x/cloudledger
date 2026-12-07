@@ -12,8 +12,9 @@ import { addDays, toISODate } from "@/lib/domain/dates";
 
 /**
  * Scripted Azure reader and ARM fixtures shared by the sync integration tests (B2-W1, B2-W2).
- * Each test points the fixtures at its own subscription id with `setSubscription`, because
- * findings are unique per organization (tracker N-01).
+ * Each test points the fixtures at its own subscription id with `setSubscription`, so tests
+ * sharing an organization do not observe each other's rows. (Findings were unique per
+ * organization until N-01; `client-scoped-dedupe.test.ts` covers one estate in two clients.)
  */
 
 export const TENANT = "abcdef01-2345-4678-9abc-def012345678";
