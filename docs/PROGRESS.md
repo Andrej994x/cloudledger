@@ -12,7 +12,7 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 | M4 Intelligence       | Costs, budgets, security, monitoring, changes, recommendations, governance | Complete                                                                                                                        |
 | M5 Management         | Dashboard, reports, notifications, audit, settings, onboarding, auth demo  | Complete (notification emails via the worker and the local transport, G-03; production email provider configured at deployment) |
 | M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | Complete                                                                                                                        |
-| M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Complete except automated accessibility and load testing                                                                        |
+| M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Complete except automated accessibility (F-16), page-by-page visual review (G-08) and load testing (F-530)                      |
 
 ## Current state (2026-12-04)
 
@@ -21,8 +21,13 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   (#3); Azure read-only provider, credential vault, sync engine and worker (#4); connection
   wizard and credential lifecycle (#5); landing page, SEO, screenshots (#6); E2E coverage and
   responsive fixes (#7); V1.0 documentation set (#8); subscription selection (#9).
-- **Test totals:** 216 unit, 14 component, 8 pgTAP, 115 integration, 16 E2E — all passing
-  locally and in CI.
+- **Test totals (2026-12-08):** 628 unit, 24 component, 127 pgTAP assertions, 260
+  integration and 28 E2E, all passing locally and in CI. See [TESTING.md](./TESTING.md).
+- **Independent audit and remediation (2026-12):** the audit's findings and gaps are tracked
+  with their evidence in
+  [remediation/REMEDIATION_PROGRESS.md](./remediation/REMEDIATION_PROGRESS.md). Fixes await
+  independent verification. CloudLedger is **not** production-ready until that verification
+  and live Azure validation are done.
 - **Evidence:** [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).
 - **Next:** live Azure validation with a
   dedicated test tenant (requires credentials and approval); see
