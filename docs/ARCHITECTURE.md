@@ -14,7 +14,7 @@ flowchart LR
   subgraph Next["Next.js server"]
     Pages["App Router pages<br/>/ · /demo · /app · auth"]
     Actions["Server Actions<br/>src/server/*"]
-    Routes["Route handlers<br/>/api/health · /api/invitations · /api/azure/consent/callback"]
+    Routes["Route handlers<br/>/api/health · /api/invitations · /api/azure/consent/signin · /api/azure/consent/callback"]
     Proxy["proxy.ts<br/>session refresh + auth redirects"]
   end
   subgraph Supabase

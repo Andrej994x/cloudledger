@@ -126,11 +126,23 @@ sequenceDiagram
   headers onto every response it builds itself, including redirects.
 - **Revocation:** _Revoke credential_ deletes the ciphertext and disables the connection;
   _Replace secret_ verifies the new secret against Azure before storing it.
-- **Multi-tenant consent:** the CloudLedger operator's own application credentials
-  (`AZURE_MULTITENANT_*`) are server-only environment variables. The consent `state` is a
-  random value stored in an `HttpOnly`, `SameSite=Lax` cookie scoped to the callback path and
-  compared in constant time; the callback also checks that the same user is still signed in
-  and may manage the connection.
+- **Multi-tenant consent (F-155):** the CloudLedger operator's own application credentials
+  (`AZURE_MULTITENANT_*`) are server-only environment variables. The admin-consent response's
+  `tenant`/`admin_consent` values are unsigned and are never trusted
+  ([Microsoft](https://learn.microsoft.com/en-us/entra/identity-platform/v2-admin-consent)).
+  Instead a one-time server-side transaction (`private.azure_consent_transactions`; only
+  SHA-256 hashes of the `state` and `nonce` are stored; 15 minutes; bound to the CloudLedger
+  user) drives: (1) Microsoft sign-in with the authorization-code flow + PKCE (S256) — the
+  server redeems the code and validates the ID token with `jose` (RS256 signature from
+  Microsoft's `/discovery/v2.0/keys`, issuer `https://login.microsoftonline.com/{tid}/v2.0`,
+  audience, nonce, `exp`/`nbf`), refuses personal accounts, and reads with the user's own
+  delegated token the subscriptions they can see in `tid`; (2) admin consent for that tenant
+  only; (3) binding in one database transaction that consumes the request, re-checks
+  `connections.manage`, takes the tenant from the transaction and requires every subscription
+  the shared application can read to be readable by the verifying user. The `state` cookie is
+  `HttpOnly`, `SameSite=Lax`, path-scoped and compared in constant time; it also carries the
+  PKCE verifier. Unverified consent connections are never synchronized (worker guard on
+  `consent_verified_at`). The delegated token and the ID token are used in memory only.
 - Tests: `tests/unit/encryption.test.ts` (round trip, tampering, wrong AAD, unknown key
   version, rotation), `tests/integration/connections.test.ts`, pgTAP grant checks.
 
@@ -178,6 +190,11 @@ See [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md). Security-relevant items:
   static strings without extglob or POSIX classes). `tests/unit/dependency-boundaries.test.ts`
   enforces this boundary and fails on any Next upgrade until the bundled versions are
   re-checked. Do not expose the development server beyond localhost.
+- **Consent scope after connection (F-155 residual):** the verifying user's subscription
+  access is checked at connection time only. Reader access that the client tenant's
+  administrators later grant to the shared multi-tenant application is synchronized for every
+  CloudLedger client bound to that tenant without a new approval. The live two-tenant
+  validation (V-EXT-2) has not been performed; F-155 is not independently verified.
 
 ## 7. Security review log
 
@@ -185,16 +202,16 @@ See [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md). Security-relevant items:
 
 Scope: every privileged code path and every boundary between users, tenants and Azure.
 
-| Area reviewed                                                                                              | Result                                                                                                                                                            |
-| ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Admin (secret-key) client call sites (consent callback, connection actions, demo workspace, vault, worker) | Each runs only after a database authorization check (`can_manage_connection`, RLS-checked insert, demo ownership) and filters by the verified IDs                 |
-| Server Actions (`src/server/*.ts`)                                                                         | All authenticate (`authed()` / `requireUser()`), validate input with Zod and rely on RLS or explicit permission RPCs                                              |
-| Route handlers (`/api/invitations`, `/api/azure/consent/callback`, `/api/health`, `/auth/callback`)        | Authenticated where needed; rate-limited invitations; constant-time consent state check; `safeNext()` on redirects; health returns no internals                   |
-| Credential flow                                                                                            | Secret never logged (verified in dev server logs with `logging.serverFunctions: false`), never returned, never echoed in errors (`tests/unit/azure-auth.test.ts`) |
-| Email                                                                                                      | Console transport logs only a redacted recipient and subject; invitation tokens appear only in the email body                                                     |
-| Public demo                                                                                                | No Supabase client and no authenticated requests (`tests/e2e/demo.spec.ts`)                                                                                       |
-| Database                                                                                                   | pgTAP invariants and 36 RLS tests pass; no `anon` privileges; `private` unreachable                                                                               |
-| Repository hygiene                                                                                         | Gitleaks over full history clean in CI; `.env*` ignored except `.env.example`                                                                                     |
+| Area reviewed                                                                                                | Result                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Admin (secret-key) client call sites (consent callback, connection actions, demo workspace, vault, worker)   | Each runs only after a database authorization check (`can_manage_connection`, RLS-checked insert, demo ownership) and filters by the verified IDs                 |
+| Server Actions (`src/server/*.ts`)                                                                           | All authenticate (`authed()` / `requireUser()`), validate input with Zod and rely on RLS or explicit permission RPCs                                              |
+| Route handlers (`/api/invitations`, `/api/azure/consent/{signin,callback}`, `/api/health`, `/auth/callback`) | Authenticated where needed; rate-limited invitations; constant-time consent state check; `safeNext()` on redirects; health returns no internals                   |
+| Credential flow                                                                                              | Secret never logged (verified in dev server logs with `logging.serverFunctions: false`), never returned, never echoed in errors (`tests/unit/azure-auth.test.ts`) |
+| Email                                                                                                        | Console transport logs only a redacted recipient and subject; invitation tokens appear only in the email body                                                     |
+| Public demo                                                                                                  | No Supabase client and no authenticated requests (`tests/e2e/demo.spec.ts`)                                                                                       |
+| Database                                                                                                     | pgTAP invariants and 36 RLS tests pass; no `anon` privileges; `private` unreachable                                                                               |
+| Repository hygiene                                                                                           | Gitleaks over full history clean in CI; `.env*` ignored except `.env.example`                                                                                     |
 
 Fixes made during the V1.0 work and covered by regression tests:
 

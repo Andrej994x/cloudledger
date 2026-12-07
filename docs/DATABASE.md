@@ -7,20 +7,21 @@ it is stale.
 
 ## Migrations
 
-| Migration                                         | Contents                                                                                                                                                                |
-| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `20261204000100_foundation.sql`                   | Profiles, organizations, members, clients, client members, invitations; permission matrix; RLS helpers; audit triggers                                                  |
-| `20261204000200_cloud_and_estate.sql`             | Connections, encrypted credentials, subscriptions, sync jobs/events, environments, projects, classification, resources, relationships, changes, activity                |
-| `20261204000300_intelligence.sql`                 | Costs, budgets and alerts, security findings, recommendations, metrics, health events, governance policies                                                              |
-| `20261204000400_management.sql`                   | Notifications, preferences, audit log, reports, rate limits, invitations acceptance, retention, cost summary RPC                                                        |
-| `20261204000500_invitation_token_privacy.sql`     | Hides invitation token hashes from clients (column-level grants)                                                                                                        |
-| `20261204000600_connection_management.sql`        | `can_manage_connection()` for the connection wizard and credential lifecycle                                                                                            |
-| `20261204000700_clients_select_policy.sql`        | Fixes client creation through PostgREST (`INSERT … RETURNING` applies the SELECT policy)                                                                                |
-| `20261204000800_subscription_selection_audit.sql` | Audits including or excluding a subscription (`connection.subscriptions_selected`), written by a trigger                                                                |
-| `20261207000100_sync_job_fencing.sql`             | Remediation B1-W1: sync job claim generations and lease fencing on every sync-written table                                                                             |
-| `20261207000200_credential_lifecycle.sql`         | Remediation B1-W2: transactional, re-authorized credential creation, replacement, revocation and rotation; single-call demo seeding                                     |
-| `20261207000300_tenant_isolation.sql`             | Remediation B1-W3: membership-bound views and preferences, tenant-consistent budgets and child rows, server-derived attribution, consent connection functions           |
-| `20261207000400_org_admin.sql`                    | Remediation B1-W4: per-organization serialization of owner changes, validated organization settings, per-tenant maintenance isolation, rate-limited invitation failures |
+| Migration                                         | Contents                                                                                                                                                                       |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `20261204000100_foundation.sql`                   | Profiles, organizations, members, clients, client members, invitations; permission matrix; RLS helpers; audit triggers                                                         |
+| `20261204000200_cloud_and_estate.sql`             | Connections, encrypted credentials, subscriptions, sync jobs/events, environments, projects, classification, resources, relationships, changes, activity                       |
+| `20261204000300_intelligence.sql`                 | Costs, budgets and alerts, security findings, recommendations, metrics, health events, governance policies                                                                     |
+| `20261204000400_management.sql`                   | Notifications, preferences, audit log, reports, rate limits, invitations acceptance, retention, cost summary RPC                                                               |
+| `20261204000500_invitation_token_privacy.sql`     | Hides invitation token hashes from clients (column-level grants)                                                                                                               |
+| `20261204000600_connection_management.sql`        | `can_manage_connection()` for the connection wizard and credential lifecycle                                                                                                   |
+| `20261204000700_clients_select_policy.sql`        | Fixes client creation through PostgREST (`INSERT … RETURNING` applies the SELECT policy)                                                                                       |
+| `20261204000800_subscription_selection_audit.sql` | Audits including or excluding a subscription (`connection.subscriptions_selected`), written by a trigger                                                                       |
+| `20261207000100_sync_job_fencing.sql`             | Remediation B1-W1: sync job claim generations and lease fencing on every sync-written table                                                                                    |
+| `20261207000200_credential_lifecycle.sql`         | Remediation B1-W2: transactional, re-authorized credential creation, replacement, revocation and rotation; single-call demo seeding                                            |
+| `20261207000300_tenant_isolation.sql`             | Remediation B1-W3: membership-bound views and preferences, tenant-consistent budgets and child rows, server-derived attribution, consent connection functions                  |
+| `20261207000400_org_admin.sql`                    | Remediation B1-W4: per-organization serialization of owner changes, validated organization settings, per-tenant maintenance isolation, rate-limited invitation failures        |
+| `20261207000500_consent_binding.sql`              | Remediation B1-W8 (F-155): one-time consent transactions, tenant bound only from a verified Microsoft identity, `consent_verified_at`, unverified consent connections disabled |
 
 ## Tenancy model
 
@@ -68,17 +69,17 @@ permission)` and `private.accessible_client_ids(permission)`, all `security defi
 
 ## Tables by area
 
-| Area         | Tables                                                                                                  |
-| ------------ | ------------------------------------------------------------------------------------------------------- |
-| Identity     | `profiles` (1:1 with `auth.users`, created by trigger)                                                  |
-| Tenancy      | `organizations`, `organization_members`, `clients`, `client_members`, `organization_invitations`        |
-| Connections  | `cloud_connections`, `private.cloud_credentials`, `cloud_subscriptions`, `sync_jobs`, `sync_job_events` |
-| Estate       | `resources`, `resource_relationships`, `resource_changes`, `provider_activity_events`, `saved_views`    |
-| Organization | `projects`, `environments`, `classification_rules`                                                      |
-| FinOps       | `cost_records`, `budgets`, `budget_alerts`                                                              |
-| Security     | `security_findings`, `security_finding_history`                                                         |
-| Operations   | `metric_records`, `health_events`, `recommendations`, `recommendation_history`, `governance_policies`   |
-| Management   | `notifications`, `notification_preferences`, `audit_logs`, `reports`, `private.rate_limits`             |
+| Area         | Tables                                                                                                                                        |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity     | `profiles` (1:1 with `auth.users`, created by trigger)                                                                                        |
+| Tenancy      | `organizations`, `organization_members`, `clients`, `client_members`, `organization_invitations`                                              |
+| Connections  | `cloud_connections`, `private.cloud_credentials`, `private.azure_consent_transactions`, `cloud_subscriptions`, `sync_jobs`, `sync_job_events` |
+| Estate       | `resources`, `resource_relationships`, `resource_changes`, `provider_activity_events`, `saved_views`                                          |
+| Organization | `projects`, `environments`, `classification_rules`                                                                                            |
+| FinOps       | `cost_records`, `budgets`, `budget_alerts`                                                                                                    |
+| Security     | `security_findings`, `security_finding_history`                                                                                               |
+| Operations   | `metric_records`, `health_events`, `recommendations`, `recommendation_history`, `governance_policies`                                         |
+| Management   | `notifications`, `notification_preferences`, `audit_logs`, `reports`, `private.rate_limits`                                                   |
 
 Notable constraints:
 
@@ -105,7 +106,8 @@ Notable constraints:
 | `create_service_principal_connection`, `replace_connection_credential`, `revoke_connection_access`, `can_create_connection` | authenticated | Credential changes; permission re-checked in the same transaction                                                                                                                                                   |
 | `get_connection_credential`, `list_credentials_for_rotation`, `rotate_connection_credential` (compare-and-swap)             | service_role  | Credential vault                                                                                                                                                                                                    |
 | `seed_demo_workspace`                                                                                                       | service_role  | Writes a demo workspace's synthetic estate in one transaction                                                                                                                                                       |
-| `complete_consent_connection`                                                                                               | service_role  | Binds a server-verified tenant; re-checks the acting user's permission in the same transaction                                                                                                                      |
+| `azure_consent_begin`, `azure_consent_lookup`, `azure_consent_verified`                                                     | service_role  | One-time consent transaction (F-155): open, look up by state hash for the same user, record the verified identity                                                                                                   |
+| `complete_consent_connection`                                                                                               | service_role  | Consumes the verified F-155 transaction, binds its tenant, checks subscription scope; re-checks the acting user's permission                                                                                        |
 
 ## Retention
 
