@@ -87,20 +87,21 @@ Notable constraints:
 
 ## Database functions (RPC)
 
-| Function                                                                                                                    | Caller        | Purpose                                                            |
-| --------------------------------------------------------------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------ |
-| `create_organization`                                                                                                       | authenticated | Creates an organization and its owner membership atomically        |
-| `accept_invitation`                                                                                                         | authenticated | Validates token hash, expiry, single use and matching email        |
-| `current_permissions`                                                                                                       | authenticated | The caller's permissions in an organization                        |
-| `can_manage_connection`                                                                                                     | authenticated | Authorization check used before admin-client credential operations |
-| `request_sync`                                                                                                              | authenticated | Queues a sync (`sync.trigger`), de-duplicating queued/running jobs |
-| `cost_summary`, `inventory_facets`                                                                                          | authenticated | Aggregations evaluated under the caller's RLS                      |
-| `apply_classification`                                                                                                      | authenticated | Re-applies classification rules (`classification.manage`)          |
-| `record_audit_event`, `create_notification`, `check_rate_limit`                                                             | authenticated | Audit, notifications and rate limiting with server-side checks     |
-| `claim_sync_job`, `recover_stale_sync_jobs`, `enqueue_scheduled_syncs`, `apply_retention`                                   | service_role  | Worker queue and maintenance                                       |
-| `create_service_principal_connection`, `replace_connection_credential`, `revoke_connection_access`, `can_create_connection` | authenticated | Credential changes; permission re-checked in the same transaction  |
-| `get_connection_credential`, `list_credentials_for_rotation`, `rotate_connection_credential` (compare-and-swap)             | service_role  | Credential vault                                                   |
-| `seed_demo_workspace`                                                                                                       | service_role  | Writes a demo workspace's synthetic estate in one transaction      |
+| Function                                                                                                                    | Caller        | Purpose                                                                                        |
+| --------------------------------------------------------------------------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------- |
+| `create_organization`                                                                                                       | authenticated | Creates an organization and its owner membership atomically                                    |
+| `accept_invitation`                                                                                                         | authenticated | Validates token hash, expiry, single use and matching email                                    |
+| `current_permissions`                                                                                                       | authenticated | The caller's permissions in an organization                                                    |
+| `can_manage_connection`                                                                                                     | authenticated | Authorization check used before admin-client credential operations                             |
+| `request_sync`                                                                                                              | authenticated | Queues a sync (`sync.trigger`), de-duplicating queued/running jobs                             |
+| `cost_summary`, `inventory_facets`                                                                                          | authenticated | Aggregations evaluated under the caller's RLS                                                  |
+| `apply_classification`                                                                                                      | authenticated | Re-applies classification rules (`classification.manage`)                                      |
+| `create_notification`, `check_rate_limit`, `start_consent_connection`                                                       | authenticated | Audit, notifications and rate limiting with server-side checks                                 |
+| `claim_sync_job`, `recover_stale_sync_jobs`, `enqueue_scheduled_syncs`, `apply_retention`                                   | service_role  | Worker queue and maintenance                                                                   |
+| `create_service_principal_connection`, `replace_connection_credential`, `revoke_connection_access`, `can_create_connection` | authenticated | Credential changes; permission re-checked in the same transaction                              |
+| `get_connection_credential`, `list_credentials_for_rotation`, `rotate_connection_credential` (compare-and-swap)             | service_role  | Credential vault                                                                               |
+| `seed_demo_workspace`                                                                                                       | service_role  | Writes a demo workspace's synthetic estate in one transaction                                  |
+| `complete_consent_connection`                                                                                               | service_role  | Binds a server-verified tenant; re-checks the acting user's permission in the same transaction |
 
 ## Retention
 

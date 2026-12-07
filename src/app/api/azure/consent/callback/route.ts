@@ -51,50 +51,31 @@ export async function GET(request: NextRequest) {
     return to("/app/connections/new?consent=unconfigured");
   }
 
-  const admin = createAdminClient();
-  const { data: updated, error } = await admin
-    .from("cloud_connections")
-    .update({ external_tenant_id: tenant.toLowerCase() })
-    .eq("id", saved.connectionId)
-    .eq("auth_method", "multi_tenant_consent")
-    .eq("status", "pending")
-    .is("external_tenant_id", null)
-    .select("id, organization_id, client_id");
-  if (error || !updated?.length) {
-    await discard();
-    return to(`/app/connections/new?consent=${error?.code === "23505" ? "duplicate" : "invalid"}`);
-  }
-  const conn = updated[0]!;
-
   const access = await checkAzureAccess({
     tenantId: tenant,
     clientId: env.AZURE_MULTITENANT_CLIENT_ID,
     clientSecret: env.AZURE_MULTITENANT_CLIENT_SECRET,
   });
   const ready = access.ok && access.subscriptions.length > 0;
-  await admin
-    .from("cloud_connections")
-    .update({
-      status_message: ready
-        ? null
-        : access.ok
-          ? "Consent granted. Assign the CloudLedger application the Reader role on the subscriptions to monitor, then select Sync now."
-          : access.message,
-      last_validated_at: new Date().toISOString(),
-    })
-    .eq("id", conn.id)
-    .eq("organization_id", conn.organization_id);
-  await supabase.rpc("record_audit_event", {
-    p_org: conn.organization_id,
-    p_action: "connection.validated",
-    p_target_type: "connection",
-    p_target_id: conn.id,
-    p_client: conn.client_id,
-    p_metadata: {
-      auth_method: "multi_tenant_consent",
-      subscriptions: access.ok ? access.subscriptions.length : 0,
-    },
+  // One transaction: re-checks that this user may still manage the connection, binds the
+  // tenant, records the validation and its audit event (attributed to the user).
+  const { error } = await createAdminClient().rpc("complete_consent_connection", {
+    p_connection_id: saved.connectionId,
+    p_actor: user.id,
+    p_tenant_id: tenant,
+    // null clears the message (the generated type does not model nullable arguments).
+    p_status_message: (ready
+      ? null
+      : access.ok
+        ? "Consent granted. Assign the CloudLedger application the Reader role on the subscriptions to monitor, then select Sync now."
+        : access.message) as string,
+    p_subscription_count: access.ok ? access.subscriptions.length : 0,
   });
+  if (error) {
+    await discard();
+    return to(`/app/connections/new?consent=${error.code === "23505" ? "duplicate" : "invalid"}`);
+  }
+  const conn = { id: saved.connectionId };
   if (ready) await supabase.rpc("request_sync", { p_connection_id: conn.id, p_kind: "full" });
   return to(`/app/connections?connection=${conn.id}${ready ? "&connected=1" : ""}`);
 }
