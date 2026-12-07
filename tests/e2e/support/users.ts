@@ -31,3 +31,34 @@ export async function createConfirmedUser(label: string) {
   if (error) throw error;
   return { email, password: E2E_PASSWORD };
 }
+
+/** A confirmed user who owns a fresh (empty) organization, created through the user's own session. */
+export async function createUserWithOrganization(label: string) {
+  const user = await createConfirmedUser(label);
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  if (!key) throw new Error("Start local Supabase and create .env.local first.");
+  const client = createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { error: signInError } = await client.auth.signInWithPassword(user);
+  if (signInError) throw signInError;
+  const { data: organizationId, error } = await client.rpc("create_organization", {
+    p_name: `E2E ${label}`,
+    p_type: "msp",
+    p_is_demo: false,
+  });
+  if (error) throw error;
+  return { ...user, organizationId: organizationId as string };
+}
+
+/** Audit events of one organization (read with the local admin API). */
+export async function auditEvents(organizationId: string, action: string) {
+  const { data, error } = await admin()
+    .from("audit_logs")
+    .select("action, metadata, actor_id")
+    .eq("organization_id", organizationId)
+    .eq("action", action);
+  if (error) throw error;
+  return data ?? [];
+}

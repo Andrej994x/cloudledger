@@ -3,12 +3,13 @@
 import { ArrowLeft, Download, FileBarChart, Printer } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { downloadText } from "@/components/shared/filters";
 import { FormField } from "@/components/shared/form-field";
 import { Logo } from "@/components/shared/logo";
 import { PageHeader } from "@/components/shared/page-header";
-import { EmptyState } from "@/components/shared/states";
+import { EmptyState, LoadingBlock } from "@/components/shared/states";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -20,9 +21,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { DataTable } from "@/components/shared/data-table";
-import { useClientMap, useClients, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
+import { useClientMap, useClients, useRepoQuery, useWorkspaceKey } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
-import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
+import { useCan, useHref, useRepository, useWorkspace } from "@/lib/data/workspace-context";
 import { csvFilename, toCsv } from "@/lib/domain/csv";
 import { RANGE_PRESET_LABELS, rangeFromPreset, type RangePreset } from "@/lib/domain/dates";
 import { formatDate } from "@/lib/domain/format";
@@ -37,6 +38,65 @@ import {
 
 const ALL = "__all__";
 
+type ReportFormat = "html" | "csv" | "pdf";
+
+/**
+ * Records a report generation in the report history and, through its trigger, the audit log
+ * (F-403). Recording is a precondition, not best effort: callers only show, download or print
+ * a report after `record` resolved.
+ */
+function useReportRecorder() {
+  const repo = useRepository();
+  const qc = useQueryClient();
+  const ns = useWorkspaceKey();
+  return useCallback(
+    async (p: ReportParams, format: ReportFormat) => {
+      await repo.recordReport({
+        clientId: p.client,
+        reportType: p.type,
+        dateFrom: p.from,
+        dateTo: p.to,
+        format,
+      });
+      await qc.invalidateQueries({ queryKey: [...ns, "reports"] });
+    },
+    [repo, qc, ns],
+  );
+}
+
+/**
+ * Records the HTML view of a report once per opened link (also for direct and history links)
+ * and reports whether the report may be shown.
+ */
+function useRecordedView(p: ReportParams | null) {
+  const record = useReportRecorder();
+  const key = p ? reportQueryString(p) : null;
+  const [result, setResult] = useState<{ key: string; ok: boolean } | null>(null);
+  const [attemptNo, setAttemptNo] = useState(0);
+  const started = useRef<string | null>(null);
+  const type = p?.type;
+  const client = p?.client ?? null;
+  const from = p?.from;
+  const to = p?.to;
+  useEffect(() => {
+    if (!key || !type || !from || !to) return;
+    const attemptKey = `${key}#${attemptNo}`;
+    if (started.current === attemptKey) return; // Strict Mode re-runs effects once.
+    started.current = attemptKey;
+    record({ type, client, from, to }, "html").then(
+      () => setResult({ key: attemptKey, ok: true }),
+      () => setResult({ key: attemptKey, ok: false }),
+    );
+  }, [key, attemptNo, record, type, client, from, to]);
+  const current = key ? `${key}#${attemptNo}` : null;
+  const status: "pending" | "recorded" | "failed" =
+    !result || result.key !== current ? "pending" : result.ok ? "recorded" : "failed";
+  return { status, retry: () => setAttemptNo((n) => n + 1) };
+}
+
+const NOT_RECORDED =
+  "CloudLedger records every generated report in the audit log. Recording this one failed, so it was not created. Check your connection and permissions, then try again.";
+
 export function ReportsPage() {
   const can = useCan();
   const href = useHref();
@@ -50,15 +110,6 @@ export function ReportsPage() {
   const [custom, setCustom] = useState(() => rangeFromPreset("30d"));
   const [error, setError] = useState<string | null>(null);
   const history = useRepoQuery(["reports"], (r) => r.listReports());
-  const record = useRepoMutation((r, p: ReportParams) =>
-    r.recordReport({
-      clientId: p.client,
-      reportType: p.type,
-      dateFrom: p.from,
-      dateTo: p.to,
-      format: "html",
-    }),
-  );
   const available = (Object.keys(REPORT_TYPES) as ReportType[]).filter((t) =>
     can(REPORT_TYPES[t].permission),
   );
@@ -75,8 +126,7 @@ export function ReportsPage() {
       return;
     }
     setError(null);
-    // Recording is best-effort history; failure must not block viewing the report.
-    record.mutate(parsed.data);
+    // The report view records the generation before showing anything (F-403).
     router.push(href(`/reports/view?${reportQueryString(parsed.data)}`));
   };
 
@@ -261,16 +311,26 @@ export function ReportViewPage() {
     from: params.get("from"),
     to: params.get("to"),
   });
-  const record = useRepoMutation((r, input: { p: ReportParams; format: "csv" | "pdf" }) =>
-    r.recordReport({
-      clientId: input.p.client,
-      reportType: input.p.type,
-      dateFrom: input.p.from,
-      dateTo: input.p.to,
-      format: input.format,
-    }),
-  );
+  const record = useReportRecorder();
+  const view = useRecordedView(parsed.success ? parsed.data : null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<ReportFormat | null>(null);
   const [generatedAt] = useState(() => new Date().toISOString());
+
+  /** Records the export first; only a recorded export is downloaded or printed (F-403). */
+  const exportAs = async (p: ReportParams, format: "csv" | "pdf", run: () => void) => {
+    setExportError(null);
+    setExporting(format);
+    try {
+      await record(p, format);
+    } catch {
+      setExportError(NOT_RECORDED);
+      return;
+    } finally {
+      setExporting(null);
+    }
+    run();
+  };
 
   if (!parsed.success)
     return (
@@ -286,6 +346,30 @@ export function ReportViewPage() {
       />
     );
   const p = parsed.data;
+  if (view.status === "pending")
+    return (
+      <div className="mx-auto max-w-5xl" role="status" aria-label="Recording the report">
+        <LoadingBlock rows={6} />
+      </div>
+    );
+  if (view.status === "failed")
+    return (
+      <EmptyState
+        icon={FileBarChart}
+        title="The report could not be opened"
+        description={NOT_RECORDED}
+        action={
+          <div className="flex gap-2">
+            <Button size="sm" onClick={view.retry}>
+              Try again
+            </Button>
+            <Button size="sm" variant="outline" asChild>
+              <Link href={href("/reports")}>Back to reports</Link>
+            </Button>
+          </div>
+        }
+      />
+    );
   const meta = REPORT_TYPES[p.type];
   const clientName = p.client ? (clients.get(p.client)?.name ?? "Client") : "All clients";
 
@@ -306,29 +390,36 @@ export function ReportViewPage() {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={!csv}
+                  disabled={!csv || exporting !== null}
                   onClick={() => {
                     if (!csv) return;
-                    downloadText(
-                      csvFilename(`${csv.name}-${p.from}-${p.to}`),
-                      toCsv(csv.rows, csv.columns),
+                    void exportAs(p, "csv", () =>
+                      downloadText(
+                        csvFilename(`${csv.name}-${p.from}-${p.to}`),
+                        toCsv(csv.rows, csv.columns),
+                      ),
                     );
-                    record.mutate({ p, format: "csv" });
                   }}
                 >
                   <Download aria-hidden /> Download CSV
                 </Button>
                 <Button
                   size="sm"
-                  onClick={() => {
-                    record.mutate({ p, format: "pdf" });
-                    window.print();
-                  }}
+                  disabled={exporting !== null}
+                  onClick={() => void exportAs(p, "pdf", () => window.print())}
                 >
                   <Printer aria-hidden /> Print or save as PDF
                 </Button>
               </div>
             </div>
+            {exportError && (
+              <p
+                role="alert"
+                className="no-print mb-4 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger"
+              >
+                {exportError}
+              </p>
+            )}
             <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
               <div>
                 <Logo />
