@@ -54,6 +54,8 @@ export default defineConfig([
     "next-env.d.ts",
     "coverage/**",
     "playwright-report/**",
+    // Audit evidence (probes, working copies) is preserved verbatim and never linted.
+    "docs/audit/**",
     "test-results/**",
     "src/types/database.ts",
   ]),

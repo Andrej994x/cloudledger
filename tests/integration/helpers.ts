@@ -29,6 +29,20 @@ export function admin(): Db {
   return createClient<Database>(url(), secretKey(), noSession);
 }
 
+/**
+ * Privileged client carrying a sync-job lease, as the worker builds it for one claimed job
+ * (mirrors `createSyncLeaseClient` in src/lib/supabase/admin.ts).
+ */
+export function leaseClient(lease: string, fetchImpl?: typeof fetch): Db {
+  return createClient<Database>(url(), secretKey(), {
+    ...noSession,
+    global: {
+      headers: { "x-cloudledger-lease": lease },
+      ...(fetchImpl ? { fetch: fetchImpl } : {}),
+    },
+  });
+}
+
 export function anon(): Db {
   return createClient<Database>(url(), publishableKey(), noSession);
 }

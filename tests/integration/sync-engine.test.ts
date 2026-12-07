@@ -14,7 +14,7 @@ import { demoEstate } from "@/lib/demo/estate";
 import { addDays, toISODate } from "@/lib/domain/dates";
 import { runSyncJob } from "@/lib/sync/engine";
 import { processNextJob } from "@/lib/sync/worker";
-import { admin, createOrg, createTestUser, type Db } from "./helpers";
+import { admin, createOrg, createTestUser, leaseClient, type Db } from "./helpers";
 
 /**
  * Runs the real synchronization engine against the local database with a fake Azure reader
@@ -427,6 +427,7 @@ describe("sync engine", () => {
     for (let i = 0; i < 10; i++) {
       const res = await processNextJob({
         db,
+        leaseClient,
         workerId: "test-worker",
         readerFactory: async () => reader,
       });
@@ -439,5 +440,6 @@ describe("sync engine", () => {
     expect(data!.progress).toBe(100);
     expect(data!.locked_by).toBeNull();
     expect((data!.stats as Record<string, number>).resources).toBeGreaterThan(5);
+    expect(data!.claim_generation).toBe(1);
   });
 });

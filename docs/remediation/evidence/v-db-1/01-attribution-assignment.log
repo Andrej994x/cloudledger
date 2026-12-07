@@ -1,0 +1,56 @@
+### run 2026-12-07T09:20:51+01:00 against 127.0.0.1:55322 (remediation test stack), migrations=8 (pre-remediation baseline)
+BEGIN
+              set_config              |  set_config   
+--------------------------------------+---------------
+ e2ef75c3-33b3-481d-a952-3e0aa8bd89a2 | authenticated
+(1 row)
+
+              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 3942b0d6-1251-461b-a772-244f2754b604 | 8a838ef1-e852-49bb-a367-153f514276dd | 16927bc7-3a47-4645-b159-fd0b2d0fb6a5 | 96bad2ae-f872-403e-9bbb-30a868b05c25 | 663ba33f-ec85-4030-a7a4-28d303f1b446 | 14832534-2582-482e-8782-f023ddbaa99e
+(1 row)
+
+SET
+psql:01-attribution-assignment.sql:20: NOTICE:  F-243 control: finding assigned to eligible member affected 1
+psql:01-attribution-assignment.sql:20: NOTICE:  F-243: finding assigned to NON-MEMBER affected 1
+psql:01-attribution-assignment.sql:20: NOTICE:  F-243 control: recommendation assigned to eligible member affected 1
+psql:01-attribution-assignment.sql:20: NOTICE:  F-243: recommendation assigned to NON-MEMBER affected 1
+psql:01-attribution-assignment.sql:20: NOTICE:  F-270: governance updated_by set to NON-MEMBER affected 1
+psql:01-attribution-assignment.sql:20: NOTICE:  F-270: pending invitation inserted with foreign accepted_by affected 1
+DO
+         t         |             assigned_to              
+-------------------+--------------------------------------
+ finding           | 3942b0d6-1251-461b-a772-244f2754b604
+ recommendation    | 3942b0d6-1251-461b-a772-244f2754b604
+ policy.updated_by | 3942b0d6-1251-461b-a772-244f2754b604
+(3 rows)
+
+RESET
+          t           |           organization_id            |                job_id                |              parent_org              
+----------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ O-01 sync_job_events | 8274ce66-7579-4d69-8159-5e148fed1018 | 117545e6-d895-4228-870b-0872fd24c90a | 6d47ca1a-288a-4f90-bc3d-a1ff4414fa87
+(1 row)
+
+UPDATE 1
+           t           |           organization_id            |             sync_job_id              |              parent_org              
+-----------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ O-01 resource_changes | 1798b052-66e1-414e-a149-4a95ecb82373 | 117545e6-d895-4228-870b-0872fd24c90a | 6d47ca1a-288a-4f90-bc3d-a1ff4414fa87
+(1 row)
+
+UPDATE 1
+psql:01-attribution-assignment.sql:28: ERROR:  duplicate key value violates unique constraint "budget_alerts_budget_id_period_start_threshold_key"
+DETAIL:  Key (budget_id, period_start, threshold)=(e6e3047a-459d-430c-85d6-faee2a725dc6, 2026-11-01, 50) already exists.
+### re-run of the budget_alerts check with budget_b=0e728b9f-2156-4bc6-8612-c47ec9f4f1d9 (no conflicting alert key) 2026-12-07T09:21:03+01:00
+BEGIN
+ERROR:  syntax error at or near ":"
+LINE 1: update public.budget_alerts set budget_id=:'budget_b'::uuid ...
+                                                  ^
+### budget_alerts check (01b-budget-alert.sql) 2026-12-07T09:21:10+01:00
+BEGIN
+         t          |           organization_id            |              budget_id               |              parent_org              
+--------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ O-01 budget_alerts | 1798b052-66e1-414e-a149-4a95ecb82373 | 0e728b9f-2156-4bc6-8612-c47ec9f4f1d9 | bde69b19-2c5d-4c93-9e5c-f12d43fd3bad
+(1 row)
+
+UPDATE 1
+ROLLBACK

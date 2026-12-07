@@ -831,14 +831,14 @@ isOneToOne: false
                   ]
                 },"sync_jobs": {
                   Row: {
-                    "attempts": number,"capability_results": NonNullable<Json>,"client_id": string,"connection_id": string,"created_at": string,"error_summary": string | null,"finished_at": string | null,"heartbeat_at": string | null,"id": string,"kind": string,"locked_at": string | null,"locked_by": string | null,"max_attempts": number,"organization_id": string,"priority": number,"progress": number,"requested_by": string | null,"run_after": string,"stage": string | null,"started_at": string | null,"stats": NonNullable<Json>,"status": string,"trigger": string
+                    "attempts": number,"capability_results": NonNullable<Json>,"claim_generation": number,"client_id": string,"connection_id": string,"created_at": string,"error_summary": string | null,"finished_at": string | null,"heartbeat_at": string | null,"id": string,"kind": string,"locked_at": string | null,"locked_by": string | null,"max_attempts": number,"organization_id": string,"priority": number,"progress": number,"requested_by": string | null,"run_after": string,"stage": string | null,"started_at": string | null,"stats": NonNullable<Json>,"status": string,"trigger": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "attempts"?: number,"capability_results"?: NonNullable<Json>,"client_id": string,"connection_id": string,"created_at"?: string,"error_summary"?: string | null,"finished_at"?: string | null,"heartbeat_at"?: string | null,"id"?: string,"kind": string,"locked_at"?: string | null,"locked_by"?: string | null,"max_attempts"?: number,"organization_id": string,"priority"?: number,"progress"?: number,"requested_by"?: string | null,"run_after"?: string,"stage"?: string | null,"started_at"?: string | null,"stats"?: NonNullable<Json>,"status"?: string,"trigger": string
+                    "attempts"?: number,"capability_results"?: NonNullable<Json>,"claim_generation"?: number,"client_id": string,"connection_id": string,"created_at"?: string,"error_summary"?: string | null,"finished_at"?: string | null,"heartbeat_at"?: string | null,"id"?: string,"kind": string,"locked_at"?: string | null,"locked_by"?: string | null,"max_attempts"?: number,"organization_id": string,"priority"?: number,"progress"?: number,"requested_by"?: string | null,"run_after"?: string,"stage"?: string | null,"started_at"?: string | null,"stats"?: NonNullable<Json>,"status"?: string,"trigger": string
                   }
                   Update: {
-                    "attempts"?: number,"capability_results"?: NonNullable<Json>,"client_id"?: string,"connection_id"?: string,"created_at"?: string,"error_summary"?: string | null,"finished_at"?: string | null,"heartbeat_at"?: string | null,"id"?: string,"kind"?: string,"locked_at"?: string | null,"locked_by"?: string | null,"max_attempts"?: number,"organization_id"?: string,"priority"?: number,"progress"?: number,"requested_by"?: string | null,"run_after"?: string,"stage"?: string | null,"started_at"?: string | null,"stats"?: NonNullable<Json>,"status"?: string,"trigger"?: string
+                    "attempts"?: number,"capability_results"?: NonNullable<Json>,"claim_generation"?: number,"client_id"?: string,"connection_id"?: string,"created_at"?: string,"error_summary"?: string | null,"finished_at"?: string | null,"heartbeat_at"?: string | null,"id"?: string,"kind"?: string,"locked_at"?: string | null,"locked_by"?: string | null,"max_attempts"?: number,"organization_id"?: string,"priority"?: number,"progress"?: number,"requested_by"?: string | null,"run_after"?: string,"stage"?: string | null,"started_at"?: string | null,"stats"?: NonNullable<Json>,"status"?: string,"trigger"?: string
                   }
                   Relationships: [
                     {
@@ -880,6 +880,7 @@ isOneToOne: false
 { Args: { "p_worker": string }; Returns: {
               "attempts": number,
 "capability_results": NonNullable<Json>,
+"claim_generation": number,
 "client_id": string,
 "connection_id": string,
 "created_at": string,

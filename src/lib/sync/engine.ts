@@ -73,6 +73,11 @@ export interface SyncDeps {
   now?: () => Date;
   /** Extra sink for job log lines (the job event table is always written). */
   onLog?: (level: Level, message: string) => void;
+  /**
+   * Aborted by the worker when the database rejects a write of this job's lease (the job
+   * was recovered/re-claimed, or its connection was disabled). The abort reason is thrown.
+   */
+  signal?: AbortSignal;
 }
 
 export interface SyncOutcome {
@@ -103,6 +108,34 @@ const KIND_CAPABILITIES: Record<string, readonly Capability[]> = {
 
 class StageError extends Error {}
 
+/** The job's claim is no longer current: it was recovered or re-claimed (SQLSTATE PT409). */
+export class LeaseLostError extends Error {
+  constructor(message = "The synchronization lease was lost") {
+    super(message);
+    this.name = "LeaseLostError";
+  }
+}
+
+/** The job's connection was disabled (credential revoked) while it ran (SQLSTATE PT410). */
+export class ConnectionDisabledError extends Error {
+  constructor(message = "The connection was disabled during synchronization") {
+    super(message);
+    this.name = "ConnectionDisabledError";
+  }
+}
+
+/** Errors that end the run immediately; they are never downgraded to a capability failure. */
+export function isFenceError(e: unknown): e is LeaseLostError | ConnectionDisabledError {
+  return e instanceof LeaseLostError || e instanceof ConnectionDisabledError;
+}
+
+/** Maps a database error of a fenced write to its fence error, if it is one. */
+export function fenceErrorFromDb(error: { code?: string } | null | undefined) {
+  if (error?.code === "PT409") return new LeaseLostError();
+  if (error?.code === "PT410") return new ConnectionDisabledError();
+  return null;
+}
+
 function chunk<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
@@ -114,9 +147,11 @@ function sha(value: string) {
 }
 
 function must<T>(
-  res: { data: T; error: { message: string } | null },
+  res: { data: T; error: { message: string; code?: string } | null },
   what: string,
 ): NonNullable<T> {
+  const fence = fenceErrorFromDb(res.error);
+  if (fence) throw fence;
   if (res.error) throw new StageError(`${what}: ${res.error.message}`);
   return res.data as NonNullable<T>;
 }
@@ -171,10 +206,18 @@ class SyncRun {
   // Orchestration
   // ---------------------------------------------------------------------------------------
 
+  /** Throws the fence error once the worker learned that this run may no longer write. */
+  private assertLease() {
+    const signal = this.deps.signal;
+    if (!signal?.aborted) return;
+    throw isFenceError(signal.reason) ? signal.reason : new LeaseLostError();
+  }
+
   async run(): Promise<SyncOutcome> {
     try {
       await this.loadContext();
     } catch (e) {
+      if (isFenceError(e)) throw e;
       return this.fail(describe(e));
     }
     const caps = KIND_CAPABILITIES[this.job.kind] ?? [];
@@ -184,6 +227,8 @@ class SyncRun {
     try {
       await this.discoverSubscriptions();
     } catch (e) {
+      if (isFenceError(e)) throw e;
+      this.assertLease();
       const message = describe(e);
       await this.log("error", `Could not list subscriptions: ${message}`);
       await this.finishConnection("error", message);
@@ -202,6 +247,7 @@ class SyncRun {
     ];
     for (const [cap, pct, fn] of stages) {
       if (!caps.includes(cap)) continue;
+      this.assertLease();
       // Later stages that depend on inventory reuse the stored inventory when this job did
       // not refresh it (e.g. a security-only job).
       if (cap !== "inventory" && this.resources.length === 0) await this.loadStoredResources();
@@ -210,9 +256,10 @@ class SyncRun {
     }
     if (caps.includes("costs")) {
       await this.progress(94, "budgets");
-      await this.evaluateBudgetsAndAnomalies().catch((e) =>
-        this.log("warn", `Budget evaluation failed: ${describe(e)}`),
-      );
+      await this.evaluateBudgetsAndAnomalies().catch((e) => {
+        if (isFenceError(e)) throw e;
+        return this.log("warn", `Budget evaluation failed: ${describe(e)}`);
+      });
     }
     if (caps.includes("inventory") && this.results.inventory?.status === "failed") {
       // Without inventory nothing else is trustworthy for this run.
@@ -227,6 +274,8 @@ class SyncRun {
       this.results[cap] = { status: "succeeded", ...(typeof count === "number" ? { count } : {}) };
       this.capabilities[cap] = { status: "available", checkedAt };
     } catch (e) {
+      if (isFenceError(e)) throw e;
+      this.assertLease();
       const message = describe(e);
       const status = e instanceof AzureApiError ? e.capabilityStatus : "error";
       this.results[cap] = { status: "failed", message };
@@ -236,6 +285,7 @@ class SyncRun {
   }
 
   private async complete(): Promise<SyncOutcome> {
+    this.assertLease();
     const failed = Object.values(this.results).filter((r) => r.status === "failed");
     const inventoryFailed = this.results.inventory?.status === "failed";
     const status: SyncOutcome["status"] =
@@ -272,6 +322,7 @@ class SyncRun {
   }
 
   private async fail(message: string): Promise<SyncOutcome> {
+    this.assertLease();
     if (this.connection)
       await this.notify(
         "sync_failed",
@@ -954,6 +1005,7 @@ class SyncRun {
     try {
       opened += await this.syncDefender(nowIso);
     } catch (e) {
+      if (isFenceError(e)) throw e;
       const message = describe(e);
       await this.log("warn", `Defender for Cloud assessments unavailable: ${message}`);
       this.stats.defender_unavailable = 1;
@@ -1106,10 +1158,12 @@ class SyncRun {
     let failures = 0;
     let lastError: unknown = null;
     for (const sub of this.subscriptions) {
+      this.assertLease();
       let rows;
       try {
         rows = await this.reader.dailyCosts(sub.external_id, from, to);
       } catch (e) {
+        if (isFenceError(e)) throw e;
         failures++;
         lastError = e;
         await this.log("warn", `Costs for ${sub.display_name}: ${describe(e)}`);
@@ -1205,6 +1259,7 @@ class SyncRun {
     let failures = 0;
     let lastError: unknown = null;
     for (const r of candidates) {
+      this.assertLease();
       const specs = METRIC_SPECS[r.providerType.toLowerCase()]!;
       const rows: TablesInsert<"metric_records">[] = [];
       try {
@@ -1234,6 +1289,7 @@ class SyncRun {
           }
         }
       } catch (e) {
+        if (isFenceError(e)) throw e;
         failures++;
         lastError = e;
         continue;
@@ -1424,6 +1480,7 @@ class SyncRun {
       }
       advisorOk = true;
     } catch (e) {
+      if (isFenceError(e)) throw e;
       advisorError = e;
     }
 
