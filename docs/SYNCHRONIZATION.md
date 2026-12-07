@@ -204,9 +204,15 @@ subscriptions. The UI shows unavailable capabilities as
 ## Running the worker
 
 ```powershell
-pnpm worker          # continuous: polls every 5 s, maintenance every 5 min
-pnpm worker --once   # process the queue until empty, then exit
+pnpm worker                              # continuous: polls every 5 s, maintenance every 5 min
+pnpm worker --once                       # process the queue until empty, then exit
+pnpm worker --once --max-seconds 840     # bounded run for a scheduler
 ```
+
+`--max-seconds` stops claiming new jobs after the budget; the current job always finishes.
+With `WORKER_HEALTH_PORT` set the worker serves `GET /health` (G-05). Hosting models, the
+container image, monitoring queries and runbooks are in
+[WORKER_OPERATIONS.md](./WORKER_OPERATIONS.md).
 
 The worker also delivers notification emails every 30 s (G-03): `claim_notification_emails`
 hands out due emails after re-checking that each recipient is still a member with the
@@ -219,7 +225,7 @@ be sent again.
 
 The worker needs `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SECRET_KEY` and the
 `CREDENTIAL_ENCRYPTION_KEYS` used when the credentials were stored. `SIGINT`/`SIGTERM` stop it
-after the current job. Logs never include credentials or tokens.
+after the current job (an idle poll is cut short). Logs never include credentials or tokens.
 
 Maintenance (every 5 minutes): `recover_stale_sync_jobs(600)`, `enqueue_scheduled_syncs()`,
 `apply_retention()`.

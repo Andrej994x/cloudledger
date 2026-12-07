@@ -68,9 +68,13 @@ refuses to run against a non-local Supabase URL and never prints the password.
 ## Synchronization worker
 
 ```powershell
-corepack pnpm worker          # continuous
-corepack pnpm worker --once   # drain the queue and exit
+corepack pnpm worker                        # continuous
+corepack pnpm worker --once                 # drain the queue and exit
+corepack pnpm worker --once --max-seconds 60  # bounded run
 ```
+
+Set `WORKER_HEALTH_PORT=8081` to try the health endpoint (`http://127.0.0.1:8081/health`);
+see [WORKER_OPERATIONS.md](./WORKER_OPERATIONS.md).
 
 Without a real Azure connection there is nothing to sync; demo-workspace connections are
 synthetic and are never queued. See [SYNCHRONIZATION.md](./SYNCHRONIZATION.md) and

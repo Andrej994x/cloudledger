@@ -93,7 +93,8 @@ flowchart LR
   results. A missing cost permission degrades a connection; it does not break it.
 
 Read more: [Architecture](docs/ARCHITECTURE.md) · [Database](docs/DATABASE.md) ·
-[Synchronization](docs/SYNCHRONIZATION.md) · [Cost management](docs/COST_MANAGEMENT.md).
+[Synchronization](docs/SYNCHRONIZATION.md) · [Worker operations](docs/WORKER_OPERATIONS.md) ·
+[Cost management](docs/COST_MANAGEMENT.md).
 
 ## Technology
 
@@ -161,7 +162,9 @@ All suites run in CI on every pull request. What each suite proves:
 
 - Azure is verified with fixtures, not yet against a live tenant.
 - Azure is the only implemented provider.
-- No production deployment, production email or scheduler hosting yet.
+- No production deployment or production email provider yet; the worker's hosting models,
+  health check and container image are documented in
+  [docs/WORKER_OPERATIONS.md](docs/WORKER_OPERATIONS.md) but not deployed.
 - No currency conversion; no CSP header or MFA yet.
 
 The complete list is in [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md). Deployment
