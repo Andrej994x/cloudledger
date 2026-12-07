@@ -11,7 +11,8 @@ import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { fetchAllResources } from "@/lib/data/fetch-all";
+import { fetchAllResources, truncationNotice } from "@/lib/data/fetch-all";
+import { TruncationNotice } from "@/features/shared/truncation-notice";
 import { useClientMap, useRepoQuery } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useHref } from "@/lib/data/workspace-context";
@@ -122,11 +123,7 @@ export function MonitoringPage() {
               hint={`${summary.withoutMetrics} none · ${summary.staleMetrics} older than 48 h`}
             />
           </div>
-          {data.data?.truncated && (
-            <p className="mb-4 text-sm text-warning">
-              Only the first 5,000 resources are summarized here.
-            </p>
-          )}
+          <TruncationNotice notice={data.data?.truncated ? truncationNotice(data.data) : null} />
           <div className="grid gap-6 xl:grid-cols-2">
             <Card>
               <CardHeader>

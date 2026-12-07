@@ -960,6 +960,11 @@ isOneToOne: false
               "count": number,"facet": string,"value": string
             }[]
                            },
+"latest_metric_times":
+{ Args: { "p_client"?: string,"p_org": string,"p_since": string }; Returns: {
+              "bucket_start": string,"resource_id": string
+            }[]
+                           },
 "list_credentials_for_rotation":
 { Args: { "p_current_version": number }; Returns: {
               "auth_tag": string,"ciphertext": string,"connection_id": string,"iv": string,"key_version": number,"revision": number
@@ -973,6 +978,11 @@ isOneToOne: false
                            },
 "request_sync":
 { Args: { "p_connection_id": string,"p_kind"?: string }; Returns: string
+                           },
+"resource_daily_costs":
+{ Args: { "p_from": string,"p_resource": string,"p_to": string }; Returns: {
+              "amount": number,"currency": string,"usage_date": string
+            }[]
                            },
 "revoke_connection_access":
 { Args: { "p_connection_id": string }; Returns: undefined

@@ -11,7 +11,8 @@ import {
   useBudgetStatuses,
   usePosture,
 } from "@/features/shared/insights";
-import { fetchAllResources } from "@/lib/data/fetch-all";
+import { fetchAllResources, truncationNotice, type AllResources } from "@/lib/data/fetch-all";
+import { TruncationNotice } from "@/features/shared/truncation-notice";
 import { useRepoQuery } from "@/lib/data/hooks";
 import { BUDGET_STATE_LABELS } from "@/lib/domain/budgets";
 import {
@@ -50,11 +51,19 @@ export interface ReportCsv {
   name: string;
   rows: readonly unknown[];
   columns: CsvColumn<unknown>[];
+  /** Why the report covers only part of the data; the CSV is then named `…-partial`. */
+  partial?: string | null;
 }
 
 interface Built {
   body: ReactNode;
   csv: ReportCsv | null;
+  /** Shown above the report when it covers only part of the data (F-402). */
+  partial?: string | null;
+}
+
+function partialOf(res: AllResources): string | null {
+  return res.truncated ? truncationNotice(res) : null;
 }
 
 function csv<T>(name: string, rows: readonly T[], columns: CsvColumn<T>[]): ReportCsv {
@@ -226,6 +235,7 @@ function useExecutive(p: ReportParams): Built | null {
     .slice(0, 5);
   const change = primary && prev[primary] ? compare(totals[primary]!, prev[primary]!) : null;
   return {
+    partial: partialOf(d.res),
     csv: csv("executive-summary", Object.entries(totals), [
       { header: "Currency", value: ([c]) => c },
       { header: "Spend in period", value: ([, a]) => a.toFixed(2) },
@@ -349,6 +359,7 @@ function useInfrastructure(p: ReportParams): Built | null {
   const envOf = (r: Resource) => (r.environmentId ? env.get(r.environmentId) : "Unassigned");
   const projOf = (r: Resource) => (r.projectId ? proj.get(r.projectId) : "Unassigned");
   return {
+    partial: partialOf(res),
     csv: csv("infrastructure", res.rows, [
       { header: "Name", value: (r) => r.name },
       { header: "Type", value: (r) => r.providerType },
@@ -589,6 +600,7 @@ function useHealth(p: ReportParams): Built | null {
   );
   const gaps = res.rows.filter((r) => expectsMetrics(r) && !latest.has(r.id));
   return {
+    partial: partialOf(res),
     csv: csv("resource-health", res.rows, [
       { header: "Resource", value: (r) => r.name },
       { header: "Type", value: (r) => r.providerType },
@@ -791,17 +803,21 @@ function useGovernanceReport(p: ReportParams): Built | null {
       r.listClients(),
       r.listBudgets(p.client),
     ]);
-    return summarizeGovernance({
-      resources: res.rows,
-      policies,
-      clients: p.client ? clients.filter((c) => c.id === p.client) : clients,
-      budgets,
-    });
+    return {
+      summary: summarizeGovernance({
+        resources: res.rows,
+        policies,
+        clients: p.client ? clients.filter((c) => c.id === p.client) : clients,
+        budgets,
+      }),
+      partial: partialOf(res),
+    };
   });
   if (!q.data) return null;
-  const s = q.data;
+  const s = q.data.summary;
   const pct = (n: number) => (s.totalResources ? formatPercent(n / s.totalResources) : "—");
   return {
+    partial: q.data.partial,
     csv: csv("governance-missing-tags", s.missingTagResources, [
       { header: "Resource", value: (x) => x.resource.name },
       { header: "Type", value: (x) => x.resource.providerType },
@@ -877,8 +893,15 @@ export function ReportBody({
   const built = BUILDERS[params.type](params);
   return (
     <>
-      {toolbar(built?.csv ?? null)}
-      {built ? <div className="grid gap-6">{built.body}</div> : <LoadingBlock rows={10} />}
+      {toolbar(built?.csv ? { ...built.csv, partial: built.partial ?? null } : null)}
+      {built ? (
+        <>
+          <TruncationNotice notice={built.partial} />
+          <div className="grid gap-6">{built.body}</div>
+        </>
+      ) : (
+        <LoadingBlock rows={10} />
+      )}
     </>
   );
 }

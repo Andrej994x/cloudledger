@@ -18,7 +18,7 @@ import { ErrorState } from "@/components/shared/states";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { useClientMap, useEnvironments, useProjects, useRepoQuery } from "@/lib/data/hooks";
-import { fetchAllResources } from "@/lib/data/fetch-all";
+import { fetchAllResources, truncationNotice } from "@/lib/data/fetch-all";
 import { UNASSIGNED, type ResourceQuery, type ResourceSortField } from "@/lib/data/repository";
 import { useScope } from "@/lib/data/scope-context";
 import { useHref, useRepository } from "@/lib/data/workspace-context";
@@ -230,8 +230,9 @@ export function InventoryPage() {
             name="inventory"
             disabled={!resources.data?.total}
             load={async () => {
-              // Export everything matching the filters (bounded to 5,000 rows).
-              return (await fetchAllResources(repo, query)).rows;
+              // Everything matching the filters; a bounded export says so (F-402).
+              const all = await fetchAllResources(repo, query);
+              return { rows: all.rows, partial: all.truncated ? truncationNotice(all) : null };
             }}
             columns={[
               { header: "Name", value: (r) => r.name },

@@ -395,7 +395,9 @@ export function ReportViewPage() {
                     if (!csv) return;
                     void exportAs(p, "csv", () =>
                       downloadText(
-                        csvFilename(`${csv.name}-${p.from}-${p.to}`),
+                        csvFilename(
+                          `${csv.name}${csv.partial ? "-partial" : ""}-${p.from}-${p.to}`,
+                        ),
                         toCsv(csv.rows, csv.columns),
                       ),
                     );

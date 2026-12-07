@@ -34,7 +34,7 @@ import {
   useRepoMutation,
   useRepoQuery,
 } from "@/lib/data/hooks";
-import { fetchAllResources } from "@/lib/data/fetch-all";
+import { fetchAllResources, truncationNotice } from "@/lib/data/fetch-all";
 import { UNASSIGNED } from "@/lib/data/repository";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useHref } from "@/lib/data/workspace-context";
@@ -233,7 +233,7 @@ function RulesCard() {
   const [preview, setPreview] = useState<{
     changes: { id: string; project_id: string | null; environment_id: string | null }[];
     scanned: number;
-    truncated: boolean;
+    truncated: string | null;
   } | null>(null);
   const remove = useRepoMutation((r, id: string) => r.deleteClassificationRule(id), {
     success: "Rule deleted",
@@ -250,7 +250,7 @@ function RulesCard() {
       return {
         changes: planClassification(res.rows, allRules, subs),
         scanned: res.rows.length,
-        truncated: res.truncated,
+        truncated: res.truncated ? truncationNotice(res) : null,
       };
     },
     { onSuccess: (p) => setPreview(p) },
@@ -303,7 +303,7 @@ function RulesCard() {
               {preview.changes.length === 0
                 ? `All ${formatNumber(preview.scanned)} resources already match the current rules.`
                 : `${pluralize(preview.changes.length, "resource")} of ${formatNumber(preview.scanned)} would change project or environment.`}
-              {preview.truncated && " Only the first 5,000 resources were evaluated."}
+              {preview.truncated && ` ${preview.truncated}`}
             </span>
             {preview.changes.length > 0 && can("classification.manage") && (
               <Button

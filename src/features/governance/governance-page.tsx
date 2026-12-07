@@ -25,7 +25,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { fetchAllResources } from "@/lib/data/fetch-all";
+import { fetchAllResources, truncationNotice } from "@/lib/data/fetch-all";
+import { TruncationNotice } from "@/features/shared/truncation-notice";
 import { useClientMap, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useHref } from "@/lib/data/workspace-context";
@@ -58,7 +59,7 @@ export function GovernancePage() {
         budgets,
       }),
       policies,
-      truncated: res.truncated,
+      truncated: res.truncated ? truncationNotice(res) : null,
     };
   });
   if (data.error) return <ErrorState error={data.error} onRetry={() => void data.refetch()} />;
@@ -112,11 +113,7 @@ export function GovernancePage() {
               href={href("/budgets")}
             />
           </div>
-          {data.data?.truncated && (
-            <p className="mb-4 text-sm text-warning">
-              Only the first 5,000 resources are evaluated.
-            </p>
-          )}
+          <TruncationNotice notice={data.data?.truncated} />
           <div className="grid gap-6 xl:grid-cols-3">
             <Card>
               <CardHeader>

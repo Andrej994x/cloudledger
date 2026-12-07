@@ -2,6 +2,7 @@
 
 import { Check, ChevronDown, Download, Search, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
+import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -178,7 +179,20 @@ export function downloadText(filename: string, content: string, type = "text/csv
   URL.revokeObjectURL(url);
 }
 
-/** Exports rows as CSV (formula-injection safe). `load` may fetch all pages first. */
+function isCsvExport<T>(v: readonly T[] | CsvExport<T>): v is CsvExport<T> {
+  return !Array.isArray(v);
+}
+
+/** Rows to export; `partial` explains why they are not every matching row (F-402). */
+export interface CsvExport<T> {
+  rows: readonly T[];
+  partial?: string | null;
+}
+
+/**
+ * Exports rows as CSV (formula-injection safe). `load` may fetch all pages first. A partial
+ * export is named `…-partial-….csv` and announced, never presented as complete.
+ */
 export function ExportCsvButton<T>({
   name,
   columns,
@@ -187,7 +201,7 @@ export function ExportCsvButton<T>({
 }: {
   name: string;
   columns: CsvColumn<T>[];
-  load: () => Promise<readonly T[]> | readonly T[];
+  load: () => Promise<readonly T[] | CsvExport<T>> | readonly T[] | CsvExport<T>;
   disabled?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
@@ -199,8 +213,10 @@ export function ExportCsvButton<T>({
       onClick={async () => {
         setBusy(true);
         try {
-          const rows = await load();
-          downloadText(csvFilename(name), toCsv(rows, columns));
+          const loaded = await load();
+          const { rows, partial } = isCsvExport(loaded) ? loaded : { rows: loaded, partial: null };
+          downloadText(csvFilename(partial ? `${name}-partial` : name), toCsv(rows, columns));
+          if (partial) toast.warning("Partial export", { description: partial, duration: 15_000 });
         } finally {
           setBusy(false);
         }
