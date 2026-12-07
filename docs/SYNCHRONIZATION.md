@@ -78,6 +78,16 @@ recorded against its capability and the next stage still runs.
    - **Changes:** each resource's configuration is compared with the previous snapshot
      (`compareSnapshots`); created, changed and deleted resources produce `resource_changes`
      with a field-level diff.
+   - **Atomic commit (B2-W2, F-505):** the snapshot is first staged under the job's claim
+     generation (`sync_stage_reset`, `sync_stage_rows` into `private.sync_snapshot_rows`), then
+     `sync_commit_inventory` writes resource upserts, confirmed deletions, `missing_since`
+     marks and the change events in **one transaction**, re-validating that every staged row
+     belongs to the job's organization, client and connection. A failure while staging or
+     inside the commit leaves the previous baseline untouched, so the next sync recomputes
+     every change exactly once; if the commit succeeds but its response is lost, the replay
+     finds the new baseline together with its events and records nothing twice. Only a
+     running job can stage or commit, the worker lease must name its current generation, and
+     rows staged by an older generation are never committed.
    - **Completeness (B2-W1, F-12):** Resource Graph results are read with every documented
      truncation signal (`$skipToken`, `resultTruncated`, fewer rows than `totalRecords`), a
      repeated-token check and a page bound. An incomplete snapshot is reported as **partial**

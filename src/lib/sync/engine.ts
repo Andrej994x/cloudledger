@@ -689,15 +689,11 @@ class SyncRun {
       }
     }
 
-    for (const part of chunk(upserts, 200))
-      must(
-        await this.db.from("resources").upsert(part, { onConflict: "id", defaultToNull: false }),
-        "Saving resources failed",
-      );
-
     // Deletions are inferred only from a complete snapshot, and only once Azure Resource
     // Manager confirms them: Resource Graph silently omits what the caller may not read and
     // can lag behind ARM (F-12).
+    let gone: Tables<"resources">[] = [];
+    let firstMissing: Tables<"resources">[] = [];
     if (this.inventoryComplete) {
       const queried = new Set(this.subscriptions.map((s) => s.id));
       const missing = existingRows.filter(
@@ -706,35 +702,9 @@ class SyncRun {
           queried.has(r.subscription_id) &&
           !seenKeys.has(r.external_id_key ?? r.external_id.toLowerCase()),
       );
-      const { gone, pending, uncertain } = await this.confirmDeletions(missing);
-      for (const part of chunk(gone, 100)) {
-        must(
-          await this.db
-            .from("resources")
-            .update({ deleted_at: nowIso, missing_since: null })
-            .eq("organization_id", this.job.organization_id)
-            .eq("connection_id", this.connection.id)
-            .in(
-              "id",
-              part.map((r) => r.id),
-            ),
-          "Marking deleted resources failed",
-        );
-      }
-      const firstMissing = [...pending, ...uncertain].filter((r) => !r.missing_since);
-      for (const part of chunk(firstMissing, 100))
-        must(
-          await this.db
-            .from("resources")
-            .update({ missing_since: nowIso })
-            .eq("organization_id", this.job.organization_id)
-            .eq("connection_id", this.connection.id)
-            .in(
-              "id",
-              part.map((r) => r.id),
-            ),
-          "Recording missing resources failed",
-        );
+      const confirmed = await this.confirmDeletions(missing);
+      gone = confirmed.gone;
+      firstMissing = [...confirmed.pending, ...confirmed.uncertain].filter((r) => !r.missing_since);
       for (const r of gone)
         changes.push({
           ...this.scope,
@@ -749,16 +719,15 @@ class SyncRun {
           sync_job_id: this.job.id,
         });
       this.stats.resources_deleted = gone.length;
-      this.stats.resources_unconfirmed = pending.length + uncertain.length;
-      if (uncertain.length > 0)
-        partial ??= `Azure Resource Manager could not confirm whether ${uncertain.length} resource(s) missing from the inventory were deleted; they are kept`;
+      this.stats.resources_unconfirmed = confirmed.pending.length + confirmed.uncertain.length;
+      if (confirmed.uncertain.length > 0)
+        partial ??= `Azure Resource Manager could not confirm whether ${confirmed.uncertain.length} resource(s) missing from the inventory were deleted; they are kept`;
     }
 
-    for (const part of chunk(changes, 500))
-      must(
-        await this.db.from("resource_changes").insert(part, { defaultToNull: false }),
-        "Saving changes failed",
-      );
+    // F-505: the snapshot is staged, then resource writes, deletion decisions and change
+    // events are committed in one database transaction. A failure at any point leaves the
+    // previous baseline, so the next sync recomputes every change exactly once.
+    await this.commitInventory(upserts, changes, gone, firstMissing, nowIso);
     this.stats.changes = changes.length;
 
     this.resources = upserts.map((r) =>
@@ -770,6 +739,47 @@ class SyncRun {
     await this.syncRelationships(docs);
     this.stats.resources = this.resources.length;
     return { count: this.resources.length, partial };
+  }
+
+  /** Stages the inventory snapshot and commits it atomically (F-505). */
+  private async commitInventory(
+    upserts: TablesInsert<"resources">[],
+    changes: TablesInsert<"resource_changes">[],
+    gone: Tables<"resources">[],
+    firstMissing: Tables<"resources">[],
+    nowIso: string,
+  ) {
+    must(
+      await this.db.rpc("sync_stage_reset", { p_job_id: this.job.id }),
+      "Preparing the inventory snapshot failed",
+    );
+    for (const part of chunk(upserts, 200))
+      must(
+        await this.db.rpc("sync_stage_rows", {
+          p_job_id: this.job.id,
+          p_kind: "resource",
+          p_rows: part as unknown as JsonValue,
+        }),
+        "Saving resources failed",
+      );
+    for (const part of chunk(changes, 500))
+      must(
+        await this.db.rpc("sync_stage_rows", {
+          p_job_id: this.job.id,
+          p_kind: "change",
+          p_rows: part as unknown as JsonValue,
+        }),
+        "Saving changes failed",
+      );
+    must(
+      await this.db.rpc("sync_commit_inventory", {
+        p_job_id: this.job.id,
+        p_now: nowIso,
+        p_deleted: gone.map((r) => r.id),
+        p_missing: firstMissing.map((r) => r.id),
+      }),
+      "Committing the inventory snapshot failed",
+    );
   }
 
   /**

@@ -985,6 +985,17 @@ isOneToOne: false
                            },
 "start_consent_connection":
 { Args: { "p_application_id": string,"p_client": string,"p_display_name": string }; Returns: string
+                           },
+"sync_commit_inventory":
+{ Args: { "p_deleted": (string)[],"p_job_id": string,"p_missing": (string)[],"p_now": string }; Returns: {
+              "changes": number,"deleted": number,"missing": number,"resources": number
+            }[]
+                           },
+"sync_stage_reset":
+{ Args: { "p_job_id": string }; Returns: undefined
+                           },
+"sync_stage_rows":
+{ Args: { "p_job_id": string,"p_kind": string,"p_rows": Json }; Returns: number
                            }
           }
           Enums: {
