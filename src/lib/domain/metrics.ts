@@ -34,6 +34,27 @@ export const METRIC_META: Record<
 
 export const METRIC_NAMES = Object.keys(METRIC_META) as MetricName[];
 
+/**
+ * Resource-specific meanings of a normalized metric (F-187). Several Azure metrics map to
+ * `requests` but count different things (Microsoft supported-metrics reference, verified
+ * 2026-12-07): Application Gateway `TotalRequests` counts successful requests served; App
+ * Service `Requests` counts all requests regardless of status code; Storage `Transactions`
+ * include successful and failed requests.
+ */
+const METRIC_LABELS_BY_TYPE: Record<string, Partial<Record<MetricName, string>>> = {
+  "microsoft.network/applicationgateways": { requests: "Successful requests served" },
+  "microsoft.web/sites": { requests: "Requests (all status codes)" },
+  "microsoft.storage/storageaccounts": { requests: "Transactions (incl. failed)" },
+};
+
+/** The label of `metric` for a resource of `providerType`. */
+export function metricLabel(metric: MetricName, providerType?: string | null): string {
+  return (
+    (providerType && METRIC_LABELS_BY_TYPE[providerType.toLowerCase()]?.[metric]) ??
+    METRIC_META[metric].label
+  );
+}
+
 export const RELATIONSHIP_LABELS = {
   hosted_on: "Hosted on",
   attached_to: "Attached to",

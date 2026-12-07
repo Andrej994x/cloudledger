@@ -43,6 +43,16 @@ export interface RecommendationDraft {
   externalId?: string | null;
 }
 
+/**
+ * Trailing-30-day cost of one resource in one billing currency, split by Azure service name.
+ * A resource billed in several currencies has one entry per currency (F-506).
+ */
+export interface ResourceCost {
+  currency: string;
+  amount: number;
+  byService: Readonly<Record<string, number>>;
+}
+
 export interface RecommendationInputs {
   today: string;
   clients: readonly Client[];
@@ -53,12 +63,93 @@ export interface RecommendationInputs {
   policies: readonly GovernancePolicy[];
   /** Daily metric points for the last 14 days (P1D granularity). */
   metrics: readonly MetricPoint[];
-  /** Trailing-30-day cost per resource id, in the resource's billing currency. */
-  resourceMonthlyCost: ReadonlyMap<string, { amount: number; currency: string }>;
+  /** Trailing-30-day cost per resource id, one entry per billing currency (F-506). */
+  resourceMonthlyCost: ReadonlyMap<string, readonly ResourceCost[]>;
   staleAfterHours: number;
 }
 
-const MIN_METRIC_DAYS = 7;
+export const MIN_METRIC_DAYS = 7;
+const DAY_MS = 86_400_000;
+
+/**
+ * Daily values of one metric: at most one per UTC day, and only buckets that start at
+ * midnight UTC (F-510). Overlapping or misaligned points never count as extra days.
+ */
+export function dailyValues(points: readonly MetricPoint[], metric: MetricPoint["metric"]) {
+  const byDay = new Map<string, number>();
+  for (const p of points) {
+    if (p.metric !== metric || p.granularity !== "P1D") continue;
+    const ms = Date.parse(p.t);
+    if (!Number.isFinite(ms) || ms % DAY_MS !== 0) continue;
+    byDay.set(new Date(ms).toISOString().slice(0, 10), p.value);
+  }
+  return [...byDay.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, v]) => v);
+}
+
+/**
+ * Resources whose daily CPU history is sufficient (at least MIN_METRIC_DAYS distinct days)
+ * for the CPU-based rules to decide either way. Only for these can the absence of a
+ * rightsizing recommendation mean that the condition cleared (F-153).
+ */
+export function cpuEvidenceResources(metrics: readonly MetricPoint[]): Set<string> {
+  const byResource = new Map<string, MetricPoint[]>();
+  for (const m of metrics) {
+    const list = byResource.get(m.resourceId);
+    if (list) list.push(m);
+    else byResource.set(m.resourceId, [m]);
+  }
+  const out = new Set<string>();
+  for (const [id, points] of byResource)
+    if (dailyValues(points, "cpu_percent").length >= MIN_METRIC_DAYS) out.add(id);
+  return out;
+}
+
+/** Rules whose recommendations need per-resource metric evidence to be retired (F-153). */
+export const CPU_EVIDENCE_RULES: ReadonlySet<string> = new Set([
+  "cost.underutilized_vm",
+  "cost.oversized_plan",
+]);
+
+interface Estimate {
+  savings: number | null;
+  currency: string | null;
+  /** Why no amount is given, when it is not. */
+  note: string | null;
+}
+
+/** Cost evidence as `{ EUR: 12.3, USD: 4 }`; currencies are never combined. */
+function costByCurrency(costs: readonly ResourceCost[] | undefined) {
+  return costs?.length
+    ? Object.fromEntries(costs.map((c) => [c.currency, round2(c.amount)]))
+    : null;
+}
+
+/** The single-currency amount `pick` selects, or why there is none (F-506). */
+function estimate(
+  costs: readonly ResourceCost[] | undefined,
+  what: string,
+  pick: (c: ResourceCost) => number | null = (c) => c.amount,
+): Estimate {
+  if (!costs?.length)
+    return {
+      savings: null,
+      currency: null,
+      note: `No cost data is attributed to this ${what}; savings could not be estimated.`,
+    };
+  if (costs.length > 1)
+    return {
+      savings: null,
+      currency: null,
+      note: `Its cost is billed in several currencies (${costs.map((c) => c.currency).join(", ")}); amounts in different currencies are never combined, so no single savings estimate is given.`,
+    };
+  const amount = pick(costs[0]!);
+  return amount == null
+    ? { savings: null, currency: null, note: null }
+    : { savings: round2(amount), currency: costs[0]!.currency, note: null };
+}
+
+/** Azure Cost Management service name of virtual machine compute charges. */
+const VM_SERVICE = "Virtual Machines";
 
 function percentile(values: number[], p: number): number {
   const s = [...values].sort((a, b) => a - b);
@@ -107,11 +198,14 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
 
   for (const r of active) {
     const type = r.providerType.toLowerCase();
-    const c = cost(r);
+    const costs = cost(r);
 
     if (type === "microsoft.compute/disks") {
       const state = String(getPath(r.properties, "diskState") ?? "").toLowerCase();
       if (state === "unattached") {
+        // Deleting the disk ends all charges billed to it (F-06: the attributed cost, not a
+        // multiplier).
+        const e = estimate(costs, "disk");
         drafts.push({
           dedupeKey: recommendationKey("cost.unattached_disk", r.externalId),
           ruleId: "cost.unattached_disk",
@@ -120,7 +214,7 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
           subscriptionId: r.subscriptionId,
           resourceId: r.id,
           category: "cost",
-          priority: c && c.amount > 50 ? "high" : "medium",
+          priority: e.savings != null && e.savings > 50 ? "high" : "medium",
           title: `Unattached managed disk ${r.name}`,
           explanation:
             "The disk is not attached to any virtual machine but is still billed for its provisioned capacity.",
@@ -128,15 +222,16 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
             diskState: "Unattached",
             sizeGb: getPath(r.properties, "diskSizeGB") ?? null,
             sku: r.sku,
+            monthlyCost: costByCurrency(costs),
           },
           recommendedAction:
             "Confirm the data is not needed (or snapshot it), then delete the disk in the Azure portal.",
-          estimatedMonthlySavings: c ? round2(c.amount) : null,
-          savingsCurrency: c ? c.currency : null,
+          estimatedMonthlySavings: e.savings,
+          savingsCurrency: e.currency,
           confidence: "high",
-          limitations: c
-            ? null
-            : "No cost data attributed to this disk; savings could not be estimated.",
+          limitations:
+            e.note ??
+            "Estimated from the charges billed to this disk over the last 30 days; snapshots are billed separately.",
           sources: ["cloudledger"],
         });
       }
@@ -154,6 +249,7 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
         getPath(r.properties, "publicIPAllocationMethod") != null &&
         getPath(r.properties, "provisioningState") != null;
       if (!associated && propertiesReturned) {
+        const e = estimate(costs, "address");
         drafts.push({
           dedupeKey: recommendationKey("cost.unused_public_ip", r.externalId),
           ruleId: "cost.unused_public_ip",
@@ -170,14 +266,17 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
             associated: false,
             allocation: getPath(r.properties, "publicIPAllocationMethod") ?? null,
             sku: r.sku,
+            monthlyCost: costByCurrency(costs),
           },
           recommendedAction:
             "Release the address if it is not reserved for a planned workload or DNS record.",
-          estimatedMonthlySavings: c ? round2(c.amount) : null,
-          savingsCurrency: c ? c.currency : null,
+          estimatedMonthlySavings: e.savings,
+          savingsCurrency: e.currency,
           confidence: "medium",
-          limitations:
+          limitations: [
             "Inferred from Azure returning the address without an IP configuration or NAT gateway; confirm in the Azure portal before releasing it.",
+            e.note ?? "Savings are the charges billed to this address over the last 30 days.",
+          ].join(" "),
           sources: ["cloudledger"],
         });
       }
@@ -188,6 +287,10 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
         getPath(r.properties, "extended.instanceView.powerState.code") ?? r.status ?? "",
       ).toLowerCase();
       if (power.includes("stopped") && !power.includes("deallocated")) {
+        // F-06: a deallocated VM is not billed for compute; disks and networking continue
+        // (Microsoft, "States and billing status of Azure Virtual Machines"). The estimate is
+        // the VM's own "Virtual Machines" charges, not a share of its total cost.
+        const e = estimate(costs, "VM", (c) => c.byService[VM_SERVICE] ?? null);
         drafts.push({
           dedupeKey: recommendationKey("cost.stopped_not_deallocated", r.externalId),
           ruleId: "cost.stopped_not_deallocated",
@@ -200,26 +303,33 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
           title: `${r.name} is stopped but still allocated`,
           explanation:
             "A VM stopped from inside the operating system keeps its compute allocation and continues to incur compute charges.",
-          evidence: { powerState: power },
+          evidence: {
+            powerState: power,
+            computeMonthlyCost: costs?.length
+              ? Object.fromEntries(
+                  costs.map((c) => [c.currency, round2(c.byService[VM_SERVICE] ?? 0)]),
+                )
+              : null,
+          },
           recommendedAction:
             "Stop (deallocate) the VM from the Azure portal or CLI if it is not needed.",
-          estimatedMonthlySavings: c ? round2(c.amount * 0.9) : null,
-          savingsCurrency: c ? c.currency : null,
+          estimatedMonthlySavings: e.savings,
+          savingsCurrency: e.currency,
           confidence: "high",
           limitations:
-            "Estimate assumes compute is ~90% of the VM's attributed cost; disks remain billed.",
+            e.note ??
+            (e.savings == null
+              ? "No Virtual Machines charges are attributed to this VM; savings could not be estimated."
+              : "Estimated from the Virtual Machines (compute) charges billed to this VM over the last 30 days; reservations or savings plans may already cover them. Disks and networking are billed separately and continue after deallocation."),
           sources: ["cloudledger"],
         });
       }
-      const cpu = (metricsByResource.get(r.id) ?? []).filter(
-        (m) => m.metric === "cpu_percent" && m.granularity === "P1D",
-      );
+      const values = dailyValues(metricsByResource.get(r.id) ?? [], "cpu_percent");
       if (
-        cpu.length >= MIN_METRIC_DAYS &&
+        values.length >= MIN_METRIC_DAYS &&
         !power.includes("stopped") &&
         !power.includes("deallocated")
       ) {
-        const values = cpu.map((m) => m.value);
         const p95 = percentile(values, 95);
         const avg = values.reduce((s, v) => s + v, 0) / values.length;
         if (p95 < 10 && avg < 5) {
@@ -239,14 +349,16 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
               avgCpu: round2(avg),
               p95Cpu: round2(p95),
               size: r.sku,
+              monthlyCost: costByCurrency(costs),
             },
             recommendedAction:
               "Resize to a smaller VM size or a burstable (B-series) size after checking memory and peak requirements.",
-            estimatedMonthlySavings: c ? round2(c.amount * 0.4) : null,
-            savingsCurrency: c ? c.currency : null,
+            // F-06: no priced target size, so no amount is claimed.
+            estimatedMonthlySavings: null,
+            savingsCurrency: null,
             confidence: values.length >= 14 ? "medium" : "low",
             limitations:
-              "Based on CPU only; memory metrics require the Azure Monitor agent and were not evaluated. Savings assume a ~40% cheaper size.",
+              "Based on CPU only; memory metrics require the Azure Monitor agent and were not evaluated. Savings depend on the size chosen and are not estimated by CloudLedger; the VM's cost over the last 30 days is in the evidence.",
             sources: ["cloudledger"],
           });
         }
@@ -254,12 +366,9 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
     }
 
     if (type === "microsoft.web/serverfarms") {
-      const cpu = (metricsByResource.get(r.id) ?? []).filter(
-        (m) => m.metric === "cpu_percent" && m.granularity === "P1D",
-      );
+      const values = dailyValues(metricsByResource.get(r.id) ?? [], "cpu_percent");
       const tier = String(getPath(r.properties, "sku.tier") ?? r.sku ?? "").toLowerCase();
-      if (cpu.length >= MIN_METRIC_DAYS && /premium|isolated|standard/.test(tier)) {
-        const values = cpu.map((m) => m.value);
+      if (values.length >= MIN_METRIC_DAYS && /premium|isolated|standard/.test(tier)) {
         const p95 = percentile(values, 95);
         if (p95 < 15) {
           drafts.push({
@@ -273,14 +382,19 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
             priority: "low",
             title: `Potentially oversized App Service plan ${r.name}`,
             explanation: `CPU 95th percentile was ${p95.toFixed(1)}% over ${values.length} days on a ${r.sku ?? tier} plan.`,
-            evidence: { days: values.length, p95Cpu: round2(p95), sku: r.sku },
+            evidence: {
+              days: values.length,
+              p95Cpu: round2(p95),
+              sku: r.sku,
+              monthlyCost: costByCurrency(costs),
+            },
             recommendedAction:
               "Consider a smaller instance size or fewer instances; check memory and scale-out rules first.",
-            estimatedMonthlySavings: c ? round2(c.amount * 0.3) : null,
-            savingsCurrency: c ? c.currency : null,
+            estimatedMonthlySavings: null,
+            savingsCurrency: null,
             confidence: "low",
             limitations:
-              "Plans can be sized for memory or peak events not visible in daily CPU averages.",
+              "Plans can be sized for memory or peak events not visible in daily CPU averages. Savings depend on the size chosen and are not estimated by CloudLedger; the plan's cost over the last 30 days is in the evidence.",
             sources: ["cloudledger"],
           });
         }
@@ -490,53 +604,91 @@ export function advisorCategory(category: string): RecommendationCategory {
 const PRIORITY_RANK: Record<Priority, number> = { critical: 4, high: 3, medium: 2, low: 1 };
 const CONFIDENCE_RANK = { high: 3, medium: 2, low: 1 } as const;
 
+const SOURCE_LABEL: Record<string, string> = {
+  cloudledger: "CloudLedger",
+  advisor: "Azure Advisor",
+};
+const sourceLabel = (s: string | undefined) => (s ? (SOURCE_LABEL[s] ?? s) : "");
+
+const unique = (values: readonly (string | null | undefined)[]) => [
+  ...new Set(values.filter((v): v is string => !!v)),
+];
+
 /**
  * Merges drafts that describe the same concern on the same scope (e.g. Advisor's
  * "Right-size or shutdown underutilized virtual machines" and CloudLedger's CPU-based rule).
- * The merged item keeps the highest priority and confidence, the larger savings estimate
- * (same currency only), all sources and both pieces of evidence.
+ * The merged item keeps the highest priority and confidence, all sources, every piece of
+ * evidence and every distinct action (labelled by source when they differ). The savings
+ * estimate is the largest of the same-currency estimates, and the item records which source
+ * it came from (`evidence.savingsSource`) and keeps that source's limitations, so the amount
+ * is never explained by another source's assumptions (F-170).
  */
 export function dedupeRecommendations(
   drafts: readonly RecommendationDraft[],
 ): RecommendationDraft[] {
-  const merged = new Map<string, RecommendationDraft>();
+  const groups = new Map<string, RecommendationDraft[]>();
   for (const d of drafts) {
-    const scope = d.resourceId ?? d.subscriptionId ?? d.clientId;
-    const key = `${d.concern}|${scope}`;
-    const prev = merged.get(key);
-    if (!prev) {
-      merged.set(key, { ...d, sources: [...new Set(d.sources)] });
-      continue;
-    }
-    const sameCurrency =
-      prev.savingsCurrency === d.savingsCurrency ||
-      prev.savingsCurrency == null ||
-      d.savingsCurrency == null;
-    const savings =
-      sameCurrency && (prev.estimatedMonthlySavings != null || d.estimatedMonthlySavings != null)
-        ? Math.max(prev.estimatedMonthlySavings ?? 0, d.estimatedMonthlySavings ?? 0)
-        : prev.estimatedMonthlySavings;
-    merged.set(key, {
-      ...prev,
-      priority:
-        PRIORITY_RANK[d.priority] > PRIORITY_RANK[prev.priority] ? d.priority : prev.priority,
-      confidence:
-        CONFIDENCE_RANK[d.confidence] > CONFIDENCE_RANK[prev.confidence]
-          ? d.confidence
-          : prev.confidence,
-      estimatedMonthlySavings: savings,
-      savingsCurrency: prev.savingsCurrency ?? d.savingsCurrency,
-      sources: [...new Set([...prev.sources, ...d.sources])].sort(),
-      evidence: {
-        ...prev.evidence,
-        ...Object.fromEntries(
-          Object.entries(d.evidence).map(([k, v]) => [`${d.sources[0]}.${k}`, v]),
-        ),
-      },
-      externalId: prev.externalId ?? d.externalId ?? null,
-    });
+    const key = `${d.concern}|${d.resourceId ?? d.subscriptionId ?? d.clientId}`;
+    const list = groups.get(key);
+    if (list) list.push(d);
+    else groups.set(key, [d]);
   }
-  return [...merged.values()];
+  return [...groups.values()].map((group) => {
+    const first = group[0]!;
+    if (group.length === 1) return { ...first, sources: [...new Set(first.sources)] };
+    // Savings: the largest estimate in the first estimate's currency (never across currencies).
+    const priced = group.filter((d) => d.estimatedMonthlySavings != null && d.savingsCurrency);
+    const currency = priced[0]?.savingsCurrency ?? null;
+    const basis = priced
+      .filter((d) => d.savingsCurrency === currency)
+      .reduce<RecommendationDraft | null>(
+        (best, d) =>
+          !best || d.estimatedMonthlySavings! > best.estimatedMonthlySavings! ? d : best,
+        null,
+      );
+    const actions = unique(group.map((d) => d.recommendedAction));
+    const otherCurrencies = unique(priced.map((d) => d.savingsCurrency)).filter(
+      (c) => c !== currency,
+    );
+    const limitations = unique([
+      ...(basis ? [basis.limitations] : []),
+      ...group.filter((d) => d !== basis).map((d) => d.limitations),
+      otherCurrencies.length
+        ? `Another source estimated savings in ${otherCurrencies.join(", ")}; currencies are never combined.`
+        : null,
+    ]).join(" ");
+    const evidence: Record<string, unknown> = { ...first.evidence };
+    for (const d of group.slice(1))
+      for (const [k, v] of Object.entries(d.evidence)) evidence[`${d.sources[0]}.${k}`] = v;
+    if (basis) evidence.savingsSource = basis.sources[0] ?? null;
+    return {
+      ...first,
+      priority: group.reduce<Priority>(
+        (p, d) => (PRIORITY_RANK[d.priority] > PRIORITY_RANK[p] ? d.priority : p),
+        first.priority,
+      ),
+      confidence: group.reduce<RecommendationDraft["confidence"]>(
+        (c, d) => (CONFIDENCE_RANK[d.confidence] > CONFIDENCE_RANK[c] ? d.confidence : c),
+        first.confidence,
+      ),
+      recommendedAction:
+        actions.length === 1
+          ? actions[0]!
+          : group
+              .filter(
+                (d, i) => group.findIndex((x) => x.recommendedAction === d.recommendedAction) === i,
+              )
+              .map((d) => `${sourceLabel(d.sources[0])}: ${d.recommendedAction}`)
+              .join("\n"),
+      explanation: unique(group.map((d) => d.explanation)).join(" "),
+      estimatedMonthlySavings: basis?.estimatedMonthlySavings ?? null,
+      savingsCurrency: basis?.savingsCurrency ?? null,
+      limitations: limitations ? limitations.slice(0, 2000) : null,
+      sources: [...new Set(group.flatMap((d) => d.sources))].sort(),
+      evidence,
+      externalId: group.find((d) => d.externalId)?.externalId ?? null,
+    };
+  });
 }
 
 /** Which existing recommendations should be marked completed because the condition cleared. */
@@ -544,16 +696,59 @@ export function staleRecommendationIds(
   existing: readonly (Pick<Recommendation, "id" | "status"> & {
     dedupeKey: string;
     ruleId: string;
+    resourceId?: string | null;
   })[],
   currentKeys: ReadonlySet<string>,
   evaluatedRuleIds: ReadonlySet<string>,
+  /**
+   * Whether the evaluation had enough evidence for this item's scope to conclude that the
+   * condition cleared (F-153); defaults to yes. Metric rules pass `cpuEvidenceResources`.
+   */
+  hasEvidence: (r: { ruleId: string; resourceId?: string | null }) => boolean = () => true,
 ): string[] {
   return existing
     .filter(
       (r) =>
         ["open", "acknowledged", "in_progress"].includes(r.status) &&
         evaluatedRuleIds.has(r.ruleId) &&
-        !currentKeys.has(r.dedupeKey),
+        !currentKeys.has(r.dedupeKey) &&
+        hasEvidence(r),
     )
     .map((r) => r.id);
+}
+
+/**
+ * Estimated monthly savings per currency for a set of recommendations, counting overlapping
+ * estimates once (F-06): open items on the same scope (resource, else subscription, else
+ * client) are alternatives — deallocating and resizing the same VM cannot both be saved — so
+ * only the largest estimate per scope and currency is added. `overlapping` counts the
+ * estimates left out; currencies are never combined.
+ */
+export function savingsSummary(
+  recs: readonly Pick<
+    Recommendation,
+    "estimatedMonthlySavings" | "savingsCurrency" | "resourceId" | "subscriptionId" | "clientId"
+  >[],
+): { totals: Record<string, number>; overlapping: number } {
+  const best = new Map<string, { currency: string; amount: number }>();
+  let estimates = 0;
+  for (const r of recs) {
+    if (r.estimatedMonthlySavings == null || !r.savingsCurrency) continue;
+    estimates++;
+    const key = `${r.resourceId ?? r.subscriptionId ?? r.clientId}|${r.savingsCurrency}`;
+    const prev = best.get(key);
+    if (!prev || r.estimatedMonthlySavings > prev.amount)
+      best.set(key, { currency: r.savingsCurrency, amount: r.estimatedMonthlySavings });
+  }
+  const totals: Record<string, number> = {};
+  for (const { currency, amount } of best.values())
+    totals[currency] = round2((totals[currency] ?? 0) + amount);
+  return { totals, overlapping: estimates - best.size };
+}
+
+/** The sentence shown with savings totals that left overlapping estimates out. */
+export function overlapNote(overlapping: number): string | null {
+  return overlapping > 0
+    ? `${overlapping} overlapping estimate${overlapping === 1 ? "" : "s"} for the same resource ${overlapping === 1 ? "is" : "are"} not added (the largest per resource counts).`
+    : null;
 }

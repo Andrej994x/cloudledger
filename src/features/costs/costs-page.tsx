@@ -199,7 +199,7 @@ export function CostsPage() {
     <>
       <PageHeader
         title="Costs"
-        description="Actual billed cost from Azure Cost Management. Different currencies are always shown separately."
+        description="Actual cost from Azure Cost Management: Azure's estimate until invoiced, without credits; the charges included depend on the agreement. Different currencies are always shown separately."
         actions={
           <ExportCsvButton<CostRow>
             name={`costs-by-${groupBy}`}

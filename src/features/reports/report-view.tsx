@@ -45,6 +45,7 @@ import {
   type Resource,
 } from "@/lib/domain/types";
 import type { ReportParams } from "./report-types";
+import { overlapNote, savingsSummary } from "@/lib/domain/recommendations";
 
 /** Rows offered as the CSV download for a report, alongside the printable view. */
 export interface ReportCsv {
@@ -167,12 +168,9 @@ function byKey(rows: readonly CostRow[], currency: string, n = 10) {
     .map((r) => ({ key: r.key, label: r.label ?? r.key, value: r.amount }));
 }
 
+/** Savings per currency, overlapping estimates for one resource counted once (F-06). */
 function savingsTotals(recs: readonly Recommendation[]): CurrencyTotals {
-  const out: CurrencyTotals = {};
-  for (const r of recs)
-    if (r.estimatedMonthlySavings && r.savingsCurrency)
-      out[r.savingsCurrency] = (out[r.savingsCurrency] ?? 0) + r.estimatedMonthlySavings;
-  return out;
+  return savingsSummary(recs).totals;
 }
 
 function RecTable({ rows }: { rows: readonly Recommendation[] }) {
@@ -746,7 +744,7 @@ function useOptimization(p: ReportParams): Built | null {
   const rows = [...q.data].sort(
     (a, b) => (b.estimatedMonthlySavings ?? -1) - (a.estimatedMonthlySavings ?? -1),
   );
-  const savings = savingsTotals(rows);
+  const { totals: savings, overlapping } = savingsSummary(rows);
   return {
     csv: csv("recommendations", rows, [
       { header: "Title", value: (r) => r.title },
@@ -764,7 +762,12 @@ function useOptimization(p: ReportParams): Built | null {
       <>
         <Section
           title="Summary"
-          note="Savings are estimates from list prices and observed usage, reported per currency."
+          note={[
+            "Savings are estimates — from the charges attributed to a resource or from Azure Advisor — reported per currency and never combined across currencies.",
+            overlapNote(overlapping),
+          ]
+            .filter(Boolean)
+            .join(" ")}
         >
           <Kpis
             items={[

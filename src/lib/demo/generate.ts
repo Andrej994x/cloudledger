@@ -15,6 +15,7 @@ import {
   evaluateRecommendations,
   recommendationKey,
   type RecommendationDraft,
+  type ResourceCost,
 } from "@/lib/domain/recommendations";
 import { portalUrl } from "@/lib/domain/resource-types";
 import {
@@ -1132,15 +1133,21 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
   }
 
   // ---------------------------------------------------------------- recommendations
-  const resourceMonthlyCost = new Map<string, { amount: number; currency: string }>();
+  // Per resource and currency, split by service, as the worker reads it (F-506, F-06).
+  const resourceMonthlyCost = new Map<string, ResourceCost[]>();
   const from30 = dateAgo(30);
   for (const c of costs) {
     if (!c.resourceId || c.usageDate < from30) continue;
-    const prev = resourceMonthlyCost.get(c.resourceId);
-    resourceMonthlyCost.set(c.resourceId, {
-      amount: (prev?.amount ?? 0) + c.cost,
-      currency: c.currency,
-    });
+    const list = resourceMonthlyCost.get(c.resourceId) ?? [];
+    let entry = list.find((e) => e.currency === c.currency);
+    if (!entry) {
+      entry = { currency: c.currency, amount: 0, byService: {} };
+      list.push(entry);
+      resourceMonthlyCost.set(c.resourceId, list);
+    }
+    entry.amount += c.cost;
+    const services = entry.byService as Record<string, number>;
+    services[c.serviceName] = (services[c.serviceName] ?? 0) + c.cost;
   }
   const drafts: RecommendationDraft[] = evaluateRecommendations({
     today,
@@ -1191,7 +1198,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       sources: ["advisor"],
     };
   };
-  const etl2Cost = resourceMonthlyCost.get(byName("vm-etl-02").id)?.amount ?? 0;
+  const etl2Cost = resourceMonthlyCost.get(byName("vm-etl-02").id)?.[0]?.amount ?? 0;
   const nsComputeCost = costs
     .filter(
       (c) =>
