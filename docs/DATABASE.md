@@ -93,6 +93,10 @@ Notable constraints:
   re-syncs upsert rather than duplicate. Deleted resources are soft-deleted (`deleted_at`).
 - `cost_records` is unique on `(subscription_id, usage_date, dedupe_key)`; the key is a SHA-256
   of the grouping dimensions, which makes cost ingestion idempotent and supports restatement.
+- `security_findings` and `recommendations` are unique per client on
+  `(organization_id, client_id, dedupe_key)`, and `health_events` on
+  `(organization_id, client_id, source, external_id)`, so the same Azure resource connected
+  to two clients keeps separate rows per client (N-01).
 - `cloud_connections.is_synthetic` marks demo-workspace connections; triggers forbid storing
   credentials for them, and the worker refuses to run them.
 

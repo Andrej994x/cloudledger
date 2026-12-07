@@ -18,7 +18,12 @@ import {
   type PeriodComparison,
 } from "@/lib/domain/costs";
 import { addDays, startOfMonth, todayISO } from "@/lib/domain/dates";
-import { combinePosture, hasPostureStats, type PostureScore } from "@/lib/domain/security-rules";
+import {
+  combinePosture,
+  hasPostureStats,
+  type CombinedPosture,
+  type PostureSnapshot,
+} from "@/lib/domain/security-rules";
 import type { Budget, CostRow, SyncJob } from "@/lib/domain/types";
 
 /** Composite read models shared by the dashboard, Action Center and client pages. */
@@ -144,7 +149,7 @@ export function latestJobs(jobs: readonly SyncJob[]): Map<string, SyncJob> {
   return out;
 }
 
-export interface PostureView extends PostureScore {
+export interface PostureView extends CombinedPosture {
   /** Oldest evaluation used, so the UI can say "as of". */
   asOf: string | null;
   /** Connections without any security evaluation yet. */
@@ -162,7 +167,7 @@ export function usePosture(clientId: string | null) {
         sources: ["cloudledger"],
       }),
     ]);
-    const stats: Record<string, number>[] = [];
+    const snapshots: PostureSnapshot[] = [];
     let asOf: string | null = null;
     let missing = 0;
     for (const c of connections) {
@@ -173,12 +178,12 @@ export function usePosture(clientId: string | null) {
         missing++;
         continue;
       }
-      stats.push(evaluated.stats);
+      snapshots.push({ clientId: evaluated.clientId, stats: evaluated.stats });
       if (evaluated.finishedAt && (!asOf || evaluated.finishedAt < asOf))
         asOf = evaluated.finishedAt;
     }
     return {
-      ...combinePosture(stats, accepted),
+      ...combinePosture(snapshots, accepted),
       asOf,
       missingConnections: missing,
     } satisfies PostureView;

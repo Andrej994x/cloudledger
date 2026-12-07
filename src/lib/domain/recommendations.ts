@@ -1,3 +1,4 @@
+import { AZURE_ROLES, nonReadDisclosure } from "./azure-roles";
 import { expectsMetrics } from "./health";
 import { isTaggable } from "./resource-types";
 import { getPath } from "./security-rules";
@@ -172,6 +173,40 @@ export const RECOMMENDATION_RULES = {
   metrics: ["cost.underutilized_vm", "cost.oversized_plan", "operational.no_monitoring_data"],
 } as const;
 
+/** Governance items apply the organization's own policy, not a Microsoft rule (F-08 addendum). */
+const POLICY_LIMITATION =
+  "Organization policy defined in CloudLedger (Governance page), not an Azure or Microsoft requirement.";
+
+function policyOrigin(policy: { id: string; clientId: string | null }) {
+  return {
+    kind: "organization_policy",
+    id: policy.id,
+    scope: policy.clientId ? "client" : "organization",
+  };
+}
+
+/**
+ * Who a recommendation comes from, in words (F-08 addendum): CloudLedger's own rules, the
+ * organization's governance policy applied by CloudLedger, or Azure Advisor. Demo data is
+ * synthetic even where it imitates a provider, and says so.
+ */
+export function recommendationOrigin(
+  rec: { ruleId: string; sources: readonly string[] },
+  opts: { demo?: boolean } = {},
+): string {
+  const labels = (rec.sources.length ? rec.sources : ["cloudledger"]).map((s) =>
+    s === "advisor"
+      ? "Azure Advisor"
+      : s === "cloudledger"
+        ? rec.ruleId.startsWith("governance.")
+          ? "Your organization's governance policy (applied by CloudLedger)"
+          : "CloudLedger rule"
+        : s,
+  );
+  const text = labels.join(", ");
+  return opts.demo ? `${text} — synthetic demo data, not from a live Azure tenant` : text;
+}
+
 export function recommendationKey(concern: string, scopeId: string): string {
   return `${concern}:${scopeId.toLowerCase()}`.slice(0, 300);
 }
@@ -217,7 +252,7 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
           priority: e.savings != null && e.savings > 50 ? "high" : "medium",
           title: `Unattached managed disk ${r.name}`,
           explanation:
-            "The disk is not attached to any virtual machine but is still billed for its provisioned capacity.",
+            "The disk is not attached to any virtual machine but is still billed for its provisioned capacity. Azure Site Recovery replica disks are unattached by design; Azure Advisor excludes them from this recommendation.",
           evidence: {
             diskState: "Unattached",
             sizeGb: getPath(r.properties, "diskSizeGB") ?? null,
@@ -225,13 +260,15 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
             monthlyCost: costByCurrency(costs),
           },
           recommendedAction:
-            "Confirm the data is not needed (or snapshot it), then delete the disk in the Azure portal.",
+            "Confirm the disk is not an Azure Site Recovery replica and that its data is not needed (or snapshot it), then delete it in the Azure portal. Deletion is irreversible.",
           estimatedMonthlySavings: e.savings,
           savingsCurrency: e.currency,
-          confidence: "high",
-          limitations:
+          // Medium: CloudLedger cannot tell a Site Recovery replica from an abandoned disk.
+          confidence: "medium",
+          limitations: `${
             e.note ??
-            "Estimated from the charges billed to this disk over the last 30 days; snapshots are billed separately.",
+            "Estimated from the charges billed to this disk over the last 30 days; snapshots are billed separately."
+          } CloudLedger does not identify Azure Site Recovery replica disks, which must be kept.`,
           sources: ["cloudledger"],
         });
       }
@@ -434,17 +471,22 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
           category: "governance",
           priority: missing.length / res.length > 0.3 ? "medium" : "low",
           title: `${missing.length} resources missing the ${ownerTag} tag`,
-          explanation: `${Math.round((missing.length / res.length) * 100)}% of ${client.name}'s resources have no ${ownerTag} tag, which makes ownership and cost accountability unclear.`,
+          explanation: `${Math.round((missing.length / res.length) * 100)}% of ${client.name}'s resources have no ${ownerTag} tag, which your organization's governance policy requires.${
+            ownerTag.toLowerCase() === "owner"
+              ? " Without it, ownership and cost accountability are unclear."
+              : ""
+          }`,
           evidence: {
             missing: missing.length,
             total: res.length,
             examples: missing.slice(0, 5).map((r) => r.name),
+            policy: policyOrigin(policy),
           },
           recommendedAction: `Add the ${ownerTag} tag in the cloud provider (CloudLedger never modifies tags), for example through Azure Policy 'Require a tag' or your IaC templates.`,
           estimatedMonthlySavings: null,
           savingsCurrency: null,
           confidence: "high",
-          limitations: null,
+          limitations: POLICY_LIMITATION,
           sources: ["cloudledger"],
         });
       }
@@ -464,13 +506,17 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
           title: `${unclassified.length} resources without an environment`,
           explanation:
             "Resources without an environment are excluded from environment cost and risk reporting.",
-          evidence: { unclassified: unclassified.length, total: res.length },
+          evidence: {
+            unclassified: unclassified.length,
+            total: res.length,
+            policy: policyOrigin(policy),
+          },
           recommendedAction:
             "Create a classification rule (tag, resource group, subscription or naming) or assign environments manually in CloudLedger.",
           estimatedMonthlySavings: null,
           savingsCurrency: null,
           confidence: "high",
-          limitations: null,
+          limitations: POLICY_LIMITATION,
           sources: ["cloudledger"],
         });
       }
@@ -486,13 +532,14 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
         category: "governance",
         priority: "medium",
         title: `No budget configured for ${client.name}`,
-        explanation: "Without a budget, CloudLedger cannot alert on overspending for this client.",
-        evidence: { budgets: 0 },
+        explanation:
+          "Your organization's governance policy requires a budget for each client. Without one, CloudLedger cannot alert on overspending for this client.",
+        evidence: { budgets: 0, policy: policyOrigin(policy) },
         recommendedAction: "Create a monthly CloudLedger budget for the client in Cost Management.",
         estimatedMonthlySavings: null,
         savingsCurrency: null,
         confidence: "high",
-        limitations: null,
+        limitations: POLICY_LIMITATION,
         sources: ["cloudledger"],
       });
     }
@@ -510,13 +557,12 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
         priority: "low",
         title: `${unmonitored.length} workloads without monitoring data`,
         explanation:
-          "No platform metrics were returned for these resources in the last 14 days. They may be stopped, newly created, or metrics may be inaccessible to the CloudLedger identity.",
+          "No platform metrics were returned for these resources in the last 14 days. They may be stopped or deallocated, newly created, not emitting metrics for this period, or their metrics may be unreadable by the CloudLedger identity.",
         evidence: {
           resources: unmonitored.slice(0, 10).map((r) => r.name),
           count: unmonitored.length,
         },
-        recommendedAction:
-          "Check that the resources are running and that the connection has the Monitoring Reader role.",
+        recommendedAction: `Check that the resources are running. Reading platform metrics needs Microsoft.Insights/metrics/read, which the ${AZURE_ROLES.reader.role} role (*/read) already grants: confirm ${AZURE_ROLES.reader.role} is assigned on the subscription. A broader monitoring role is not needed for this — ${nonReadDisclosure(AZURE_ROLES.monitoringReader)}`,
         estimatedMonthlySavings: null,
         savingsCurrency: null,
         confidence: "medium",

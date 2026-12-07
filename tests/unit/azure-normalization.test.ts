@@ -8,6 +8,8 @@ import {
   type ArmResource,
 } from "@/lib/cloud/normalization/azure";
 import { categorize, portalUrl, typeLabel } from "@/lib/domain/resource-types";
+import { evaluateResources } from "@/lib/domain/security-rules";
+import { resource } from "./factories";
 
 const SUB = "11111111-2222-3333-4444-555555555555";
 const rg = `/subscriptions/${SUB}/resourceGroups/rg-web`;
@@ -105,6 +107,21 @@ describe("normalizeAzureResource", () => {
       properties: {},
     });
     expect(withIdentity!.properties).toHaveProperty("identity.type", "None");
+    // An identity object without a type is not turned into "None" (B4).
+    const [untyped] = normalizeAzureResource({
+      id: id("Microsoft.Web/sites", "app3"),
+      name: "app3",
+      type: "Microsoft.Web/sites",
+      identity: { userAssignedIdentities: null },
+      properties: {},
+    });
+    expect(untyped!.properties).toHaveProperty("identity");
+    expect(untyped!.properties).not.toHaveProperty("identity.type");
+    const evaluation = evaluateResources(
+      [{ ...resource({ providerType: "microsoft.web/sites" }), properties: untyped!.properties }],
+      [],
+    ).find((e) => e.rule.id === "app.no_managed_identity");
+    expect(evaluation?.outcome.result).toBe("unknown");
   });
 
   it("has a stable configuration hash", () => {

@@ -51,6 +51,7 @@ import {
   useCostOverview,
   usePosture,
 } from "@/features/shared/insights";
+import { POSTURE_SHORT } from "@/features/shared/posture-provenance";
 
 export function DashboardPage() {
   const { organization } = useWorkspace();
@@ -187,12 +188,16 @@ function KpiRow({ clientId }: { clientId: string | null }) {
           }
           hint={
             posture.data && posture.data.score != null
-              ? `${formatNumber(posture.data.failed)} failing of ${formatNumber(posture.data.assessed)} checks${
+              ? `${POSTURE_SHORT} · ${formatNumber(posture.data.failed)} failing of ${formatNumber(posture.data.assessed)} assessed${
+                  posture.data.coverage != null
+                    ? ` · ${formatPercent(posture.data.coverage)} coverage`
+                    : ""
+                }${
                   posture.data.missingConnections
                     ? ` · ${posture.data.missingConnections} connection(s) not assessed`
                     : ""
                 }`
-              : "CloudLedger checks, not Microsoft Secure Score"
+              : POSTURE_SHORT
           }
         />
       )}

@@ -10,7 +10,7 @@ import {
   ruleById,
   SECURITY_RULES,
 } from "@/lib/domain/security-rules";
-import { rel, resource } from "../factories";
+import { resource, type rel } from "../factories";
 
 const outcome = (
   ruleId: string,
@@ -72,13 +72,19 @@ describe("rule evaluation", () => {
       ),
     ).toBe("pass");
     expect(
-      outcome("storage.network_open", storage({ networkAcls: { defaultAction: "Allow" } })),
+      outcome(
+        "storage.network_open",
+        storage({ publicNetworkAccess: "Enabled", networkAcls: { defaultAction: "Allow" } }),
+      ),
     ).toBe("fail");
   });
 
   it("flags SQL firewalls open to the internet and to all Azure services", () => {
     const sql = (rules: unknown[]) =>
-      resource({ providerType: "microsoft.sql/servers", properties: { firewallRules: rules } });
+      resource({
+        providerType: "microsoft.sql/servers",
+        properties: { publicNetworkAccess: "Enabled", _cloudledger: { sqlFirewall: { rules } } },
+      });
     const open = sql([{ name: "all", startIpAddress: "0.0.0.0", endIpAddress: "255.255.255.255" }]);
     expect(outcome("sql.firewall_open_to_internet", open)).toBe("fail");
     const azure = sql([
@@ -102,6 +108,8 @@ describe("rule evaluation", () => {
       properties: {
         access: "Allow",
         direction: "Inbound",
+        priority: 300,
+        protocol: "Tcp",
         sourceAddressPrefix: "*",
         destinationPortRange: "3389",
       },
@@ -111,6 +119,8 @@ describe("rule evaluation", () => {
       properties: {
         access: "Allow",
         direction: "Inbound",
+        priority: 310,
+        protocol: "*",
         sourceAddressPrefix: "Internet",
         destinationPortRange: "20-25",
       },
@@ -120,6 +130,8 @@ describe("rule evaluation", () => {
       properties: {
         access: "Allow",
         direction: "Inbound",
+        priority: 100,
+        protocol: "Tcp",
         sourceAddressPrefix: "10.0.0.0/8",
         destinationPortRange: "22",
       },
@@ -129,6 +141,8 @@ describe("rule evaluation", () => {
       properties: {
         access: "Deny",
         direction: "Inbound",
+        priority: 4000,
+        protocol: "*",
         sourceAddressPrefix: "*",
         destinationPortRange: "*",
       },
@@ -138,19 +152,29 @@ describe("rule evaluation", () => {
     expect(outcome("nsg.management_ports_open", nsg([internal, deny]))).toBe("pass");
   });
 
-  it("derives VM public exposure from verified relationships", () => {
+  it("derives VM public exposure from the NIC's IP configurations", () => {
+    const nicId =
+      "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Network/networkInterfaces/nic";
     const vm = resource({
       id: "vm",
       providerType: "microsoft.compute/virtualmachines",
       category: "compute",
+      properties: { networkProfile: { networkInterfaces: [{ id: nicId }] } },
     });
-    const nic = resource({ id: "nic", providerType: "microsoft.network/networkinterfaces" });
-    const pip = resource({ id: "pip", providerType: "microsoft.network/publicipaddresses" });
-    expect(outcome("vm.public_ip_exposure", vm, [], [])).toBe("not_applicable");
-    expect(outcome("vm.public_ip_exposure", vm, [rel("nic", "vm")], [nic])).toBe("pass");
-    expect(
-      outcome("vm.public_ip_exposure", vm, [rel("nic", "vm"), rel("pip", "nic")], [nic, pip]),
-    ).toBe("fail");
+    const nic = (publicIPAddress?: unknown) =>
+      resource({
+        id: "nic",
+        externalId: nicId,
+        providerType: "microsoft.network/networkinterfaces",
+        properties: {
+          ipConfigurations: [
+            { properties: { privateIPAllocationMethod: "Dynamic", publicIPAddress } },
+          ],
+        },
+      });
+    expect(outcome("vm.public_ip_exposure", vm, [], [])).toBe("unknown");
+    expect(outcome("vm.public_ip_exposure", vm, [], [nic()])).toBe("pass");
+    expect(outcome("vm.public_ip_exposure", vm, [], [nic({ id: `${nicId}-pip` })])).toBe("fail");
   });
 
   it("skips deleted resources", () => {
@@ -246,18 +270,71 @@ describe("postureScore", () => {
     expect(postureScore([]).score).toBeNull();
   });
 
+  const snap = (stats: Record<string, number>, clientId = "c1") => ({ clientId, stats });
+  const AT = "2026-12-07T10:00:00.000Z";
+
   it("persisted totals reproduce the score and combine across connections", () => {
     const a = [mk("critical", "fail"), mk("low", "pass"), mk("low", "unknown")];
     const b = [mk("low", "fail"), mk("critical", "pass"), mk("low", "not_applicable")];
-    expect(combinePosture([postureStats(a)])).toEqual(postureScore(a));
-    expect(combinePosture([postureStats(a), postureStats(b)])).toEqual(postureScore([...a, ...b]));
-    expect(combinePosture([{}]).score).toBeNull();
+    expect(combinePosture([snap(postureStats(a))])).toEqual({
+      ...postureScore(a),
+      acceptedCounted: 0,
+    });
+    expect(combinePosture([snap(postureStats(a)), snap(postureStats(b), "c2")])).toEqual({
+      ...postureScore([...a, ...b]),
+      acceptedCounted: 0,
+    });
+    expect(combinePosture([snap({})]).score).toBeNull();
   });
 
-  it("credits findings accepted after the sync as passed", () => {
+  describe("accepted findings (F-102)", () => {
     const evals = [mk("critical", "fail"), mk("critical", "pass")];
-    expect(combinePosture([postureStats(evals)]).score).toBe(50);
-    const credited = combinePosture([postureStats(evals)], [{ severity: "critical" }]);
-    expect(credited).toMatchObject({ score: 100, failed: 0, passed: 2 });
+    const stats = postureStats(evals, AT);
+    const accepted = (
+      p: Partial<{ id: string; clientId: string; lastObservedAt: string }> = {},
+    ) => ({
+      id: "f1",
+      clientId: "c1",
+      severity: "critical" as const,
+      lastObservedAt: AT,
+      ...p,
+    });
+
+    it("credits an acceptance observed failing in the same snapshot, once", () => {
+      expect(combinePosture([snap(stats)]).score).toBe(50);
+      expect(combinePosture([snap(stats)], [accepted(), accepted()])).toMatchObject({
+        score: 100,
+        failed: 0,
+        passed: 2,
+        acceptedCounted: 1,
+      });
+    });
+
+    it("ignores stale, other-client and unmatched acceptances", () => {
+      const stale = accepted({ lastObservedAt: "2026-12-01T10:00:00.000Z" });
+      const otherClient = accepted({ clientId: "c2" });
+      for (const a of [stale, otherClient])
+        expect(combinePosture([snap(stats)], [a])).toMatchObject({ score: 50, failed: 1 });
+    });
+
+    it("never credits more than the snapshot's failures, nor snapshots without an evaluation time", () => {
+      const onlyPass = postureStats([mk("critical", "pass")], AT);
+      expect(combinePosture([snap(onlyPass)], [accepted()])).toMatchObject({
+        score: 100,
+        passed: 1,
+        failed: 0,
+      });
+      expect(combinePosture([snap(postureStats(evals))], [accepted()])).toMatchObject({
+        score: 50,
+        failed: 1,
+      });
+      // The previous behavior: an unrelated acceptance turned a failing estate into 100.
+      expect(
+        combinePosture(
+          [snap(stats)],
+          [accepted({ id: "x", lastObservedAt: "2026-11-01T00:00:00Z" })],
+        ).score,
+      ).toBe(50);
+    });
   });
 });

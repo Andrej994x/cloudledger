@@ -113,9 +113,29 @@ recorded against its capability and the next stage still runs.
    resource's state and `health_checked_at` change only when a signal for it arrives; open
    health events are resolved only by a current "Available" signal. VMs without a signal and
    incomplete results make the capability partial.
-5. **Security** — CloudLedger's configuration checks (`src/lib/domain/security-rules.ts`).
-   Findings are reconciled: new ones open, fixed ones resolve automatically, and user triage
-   (acknowledged, accepted risk, false positive) is preserved.
+5. **Security** — CloudLedger's configuration checks (`src/lib/domain/security-rules.ts`;
+   per-rule sources, evidence and exceptions in [SECURITY_RULES.md](./SECURITY_RULES.md)).
+   Before the rules run, evidence that Resource Graph does not return is collected read-only
+   (`src/lib/sync/security-evidence.ts`, F-15):
+
+   | Evidence            | Resource types    | Read (GET unless noted)                                                  |
+   | ------------------- | ----------------- | ------------------------------------------------------------------------ |
+   | SQL firewall rules  | SQL servers       | `…/firewallRules` (api 2023-08-01, every page)                           |
+   | SQL server auditing | SQL servers       | `…/auditingSettings/default` (2023-08-01)                                |
+   | App Service config  | App Service sites | `…/config/web` (2023-12-01)                                              |
+   | Diagnostic settings | Key vaults, NSGs  | `…/providers/Microsoft.Insights/diagnosticSettings` (2021-05-01-preview) |
+   | Azure Backup items  | Virtual machines  | Resource Graph `recoveryservicesresources` (query POST)                  |
+
+   At most 600 configuration reads run per synchronization, four at a time, checking the
+   job's lease between batches. A read that fails (for example HTTP 403) or is skipped by
+   the bound leaves the affected checks **unknown** with the reason — no finding is created,
+   reopened or resolved from missing evidence — and the stage reports `partial` with one
+   line per evidence kind. The evidence is used for evaluation only and is not stored on the
+   resource. Findings are reconciled: new ones open, fixed ones resolve automatically, and
+   user triage (acknowledged, accepted risk, false positive) is preserved. The run's posture
+   totals and evaluation time are stored in the job's stats (`posture_*`), so an accepted
+   finding is credited only against the evaluation that observed it (F-102).
+
 6. **Defender** — Microsoft Defender for Cloud assessments (`securityresources`), a separate
    capability (F-188): its failure is shown as such and never hidden behind the local rules.
    Defender findings are resolved by absence only from a complete result.

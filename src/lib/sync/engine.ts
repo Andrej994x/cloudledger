@@ -8,6 +8,7 @@ import {
   type NormalizedResource,
 } from "@/lib/cloud/normalization/azure";
 import { RG_QUERIES, type AzureReader } from "@/lib/cloud/providers/azure/client";
+import { collectSecurityEvidence } from "./security-evidence";
 import {
   AzureApiError,
   IncompleteResultError,
@@ -1068,7 +1069,7 @@ class SyncRun {
       must(
         await this.db
           .from("health_events")
-          .upsert(part, { onConflict: "organization_id,source,external_id" }),
+          .upsert(part, { onConflict: "organization_id,client_id,source,external_id" }),
         "Saving health events failed",
       );
     // Events are resolved only by a current "available" signal, never by absence.
@@ -1126,13 +1127,26 @@ class SyncRun {
   // Security posture (CloudLedger rules + Defender for Cloud)
   // ---------------------------------------------------------------------------------------
 
-  private async syncSecurity(): Promise<number> {
+  private async syncSecurity(): Promise<number | StageResult> {
     const nowIso = this.now.toISOString();
     let opened = 0;
 
+    // Evidence Resource Graph does not return (SQL firewall rules and auditing, App Service
+    // configuration, diagnostic settings, VM backup items) is read first; a failed read makes
+    // the affected checks unknown and the stage partial (F-15).
+    const evidence = await collectSecurityEvidence(
+      this.resources,
+      this.reader,
+      this.subscriptions.map((s) => s.external_id),
+      { check: () => this.assertLease() },
+    );
+    this.stats.security_evidence_reads = evidence.reads;
+
     // CloudLedger configuration rules need a complete inventory to resolve anything.
-    this.evaluations = evaluateResources(this.resources, this.relationships);
-    Object.assign(this.stats, postureStats(this.evaluations));
+    this.evaluations = evaluateResources(evidence.resources, this.relationships);
+    // The evaluation instant matches the last observation stamped on each failing finding
+    // below, which lets an acceptance be credited to this snapshot only (F-102).
+    Object.assign(this.stats, postureStats(this.evaluations, nowIso));
     if (this.inventoryComplete || this.results.inventory === undefined) {
       const existing = await this.selectAll<Tables<"security_findings">>(
         (from, to) =>
@@ -1252,7 +1266,9 @@ class SyncRun {
     // Microsoft Defender for Cloud is its own capability (stage "defender"): its failure is
     // shown as such and never hidden behind this successful local evaluation (F-188).
     this.stats.findings_opened = opened;
-    return this.evaluations.length;
+    return evidence.notes.length
+      ? { count: this.evaluations.length, partial: evidence.notes.join("; ") }
+      : this.evaluations.length;
   }
 
   private async syncDefender(): Promise<number | StageResult> {

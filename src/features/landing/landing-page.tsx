@@ -524,7 +524,7 @@ function Security() {
     {
       icon: KeyRound,
       title: "Least-privilege permissions",
-      text: "Reader and Cost Management Reader are all CloudLedger needs. The wizard never asks for Contributor or Owner.",
+      text: "Reader is all CloudLedger needs; Cost Management Reader is optional where cost data needs it. The wizard never asks for Contributor or Owner.",
     },
     {
       icon: ShieldCheck,

@@ -21,6 +21,7 @@ import { portalUrl } from "@/lib/domain/resource-types";
 import {
   evaluateResources,
   findingDedupeKey,
+  POSTURE_KEYS,
   postureStats,
   toFindingDraft,
 } from "@/lib/domain/security-rules";
@@ -279,7 +280,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       caps.defender = {
         status: "missing_permission",
         message:
-          "Security Reader is not assigned on the subscriptions; Microsoft Defender for Cloud data is unavailable.",
+          "Microsoft Defender for Cloud assessments could not be read (HTTP 403 AuthorizationFailed); confirm Reader is assigned on the subscriptions. Defender data is unavailable.",
         checkedAt: lastSync(c.key),
       };
     }
@@ -1061,7 +1062,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
           },
     ]);
   }
-  // Provider (Microsoft Defender for Cloud) assessments for clients that granted Security Reader.
+  // Provider (Microsoft Defender for Cloud) assessments for clients whose identity can read them.
   const defender = [
     {
       client: "northstar",
@@ -1238,7 +1239,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       impactedField: "Microsoft.Web/serverFarms",
       problem: "Enable zone redundancy for the App Service plan",
       solution:
-        "Recreate the plan as zone-redundant with at least three instances to survive a zonal outage.",
+        "Enable zone redundancy on the plan if its pricing tier and region support it (some existing plans can be changed in place, others must be recreated). Zone redundancy needs at least two instances; size the plan so the remaining zones can carry the load during a zonal outage.",
       impact: "Medium",
       resource: "asp-storefront-prod",
       client: "meridian",
@@ -1752,7 +1753,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
               {
                 status: "failed",
                 message:
-                  "AuthorizationFailed: the service principal lacks Security Reader on the subscriptions.",
+                  "HTTP 403 AuthorizationFailed reading Microsoft Defender for Cloud assessments.",
               },
             ];
           return [cap, { status: "succeeded", count: cap === "inventory" ? resCount : undefined }];
@@ -1783,7 +1784,10 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
                 // Security rules are evaluated only when the security capability succeeded.
                 ...(status === "partial"
                   ? {}
-                  : postureStats(evaluations.filter((e) => e.resource.connectionId === conn.id))),
+                  : postureStats(
+                      evaluations.filter((e) => e.resource.connectionId === conn.id),
+                      startAgo,
+                    )),
               },
         errorSummary: error,
         createdAt: new Date(started - 60_000).toISOString(),
@@ -1820,10 +1824,14 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
         ),
       );
     }
+    // The latest evaluation is the one the findings' last observation records (F-102).
+    const evaluatedLast = syncJobs.filter((j) => j.connectionId === conn.id).at(-1)!;
+    if (evaluatedLast.stats[POSTURE_KEYS.evaluatedAt] !== undefined)
+      evaluatedLast.stats[POSTURE_KEYS.evaluatedAt] = Date.parse(lastSync(c.key));
     if (c.key === "horizon") {
       const latest = syncJobs.filter((j) => j.connectionId === conn.id).at(-1)!;
       latest.errorSummary =
-        "Completed with warnings: Microsoft Defender for Cloud data is unavailable (missing Security Reader role).";
+        "Completed with warnings: Microsoft Defender for Cloud data is unavailable (HTTP 403 AuthorizationFailed).";
     }
   }
 
@@ -1917,7 +1925,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       category: "sync_failed",
       severity: "medium",
       title: "Horizon Digital: synchronization completed with warnings",
-      body: "Microsoft Defender for Cloud data is unavailable — assign the Security Reader role.",
+      body: "Microsoft Defender for Cloud data is unavailable (access denied) — confirm the Reader role on the subscriptions.",
       linkPath: `/connections/${stableUuid("connection:horizon")}`,
       readAt: null,
       createdAt: ago(0, 2.8),

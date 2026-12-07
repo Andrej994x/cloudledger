@@ -232,6 +232,7 @@ describe("B2-W4/W5: provider signal semantics", () => {
       .from("security_findings")
       .select("id, status")
       .eq("client_id", c.clientId)
+      .neq("source", "cloudledger")
       .single();
     c.reader.defender = [];
     await c.sync();

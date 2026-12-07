@@ -150,9 +150,11 @@ export function normalizeAzureResource(r: ArmResource): NormalizedResource[] {
   const parsed = parseArmId(r.id);
   const providerType = normalizeProviderType(r.type);
   const properties: Record<string, unknown> = { ...(r.properties ?? {}) };
+  // An identity object without a type is not "None": the type is recorded only as reported,
+  // so app.no_managed_identity stays unknown instead of failing on a fabricated value (B4).
   if (r.identity)
     properties.identity = {
-      type: r.identity.type ?? "None",
+      ...(typeof r.identity.type === "string" ? { type: r.identity.type } : {}),
       userAssignedIdentities: Object.keys(r.identity.userAssignedIdentities ?? {}),
     };
   // F-07: nothing is recorded for a property Azure did not return. Resource Graph may omit

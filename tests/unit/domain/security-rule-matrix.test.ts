@@ -1,0 +1,708 @@
+import { describe, expect, it } from "vitest";
+import {
+  evaluateResources,
+  findingDedupeKey,
+  reconcileFindings,
+  SECURITY_RULES,
+  type CheckResult,
+} from "@/lib/domain/security-rules";
+import type { Resource } from "@/lib/domain/types";
+import { resource } from "../factories";
+
+/**
+ * B4 rule matrix (F-04, F-05, F-11, F-15, F-19, F-26, F-101, F-104): every rule is exercised
+ * with explicit compliant and non-compliant values, missing, null and malformed evidence and,
+ * where Microsoft documents it, the meaning of an unset value. Unknown never creates or
+ * resolves a finding.
+ */
+
+const T = {
+  storage: "microsoft.storage/storageaccounts",
+  sql: "microsoft.sql/servers",
+  site: "microsoft.web/sites",
+  vault: "microsoft.keyvault/vaults",
+  nsg: "microsoft.network/networksecuritygroups",
+  vm: "microsoft.compute/virtualmachines",
+  nic: "microsoft.network/networkinterfaces",
+  pip: "microsoft.network/publicipaddresses",
+  aks: "microsoft.containerservice/managedclusters",
+  acr: "microsoft.containerregistry/registries",
+} as const;
+
+function run(ruleId: string, r: Resource, extra: Resource[] = []) {
+  const e = evaluateResources([r, ...extra], []).find(
+    (x) => x.rule.id === ruleId && x.resource.id === r.id,
+  );
+  if (!e) throw new Error(`${ruleId} did not apply to ${r.providerType}`);
+  return e.outcome;
+}
+const res = (providerType: string, properties: Record<string, unknown>) =>
+  resource({ providerType, properties });
+
+/** A storage account document as Azure returns it (primaryEndpoints is always present). */
+const account = (p: Record<string, unknown>) =>
+  res(T.storage, { primaryEndpoints: { blob: "https://x.blob.core.windows.net/" }, ...p });
+const vault = (p: Record<string, unknown>) =>
+  res(T.vault, { tenantId: "t", vaultUri: "https://v.vault.azure.net/", ...p });
+
+type Case = [label: string, r: Resource, expected: CheckResult];
+
+const MATRIX: Record<string, Case[]> = {
+  "storage.public_blob_access": [
+    ["true", account({ allowBlobPublicAccess: true }), "fail"],
+    ["false", account({ allowBlobPublicAccess: false }), "pass"],
+    ["not set on a complete document (Microsoft: not disallowed)", account({}), "fail"],
+    ["null on a complete document", account({ allowBlobPublicAccess: null }), "fail"],
+    ["missing on an incomplete document", res(T.storage, {}), "unknown"],
+    ["null on an incomplete document", res(T.storage, { allowBlobPublicAccess: null }), "unknown"],
+    ["string", account({ allowBlobPublicAccess: "false" }), "unknown"],
+  ],
+  "storage.https_only": [
+    ["false", account({ supportsHttpsTrafficOnly: false }), "fail"],
+    ["true", account({ supportsHttpsTrafficOnly: true }), "pass"],
+    ["missing", account({}), "unknown"],
+    ["null", account({ supportsHttpsTrafficOnly: null }), "unknown"],
+    ["number", account({ supportsHttpsTrafficOnly: 1 }), "unknown"],
+  ],
+  "storage.min_tls": [
+    ["TLS1_0", account({ minimumTlsVersion: "TLS1_0" }), "fail"],
+    ["TLS1_1", account({ minimumTlsVersion: "TLS1_1" }), "fail"],
+    ["TLS1_2", account({ minimumTlsVersion: "TLS1_2" }), "pass"],
+    ["TLS1_3", account({ minimumTlsVersion: "TLS1_3" }), "pass"],
+    ["not set (Microsoft: permits TLS 1.0+)", account({}), "fail"],
+    ["missing on an incomplete document", res(T.storage, {}), "unknown"],
+    ["unrecognized", account({ minimumTlsVersion: "TLS9" }), "unknown"],
+  ],
+  "storage.network_open": [
+    [
+      "Disabled",
+      account({ publicNetworkAccess: "Disabled", networkAcls: { defaultAction: "Allow" } }),
+      "pass",
+    ],
+    [
+      "Enabled + Allow",
+      account({ publicNetworkAccess: "Enabled", networkAcls: { defaultAction: "Allow" } }),
+      "fail",
+    ],
+    [
+      "Enabled + Deny",
+      account({ publicNetworkAccess: "Enabled", networkAcls: { defaultAction: "Deny" } }),
+      "pass",
+    ],
+    [
+      "SecuredByPerimeter + Allow (F-104)",
+      account({
+        publicNetworkAccess: "SecuredByPerimeter",
+        networkAcls: { defaultAction: "Allow" },
+      }),
+      "unknown",
+    ],
+    [
+      "SecuredByPerimeter + Deny (F-104)",
+      account({
+        publicNetworkAccess: "SecuredByPerimeter",
+        networkAcls: { defaultAction: "Deny" },
+      }),
+      "unknown",
+    ],
+    ["access missing", account({ networkAcls: { defaultAction: "Allow" } }), "unknown"],
+    ["default action missing", account({ publicNetworkAccess: "Enabled" }), "unknown"],
+    [
+      "default action null",
+      account({ publicNetworkAccess: "Enabled", networkAcls: { defaultAction: null } }),
+      "unknown",
+    ],
+  ],
+  "sql.firewall_open_to_internet": [
+    ["whole range", sql("Enabled", [rule("all", "0.0.0.0", "255.255.255.255")]), "fail"],
+    ["whole public range", sql("Enabled", [rule("wide", "1.0.0.0", "223.255.255.255")]), "fail"],
+    ["Azure services rule only", sql("Enabled", [rule("azure", "0.0.0.0", "0.0.0.0")]), "pass"],
+    ["narrow rule", sql("Enabled", [rule("office", "203.0.113.0", "203.0.113.255")]), "pass"],
+    ["no rules", sql("Enabled", []), "pass"],
+    [
+      "public access disabled",
+      sql("Disabled", [rule("all", "0.0.0.0", "255.255.255.255")]),
+      "pass",
+    ],
+    ["secured by perimeter", sql("SecuredByPerimeter", []), "unknown"],
+    ["rules not collected (F-15)", res(T.sql, { publicNetworkAccess: "Enabled" }), "unknown"],
+    [
+      "official nested child shape not normalized",
+      sql("Enabled", [
+        { name: "all", properties: { startIpAddress: "0.0.0.0", endIpAddress: "255.255.255.255" } },
+      ]),
+      "unknown",
+    ],
+    ["malformed address", sql("Enabled", [rule("x", "0.0.0", "255.255.255.255")]), "unknown"],
+    ["access missing", res(T.sql, { _cloudledger: { sqlFirewall: { rules: [] } } }), "unknown"],
+  ],
+  "sql.allow_azure_services": [
+    [
+      "0.0.0.0 rule",
+      sql("Enabled", [rule("AllowAllWindowsAzureIps", "0.0.0.0", "0.0.0.0")]),
+      "fail",
+    ],
+    ["no such rule", sql("Enabled", [rule("office", "203.0.113.1", "203.0.113.1")]), "pass"],
+    ["public access disabled", sql("Disabled", [rule("azure", "0.0.0.0", "0.0.0.0")]), "pass"],
+    ["rules not collected", res(T.sql, { publicNetworkAccess: "Enabled" }), "unknown"],
+  ],
+  "sql.min_tls": [
+    ["None (F-11: effective minimum 1.2)", res(T.sql, { minimalTlsVersion: "None" }), "pass"],
+    ["1.0 (retired)", res(T.sql, { minimalTlsVersion: "1.0" }), "pass"],
+    ["1.2", res(T.sql, { minimalTlsVersion: "1.2" }), "pass"],
+    ["1.3", res(T.sql, { minimalTlsVersion: "1.3" }), "pass"],
+    ["missing", res(T.sql, {}), "unknown"],
+    ["null", res(T.sql, { minimalTlsVersion: null }), "unknown"],
+    ["unrecognized", res(T.sql, { minimalTlsVersion: "SSL3" }), "unknown"],
+  ],
+  "app.https_only": [
+    ["false", res(T.site, { httpsOnly: false }), "fail"],
+    ["true", res(T.site, { httpsOnly: true }), "pass"],
+    ["null", res(T.site, { httpsOnly: null }), "unknown"],
+    ["missing", res(T.site, {}), "unknown"],
+  ],
+  "app.min_tls": [
+    ["1.0", web({ minTlsVersion: "1.0" }), "fail"],
+    ["1.1", web({ minTlsVersion: "1.1" }), "fail"],
+    ["1.2", web({ minTlsVersion: "1.2" }), "pass"],
+    ["1.2 with SCM 1.0", web({ minTlsVersion: "1.2", scmMinTlsVersion: "1.0" }), "fail"],
+    ["1.3 with SCM 1.2", web({ minTlsVersion: "1.3", scmMinTlsVersion: "1.2" }), "pass"],
+    [
+      "Resource Graph siteConfig only (not collected)",
+      res(T.site, { siteConfig: { minTlsVersion: "1.0" } }),
+      "unknown",
+    ],
+    ["collected null", web({ minTlsVersion: null }), "unknown"],
+    ["unrecognized", web({ minTlsVersion: "TLS1_2" }), "unknown"],
+  ],
+  "app.ftp_enabled": [
+    ["AllAllowed", web({ ftpsState: "AllAllowed" }), "fail"],
+    ["FtpsOnly", web({ ftpsState: "FtpsOnly" }), "pass"],
+    ["Disabled", web({ ftpsState: "Disabled" }), "pass"],
+    ["not collected", res(T.site, {}), "unknown"],
+    ["unrecognized", web({ ftpsState: "Sometimes" }), "unknown"],
+  ],
+  "app.no_managed_identity": [
+    ["None", res(T.site, { identity: { type: "None" } }), "fail"],
+    ["SystemAssigned", res(T.site, { identity: { type: "SystemAssigned" } }), "pass"],
+    ["both", res(T.site, { identity: { type: "SystemAssigned, UserAssigned" } }), "pass"],
+    ["missing (F-07)", res(T.site, {}), "unknown"],
+    ["unrecognized", res(T.site, { identity: { type: "Magic" } }), "unknown"],
+  ],
+  "keyvault.purge_protection": [
+    ["true", vault({ enablePurgeProtection: true }), "pass"],
+    ["false", vault({ enablePurgeProtection: false }), "fail"],
+    [
+      "not set on a complete vault (false is never stored)",
+      vault({ enableSoftDelete: true }),
+      "fail",
+    ],
+    ["null on a complete vault", vault({ enablePurgeProtection: null }), "fail"],
+    [
+      "missing on an incomplete document (F-05)",
+      res(T.vault, { enableSoftDelete: true }),
+      "unknown",
+    ],
+    [
+      "null on an incomplete document (F-05)",
+      res(T.vault, { enablePurgeProtection: null }),
+      "unknown",
+    ],
+    ["string", vault({ enablePurgeProtection: "true" }), "unknown"],
+  ],
+  "keyvault.network_open": [
+    [
+      "disabled",
+      vault({ publicNetworkAccess: "Disabled", networkAcls: { defaultAction: "Allow" } }),
+      "pass",
+    ],
+    [
+      "enabled + Allow",
+      vault({ publicNetworkAccess: "Enabled", networkAcls: { defaultAction: "Allow" } }),
+      "fail",
+    ],
+    [
+      "enabled + Deny",
+      vault({ publicNetworkAccess: "Enabled", networkAcls: { defaultAction: "Deny" } }),
+      "pass",
+    ],
+    [
+      "not set (documented default enabled) + Allow",
+      vault({ networkAcls: { defaultAction: "Allow" } }),
+      "fail",
+    ],
+    ["no network ACLs", vault({ publicNetworkAccess: "Enabled" }), "unknown"],
+    [
+      "access not set on an incomplete document",
+      res(T.vault, { networkAcls: { defaultAction: "Allow" } }),
+      "unknown",
+    ],
+    [
+      "unrecognized access",
+      vault({ publicNetworkAccess: "Sometimes", networkAcls: { defaultAction: "Allow" } }),
+      "unknown",
+    ],
+  ],
+  "nsg.management_ports_open": [
+    [
+      "SSH from *",
+      nsg([nsgRule("ssh", 100, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "22" })]),
+      "fail",
+    ],
+    [
+      "plural source prefixes (F-04)",
+      nsg([
+        nsgRule("ssh", 100, "Allow", {
+          sourceAddressPrefixes: ["0.0.0.0/0"],
+          destinationPortRange: "22",
+        }),
+      ]),
+      "fail",
+    ],
+    [
+      "plural destination ranges",
+      nsg([
+        nsgRule("rdp", 100, "Allow", {
+          sourceAddressPrefix: "Internet",
+          destinationPortRanges: ["80", "3389"],
+        }),
+      ]),
+      "fail",
+    ],
+    [
+      "port range",
+      nsg([
+        nsgRule("range", 100, "Allow", {
+          sourceAddressPrefix: "Internet",
+          destinationPortRange: "20-25",
+        }),
+      ]),
+      "fail",
+    ],
+    [
+      "IPv6 any",
+      nsg([
+        nsgRule("v6", 100, "Allow", { sourceAddressPrefix: "::/0", destinationPortRange: "22" }),
+      ]),
+      "fail",
+    ],
+    [
+      "WinRM",
+      nsg([
+        nsgRule("winrm", 100, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "5986" }),
+      ]),
+      "fail",
+    ],
+    [
+      "deny with a lower priority number first",
+      nsg([
+        nsgRule("allow", 200, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "22" }),
+        nsgRule("deny", 100, "Deny", { sourceAddressPrefix: "*", destinationPortRange: "*" }),
+      ]),
+      "pass",
+    ],
+    [
+      "deny with a higher priority number does not block",
+      nsg([
+        nsgRule("allow", 100, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "22" }),
+        nsgRule("deny", 200, "Deny", { sourceAddressPrefix: "*", destinationPortRange: "*" }),
+      ]),
+      "fail",
+    ],
+    [
+      "narrow deny first does not block the internet",
+      nsg([
+        nsgRule("deny-one", 100, "Deny", {
+          sourceAddressPrefix: "198.51.100.7",
+          destinationPortRange: "22",
+        }),
+        nsgRule("allow", 200, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "22" }),
+      ]),
+      "fail",
+    ],
+    [
+      "UDP deny does not block TCP",
+      nsg([
+        nsgRule("deny-udp", 100, "Deny", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "3389",
+          protocol: "Udp",
+        }),
+        nsgRule("allow", 200, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "3389" }),
+      ]),
+      "fail",
+    ],
+    [
+      "UDP-only allow",
+      nsg([
+        nsgRule("udp", 100, "Allow", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "3389",
+          protocol: "Udp",
+        }),
+      ]),
+      "pass",
+    ],
+    [
+      "internal source",
+      nsg([
+        nsgRule("internal", 100, "Allow", {
+          sourceAddressPrefix: "10.0.0.0/8",
+          destinationPortRange: "22",
+        }),
+      ]),
+      "pass",
+    ],
+    [
+      "application security group source",
+      nsg([
+        nsgRule("asg", 100, "Allow", {
+          sourceApplicationSecurityGroups: [{ id: "asg" }],
+          destinationPortRange: "22",
+        }),
+      ]),
+      "pass",
+    ],
+    [
+      "outbound",
+      nsg([
+        nsgRule("out", 100, "Allow", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "22",
+          direction: "Outbound",
+        }),
+      ]),
+      "pass",
+    ],
+    ["no rules", nsg([]), "pass"],
+    ["rules missing", res(T.nsg, {}), "unknown"],
+    ["rules null", res(T.nsg, { securityRules: null }), "unknown"],
+    [
+      "rule without priority",
+      nsg([
+        {
+          name: "x",
+          properties: {
+            access: "Allow",
+            direction: "Inbound",
+            protocol: "Tcp",
+            sourceAddressPrefix: "*",
+            destinationPortRange: "22",
+          },
+        },
+      ]),
+      "unknown",
+    ],
+    [
+      "rule without access",
+      nsg([
+        {
+          name: "x",
+          properties: {
+            direction: "Inbound",
+            priority: 100,
+            protocol: "Tcp",
+            sourceAddressPrefix: "*",
+            destinationPortRange: "22",
+          },
+        },
+      ]),
+      "unknown",
+    ],
+    [
+      "rule with null sources",
+      nsg([nsgRule("x", 100, "Allow", { destinationPortRange: "22" })]),
+      "unknown",
+    ],
+    [
+      "malformed port",
+      nsg([nsgRule("x", 100, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "ssh" })]),
+      "unknown",
+    ],
+  ],
+  "aks.rbac_disabled": [
+    ["false", res(T.aks, { enableRBAC: false }), "fail"],
+    ["true", res(T.aks, { enableRBAC: true }), "pass"],
+    ["null (F-19)", res(T.aks, { enableRBAC: null }), "unknown"],
+    ["missing", res(T.aks, {}), "unknown"],
+  ],
+  "aks.public_api_server": [
+    ["private", res(T.aks, { apiServerAccessProfile: { enablePrivateCluster: true } }), "pass"],
+    [
+      "public with ranges",
+      res(T.aks, {
+        apiServerAccessProfile: {
+          enablePrivateCluster: false,
+          authorizedIPRanges: ["203.0.113.0/24"],
+        },
+      }),
+      "pass",
+    ],
+    [
+      "load balancer only (0.0.0.0/32)",
+      res(T.aks, {
+        apiServerAccessProfile: { enablePrivateCluster: false, authorizedIPRanges: ["0.0.0.0/32"] },
+      }),
+      "pass",
+    ],
+    [
+      "public with empty ranges",
+      res(T.aks, {
+        apiServerAccessProfile: { enablePrivateCluster: false, authorizedIPRanges: [] },
+      }),
+      "fail",
+    ],
+    [
+      "public without ranges",
+      res(T.aks, { apiServerAccessProfile: { enablePrivateCluster: false } }),
+      "fail",
+    ],
+    [
+      "private flag missing, empty ranges (F-26)",
+      res(T.aks, { apiServerAccessProfile: { authorizedIPRanges: [] } }),
+      "unknown",
+    ],
+    [
+      "private flag null (F-26)",
+      res(T.aks, { apiServerAccessProfile: { enablePrivateCluster: null } }),
+      "unknown",
+    ],
+    ["profile missing", res(T.aks, {}), "unknown"],
+    [
+      "malformed ranges",
+      res(T.aks, {
+        apiServerAccessProfile: { enablePrivateCluster: false, authorizedIPRanges: ["everywhere"] },
+      }),
+      "unknown",
+    ],
+  ],
+  "acr.admin_user": [
+    ["true", res(T.acr, { adminUserEnabled: true }), "fail"],
+    ["false", res(T.acr, { adminUserEnabled: false }), "pass"],
+    ["null (F-19)", res(T.acr, { adminUserEnabled: null }), "unknown"],
+    ["missing", res(T.acr, {}), "unknown"],
+  ],
+  "vm.no_backup": [
+    [
+      "configured",
+      vmWith({ backup: { subscriptions: 1, items: [{ state: "ProtectionConfigured" }] } }),
+      "pass",
+    ],
+    ["no item", vmWith({ backup: { subscriptions: 2, items: [] } }), "fail"],
+    [
+      "stopped",
+      vmWith({ backup: { subscriptions: 1, items: [{ state: "ProtectionStopped" }] } }),
+      "fail",
+    ],
+    [
+      "error state",
+      vmWith({ backup: { subscriptions: 1, items: [{ state: "ProtectionError" }] } }),
+      "unknown",
+    ],
+    ["not collected (F-15)", vmWith({}), "unknown"],
+    [
+      "collection failed",
+      vmWith({ unavailable: { backup: "Backup items could not be read (HTTP 403)." } }),
+      "unknown",
+    ],
+  ],
+  "monitoring.no_diagnostics": [
+    [
+      "vault with AuditEvent",
+      diag(T.vault, [setting([{ category: "AuditEvent", enabled: true }])]),
+      "pass",
+    ],
+    [
+      "vault with allLogs",
+      diag(T.vault, [setting([{ categoryGroup: "allLogs", enabled: true }])]),
+      "pass",
+    ],
+    [
+      "vault with disabled AuditEvent",
+      diag(T.vault, [setting([{ category: "AuditEvent", enabled: false }])]),
+      "fail",
+    ],
+    [
+      "vault with no destination",
+      diag(T.vault, [setting([{ category: "AuditEvent", enabled: true }], false)]),
+      "fail",
+    ],
+    ["vault with no setting", diag(T.vault, []), "fail"],
+    [
+      "vault with an unverified category group",
+      diag(T.vault, [setting([{ categoryGroup: "audit", enabled: true }])]),
+      "unknown",
+    ],
+    [
+      "NSG with event logs",
+      diag(T.nsg, [setting([{ category: "NetworkSecurityGroupEvent", enabled: true }])]),
+      "pass",
+    ],
+    ["NSG with only metrics", diag(T.nsg, [setting([])]), "fail"],
+    ["not collected", res(T.vault, {}), "unknown"],
+    [
+      "legacy count is not evidence",
+      res(T.vault, { _cloudledger: { diagnosticSettingsCount: 3 } }),
+      "unknown",
+    ],
+    [
+      "SQL auditing enabled",
+      res(T.sql, { _cloudledger: { sqlAuditing: { state: "Enabled" } } }),
+      "pass",
+    ],
+    [
+      "SQL auditing disabled",
+      res(T.sql, { _cloudledger: { sqlAuditing: { state: "Disabled" } } }),
+      "fail",
+    ],
+    ["SQL auditing not collected", res(T.sql, {}), "unknown"],
+  ],
+};
+
+function rule(name: string, start: string, end: string) {
+  return { name, startIpAddress: start, endIpAddress: end };
+}
+function sql(access: string, rules: unknown[]) {
+  return res(T.sql, { publicNetworkAccess: access, _cloudledger: { sqlFirewall: { rules } } });
+}
+function web(config: Record<string, unknown>) {
+  return res(T.site, { _cloudledger: { webConfig: config } });
+}
+function nsg(rules: unknown[]) {
+  return res(T.nsg, { securityRules: rules });
+}
+function nsgRule(
+  name: string,
+  priority: number,
+  access: string,
+  p: Record<string, unknown> & { protocol?: string; direction?: string },
+) {
+  return {
+    name,
+    properties: {
+      access,
+      direction: "Inbound",
+      priority,
+      protocol: "Tcp",
+      sourcePortRange: "*",
+      ...p,
+    },
+  };
+}
+function vmWith(evidence: Record<string, unknown>) {
+  return res(T.vm, { _cloudledger: evidence });
+}
+function setting(logs: Record<string, unknown>[], destination = true) {
+  return { name: "to-workspace", destination, logs };
+}
+function diag(type: string, settings: unknown[]) {
+  return res(type, { _cloudledger: { diagnosticSettings: settings } });
+}
+
+describe("security rule matrix", () => {
+  for (const [ruleId, cases] of Object.entries(MATRIX))
+    describe(ruleId, () => {
+      for (const [label, r, expected] of cases)
+        it(`${label} → ${expected}`, () => expect(run(ruleId, r).result).toBe(expected));
+    });
+
+  it("covers every rule", () => {
+    expect(Object.keys(MATRIX).concat("vm.public_ip_exposure").sort()).toEqual(
+      SECURITY_RULES.map((r) => r.id).sort(),
+    );
+  });
+
+  it("never states a value it did not read", () => {
+    const vaultOut = run("keyvault.purge_protection", vault({}));
+    expect(vaultOut.evidence).toMatchObject({ enablePurgeProtection: "not set" });
+    const aks = run(
+      "aks.public_api_server",
+      res(T.aks, { apiServerAccessProfile: { authorizedIPRanges: [] } }),
+    );
+    expect(aks.evidence).not.toHaveProperty("privateCluster");
+    const sqlTls = run("sql.min_tls", res(T.sql, { minimalTlsVersion: "None" }));
+    expect(sqlTls.evidence).toMatchObject({ minimalTlsVersion: "None", effectiveMinimum: "1.2" });
+  });
+
+  it("names the evidence that could not be collected", () => {
+    const out = run(
+      "app.min_tls",
+      res(T.site, {
+        _cloudledger: {
+          unavailable: { webConfig: "App configuration could not be read (HTTP 403)." },
+        },
+      }),
+    );
+    expect(out).toEqual({
+      result: "unknown",
+      evidence: {
+        missing: "_cloudledger.webConfig",
+        reason: "App configuration could not be read (HTTP 403).",
+      },
+    });
+  });
+});
+
+describe("VM public IP evidence (F-101)", () => {
+  const SUB = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers";
+  const nicId = `${SUB}/Microsoft.Network/networkInterfaces/nic1`;
+  const pipId = `${SUB}/Microsoft.Network/publicIPAddresses/pip1`;
+  const vm = (refs: unknown) =>
+    resource({
+      providerType: T.vm,
+      properties: refs === undefined ? {} : { networkProfile: { networkInterfaces: refs } },
+    });
+  const nic = (configs: unknown) =>
+    resource({
+      providerType: T.nic,
+      externalId: nicId,
+      name: "nic1",
+      properties: { ipConfigurations: configs },
+    });
+  const pip = resource({ providerType: T.pip, externalId: pipId, name: "pip1" });
+  const config = (p: Record<string, unknown>) => ({
+    name: "ipconfig1",
+    properties: { privateIPAllocationMethod: "Dynamic", ...p },
+  });
+  const outcome = (v: Resource, extra: Resource[]) => run("vm.public_ip_exposure", v, extra).result;
+
+  it("fails on an associated public IP", () =>
+    expect(
+      outcome(vm([{ id: nicId }]), [nic([config({ publicIPAddress: { id: pipId } })]), pip]),
+    ).toBe("fail"));
+  it("passes only on complete configurations without one", () =>
+    expect(outcome(vm([{ id: nicId }]), [nic([config({})])])).toBe("pass"));
+  it("is unknown when the NIC's IP configurations are null (was a pass)", () =>
+    expect(outcome(vm([{ id: nicId }]), [nic(null)])).toBe("unknown"));
+  it("is unknown when an IP configuration has no properties", () =>
+    expect(outcome(vm([{ id: nicId }]), [nic([{ name: "ipconfig1" }])])).toBe("unknown"));
+  it("is unknown when the NIC is not in inventory (was not applicable)", () =>
+    expect(outcome(vm([{ id: nicId }]), [])).toBe("unknown"));
+  it("is unknown without the VM's network profile", () => {
+    expect(outcome(vm(undefined), [nic([config({})])])).toBe("unknown");
+    expect(outcome(vm([]), [nic([config({})])])).toBe("unknown");
+  });
+  it("is unknown for a malformed public IP reference", () =>
+    expect(outcome(vm([{ id: nicId }]), [nic([config({ publicIPAddress: { name: "x" } })])])).toBe(
+      "unknown",
+    ));
+});
+
+describe("unknown never changes a finding", () => {
+  const unknownCases = Object.entries(MATRIX).flatMap(([ruleId, cases]) =>
+    cases
+      .filter(([, , expected]) => expected === "unknown")
+      .map(([label, r]) => [ruleId, label, r] as const),
+  );
+
+  it.each(unknownCases.map(([ruleId, label, r]) => [`${ruleId}: ${label}`, ruleId, r] as const))(
+    "%s",
+    (_label, ruleId, r) => {
+      const evaluations = evaluateResources([r], []).filter((e) => e.rule.id === ruleId);
+      const key = findingDedupeKey(ruleId, r);
+      for (const status of ["open", "acknowledged", "in_progress", "resolved"] as const)
+        expect(reconcileFindings(evaluations, new Map([[key, { id: "f", status }]]))).toEqual([]);
+      expect(reconcileFindings(evaluations, new Map())).toEqual([]);
+    },
+  );
+});

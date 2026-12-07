@@ -14,16 +14,46 @@ supported:
 
 ## Permissions CloudLedger needs
 
-| Role (Azure RBAC)          | Scope             | Required?   | Unlocks                                                                                         |
-| -------------------------- | ----------------- | ----------- | ----------------------------------------------------------------------------------------------- |
-| **Reader**                 | each subscription | Required    | Inventory, relationships, resource health, metrics, Advisor, activity log, Defender assessments |
-| **Cost Management Reader** | each subscription | Recommended | Daily costs, budgets, anomalies, cost-based recommendations                                     |
+| Role (Azure RBAC)          | Scope             | Required? | Unlocks                                                                                                                         |
+| -------------------------- | ----------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| **Reader**                 | each subscription | Required  | Inventory, relationships, resource health, metrics, Advisor, activity log, Defender assessments, configuration evidence, backup |
+| **Cost Management Reader** | each subscription | Optional  | Daily costs, budgets, anomalies — only if cost reads fail with Reader alone (see below)                                         |
 
 Never assign Contributor, Owner or any role with write actions. CloudLedger refuses write
 operations in code (see [SECURITY.md](./SECURITY.md#1-read-only-cloud-access)), and
 least-privilege roles keep that guarantee even if CloudLedger were compromised.
 
-Without Cost Management Reader the connection is **degraded**, not broken: cost pages show
+### What each built-in role actually grants (F-25)
+
+Verified on 2026-12-07 against the Microsoft Learn built-in role definitions (pages updated
+2026-11-26). Several roles whose names end in "Reader" include actions that are not reads:
+
+| Role                                                                                                                                                        | Non-read actions                                                                                                                                                                                                                                                              | CloudLedger needs it?                                                                                                                                                                                                                                           |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Reader](https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/general#reader)                                                   | None (`*/read`)                                                                                                                                                                                                                                                               | Yes. `*/read` includes `Microsoft.Insights/metrics/read`, diagnostic settings, Advisor and Defender reads.                                                                                                                                                      |
+| [Cost Management Reader](https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/management-and-governance#cost-management-reader) | `Microsoft.Support/*` (create and update support tickets)                                                                                                                                                                                                                     | Optional. Microsoft's [Cost Management scopes](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-work-scopes) table lists Reader with read-only access to cost analysis and query at subscription scope; not yet validated live. |
+| [Monitoring Reader](https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/monitor#monitoring-reader)                             | `Microsoft.OperationalInsights/workspaces/search/action`, `Microsoft.Support/*`                                                                                                                                                                                               | No. Metrics are covered by Reader.                                                                                                                                                                                                                              |
+| [Security Reader](https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/security#security-reader)                                | Five Defender for IoT actions: `iotDefenderSettings/packageDownloads/action`, `iotDefenderSettings/downloadManagerActivation/action`, `iotSensors/downloadResetPassword/action` (`Microsoft.Security`), and two `Microsoft.IoTSecurity/defenderSettings/*/action` equivalents | No. [Defender for Cloud permissions](https://learn.microsoft.com/en-us/azure/defender-for-cloud/permissions) lists Reader as able to view recommendations.                                                                                                      |
+
+If cost data stays unavailable with Reader alone and you do not want `Microsoft.Support/*`,
+create a **custom role** at the subscription scope with only the reads CloudLedger uses:
+
+```json
+{
+  "Name": "CloudLedger Reader",
+  "IsCustom": true,
+  "Description": "Read-only access for CloudLedger.",
+  "Actions": ["*/read", "Microsoft.Consumption/*/read", "Microsoft.CostManagement/*/read"],
+  "NotActions": [],
+  "AssignableScopes": ["/subscriptions/<subscription-id>"]
+}
+```
+
+`*/read` already contains the two cost wildcards; they are listed so the intent is explicit.
+The custom role must be verified against a live tenant before it is offered in the wizard
+(see the [live test plan](#live-azure-integration-test-plan)).
+
+Without cost access the connection is **degraded**, not broken: cost pages show
 "data unavailable — missing permission" for that client, never zero.
 
 ## Method 1 — Service principal
@@ -37,7 +67,8 @@ Without Cost Management Reader the connection is **degraded**, not broken: cost 
 3. **Certificates & secrets → New client secret.** Choose an expiry, then copy the secret
    **Value** (not the Secret ID). It is shown only once.
 4. For **each subscription** to monitor: **Access control (IAM) → Add role assignment →
-   Reader →** select the app. Repeat with **Cost Management Reader**.
+   Reader →** select the app. Add **Cost Management Reader** only if cost data stays
+   unavailable after the first sync (it also grants `Microsoft.Support/*`; see above).
    Role assignments can take a few minutes to propagate.
 
 ### In CloudLedger
@@ -123,7 +154,8 @@ the connection.
    refused if the application can already read a subscription that the person who signed in
    in step 2 cannot read; sign in with an administrator who can see all of them.
 5. In the client's Azure portal, assign the **CloudLedger** enterprise application **Reader**
-   (and **Cost Management Reader**) on the subscriptions to monitor, then choose **Sync now**.
+   on the subscriptions to monitor (Cost Management Reader only if cost data stays unavailable),
+   then choose **Sync now**.
 
 If the sign-in or the consent is declined or cannot be verified, the pending connection is
 removed.
@@ -144,11 +176,15 @@ workloads, after explicit approval. No real credentials are needed before then.
 1. **Preparation:** a test subscription with a small, known set of resources (VNet + subnet,
    storage account, App Service, SQL database, Key Vault, a stopped VM) and tags for
    classification. Record the expected inventory.
-2. **Service principal, happy path:** connect with Reader + Cost Management Reader; run
+2. **Reader only (F-25):** connect with Reader alone; run `pnpm worker --once`; record whether
+   costs, budgets, metrics, Advisor and Defender data load. This decides whether Cost
+   Management Reader (which adds `Microsoft.Support/*`) or the custom role is ever needed.
+   Then: **Service principal, happy path:** add Cost Management Reader if step 2 showed it is
+   needed; run
    `pnpm worker --once`; compare inventory, relationships, map, health, Defender findings,
    costs (against Cost analysis for the same days), metrics and activity log with the portal.
-3. **Least privilege:** remove Cost Management Reader → next sync is `partial`, costs show
-   "missing permission", inventory still updates.
+3. **Least privilege:** remove whichever role granted cost access → next sync is `partial`,
+   costs show "missing permission", inventory still updates.
 4. **Change detection:** change a tag and a SKU, delete a resource → changes with diffs; the
    deleted resource is marked deleted.
 5. **Credential lifecycle:** replace the secret; revoke it → connection disabled, worker job

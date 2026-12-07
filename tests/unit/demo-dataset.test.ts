@@ -195,13 +195,21 @@ describe("demo dataset — synthetic and safe", () => {
     }
   });
 
+  it("does not overstate Microsoft guidance in synthetic provider items (F-08 addendum)", () => {
+    const zone = d.recommendations.find((r) => /zone redundancy/i.test(r.title))!;
+    expect(zone.recommendedAction).toMatch(/at least two instances/);
+    expect(zone.recommendedAction).not.toMatch(/three instances|to survive/);
+    // No demo text tells users to grant Security Reader (F-25: Reader suffices).
+    expect(JSON.stringify(d)).not.toMatch(/Security Reader/);
+  });
+
   it("uses only reserved example domains and documentation IP ranges", () => {
     const json = JSON.stringify(d);
     for (const email of json.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]+/gi) ?? [])
       expect(email).toMatch(/\.example$/);
     for (const url of json.match(/https?:\/\/[^"\s]+/g) ?? [])
       expect(url).toMatch(
-        /^https:\/\/([a-z0-9-]+\.example|portal\.azure\.com|[a-z0-9-]+\.(vault\.azure\.net|azurewebsites\.net))/,
+        /^https:\/\/([a-z0-9-]+\.example|portal\.azure\.com|[a-z0-9-]+\.(vault\.azure\.net|azurewebsites\.net|(blob|file)\.core\.windows\.net))/,
       );
     for (const ip of json.match(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g) ?? [])
       expect(ip).toMatch(/^(10\.|0\.0\.0\.0|255\.255\.255\.255|203\.0\.113\.)/);

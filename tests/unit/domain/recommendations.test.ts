@@ -4,6 +4,7 @@ import {
   dailyValues,
   dedupeRecommendations,
   evaluateRecommendations,
+  recommendationOrigin,
   staleRecommendationIds,
   type ResourceCost,
   type RecommendationDraft,
@@ -379,5 +380,59 @@ describe("deduplication", () => {
         (r) => r.resourceId != null && evidence.has(r.resourceId),
       ),
     ).toEqual(["1"]);
+  });
+});
+
+describe("F-08 addenda: exceptions and origin", () => {
+  it("unattached disks carry the Site Recovery replica exception (Advisor excludes replicas)", () => {
+    const disk = resource({
+      id: "d",
+      providerType: "microsoft.compute/disks",
+      properties: { diskState: "Unattached" },
+    });
+    const [rec] = evaluateRecommendations(inputs({ resources: [disk] }));
+    expect(rec!.explanation).toMatch(/Azure Site Recovery replica disks are unattached by design/);
+    expect(rec!.recommendedAction).toMatch(/not an Azure Site Recovery replica/);
+    expect(rec!.recommendedAction).toMatch(/irreversible/);
+    expect(rec!.limitations).toMatch(/does not identify Azure Site Recovery replica disks/);
+    expect(rec!.limitations).toMatch(/could not be estimated/);
+    expect(rec!.confidence).toBe("medium");
+  });
+
+  it("governance items name the organization policy, not Microsoft", () => {
+    const res = [resource({ tags: {} }), resource({ tags: {} })];
+    const out = evaluateRecommendations(
+      inputs({
+        resources: res,
+        budgets: [],
+        policies: [policy({ requiredTags: ["cost-center"], requireEnvironment: true })],
+      }),
+    ).filter((d) => d.ruleId.startsWith("governance."));
+    expect(out.length).toBeGreaterThanOrEqual(2);
+    for (const d of out) {
+      expect(d.limitations).toMatch(/Organization policy defined in CloudLedger/);
+      expect(d.evidence.policy).toMatchObject({ kind: "organization_policy" });
+      expect(recommendationOrigin(d)).toBe(
+        "Your organization's governance policy (applied by CloudLedger)",
+      );
+    }
+    const tag = out.find((d) => d.ruleId === "governance.missing_required_tag")!;
+    expect(tag.explanation).toMatch(
+      /cost-center tag, which your organization's governance policy requires/,
+    );
+    // The ownership rationale belongs to an owner tag only.
+    expect(tag.explanation).not.toMatch(/ownership/);
+  });
+
+  it("labels provider and synthetic demo origins", () => {
+    expect(recommendationOrigin({ ruleId: "advisor:x", sources: ["advisor"] })).toBe(
+      "Azure Advisor",
+    );
+    expect(
+      recommendationOrigin({ ruleId: "cost.unattached_disk", sources: ["advisor", "cloudledger"] }),
+    ).toBe("Azure Advisor, CloudLedger rule");
+    expect(
+      recommendationOrigin({ ruleId: "advisor:x", sources: ["advisor"] }, { demo: true }),
+    ).toMatch(/^Azure Advisor — synthetic demo data/);
   });
 });
