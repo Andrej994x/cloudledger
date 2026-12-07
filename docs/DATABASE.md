@@ -23,6 +23,7 @@ it is stale.
 | `20261207000400_org_admin.sql`                    | Remediation B1-W4: per-organization serialization of owner changes, validated organization settings, per-tenant maintenance isolation, rate-limited invitation failures        |
 | `20261207000500_consent_binding.sql`              | Remediation B1-W8 (F-155): one-time consent transactions, tenant bound only from a verified Microsoft identity, `consent_verified_at`, unverified consent connections disabled |
 | `20261207000600_read_completeness.sql`            | Remediation B2-W1: `resources.missing_since` (unconfirmed deletions) and `metrics_collected_at` (metric rotation)                                                              |
+| `20261207000700_transactional_snapshots.sql`      | Remediation B2-W2 (F-505): staged inventory snapshots (`private.sync_snapshot_rows`) committed atomically with deletions and change events by `sync_commit_inventory`          |
 
 ## Tenancy model
 
@@ -70,17 +71,17 @@ permission)` and `private.accessible_client_ids(permission)`, all `security defi
 
 ## Tables by area
 
-| Area         | Tables                                                                                                                                        |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Identity     | `profiles` (1:1 with `auth.users`, created by trigger)                                                                                        |
-| Tenancy      | `organizations`, `organization_members`, `clients`, `client_members`, `organization_invitations`                                              |
-| Connections  | `cloud_connections`, `private.cloud_credentials`, `private.azure_consent_transactions`, `cloud_subscriptions`, `sync_jobs`, `sync_job_events` |
-| Estate       | `resources`, `resource_relationships`, `resource_changes`, `provider_activity_events`, `saved_views`                                          |
-| Organization | `projects`, `environments`, `classification_rules`                                                                                            |
-| FinOps       | `cost_records`, `budgets`, `budget_alerts`                                                                                                    |
-| Security     | `security_findings`, `security_finding_history`                                                                                               |
-| Operations   | `metric_records`, `health_events`, `recommendations`, `recommendation_history`, `governance_policies`                                         |
-| Management   | `notifications`, `notification_preferences`, `audit_logs`, `reports`, `private.rate_limits`                                                   |
+| Area         | Tables                                                                                                                                                                      |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity     | `profiles` (1:1 with `auth.users`, created by trigger)                                                                                                                      |
+| Tenancy      | `organizations`, `organization_members`, `clients`, `client_members`, `organization_invitations`                                                                            |
+| Connections  | `cloud_connections`, `private.cloud_credentials`, `private.azure_consent_transactions`, `cloud_subscriptions`, `sync_jobs`, `sync_job_events`, `private.sync_snapshot_rows` |
+| Estate       | `resources`, `resource_relationships`, `resource_changes`, `provider_activity_events`, `saved_views`                                                                        |
+| Organization | `projects`, `environments`, `classification_rules`                                                                                                                          |
+| FinOps       | `cost_records`, `budgets`, `budget_alerts`                                                                                                                                  |
+| Security     | `security_findings`, `security_finding_history`                                                                                                                             |
+| Operations   | `metric_records`, `health_events`, `recommendations`, `recommendation_history`, `governance_policies`                                                                       |
+| Management   | `notifications`, `notification_preferences`, `audit_logs`, `reports`, `private.rate_limits`                                                                                 |
 
 Notable constraints:
 

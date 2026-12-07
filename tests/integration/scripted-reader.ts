@@ -1,0 +1,173 @@
+import type { ArmResource } from "@/lib/cloud/normalization/azure";
+import {
+  RG_QUERIES,
+  type ActivityEvent,
+  type AzureReader,
+  type CostQueryRow,
+  type MetricSeries,
+  type ReadResult,
+} from "@/lib/cloud/providers/azure/client";
+import type { IncompleteReason } from "@/lib/cloud/providers/azure/transport";
+import { addDays, toISODate } from "@/lib/domain/dates";
+
+/**
+ * Scripted Azure reader and ARM fixtures shared by the sync integration tests (B2-W1, B2-W2).
+ * Each test points the fixtures at its own subscription id with `setSubscription`, because
+ * findings are unique per organization (tracker N-01).
+ */
+
+export const TENANT = "abcdef01-2345-4678-9abc-def012345678";
+let SUB = "10000000-0000-4000-8000-000000000001";
+export function setSubscription(id: string) {
+  SUB = id;
+}
+export const currentSubscription = () => SUB;
+export const TODAY = toISODate(new Date());
+export const rg = (name: string) => `/subscriptions/${SUB}/resourceGroups/${name}`;
+export const vm = (name: string, group = "rg-app"): ArmResource => ({
+  id: `${rg(group)}/providers/Microsoft.Compute/virtualMachines/${name}`,
+  name,
+  type: "Microsoft.Compute/virtualMachines",
+  location: "westeurope",
+  resourceGroup: group,
+  subscriptionId: SUB,
+  tags: {},
+  properties: { provisioningState: "Succeeded" },
+});
+export const sqlServer = (): ArmResource => ({
+  id: `${rg("rg-data")}/providers/Microsoft.Sql/servers/sql1`,
+  name: "sql1",
+  type: "Microsoft.Sql/servers",
+  location: "westeurope",
+  resourceGroup: "rg-data",
+  subscriptionId: SUB,
+  tags: {},
+  properties: {},
+});
+export const sqlDb = (): ArmResource => ({
+  ...sqlServer(),
+  id: `${sqlServer().id}/databases/db1`,
+  name: "sql1/db1",
+  type: "Microsoft.Sql/servers/databases",
+});
+export const availability = (d: ArmResource, state = "Available") => ({
+  id: `${d.id}/providers/Microsoft.ResourceHealth/availabilityStatuses/current`,
+  properties: { availabilityState: state },
+});
+export const assessment = (d: ArmResource, n: string) => ({
+  id: `${d.id}/providers/Microsoft.Security/assessments/${n}`,
+  properties: {
+    displayName: `Defender ${n}`,
+    metadata: { severity: "High" },
+    resourceDetails: { Id: d.id },
+  },
+});
+export const advice = (d: ArmResource, n: string) => ({
+  id: `${d.id}/providers/Microsoft.Advisor/recommendations/${n}`,
+  properties: {
+    category: "HighAvailability",
+    impact: "Medium",
+    shortDescription: { problem: `Advisor ${n}`, solution: "Do it" },
+    resourceMetadata: { resourceId: d.id },
+  },
+});
+
+export class ScriptedReader implements AzureReader {
+  requestCount = 0;
+  /** What Resource Graph returns for the inventory query. */
+  graph: ArmResource[] = [];
+  graphReason: IncompleteReason | null = null;
+  /** What ARM lists per resource group (null = group not found; Error = thrown). */
+  arm = new Map<string, ArmResource[] | null | Error>();
+  health: unknown[] | null = null;
+  healthReason: IncompleteReason | null = null;
+  defender: unknown[] | Error = [];
+  defenderReason: IncompleteReason | null = null;
+  advisor: unknown[] = [];
+  advisorReason: IncompleteReason | null = null;
+  costs: CostQueryRow[] | Error = [];
+  activity: ReadResult<ActivityEvent> = { rows: [], complete: true };
+  activityWindows: string[] = [];
+  metricError: string | null = null;
+  metricCalls = new Set<string>();
+
+  async listSubscriptions() {
+    this.requestCount++;
+    return [
+      {
+        subscriptionId: SUB,
+        displayName: "Sub",
+        state: "Enabled",
+        offerType: null,
+        tenantId: TENANT,
+      },
+    ];
+  }
+
+  async resourceGraph<T>(query: string): Promise<ReadResult<T>> {
+    this.requestCount++;
+    const pick = (rows: unknown[], reason: IncompleteReason | null): ReadResult<T> =>
+      reason
+        ? { rows: rows as T[], complete: false, reason }
+        : { rows: rows as T[], complete: true };
+    if (query === RG_QUERIES.resources) return pick(this.graph, this.graphReason);
+    if (query === RG_QUERIES.health)
+      return pick(
+        this.health ??
+          this.graph
+            .filter((d) => d.type === "Microsoft.Compute/virtualMachines")
+            .map((d) => availability(d)),
+        this.healthReason,
+      );
+    if (query === RG_QUERIES.defender) {
+      if (this.defender instanceof Error) throw this.defender;
+      return pick(this.defender, this.defenderReason);
+    }
+    return pick(this.advisor, this.advisorReason);
+  }
+
+  async resourceGroupResourceIds(_sub: string, group: string) {
+    this.requestCount++;
+    const listed = this.arm.has(group.toLowerCase())
+      ? this.arm.get(group.toLowerCase())!
+      : this.graph.filter((d) => d.resourceGroup?.toLowerCase() === group.toLowerCase());
+    if (listed instanceof Error) throw listed;
+    if (listed === null) return null;
+    // ARM lists top-level resources only.
+    return new Set(
+      listed.filter((d) => d.type.split("/").length === 2).map((d) => d.id.toLowerCase()),
+    );
+  }
+
+  async dailyCosts() {
+    this.requestCount++;
+    if (this.costs instanceof Error) throw this.costs;
+    return this.costs;
+  }
+
+  async activityLog(_sub: string, from: string) {
+    this.requestCount++;
+    this.activityWindows.push(from);
+    return this.activity;
+  }
+
+  async metrics(id: string, names: readonly string[], opts: { interval: string }) {
+    this.requestCount++;
+    this.metricCalls.add(id.toLowerCase());
+    const out = new Map<string, MetricSeries>();
+    for (const [i, n] of names.entries())
+      out.set(
+        n,
+        this.metricError && i === 0
+          ? { points: [], errorCode: this.metricError }
+          : {
+              points:
+                opts.interval === "P1D"
+                  ? [{ timeStamp: `${addDays(TODAY, -1)}T00:00:00Z`, value: 1 }]
+                  : [],
+              errorCode: null,
+            },
+      );
+    return out;
+  }
+}
