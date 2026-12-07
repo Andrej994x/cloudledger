@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { fetchAllResources, truncationNotice } from "@/lib/data/fetch-all";
 import { LiveRepository } from "@/lib/data/live-repository";
 import { addDays } from "@/lib/domain/dates";
+import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { runSyncJob } from "@/lib/sync/engine";
 import { admin, createOrg, createTestUser, rawDb, seedEstate, type TestUser } from "./helpers";
 import {
@@ -187,7 +188,7 @@ describe("B3-W1: complete reads beyond the 1,000-row Data API cap", () => {
         .select("*")
         .single();
       if (j.error) throw j.error;
-      const outcome = await runSyncJob(j.data, { db, reader });
+      const outcome = await runSyncJob(j.data, { db, provider: new AzureProvider(reader) });
       await db.from("sync_jobs").update({ status: "succeeded" }).eq("id", j.data.id);
       return outcome;
     };

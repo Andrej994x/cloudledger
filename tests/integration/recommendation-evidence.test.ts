@@ -4,6 +4,7 @@ import type { ArmResource } from "@/lib/cloud/normalization/azure";
 import type { CostQueryRow, MetricSeries } from "@/lib/cloud/providers/azure/client";
 import { addDays } from "@/lib/domain/dates";
 import { recommendationKey } from "@/lib/domain/recommendations";
+import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { runSyncJob } from "@/lib/sync/engine";
 import { admin, createOrg, createTestUser, rawDb } from "./helpers";
 import {
@@ -122,7 +123,7 @@ describe("B3-W2: recommendation evidence through the worker", () => {
         .select("*")
         .single();
       if (job.error) throw job.error;
-      const outcome = await runSyncJob(job.data, { db, reader });
+      const outcome = await runSyncJob(job.data, { db, provider: new AzureProvider(reader) });
       await db.from("sync_jobs").update({ status: "succeeded" }).eq("id", job.data.id);
       return outcome;
     };

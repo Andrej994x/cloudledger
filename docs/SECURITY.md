@@ -37,7 +37,7 @@ issue).
 - Configuration evidence for the security rules (SQL firewall and auditing, App Service
   configuration, diagnostic settings, backup items) is read with `GET` through the same
   transport (`AzureReader.armGet` / `armList`), plus one Resource Graph query
-  (`src/lib/sync/security-evidence.ts`).
+  (`src/lib/cloud/providers/azure/security-evidence.ts`).
 - Tests: `tests/unit/azure-transport.test.ts` (blocked methods, blocked origins, allowed query
   POSTs), `tests/unit/azure-evidence-client.test.ts` (evidence reads are GET-only, at the
   documented paths and API versions, with complete paging).

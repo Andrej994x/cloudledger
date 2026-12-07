@@ -50,7 +50,7 @@ export function renderRuleCatalog(rules: readonly SecurityRule[] = SECURITY_RULE
     "excluded from the posture score and reported as coverage. A missing value produces a",
     "verdict only where Microsoft documents what absence means and the resource document is",
     "complete. Evidence that Resource Graph does not return is collected with read-only GET",
-    "requests before the rules run (see `src/lib/sync/security-evidence.ts`).",
+    "requests before the rules run (see `src/lib/cloud/providers/azure/security-evidence.ts`).",
     "",
     ...sorted.map(section),
   ].join("\n");

@@ -1,11 +1,7 @@
+import type { NormalizedResource, RelationshipRef } from "@/lib/cloud/contract";
 import { sanitizeConfig, configHash } from "@/lib/domain/config-diff";
 import { categorize, normalizeProviderType } from "@/lib/domain/resource-types";
-import type {
-  RelationshipOrigin,
-  RelationshipType,
-  ResourceCategory,
-  Tags,
-} from "@/lib/domain/types";
+import type { RelationshipOrigin, RelationshipType } from "@/lib/domain/types";
 
 /**
  * Pure Azure normalization: turns Azure Resource Graph / ARM resource documents into
@@ -13,6 +9,8 @@ import type {
  * provable from configuration. Shared by the synchronization engine (server) and the
  * synthetic demo dataset (browser), so both exercise exactly the same logic.
  */
+
+export type { NormalizedResource, RelationshipRef };
 
 export interface ArmResource {
   id: string;
@@ -27,31 +25,6 @@ export interface ArmResource {
   identity?: { type?: string; userAssignedIdentities?: Record<string, unknown> | null } | null;
   managedBy?: string | null;
   properties?: Record<string, unknown> | null;
-}
-
-export interface NormalizedResource {
-  externalId: string;
-  subscriptionExternalId: string;
-  name: string;
-  providerType: string;
-  category: ResourceCategory;
-  region: string | null;
-  resourceGroup: string | null;
-  sku: string | null;
-  kind: string | null;
-  status: string | null;
-  tags: Tags;
-  properties: Record<string, unknown>;
-  configHash: string;
-  derived: boolean;
-}
-
-export interface RelationshipRef {
-  sourceExternalId: string;
-  targetExternalId: string;
-  type: RelationshipType;
-  origin: RelationshipOrigin;
-  evidence: string;
 }
 
 export interface ParsedArmId {

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { CostQueryRow } from "@/lib/cloud/providers/azure/client";
 import { AzureApiError } from "@/lib/cloud/providers/azure/transport";
 import { addDays } from "@/lib/domain/dates";
+import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { runSyncJob } from "@/lib/sync/engine";
 import { admin, createOrg, createTestUser, failingFetch, leaseClient, rawDb } from "./helpers";
 import {
@@ -93,7 +94,10 @@ describe("B2-W3: cost ingestion contract", () => {
         .single();
       if (job.error) throw job.error;
       const jobDb = fetchImpl ? leaseClient(`${job.data.id}:0`, fetchImpl) : db;
-      const outcome = await runSyncJob(job.data, { db: jobDb, reader });
+      const outcome = await runSyncJob(job.data, {
+        db: jobDb,
+        provider: new AzureProvider(reader),
+      });
       await db.from("sync_jobs").update({ status: "succeeded" }).eq("id", job.data.id);
       return outcome;
     };
