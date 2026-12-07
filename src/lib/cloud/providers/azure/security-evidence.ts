@@ -4,7 +4,10 @@ import {
   IncompleteResultError,
   incompleteText,
 } from "@/lib/cloud/providers/azure/transport";
+import type { EvidenceOutcome } from "@/lib/cloud/contract";
 import type { Resource } from "@/lib/domain/types";
+
+export type { EvidenceOutcome };
 
 /**
  * Security evidence Resource Graph does not return (F-15), collected read-only before the
@@ -40,14 +43,6 @@ interface Task {
   index: number;
   key: Key;
   read: () => Promise<unknown>;
-}
-
-export interface EvidenceOutcome {
-  resources: Resource[];
-  /** Reads attempted (ARM requests and the one Resource Graph query). */
-  reads: number;
-  /** One line per evidence kind that could not be collected everywhere. */
-  notes: string[];
 }
 
 /** Why a read failed, without provider text (F-240). */

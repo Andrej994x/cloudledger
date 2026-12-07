@@ -12,6 +12,7 @@ import {
 import { AzureApiError } from "@/lib/cloud/providers/azure/transport";
 import { demoEstate } from "@/lib/demo/estate";
 import { addDays, toISODate } from "@/lib/domain/dates";
+import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { runSyncJob } from "@/lib/sync/engine";
 import { processNextJob } from "@/lib/sync/worker";
 import { admin, createOrg, createTestUser, leaseClient, type Db } from "./helpers";
@@ -210,7 +211,7 @@ describe("sync engine", () => {
 
   async function sync() {
     const job = await makeJob(db, orgId, clientId, connectionId);
-    const outcome = await runSyncJob(job, { db, reader });
+    const outcome = await runSyncJob(job, { db, provider: new AzureProvider(reader) });
     await finishJob(db, job.id);
     return { job, outcome };
   }
@@ -480,7 +481,10 @@ describe("sync engine", () => {
 
   it("refuses a job whose ids do not match the connection's organization", async () => {
     const job = await makeJob(db, orgId, clientId, connectionId);
-    const outcome = await runSyncJob({ ...job, organization_id: otherOrgId }, { db, reader });
+    const outcome = await runSyncJob(
+      { ...job, organization_id: otherOrgId },
+      { db, provider: new AzureProvider(reader) },
+    );
     await finishJob(db, job.id);
     expect(outcome.status).toBe("failed");
     expect(outcome.errorSummary).toMatch(/Connection not found/);

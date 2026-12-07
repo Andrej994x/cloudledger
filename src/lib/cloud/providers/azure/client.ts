@@ -1,4 +1,11 @@
 import type { ArmResource } from "@/lib/cloud/normalization/azure";
+import type {
+  ActivityEvent,
+  CostQueryRow,
+  MetricSeries,
+  MetricSeriesPoint,
+  ReadResult,
+} from "@/lib/cloud/contract";
 import {
   ArmTransport,
   AzureApiError,
@@ -29,11 +36,8 @@ export const API_VERSIONS = {
 } as const;
 
 /** A provider listing with explicit completeness (F-12, F-150, F-256). */
-export interface ReadResult<T> {
-  rows: T[];
-  complete: boolean;
-  reason?: IncompleteReason;
-}
+
+export type { ActivityEvent, CostQueryRow, MetricSeries, MetricSeriesPoint, ReadResult };
 
 export interface AzureSubscription {
   subscriptionId: string;
@@ -41,46 +45,6 @@ export interface AzureSubscription {
   state: string | null;
   offerType: string | null;
   tenantId: string | null;
-}
-
-/**
- * One daily ActualCost amount at the grain (date, resource, service, charge type, currency).
- * `chargeType` is `mixed` when Azure reported several services and several charge types for
- * the same resource and day: the two documented queries cannot separate them (F-01).
- */
-export interface CostQueryRow {
-  usageDate: string; // YYYY-MM-DD
-  resourceId: string | null;
-  serviceName: string;
-  chargeType: string;
-  cost: number;
-  currency: string;
-}
-
-export interface ActivityEvent {
-  eventDataId: string;
-  operationName: string;
-  status: string | null;
-  caller: string | null;
-  level: string | null;
-  category: string | null;
-  resourceId: string | null;
-  eventTimestamp: string;
-}
-
-export interface MetricSeriesPoint {
-  timeStamp: string;
-  value: number;
-}
-
-/**
- * One requested metric. `errorCode` is Azure's per-metric error (Azure can answer HTTP 200
- * with an error for a single metric, F-186); `"NotReturned"` when the metric was missing from
- * the response. Empty `points` with no error means Azure has no data for the window.
- */
-export interface MetricSeries {
-  points: MetricSeriesPoint[];
-  errorCode: string | null;
 }
 
 /** Interface implemented by the real client and by test fakes. */

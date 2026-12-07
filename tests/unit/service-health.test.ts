@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { RG_QUERIES } from "@/lib/cloud/providers/azure/client";
-import { parseServiceHealthRow, serviceHealthOpen } from "@/lib/sync/azure-signals";
+import { parseServiceHealthRow, serviceHealthOpen } from "@/lib/cloud/providers/azure/signals";
 
 /** F-14: Azure Service Health events, read through Resource Graph. */
 

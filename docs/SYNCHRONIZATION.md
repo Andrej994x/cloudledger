@@ -125,7 +125,7 @@ recorded against its capability and the next stage still runs.
 5. **Security** — CloudLedger's configuration checks (`src/lib/domain/security-rules.ts`;
    per-rule sources, evidence and exceptions in [SECURITY_RULES.md](./SECURITY_RULES.md)).
    Before the rules run, evidence that Resource Graph does not return is collected read-only
-   (`src/lib/sync/security-evidence.ts`, F-15):
+   (`src/lib/cloud/providers/azure/security-evidence.ts`, F-15):
 
    | Evidence            | Resource types    | Read (GET unless noted)                                                  |
    | ------------------- | ----------------- | ------------------------------------------------------------------------ |

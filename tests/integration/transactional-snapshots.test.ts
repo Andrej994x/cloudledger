@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ArmResource } from "@/lib/cloud/normalization/azure";
+import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { runSyncJob } from "@/lib/sync/engine";
 import {
   admin,
@@ -91,7 +92,7 @@ describe("B2-W2: transactional inventory snapshots (F-505)", () => {
     const sync = async (fetchImpl?: typeof fetch) => {
       const job = await newJob();
       const jobDb = leaseClient(`${job.id}:${job.claim_generation}`, fetchImpl);
-      const outcome = await runSyncJob(job, { db: jobDb, reader });
+      const outcome = await runSyncJob(job, { db: jobDb, provider: new AzureProvider(reader) });
       await db.from("sync_jobs").update({ status: "succeeded" }).eq("id", job.id);
       return { job, outcome };
     };

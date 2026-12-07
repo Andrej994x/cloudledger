@@ -1,73 +1,85 @@
-import type { MetricName } from "@/lib/domain/types";
+import {
+  SERVICE_HEALTH_TYPES,
+  type AdvisorSignal,
+  type AdvisorStatus,
+  type AvailabilityState,
+  type DefenderSignal,
+  type HealthSignal,
+  type MetricSpec,
+  type ServiceHealthSignal,
+  type ServiceHealthType,
+} from "@/lib/cloud/contract";
+
+export { advisorInactive, serviceHealthOpen, SERVICE_HEALTH_TYPES } from "@/lib/cloud/contract";
+export type {
+  AdvisorSignal,
+  AdvisorStatus,
+  AvailabilityState,
+  DefenderSignal,
+  HealthSignal,
+  MetricSpec,
+  ServiceHealthSignal,
+  ServiceHealthType,
+};
 
 /**
  * Mapping of Azure-specific signals (Resource Health, Defender for Cloud, Advisor, Azure
  * Monitor metric names) to CloudLedger's provider-independent model. Pure functions.
  */
 
-export interface MetricSpec {
-  azureName: string;
-  metric: MetricName;
-  aggregation: "Average" | "Total";
-  /** Multiplier applied to the Azure value (e.g. seconds → milliseconds). */
-  scale?: number;
-}
-
 export const METRIC_SPECS: Record<string, readonly MetricSpec[]> = {
   "microsoft.compute/virtualmachines": [
-    { azureName: "Percentage CPU", metric: "cpu_percent", aggregation: "Average" },
-    { azureName: "Network In Total", metric: "network_in_bytes", aggregation: "Total" },
-    { azureName: "Network Out Total", metric: "network_out_bytes", aggregation: "Total" },
+    { providerName: "Percentage CPU", metric: "cpu_percent", aggregation: "Average" },
+    { providerName: "Network In Total", metric: "network_in_bytes", aggregation: "Total" },
+    { providerName: "Network Out Total", metric: "network_out_bytes", aggregation: "Total" },
   ],
   "microsoft.web/sites": [
-    { azureName: "Requests", metric: "requests", aggregation: "Total" },
-    { azureName: "Http5xx", metric: "http_5xx", aggregation: "Total" },
+    { providerName: "Requests", metric: "requests", aggregation: "Total" },
+    { providerName: "Http5xx", metric: "http_5xx", aggregation: "Total" },
     {
-      azureName: "HttpResponseTime",
+      providerName: "HttpResponseTime",
       metric: "response_time_ms",
       aggregation: "Average",
       scale: 1000,
     },
   ],
   "microsoft.web/serverfarms": [
-    { azureName: "CpuPercentage", metric: "cpu_percent", aggregation: "Average" },
-    { azureName: "MemoryPercentage", metric: "memory_percent", aggregation: "Average" },
+    { providerName: "CpuPercentage", metric: "cpu_percent", aggregation: "Average" },
+    { providerName: "MemoryPercentage", metric: "memory_percent", aggregation: "Average" },
   ],
   "microsoft.sql/servers/databases": [
-    { azureName: "cpu_percent", metric: "cpu_percent", aggregation: "Average" },
-    { azureName: "dtu_consumption_percent", metric: "dtu_percent", aggregation: "Average" },
-    { azureName: "storage_percent", metric: "storage_percent", aggregation: "Average" },
+    { providerName: "cpu_percent", metric: "cpu_percent", aggregation: "Average" },
+    { providerName: "dtu_consumption_percent", metric: "dtu_percent", aggregation: "Average" },
+    { providerName: "storage_percent", metric: "storage_percent", aggregation: "Average" },
   ],
   "microsoft.storage/storageaccounts": [
-    { azureName: "Availability", metric: "availability_percent", aggregation: "Average" },
-    { azureName: "Transactions", metric: "requests", aggregation: "Total" },
+    { providerName: "Availability", metric: "availability_percent", aggregation: "Average" },
+    { providerName: "Transactions", metric: "requests", aggregation: "Total" },
   ],
   "microsoft.containerservice/managedclusters": [
-    { azureName: "node_cpu_usage_percentage", metric: "cpu_percent", aggregation: "Average" },
+    { providerName: "node_cpu_usage_percentage", metric: "cpu_percent", aggregation: "Average" },
     {
-      azureName: "node_memory_working_set_percentage",
+      providerName: "node_memory_working_set_percentage",
       metric: "memory_percent",
       aggregation: "Average",
     },
   ],
   "microsoft.dbforpostgresql/flexibleservers": [
-    { azureName: "cpu_percent", metric: "cpu_percent", aggregation: "Average" },
-    { azureName: "memory_percent", metric: "memory_percent", aggregation: "Average" },
-    { azureName: "storage_percent", metric: "storage_percent", aggregation: "Average" },
+    { providerName: "cpu_percent", metric: "cpu_percent", aggregation: "Average" },
+    { providerName: "memory_percent", metric: "memory_percent", aggregation: "Average" },
+    { providerName: "storage_percent", metric: "storage_percent", aggregation: "Average" },
   ],
   "microsoft.cache/redis": [
-    { azureName: "percentProcessorTime", metric: "cpu_percent", aggregation: "Average" },
-    { azureName: "usedmemorypercentage", metric: "memory_percent", aggregation: "Average" },
+    { providerName: "percentProcessorTime", metric: "cpu_percent", aggregation: "Average" },
+    { providerName: "usedmemorypercentage", metric: "memory_percent", aggregation: "Average" },
   ],
   "microsoft.network/applicationgateways": [
-    { azureName: "TotalRequests", metric: "requests", aggregation: "Total" },
+    { providerName: "TotalRequests", metric: "requests", aggregation: "Total" },
   ],
   "microsoft.network/loadbalancers": [
-    { azureName: "VipAvailability", metric: "availability_percent", aggregation: "Average" },
+    { providerName: "VipAvailability", metric: "availability_percent", aggregation: "Average" },
   ],
 };
-
-export type AvailabilityState = "available" | "degraded" | "unavailable" | "unknown";
 
 export function availabilityState(value: unknown): AvailabilityState {
   switch (String(value ?? "").toLowerCase()) {
@@ -80,15 +92,6 @@ export function availabilityState(value: unknown): AvailabilityState {
     default:
       return "unknown";
   }
-}
-
-export interface HealthSignal {
-  externalId: string;
-  targetResourceId: string;
-  state: AvailabilityState;
-  summary: string | null;
-  reason: string | null;
-  occurredAt: string | null;
 }
 
 /** Resource Graph `healthresources` availabilityStatuses row. */
@@ -115,16 +118,6 @@ export function parseHealthRow(row: { id?: unknown; properties?: unknown }): Hea
           ? p.occurredTime
           : null,
   };
-}
-
-export interface DefenderSignal {
-  externalId: string;
-  resourceId: string | null;
-  title: string;
-  severity: "high" | "medium" | "low";
-  description: string;
-  remediation: string | null;
-  portalUrl: string | null;
 }
 
 /** Resource Graph `securityresources` assessment row (status Unhealthy). */
@@ -173,7 +166,6 @@ export function parseDefenderRow(row: {
  * "Query Azure Advisor data with Azure Resource Graph", verified 2026-12-07): New,
  * InProgress, Completed, Postponed, Dismissed. Null when absent or not a documented value.
  */
-export type AdvisorStatus = "New" | "InProgress" | "Completed" | "Postponed" | "Dismissed";
 const ADVISOR_STATUSES: readonly AdvisorStatus[] = [
   "New",
   "InProgress",
@@ -181,31 +173,6 @@ const ADVISOR_STATUSES: readonly AdvisorStatus[] = [
   "Postponed",
   "Dismissed",
 ];
-
-/**
- * Whether an Advisor state means "not currently actionable" (F-185). Security
- * recommendations are exempt: Microsoft supports only the Active state for that category and
- * notes their Completed state "may not reflect the current status".
- */
-export function advisorInactive(a: Pick<AdvisorSignal, "status" | "category">): boolean {
-  return (
-    (a.status === "Completed" || a.status === "Postponed" || a.status === "Dismissed") &&
-    a.category.toLowerCase() !== "security"
-  );
-}
-
-export interface AdvisorSignal {
-  externalId: string;
-  status: AdvisorStatus | null;
-  category: string;
-  impact: "High" | "Medium" | "Low";
-  impactedField: string;
-  resourceId: string | null;
-  problem: string;
-  solution: string;
-  savings: number | null;
-  savingsCurrency: string | null;
-}
 
 /** Resource Graph `advisorresources` recommendation row. */
 export function parseAdvisorRow(row: { id?: unknown; properties?: unknown }): AdvisorSignal | null {
@@ -235,32 +202,6 @@ export function parseAdvisorRow(row: { id?: unknown; properties?: unknown }): Ad
     savings: hasSavings ? Math.round(savings * 100) / 100 : null,
     savingsCurrency: hasSavings ? currency : null,
   };
-}
-
-/** Azure Service Health event kinds CloudLedger records (F-14). */
-export const SERVICE_HEALTH_TYPES = [
-  "ServiceIssue",
-  "PlannedMaintenance",
-  "HealthAdvisory",
-  "SecurityAdvisory",
-] as const;
-export type ServiceHealthType = (typeof SERVICE_HEALTH_TYPES)[number];
-
-export interface ServiceHealthSignal {
-  /** ARG id of the event under one subscription (unique per subscription). */
-  externalId: string;
-  trackingId: string;
-  subscriptionId: string;
-  eventType: ServiceHealthType;
-  /** "Active" / "Resolved" as reported; null when absent or unrecognized. */
-  status: "Active" | "Resolved" | null;
-  title: string;
-  summary: string | null;
-  services: string[];
-  regions: string[];
-  startedAt: string | null;
-  mitigatedAt: string | null;
-  lastUpdatedAt: string | null;
 }
 
 const isoOrNull = (v: unknown): string | null => {
@@ -318,17 +259,4 @@ export function parseServiceHealthRow(row: Record<string, unknown>): ServiceHeal
     mitigatedAt: isoOrNull(row.impactMitigation),
     lastUpdatedAt: isoOrNull(row.lastUpdate),
   };
-}
-
-/**
- * Whether the event is still in effect at `now`: a service issue while Azure reports it
- * Active; maintenance and advisories until their mitigation (end) time, or while Active when
- * no end time is given. Unknown status without an end time is treated as in effect (it is
- * shown, never hidden).
- */
-export function serviceHealthOpen(s: ServiceHealthSignal, now: Date): boolean {
-  if (s.status === "Resolved") return false;
-  if (s.eventType === "ServiceIssue") return true;
-  if (s.mitigatedAt) return Date.parse(s.mitigatedAt) > now.getTime();
-  return true;
 }

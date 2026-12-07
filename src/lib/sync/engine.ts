@@ -1,20 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
-  armKey,
-  extractAzureRelationships,
-  normalizeAzureResource,
-  type ArmResource,
-  type NormalizedResource,
-} from "@/lib/cloud/normalization/azure";
-import { RG_QUERIES, type AzureReader } from "@/lib/cloud/providers/azure/client";
-import { collectSecurityEvidence } from "./security-evidence";
-import {
-  AzureApiError,
+  advisorInactive,
   IncompleteResultError,
   incompleteText,
+  ProviderReadError,
+  serviceHealthOpen,
+  type AdvisorStatus,
+  type CloudProvider,
+  type HealthSignal,
   type IncompleteReason,
-} from "@/lib/cloud/providers/azure/transport";
+  type NormalizedResource,
+  type RelationshipRef,
+  type ServiceHealthType,
+} from "@/lib/cloud/contract";
 import { safeDbCode } from "@/lib/errors/safe";
 import * as m from "@/lib/data/mappers";
 import { readAll } from "@/lib/data/read-all";
@@ -52,18 +51,6 @@ import type {
   Resource,
 } from "@/lib/domain/types";
 import type { Database, Json, Tables, TablesInsert } from "@/types/database";
-import {
-  advisorInactive,
-  METRIC_SPECS,
-  parseAdvisorRow,
-  parseDefenderRow,
-  parseHealthRow,
-  parseServiceHealthRow,
-  serviceHealthOpen,
-  type AdvisorStatus,
-  type HealthSignal,
-  type ServiceHealthType,
-} from "./azure-signals";
 
 /**
  * Synchronization engine: runs one claimed `sync_jobs` row for one cloud connection.
@@ -75,7 +62,9 @@ import {
  *   from syncing. Each outcome is recorded per capability on the job and the connection.
  * - Missing data is never written as zero. Findings are only resolved from a complete
  *   inventory snapshot; recommendations are only retired for rules that actually ran.
- * - The Azure reader is read-only by construction (see ArmTransport).
+ * - Provider access goes only through the provider-neutral `CloudProvider` contract
+ *   (src/lib/cloud/contract.ts, G-04); the Azure adapter is read-only by construction
+ *   (see ArmTransport).
  */
 
 type Db = SupabaseClient<Database>;
@@ -85,7 +74,8 @@ type JsonValue = NonNullable<Json>;
 
 export interface SyncDeps {
   db: Db;
-  reader: AzureReader;
+  /** The connection's provider adapter (Azure: `AzureProvider`). */
+  provider: CloudProvider;
   now?: () => Date;
   /** Extra sink for job log lines (the job event table is always written). */
   onLog?: (level: Level, message: string) => void;
@@ -184,19 +174,6 @@ export function fenceErrorFromDb(error: { code?: string } | null | undefined) {
   return null;
 }
 
-/** `/subscriptions/…/resourceGroups/…/providers/<ns>/<type>/<name>` of a (child) resource id. */
-function topLevelArmId(key: string): string {
-  const parts = key.split("/");
-  const i = parts.indexOf("providers");
-  return i < 0 ? key : parts.slice(0, i + 4).join("/");
-}
-
-/** Resource group name of an ARM resource id, or null when the id has none. */
-function resourceGroupOf(id: string): string | null {
-  const m = /\/resourcegroups\/([^/]+)/i.exec(id);
-  return m ? m[1]! : null;
-}
-
 /**
  * Lifecycle history of findings and recommendations is written by database triggers in the
  * same statement as each status change (detected on insert, transitions on update), so a
@@ -233,7 +210,7 @@ function must<T>(
 }
 
 function describe(e: unknown): string {
-  if (e instanceof AzureApiError) return e.message;
+  if (e instanceof ProviderReadError) return e.message;
   if (e instanceof IncompleteResultError) return e.message;
   if (e instanceof StageError) return e.message;
   if (e instanceof Error && e.name === "AzureAuthError") return e.message;
@@ -246,7 +223,7 @@ export async function runSyncJob(job: JobRow, deps: SyncDeps): Promise<SyncOutco
 
 class SyncRun {
   private readonly db: Db;
-  private readonly reader: AzureReader;
+  private readonly provider: CloudProvider;
   private readonly now: Date;
   private readonly today: string;
   private readonly results: SyncOutcome["capabilityResults"] = {};
@@ -267,7 +244,7 @@ class SyncRun {
     private readonly deps: SyncDeps,
   ) {
     this.db = deps.db;
-    this.reader = deps.reader;
+    this.provider = deps.provider;
     this.now = deps.now?.() ?? new Date();
     this.today = toISODate(this.now);
   }
@@ -326,6 +303,16 @@ class SyncRun {
     ];
     for (const [cap, pct, fn] of stages) {
       if (!caps.includes(cap)) continue;
+      // Capability detection (R10.2): a capability the provider does not implement is
+      // recorded as unsupported and never attempted; it does not make the run partial.
+      if (!this.provider.capabilities.includes(cap)) {
+        this.capabilities[cap] = {
+          status: "unsupported",
+          message: "This provider does not offer this capability.",
+          checkedAt: this.now.toISOString(),
+        };
+        continue;
+      }
       this.assertLease();
       // Later stages that depend on inventory reuse the stored inventory when this job did
       // not refresh it (e.g. a security-only job).
@@ -373,7 +360,7 @@ class SyncRun {
       if (isFenceError(e)) throw e;
       this.assertLease();
       const message = describe(e);
-      const status = e instanceof AzureApiError ? e.capabilityStatus : "error";
+      const status = e instanceof ProviderReadError ? e.capabilityStatus : "error";
       this.results[cap] = { status: "failed", message };
       this.capabilities[cap] = {
         status,
@@ -396,7 +383,7 @@ class SyncRun {
         : inventoryFailed && failed.length === Object.keys(this.results).length
           ? "failed"
           : "partial";
-    this.stats.api_requests = this.reader.requestCount;
+    this.stats.api_requests = this.provider.requestCount;
     const connStatus =
       status === "succeeded" ? "active" : status === "partial" ? "degraded" : "error";
     const parts: string[] = [];
@@ -469,6 +456,8 @@ class SyncRun {
     if (this.connection.is_synthetic)
       throw new StageError("Synthetic connections are never synchronized");
     if (this.connection.status === "disabled") throw new StageError("Connection is disabled");
+    if (this.connection.provider !== this.provider.id)
+      throw new StageError("The provider adapter does not match the connection's provider");
     this.org = must(
       await this.db.from("organizations").select("*").eq("id", this.job.organization_id).single(),
       "Organization not found",
@@ -476,7 +465,7 @@ class SyncRun {
   }
 
   private async discoverSubscriptions() {
-    const discovered = await this.reader.listSubscriptions();
+    const discovered = await this.provider.discoverSubscriptions();
     const tenant = this.connection.external_tenant_id?.toLowerCase();
     const visible = discovered.filter(
       (s) => !tenant || !s.tenantId || s.tenantId.toLowerCase() === tenant,
@@ -485,8 +474,8 @@ class SyncRun {
       const rows: TablesInsert<"cloud_subscriptions">[] = visible.map((s) => ({
         ...this.scope,
         connection_id: this.connection.id,
-        provider: "azure",
-        external_id: s.subscriptionId,
+        provider: this.provider.id,
+        external_id: s.externalId,
         display_name: s.displayName.slice(0, 200),
         state: s.state,
         offer_type: s.offerType,
@@ -507,7 +496,7 @@ class SyncRun {
         .eq("connection_id", this.connection.id),
       "Loading subscriptions failed",
     );
-    const seen = new Set(visible.map((s) => s.subscriptionId));
+    const seen = new Set(visible.map((s) => s.externalId));
     this.subscriptions = all.filter(
       (s) =>
         s.is_selected &&
@@ -621,22 +610,15 @@ class SyncRun {
       return 0;
     }
     const subs = this.subByExternal();
-    const graph = await this.reader.resourceGraph<ArmResource>(
-      RG_QUERIES.resources,
-      this.subscriptions.map((s) => s.external_id),
-    );
-    const docs = graph.rows;
+    const graph = await this.provider.readInventory(this.subscriptions.map((s) => s.external_id));
     this.inventoryComplete = graph.complete;
     let partial: string | undefined = graph.reason
       ? `${partialText("The inventory snapshot", graph.reason)}; no deletions were inferred`
       : undefined;
 
-    const normalized: NormalizedResource[] = [];
-    for (const d of docs) {
-      if (!d?.id || !d.type) continue;
-      for (const n of normalizeAzureResource(d))
-        if (subs.has(n.subscriptionExternalId)) normalized.push(n);
-    }
+    const normalized: NormalizedResource[] = graph.rows.filter((n) =>
+      subs.has(n.subscriptionExternalId),
+    );
 
     const existingRows = await this.selectAll<Tables<"resources">>((from, to) =>
       this.db
@@ -665,7 +647,7 @@ class SyncRun {
     const seenKeys = new Set<string>();
 
     for (const n of normalized) {
-      const key = armKey(n.externalId);
+      const key = this.provider.resourceKey(n.externalId);
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
       const sub = subs.get(n.subscriptionExternalId)!;
@@ -691,7 +673,7 @@ class SyncRun {
         ...this.scope,
         connection_id: this.connection.id,
         subscription_id: sub.id,
-        provider: "azure",
+        provider: this.provider.id,
         external_id: n.externalId,
         name: n.name.slice(0, 260),
         provider_type: n.providerType,
@@ -809,10 +791,10 @@ class SyncRun {
     this.resources = upserts.map((r) =>
       m.toResource({
         ...r,
-        external_id_key: armKey(r.external_id),
+        external_id_key: this.provider.resourceKey(r.external_id),
       } as unknown as Tables<"resources">),
     );
-    await this.syncRelationships(docs);
+    await this.syncRelationships(graph.relationships);
     this.stats.resources = this.resources.length;
     return { count: this.resources.length, partial };
   }
@@ -889,15 +871,15 @@ class SyncRun {
       }
       let listed: Set<string> | null;
       try {
-        listed = await this.reader.resourceGroupResourceIds(sub, first.resource_group);
+        listed = await this.provider.listContainerResourceKeys(sub, first.resource_group);
       } catch (e) {
         if (isFenceError(e)) throw e;
         uncertain.push(...rows);
         continue;
       }
       for (const r of rows) {
-        const key = armKey(r.external_id);
-        const top = topLevelArmId(key);
+        const key = this.provider.resourceKey(r.external_id);
+        const top = this.provider.topLevelKey(key);
         if (listed === null) gone.push(r);
         else if (listed.has(key)) pending.push(r);
         else if (key === top || !listed.has(top)) gone.push(r);
@@ -907,7 +889,7 @@ class SyncRun {
     return { gone, pending, uncertain };
   }
 
-  private async syncRelationships(docs: ArmResource[]) {
+  private async syncRelationships(refs: readonly RelationshipRef[]) {
     // Targets may live in other connections of the same client.
     const clientRows = await this.selectAll<Pick<Tables<"resources">, "id" | "external_id_key">>(
       (from, to) =>
@@ -924,11 +906,10 @@ class SyncRun {
     const own = new Set(this.resources.map((r) => r.id));
 
     const wanted = new Map<string, TablesInsert<"resource_relationships">>();
-    for (const d of docs) {
-      if (!d?.id || !d.type) continue;
-      for (const ref of extractAzureRelationships(d)) {
-        const source = idByKey.get(armKey(ref.sourceExternalId));
-        const target = idByKey.get(armKey(ref.targetExternalId));
+    {
+      for (const ref of refs) {
+        const source = idByKey.get(this.provider.resourceKey(ref.sourceExternalId));
+        const target = idByKey.get(this.provider.resourceKey(ref.targetExternalId));
         if (!source || !target || source === target || !(own.has(source) || own.has(target)))
           continue;
         const k = `${source}|${target}|${ref.type}`;
@@ -989,15 +970,11 @@ class SyncRun {
 
   private async syncHealth(): Promise<number | StageResult> {
     if (this.subscriptions.length === 0) return 0;
-    const graph = await this.reader.resourceGraph(
-      RG_QUERIES.health,
+    const graph = await this.provider.readResourceHealth(
       this.subscriptions.map((s) => s.external_id),
     );
-    const rows = graph.rows;
-    for (const row of rows) {
-      const sig = parseHealthRow(row as { id?: unknown; properties?: unknown });
-      if (sig) this.healthByResource.set(armKey(sig.targetResourceId), sig);
-    }
+    for (const sig of graph.rows)
+      this.healthByResource.set(this.provider.resourceKey(sig.targetResourceId), sig);
     const nowIso = this.now.toISOString();
     const toState = (s: HealthSignal["state"]): HealthState =>
       s === "available"
@@ -1017,7 +994,7 @@ class SyncRun {
     const signalled = new Set<string>();
     let expectedWithoutSignal = 0;
     for (const r of this.resources) {
-      const sig = this.healthByResource.get(armKey(r.externalId));
+      const sig = this.healthByResource.get(this.provider.resourceKey(r.externalId));
       if (!sig) {
         if (!reportsHealth(r.providerType)) {
           if (r.healthState !== "unknown") notCovered.push(r.id);
@@ -1056,10 +1033,12 @@ class SyncRun {
       );
 
     // Events: one open event per non-available status; resolved when the resource recovers.
-    const resourceByKey = new Map(this.resources.map((r) => [armKey(r.externalId), r]));
+    const resourceByKey = new Map(
+      this.resources.map((r) => [this.provider.resourceKey(r.externalId), r]),
+    );
     const events: TablesInsert<"health_events">[] = [];
     for (const sig of this.healthByResource.values()) {
-      const r = resourceByKey.get(armKey(sig.targetResourceId));
+      const r = resourceByKey.get(this.provider.resourceKey(sig.targetResourceId));
       if (!r || sig.state === "available" || sig.state === "unknown") continue;
       events.push({
         ...this.scope,
@@ -1143,8 +1122,7 @@ class SyncRun {
    */
   private async syncServiceHealth(): Promise<number | StageResult> {
     if (this.subscriptions.length === 0) return 0;
-    const graph = await this.reader.resourceGraph<Record<string, unknown>>(
-      RG_QUERIES.serviceHealth,
+    const graph = await this.provider.readServiceHealth(
       this.subscriptions.map((s) => s.external_id),
     );
     const nowIso = this.now.toISOString();
@@ -1152,10 +1130,9 @@ class SyncRun {
     const events: TablesInsert<"health_events">[] = [];
     const reported = new Set<string>();
     let withoutStart = 0;
-    for (const row of graph.rows) {
-      const sig = parseServiceHealthRow(row);
-      const sub = sig ? subByExternal.get(sig.subscriptionId) : undefined;
-      if (!sig || !sub) continue;
+    for (const sig of graph.rows) {
+      const sub = subByExternal.get(sig.subscriptionId);
+      if (!sub) continue;
       const externalId = sig.externalId.slice(0, 300);
       reported.add(externalId);
       if (!sig.startedAt) {
@@ -1243,9 +1220,8 @@ class SyncRun {
     // Evidence Resource Graph does not return (SQL firewall rules and auditing, App Service
     // configuration, diagnostic settings, VM backup items) is read first; a failed read makes
     // the affected checks unknown and the stage partial (F-15).
-    const evidence = await collectSecurityEvidence(
+    const evidence = await this.provider.collectSecurityEvidence(
       this.resources,
-      this.reader,
       this.subscriptions.map((s) => s.external_id),
       { check: () => this.assertLease() },
     );
@@ -1383,12 +1359,12 @@ class SyncRun {
   private async syncDefender(): Promise<number | StageResult> {
     if (this.subscriptions.length === 0) return 0;
     const nowIso = this.now.toISOString();
-    const graph = await this.reader.resourceGraph(
-      RG_QUERIES.defender,
+    const graph = await this.provider.readSecurityAssessments(
       this.subscriptions.map((s) => s.external_id),
     );
-    const rows = graph.rows;
-    const resourceByKey = new Map(this.resources.map((r) => [armKey(r.externalId), r]));
+    const resourceByKey = new Map(
+      this.resources.map((r) => [this.provider.resourceKey(r.externalId), r]),
+    );
     const subs = this.subByExternal();
     const existing = await this.selectAll<Tables<"security_findings">>(
       (from, to) =>
@@ -1407,13 +1383,13 @@ class SyncRun {
     const upserts: TablesInsert<"security_findings">[] = [];
     const history: TablesInsert<"security_finding_history">[] = [];
     let opened = 0;
-    for (const row of rows) {
-      const sig = parseDefenderRow(row as { id?: unknown; properties?: unknown });
-      if (!sig) continue;
+    for (const sig of graph.rows) {
       const key = `defender:${sig.externalId.toLowerCase()}`.slice(0, 300);
       seen.add(key);
-      const r = sig.resourceId ? resourceByKey.get(armKey(sig.resourceId)) : undefined;
-      const subExt = sig.externalId.match(/^\/subscriptions\/([0-9a-f-]{36})/i)?.[1]?.toLowerCase();
+      const r = sig.resourceId
+        ? resourceByKey.get(this.provider.resourceKey(sig.resourceId))
+        : undefined;
+      const subExt = this.provider.subscriptionOf(sig.externalId);
       const sub = subExt ? subs.get(subExt) : undefined;
       if (!sub) continue;
       const cur = byKey.get(key);
@@ -1562,7 +1538,7 @@ class SyncRun {
       const { from, historyFrom } = this.costWindow(sub);
       let rows;
       try {
-        rows = await this.reader.dailyCosts(sub.external_id, from, to);
+        rows = await this.provider.readDailyCosts(sub.external_id, from, to);
       } catch (e) {
         if (isFenceError(e)) throw e;
         failed.push({ name: sub.display_name, error: e });
@@ -1576,7 +1552,7 @@ class SyncRun {
             ? c.chargeType
             : "other"
         ) as TablesInsert<"cost_records">["charge_type"];
-        const resKey = c.resourceId ? armKey(c.resourceId) : null;
+        const resKey = c.resourceId ? this.provider.resourceKey(c.resourceId) : null;
         const known = resKey ? resourceByKey.get(resKey) : undefined;
         const dedupe = sha([resKey ?? "", c.serviceName, charge, c.currency].join("|"));
         const k = `${c.usageDate}|${dedupe}`;
@@ -1595,7 +1571,7 @@ class SyncRun {
           service_name: c.serviceName.slice(0, 200),
           meter_category: null,
           // Exact from the ARM id; the region is the inventoried resource's location.
-          resource_group: c.resourceId ? resourceGroupOf(c.resourceId) : null,
+          resource_group: c.resourceId ? this.provider.containerOf(c.resourceId) : null,
           region: known?.region ?? null,
           charge_type: charge,
           cost: c.cost,
@@ -1660,7 +1636,9 @@ class SyncRun {
    * O-06). Empty series without an error mean Azure has no data, never zero.
    */
   private async syncMetrics(): Promise<number | StageResult> {
-    const eligible = this.resources.filter((r) => METRIC_SPECS[r.providerType.toLowerCase()]);
+    const eligible = this.resources.filter(
+      (r) => this.provider.metricSpecs(r.providerType).length > 0,
+    );
     const lastCollected = new Map<string, string | null>();
     for (const part of chunk(
       eligible.map((r) => r.id),
@@ -1692,7 +1670,7 @@ class SyncRun {
     const collected: string[] = [];
     for (const r of candidates) {
       this.assertLease();
-      const specs = METRIC_SPECS[r.providerType.toLowerCase()]!;
+      const specs = this.provider.metricSpecs(r.providerType);
       const rows: TablesInsert<"metric_records">[] = [];
       let metricError = false;
       try {
@@ -1703,13 +1681,13 @@ class SyncRun {
             ["P1D", dailyFrom],
             ["PT1H", hourlyFrom],
           ] as const) {
-            const series = await this.reader.metrics(
+            const series = await this.provider.readMetrics(
               r.externalId,
-              group.map((s) => s.azureName),
+              group.map((s) => s.providerName),
               { from, to: end, interval, aggregation },
             );
             for (const spec of group) {
-              const one = series.get(spec.azureName);
+              const one = series.get(spec.providerName);
               if (!one || one.errorCode) {
                 metricError = true;
                 continue;
@@ -1803,12 +1781,14 @@ class SyncRun {
       ? Date.parse(lastComplete) - 3_600_000
       : this.now.getTime() - ACTIVITY_DAYS_INITIAL * 86_400_000;
     const since = new Date(Math.max(sinceMs, floor));
-    const resourceByKey = new Map(this.resources.map((r) => [armKey(r.externalId), r.id]));
+    const resourceByKey = new Map(
+      this.resources.map((r) => [this.provider.resourceKey(r.externalId), r.id]),
+    );
     let total = 0;
     let reason: IncompleteReason | undefined;
     for (const sub of this.subscriptions) {
       this.assertLease();
-      const read = await this.reader.activityLog(
+      const read = await this.provider.readActivity(
         sub.external_id,
         since.toISOString(),
         this.now.toISOString(),
@@ -1824,7 +1804,9 @@ class SyncRun {
           ...this.scope,
           connection_id: this.connection.id,
           subscription_id: sub.id,
-          resource_id: e.resourceId ? (resourceByKey.get(armKey(e.resourceId)) ?? null) : null,
+          resource_id: e.resourceId
+            ? (resourceByKey.get(this.provider.resourceKey(e.resourceId)) ?? null)
+            : null,
           external_event_id: e.eventDataId.slice(0, 300),
           operation_name: e.operationName.slice(0, 300),
           status: e.status,
@@ -1956,19 +1938,19 @@ class SyncRun {
     let advisorReason: IncompleteReason | undefined;
     const advisorInactiveKeys = new Map<string, AdvisorStatus>();
     try {
-      const graph = await this.reader.resourceGraph(
-        RG_QUERIES.advisor,
+      const graph = await this.provider.readRecommendations(
         this.subscriptions.map((s) => s.external_id),
       );
-      const rows = graph.rows;
       advisorReason = graph.reason;
-      const resourceByKey = new Map(this.resources.map((r) => [armKey(r.externalId), r]));
+      const resourceByKey = new Map(
+        this.resources.map((r) => [this.provider.resourceKey(r.externalId), r]),
+      );
       const subs = this.subByExternal();
-      for (const row of rows) {
-        const a = parseAdvisorRow(row as { id?: unknown; properties?: unknown });
-        if (!a) continue;
-        const r = a.resourceId ? resourceByKey.get(armKey(a.resourceId)) : undefined;
-        const subExt = a.externalId.match(/^\/subscriptions\/([0-9a-f-]{36})/i)?.[1]?.toLowerCase();
+      for (const a of graph.rows) {
+        const r = a.resourceId
+          ? resourceByKey.get(this.provider.resourceKey(a.resourceId))
+          : undefined;
+        const subExt = this.provider.subscriptionOf(a.externalId);
         const sub = subExt ? subs.get(subExt) : undefined;
         if (!sub) continue;
         const concern = advisorConcern(a);

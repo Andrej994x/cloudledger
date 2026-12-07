@@ -2,6 +2,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { AzureAuthError, clientSecretTokenProvider } from "@/lib/cloud/providers/azure/auth";
 import { AzureReadClient, type AzureReader } from "@/lib/cloud/providers/azure/client";
+import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { ArmTransport } from "@/lib/cloud/providers/azure/transport";
 import { loadCredential } from "@/lib/encryption/vault";
 import { safeDbCode, safeErrorName } from "@/lib/errors/safe";
@@ -202,7 +203,8 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
     const reader = await (opts.readerFactory ?? azureReaderFactory)(connection);
     outcome = await runSyncJob(job, {
       db: jobDb,
-      reader,
+      // The worker assembles the provider adapter; the engine only sees the contract (G-04).
+      provider: new AzureProvider(reader),
       signal: fence.signal,
       onLog: (_l, m) => log(m),
     });

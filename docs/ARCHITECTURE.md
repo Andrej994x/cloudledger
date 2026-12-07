@@ -88,11 +88,39 @@ client bundle fails the build. An ESLint rule additionally forbids shared UI com
 
 ## Cloud provider abstraction
 
-Provider-specific code stops at the normalization boundary. The Azure client returns ARM
-documents; `src/lib/cloud/normalization/azure.ts` converts them into provider-neutral
-resources, relationships, costs, findings and metrics, which is all the rest of the system
-sees. Adding a provider means adding a transport, a read client and a normalizer — see
-[CLOUD_PROVIDER_EXTENSION_GUIDE.md](./CLOUD_PROVIDER_EXTENSION_GUIDE.md).
+The synchronization engine (`src/lib/sync/engine.ts`) depends only on the provider contract
+in `src/lib/cloud/contract.ts` (G-04): the `CloudProvider` interface, the normalized records it
+returns (resources, relationships, costs, activity, metrics, health, security assessments,
+recommendations, security evidence), its capability list and a `ProviderReadError` carrying a
+capability status. It imports nothing provider-specific.
+
+```mermaid
+flowchart LR
+  W["worker.ts<br/>selects the adapter"] --> E["Sync engine<br/>(contract only)"]
+  E --> P["CloudProvider<br/>src/lib/cloud/contract.ts"]
+  P -.implemented by.-> A["AzureProvider<br/>src/lib/cloud/providers/azure"]
+  A --> R["AzureReader → ArmTransport<br/>(read-only guard)"]
+  P -.planned.-> X["AWS · Google Cloud ·<br/>DigitalOcean · Hetzner"]
+```
+
+- **Azure adapter.** `AzureProvider` (`src/lib/cloud/providers/azure/provider.ts`) holds every
+  Azure specific: Resource Graph queries, ARM paths and API versions, ARM id syntax
+  (`resourceKey`, `topLevelKey`, `subscriptionOf`, `containerOf`), and the mapping of Resource
+  Health, Service Health, Defender for Cloud, Advisor and Azure Monitor responses
+  (`signals.ts`, `security-evidence.ts`, `normalization/azure.ts`).
+- **Capability gate.** The engine runs a stage only when the adapter lists its capability;
+  any other capability is recorded as `unsupported` and never called, so a provider with a
+  smaller feature set synchronizes what it has and shows the rest as unavailable.
+- **Adapter match.** A run fails before any read if the adapter's `id` differs from the
+  connection's `provider`.
+- **Extension points.** The database already accepts `aws`, `gcp`, `digitalocean` and
+  `hetzner` in its `provider` columns, but a trigger refuses real connections for anything
+  except Azure until an adapter exists. A new provider adds an adapter, a read-only transport,
+  a credential payload, a wizard step and a migration lifting that refusal — see
+  [CLOUD_PROVIDER_EXTENSION_GUIDE.md](./CLOUD_PROVIDER_EXTENSION_GUIDE.md).
+  `tests/integration/provider-contract.test.ts` drives the real engine through a test-only
+  adapter with non-ARM identifiers and three capabilities; no fake provider ships in the
+  product.
 
 ## Important trade-offs
 

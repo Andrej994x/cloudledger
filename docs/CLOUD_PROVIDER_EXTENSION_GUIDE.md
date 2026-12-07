@@ -6,23 +6,45 @@ already provider-neutral, what is still Azure-specific, and the steps to add a p
 
 ## What is already provider-neutral
 
-| Area                                                | Provider-neutral today                                                                                                                                                                   |
-| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Database                                            | `provider` column on connections, subscriptions (accounts/projects) and resources, constrained to the five providers                                                                     |
-| Resource model                                      | `NormalizedResource` / `RelationshipRef` (`src/lib/cloud/normalization/azure.ts`): ID, account, name, provider type, category, region, group, SKU, status, tags, properties, config hash |
-| Categories                                          | `ResourceCategory` and the type catalog in `src/lib/domain/resource-types.ts`; unknown types are kept with their original provider type, never dropped                                   |
-| Relationships                                       | Typed (`hosted_on`, `connects_to`, `uses_identity`, `private_link`, …) with an origin (`verified` from configuration, `inferred`, `manual`)                                              |
-| Costs                                               | `cost_records`: date, amount, currency, service, meter category, group, region, charge type, resource link                                                                               |
-| Security, health, metrics, changes, recommendations | Stored in neutral tables; rule engines work on normalized resources                                                                                                                      |
-| UI                                                  | Every page reads the `Repository`; provider shows only as a badge and in resource details                                                                                                |
+| Area                                                | Provider-neutral today                                                                                                                                                        |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Database                                            | `provider` column on connections, subscriptions (accounts/projects) and resources, constrained to the five providers                                                          |
+| Resource model                                      | `NormalizedResource` / `RelationshipRef` (`src/lib/cloud/contract.ts`): ID, account, name, provider type, category, region, group, SKU, status, tags, properties, config hash |
+| Categories                                          | `ResourceCategory` and the type catalog in `src/lib/domain/resource-types.ts`; unknown types are kept with their original provider type, never dropped                        |
+| Relationships                                       | Typed (`hosted_on`, `connects_to`, `uses_identity`, `private_link`, …) with an origin (`verified` from configuration, `inferred`, `manual`)                                   |
+| Costs                                               | `cost_records`: date, amount, currency, service, meter category, group, region, charge type, resource link                                                                    |
+| Security, health, metrics, changes, recommendations | Stored in neutral tables; rule engines work on normalized resources                                                                                                           |
+| UI                                                  | Every page reads the `Repository`; provider shows only as a badge and in resource details                                                                                     |
+
+## The provider contract (G-04)
+
+`src/lib/sync/engine.ts` depends only on `CloudProvider` (`src/lib/cloud/contract.ts`):
+
+| Contract member                                                             | Purpose                                                                                      |
+| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `id`, `capabilities`, `requestCount`                                        | Provider id (must equal `cloud_connections.provider`), offered capabilities, request budget  |
+| `resourceKey`, `topLevelKey`, `subscriptionOf`, `containerOf`               | Identifier syntax; `resourceKey` must equal the lower-cased id (`lower(external_id)` in SQL) |
+| `discoverSubscriptions`, `readInventory`, `listContainerResourceKeys`       | Accounts/projects, normalized inventory with relationships, completeness checks              |
+| `readDailyCosts`, `readActivity`, `metricSpecs`, `readMetrics`              | Costs per account and day, change events, metric definitions and series                      |
+| `readResourceHealth`, `readServiceHealth`                                   | Resource availability and service incidents                                                  |
+| `readSecurityAssessments`, `readRecommendations`, `collectSecurityEvidence` | Provider security findings, provider recommendations, evidence for CloudLedger rules         |
+
+Reads return `ReadResult` (`complete: false` with a reason when the provider truncated or paged
+incompletely, so the engine never deletes what it did not see) and throw `ProviderReadError`
+with a capability status (`missing_permission`, `unsupported`, `error`). The engine runs a
+stage only for a capability the adapter lists; other capabilities are recorded as
+`unsupported` and never called. `src/lib/sync/worker.ts` selects the adapter
+(`AzureProvider` today) and the engine refuses an adapter whose `id` differs from the
+connection's provider. `tests/integration/provider-contract.test.ts` proves this with a
+test-only adapter (non-ARM identifiers, three capabilities) against the real engine.
 
 ## What is still Azure-specific
 
-- `src/lib/sync/engine.ts` consumes the `AzureReader` interface
-  (`src/lib/cloud/providers/azure/client.ts`) directly: Resource Graph queries, Cost Management,
-  activity log, Monitor metrics, Advisor and Defender.
-- `src/lib/sync/worker.ts` builds an Azure reader for every connection.
-- Connection wizard and credential payloads (`client_secret`) are Azure-shaped.
+- `AzureProvider` and its modules under `src/lib/cloud/providers/azure` (by design).
+- `src/lib/sync/worker.ts` builds an Azure adapter for every connection (the database refuses
+  real non-Azure connections until an adapter exists).
+- Connection wizard, connect-time capability probes and credential payloads (`client_secret`)
+  are Azure-shaped.
 - CloudLedger security rules (`src/lib/domain/security-rules.ts`) inspect Azure property
   paths.
 
@@ -36,12 +58,11 @@ flowchart LR
   E --> DB[("Existing tables")]
 ```
 
-1. **Introduce a provider-neutral reader interface.** Extract from `AzureReader` the
-   capabilities the engine needs — `listAccounts`, `inventory` (with a `truncated` flag),
-   `dailyCosts`, `activity`, `metrics`, `health`, `providerFindings`, `providerRecommendations` —
-   each returning normalized records. Make `AzureReader` an implementation and select the
-   implementation by `connection.provider` in `worker.ts`. Run the sync-engine integration
-   suite to prove Azure behaviour is unchanged.
+1. **Implement `CloudProvider`.** Add `src/lib/cloud/providers/<provider>/provider.ts`, list
+   only the capabilities the provider really offers, and select the adapter by
+   `connection.provider` in `worker.ts`. Add a migration that lets
+   `private.enforce_connection_mode` accept the provider. Run the provider-contract and
+   sync-engine integration suites.
 2. **Transport with a read-only guard.** Like `ArmTransport.assertReadOnly`, the new transport
    must reject every write before the request is sent: an allow-list of read API actions
    (for AWS, e.g. `Describe*`, `List*`, `Get*` plus Cost Explorer `GetCostAndUsage`). Add unit

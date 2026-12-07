@@ -1,0 +1,342 @@
+import type {
+  Capability,
+  MetricName,
+  RelationshipOrigin,
+  RelationshipType,
+  Resource,
+  ResourceCategory,
+  Tags,
+} from "@/lib/domain/types";
+
+/**
+ * Provider-independent integration contract (R10, G-04).
+ *
+ * The synchronization engine depends only on this module: every cloud provider implements
+ * `CloudProvider` and returns CloudLedger's normalized records (resources, relationships,
+ * costs, metrics, activity, health, security assessments, recommendations). Provider-specific
+ * request shapes, query languages and response parsing stay inside the provider's adapter
+ * (Azure: `src/lib/cloud/providers/azure`). Azure is the only real provider; other providers
+ * are documented extension points (docs/ARCHITECTURE.md) and are not implemented.
+ */
+
+// ------------------------------------------------------------------------------------------
+// Read results and errors
+// ------------------------------------------------------------------------------------------
+
+/** Why a provider read could not be shown to be complete (F-12, F-150, F-256, F-02). */
+export type IncompleteReason =
+  "page_limit" | "repeated_token" | "result_truncated" | "row_limit" | "malformed" | "inconsistent";
+
+const INCOMPLETE_TEXT: Record<IncompleteReason, string> = {
+  page_limit: "the page limit was reached with more results outstanding",
+  repeated_token: "Azure repeated a continuation token",
+  result_truncated: "Azure reported a truncated result",
+  row_limit: "the row limit was reached",
+  malformed: "the response did not have the documented shape",
+  inconsistent: "the queried breakdowns did not add up to the same total",
+};
+
+/**
+ * A read whose result is known to be incomplete. Callers must never treat what was read as a
+ * complete snapshot (no deletion, resolution or pruning may be inferred from it).
+ */
+export class IncompleteResultError extends Error {
+  constructor(
+    readonly reason: IncompleteReason,
+    readonly operation: string,
+  ) {
+    super(`Azure ${operation} result is incomplete: ${INCOMPLETE_TEXT[reason]}`);
+    this.name = "IncompleteResultError";
+  }
+}
+
+export function incompleteText(reason: IncompleteReason): string {
+  return INCOMPLETE_TEXT[reason];
+}
+
+/** How a failed provider read is reported for a capability. */
+export type ReadErrorStatus = "available" | "missing_permission" | "unsupported" | "error";
+
+/**
+ * A provider read that failed. Adapters subclass it (Azure: `AzureApiError`) so the engine can
+ * record the capability state without knowing the provider. The message must never contain
+ * provider response text or secrets (F-240).
+ */
+export class ProviderReadError extends Error {
+  readonly capabilityStatus: ReadErrorStatus = "error";
+}
+
+export interface ReadResult<T> {
+  rows: T[];
+  complete: boolean;
+  reason?: IncompleteReason;
+}
+
+export interface NormalizedResource {
+  externalId: string;
+  subscriptionExternalId: string;
+  name: string;
+  providerType: string;
+  category: ResourceCategory;
+  region: string | null;
+  resourceGroup: string | null;
+  sku: string | null;
+  kind: string | null;
+  status: string | null;
+  tags: Tags;
+  properties: Record<string, unknown>;
+  configHash: string;
+  derived: boolean;
+}
+
+export interface RelationshipRef {
+  sourceExternalId: string;
+  targetExternalId: string;
+  type: RelationshipType;
+  origin: RelationshipOrigin;
+  evidence: string;
+}
+
+/**
+ * One daily ActualCost amount at the grain (date, resource, service, charge type, currency).
+ * `chargeType` is `mixed` when Azure reported several services and several charge types for
+ * the same resource and day: the two documented queries cannot separate them (F-01).
+ */
+export interface CostQueryRow {
+  usageDate: string; // YYYY-MM-DD
+  resourceId: string | null;
+  serviceName: string;
+  chargeType: string;
+  cost: number;
+  currency: string;
+}
+
+export interface ActivityEvent {
+  eventDataId: string;
+  operationName: string;
+  status: string | null;
+  caller: string | null;
+  level: string | null;
+  category: string | null;
+  resourceId: string | null;
+  eventTimestamp: string;
+}
+
+export interface MetricSeriesPoint {
+  timeStamp: string;
+  value: number;
+}
+
+/**
+ * One requested metric. `errorCode` is Azure's per-metric error (Azure can answer HTTP 200
+ * with an error for a single metric, F-186); `"NotReturned"` when the metric was missing from
+ * the response. Empty `points` with no error means Azure has no data for the window.
+ */
+export interface MetricSeries {
+  points: MetricSeriesPoint[];
+  errorCode: string | null;
+}
+
+// ------------------------------------------------------------------------------------------
+// Normalized signals
+// ------------------------------------------------------------------------------------------
+
+export interface MetricSpec {
+  /** The provider's own metric name. */
+  providerName: string;
+  metric: MetricName;
+  aggregation: "Average" | "Total";
+  /** Multiplier applied to the provider value (e.g. seconds → milliseconds). */
+  scale?: number;
+}
+
+export type AvailabilityState = "available" | "degraded" | "unavailable" | "unknown";
+
+export interface HealthSignal {
+  externalId: string;
+  targetResourceId: string;
+  state: AvailabilityState;
+  summary: string | null;
+  reason: string | null;
+  occurredAt: string | null;
+}
+
+export interface DefenderSignal {
+  externalId: string;
+  resourceId: string | null;
+  title: string;
+  severity: "high" | "medium" | "low";
+  description: string;
+  remediation: string | null;
+  portalUrl: string | null;
+}
+
+export type AdvisorStatus = "New" | "InProgress" | "Completed" | "Postponed" | "Dismissed";
+
+/**
+ * Whether an Advisor state means "not currently actionable" (F-185). Security
+ * recommendations are exempt: Microsoft supports only the Active state for that category and
+ * notes their Completed state "may not reflect the current status".
+ */
+export function advisorInactive(a: Pick<AdvisorSignal, "status" | "category">): boolean {
+  return (
+    (a.status === "Completed" || a.status === "Postponed" || a.status === "Dismissed") &&
+    a.category.toLowerCase() !== "security"
+  );
+}
+
+export interface AdvisorSignal {
+  externalId: string;
+  status: AdvisorStatus | null;
+  category: string;
+  impact: "High" | "Medium" | "Low";
+  impactedField: string;
+  resourceId: string | null;
+  problem: string;
+  solution: string;
+  savings: number | null;
+  savingsCurrency: string | null;
+}
+
+/** Azure Service Health event kinds CloudLedger records (F-14). */
+export const SERVICE_HEALTH_TYPES = [
+  "ServiceIssue",
+  "PlannedMaintenance",
+  "HealthAdvisory",
+  "SecurityAdvisory",
+] as const;
+
+export type ServiceHealthType = (typeof SERVICE_HEALTH_TYPES)[number];
+
+export interface ServiceHealthSignal {
+  /** ARG id of the event under one subscription (unique per subscription). */
+  externalId: string;
+  trackingId: string;
+  subscriptionId: string;
+  eventType: ServiceHealthType;
+  /** "Active" / "Resolved" as reported; null when absent or unrecognized. */
+  status: "Active" | "Resolved" | null;
+  title: string;
+  summary: string | null;
+  services: string[];
+  regions: string[];
+  startedAt: string | null;
+  mitigatedAt: string | null;
+  lastUpdatedAt: string | null;
+}
+
+/**
+ * Whether the event is still in effect at `now`: a service issue while Azure reports it
+ * Active; maintenance and advisories until their mitigation (end) time, or while Active when
+ * no end time is given. Unknown status without an end time is treated as in effect (it is
+ * shown, never hidden).
+ */
+export function serviceHealthOpen(s: ServiceHealthSignal, now: Date): boolean {
+  if (s.status === "Resolved") return false;
+  if (s.eventType === "ServiceIssue") return true;
+  if (s.mitigatedAt) return Date.parse(s.mitigatedAt) > now.getTime();
+  return true;
+}
+
+export interface EvidenceOutcome {
+  resources: Resource[];
+  /** Reads attempted (ARM requests and the one Resource Graph query). */
+  reads: number;
+  /** One line per evidence kind that could not be collected everywhere. */
+  notes: string[];
+}
+
+// ------------------------------------------------------------------------------------------
+// The provider contract
+// ------------------------------------------------------------------------------------------
+
+/**
+ * Providers the data model accepts (`cloud_connections.provider`). Only Azure has an adapter;
+ * the others are documented extension points and are shown as planned, never as working.
+ */
+export type ProviderId = "azure" | "aws" | "gcp" | "digitalocean" | "hetzner";
+
+/** A subscription (account) visible to the connection's credentials. */
+export interface DiscoveredSubscription {
+  externalId: string;
+  displayName: string;
+  state: string | null;
+  offerType: string | null;
+  /** Directory/tenant the subscription belongs to, when the provider reports it. */
+  tenantId: string | null;
+}
+
+/** Resource discovery result: normalized resources and the relationships they prove. */
+export interface InventoryRead extends ReadResult<NormalizedResource> {
+  relationships: RelationshipRef[];
+}
+
+export interface MetricQuery {
+  from: string;
+  to: string;
+  interval: "PT1H" | "P1D";
+  aggregation: "Average" | "Total" | "Maximum";
+}
+
+/**
+ * Capability contract implemented by every provider adapter. Methods are read-only. A method
+ * throws `ProviderReadError` (capability unavailable) or `IncompleteResultError` (result known
+ * to be incomplete); a `ReadResult` with `complete: false` is a partial read that callers must
+ * never treat as a full snapshot.
+ */
+export interface CloudProvider {
+  readonly id: ProviderId;
+  /** Capabilities this provider implements (capability detection, R10.2). */
+  readonly capabilities: readonly Capability[];
+  /** Provider requests made so far (statistics). */
+  readonly requestCount: number;
+
+  /**
+   * Canonical comparison key of a provider resource identifier. Must equal the lower-cased
+   * identifier: the database matches on `lower(external_id)`.
+   */
+  resourceKey(externalId: string): string;
+  /** Key of the top-level resource that contains `key` (itself for a top-level resource). */
+  topLevelKey(key: string): string;
+  /** Subscription (account) id that a provider identifier belongs to, or null. */
+  subscriptionOf(externalId: string): string | null;
+  /** Resource container (Azure: resource group) named in a provider identifier, or null. */
+  containerOf(externalId: string): string | null;
+
+  /** Subscription (account) discovery; also proves the credentials work. */
+  discoverSubscriptions(): Promise<DiscoveredSubscription[]>;
+  /** Resource discovery with relationships provable from configuration. */
+  readInventory(subscriptionIds: readonly string[]): Promise<InventoryRead>;
+  /**
+   * Keys of the resources the provider lists in one resource container (Azure: resource
+   * group), or null when the container does not exist. Complete, or throws. Used to confirm
+   * deletions (F-12).
+   */
+  listContainerResourceKeys(subscriptionId: string, container: string): Promise<Set<string> | null>;
+  readResourceHealth(subscriptionIds: readonly string[]): Promise<ReadResult<HealthSignal>>;
+  readServiceHealth(subscriptionIds: readonly string[]): Promise<ReadResult<ServiceHealthSignal>>;
+  /** Provider security assessments (Azure: Microsoft Defender for Cloud). */
+  readSecurityAssessments(subscriptionIds: readonly string[]): Promise<ReadResult<DefenderSignal>>;
+  /** Provider operational recommendations (Azure: Advisor). */
+  readRecommendations(subscriptionIds: readonly string[]): Promise<ReadResult<AdvisorSignal>>;
+  /** Configuration evidence the security rules need beyond the inventory (F-15). */
+  collectSecurityEvidence(
+    resources: readonly Resource[],
+    subscriptionIds: readonly string[],
+    opts?: { check?: () => void; max?: number },
+  ): Promise<EvidenceOutcome>;
+  /** Daily actual cost of one subscription; complete or throwing (F-02). */
+  readDailyCosts(subscriptionId: string, from: string, to: string): Promise<CostQueryRow[]>;
+  /** Metrics collected for a provider resource type (empty when none). */
+  metricSpecs(providerType: string): readonly MetricSpec[];
+  readMetrics(
+    resourceExternalId: string,
+    providerMetricNames: readonly string[],
+    query: MetricQuery,
+  ): Promise<Map<string, MetricSeries>>;
+  readActivity(
+    subscriptionId: string,
+    from: string,
+    to: string,
+  ): Promise<ReadResult<ActivityEvent>>;
+}

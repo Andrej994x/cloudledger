@@ -13,7 +13,15 @@
  *   (including provider error messages) are never kept, logged or persisted (F-240).
  */
 
+import {
+  IncompleteResultError,
+  ProviderReadError,
+  incompleteText,
+  type IncompleteReason,
+} from "@/lib/cloud/contract";
 import { safeAzureCode } from "@/lib/errors/safe";
+
+export { IncompleteResultError, incompleteText, type IncompleteReason };
 
 export const ARM_ORIGIN = "https://management.azure.com";
 
@@ -31,18 +39,19 @@ export class ReadOnlyViolationError extends Error {
   }
 }
 
-export type CapabilityStatus = "available" | "missing_permission" | "unsupported" | "error";
+export type { ReadErrorStatus as CapabilityStatus } from "@/lib/cloud/contract";
+import type { ReadErrorStatus as CapabilityStatus } from "@/lib/cloud/contract";
 
 /**
  * A failed Azure request. The provider's error text is untrusted and may echo request data,
  * so it is never kept (F-240): the message is built from the HTTP status and an allowlisted
  * error code only. Status 0 means no response (network failure or timeout).
  */
-export class AzureApiError extends Error {
+export class AzureApiError extends ProviderReadError {
   /** Allowlisted Azure error code ("Other" for unknown codes), safe to log and persist. */
   readonly code: string | null;
   /** How this failure should be reported for a capability (derived from the raw code). */
-  readonly capabilityStatus: CapabilityStatus;
+  override readonly capabilityStatus: CapabilityStatus;
 
   constructor(
     readonly status: number,
@@ -84,37 +93,6 @@ export function assertReadOnly(method: string, url: URL): void {
 }
 
 export type TokenProvider = () => Promise<string>;
-
-/** Why a provider read could not be shown to be complete (F-12, F-150, F-256, F-02). */
-export type IncompleteReason =
-  "page_limit" | "repeated_token" | "result_truncated" | "row_limit" | "malformed" | "inconsistent";
-
-const INCOMPLETE_TEXT: Record<IncompleteReason, string> = {
-  page_limit: "the page limit was reached with more results outstanding",
-  repeated_token: "Azure repeated a continuation token",
-  result_truncated: "Azure reported a truncated result",
-  row_limit: "the row limit was reached",
-  malformed: "the response did not have the documented shape",
-  inconsistent: "the queried breakdowns did not add up to the same total",
-};
-
-/**
- * A read whose result is known to be incomplete. Callers must never treat what was read as a
- * complete snapshot (no deletion, resolution or pruning may be inferred from it).
- */
-export class IncompleteResultError extends Error {
-  constructor(
-    readonly reason: IncompleteReason,
-    readonly operation: string,
-  ) {
-    super(`Azure ${operation} result is incomplete: ${INCOMPLETE_TEXT[reason]}`);
-    this.name = "IncompleteResultError";
-  }
-}
-
-export function incompleteText(reason: IncompleteReason): string {
-  return INCOMPLETE_TEXT[reason];
-}
 
 /** Default bound for `nextLink` pagination (pages per listing). */
 export const DEFAULT_MAX_PAGES = 1000;

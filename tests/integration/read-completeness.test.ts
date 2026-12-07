@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import type { ArmResource } from "@/lib/cloud/normalization/azure";
 import { AzureApiError, IncompleteResultError } from "@/lib/cloud/providers/azure/transport";
 import { addDays } from "@/lib/domain/dates";
+import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { runSyncJob } from "@/lib/sync/engine";
 import { admin, createOrg, createTestUser, type Db } from "./helpers";
 import {
@@ -76,7 +77,7 @@ describe("B2-W1: provider read completeness", () => {
         .select("*")
         .single();
       if (job.error) throw job.error;
-      const outcome = await runSyncJob(job.data, { db, reader });
+      const outcome = await runSyncJob(job.data, { db, provider: new AzureProvider(reader) });
       await db.from("sync_jobs").update({ status: "succeeded" }).eq("id", job.data.id);
       return outcome;
     };

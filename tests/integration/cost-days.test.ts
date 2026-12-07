@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { CostQueryRow } from "@/lib/cloud/providers/azure/client";
 import { addDays, diffDays, endOfMonth, startOfMonth } from "@/lib/domain/dates";
+import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { runSyncJob } from "@/lib/sync/engine";
 import { admin, createOrg, createTestUser, rawDb } from "./helpers";
 import {
@@ -104,7 +105,7 @@ describe("B3-W3: zero versus missing cost days through the worker", () => {
     if (job.error) throw job.error;
     const outcome = await runSyncJob(job.data, {
       db,
-      reader,
+      provider: new AzureProvider(reader),
       now: () => new Date(`${RUN_DAY}T12:00:00Z`),
     });
     await db.from("sync_jobs").update({ status: "succeeded" }).eq("id", job.data.id);
