@@ -26,12 +26,15 @@ import { reportsHealth } from "@/lib/domain/health";
 import {
   advisorCategory,
   advisorConcern,
+  CPU_EVIDENCE_RULES,
+  cpuEvidenceResources,
   dedupeRecommendations,
   evaluateRecommendations,
   RECOMMENDATION_RULES,
   recommendationKey,
   staleRecommendationIds,
   type RecommendationDraft,
+  type ResourceCost,
 } from "@/lib/domain/recommendations";
 import {
   evaluateResources,
@@ -1533,6 +1536,7 @@ class SyncRun {
     let points = 0;
     let failures = 0;
     let withMetricErrors = 0;
+    let misaligned = 0;
     let lastError: unknown = null;
     const collected: string[] = [];
     for (const r of candidates) {
@@ -1559,7 +1563,14 @@ class SyncRun {
                 metricError = true;
                 continue;
               }
-              for (const p of one.points)
+              for (const p of one.points) {
+                // F-510: a bucket must start on its interval boundary (UTC); overlapping or
+                // misaligned points would otherwise count as extra days or hours.
+                const ms = Date.parse(p.timeStamp);
+                if (!Number.isFinite(ms) || ms % (interval === "P1D" ? 86_400_000 : 3_600_000)) {
+                  misaligned++;
+                  continue;
+                }
                 rows.push({
                   ...this.scope,
                   resource_id: r.id,
@@ -1569,6 +1580,7 @@ class SyncRun {
                   bucket_start: p.timeStamp,
                   value: p.value * (spec.scale ?? 1),
                 });
+              }
             }
           }
         }
@@ -1611,6 +1623,10 @@ class SyncRun {
     if (failures > 0) notes.push(`metrics could not be read for ${failures} resource(s)`);
     if (withMetricErrors > 0)
       notes.push(`Azure returned an error for some metrics of ${withMetricErrors} resource(s)`);
+    if (misaligned > 0)
+      notes.push(
+        `${misaligned} metric point(s) did not start on a UTC day or hour and were ignored`,
+      );
     return {
       count: points,
       partial: notes.length ? notes.join("; ").replace(/^./, (c) => c.toUpperCase()) : undefined,
@@ -1738,17 +1754,34 @@ class SyncRun {
       );
     }
     const metrics: MetricPoint[] = metricRows.map(m.toMetric);
-    const costByResource = await this.costSummary("Loading resource costs", {
-      p_org: this.job.organization_id,
-      p_from: addDays(this.today, -30),
-      p_to: this.today,
-      p_group: "resource",
-      p_client: this.job.client_id,
-    });
-    const resourceMonthlyCost = new Map<string, { amount: number; currency: string }>();
-    for (const row of costByResource)
-      if (row.key !== "(unattributed)")
-        resourceMonthlyCost.set(row.key, { amount: Number(row.amount), currency: row.currency });
+    // Per resource, currency and service (F-506: every currency is kept; F-06: the service
+    // split supports the stopped-VM estimate).
+    const breakdown = await this.selectAll(
+      (from, to) =>
+        this.db
+          .rpc("resource_cost_breakdown", {
+            p_org: this.job.organization_id,
+            p_client: this.job.client_id,
+            p_from: addDays(this.today, -30),
+            p_to: this.today,
+          })
+          .range(from, to),
+      "Loading resource costs",
+    );
+    const resourceMonthlyCost = new Map<string, ResourceCost[]>();
+    for (const row of breakdown) {
+      const list = resourceMonthlyCost.get(row.resource_id) ?? [];
+      let entry = list.find((c) => c.currency === row.currency);
+      if (!entry) {
+        entry = { currency: row.currency, amount: 0, byService: {} };
+        list.push(entry);
+        resourceMonthlyCost.set(row.resource_id, list);
+      }
+      const amount = Number(row.amount);
+      entry.amount += amount;
+      (entry.byService as Record<string, number>)[row.service_name] =
+        (entry.byService[row.service_name] ?? 0) + amount;
+    }
 
     const drafts: RecommendationDraft[] = evaluateRecommendations({
       today: this.today,
@@ -1906,15 +1939,22 @@ class SyncRun {
       if (advisorComplete) evaluatedRules.add(r.rule_id);
       else evaluatedRules.delete(r.rule_id);
     }
+    // F-153: a CPU-based recommendation is retired only for a resource whose daily CPU
+    // history is sufficient to show the condition cleared; missing or partial metrics keep it.
+    const cpuEvidence = cpuEvidenceResources(metrics);
     const stale = staleRecommendationIds(
       existing.map((r) => ({
         id: r.id,
         status: r.status as never,
         dedupeKey: r.dedupe_key,
         ruleId: r.rule_id,
+        resourceId: r.resource_id,
       })),
       new Set(merged.map((d) => d.dedupeKey)),
       evaluatedRules,
+      (r) =>
+        !CPU_EVIDENCE_RULES.has(r.ruleId) ||
+        (r.resourceId != null && cpuEvidence.has(r.resourceId)),
     );
     // F-185: an Advisor state of Completed/Postponed/Dismissed closes the matching open
     // recommendation (unless CloudLedger's own rules still raise it), recording the provider

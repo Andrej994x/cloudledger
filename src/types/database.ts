@@ -979,6 +979,11 @@ isOneToOne: false
 "request_sync":
 { Args: { "p_connection_id": string,"p_kind"?: string }; Returns: string
                            },
+"resource_cost_breakdown":
+{ Args: { "p_client": string,"p_from": string,"p_org": string,"p_to": string }; Returns: {
+              "amount": number,"currency": string,"resource_id": string,"service_name": string
+            }[]
+                           },
 "resource_daily_costs":
 { Args: { "p_from": string,"p_resource": string,"p_to": string }; Returns: {
               "amount": number,"currency": string,"usage_date": string

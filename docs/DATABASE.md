@@ -27,6 +27,7 @@ it is stale.
 | `20261207000800_cost_contract.sql`                | Remediation B2-W3: `cost_records.charge_type` `mixed`, per-subscription cost coverage (`cost_history_from`, `cost_complete_at`), atomic `sync_commit_costs`                       |
 | `20261207000900_signal_semantics.sql`             | Remediation B2-W4/W5: `recommendations.provider_status` (F-185), removal of injected property defaults (F-07), trigger-written atomic lifecycle history with `status_note` (N-02) |
 | `20261207001000_complete_reads.sql`               | Remediation B3-W1 (F-502): total order for `cost_summary`; `resource_daily_costs` and `latest_metric_times` aggregates (SECURITY INVOKER)                                         |
+| `20261207001100_resource_cost_breakdown.sql`      | Remediation B3-W2 (F-06, F-506): `resource_cost_breakdown` — trailing cost per resource, service and currency for recommendations (SECURITY INVOKER)                              |
 
 ## Tenancy model
 

@@ -66,6 +66,7 @@ import {
   type RecommendationStatus,
 } from "@/lib/domain/types";
 import { ACTIVE_RECOMMENDATION_STATUSES } from "@/features/shared/insights";
+import { overlapNote, savingsSummary } from "@/lib/domain/recommendations";
 
 const PRIORITY_RANK: Record<Priority, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 
@@ -113,10 +114,8 @@ export function RecommendationsPage() {
   const open = all.filter((x) =>
     (ACTIVE_RECOMMENDATION_STATUSES as readonly string[]).includes(x.status),
   );
-  const savings: Record<string, number> = {};
-  for (const x of open)
-    if (x.estimatedMonthlySavings != null && x.savingsCurrency)
-      savings[x.savingsCurrency] = (savings[x.savingsCurrency] ?? 0) + x.estimatedMonthlySavings;
+  // Overlapping estimates on the same resource are counted once (F-06).
+  const { totals: savings, overlapping } = savingsSummary(open);
   const selected = all.find((x) => x.id === selectedId) ?? null;
 
   const columns = useMemo<ColumnDef<Recommendation>[]>(
@@ -219,7 +218,12 @@ export function RecommendationsPage() {
           icon={<PiggyBank />}
           tone="success"
           value={<CurrencyAmounts totals={savings} compact empty="—" />}
-          hint="Estimates, not guarantees — see each item's assumptions"
+          hint={[
+            "Estimates, not guarantees — see each item's assumptions.",
+            overlapNote(overlapping),
+          ]
+            .filter(Boolean)
+            .join(" ")}
         />
         <StatTile
           label="High priority"

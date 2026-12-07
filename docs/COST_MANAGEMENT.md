@@ -21,11 +21,22 @@ The sync engine queries Azure Cost Management for each selected subscription
 
 | Setting     | Value                                                                             |
 | ----------- | --------------------------------------------------------------------------------- |
-| Type        | `ActualCost` (what was billed, including purchases, in the billing currency)      |
+| Type        | `ActualCost`, in the billing currency — estimated until invoiced (see below)      |
 | Granularity | Daily                                                                             |
 | Grouping    | Two queries, each within the documented limit of two group-by clauses (see below) |
 | Window      | Per subscription (see "Coverage and backfill")                                    |
 | Permission  | Cost Management Reader on the subscription                                        |
+
+**What the amounts are (F-154).** CloudLedger shows Cost Management's actual-cost data, not
+invoice amounts. Microsoft
+([Understand Cost Management data](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data),
+verified 2026-12-07): all costs are estimated until an invoice is generated and do not include
+free or prepaid credits (nor support charges or taxes); open-month data is estimated only and
+can change until the fifth day after the billing period ends, and current-period charges can be
+rerated until the invoice closes; usage typically appears within 8–24 hours (EA, MCA) or up to
+72 hours (pay-as-you-go); which purchases (Marketplace, commitment discounts) are included
+depends on the agreement and offer. The cost pages say so, and the incremental cost window
+re-reads the previous month during its first five days.
 
 **Two queries (F-01).** The Query API accepts at most two group-by clauses
 ([Query – Usage, 2023-11-01](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage?view=rest-cost-management-2023-11-01),
@@ -108,11 +119,30 @@ Budgets are **internal to CloudLedger** — they do not create or read Azure bud
 
 ## Cost-based recommendations
 
-The recommendation engine (`src/lib/domain/recommendations.ts`) estimates monthly savings for
-stopped-but-allocated VMs, unattached disks, idle public IPs and similar waste, using the
-resource's own recent cost — never list prices. Azure Advisor cost recommendations are
-imported with Advisor's own estimate. Estimates are labelled as estimates and keep their
-currency.
+The recommendation engine (`src/lib/domain/recommendations.ts`) receives each resource's
+last-30-day cost **per currency and per Azure service** (`resource_cost_breakdown`) and only
+gives an amount it can explain (B3-W2):
+
+| Rule                          | Estimated monthly savings                                                                                                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Unattached disk               | The charges billed to the disk (deleting it ends them)                                                                                                                         |
+| Unassociated public IP        | The charges billed to the address                                                                                                                                              |
+| Stopped but allocated VM      | The VM's own **Virtual Machines** (compute) charges: a deallocated VM is not billed for compute, while disks and networking continue (Microsoft, VM states and billing) — F-06 |
+| Underutilized VM, plan sizing | **None.** Savings depend on a target size CloudLedger has no price for; the current cost is shown as evidence instead of a fixed percentage (F-06)                             |
+
+- A resource billed in several currencies gets **no single estimate**; every currency is
+  listed in the evidence and the limitation says why (F-506).
+- Azure Advisor cost recommendations keep Advisor's own estimate. When Advisor and a
+  CloudLedger rule describe the same concern, the merged item keeps both actions (labelled by
+  source), takes the larger same-currency estimate and records its source
+  (`evidence.savingsSource`) with that source's limitations first (F-170).
+- Savings totals (recommendations page, executive and optimization reports) add **one
+  estimate per resource and currency** — the largest — because alternatives for the same
+  resource cannot both be realized; the number of overlapping estimates left out is shown
+  (F-06). Currencies are never combined.
+- CPU-based rules count **distinct, day-aligned** daily buckets (F-510) and are retired only
+  for a resource with at least seven such days of CPU history; missing or partial metrics keep
+  an open item open (F-153).
 
 ## Reports
 

@@ -55,6 +55,7 @@ import {
 import { expectsMetrics } from "@/lib/domain/health";
 import {
   METRIC_META,
+  metricLabel,
   METRIC_NAMES,
   RELATIONSHIP_INVERSE_LABELS,
   RELATIONSHIP_LABELS,
@@ -486,7 +487,7 @@ function Metrics({ resource: r }: { resource: Resource }) {
           {[...byMetric.entries()].map(([metric, points]) => (
             <Card key={metric}>
               <CardHeader className="pb-1">
-                <CardTitle>{METRIC_META[metric].label}</CardTitle>
+                <CardTitle>{metricLabel(metric, r.providerType)}</CardTitle>
               </CardHeader>
               <CardContent>
                 <TimeSeriesChart
@@ -496,9 +497,9 @@ function Metrics({ resource: r }: { resource: Resource }) {
                     date: granularity === "PT1H" ? p.date.slice(11, 16) : p.date.slice(0, 10),
                     value: p.value,
                   }))}
-                  series={[{ key: "value", label: METRIC_META[metric].label }]}
+                  series={[{ key: "value", label: metricLabel(metric, r.providerType) }]}
                   format={(v) => formatMetric(metric, v)}
-                  summary={`${METRIC_META[metric].label} for ${r.name}. Latest ${formatMetric(metric, points.at(-1)!.value)}.`}
+                  summary={`${metricLabel(metric, r.providerType)} for ${r.name}. Latest ${formatMetric(metric, points.at(-1)!.value)}.`}
                 />
               </CardContent>
             </Card>

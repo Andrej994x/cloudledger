@@ -130,7 +130,8 @@ recorded against its capability and the next stage still runs.
    runs: daily points for 14 days and hourly points for 48 hours. Coverage ("200 of 350
    resources") and Azure's per-metric `errorCode` answers (HTTP 200 with an error for one
    metric) make the capability partial (F-186, O-06). An empty series without an error means
-   no data, never zero.
+   no data, never zero. A point that does not start on a UTC day (daily) or hour (hourly) is
+   not stored and makes the capability partial (F-510).
 9. **Activity** — administrative activity-log events since the last **complete** activity
    read, with one hour of overlap (7 days on the first run, at most 89 days back). All pages
    are read up to a page bound; a capped read is partial and is caught up in the next run

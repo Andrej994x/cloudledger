@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  cpuEvidenceResources,
+  dailyValues,
   dedupeRecommendations,
   evaluateRecommendations,
   staleRecommendationIds,
+  type ResourceCost,
   type RecommendationDraft,
   type RecommendationInputs,
 } from "@/lib/domain/recommendations";
@@ -24,6 +27,12 @@ const inputs = (overrides: Partial<RecommendationInputs>): RecommendationInputs 
 
 const rules = (drafts: RecommendationDraft[]) => drafts.map((d) => d.ruleId).sort();
 
+const cost = (currency: string, byService: Record<string, number>): ResourceCost => ({
+  currency,
+  amount: Object.values(byService).reduce((a, b) => a + b, 0),
+  byService,
+});
+
 describe("cost recommendations", () => {
   it("finds unattached disks with savings from attributed cost only", () => {
     const disk = resource({
@@ -34,7 +43,7 @@ describe("cost recommendations", () => {
     const [withCost] = evaluateRecommendations(
       inputs({
         resources: [disk],
-        resourceMonthlyCost: new Map([["d", { amount: 80, currency: "EUR" }]]),
+        resourceMonthlyCost: new Map([["d", [cost("EUR", { Storage: 80 })]]]),
       }),
     );
     expect(withCost).toMatchObject({
@@ -48,6 +57,105 @@ describe("cost recommendations", () => {
     expect(noCost!.limitations).toMatch(/could not be estimated/);
     const attached = { ...disk, properties: { diskState: "Attached" } };
     expect(evaluateRecommendations(inputs({ resources: [attached] }))).toEqual([]);
+  });
+
+  it("never picks one currency of a resource billed in several (F-506)", () => {
+    const disk = resource({
+      id: "d",
+      providerType: "microsoft.compute/disks",
+      properties: { diskState: "Unattached" },
+    });
+    for (const order of [
+      [cost("EUR", { Storage: 100 }), cost("USD", { Storage: 200 })],
+      [cost("USD", { Storage: 200 }), cost("EUR", { Storage: 100 })],
+    ]) {
+      const [rec] = evaluateRecommendations(
+        inputs({ resources: [disk], resourceMonthlyCost: new Map([["d", order]]) }),
+      );
+      expect(rec).toMatchObject({ estimatedMonthlySavings: null, savingsCurrency: null });
+      expect(rec!.evidence.monthlyCost).toEqual({ EUR: 100, USD: 200 });
+      expect(rec!.limitations).toMatch(/several currencies \((EUR, USD|USD, EUR)\)/);
+      expect(rec!.limitations).toMatch(/never combined/);
+    }
+  });
+
+  it("estimates a stopped VM from its own compute charges, not a fixed share (F-06)", () => {
+    const vm = resource({
+      id: "vm",
+      providerType: "microsoft.compute/virtualmachines",
+      category: "compute",
+      status: "PowerState/stopped",
+    });
+    const run = (costs: ResourceCost[]) =>
+      evaluateRecommendations(
+        inputs({ resources: [vm], resourceMonthlyCost: new Map([["vm", costs]]) }),
+      )[0]!;
+    const priced = run([cost("EUR", { "Virtual Machines": 70, Bandwidth: 30 })]);
+    expect(priced).toMatchObject({ estimatedMonthlySavings: 70, savingsCurrency: "EUR" });
+    expect(priced.evidence.computeMonthlyCost).toEqual({ EUR: 70 });
+    expect(priced.limitations).toMatch(/Virtual Machines \(compute\) charges/);
+    const noCompute = run([cost("EUR", { Bandwidth: 30 })]);
+    expect(noCompute.estimatedMonthlySavings).toBeNull();
+    expect(noCompute.limitations).toMatch(/No Virtual Machines charges/);
+    expect(run([]).estimatedMonthlySavings).toBeNull();
+  });
+
+  it("claims no amount for rightsizing without a priced target size (F-06)", () => {
+    const vm = resource({
+      id: "vm",
+      providerType: "microsoft.compute/virtualmachines",
+      category: "compute",
+      status: "PowerState/running",
+    });
+    const plan = resource({
+      id: "plan",
+      providerType: "microsoft.web/serverfarms",
+      sku: "P1v3",
+      properties: { sku: { tier: "PremiumV3" } },
+    });
+    const out = evaluateRecommendations(
+      inputs({
+        resources: [vm, plan],
+        metrics: [...dailyCpu("vm", Array(14).fill(2)), ...dailyCpu("plan", Array(14).fill(3))],
+        resourceMonthlyCost: new Map([
+          ["vm", [cost("EUR", { "Virtual Machines": 300 })]],
+          ["plan", [cost("EUR", { "Azure App Service": 120 })]],
+        ]),
+      }),
+    );
+    expect(rules(out)).toEqual(["cost.oversized_plan", "cost.underutilized_vm"]);
+    for (const rec of out) {
+      expect(rec.estimatedMonthlySavings).toBeNull();
+      expect(rec.limitations).toMatch(/not estimated by CloudLedger/);
+    }
+    expect(out.find((r) => r.resourceId === "vm")!.evidence.monthlyCost).toEqual({ EUR: 300 });
+  });
+
+  it("counts distinct, day-aligned CPU buckets as days (F-510)", () => {
+    const vm = resource({
+      id: "vm",
+      providerType: "microsoft.compute/virtualmachines",
+      category: "compute",
+      status: "PowerState/running",
+    });
+    // Seven points within one UTC day: one day of evidence, not seven.
+    const sameDay = Array.from({ length: 7 }, (_, h) => ({
+      resourceId: "vm",
+      metric: "cpu_percent" as const,
+      granularity: "P1D" as const,
+      t: `2026-12-03T0${h}:00:00.000Z`,
+      value: 1,
+    }));
+    expect(dailyValues(sameDay, "cpu_percent")).toEqual([1]);
+    expect(evaluateRecommendations(inputs({ resources: [vm], metrics: sameDay }))).toEqual([]);
+    // Six aligned days plus a misaligned seventh: still insufficient.
+    const six = dailyCpu("vm", Array(6).fill(1));
+    const shifted = { ...six[0]!, t: "2026-11-20T12:00:00.000Z" };
+    expect(
+      evaluateRecommendations(inputs({ resources: [vm], metrics: [...six, shifted] })),
+    ).toEqual([]);
+    expect(cpuEvidenceResources([...six, shifted]).has("vm")).toBe(false);
+    expect(cpuEvidenceResources(dailyCpu("vm", Array(7).fill(50))).has("vm")).toBe(true);
   });
 
   it("flags a public IP as unassociated only when its property set was returned (F-07)", () => {
@@ -166,6 +274,36 @@ describe("deduplication", () => {
     sources: ["cloudledger"],
   };
 
+  it("keeps both actions and explains the amount with its own source's limitations (F-170)", () => {
+    const custom = {
+      ...base,
+      recommendedAction: "Resize to a smaller size.",
+      limitations: "Savings assume a ~40% cheaper size.",
+    };
+    const advisor = {
+      ...base,
+      ruleId: "advisor.cost",
+      estimatedMonthlySavings: 90,
+      recommendedAction: "Resize to Standard_D2s_v5.",
+      limitations: "Savings estimated by Azure Advisor.",
+      sources: ["advisor"],
+    };
+    const [merged] = dedupeRecommendations([custom, advisor]);
+    expect(merged!.recommendedAction).toBe(
+      "CloudLedger: Resize to a smaller size.\nAzure Advisor: Resize to Standard_D2s_v5.",
+    );
+    expect(merged).toMatchObject({ estimatedMonthlySavings: 90, savingsCurrency: "EUR" });
+    expect(merged!.evidence.savingsSource).toBe("advisor");
+    expect(merged!.limitations!.startsWith("Savings estimated by Azure Advisor.")).toBe(true);
+    // Identical actions are not repeated.
+    expect(
+      dedupeRecommendations([
+        custom,
+        { ...advisor, recommendedAction: custom.recommendedAction },
+      ])[0]!.recommendedAction,
+    ).toBe("Resize to a smaller size.");
+  });
+
   it("merges the same concern from CloudLedger and Advisor", () => {
     const advisor = {
       ...base,
@@ -194,10 +332,9 @@ describe("deduplication", () => {
       estimatedMonthlySavings: 500,
       savingsCurrency: "USD",
     };
-    expect(dedupeRecommendations([base, usd])[0]).toMatchObject({
-      estimatedMonthlySavings: 40,
-      savingsCurrency: "EUR",
-    });
+    const [merged] = dedupeRecommendations([base, usd]);
+    expect(merged).toMatchObject({ estimatedMonthlySavings: 40, savingsCurrency: "EUR" });
+    expect(merged!.limitations).toMatch(/estimated savings in USD; currencies are never combined/);
   });
 
   it("keeps different resources apart", () => {
@@ -214,5 +351,33 @@ describe("deduplication", () => {
     expect(
       staleRecommendationIds(existing, new Set(["a"]), new Set(["cost.unattached_disk"])),
     ).toEqual(["2"]);
+  });
+
+  it("retires a CPU-based item only with sufficient CPU evidence for its resource (F-153)", () => {
+    const existing = [
+      {
+        id: "1",
+        status: "open" as const,
+        dedupeKey: "a",
+        ruleId: "cost.underutilized_vm",
+        resourceId: "measured",
+      },
+      {
+        id: "2",
+        status: "open" as const,
+        dedupeKey: "b",
+        ruleId: "cost.underutilized_vm",
+        resourceId: "unmeasured",
+      },
+    ];
+    const evidence = cpuEvidenceResources(dailyCpu("measured", Array(14).fill(60)));
+    expect(
+      staleRecommendationIds(
+        existing,
+        new Set(),
+        new Set(["cost.underutilized_vm"]),
+        (r) => r.resourceId != null && evidence.has(r.resourceId),
+      ),
+    ).toEqual(["1"]);
   });
 });
