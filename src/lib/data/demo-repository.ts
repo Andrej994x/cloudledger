@@ -21,6 +21,7 @@ import {
   type ChangeQuery,
   type EstateRepository,
   type Facet,
+  type FacetRefinement,
   type FindingQuery,
   type FindingUpdate,
   type HealthEventQuery,
@@ -121,6 +122,22 @@ function paginate<T>(rows: T[], page = 1, pageSize = 50): Page<T> {
 }
 
 const norm = (s: string | null | undefined) => (s ?? "").toLowerCase();
+
+/** Whether a resource lies in a subscription / project / environment scope (G-01). */
+function inScope(
+  r:
+    | { subscriptionId: string | null; projectId: string | null; environmentId: string | null }
+    | undefined,
+  scope: FacetRefinement | undefined,
+): boolean {
+  if (!scope || !(scope.subscriptionId || scope.projectId || scope.environmentId)) return true;
+  if (!r) return false;
+  return (
+    (!scope.subscriptionId || r.subscriptionId === scope.subscriptionId) &&
+    (!scope.projectId || r.projectId === scope.projectId) &&
+    (!scope.environmentId || r.environmentId === scope.environmentId)
+  );
+}
 
 export class DemoRepository implements EstateRepository {
   readonly mode = "demo" as const;
@@ -278,7 +295,7 @@ export class DemoRepository implements EstateRepository {
     return this.resourcesById.has(id) ? this.resource(id) : null;
   }
 
-  async resourceFacets(clientId?: string | null): Promise<Facet[]> {
+  async resourceFacets(clientId?: string | null, refine: FacetRefinement = {}): Promise<Facet[]> {
     const counts = new Map<string, Facet>();
     const add = (facet: Facet["facet"], value: string) => {
       const k = `${facet}\u0000${value}`;
@@ -288,6 +305,9 @@ export class DemoRepository implements EstateRepository {
     };
     for (const r of this.allResources()) {
       if (r.deletedAt || (clientId && r.clientId !== clientId)) continue;
+      if (refine.subscriptionId && r.subscriptionId !== refine.subscriptionId) continue;
+      if (refine.projectId && r.projectId !== refine.projectId) continue;
+      if (refine.environmentId && r.environmentId !== refine.environmentId) continue;
       add("category", r.category);
       add("region", r.region ?? "(none)");
       add("provider_type", r.providerType);
@@ -570,6 +590,7 @@ export class DemoRepository implements EstateRepository {
       (c) =>
         (!q.clientId || c.clientId === q.clientId) &&
         (!q.resourceId || c.resourceId === q.resourceId) &&
+        inScope(c.resourceId ? this.resourcesById.get(c.resourceId) : undefined, q.scope) &&
         (!q.changeTypes?.length || q.changeTypes.includes(c.changeType)) &&
         (!q.from || c.detectedAt.slice(0, 10) >= q.from) &&
         (!q.to || c.detectedAt.slice(0, 10) <= q.to) &&
@@ -703,8 +724,12 @@ export class DemoRepository implements EstateRepository {
   }
 
   async recordReport(entry: Parameters<EstateRepository["recordReport"]>[0]) {
+    const { scope, ...rest } = entry;
     const report: ReportLogEntry = {
-      ...entry,
+      ...rest,
+      subscriptionId: scope?.subscriptionId ?? null,
+      projectId: scope?.projectId ?? null,
+      environmentId: scope?.environmentId ?? null,
       id: crypto.randomUUID(),
       generatedAt: this.now(),
       generatedBy: this.actor(),
@@ -715,6 +740,7 @@ export class DemoRepository implements EstateRepository {
         this.audit("report.generated", "report", report.id, report.clientId, {
           type: report.reportType,
           format: report.format,
+          scope: scope ?? {},
         }),
       );
     });

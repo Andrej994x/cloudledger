@@ -956,7 +956,7 @@ isOneToOne: false
             }[]
                            },
 "inventory_facets":
-{ Args: { "p_client"?: string,"p_org": string }; Returns: {
+{ Args: { "p_client"?: string,"p_environment"?: string,"p_org": string,"p_project"?: string,"p_subscription"?: string }; Returns: {
               "count": number,"facet": string,"value": string
             }[]
                            },

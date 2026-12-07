@@ -128,3 +128,65 @@ for (const width of [768, 390]) {
     expect(overflowing).toEqual([]);
   });
 }
+
+test("the scope narrows to a subscription, project or environment and persists (G-01)", async ({
+  page,
+}) => {
+  await page.goto("/demo/inventory");
+  await expect(page.getByRole("heading", { level: 1, name: "Inventory" })).toBeVisible();
+  await page.getByRole("combobox", { name: "Select client scope" }).first().click();
+  await page.getByRole("option").nth(1).click();
+  await page.getByTestId("scope-refiner").first().click();
+  await page.getByRole("combobox", { name: "Environment" }).first().click();
+  await page.getByRole("option", { name: "Production", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("scope-label")).toContainText("Environment: Production");
+  // Every listed resource is in the production environment. The column is found by its
+  // header: selecting a client hides the Client column, so positions shift.
+  const headers = (await page.locator("thead th").allInnerTexts()).map((h) => h.trim());
+  const envColumn = headers.indexOf("Environment") + 1;
+  expect(envColumn).toBeGreaterThan(0);
+  const envCells = page.locator(`tbody tr td:nth-child(${envColumn})`);
+  await expect(envCells.first()).toHaveText("Production");
+  for (const text of await envCells.allInnerTexts()) expect(text.trim()).toBe("Production");
+
+  // The scope follows the user across pages and reloads.
+  await page.goto("/demo/security");
+  await expect(page.getByTestId("scope-label")).toContainText("Environment: Production");
+  await expect(page.getByTestId("scope-notice")).toBeVisible();
+  await expect(page.getByText("Not available in this scope")).toBeVisible();
+  await page.reload();
+  await expect(page.getByTestId("scope-label")).toContainText("Environment: Production");
+
+  // Reports start from the same scope and label it.
+  await page.goto("/demo/reports");
+  await page.getByRole("button", { name: "Open report" }).click();
+  await expect(page).toHaveURL(/environment=/);
+  await expect(page.getByTestId("report-scope")).toContainText("Environment: Production");
+});
+
+test("a report link with a scope outside its client is refused (F-404)", async ({ page }) => {
+  await page.goto(
+    "/demo/reports/view?type=security_posture&from=2026-11-01&to=2026-11-30" +
+      "&client=8d75670f-5faa-4539-915d-07435af3d15b&subscription=00000000-0000-4000-8000-000000000099",
+  );
+  await expect(page.getByText("This report link is not valid")).toBeVisible({ timeout: 20_000 });
+});
+
+test("the map collapses groups and opens full screen (F-18)", async ({ page }) => {
+  await page.goto("/demo/map");
+  await expect(page.getByRole("heading", { level: 1, name: "Infrastructure Map" })).toBeVisible();
+  await page.getByRole("button", { name: "Collapse all" }).click();
+  const group = page.getByRole("button", { name: /resources collapsed\. Expand$/ }).first();
+  await expect(group).toBeVisible();
+  await group.click();
+  await page.getByRole("button", { name: "Full screen" }).click();
+  await expect(page.getByRole("dialog", { name: "Infrastructure map, full screen" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Infrastructure map, full screen" })).toHaveCount(
+    0,
+  );
+  await expect(page.getByRole("combobox", { name: "Resource group" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Project" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Environment" })).toBeVisible();
+});

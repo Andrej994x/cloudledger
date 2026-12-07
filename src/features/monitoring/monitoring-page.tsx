@@ -14,7 +14,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fetchAllResources, truncationNotice } from "@/lib/data/fetch-all";
 import { TruncationNotice } from "@/features/shared/truncation-notice";
 import { useClientMap, useRepoQuery } from "@/lib/data/hooks";
-import { useScope } from "@/lib/data/scope-context";
+import { resourceScopeQuery, useScopeFilter } from "@/features/shared/scope-filter";
+import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useHref } from "@/lib/data/workspace-context";
 import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
 import { expectsMetrics, reportsHealth, summarizeHealth } from "@/lib/domain/health";
@@ -38,12 +39,14 @@ const SOURCE_LABEL: Record<HealthEvent["source"], string> = {
 };
 
 export function MonitoringPage() {
-  const { clientId } = useScope();
+  const scope = useScopeFilter();
+  const { clientId } = scope.scope;
+  const refine = resourceScopeQuery(scope.scope);
   const href = useHref();
   const [now] = useState(() => new Date());
-  const data = useRepoQuery(["monitoring", clientId], async (r) => {
+  const data = useRepoQuery(["monitoring", clientId, refine], async (r) => {
     const [res, latest, events, connections] = await Promise.all([
-      fetchAllResources(r, { clientId }),
+      fetchAllResources(r, { clientId, ...refine }),
       r.latestMetricTimes(clientId),
       r.listHealthEvents({ clientId, limit: 200 }),
       r.listConnections(clientId),
@@ -73,7 +76,8 @@ export function MonitoringPage() {
     .filter((r) => !r.deletedAt && expectsMetrics(r))
     .map((r) => ({ resource: r, latest: latest.get(r.id) ?? null }))
     .filter((g) => !g.latest || now.getTime() - new Date(g.latest).getTime() > 48 * 3_600_000);
-  const events = data.data?.events ?? [];
+  // Events of resources (or, for a subscription scope, of the subscription) in scope (G-01).
+  const events = scope.ready ? scope.filter(data.data?.events ?? []) : [];
   const active = events.filter((e) => !e.resolvedAt);
 
   return (
@@ -82,7 +86,14 @@ export function MonitoringPage() {
         title="Monitoring"
         description="Availability from Azure Resource Health, Azure Service Health events for the connected subscriptions, and whether platform metrics are arriving. Resource types Azure does not report on are counted separately, never as healthy."
       />
-      {data.data && <SourceCoverage connections={data.data.connections} />}
+      <ScopeNotice filter={scope} />
+      {data.data && (
+        <SourceCoverage
+          connections={data.data.connections.filter(
+            (c) => !scope.scope.subscriptionId || c.id === scope.subscriptionConnection,
+          )}
+        />
+      )}
       {!summary ? (
         <LoadingBlock rows={8} />
       ) : (

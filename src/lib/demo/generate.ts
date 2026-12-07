@@ -2184,6 +2184,9 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
     {
       id: stableUuid("report:exec"),
       clientId: null,
+      subscriptionId: null,
+      projectId: null,
+      environmentId: null,
       reportType: "executive",
       dateFrom: dateAgo(30),
       dateTo: dataThrough,
@@ -2194,6 +2197,9 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
     {
       id: stableUuid("report:cost-meridian"),
       clientId: clientId("meridian"),
+      subscriptionId: null,
+      projectId: null,
+      environmentId: null,
       reportType: "monthly_cost",
       dateFrom: prevMonth,
       dateTo: endOfMonth(prevMonth),
@@ -2204,6 +2210,9 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
     {
       id: stableUuid("report:security-horizon"),
       clientId: clientId("horizon"),
+      subscriptionId: null,
+      projectId: null,
+      environmentId: null,
       reportType: "security_posture",
       dateFrom: dateAgo(30),
       dateTo: dataThrough,
@@ -2214,6 +2223,9 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
     {
       id: stableUuid("report:changes-northstar"),
       clientId: clientId("northstar"),
+      subscriptionId: null,
+      projectId: null,
+      environmentId: null,
       reportType: "infrastructure_changes",
       dateFrom: dateAgo(14),
       dateTo: dataThrough,

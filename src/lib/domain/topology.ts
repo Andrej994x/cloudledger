@@ -1,4 +1,10 @@
-import type { Relationship, Resource, ResourceCategory } from "./types";
+import type {
+  Relationship,
+  RelationshipOrigin,
+  RelationshipType,
+  Resource,
+  ResourceCategory,
+} from "./types";
 
 /**
  * Deterministic layered layout for the infrastructure map. Pure and dependency-free so it can
@@ -37,6 +43,8 @@ export interface LayoutColumn {
   /** Width including wrapped sub-columns. */
   width: number;
   count: number;
+  /** The group is collapsed into one placeholder node (`groupNodeId(key)`). */
+  collapsed: boolean;
 }
 
 export interface LayoutResult {
@@ -46,7 +54,12 @@ export interface LayoutResult {
   height: number;
 }
 
-function columnKey(r: Resource, grouping: MapGrouping): string {
+/** Id of the placeholder node standing for a collapsed group. */
+export function groupNodeId(key: string): string {
+  return `group:${key}`;
+}
+
+export function columnKey(r: Resource, grouping: MapGrouping): string {
   return grouping === "tier"
     ? (TIER_OF.get(r.category) ?? "ops")
     : (r.resourceGroup?.toLowerCase() ?? "(no resource group)");
@@ -61,12 +74,14 @@ export function layoutTopology(
   resources: readonly Resource[],
   grouping: MapGrouping,
   aspect = 1.4,
+  /** Collapsed groups and how many resources each hides; each is drawn as one node. */
+  collapsed: ReadonlyMap<string, number> = new Map(),
 ): LayoutResult {
   let best: LayoutResult | null = null;
   let bestScale = -1;
   const largest = Math.max(1, resources.length);
   for (let rows = 4; rows <= Math.min(40, largest); rows++) {
-    const candidate = layoutWithRows(resources, grouping, rows);
+    const candidate = layoutWithRows(resources, grouping, rows, collapsed);
     const width = Math.max(1, candidate.width);
     const scale = Math.min(aspect / width, 1 / candidate.height);
     if (scale > bestScale + 1e-12) {
@@ -74,21 +89,24 @@ export function layoutTopology(
       bestScale = scale;
     }
   }
-  return best ?? layoutWithRows(resources, grouping, 4);
+  return best ?? layoutWithRows(resources, grouping, 4, collapsed);
 }
 
 function layoutWithRows(
   resources: readonly Resource[],
   grouping: MapGrouping,
   maxRows: number,
+  collapsed: ReadonlyMap<string, number>,
 ): LayoutResult {
   const groups = new Map<string, Resource[]>();
   for (const r of resources) {
     const k = columnKey(r, grouping);
+    if (collapsed.has(k)) continue;
     const list = groups.get(k) ?? [];
     list.push(r);
     groups.set(k, list);
   }
+  for (const k of collapsed.keys()) groups.set(k, []);
   const keys =
     grouping === "tier"
       ? TIER_ORDER.map((t) => t.key).filter((k) => groups.has(k))
@@ -97,7 +115,23 @@ function layoutWithRows(
   const columns: LayoutColumn[] = [];
   let height = 0;
   let x = 0;
+  const label = (k: string) =>
+    grouping === "tier" ? (TIER_ORDER.find((t) => t.key === k)?.label ?? k) : k;
   for (const k of keys) {
+    if (collapsed.has(k)) {
+      positions.set(groupNodeId(k), { x, y: HEADER });
+      height = Math.max(height, HEADER + NODE_HEIGHT + ROW_GAP);
+      columns.push({
+        key: k,
+        label: label(k),
+        x,
+        width: NODE_WIDTH,
+        count: collapsed.get(k)!,
+        collapsed: true,
+      });
+      x += NODE_WIDTH + COLUMN_GAP;
+      continue;
+    }
     const items = [...groups.get(k)!].sort(
       (a, b) =>
         a.category.localeCompare(b.category) ||
@@ -119,10 +153,11 @@ function layoutWithRows(
     const width = subColumns * NODE_WIDTH + (subColumns - 1) * SUB_GAP;
     columns.push({
       key: k,
-      label: grouping === "tier" ? TIER_ORDER.find((t) => t.key === k)!.label : k,
+      label: label(k),
       x,
       width,
       count: items.length,
+      collapsed: false,
     });
     x += width + COLUMN_GAP;
   }
@@ -154,4 +189,74 @@ export function neighborhood(
     frontier = next;
   }
   return seen;
+}
+
+/** An edge of the drawn map: a relationship, or relationships folded into a collapsed group. */
+export interface MapEdge {
+  id: string;
+  source: string;
+  target: string;
+  /** "mixed" when a folded edge combines verified and inferred relationships. */
+  origin: RelationshipOrigin | "mixed";
+  /** The relationship type, or null when a folded edge combines several types. */
+  type: RelationshipType | null;
+  /** Relationships this edge stands for. */
+  count: number;
+}
+
+/**
+ * Collapses map groups (layers or resource groups) into one node each (spec §19 "expand and
+ * collapse"). Resources of collapsed groups are hidden; their relationships are folded onto
+ * the group node, so no connection disappears from the picture, and relationships inside one
+ * collapsed group are summarized by the group itself. Folded edges keep how certain they are:
+ * one inferred relationship makes the folded edge "mixed", never "verified".
+ */
+export function collapseTopology(
+  resources: readonly Resource[],
+  relationships: readonly Relationship[],
+  grouping: MapGrouping,
+  collapsedKeys: ReadonlySet<string>,
+): { expanded: Resource[]; collapsed: Map<string, number>; edges: MapEdge[] } {
+  const node = new Map<string, string>();
+  const collapsed = new Map<string, number>();
+  const expanded: Resource[] = [];
+  for (const r of resources) {
+    const k = columnKey(r, grouping);
+    if (collapsedKeys.has(k)) {
+      node.set(r.id, groupNodeId(k));
+      collapsed.set(k, (collapsed.get(k) ?? 0) + 1);
+    } else {
+      node.set(r.id, r.id);
+      expanded.push(r);
+    }
+  }
+  const folded = new Map<string, MapEdge>();
+  const edges: MapEdge[] = [];
+  for (const rel of relationships) {
+    const source = node.get(rel.sourceId);
+    const target = node.get(rel.targetId);
+    if (!source || !target) continue;
+    if (source === rel.sourceId && target === rel.targetId) {
+      edges.push({
+        id: rel.id,
+        source,
+        target,
+        origin: rel.origin,
+        type: rel.type,
+        count: 1,
+      });
+      continue;
+    }
+    if (source === target) continue; // inside one collapsed group
+    const id = `fold:${source}->${target}`;
+    const prev = folded.get(id);
+    if (!prev) {
+      folded.set(id, { id, source, target, origin: rel.origin, type: rel.type, count: 1 });
+    } else {
+      prev.count++;
+      if (prev.type !== rel.type) prev.type = null;
+      if (prev.origin !== rel.origin) prev.origin = "mixed";
+    }
+  }
+  return { expanded, collapsed, edges: [...edges, ...folded.values()] };
 }

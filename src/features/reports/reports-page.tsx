@@ -21,7 +21,15 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { DataTable } from "@/components/shared/data-table";
-import { useClientMap, useClients, useRepoQuery, useWorkspaceKey } from "@/lib/data/hooks";
+import {
+  useClientMap,
+  useClients,
+  useEnvironments,
+  useProjects,
+  useRepoQuery,
+  useSubscriptions,
+  useWorkspaceKey,
+} from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useHref, useRepository, useWorkspace } from "@/lib/data/workspace-context";
 import { csvFilename, toCsv } from "@/lib/domain/csv";
@@ -53,6 +61,11 @@ function useReportRecorder() {
     async (p: ReportParams, format: ReportFormat) => {
       await repo.recordReport({
         clientId: p.client,
+        scope: {
+          subscriptionId: p.subscription,
+          projectId: p.project,
+          environmentId: p.environment,
+        },
         reportType: p.type,
         dateFrom: p.from,
         dateTo: p.to,
@@ -69,6 +82,7 @@ function useReportRecorder() {
  * and reports whether the report may be shown.
  */
 function useRecordedView(p: ReportParams | null) {
+  // Recorded only once the scope is known to be valid (the caller passes null until then).
   const record = useReportRecorder();
   const key = p ? reportQueryString(p) : null;
   const [result, setResult] = useState<{ key: string; ok: boolean } | null>(null);
@@ -76,6 +90,9 @@ function useRecordedView(p: ReportParams | null) {
   const started = useRef<string | null>(null);
   const type = p?.type;
   const client = p?.client ?? null;
+  const subscription = p?.subscription ?? null;
+  const project = p?.project ?? null;
+  const environment = p?.environment ?? null;
   const from = p?.from;
   const to = p?.to;
   useEffect(() => {
@@ -83,15 +100,54 @@ function useRecordedView(p: ReportParams | null) {
     const attemptKey = `${key}#${attemptNo}`;
     if (started.current === attemptKey) return; // Strict Mode re-runs effects once.
     started.current = attemptKey;
-    record({ type, client, from, to }, "html").then(
+    record({ type, client, subscription, project, environment, from, to }, "html").then(
       () => setResult({ key: attemptKey, ok: true }),
       () => setResult({ key: attemptKey, ok: false }),
     );
-  }, [key, attemptNo, record, type, client, from, to]);
+  }, [key, attemptNo, record, type, client, subscription, project, environment, from, to]);
   const current = key ? `${key}#${attemptNo}` : null;
   const status: "pending" | "recorded" | "failed" =
     !result || result.key !== current ? "pending" : result.ok ? "recorded" : "failed";
   return { status, retry: () => setAttemptNo((n) => n + 1) };
+}
+
+/**
+ * Resolves a report's subscription, project and environment against the user's own data
+ * (F-404): an id of another client, or one the user cannot access, makes the link invalid
+ * instead of producing an unscoped or mislabelled report.
+ */
+function useReportScope(p: ReportParams | null) {
+  const refined = !!(p && (p.subscription || p.project || p.environment));
+  const q = useRepoQuery(["report-scope", p?.client ?? null, refined], async (r) => {
+    if (!p || !refined) return { subscriptions: [], projects: [], environments: [] };
+    const [subscriptions, projects, environments] = await Promise.all([
+      p.subscription && p.client ? r.listSubscriptions(p.client) : Promise.resolve([]),
+      p.project && p.client ? r.listProjects(p.client) : Promise.resolve([]),
+      p.environment ? r.listEnvironments() : Promise.resolve([]),
+    ]);
+    return { subscriptions, projects, environments };
+  });
+  if (!p) return { status: "invalid" as const, labels: [] };
+  if (!refined) return { status: "valid" as const, labels: [] };
+  if (q.error) return { status: "error" as const, labels: [], retry: () => void q.refetch() };
+  if (!q.data) return { status: "pending" as const, labels: [] };
+  const sub = p.subscription
+    ? q.data.subscriptions.find((s) => s.id === p.subscription && s.clientId === p.client)
+    : null;
+  const project = p.project
+    ? q.data.projects.find((x) => x.id === p.project && x.clientId === p.client)
+    : null;
+  const env = p.environment ? q.data.environments.find((e) => e.id === p.environment) : null;
+  if ((p.subscription && !sub) || (p.project && !project) || (p.environment && !env))
+    return { status: "invalid" as const, labels: [] };
+  return {
+    status: "valid" as const,
+    labels: [
+      sub ? `Subscription: ${sub.displayName}` : null,
+      project ? `Project: ${project.name}` : null,
+      env ? `Environment: ${env.name}` : null,
+    ].filter((x): x is string => !!x),
+  };
 }
 
 const NOT_RECORDED =
@@ -101,11 +157,39 @@ export function ReportsPage() {
   const can = useCan();
   const href = useHref();
   const router = useRouter();
-  const { clientId: scopeClient } = useScope();
+  const scope = useScope();
+  const scopeClient = scope.clientId;
   const { data: clients = [] } = useClients();
   const clientMap = useClientMap();
   const [type, setType] = useState<ReportType>("executive");
-  const [client, setClient] = useState<string>(scopeClient ?? ALL);
+  const [client, setClientState] = useState<string>(scopeClient ?? ALL);
+  // Subscription, project and environment start from the top-bar scope (F-404, G-01).
+  const [subscription, setSubscription] = useState<string>(scope.subscriptionId ?? ALL);
+  const [project, setProject] = useState<string>(scope.projectId ?? ALL);
+  const [environment, setEnvironment] = useState<string>(scope.environmentId ?? ALL);
+  // The stored top-bar scope is read after mount; follow it until the user edits the form.
+  const [edited, setEdited] = useState(false);
+  useEffect(() => {
+    if (edited) return;
+    /* eslint-disable react-hooks/set-state-in-effect -- adopt the hydrated top-bar scope */
+    setClientState(scope.clientId ?? ALL);
+    setSubscription(scope.subscriptionId ?? ALL);
+    setProject(scope.projectId ?? ALL);
+    setEnvironment(scope.environmentId ?? ALL);
+    /* eslint-enable react-hooks/set-state-in-effect */
+  }, [edited, scope.clientId, scope.subscriptionId, scope.projectId, scope.environmentId]);
+  const setClient = (id: string) => {
+    setEdited(true);
+    setClientState(id);
+    // Subscriptions and projects belong to one client.
+    setSubscription(ALL);
+    setProject(ALL);
+  };
+  const reportClient = client === ALL ? null : client;
+  const { data: subscriptions = [] } = useSubscriptions(reportClient ?? undefined);
+  const { data: projects = [] } = useProjects(reportClient ?? undefined);
+  const { data: environments = [] } = useEnvironments();
+  const envName = new Map(environments.map((e) => [e.id, e.name]));
   const [preset, setPreset] = useState<RangePreset | "custom">("last_month");
   const [custom, setCustom] = useState(() => rangeFromPreset("30d"));
   const [error, setError] = useState<string | null>(null);
@@ -118,7 +202,10 @@ export function ReportsPage() {
     const range = preset === "custom" ? custom : rangeFromPreset(preset);
     const parsed = reportParamsSchema.safeParse({
       type,
-      client: client === ALL ? null : client,
+      client: reportClient,
+      subscription: reportClient && subscription !== ALL ? subscription : null,
+      project: reportClient && project !== ALL ? project : null,
+      environment: environment !== ALL ? environment : null,
       ...range,
     });
     if (!parsed.success) {
@@ -177,6 +264,75 @@ export function ReportsPage() {
                     {clients.map((c) => (
                       <SelectItem key={c.id} value={c.id}>
                         {c.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FormField>
+              <FormField label="Subscription" htmlFor="rep-subscription">
+                <Select
+                  value={reportClient ? subscription : ALL}
+                  onValueChange={(v) => {
+                    setEdited(true);
+                    setSubscription(v);
+                  }}
+                  disabled={!reportClient}
+                >
+                  <SelectTrigger id="rep-subscription" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL}>
+                      {reportClient ? "All subscriptions" : "Select a client first"}
+                    </SelectItem>
+                    {subscriptions.map((x) => (
+                      <SelectItem key={x.id} value={x.id}>
+                        {x.displayName}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FormField>
+              <FormField label="Project" htmlFor="rep-project">
+                <Select
+                  value={reportClient ? project : ALL}
+                  onValueChange={(v) => {
+                    setEdited(true);
+                    setProject(v);
+                  }}
+                  disabled={!reportClient}
+                >
+                  <SelectTrigger id="rep-project" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL}>
+                      {reportClient ? "All projects" : "Select a client first"}
+                    </SelectItem>
+                    {projects.map((x) => (
+                      <SelectItem key={x.id} value={x.id}>
+                        {x.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FormField>
+              <FormField label="Environment" htmlFor="rep-environment">
+                <Select
+                  value={environment}
+                  onValueChange={(v) => {
+                    setEdited(true);
+                    setEnvironment(v);
+                  }}
+                >
+                  <SelectTrigger id="rep-environment" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL}>All environments</SelectItem>
+                    {environments.map((x) => (
+                      <SelectItem key={x.id} value={x.id}>
+                        {x.name}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -260,6 +416,9 @@ export function ReportsPage() {
                 `/reports/view?${reportQueryString({
                   type: r.reportType,
                   client: r.clientId,
+                  subscription: r.subscriptionId,
+                  project: r.projectId,
+                  environment: r.environmentId,
                   from: r.dateFrom,
                   to: r.dateTo,
                 })}`,
@@ -281,6 +440,18 @@ export function ReportsPage() {
                 header: "Client",
                 accessorFn: (r) =>
                   r.clientId ? (clientMap.get(r.clientId)?.name ?? "—") : "All clients",
+              },
+              {
+                id: "scope",
+                header: "Scope",
+                accessorFn: (r) =>
+                  [
+                    r.subscriptionId ? "Subscription" : null,
+                    r.projectId ? "Project" : null,
+                    r.environmentId ? (envName.get(r.environmentId) ?? "Environment") : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ") || "—",
               },
               {
                 id: "period",
@@ -308,11 +479,15 @@ export function ReportViewPage() {
   const parsed = reportParamsSchema.safeParse({
     type: params.get("type"),
     client: params.get("client"),
+    subscription: params.get("subscription"),
+    project: params.get("project"),
+    environment: params.get("environment"),
     from: params.get("from"),
     to: params.get("to"),
   });
   const record = useReportRecorder();
-  const view = useRecordedView(parsed.success ? parsed.data : null);
+  const scope = useReportScope(parsed.success ? parsed.data : null);
+  const view = useRecordedView(parsed.success && scope.status === "valid" ? parsed.data : null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exporting, setExporting] = useState<ReportFormat | null>(null);
   const [generatedAt] = useState(() => new Date().toISOString());
@@ -332,12 +507,12 @@ export function ReportViewPage() {
     run();
   };
 
-  if (!parsed.success)
+  if (!parsed.success || scope.status === "invalid")
     return (
       <EmptyState
         icon={FileBarChart}
         title="This report link is not valid"
-        description="The report type, client or dates in this link could not be read. Open the report again from the Reports page."
+        description="The report type, client, scope or dates in this link could not be read, or the subscription, project or environment is not part of the selected client or not accessible to you. Open the report again from the Reports page."
         action={
           <Button size="sm" asChild>
             <Link href={href("/reports")}>Back to reports</Link>
@@ -346,7 +521,20 @@ export function ReportViewPage() {
       />
     );
   const p = parsed.data;
-  if (view.status === "pending")
+  if (scope.status === "error")
+    return (
+      <EmptyState
+        icon={FileBarChart}
+        title="The report scope could not be checked"
+        description="Check your connection and try again."
+        action={
+          <Button size="sm" onClick={scope.retry}>
+            Try again
+          </Button>
+        }
+      />
+    );
+  if (scope.status === "pending" || view.status === "pending")
     return (
       <div className="mx-auto max-w-5xl" role="status" aria-label="Recording the report">
         <LoadingBlock rows={6} />
@@ -426,8 +614,8 @@ export function ReportViewPage() {
               <div>
                 <Logo />
                 <h1 className="mt-4 text-2xl font-semibold tracking-tight">{meta.label}</h1>
-                <p className="text-sm text-muted-foreground">
-                  {clientName} · {organization.name}
+                <p className="text-sm text-muted-foreground" data-testid="report-scope">
+                  {[clientName, ...scope.labels, organization.name].join(" · ")}
                 </p>
               </div>
               <dl className="text-right text-xs text-muted-foreground">

@@ -28,7 +28,9 @@ import { Label } from "@/components/ui/label";
 import { fetchAllResources, truncationNotice } from "@/lib/data/fetch-all";
 import { TruncationNotice } from "@/features/shared/truncation-notice";
 import { useClientMap, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
-import { useScope } from "@/lib/data/scope-context";
+import { isRefined, useScope } from "@/lib/data/scope-context";
+import { resourceScopeQuery } from "@/features/shared/scope-filter";
+import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { formatNumber, formatPercent } from "@/lib/domain/format";
 import { effectivePolicy, summarizeGovernance } from "@/lib/domain/governance";
@@ -41,11 +43,14 @@ import {
 } from "@/lib/validation/estate";
 
 export function GovernancePage() {
-  const { clientId } = useScope();
+  const scope = useScope();
+  const { clientId } = scope;
+  const refine = resourceScopeQuery(scope);
   const href = useHref();
-  const data = useRepoQuery(["governance", clientId], async (r) => {
+  const data = useRepoQuery(["governance", clientId, refine], async (r) => {
     const [res, policies, clients, budgets] = await Promise.all([
-      fetchAllResources(r, { clientId }),
+      // Resources of the top-bar scope (G-01).
+      fetchAllResources(r, { clientId, ...refine }),
       r.listPolicies(),
       r.listClients(),
       r.listBudgets(clientId),
@@ -71,6 +76,15 @@ export function GovernancePage() {
       <PageHeader
         title="Governance"
         description="Tagging, ownership, classification and budget coverage against your policies. Untaggable child resources (such as subnets) are governed through their parent."
+      />
+      <ScopeNotice
+        filter={{
+          refined: isRefined(scope),
+          error: null,
+          truncated: false,
+          excludedClientLevel: null,
+        }}
+        message="Tagging, ownership and classification cover the resources in the selected scope. Budget coverage is measured per client."
       />
       {!s ? (
         <LoadingBlock rows={8} />

@@ -133,6 +133,7 @@ export function AuditPage() {
   return (
     <>
       <PageHeader
+        scoped="client"
         title="Audit log"
         description="Append-only record of who changed what. Entries are written by the database, cannot be edited or deleted by users, and are kept for the retention period in Settings."
       />

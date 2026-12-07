@@ -2,6 +2,7 @@
 
 import { useMemo } from "react";
 import { useRepoQuery } from "@/lib/data/hooks";
+import type { Refinement } from "@/lib/data/scope-context";
 import { useWorkspace } from "@/lib/data/workspace-context";
 import { buildActionItems, type ActionItem } from "@/lib/domain/action-center";
 import { budgetSpend, evaluateBudget, type BudgetStatus } from "@/lib/domain/budgets";
@@ -53,16 +54,31 @@ export function useCostCoverage(clientId: string | null, subscriptionId?: string
 }
 
 /** Daily spend since the start of last month, per currency (never converted or summed). */
-export function useCostOverview(clientId: string | null) {
+export function useCostOverview(clientId: string | null, refine: Partial<Refinement> = {}) {
   const today = todayISO();
   const from = startOfMonth(addDays(startOfMonth(today), -1));
-  const query = useRepoQuery(["costs", "overview", clientId, from, today], async (r) => {
-    const [rows, subscriptions] = await Promise.all([
-      r.costSummary({ from, to: today, groupBy: "day", clientId }),
-      r.listSubscriptions(clientId),
-    ]);
-    return { rows, coverage: costCoverage(subscriptions) };
-  });
+  const subscriptionId = refine.subscriptionId ?? null;
+  const projectId = refine.projectId ?? null;
+  const environmentId = refine.environmentId ?? null;
+  const query = useRepoQuery(
+    ["costs", "overview", clientId, subscriptionId, projectId, environmentId, from, today],
+    async (r) => {
+      const [rows, subscriptions] = await Promise.all([
+        r.costSummary({
+          from,
+          to: today,
+          groupBy: "day",
+          clientId,
+          subscriptionId,
+          projectId,
+          environmentId,
+        }),
+        r.listSubscriptions(clientId),
+      ]);
+      // Coverage of the subscription in scope only (G-01).
+      return { rows, coverage: costCoverage(subscriptions, subscriptionId) };
+    },
+  );
   const overview = useMemo<CurrencyOverview[]>(() => {
     const rows = query.data?.rows ?? [];
     const coverage = query.data?.coverage;
@@ -190,7 +206,16 @@ export function usePosture(clientId: string | null) {
   });
 }
 
-export function useActionItems(clientId: string | null) {
+/** Narrowing applied to action items in a refined scope (see `useScopeFilter`). */
+export interface ActionScope {
+  refined: boolean;
+  ready: boolean;
+  matches: (row: { resourceId?: string | null; subscriptionId?: string | null }) => boolean;
+  budget: (b: Budget) => boolean;
+  connection: (connectionId: string) => boolean;
+}
+
+export function useActionItems(clientId: string | null, scope?: ActionScope) {
   const { organization } = useWorkspace();
   const budgets = useBudgetStatuses(clientId);
   const base = useRepoQuery(["actions", clientId], async (r) => {
@@ -216,22 +241,33 @@ export function useActionItems(clientId: string | null) {
 
   const items = useMemo<ActionItem[] | undefined>(() => {
     if (!base.data || !budgets.data) return undefined;
+    if (scope?.refined && !scope.ready) return undefined;
+    // A refined scope (G-01) keeps items of its resources, its budgets and its connection.
+    const keep = scope?.refined ? scope : null;
     return buildActionItems({
       now: new Date(),
-      findings: base.data.findings,
-      recommendations: base.data.recommendations,
-      budgets: budgets.data.map((b) => ({ budget: b.budget, status: b.status })),
-      connections: base.data.connections,
-      syncJobs: base.data.syncJobs,
-      healthEvents: base.data.healthEvents,
+      findings: keep ? base.data.findings.filter(keep.matches) : base.data.findings,
+      recommendations: keep
+        ? base.data.recommendations.filter(keep.matches)
+        : base.data.recommendations,
+      budgets: budgets.data
+        .filter((b) => !keep || keep.budget(b.budget))
+        .map((b) => ({ budget: b.budget, status: b.status })),
+      connections: keep
+        ? base.data.connections.filter((c) => keep.connection(c.id))
+        : base.data.connections,
+      syncJobs: keep
+        ? base.data.syncJobs.filter((j) => keep.connection(j.connectionId))
+        : base.data.syncJobs,
+      healthEvents: keep ? base.data.healthEvents.filter(keep.matches) : base.data.healthEvents,
       resources: new Map(base.data.resources.map((r) => [r.id, r])),
       staleAfterHours: organization.settings.stale_after_hours,
     });
-  }, [base.data, budgets.data, organization.settings.stale_after_hours]);
+  }, [base.data, budgets.data, organization.settings.stale_after_hours, scope]);
 
   return {
     items,
-    isLoading: base.isLoading || budgets.isLoading,
+    isLoading: base.isLoading || budgets.isLoading || (!!scope?.refined && !scope.ready),
     error: base.error ?? budgets.error,
     refetch: () => {
       void base.refetch();

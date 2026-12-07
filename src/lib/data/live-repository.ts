@@ -27,6 +27,7 @@ import {
   type ClientInput,
   type EstateRepository,
   type Facet,
+  type FacetRefinement,
   type FindingQuery,
   type FindingUpdate,
   type HealthEventQuery,
@@ -254,9 +255,15 @@ export class LiveRepository implements EstateRepository {
     return row ? m.toResource(row) : null;
   }
 
-  async resourceFacets(clientId?: string | null): Promise<Facet[]> {
+  async resourceFacets(clientId?: string | null, refine: FacetRefinement = {}): Promise<Facet[]> {
     const rows = check(
-      await this.db.rpc("inventory_facets", { p_org: this.orgId, p_client: clientId ?? undefined }),
+      await this.db.rpc("inventory_facets", {
+        p_org: this.orgId,
+        p_client: clientId ?? undefined,
+        p_subscription: refine.subscriptionId ?? undefined,
+        p_project: refine.projectId ?? undefined,
+        p_environment: refine.environmentId ?? undefined,
+      }),
     );
     return rows.map((r) => ({
       facet: r.facet as Facet["facet"],
@@ -626,12 +633,25 @@ export class LiveRepository implements EstateRepository {
   async listChanges(q: ChangeQuery) {
     const pageSize = Math.min(Math.max(q.pageSize ?? 50, 1), 500);
     const page = Math.max(q.page ?? 1, 1);
+    const sub = q.scope?.subscriptionId ?? null;
+    const project = q.scope?.projectId ?? null;
+    const env = q.scope?.environmentId ?? null;
+    const scoped = !!(sub || project || env);
+    // A scoped list joins the changed resource (inner join: changes without a resource are
+    // outside a subscription / project / environment scope).
     let query = this.db
       .from("resource_changes")
-      .select("*", { count: "exact" })
+      .select(
+        // The embedded columns are only filtered on, never read: typed as the plain row.
+        (scoped ? "*, resources!inner(subscription_id, project_id, environment_id)" : "*") as "*",
+        { count: "exact" },
+      )
       .eq("organization_id", this.orgId);
     if (q.clientId) query = query.eq("client_id", q.clientId);
     if (q.resourceId) query = query.eq("resource_id", q.resourceId);
+    if (sub) query = query.eq("resources.subscription_id", sub);
+    if (project) query = query.eq("resources.project_id", project);
+    if (env) query = query.eq("resources.environment_id", env);
     if (q.changeTypes?.length) query = query.in("change_type", [...q.changeTypes]);
     if (q.from) query = query.gte("detected_at", `${q.from}T00:00:00Z`);
     if (q.to) query = query.lte("detected_at", `${q.to}T23:59:59.999Z`);
@@ -909,6 +929,11 @@ export class LiveRepository implements EstateRepository {
       await this.db.from("reports").insert({
         organization_id: this.orgId,
         client_id: entry.clientId,
+        scope: {
+          ...(entry.scope?.subscriptionId ? { subscriptionId: entry.scope.subscriptionId } : {}),
+          ...(entry.scope?.projectId ? { projectId: entry.scope.projectId } : {}),
+          ...(entry.scope?.environmentId ? { environmentId: entry.scope.environmentId } : {}),
+        },
         report_type: entry.reportType,
         date_from: entry.dateFrom,
         date_to: entry.dateTo,

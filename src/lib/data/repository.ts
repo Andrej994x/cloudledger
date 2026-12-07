@@ -77,6 +77,12 @@ export type ResourceSortField =
 
 export const UNASSIGNED = "unassigned" as const;
 
+export interface FacetRefinement {
+  subscriptionId?: string | null;
+  projectId?: string | null;
+  environmentId?: string | null;
+}
+
 export interface ResourceQuery {
   /** Restrict to these ids (at most 500; used to resolve names of referenced resources). */
   ids?: readonly string[];
@@ -136,6 +142,8 @@ export interface RecommendationQuery {
 export interface ChangeQuery {
   clientId?: string | null;
   resourceId?: string | null;
+  /** Only changes of resources in this subscription / project / environment (G-01). */
+  scope?: FacetRefinement;
   changeTypes?: readonly ChangeType[];
   from?: string | null;
   to?: string | null;
@@ -236,7 +244,8 @@ export interface EstateRepository {
   // inventory & topology
   listResources(query: ResourceQuery): Promise<Page<Resource>>;
   getResource(id: string): Promise<Resource | null>;
-  resourceFacets(clientId?: string | null): Promise<Facet[]>;
+  /** Facet counts of live resources in a client and optional subscription / project / environment. */
+  resourceFacets(clientId?: string | null, refine?: FacetRefinement): Promise<Facet[]>;
   /** All live resources (without properties) and relationships of a scope, for maps. */
   getTopology(scope: { clientId: string; subscriptionId?: string | null }): Promise<{
     resources: Resource[];
@@ -308,6 +317,8 @@ export interface EstateRepository {
   listReports(): Promise<ReportLogEntry[]>;
   recordReport(entry: {
     clientId: string | null;
+    /** Subscription / project / environment refinement (F-404); validated by the database. */
+    scope?: FacetRefinement;
     reportType: ReportType;
     dateFrom: string;
     dateTo: string;

@@ -409,10 +409,23 @@ export function toAudit(r: Row<"audit_logs">): AuditEntry {
   };
 }
 
+function reportScope(
+  scope: unknown,
+): Pick<ReportLogEntry, "subscriptionId" | "projectId" | "environmentId"> {
+  const s = scope && typeof scope === "object" ? (scope as Record<string, unknown>) : {};
+  const id = (v: unknown) => (typeof v === "string" && v ? v : null);
+  return {
+    subscriptionId: id(s.subscriptionId),
+    projectId: id(s.projectId),
+    environmentId: id(s.environmentId),
+  };
+}
+
 export function toReport(r: Row<"reports">, generatedBy: string | null): ReportLogEntry {
   return {
     id: r.id,
     clientId: r.client_id,
+    ...reportScope(r.scope),
     reportType: r.report_type as ReportLogEntry["reportType"],
     dateFrom: r.date_from,
     dateTo: r.date_to,
