@@ -111,6 +111,8 @@ export function toSubscription(r: Row<"cloud_subscriptions">): Subscription {
     state: r.state,
     isSelected: r.is_selected,
     lastSyncAt: r.last_sync_at,
+    costHistoryFrom: r.cost_history_from,
+    costCompleteAt: r.cost_complete_at,
   };
 }
 

@@ -67,5 +67,27 @@ describe("budgetSpend", () => {
 
   it("returns nulls without billing data (never zero)", () => {
     expect(budgetSpend([], "monthly", "2026-12-04")).toMatchObject({ spent: null, forecast: null });
+    const unknown = [{ date: "2026-12-01", amount: null }];
+    expect(budgetSpend(unknown, "monthly", "2026-12-04")).toMatchObject({ spent: null });
+  });
+
+  it("counts confirmed zero days as spend data (F-13)", () => {
+    const zeros = series("2026-12-01", 3, 0);
+    expect(budgetSpend(zeros, "monthly", "2026-12-04")).toMatchObject({
+      spent: 0,
+      forecast: 0,
+      unknownDays: 0,
+    });
+  });
+
+  it("projects unknown days instead of counting them as zero (F-24)", () => {
+    const s = [
+      { date: "2026-12-01", amount: 10 },
+      { date: "2026-12-02", amount: null },
+      { date: "2026-12-03", amount: 10 },
+    ];
+    const r = budgetSpend(s, "monthly", "2026-12-04");
+    expect(r).toMatchObject({ spent: 20, unknownDays: 1 });
+    expect(r.forecast).toBeCloseTo(20 + 10 * (28 + 1));
   });
 });

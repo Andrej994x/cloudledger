@@ -141,6 +141,8 @@ export function buildDemoSeedRows(data: DemoDataset, target: DemoSeedTarget): De
       state: s.state,
       is_selected: s.isSelected,
       last_sync_at: s.lastSyncAt,
+      cost_history_from: s.costHistoryFrom,
+      cost_complete_at: s.costCompleteAt,
     })),
     projects: data.projects.map((p) => ({
       id: id(p.id),

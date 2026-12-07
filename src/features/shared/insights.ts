@@ -6,10 +6,13 @@ import { useWorkspace } from "@/lib/data/workspace-context";
 import { buildActionItems, type ActionItem } from "@/lib/domain/action-center";
 import { budgetSpend, evaluateBudget, type BudgetStatus } from "@/lib/domain/budgets";
 import {
+  costCoverage,
   denseDailySeries,
   forecastMonthEnd,
+  knownSum,
   lastDataDate,
   monthOverMonth,
+  unknownDays,
   type DailyPoint,
   type MonthForecast,
   type PeriodComparison,
@@ -28,37 +31,56 @@ export interface CurrencyOverview {
   series: DailyPoint[];
   monthToDate: number;
   forecast: MonthForecast | null;
-  mom: (PeriodComparison & { previousFullMonth: number }) | null;
+  mom: (PeriodComparison & { previousFullMonth: number; incomplete: boolean }) | null;
   dataThrough: string | null;
+  /** Days of this month whose cost is unknown (shown as gaps, never as zero). */
+  unknownDays: number;
+}
+
+/**
+ * Which days of the scope's cost are known (F-13, F-24), from the coverage of its selected
+ * subscriptions. Read together with the costs so both describe the same moment.
+ */
+export function useCostCoverage(clientId: string | null, subscriptionId?: string | null) {
+  return useRepoQuery(["costs", "coverage", clientId, subscriptionId ?? null], async (r) =>
+    costCoverage(await r.listSubscriptions(clientId), subscriptionId),
+  );
 }
 
 /** Daily spend since the start of last month, per currency (never converted or summed). */
 export function useCostOverview(clientId: string | null) {
   const today = todayISO();
   const from = startOfMonth(addDays(startOfMonth(today), -1));
-  const query = useRepoQuery(["costs", "overview", clientId, from, today], (r) =>
-    r.costSummary({ from, to: today, groupBy: "day", clientId }),
-  );
+  const query = useRepoQuery(["costs", "overview", clientId, from, today], async (r) => {
+    const [rows, subscriptions] = await Promise.all([
+      r.costSummary({ from, to: today, groupBy: "day", clientId }),
+      r.listSubscriptions(clientId),
+    ]);
+    return { rows, coverage: costCoverage(subscriptions) };
+  });
   const overview = useMemo<CurrencyOverview[]>(() => {
-    const rows = query.data ?? [];
+    const rows = query.data?.rows ?? [];
+    const coverage = query.data?.coverage;
+    if (!coverage) return [];
     const currencies = [...new Set(rows.map((r) => r.currency))];
     return currencies
       .map((currency) => {
-        const series = denseDailySeries(rows, currency, from, today);
+        const series = denseDailySeries(rows, currency, from, today, coverage);
         const dataThrough = lastDataDate(series);
-        const monthStart = startOfMonth(today);
+        const month = series.filter((p) => p.date >= startOfMonth(today));
         return {
           currency,
           series,
-          monthToDate: series.filter((p) => p.date >= monthStart).reduce((s, p) => s + p.amount, 0),
+          monthToDate: knownSum(month),
           forecast: forecastMonthEnd(series, today),
           mom: dataThrough ? monthOverMonth(series, dataThrough) : null,
           dataThrough,
+          unknownDays: unknownDays(month.filter((p) => !dataThrough || p.date <= dataThrough)),
         };
       })
       .sort((a, b) => b.monthToDate - a.monthToDate);
   }, [query.data, from, today]);
-  return { ...query, overview, from, today };
+  return { ...query, overview, from, today, coverage: query.data?.coverage ?? null };
 }
 
 export interface BudgetWithStatus {
@@ -67,6 +89,8 @@ export interface BudgetWithStatus {
   period: { start: string; end: string };
   /** Spend in other currencies within the budget scope (excluded from utilization). */
   otherCurrencies: string[];
+  /** Days of the period whose cost is unknown (projected at the run rate, never zero). */
+  unknownDays: number;
 }
 
 export function useBudgetStatuses(clientId: string | null) {
@@ -77,21 +101,28 @@ export function useBudgetStatuses(clientId: string | null) {
       budgets.map(async (budget): Promise<BudgetWithStatus> => {
         const yearStart = `${today.slice(0, 4)}-01-01`;
         const from = budget.period === "monthly" ? addDays(startOfMonth(today), -10) : yearStart;
-        const rows: CostRow[] = await r.costSummary({
-          from,
-          to: today,
-          groupBy: "day",
-          clientId: budget.clientId,
-          subscriptionId: budget.scopeType === "subscription" ? budget.subscriptionId : null,
-          projectId: budget.scopeType === "project" ? budget.projectId : null,
-          environmentId: budget.scopeType === "environment" ? budget.environmentId : null,
-        });
-        const series = denseDailySeries(rows, budget.currency, from, today);
+        const subscriptionId = budget.scopeType === "subscription" ? budget.subscriptionId : null;
+        const [rows, subscriptions]: [CostRow[], Awaited<ReturnType<typeof r.listSubscriptions>>] =
+          await Promise.all([
+            r.costSummary({
+              from,
+              to: today,
+              groupBy: "day",
+              clientId: budget.clientId,
+              subscriptionId,
+              projectId: budget.scopeType === "project" ? budget.projectId : null,
+              environmentId: budget.scopeType === "environment" ? budget.environmentId : null,
+            }),
+            r.listSubscriptions(budget.clientId),
+          ]);
+        const coverage = costCoverage(subscriptions, subscriptionId);
+        const series = denseDailySeries(rows, budget.currency, from, today, coverage);
         const spend = budgetSpend(series, budget.period, today);
         return {
           budget,
           status: evaluateBudget(budget, spend.spent, spend.forecast),
           period: { start: spend.start, end: spend.end },
+          unknownDays: spend.unknownDays,
           otherCurrencies: [
             ...new Set(rows.filter((x) => x.currency !== budget.currency).map((x) => x.currency)),
           ],

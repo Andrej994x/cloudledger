@@ -11,8 +11,9 @@ Two rules apply everywhere:
    exchange-rate source in V1. Totals, charts and budgets are computed per currency; a
    multi-currency view shows one figure per currency (for example `€571 + $61.7`).
 2. **Missing data is never zero.** If Cost Management is not permitted or did not answer, the
-   UI says "data unavailable" with the reason; a day without billing data is shown as a gap,
-   not as €0.
+   UI says "data unavailable" with the reason; a day whose cost is unknown is shown as a gap,
+   not as €0 — and a day Azure confirmed as free is shown as 0, not as a gap (see "Zero versus
+   unknown days").
 
 ## Ingestion
 
@@ -85,8 +86,34 @@ incomplete or unavailable, so totals are never presented as complete.
 Cost rows are linked to inventory resources by resource ID, which lets costs roll up to
 projects and environments through classification.
 
-Billing data typically lags 24–72 hours. Pages show "billing data through `<date>`" based on
-the last day that has data.
+## Zero versus unknown days (F-13, F-24)
+
+A day without cost records means one of two things, and CloudLedger keeps them apart
+(`costCoverage` and `denseDailySeries` in `src/lib/domain/costs.ts`):
+
+- **Confirmed zero** — the day lies inside the scope's coverage: on or after the latest
+  `cost_history_from` and at least `COST_SETTLE_DAYS` (3) days before the earliest
+  `cost_complete_at` of the scope's selected subscriptions that have been read completely.
+  Azure was asked for that day after its usage had time to arrive (up to 72 hours,
+  [Understand Cost Management data](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data),
+  verified 2026-12-07) and returned nothing: the cost is 0.
+- **Unknown** — any other day: before the history, within the last three days of the last
+  complete read, or after it. Charts show a gap ("No data" in the tooltip).
+
+A day **with** records always shows their sum, including an explicit 0.
+
+| Calculation        | Confirmed zero day         | Unknown day                                                   |
+| ------------------ | -------------------------- | ------------------------------------------------------------- |
+| Totals, charts     | 0                          | not added; a gap; the chart summary counts them               |
+| "Data through"     | counts as data             | does not                                                      |
+| 7-day run rate     | included (lowers the rate) | excluded from the average                                     |
+| Month-end forecast | —                          | projected at the run rate, like the days not yet billed       |
+| Budget spend       | 0                          | not added; projected in the forecast; the budget card says so |
+| Anomaly baseline   | included                   | excluded; an unknown day is never flagged                     |
+| Month over month   | compared                   | the comparison is marked incomplete                           |
+
+Subscriptions that were never read completely have no coverage; their costs are missing and the
+cost coverage notice names them.
 
 ## Analytics
 
@@ -94,7 +121,7 @@ the last day that has data.
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Spend this month   | Month-to-date actual cost                                                                                                                            |
 | Month over month   | Month-to-date vs the **same number of days** of the previous month (avoids a misleading "−60 %" early in the month)                                  |
-| Month-end forecast | Month-to-date + trailing 7-day average daily spend (days with data) × days not yet billed. Labelled as an estimate.                                  |
+| Month-end forecast | Month-to-date + trailing 7-day average daily spend (known days, zeros included) × (days not yet billed + unknown days). Labelled as an estimate.     |
 | Anomaly            | A day above the trailing 14-day median by more than 3 scaled MADs **and** by ≥ 25 % **and** by a minimum absolute amount; needs ≥ 10 days of history |
 | Top contributors   | Largest resources/services by cost in the selected currency                                                                                          |
 

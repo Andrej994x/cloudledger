@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { generateDemoDataset } from "@/lib/demo";
 import { isSecretKey } from "@/lib/domain/config-diff";
-import { denseDailySeries, detectAnomalies } from "@/lib/domain/costs";
+import { costCoverage, denseDailySeries, detectAnomalies } from "@/lib/domain/costs";
 import { addDays, diffDays } from "@/lib/domain/dates";
 import { expectsMetrics } from "@/lib/domain/health";
 import { evaluateResources, ruleById } from "@/lib/domain/security-rules";
@@ -264,7 +264,13 @@ describe("demo dataset — produced by the real engines", () => {
         amount: c.cost,
         resourceCount: 1,
       }));
-    const series = denseDailySeries(rows, "EUR", addDays(d.today, -45), addDays(d.today, -1));
+    const series = denseDailySeries(
+      rows,
+      "EUR",
+      addDays(d.today, -45),
+      addDays(d.today, -1),
+      costCoverage(d.subscriptions.filter((s) => s.id === db.subscriptionId)),
+    );
     const anomalies = detectAnomalies(series, { key: db.id, currency: "EUR" });
     expect(anomalies.length).toBeGreaterThan(0);
     for (const a of anomalies) expect(diffDays(d.today, a.date)).toBeGreaterThanOrEqual(6);

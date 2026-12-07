@@ -43,7 +43,7 @@ import {
 } from "@/lib/data/hooks";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { sanitizeConfig } from "@/lib/domain/config-diff";
-import { denseDailySeries, totalsByCurrency } from "@/lib/domain/costs";
+import { costCoverage, denseDailySeries, totalsByCurrency } from "@/lib/domain/costs";
 import { addDays, todayISO } from "@/lib/domain/dates";
 import {
   formatBytes,
@@ -382,7 +382,13 @@ function Costs({ resource: r }: { resource: Resource }) {
   const can = useCan();
   const q = useRepoQuery(
     ["resource-costs", r.id, from],
-    (repo) => repo.resourceDailyCosts(r.id, from, to),
+    async (repo) => {
+      const [rows, subscriptions] = await Promise.all([
+        repo.resourceDailyCosts(r.id, from, to),
+        repo.listSubscriptions(r.clientId),
+      ]);
+      return { rows, coverage: costCoverage(subscriptions, r.subscriptionId) };
+    },
     {
       enabled: can("costs.view"),
     },
@@ -391,7 +397,8 @@ function Costs({ resource: r }: { resource: Resource }) {
     return <DataUnavailable title="Cost data is not available for your role" />;
   if (q.error) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
   if (q.isLoading) return <LoadingBlock />;
-  const rows = q.data ?? [];
+  const rows = q.data?.rows ?? [];
+  const coverage = q.data?.coverage ?? { from: null, settledThrough: null };
   const currencies = [...new Set(rows.map((x) => x.currency))];
   if (!currencies.length)
     return (
@@ -415,7 +422,7 @@ function Costs({ resource: r }: { resource: Resource }) {
           <TimeSeriesChart
             key={c}
             kind="bar"
-            data={denseDailySeries(rows, c, from, to).map((p) => ({
+            data={denseDailySeries(rows, c, from, to, coverage).map((p) => ({
               date: p.date,
               amount: p.amount,
             }))}

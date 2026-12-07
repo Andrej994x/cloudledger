@@ -62,7 +62,9 @@ function ChartTooltip({
           <li key={String(p.dataKey)} className="flex items-center gap-2">
             <span aria-hidden className="size-2 rounded-full" style={{ background: p.color }} />
             <span className="text-muted-foreground">{p.name}</span>
-            <span className="ml-auto font-medium tabular-nums">{format(Number(p.value))}</span>
+            <span className="ml-auto font-medium tabular-nums">
+              {p.value == null ? "No data" : format(Number(p.value))}
+            </span>
           </li>
         ))}
       </ul>
@@ -100,7 +102,8 @@ export function TimeSeriesChart({
   referenceY,
   referenceLabel,
 }: {
-  data: Record<string, number | string>[];
+  /** A null value is unknown: drawn as a gap, never as zero (F-24). */
+  data: Record<string, number | string | null>[];
   series: Series[];
   xKey?: string;
   format: (v: number) => string;

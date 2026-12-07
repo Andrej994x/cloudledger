@@ -20,6 +20,7 @@ import {
   denseDailySeries,
   totalsByCurrency,
   type CurrencyTotals,
+  costCoverage,
 } from "@/lib/domain/costs";
 import type { CsvColumn } from "@/lib/domain/csv";
 import { addDays, diffDays } from "@/lib/domain/dates";
@@ -438,14 +439,22 @@ function useCostReport(p: ReportParams): Built | null {
   const q = useRepoQuery(["report", "costs", p], async (r) => {
     const g = (groupBy: CostGroupBy) =>
       r.costSummary({ from: p.from, to: p.to, groupBy, clientId });
-    const [day, service, subscription, rg, resource] = await Promise.all([
+    const [day, service, subscription, rg, resource, subscriptions] = await Promise.all([
       g("day"),
       g("service"),
       g("subscription"),
       g("resource_group"),
       g("resource"),
+      r.listSubscriptions(clientId),
     ]);
-    return { day, service, subscription, rg, resource };
+    return {
+      day,
+      service,
+      subscription,
+      rg,
+      resource,
+      coverage: costCoverage(subscriptions),
+    };
   });
   if (!q.data) return null;
   const d = q.data;
@@ -480,7 +489,7 @@ function useCostReport(p: ReportParams): Built | null {
                 <TimeSeriesChart
                   kind="bar"
                   height={200}
-                  data={denseDailySeries(d.day, c, p.from, p.to).map((x) => ({
+                  data={denseDailySeries(d.day, c, p.from, p.to, d.coverage).map((x) => ({
                     date: x.date,
                     amount: x.amount,
                   }))}
