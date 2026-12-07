@@ -208,6 +208,15 @@ pnpm worker          # continuous: polls every 5 s, maintenance every 5 min
 pnpm worker --once   # process the queue until empty, then exit
 ```
 
+The worker also delivers notification emails every 30 s (G-03): `claim_notification_emails`
+hands out due emails after re-checking that each recipient is still a member with the
+notification's permission and client access and still wants email; the worker renders them
+(`src/lib/email/templates.ts`) and sends them through `EMAIL_TRANSPORT`, then records the
+outcome with `complete_notification_email`. Failures are retried with backoff (2–16 min) and
+dropped after five attempts; alerts not sent within seven days expire. Delivery is at least
+once: if recording the outcome fails, the claim expires after five minutes and the email may
+be sent again.
+
 The worker needs `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SECRET_KEY` and the
 `CREDENTIAL_ENCRYPTION_KEYS` used when the credentials were stored. `SIGINT`/`SIGTERM` stop it
 after the current job. Logs never include credentials or tokens.

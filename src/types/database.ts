@@ -892,6 +892,11 @@ isOneToOne: false
 "check_rate_limit":
 { Args: { "p_action": string,"p_limit"?: number,"p_window_seconds"?: number }; Returns: boolean
                            },
+"claim_notification_emails":
+{ Args: { "p_limit"?: number }; Returns: {
+              "attempts": number,"body": string,"category": string,"id": string,"link_path": string,"organization_name": string,"recipient": string,"severity": string,"title": string
+            }[]
+                           },
 "claim_sync_job":
 { Args: { "p_worker": string }; Returns: {
               "attempts": number,
@@ -929,6 +934,9 @@ isOneToOne: false
 { Args: { "p_actor": string,"p_state_hash": string,"p_status_message": string,"p_subscription_ids": (string)[] }; Returns: {
               "connection_id": string,"tenant_id": string
             }[]
+                           },
+"complete_notification_email":
+{ Args: { "p_error"?: string,"p_id": string,"p_ok": boolean }; Returns: undefined
                            },
 "cost_summary":
 { Args: { "p_client"?: string,"p_environment"?: string,"p_from": string,"p_group": string,"p_org": string,"p_project"?: string,"p_provider"?: string,"p_subscription"?: string,"p_to": string }; Returns: {

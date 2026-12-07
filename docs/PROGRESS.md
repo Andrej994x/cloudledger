@@ -3,16 +3,16 @@
 This tracker is updated as work lands. Requirement-level evidence lives in
 [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).
 
-| Milestone             | Scope                                                                      | Status                                                   |
-| --------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------- |
-| M0 Foundation         | Preflight, repository, toolchain, CI baseline, local Supabase              | Complete                                                 |
-| M1 Identity & tenancy | Auth, organizations, roles, clients, RLS, security tests                   | Complete                                                 |
-| M2 Cloud integration  | Provider contracts, Azure auth, wizard, encryption, sync engine            | Complete (fixture-tested); live Azure validation pending |
-| M3 Infrastructure     | Inventory, details, projects, environments, classification, maps           | Complete                                                 |
-| M4 Intelligence       | Costs, budgets, security, monitoring, changes, recommendations, governance | Complete                                                 |
-| M5 Management         | Dashboard, reports, notifications, audit, settings, onboarding, auth demo  | Complete (notification emails not implemented)           |
-| M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | Complete                                                 |
-| M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Complete except automated accessibility and load testing |
+| Milestone             | Scope                                                                      | Status                                                                                                                          |
+| --------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| M0 Foundation         | Preflight, repository, toolchain, CI baseline, local Supabase              | Complete                                                                                                                        |
+| M1 Identity & tenancy | Auth, organizations, roles, clients, RLS, security tests                   | Complete                                                                                                                        |
+| M2 Cloud integration  | Provider contracts, Azure auth, wizard, encryption, sync engine            | Complete (fixture-tested); live Azure validation pending                                                                        |
+| M3 Infrastructure     | Inventory, details, projects, environments, classification, maps           | Complete                                                                                                                        |
+| M4 Intelligence       | Costs, budgets, security, monitoring, changes, recommendations, governance | Complete                                                                                                                        |
+| M5 Management         | Dashboard, reports, notifications, audit, settings, onboarding, auth demo  | Complete (notification emails via the worker and the local transport, G-03; production email provider configured at deployment) |
+| M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | Complete                                                                                                                        |
+| M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Complete except automated accessibility and load testing                                                                        |
 
 ## Current state (2026-12-04)
 

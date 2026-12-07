@@ -106,6 +106,11 @@ Notable constraints:
   The owner may select, insert, delete and update only `name` and `state`; the owner,
   organization and page of a view never change (F-17). The application validates `state`
   against a versioned schema before applying it.
+- `private.notification_email_outbox` queues notification emails for members who turned
+  email on for a category (filled by `private.notify`, unique per user, organization and
+  dedupe key). Application users have no access to it (G-03).
+- `notifications.link_path` is relative to the workspace (for example `/security`); the
+  `/app` or `/demo` prefix is rejected by a check constraint (N-03).
 - `cloud_connections.is_synthetic` marks demo-workspace connections; triggers forbid storing
   credentials for them, and the worker refuses to run them.
 
@@ -125,6 +130,7 @@ Notable constraints:
 | `create_service_principal_connection`, `replace_connection_credential`, `revoke_connection_access`, `can_create_connection` | authenticated | Credential changes; permission re-checked in the same transaction                                                                                                                                                                                                            |
 | `get_connection_credential`, `list_credentials_for_rotation`, `rotate_connection_credential` (compare-and-swap)             | service_role  | Credential vault                                                                                                                                                                                                                                                             |
 | `seed_demo_workspace`                                                                                                       | service_role  | Writes a demo workspace's synthetic estate in one transaction                                                                                                                                                                                                                |
+| `claim_notification_emails`, `complete_notification_email`                                                                  | service_role  | Notification email outbox (G-03): claim due emails after re-checking each recipient's membership, permission, client access and email preference; record delivery, retry with backoff, drop after five attempts, expire after seven days                                     |
 | `record_connection_check`                                                                                                   | service_role  | Stores the read-only per-capability check made when a connection is created (G-02). Re-checks that the actor may manage the connection with the row locked; accepts known capabilities and statuses only, marked `connection_check`; never replaces a synchronization result |
 | `azure_consent_begin`, `azure_consent_lookup`, `azure_consent_verified`                                                     | service_role  | One-time consent transaction (F-155): open, look up by state hash for the same user, record the verified identity                                                                                                                                                            |
 | `complete_consent_connection`                                                                                               | service_role  | Consumes the verified F-155 transaction, binds its tenant, checks subscription scope; re-checks the acting user's permission                                                                                                                                                 |

@@ -196,7 +196,7 @@ function PreferencesCard() {
           <CardDescription>
             {mode === "demo"
               ? "Saved in this browser. The demo never sends email."
-              : "Email is delivered through the configured provider; in local development it is written to the console."}
+              : "Email alerts are sent by the CloudLedger worker through the configured email transport, only while you still have access to what they concern. Until a production provider is configured at deployment, they are written to a local outbox or the server console."}
           </CardDescription>
         </div>
       </CardHeader>
