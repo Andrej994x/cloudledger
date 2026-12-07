@@ -10,6 +10,7 @@ import type {
   Page,
   Project,
   Resource,
+  SavedViewPage,
 } from "@/lib/domain/types";
 import type { Role } from "@/lib/permissions";
 import type { Database, Json } from "@/types/database";
@@ -909,6 +910,64 @@ export class LiveRepository implements EstateRepository {
       .range((page - 1) * pageSize, page * pageSize - 1);
     const rows = check(res);
     return { rows: rows.map(m.toAudit), total: res.count ?? rows.length };
+  }
+
+  // ------------------------------------------------------------------ saved views
+  async listSavedViews(page: SavedViewPage) {
+    return check(
+      await this.db
+        .from("saved_views")
+        .select("*")
+        .eq("organization_id", this.orgId)
+        .eq("user_id", this.userId)
+        .eq("page", page)
+        .order("name"),
+    ).map(m.toSavedView);
+  }
+
+  async createSavedView(input: { page: SavedViewPage; name: string; state: unknown }) {
+    return m.toSavedView(
+      check(
+        await this.db
+          .from("saved_views")
+          .insert({
+            organization_id: this.orgId,
+            user_id: this.userId,
+            page: input.page,
+            name: input.name,
+            state: input.state as NonNullable<Json>,
+          })
+          .select("*")
+          .single(),
+      ),
+    );
+  }
+
+  async updateSavedView(id: string, patch: { name?: string; state?: unknown }) {
+    const rows = check(
+      await this.db
+        .from("saved_views")
+        .update({
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.state !== undefined ? { state: patch.state as NonNullable<Json> } : {}),
+        })
+        .eq("id", id)
+        .eq("user_id", this.userId)
+        .select("id"),
+    );
+    if (rows.length === 0) throw new Error("This saved view no longer exists.");
+  }
+
+  async deleteSavedView(id: string) {
+    const rows = check(
+      await this.db
+        .from("saved_views")
+        .delete()
+        .eq("id", id)
+        .eq("user_id", this.userId)
+        .select("id"),
+    );
+    if (rows.length === 0) throw new Error("This saved view no longer exists.");
   }
 
   async listReports() {

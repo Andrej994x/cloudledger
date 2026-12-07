@@ -102,6 +102,10 @@ Notable constraints:
   rejects unknown keys and non-UUIDs, a subscription or project without a client or of
   another client, and an environment of another organization; the audit entry carries the
   scope (F-404). `inventory_facets` takes the same optional refinements (G-01).
+- `saved_views` belong to one user in one organization and are visible only to that user.
+  The owner may select, insert, delete and update only `name` and `state`; the owner,
+  organization and page of a view never change (F-17). The application validates `state`
+  against a versioned schema before applying it.
 - `cloud_connections.is_synthetic` marks demo-workspace connections; triggers forbid storing
   credentials for them, and the worker refuses to run them.
 

@@ -190,3 +190,43 @@ test("the map collapses groups and opens full screen (F-18)", async ({ page }) =
   await expect(page.getByRole("combobox", { name: "Project" })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Environment" })).toBeVisible();
 });
+
+test("inventory columns can be chosen and views saved, applied and deleted (F-17)", async ({
+  page,
+}) => {
+  await page.goto("/demo/inventory");
+  await expect(page.getByRole("heading", { level: 1, name: "Inventory" })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: /Region/ })).toBeVisible();
+
+  // Hide the Region column.
+  await page.getByRole("button", { name: /^Columns/ }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Region" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("columnheader", { name: /Region/ })).toHaveCount(0);
+
+  // Filter and save the view.
+  await page.getByRole("searchbox", { name: "Search resources" }).fill("prod");
+  await page.getByTestId("saved-views").click();
+  await page.getByRole("menuitem", { name: "Save current view as…" }).click();
+  await page.getByRole("dialog").getByLabel("Name").fill("Production web");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByTestId("saved-views")).toContainText("Production web");
+
+  // Reset filters and columns (hidden columns persist across reloads), then apply the view.
+  await page.reload();
+  await page.getByRole("searchbox", { name: "Search resources" }).fill("");
+  await page.getByRole("button", { name: /^Columns/ }).click();
+  await page.getByRole("menuitem", { name: "Show all columns" }).click();
+  await expect(page.getByRole("columnheader", { name: /Region/ })).toBeVisible();
+  await page.getByTestId("saved-views").click();
+  await page.getByRole("menuitem", { name: "Production web" }).click();
+  await expect(page.getByRole("searchbox", { name: "Search resources" })).toHaveValue("prod");
+  await expect(page.getByRole("columnheader", { name: /Region/ })).toHaveCount(0);
+
+  // Delete it.
+  await page.getByTestId("saved-views").click();
+  await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+  await page.getByTestId("saved-views").click();
+  await expect(page.getByRole("menuitem", { name: "No saved views yet" })).toBeVisible();
+});

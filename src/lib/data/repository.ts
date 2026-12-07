@@ -32,6 +32,8 @@ import type {
   RecommendationStatus,
   Relationship,
   ReportLogEntry,
+  SavedView,
+  SavedViewPage,
   ReportType,
   Resource,
   ResourceCategory,
@@ -311,6 +313,14 @@ export interface EstateRepository {
   markNotificationsRead(ids: readonly string[] | "all"): Promise<void>;
   getNotificationPreferences(): Promise<NotificationPreference[]>;
   saveNotificationPreferences(prefs: readonly NotificationPreference[]): Promise<void>;
+
+  // saved views (F-17): the signed-in user's own views in this organization
+  listSavedViews(page: SavedViewPage): Promise<SavedView[]>;
+  createSavedView(input: { page: SavedViewPage; name: string; state: unknown }): Promise<SavedView>;
+  /** Fails when the view does not exist or is not the user's. */
+  updateSavedView(id: string, patch: { name?: string; state?: unknown }): Promise<void>;
+  /** Fails when the view does not exist or is not the user's. */
+  deleteSavedView(id: string): Promise<void>;
 
   // audit & reports
   listAuditLogs(query: AuditQuery): Promise<Page<AuditEntry>>;

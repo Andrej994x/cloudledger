@@ -8,6 +8,7 @@ import {
   useReactTable,
   type ColumnDef,
   type SortingState,
+  type VisibilityState,
 } from "@tanstack/react-table";
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -54,6 +55,7 @@ export function DataTable<T>({
   caption,
   className,
   dense,
+  columnVisibility,
 }: {
   data: T[];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- column value types vary per column
@@ -68,6 +70,8 @@ export function DataTable<T>({
   caption?: string;
   className?: string;
   dense?: boolean;
+  /** Hidden columns map to false (column selection). */
+  columnVisibility?: VisibilityState;
 }) {
   const router = useRouter();
   const [sorting, setSorting] = useState<SortingState>([]);
@@ -78,7 +82,7 @@ export function DataTable<T>({
     data,
     columns,
     getRowId,
-    state: { sorting: serverSorting?.sorting ?? sorting },
+    state: { sorting: serverSorting?.sorting ?? sorting, columnVisibility: columnVisibility ?? {} },
     onSortingChange: (updater) => {
       const current = serverSorting?.sorting ?? sorting;
       const next = typeof updater === "function" ? updater(current) : updater;

@@ -3,7 +3,7 @@
 import type { ColumnDef, SortingState } from "@tanstack/react-table";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { HealthBadge } from "@/components/shared/badges";
 import { DataTable } from "@/components/shared/data-table";
 import {
@@ -21,8 +21,17 @@ import { useClientMap, useEnvironments, useProjects, useRepoQuery } from "@/lib/
 import { fetchAllResources, truncationNotice } from "@/lib/data/fetch-all";
 import { UNASSIGNED, type ResourceQuery, type ResourceSortField } from "@/lib/data/repository";
 import { resourceScopeQuery } from "@/features/shared/scope-filter";
+import { ColumnsMenu } from "@/components/shared/columns-menu";
+import {
+  INVENTORY_COLUMNS,
+  readHiddenColumns,
+  visibilityOf,
+  type InventoryColumnId,
+  type InventoryView,
+} from "./inventory-view";
+import { SavedViewsMenu } from "./saved-views-menu";
 import { useScope } from "@/lib/data/scope-context";
-import { useHref, useRepository } from "@/lib/data/workspace-context";
+import { useHref, useRepository, useWorkspace } from "@/lib/data/workspace-context";
 import { relativeTime } from "@/lib/domain/format";
 import { CATEGORY_LABELS, typeLabel } from "@/lib/domain/resource-types";
 import type { HealthState, Resource, ResourceCategory } from "@/lib/domain/types";
@@ -84,6 +93,43 @@ export function InventoryPage() {
   const [filters, setFilters] = useState<Filters>(() => filtersFromParams(params));
   const [page, setPage] = useState(1);
   const [sorting, setSorting] = useState<SortingState>([{ id: "name", desc: false }]);
+  // Column selection (F-17), remembered per workspace in this browser.
+  const { organization } = useWorkspace();
+  const columnsKey = `cloudledger.inventory.columns.${organization.id}`;
+  const [hidden, setHiddenState] = useState<InventoryColumnId[]>([]);
+  useEffect(() => {
+    try {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- hydrate from storage after mount
+      setHiddenState(readHiddenColumns(window.localStorage.getItem(columnsKey)));
+    } catch {
+      // storage unavailable
+    }
+  }, [columnsKey]);
+  const setHidden = (next: InventoryColumnId[]) => {
+    setHiddenState(next);
+    try {
+      window.localStorage.setItem(columnsKey, JSON.stringify(next));
+    } catch {
+      // storage unavailable
+    }
+  };
+  const [activeView, setActiveView] = useState<string | null>(null);
+  const currentView: InventoryView = {
+    version: 1,
+    filters,
+    sorting: sorting.slice(0, 1).map((x) => ({
+      id: x.id as InventoryView["sorting"][number]["id"],
+      desc: x.desc,
+    })),
+    hiddenColumns: hidden,
+  };
+  const applyView = (view: InventoryView, id: string) => {
+    setFilters(view.filters);
+    setSorting(view.sorting.length ? view.sorting : [{ id: "name", desc: false }]);
+    setHidden(view.hiddenColumns);
+    setPage(1);
+    setActiveView(id);
+  };
   const { data: projects = [] } = useProjects(clientId);
   const { data: environments = [] } = useEnvironments();
   const projectName = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
@@ -237,36 +283,45 @@ export function InventoryPage() {
         title="Inventory"
         description="Every discovered resource across tenants and subscriptions. Unknown resource types are listed with their original provider type."
         actions={
-          <ExportCsvButton<Resource>
-            name="inventory"
-            disabled={!resources.data?.total}
-            load={async () => {
-              // Everything matching the filters; a bounded export says so (F-402).
-              const all = await fetchAllResources(repo, query);
-              return { rows: all.rows, partial: all.truncated ? truncationNotice(all) : null };
-            }}
-            columns={[
-              { header: "Name", value: (r) => r.name },
-              { header: "Type", value: (r) => r.providerType },
-              { header: "Category", value: (r) => CATEGORY_LABELS[r.category] },
-              { header: "Client", value: (r) => clients.get(r.clientId)?.name ?? "" },
-              { header: "Resource group", value: (r) => r.resourceGroup },
-              { header: "Region", value: (r) => r.region },
-              {
-                header: "Environment",
-                value: (r) => (r.environmentId ? envName.get(r.environmentId) : ""),
-              },
-              {
-                header: "Project",
-                value: (r) => (r.projectId ? projectName.get(r.projectId) : ""),
-              },
-              { header: "Health", value: (r) => HEALTH_LABELS[r.healthState] },
-              { header: "SKU", value: (r) => r.sku },
-              { header: "Last seen", value: (r) => r.lastSeenAt },
-              { header: "Deleted at", value: (r) => r.deletedAt },
-              { header: "Resource ID", value: (r) => r.externalId },
-            ]}
-          />
+          <>
+            <SavedViewsMenu
+              current={currentView}
+              activeId={activeView}
+              onApply={applyView}
+              onActiveChange={setActiveView}
+            />
+            <ColumnsMenu columns={INVENTORY_COLUMNS} hidden={hidden} onChange={setHidden} />
+            <ExportCsvButton<Resource>
+              name="inventory"
+              disabled={!resources.data?.total}
+              load={async () => {
+                // Everything matching the filters; a bounded export says so (F-402).
+                const all = await fetchAllResources(repo, query);
+                return { rows: all.rows, partial: all.truncated ? truncationNotice(all) : null };
+              }}
+              columns={[
+                { header: "Name", value: (r) => r.name },
+                { header: "Type", value: (r) => r.providerType },
+                { header: "Category", value: (r) => CATEGORY_LABELS[r.category] },
+                { header: "Client", value: (r) => clients.get(r.clientId)?.name ?? "" },
+                { header: "Resource group", value: (r) => r.resourceGroup },
+                { header: "Region", value: (r) => r.region },
+                {
+                  header: "Environment",
+                  value: (r) => (r.environmentId ? envName.get(r.environmentId) : ""),
+                },
+                {
+                  header: "Project",
+                  value: (r) => (r.projectId ? projectName.get(r.projectId) : ""),
+                },
+                { header: "Health", value: (r) => HEALTH_LABELS[r.healthState] },
+                { header: "SKU", value: (r) => r.sku },
+                { header: "Last seen", value: (r) => r.lastSeenAt },
+                { header: "Deleted at", value: (r) => r.deletedAt },
+                { header: "Resource ID", value: (r) => r.externalId },
+              ]}
+            />
+          </>
         }
       />
       <FilterBar>
@@ -350,6 +405,7 @@ export function InventoryPage() {
           caption="Resources"
           data={resources.data?.rows ?? []}
           columns={columns}
+          columnVisibility={visibilityOf(hidden)}
           isLoading={resources.isLoading}
           getRowId={(r) => r.id}
           rowHref={(r) => href(`/inventory/${r.id}`)}
