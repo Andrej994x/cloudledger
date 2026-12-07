@@ -169,6 +169,10 @@ export interface Subscription {
   state: string | null;
   isSelected: boolean;
   lastSyncAt: string | null;
+  /** First day of the contiguous, completely read cost history (F-504). */
+  costHistoryFrom: string | null;
+  /** When the last complete cost read was committed (F-504). */
+  costCompleteAt: string | null;
 }
 
 export interface Environment {

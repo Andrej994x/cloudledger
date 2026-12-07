@@ -312,6 +312,12 @@ function BudgetCard({
           <dd className="font-medium tabular-nums">{b.thresholds.join(", ")}%</dd>
         </div>
       </dl>
+      {status && status.unknownDays > 0 && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          The cost of {status.unknownDays} day(s) in this period is not reported yet; the forecast
+          projects them at the recent daily rate instead of counting them as zero.
+        </p>
+      )}
       {status && status.otherCurrencies.length > 0 && (
         <p className="mt-2 text-xs text-warning">
           Spend in {status.otherCurrencies.join(", ")} in this scope is not included (no currency

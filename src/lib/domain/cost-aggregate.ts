@@ -84,14 +84,35 @@ function labelOf(c: CostRecord, key: string, ctx: CostContext, g: CostGroupBy): 
   }
 }
 
+/**
+ * Exact integer micro-units of a decimal amount with at most six decimals (numeric(18, 6)).
+ * Parsed from the decimal string, so no intermediate double rounding is involved.
+ */
+export function toMicros(amount: number): bigint {
+  const [whole, frac = ""] = amount.toFixed(6).split(".");
+  const negative = whole!.startsWith("-");
+  const digits = BigInt(whole!.replace("-", "")) * 1_000_000n + BigInt(frac.padEnd(6, "0"));
+  return negative ? -digits : digits;
+}
+
+/** The amount of `micros` micro-units, rounded once to the nearest double. */
+export function fromMicros(micros: bigint): number {
+  const negative = micros < 0n;
+  const abs = negative ? -micros : micros;
+  const text = `${abs / 1_000_000n}.${(abs % 1_000_000n).toString().padStart(6, "0")}`;
+  return (negative ? -1 : 1) * Number(text);
+}
+
 export function summarizeCosts(
   records: readonly CostRecord[],
   ctx: CostContext,
   q: CostSummaryQuery,
 ): CostRow[] {
-  // Amounts are accumulated in integer micro-units, matching the exact numeric(18, 6)
-  // arithmetic of the database (floating-point sums drift at the cent boundary).
-  const groups = new Map<string, { row: CostRow; micros: number; resources: Set<string> }>();
+  // Amounts are accumulated in exact integer micro-units (BigInt), matching the numeric(18, 6)
+  // arithmetic of the database: floating-point sums drift at the cent boundary, and a
+  // Number of micro-units loses precision above 2^53 (F-511), so the order of records could
+  // change the result.
+  const groups = new Map<string, { row: CostRow; micros: bigint; resources: Set<string> }>();
   for (const c of records) {
     if (c.usageDate < q.from || c.usageDate > q.to) continue;
     if (q.clientId && c.clientId !== q.clientId) continue;
@@ -105,22 +126,35 @@ export function summarizeCosts(
     if (!g) {
       g = {
         row: { key, label: null, currency: c.currency, amount: 0, resourceCount: 0 },
-        micros: 0,
+        micros: 0n,
         resources: new Set(),
       };
       groups.set(id, g);
     }
-    g.micros += Math.round(c.cost * 1e6);
+    g.micros += toMicros(c.cost);
     // SQL uses max(label): keep the lexicographically largest non-null label.
     const label = labelOf(c, key, ctx, q.groupBy);
     if (label !== null && (g.row.label === null || label > g.row.label)) g.row.label = label;
     if (c.resourceId) g.resources.add(c.resourceId);
   }
-  return [...groups.values()]
-    .map(({ row, micros, resources }) => ({
-      ...row,
-      amount: micros / 1e6,
-      resourceCount: resources.size,
-    }))
-    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return (
+    [...groups.values()]
+      .map(({ row, micros, resources }) => ({
+        ...row,
+        amount: fromMicros(micros),
+        resourceCount: resources.size,
+      }))
+      // Same total order as the database function: key, then currency.
+      .sort((a, b) =>
+        a.key < b.key
+          ? -1
+          : a.key > b.key
+            ? 1
+            : a.currency < b.currency
+              ? -1
+              : a.currency > b.currency
+                ? 1
+                : 0,
+      )
+  );
 }

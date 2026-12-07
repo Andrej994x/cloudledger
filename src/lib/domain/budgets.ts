@@ -100,21 +100,43 @@ export const BUDGET_STATE_LABELS: Record<BudgetState, string> = {
  * budget's currency: actuals through the last billed day + trailing 7-day run rate × the
  * remaining days of the period. Returns nulls when the period has no billing data.
  */
+/**
+ * Spend in the budget period up to the last day whose cost is known (a confirmed zero counts,
+ * F-13), and a forecast that projects the run rate over the remaining days and over unknown
+ * days inside the period (never counted as zero, F-24). `spent` is null when no day of the
+ * period is known. `unknownDays` lets the UI say the figure is incomplete.
+ */
 export function budgetSpend(
-  series: readonly { date: string; amount: number }[],
+  series: readonly { date: string; amount: number | null }[],
   period: Budget["period"],
   today: string,
-): { start: string; end: string; spent: number | null; forecast: number | null } {
+): {
+  start: string;
+  end: string;
+  spent: number | null;
+  forecast: number | null;
+  unknownDays: number;
+} {
   const { start, end } = budgetPeriod(period, today);
   const inPeriod = series.filter((p) => p.date >= start && p.date <= today);
   let dataThrough: string | null = null;
   for (const p of inPeriod)
-    if (p.amount !== 0 && (!dataThrough || p.date > dataThrough)) dataThrough = p.date;
-  if (!dataThrough) return { start, end, spent: null, forecast: null };
-  const spent = inPeriod.filter((p) => p.date <= dataThrough!).reduce((s, p) => s + p.amount, 0);
+    if (p.amount != null && (!dataThrough || p.date > dataThrough)) dataThrough = p.date;
+  if (!dataThrough) return { start, end, spent: null, forecast: null, unknownDays: 0 };
+  const upTo = inPeriod.filter((p) => p.date <= dataThrough!);
+  const spent = upTo.reduce((s, p) => s + (p.amount ?? 0), 0);
+  const unknown = upTo.filter((p) => p.amount == null).length;
   const windowStart = addDays(dataThrough, -6);
-  const window = series.filter((p) => p.date >= windowStart && p.date <= dataThrough!);
-  const runRate = window.reduce((s, p) => s + p.amount, 0) / Math.max(window.length, 1);
+  const window = series.filter(
+    (p) => p.date >= windowStart && p.date <= dataThrough! && p.amount != null,
+  );
+  const runRate = window.reduce((s, p) => s + p.amount!, 0) / Math.max(window.length, 1);
   const remaining = Math.max(0, diffDays(end, dataThrough));
-  return { start, end, spent, forecast: spent + runRate * remaining };
+  return {
+    start,
+    end,
+    spent,
+    forecast: spent + runRate * (remaining + unknown),
+    unknownDays: unknown,
+  };
 }

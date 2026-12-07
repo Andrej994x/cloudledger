@@ -316,6 +316,9 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
         state: "Enabled",
         isSelected: true,
         lastSyncAt: lastSync(c.key),
+        // The synthetic cost history covers HISTORY_DAYS up to the last sync.
+        costHistoryFrom: dateAgo(HISTORY_DAYS),
+        costCompleteAt: lastSync(c.key),
       });
     }
     for (const p of c.projects) {

@@ -37,6 +37,8 @@ import {
   share,
   totalsByCurrency,
   type Anomaly,
+  costCoverage,
+  unknownDays,
 } from "@/lib/domain/costs";
 import {
   addDays,
@@ -53,7 +55,7 @@ import {
 } from "@/lib/domain/format";
 import { CATEGORY_LABELS } from "@/lib/domain/resource-types";
 import type { CostGroupBy, CostRow, ResourceCategory } from "@/lib/domain/types";
-import { useCostOverview } from "@/features/shared/insights";
+import { useCostCoverage, useCostOverview } from "@/features/shared/insights";
 import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
 
 const GROUPS: { value: CostGroupBy; label: string; clientOnly?: boolean }[] = [
@@ -96,6 +98,7 @@ export function CostsPage() {
   const daily = useRepoQuery(["costs", "daily", range, filters], (r) =>
     r.costSummary({ ...range, groupBy: "day", ...filters }),
   );
+  const coverage = useCostCoverage(clientId, filters.subscriptionId).data ?? null;
   const previous = useRepoQuery(["costs", "previous", range, filters], (r) => {
     const days = Math.round((Date.parse(range.to) - Date.parse(range.from)) / 86_400_000) + 1;
     return r.costSummary({
@@ -112,7 +115,10 @@ export function CostsPage() {
   const totals = totalsByCurrency(daily.data ?? []);
   const currencies = Object.keys(totals).sort((a, b) => totals[b]! - totals[a]!);
   const cur = currency && currencies.includes(currency) ? currency : currencies[0];
-  const series = cur ? denseDailySeries(daily.data ?? [], cur, range.from, range.to) : [];
+  // Unknown days are gaps, confirmed zero days are 0 (F-13, F-24).
+  const series =
+    cur && coverage ? denseDailySeries(daily.data ?? [], cur, range.from, range.to, coverage) : [];
+  const unknown = unknownDays(series);
   const prevTotal = (previous.data ?? []).find((r) => r.currency === cur)?.amount ?? null;
   const change = prevTotal ? ((totals[cur ?? ""] ?? 0) - prevTotal) / prevTotal : null;
 
@@ -311,7 +317,7 @@ export function CostsPage() {
           }
           hint={
             primary?.forecast
-              ? `Run rate ${formatCurrency(primary.forecast.dailyRunRate, primary.currency)}/day (7-day average)`
+              ? `Run rate ${formatCurrency(primary.forecast.dailyRunRate, primary.currency)}/day (7-day average)${primary.forecast.unknownDays ? `; ${primary.forecast.unknownDays} day(s) not reported yet are projected at it` : ""}`
               : undefined
           }
         />
@@ -324,7 +330,7 @@ export function CostsPage() {
           }
           hint={
             primary?.mom?.change != null
-              ? `${formatSignedPercent(primary.mom.change)} month to date vs. same days`
+              ? `${formatSignedPercent(primary.mom.change)} month to date vs. same days${primary.mom.incomplete ? " (some days not reported yet)" : ""}`
               : undefined
           }
         />
@@ -353,12 +359,12 @@ export function CostsPage() {
                 kind={series.length > 45 ? "area" : "bar"}
                 data={series.map((p) => ({
                   date: p.date,
-                  amount: Math.round(p.amount * 100) / 100,
+                  amount: p.amount == null ? null : Math.round(p.amount * 100) / 100,
                 }))}
                 series={[{ key: "amount", label: `Daily cost (${cur})` }]}
                 format={(v) => formatCurrency(v, cur)}
                 height={280}
-                summary={`Daily cost in ${cur} from ${range.from} to ${range.to}. Total ${formatCurrency(totals[cur] ?? 0, cur)}.`}
+                summary={`Daily cost in ${cur} from ${range.from} to ${range.to}. Total ${formatCurrency(totals[cur] ?? 0, cur)}.${unknown ? ` The cost of ${unknown} day(s) is not known yet.` : ""}`}
               />
             )}
           </CardContent>
@@ -448,14 +454,16 @@ function AnomaliesCard({
   const to = new Date().toISOString().slice(0, 10);
   const from = addDays(to, -44);
   const q = useRepoQuery(["costs", "anomalies", clientId, from], async (r) => {
-    const [daily, top] = await Promise.all([
+    const [daily, top, subscriptions] = await Promise.all([
       r.costSummary({ from, to, groupBy: "day", clientId }),
       r.costSummary({ from: addDays(to, -29), to, groupBy: "resource", clientId }),
+      r.listSubscriptions(clientId),
     ]);
+    const coverage = costCoverage(subscriptions);
     const found: (Anomaly & { resourceId?: string })[] = [];
     for (const c of new Set(daily.map((d) => d.currency))) {
       found.push(
-        ...detectAnomalies(denseDailySeries(daily, c, from, to), {
+        ...detectAnomalies(denseDailySeries(daily, c, from, to, coverage), {
           key: "total",
           label: "Total spend",
           currency: c,
@@ -470,7 +478,7 @@ function AnomaliesCard({
     const perResource = await Promise.all(
       candidates.map(async (t) => {
         const rows = await r.resourceDailyCosts(t.key, from, to);
-        return detectAnomalies(denseDailySeries(rows, t.currency, from, to), {
+        return detectAnomalies(denseDailySeries(rows, t.currency, from, to, coverage), {
           key: t.key,
           label: t.label,
           currency: t.currency,

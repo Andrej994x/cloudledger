@@ -128,6 +128,7 @@ function KpiRow({ clientId }: { clientId: string | null }) {
                   <TrendingDown aria-hidden className="size-3.5" />
                 )}
                 {formatSignedPercent(primary.mom.change)} vs. same days last month
+                {primary.mom.incomplete && " (some days not reported yet)"}
               </span>
             ) : primary?.dataThrough ? (
               `Billing data through ${primary.dataThrough}`
@@ -151,7 +152,11 @@ function KpiRow({ clientId }: { clientId: string | null }) {
               <span className="text-base text-muted-foreground">Not enough data</span>
             )
           }
-          hint="Estimate: month-to-date + 7-day run rate"
+          hint={
+            costs.overview.some((o) => o.unknownDays > 0)
+              ? "Estimate: month-to-date + 7-day run rate; days not reported yet are projected"
+              : "Estimate: month-to-date + 7-day run rate"
+          }
         />
       )}
       {can("security.view") && (
@@ -231,7 +236,10 @@ function CostTrendCard({ clientId }: { clientId: string | null }) {
             p.date <= current.dataThrough &&
             p.date >= addDays(current.dataThrough, -59),
         )
-        .map((p) => ({ date: p.date, amount: Math.round(p.amount * 100) / 100 })) ?? [],
+        .map((p) => ({
+          date: p.date,
+          amount: p.amount == null ? null : Math.round(p.amount * 100) / 100,
+        })) ?? [],
     [current],
   );
   return (

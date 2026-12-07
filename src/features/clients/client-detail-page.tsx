@@ -48,6 +48,7 @@ import {
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { denseDailySeries, totalsByCurrency } from "@/lib/domain/costs";
+import { useCostCoverage } from "@/features/shared/insights";
 import { addDays, todayISO } from "@/lib/domain/dates";
 import { formatCurrency, formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
 import type { Client, Project, Subscription } from "@/lib/domain/types";
@@ -199,6 +200,7 @@ function SpendCard({ clientId }: { clientId: string }) {
   const q = useRepoQuery(["costs", "client-daily", clientId, from, to], (r) =>
     r.costSummary({ from, to, groupBy: "day", clientId }),
   );
+  const coverage = useCostCoverage(clientId).data ?? null;
   const totals = totalsByCurrency(q.data ?? []);
   const currencies = Object.keys(totals).sort((a, b) => totals[b]! - totals[a]!);
   return (
@@ -210,7 +212,7 @@ function SpendCard({ clientId }: { clientId: string }) {
         </div>
       </CardHeader>
       <CardContent className="grid gap-6">
-        {q.isLoading ? (
+        {q.isLoading || !coverage ? (
           <LoadingBlock rows={4} />
         ) : currencies.length === 0 ? (
           <p className="text-sm text-muted-foreground">
@@ -225,7 +227,7 @@ function SpendCard({ clientId }: { clientId: string }) {
               <TimeSeriesChart
                 kind="bar"
                 height={180}
-                data={denseDailySeries(q.data ?? [], cur, from, to).map((p) => ({
+                data={denseDailySeries(q.data ?? [], cur, from, to, coverage).map((p) => ({
                   date: p.date,
                   amount: p.amount,
                 }))}

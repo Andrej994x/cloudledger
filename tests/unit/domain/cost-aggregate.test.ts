@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { summarizeCosts, type CostContext } from "@/lib/domain/cost-aggregate";
+import {
+  fromMicros,
+  summarizeCosts,
+  toMicros,
+  type CostContext,
+} from "@/lib/domain/cost-aggregate";
 import type { CostRecord } from "@/lib/domain/types";
 
 const ctx: CostContext = {
@@ -116,5 +121,41 @@ describe("summarizeCosts", () => {
     expect(rows.map((r) => r.key)).toEqual(["2026-10", "2026-11"]);
     const env = summarizeCosts([rec({})], ctx, { ...q, groupBy: "environment" });
     expect(env[0]).toMatchObject({ key: "e1", label: "Production" });
+  });
+
+  it("sums exactly, independent of record order (F-511)", () => {
+    const amounts = [10_000_000_000, 0.000001, -10_000_000_000];
+    const perms = [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0],
+    ];
+    for (const p of perms) {
+      const rows = summarizeCosts(
+        [
+          ...p.map((i) => rec({ cost: amounts[i]!, currency: "USD" })),
+          rec({ cost: 0.1, currency: "EUR" }),
+          rec({ cost: 0.2, currency: "EUR" }),
+        ],
+        ctx,
+        { ...q, groupBy: "total" },
+      );
+      expect(rows.map((r) => [r.currency, r.amount])).toEqual([
+        ["EUR", 0.3],
+        ["USD", 0.000001],
+      ]);
+    }
+  });
+
+  it("converts to and from exact micro-units", () => {
+    expect(toMicros(0.1)).toBe(100_000n);
+    expect(toMicros(-12.345678)).toBe(-12_345_678n);
+    expect(toMicros(-0.5)).toBe(-500_000n);
+    expect(toMicros(1_234_567.891234)).toBe(1_234_567_891_234n);
+    expect(fromMicros(-500_000n)).toBe(-0.5);
+    expect(fromMicros(toMicros(0.1) + toMicros(0.2))).toBe(0.3);
   });
 });

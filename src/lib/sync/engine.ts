@@ -20,7 +20,7 @@ import { readAll } from "@/lib/data/read-all";
 import { budgetSpend, evaluateBudget, newlyCrossed } from "@/lib/domain/budgets";
 import { classifyResource, sortRules } from "@/lib/domain/classification";
 import { compareSnapshots } from "@/lib/domain/config-diff";
-import { detectAnomalies, denseDailySeries } from "@/lib/domain/costs";
+import { costCoverage, detectAnomalies, denseDailySeries } from "@/lib/domain/costs";
 import { addDays, toISODate } from "@/lib/domain/dates";
 import { reportsHealth } from "@/lib/domain/health";
 import {
@@ -562,6 +562,32 @@ class SyncRun {
     what = "Read",
   ): Promise<T[]> {
     return readAll(what, page, (error) => must({ data: null, error }, what) as never);
+  }
+
+  /** Which days of a scope's cost are known, from its selected subscriptions (F-13, F-24). */
+  private async coverageOf(clientId: string | null, subscriptionId: string | null) {
+    const rows = await this.selectAll<
+      Pick<
+        Tables<"cloud_subscriptions">,
+        "id" | "is_selected" | "cost_history_from" | "cost_complete_at"
+      >
+    >((from, to) => {
+      let q = this.db
+        .from("cloud_subscriptions")
+        .select("id, is_selected, cost_history_from, cost_complete_at")
+        .eq("organization_id", this.job.organization_id);
+      if (clientId) q = q.eq("client_id", clientId);
+      return q.order("id").range(from, to);
+    }, "Loading cost coverage");
+    return costCoverage(
+      rows.map((s) => ({
+        id: s.id,
+        isSelected: s.is_selected,
+        costHistoryFrom: s.cost_history_from,
+        costCompleteAt: s.cost_complete_at,
+      })),
+      subscriptionId,
+    );
   }
 
   /** Every group of `cost_summary` (ordered by key and currency); an error fails the stage. */
@@ -2045,10 +2071,22 @@ class SyncRun {
         p_project: b.projectId ?? undefined,
         p_environment: b.environmentId ?? undefined,
       });
-      // Budgets are single-currency: other currencies are never converted or summed in.
-      const series = data
-        .filter((r) => r.currency === b.currency)
-        .map((r) => ({ date: r.key, amount: Number(r.amount) }));
+      // Budgets are single-currency: other currencies are never converted or summed in. The
+      // series is dense over the scope's cost coverage: a covered day without records is a
+      // confirmed zero (F-13), any other missing day is unknown, never zero (F-24).
+      const series = denseDailySeries(
+        data.map((r) => ({
+          key: r.key,
+          label: null,
+          currency: r.currency,
+          amount: Number(r.amount),
+          resourceCount: 0,
+        })),
+        b.currency,
+        from,
+        this.today,
+        await this.coverageOf(b.clientId, b.subscriptionId),
+      );
       const spend = budgetSpend(series, b.period, this.today);
       const status = evaluateBudget(b, spend.spent, spend.forecast);
       const { data: alerted } = await this.db
@@ -2107,7 +2145,13 @@ class SyncRun {
       const last = rows
         .filter((r) => r.currency === currency)
         .reduce((a, p) => (p.key > a ? p.key : a), "");
-      const series = denseDailySeries(rows, currency, addDays(last, -44), last);
+      const series = denseDailySeries(
+        rows,
+        currency,
+        addDays(last, -44),
+        last,
+        await this.coverageOf(this.job.client_id, null),
+      );
       const anomalies = detectAnomalies(series, { key: this.job.client_id, currency }).filter(
         (a) => a.date === last,
       );
