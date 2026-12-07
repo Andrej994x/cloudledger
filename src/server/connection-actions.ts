@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import type { ConnectionCheck } from "@/lib/cloud/providers/azure/probes";
 import { sealCredential } from "@/lib/encryption/vault";
 import { appUrl } from "@/lib/env/public";
 import { serverEnv } from "@/lib/env/server";
@@ -17,6 +18,7 @@ import {
   type ServicePrincipalInput,
 } from "@/lib/validation/connections";
 import { checkAzureAccess } from "@/server/azure-access";
+import { recordConnectionCheck } from "@/server/connection-check";
 import { CONSENT_COOKIE, consentCookieOptions, type ConsentState } from "@/server/azure-consent";
 import { pkcePair, randomToken, sha256Hex, signInUrl } from "@/server/azure-identity";
 
@@ -38,6 +40,8 @@ export type ConnectResult =
       connectionId: string;
       subscriptions: { subscriptionId: string; displayName: string; state: string | null }[];
       syncQueued: boolean;
+      /** Connect-time read-only result per capability (G-02); absent when not checked. */
+      capabilities?: ConnectionCheck;
     }
   | { ok: false; error: string; field?: string };
 
@@ -83,7 +87,7 @@ export async function connectServicePrincipal(
     return { ok: false, error: issue?.message ?? "Check the form", field: String(issue?.path[0]) };
   }
   const v = parsed.data;
-  const { supabase } = await authed("/app/connections/new");
+  const { supabase, user } = await authed("/app/connections/new");
   if (await rateLimited(supabase))
     return { ok: false, error: "Too many connection attempts. Try again in an hour." };
 
@@ -93,11 +97,10 @@ export async function connectServicePrincipal(
   if (allowed !== true)
     return { ok: false, error: "Choose a client you can manage.", field: "clientId" };
 
-  const access = await checkAzureAccess({
-    tenantId: v.tenantId,
-    clientId: v.applicationId,
-    clientSecret: v.clientSecret,
-  });
+  const access = await checkAzureAccess(
+    { tenantId: v.tenantId, clientId: v.applicationId, clientSecret: v.clientSecret },
+    { probe: true },
+  );
   if (!access.ok) {
     return {
       ok: false,
@@ -139,8 +142,15 @@ export async function connectServicePrincipal(
       return { ok: false, error: insertError(error.code) };
     return { ok: false, error: "The connection could not be saved. Nothing was saved." };
   }
+  await recordConnectionCheck(connectionId, user.id, access.capabilities);
   const syncQueued = await queueInitialSync(supabase, connectionId);
-  return { ok: true, connectionId, subscriptions: access.subscriptions, syncQueued };
+  return {
+    ok: true,
+    connectionId,
+    subscriptions: access.subscriptions,
+    syncQueued,
+    ...(access.capabilities ? { capabilities: access.capabilities } : {}),
+  };
 }
 
 async function manageable(supabase: UserDb, connectionId: string) {

@@ -98,6 +98,11 @@ export interface CapabilityStatus {
   checkedAt?: string;
   /** When this capability last completed with a complete result. */
   lastCompleteAt?: string;
+  /**
+   * `connection_check`: recorded by the read-only check when the connection was made (G-02),
+   * before any synchronization; a synchronization replaces it. Absent for sync results.
+   */
+  source?: "connection_check";
 }
 
 export type ConnectionStatus = "pending" | "active" | "degraded" | "error" | "disabled";
