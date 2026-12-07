@@ -71,7 +71,7 @@ async function main() {
     ownerId: userId,
     environments: environments ?? [],
   });
-  await insertDemoSeed(admin, rows, orgId);
+  await insertDemoSeed(admin, rows, orgId, userId);
   console.log(`Seeded demo workspace ${orgId}. Sign in at http://localhost:3000/login.`);
 }
 

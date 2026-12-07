@@ -477,14 +477,15 @@ describe("demo and real data isolation", () => {
       p_kind: "full",
     });
     expect(error?.message).toMatch(/Synthetic/);
-    const cred = await admin().rpc("store_connection_credential", {
+    // No credential can be stored for a synthetic connection, not even by its owner.
+    const cred = await demoOwner.client.rpc("replace_connection_credential", {
       p_connection_id: demo.connectionId,
       p_key_version: 1,
       p_iv: "x",
       p_auth_tag: "y",
       p_ciphertext: "z",
     });
-    expect(cred.error).not.toBeNull();
+    expect(cred.error?.code).toBe("42501");
     // A second demo workspace for the same user is refused.
     const again = await demoOwner.client.rpc("create_organization", {
       p_name: "Second demo",

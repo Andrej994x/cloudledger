@@ -1,0 +1,203 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * F-254 / F-255 regression tests: connection actions and demo provisioning report the real
+ * outcome of their database operations. The database itself is replaced by scripted fakes;
+ * the transactional behaviour is covered by tests/integration/credential-lifecycle.test.ts.
+ */
+
+type Result = { data: unknown; error: { code?: string; message?: string } | null };
+const ok = (data: unknown = null): Result => ({ data, error: null });
+const fail = (code = "XX000"): Result => ({ data: null, error: { code, message: "boom" } });
+
+/** A query-builder stand-in: every method chains, awaiting it yields `result`. */
+function chain(result: Result) {
+  const proxy: unknown = new Proxy(
+    {},
+    {
+      get(_t, prop) {
+        if (prop === "then")
+          return (resolve: (v: Result) => unknown, reject: (e: unknown) => unknown) =>
+            Promise.resolve(result).then(resolve, reject);
+        return () => proxy;
+      },
+    },
+  );
+  return proxy;
+}
+
+const userRpc = vi.fn<(name: string, args?: unknown) => Promise<Result>>();
+const userFrom = vi.fn<(table: string) => unknown>();
+const adminRpc = vi.fn<(name: string, args?: unknown) => Promise<Result>>();
+const adminFrom = vi.fn<(table: string) => unknown>();
+const createAdminClient = vi.fn(() => ({ rpc: adminRpc, from: adminFrom }));
+
+vi.mock("next/headers", () => ({ cookies: async () => ({ set: vi.fn() }) }));
+vi.mock("next/navigation", () => ({
+  redirect: (url: string) => {
+    throw new Error(`redirect ${url}`);
+  },
+}));
+vi.mock("@/lib/supabase/server", () => ({
+  createClient: async () => ({ rpc: userRpc, from: userFrom }),
+  getAuthenticatedUser: async () => ({ id: "00000000-0000-4000-8000-0000000000aa" }),
+}));
+vi.mock("@/lib/supabase/admin", () => ({ createAdminClient }));
+vi.mock("@/lib/env/server", () => ({ serverEnv: () => ({}) }));
+vi.mock("@/lib/env/public", () => ({ appUrl: () => "http://localhost:3000" }));
+vi.mock("@/lib/encryption/vault", () => ({
+  sealCredential: () => ({ keyVersion: 1, iv: "iv", authTag: "tag", ciphertext: "ct" }),
+}));
+vi.mock("@/server/azure-access", () => ({
+  checkAzureAccess: async () => ({
+    ok: true,
+    subscriptions: [{ subscriptionId: "s", displayName: "S", state: "Enabled" }],
+  }),
+}));
+vi.mock("@/lib/demo", () => ({ generateDemoDataset: () => ({}) }));
+vi.mock("@/lib/demo/seed", () => ({
+  buildDemoSeedRows: () => ({}),
+  insertDemoSeed: async (db: { rpc: typeof adminRpc }) => {
+    const { error } = await db.rpc("seed_demo_workspace");
+    if (error) throw new Error("seed failed");
+  },
+}));
+
+const CONN = "00000000-0000-4000-8000-0000000000c1";
+const spInput = {
+  clientId: "00000000-0000-4000-8000-0000000000b1",
+  displayName: "Production",
+  tenantId: "00000000-0000-4000-8000-0000000000d1",
+  applicationId: "00000000-0000-4000-8000-0000000000e1",
+  clientSecret: "TEST_ONLY_secret",
+};
+
+function scriptUserRpc(results: Record<string, Result>) {
+  userRpc.mockImplementation(async (name) => results[name] ?? ok());
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  userFrom.mockImplementation(() =>
+    chain(
+      ok({
+        id: CONN,
+        organization_id: "o",
+        client_id: "c",
+        auth_method: "service_principal",
+        external_tenant_id: "t",
+        application_id: "a",
+      }),
+    ),
+  );
+});
+
+describe("connection actions report the actual outcome (F-254)", () => {
+  it("connect succeeds only through the transactional RPC and never uses the admin client", async () => {
+    const { connectServicePrincipal } = await import("@/server/connection-actions");
+    scriptUserRpc({ check_rate_limit: ok(true), can_create_connection: ok(true) });
+    const res = await connectServicePrincipal(spInput);
+    expect(res).toMatchObject({ ok: true, syncQueued: true });
+    expect(userRpc.mock.calls.map((c) => c[0])).toContain("create_service_principal_connection");
+    expect(createAdminClient).not.toHaveBeenCalled();
+  });
+
+  it("connect reports that nothing was saved when the transaction fails", async () => {
+    const { connectServicePrincipal } = await import("@/server/connection-actions");
+    scriptUserRpc({
+      check_rate_limit: ok(true),
+      can_create_connection: ok(true),
+      create_service_principal_connection: fail(),
+    });
+    const res = await connectServicePrincipal(spInput);
+    expect(res).toMatchObject({ ok: false });
+    expect(res.ok === false && res.error).toMatch(/Nothing was saved/);
+  });
+
+  it("connect reports a permission change during validation as a permission error", async () => {
+    const { connectServicePrincipal } = await import("@/server/connection-actions");
+    scriptUserRpc({
+      check_rate_limit: ok(true),
+      can_create_connection: ok(true),
+      create_service_principal_connection: fail("42501"),
+    });
+    const res = await connectServicePrincipal(spInput);
+    expect(res).toMatchObject({ ok: false, field: "clientId" });
+  });
+
+  it("connect reports a failed initial sync request", async () => {
+    const { connectServicePrincipal } = await import("@/server/connection-actions");
+    scriptUserRpc({
+      check_rate_limit: ok(true),
+      can_create_connection: ok(true),
+      request_sync: fail(),
+    });
+    const res = await connectServicePrincipal(spInput);
+    expect(res).toMatchObject({ ok: true, syncQueued: false });
+  });
+
+  it("replacement failure says the previous credential is unchanged", async () => {
+    const { replaceConnectionSecret } = await import("@/server/connection-actions");
+    scriptUserRpc({
+      check_rate_limit: ok(true),
+      can_manage_connection: ok(true),
+      replace_connection_credential: fail(),
+    });
+    const res = await replaceConnectionSecret({ connectionId: CONN, clientSecret: "TEST_ONLY_x" });
+    expect(res.ok === false && res.error).toMatch(/previous credential is unchanged/);
+    expect(createAdminClient).not.toHaveBeenCalled();
+  });
+
+  it("revocation failure is reported, success only after the transaction committed", async () => {
+    const { revokeConnectionCredential } = await import("@/server/connection-actions");
+    scriptUserRpc({ revoke_connection_access: fail() });
+    expect(await revokeConnectionCredential(CONN)).toMatchObject({ ok: false });
+    scriptUserRpc({ revoke_connection_access: fail("42501") });
+    expect(await revokeConnectionCredential(CONN)).toEqual({
+      ok: false,
+      error: "You cannot change this connection.",
+    });
+    scriptUserRpc({ revoke_connection_access: ok() });
+    expect(await revokeConnectionCredential(CONN)).toEqual({ ok: true });
+    expect(createAdminClient).not.toHaveBeenCalled();
+  });
+});
+
+describe("demo provisioning never reports a clean failure it cannot verify (F-255)", () => {
+  function scriptDemo(seed: Result, cleanup: Result) {
+    userRpc.mockImplementation(async () => ok("00000000-0000-4000-8000-0000000000f1"));
+    adminRpc.mockImplementation(async () => seed);
+    adminFrom.mockImplementation((table: string) => {
+      if (table === "organization_members")
+        return chain(ok({ role: "owner", organizations: { id: "x", is_demo: true } }));
+      if (table === "environments") return chain(ok([]));
+      if (table === "organizations") return chain(cleanup);
+      throw new Error(`unexpected table ${table}`);
+    });
+  }
+
+  it("a seeding failure with verified cleanup reports a plain failure", async () => {
+    const { provisionDemoWorkspace } = await import("@/server/demo-workspace");
+    scriptDemo(fail(), ok([{ id: "x" }]));
+    await expect(provisionDemoWorkspace()).rejects.toThrow(
+      "The demo workspace could not be created.",
+    );
+  });
+
+  it.each([
+    ["an error", fail()],
+    ["zero rows", ok([])],
+  ])("a cleanup returning %s is surfaced, not hidden", async (_name, cleanup) => {
+    const { provisionDemoWorkspace } = await import("@/server/demo-workspace");
+    scriptDemo(fail(), cleanup);
+    await expect(provisionDemoWorkspace()).rejects.toThrow(/empty demo workspace was left behind/);
+  });
+
+  it("success returns the organization", async () => {
+    const { provisionDemoWorkspace } = await import("@/server/demo-workspace");
+    scriptDemo(ok(), ok([]));
+    await expect(provisionDemoWorkspace()).resolves.toEqual({
+      organizationId: "00000000-0000-4000-8000-0000000000f1",
+    });
+  });
+});

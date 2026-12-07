@@ -58,8 +58,9 @@ select is(
   (select count(*)::int from unnest(array[
       'public.claim_sync_job(text)', 'public.recover_stale_sync_jobs(integer)',
       'public.enqueue_scheduled_syncs()', 'public.apply_retention()',
-      'public.get_connection_credential(uuid)', 'public.store_connection_credential(uuid,integer,text,text,text,timestamptz)',
-      'public.revoke_connection_credential(uuid)', 'public.list_credentials_for_rotation(integer)',
+      'public.get_connection_credential(uuid)', 'public.list_credentials_for_rotation(integer)',
+      'public.rotate_connection_credential(uuid,bigint,integer,text,text,text)',
+      'public.seed_demo_workspace(uuid,uuid,jsonb)',
       'public.create_notification(uuid,uuid,text,text,text,text,text,text,text)']) f
     where has_function_privilege('authenticated', f, 'execute') or has_function_privilege('anon', f, 'execute')),
   0,

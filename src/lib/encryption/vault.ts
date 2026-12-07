@@ -12,9 +12,11 @@ import {
 } from "./cipher";
 
 /**
- * Credential vault: encrypts provider secrets with the configured key and stores them in
- * `private.cloud_credentials` through service-role-only RPCs. Callers MUST have verified that
- * the current user may manage the connection (or be the sync worker) before calling.
+ * Credential vault: encrypts provider secrets with the configured key. Sealed envelopes are
+ * written by database functions that the signed-in user calls with their own session
+ * (`create_service_principal_connection`, `replace_connection_credential`), so the caller's
+ * permission is checked in the same transaction as the write. Reading (sync worker) and key
+ * rotation use service-role-only functions.
  *
  * Plaintext secrets exist only in memory for the duration of a request or sync job.
  */
@@ -50,23 +52,6 @@ export function openCredential(connectionId: string, record: EncryptedSecret): C
   return parsed.data;
 }
 
-export async function storeCredential(
-  connectionId: string,
-  payload: CredentialPayload,
-  expiresAt: string | null = null,
-): Promise<void> {
-  const sealed = sealCredential(connectionId, payload);
-  const { error } = await createAdminClient().rpc("store_connection_credential", {
-    p_connection_id: connectionId,
-    p_key_version: sealed.keyVersion,
-    p_iv: sealed.iv,
-    p_auth_tag: sealed.authTag,
-    p_ciphertext: sealed.ciphertext,
-    p_expires_at: expiresAt ?? undefined,
-  });
-  if (error) throw new Error("The credential could not be stored");
-}
-
 /** Returns the decrypted credential, or null when none is stored (or it was revoked). */
 export async function loadCredential(connectionId: string): Promise<CredentialPayload | null> {
   const { data, error } = await createAdminClient().rpc("get_connection_credential", {
@@ -83,18 +68,19 @@ export async function loadCredential(connectionId: string): Promise<CredentialPa
   });
 }
 
-export async function revokeCredential(connectionId: string): Promise<void> {
-  const { error } = await createAdminClient().rpc("revoke_connection_credential", {
-    p_connection_id: connectionId,
-  });
-  if (error) throw new Error("The credential could not be revoked");
-}
-
 /**
  * Re-encrypts every credential stored with an older key version. Run after adding a new key
  * and switching CREDENTIAL_ENCRYPTION_KEY_VERSION (`pnpm credentials:rotate`).
+ *
+ * Each write is a compare-and-swap on the credential revision that was listed: a credential
+ * replaced, rotated or revoked meanwhile is skipped (never overwritten or re-created) and
+ * picked up by the next run if it still uses an old key. Expiry metadata is never touched.
  */
-export async function rotateCredentials(): Promise<{ rotated: number; failed: number }> {
+export async function rotateCredentials(): Promise<{
+  rotated: number;
+  skipped: number;
+  failed: number;
+}> {
   const db = createAdminClient();
   const current = currentKey();
   const { data, error } = await db.rpc("list_credentials_for_rotation", {
@@ -102,6 +88,7 @@ export async function rotateCredentials(): Promise<{ rotated: number; failed: nu
   });
   if (error) throw new Error("Could not list credentials for rotation");
   let rotated = 0;
+  let skipped = 0;
   let failed = 0;
   for (const row of data ?? []) {
     try {
@@ -117,24 +104,20 @@ export async function rotateCredentials(): Promise<{ rotated: number; failed: nu
         credentialAad(row.connection_id),
       );
       if (!next) continue;
-      const { data: conn } = await db
-        .from("cloud_connections")
-        .select("credential_expires_at")
-        .eq("id", row.connection_id)
-        .single();
-      const { error: e } = await db.rpc("store_connection_credential", {
+      const { data: swapped, error: e } = await db.rpc("rotate_connection_credential", {
         p_connection_id: row.connection_id,
+        p_expected_revision: row.revision,
         p_key_version: next.keyVersion,
         p_iv: next.iv,
         p_auth_tag: next.authTag,
         p_ciphertext: next.ciphertext,
-        p_expires_at: conn?.credential_expires_at ?? undefined,
       });
       if (e) failed++;
-      else rotated++;
+      else if (swapped === true) rotated++;
+      else skipped++;
     } catch {
       failed++;
     }
   }
-  return { rotated, failed };
+  return { rotated, skipped, failed };
 }

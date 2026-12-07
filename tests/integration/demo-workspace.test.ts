@@ -41,7 +41,7 @@ beforeAll(async () => {
     ownerId: owner.id,
     environments: envs,
   });
-  await insertDemoSeed(admin(), rows, orgId);
+  await insertDemoSeed(admin(), rows, orgId, owner.id);
   live = new LiveRepository(owner.client, orgId, owner.id);
   demo = new DemoRepository(data, memoryOverlayStore());
 }, 120_000);

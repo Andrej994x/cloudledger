@@ -76,11 +76,24 @@ export async function provisionDemoWorkspace(): Promise<{ organizationId: string
       ownerId: user.id,
       environments: environments ?? [],
     });
-    await insertDemoSeed(db, rows, orgId);
-  } catch (cause) {
-    // Never leave a half-seeded workspace behind.
-    await db.from("organizations").delete().eq("id", orgId).eq("is_demo", true);
-    console.error("[demo-workspace] seeding failed", cause instanceof Error ? cause.message : "");
+    // One transaction: the synthetic estate is written completely or not at all.
+    await insertDemoSeed(db, rows, orgId, user.id);
+  } catch {
+    // Nothing of the estate was written; remove the empty organization as well and verify
+    // that it is really gone before reporting a clean failure.
+    const { data: removed, error: cleanupError } = await db
+      .from("organizations")
+      .delete()
+      .eq("id", orgId)
+      .eq("is_demo", true)
+      .select("id");
+    console.error("[demo-workspace] seeding failed; the transaction was rolled back");
+    if (cleanupError || removed?.length !== 1) {
+      console.error("[demo-workspace] removing the empty demo organization failed");
+      throw new DemoWorkspaceError(
+        "The demo workspace could not be filled with sample data. An empty demo workspace was left behind; reset it to try again.",
+      );
+    }
     throw new DemoWorkspaceError("The demo workspace could not be created.");
   }
   return { organizationId: orgId };

@@ -1,0 +1,43 @@
+BEGIN
+CREATE FUNCTION
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+                              set_config                               
+-----------------------------------------------------------------------
+ {"sub":"00000000-0000-4000-8000-0000000d2002","role":"authenticated"}
+(1 row)
+
+         step         | allowed 
+----------------------+---------
+ check before removal | t
+(1 row)
+
+DELETE 1
+        step         | allowed 
+---------------------+---------
+ check after removal | f
+(1 row)
+
+ prefix_store_connection_credential 
+------------------------------------
+ 
+(1 row)
+
+      step      |  ciphertext  
+----------------+--------------
+ pre-fix result | STALE-PREFIX
+(1 row)
+
+UPDATE 1
+psql:docs/remediation/evidence/v-db-2/f242-check-to-use.sql:61: NOTICE:  fixed: write REJECTED (42501)
+DO
+     step     | ciphertext 
+--------------+------------
+ fixed result | ORIGINAL
+(1 row)
+
+ROLLBACK
