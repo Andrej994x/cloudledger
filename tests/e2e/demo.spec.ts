@@ -141,8 +141,12 @@ test("the scope narrows to a subscription, project or environment and persists (
   await page.getByRole("option", { name: "Production", exact: true }).click();
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("scope-label")).toContainText("Environment: Production");
-  // Every listed resource is in the production environment.
-  const envCells = page.locator("tbody tr td:nth-child(4)");
+  // Every listed resource is in the production environment. The column is found by its
+  // header: selecting a client hides the Client column, so positions shift.
+  const headers = (await page.locator("thead th").allInnerTexts()).map((h) => h.trim());
+  const envColumn = headers.indexOf("Environment") + 1;
+  expect(envColumn).toBeGreaterThan(0);
+  const envCells = page.locator(`tbody tr td:nth-child(${envColumn})`);
   await expect(envCells.first()).toHaveText("Production");
   for (const text of await envCells.allInnerTexts()) expect(text.trim()).toBe("Production");
 
