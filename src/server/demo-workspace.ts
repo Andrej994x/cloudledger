@@ -81,14 +81,20 @@ export async function provisionDemoWorkspace(): Promise<{ organizationId: string
   } catch {
     // Nothing of the estate was written; remove the empty organization as well and verify
     // that it is really gone before reporting a clean failure.
-    const { data: removed, error: cleanupError } = await db
+    // A rejected cleanup is treated like a failed one: its exception (which may carry
+    // database text) never escapes or reaches a log (F-240).
+    const cleanup = await db
       .from("organizations")
       .delete()
       .eq("id", orgId)
       .eq("is_demo", true)
-      .select("id");
+      .select("id")
+      .then(
+        (r) => r,
+        () => ({ data: null, error: { code: "unknown" } }),
+      );
     console.error("[demo-workspace] seeding failed; the transaction was rolled back");
-    if (cleanupError || removed?.length !== 1) {
+    if (cleanup.error || cleanup.data?.length !== 1) {
       console.error("[demo-workspace] removing the empty demo organization failed");
       throw new DemoWorkspaceError(
         "The demo workspace could not be filled with sample data. An empty demo workspace was left behind; reset it to try again.",

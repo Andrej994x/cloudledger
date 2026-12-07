@@ -1,8 +1,17 @@
 /**
- * CSV export with spreadsheet formula-injection protection (CWE-1236).
- * Any cell that a spreadsheet could interpret as a formula is prefixed with a single quote.
+ * CSV export with spreadsheet formula-injection protection (CWE-1236, OWASP "CSV Injection").
+ * Any text cell that a spreadsheet could interpret as a formula is prefixed with a single
+ * quote. That covers:
+ * - a leading tab, carriage return or line feed (F-241);
+ * - the formula triggers = + - @ and their full-width and small-form variants
+ *   (U+FF1D U+FF0B U+FF0D U+FF20, U+FE66 U+FE62 U+FE63 U+FE6B), which some locales and input
+ *   methods accept as formula input (F-241) — as the first character or after leading
+ *   whitespace, because some applications trim it on import.
+ * Numbers are written as numbers (a negative amount is a value, not a formula).
  */
-const FORMULA_PREFIX = /^[=+\-@\t\r]/;
+const FORMULA_TRIGGERS = "=+\\-@\uFF1D\uFF0B\uFF0D\uFF20\uFE66\uFE62\uFE63\uFE6B";
+const LEADING_SPACE = "\\s\u00A0\u3000";
+const FORMULA_PREFIX = new RegExp(`^(?:[\\t\\r\\n]|[${LEADING_SPACE}]*[${FORMULA_TRIGGERS}])`, "u");
 
 export function sanitizeCsvCell(value: unknown): string {
   if (value == null) return "";

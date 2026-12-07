@@ -9,7 +9,7 @@ const AUTH_PAGES = ["/login", "/signup", "/forgot-password"];
 
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
-  const { response, userId } = await updateSession(request);
+  const { response, userId, withSession } = await updateSession(request);
 
   if (pathname === "/app" || pathname.startsWith("/app/") || pathname.startsWith("/onboarding")) {
     if (!userId) {
@@ -17,14 +17,14 @@ export async function proxy(request: NextRequest) {
       url.pathname = "/login";
       url.search = "";
       url.searchParams.set("next", `${pathname}${search}`);
-      return NextResponse.redirect(url);
+      return withSession(NextResponse.redirect(url));
     }
   }
   if (userId && AUTH_PAGES.includes(pathname)) {
     const url = request.nextUrl.clone();
     url.pathname = "/app";
     url.search = "";
-    return NextResponse.redirect(url);
+    return withSession(NextResponse.redirect(url));
   }
   return response;
 }

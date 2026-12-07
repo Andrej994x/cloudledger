@@ -323,8 +323,8 @@ describe("sync engine", () => {
   });
 
   it("degrades gracefully when a capability lacks permission", async () => {
-    reader.failAdvisor = new AzureApiError(403, "AuthorizationFailed", "No access to Advisor");
-    reader.failCosts = new AzureApiError(403, "AuthorizationFailed", "No Cost Management Reader");
+    reader.failAdvisor = new AzureApiError(403, "AuthorizationFailed");
+    reader.failCosts = new AzureApiError(403, "AuthorizationFailed");
     const { outcome } = await sync();
     reader.failAdvisor = null;
     reader.failCosts = null;

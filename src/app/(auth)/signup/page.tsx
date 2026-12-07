@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { AuthCard } from "@/components/layout/auth-card";
+import { NoScriptNotice } from "@/components/shared/credential-form";
 import { SignupForm } from "@/features/auth/auth-forms";
 
 export const metadata: Metadata = {
@@ -16,7 +17,10 @@ export default function SignupPage() {
       title="Create your account"
       description="Start with a demo workspace or connect your first Azure tenant."
     >
-      <Suspense>
+      {/* Rendered client-side (search params); the fallback explains the no-JavaScript case. */}
+      <Suspense
+        fallback={<NoScriptNotice message="JavaScript is required to create an account." />}
+      >
         <SignupForm />
       </Suspense>
     </AuthCard>

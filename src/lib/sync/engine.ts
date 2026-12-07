@@ -9,6 +9,7 @@ import {
 } from "@/lib/cloud/normalization/azure";
 import { RG_QUERIES, type AzureReader } from "@/lib/cloud/providers/azure/client";
 import { AzureApiError } from "@/lib/cloud/providers/azure/transport";
+import { safeDbCode } from "@/lib/errors/safe";
 import * as m from "@/lib/data/mappers";
 import { budgetSpend, evaluateBudget, newlyCrossed } from "@/lib/domain/budgets";
 import { classifyResource, sortRules } from "@/lib/domain/classification";
@@ -152,7 +153,8 @@ function must<T>(
 ): NonNullable<T> {
   const fence = fenceErrorFromDb(res.error);
   if (fence) throw fence;
-  if (res.error) throw new StageError(`${what}: ${res.error.message}`);
+  // Database error text can contain row values; only the error code is kept (F-240).
+  if (res.error) throw new StageError(`${what} failed (database error ${safeDbCode(res.error)})`);
   return res.data as NonNullable<T>;
 }
 

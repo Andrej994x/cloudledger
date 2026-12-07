@@ -35,7 +35,21 @@ describe("runMaintenance", () => {
     expect(
       (db as unknown as { rpc: { mock: { calls: string[][] } } }).rpc.mock.calls.map((c) => c[0]),
     ).toEqual(["recover_stale_sync_jobs", "enqueue_scheduled_syncs", "apply_retention"]);
-    expect(log).toHaveBeenCalledWith("enqueue_scheduled_syncs failed: boom");
+    expect(log).toHaveBeenCalledWith("enqueue_scheduled_syncs failed (unknown)");
     expect(log).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs database failures by code only (F-240)", async () => {
+    const log = vi.fn();
+    await runMaintenance(
+      fakeDb(async () => ({
+        data: null,
+        error: { message: "TEST_ONLY_CANARY detail", code: "XX000" } as never,
+      })),
+      log,
+    );
+    const text = log.mock.calls.flat().join(" ");
+    expect(text).not.toContain("TEST_ONLY_CANARY");
+    expect(text).toContain("apply_retention failed (XX000)");
   });
 });
