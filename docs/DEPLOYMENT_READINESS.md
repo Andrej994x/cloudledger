@@ -68,5 +68,10 @@ a checklist, not a deployment guide for a specific host.
 ## Public demo hosting
 
 The public demo needs no backend at all: it is part of the same Next.js build and runs in the
-visitor's browser. It can be hosted with the rest of the site at no per-visitor cost; no
-demo account or key is required.
+visitor's browser, so a visitor causes no Supabase query, no worker job and no Azure call, and
+no demo account or key is required (F-375). It is **not** free to serve: every visit still
+loads the site's pages and assets from the host, which counts against the hosting plan's
+bandwidth, request and function limits and may be billed beyond them. The marginal cost per
+visitor depends on the chosen host, plan and traffic; check the provider's current usage
+limits (for example [Vercel's plan limits](https://vercel.com/docs/limits)) before relying on a
+free tier. No load or cost test has been run against a deployment.
