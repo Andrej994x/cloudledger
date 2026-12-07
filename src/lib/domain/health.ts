@@ -26,28 +26,14 @@ export const METRIC_CAPABLE_TYPES = new Set([
   "microsoft.network/loadbalancers",
 ]);
 
-/** Resource types for which Azure Resource Health reports an availability state. */
-export const HEALTH_REPORTING_TYPES = new Set([
-  "microsoft.compute/virtualmachines",
-  "microsoft.web/sites",
-  "microsoft.web/serverfarms",
-  "microsoft.sql/servers/databases",
-  "microsoft.storage/storageaccounts",
-  "microsoft.keyvault/vaults",
-  "microsoft.network/loadbalancers",
-  "microsoft.network/applicationgateways",
-  "microsoft.network/publicipaddresses",
-  "microsoft.containerservice/managedclusters",
-  "microsoft.containerregistry/registries",
-  "microsoft.cache/redis",
-  "microsoft.dbforpostgresql/flexibleservers",
-  "microsoft.dbformysql/flexibleservers",
-  "microsoft.servicebus/namespaces",
-  "microsoft.eventhub/namespaces",
-  "microsoft.operationalinsights/workspaces",
-  "microsoft.insights/components",
-  "microsoft.documentdb/databaseaccounts",
-]);
+/**
+ * Resource types whose availability CloudLedger reads. The source is the Resource Graph
+ * `HealthResources` table, which Microsoft lists as "Resource Health (only virtual machines)"
+ * (https://learn.microsoft.com/en-us/azure/service-health/azure-resource-graph-overview,
+ * checked 2026-12-07). Other types are shown as not reported instead of carrying a health
+ * state that no source refreshes (F-12 addendum).
+ */
+export const HEALTH_REPORTING_TYPES = new Set(["microsoft.compute/virtualmachines"]);
 
 export function reportsHealth(providerType: string): boolean {
   return HEALTH_REPORTING_TYPES.has(providerType.toLowerCase());

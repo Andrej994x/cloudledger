@@ -5,6 +5,7 @@ import {
   Ban,
   Cable,
   CheckCircle2,
+  CircleDashed,
   CircleHelp,
   KeyRound,
   Plus,
@@ -56,7 +57,8 @@ export const CAPABILITY_LABELS: Record<Capability, string> = {
   costs: "Costs (Cost Management)",
   metrics: "Metrics (Azure Monitor)",
   advisor: "Recommendations (Advisor)",
-  security: "Security (Defender for Cloud)",
+  security: "Security configuration rules (CloudLedger)",
+  defender: "Microsoft Defender for Cloud",
   activity: "Activity Log",
   resource_health: "Resource Health",
   service_health: "Service Health",
@@ -64,6 +66,7 @@ export const CAPABILITY_LABELS: Record<Capability, string> = {
 
 const CAPABILITY_STATE: Record<CapabilityState, [string, LucideIcon, string]> = {
   available: ["Available", CheckCircle2, "text-success"],
+  partial: ["Incomplete", CircleDashed, "text-warning"],
   missing_permission: ["Missing permission", KeyRound, "text-warning"],
   unsupported: ["Not available for this tenant", Ban, "text-muted-foreground"],
   error: ["Error", XCircle, "text-danger"],
@@ -152,6 +155,7 @@ export function ConnectionsPage() {
             const active = job && (job.status === "queued" || job.status === "running");
             const caps = CAPABILITIES.map((k) => c.capabilities[k]?.status ?? "unknown");
             const ok = caps.filter((s) => s === "available").length;
+            const incomplete = caps.filter((s) => s === "partial").length;
             return (
               <Card key={c.id} className="p-5">
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -187,6 +191,7 @@ export function ConnectionsPage() {
                     <dt className="text-muted-foreground">Capabilities</dt>
                     <dd className="font-medium">
                       {ok} of {CAPABILITIES.length} available
+                      {incomplete > 0 && `, ${incomplete} incomplete`}
                     </dd>
                   </div>
                   <div>
@@ -390,6 +395,14 @@ function ConnectionDetail({
                       <span className="text-muted-foreground">· {label}</span>
                     </p>
                     {cap?.message && <p className="text-xs text-muted-foreground">{cap.message}</p>}
+                    {cap && cap.status !== "available" && cap.status !== "unknown" && (
+                      <p className="text-xs text-muted-foreground">
+                        Last complete result:{" "}
+                        {cap.lastCompleteAt
+                          ? formatDate(cap.lastCompleteAt, { time: true })
+                          : "never"}
+                      </p>
+                    )}
                     {run && (
                       <p className="text-xs text-muted-foreground">
                         Last run: {run.status}

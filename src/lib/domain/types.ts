@@ -83,17 +83,21 @@ export const CAPABILITIES = [
   "metrics",
   "advisor",
   "security",
+  "defender",
   "activity",
   "resource_health",
   "service_health",
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
+/** `partial`: the capability ran but its result is known to be incomplete (B2-W1). */
 export type CapabilityState =
-  "available" | "missing_permission" | "unsupported" | "error" | "unknown";
+  "available" | "partial" | "missing_permission" | "unsupported" | "error" | "unknown";
 export interface CapabilityStatus {
   status: CapabilityState;
   message?: string;
   checkedAt?: string;
+  /** When this capability last completed with a complete result. */
+  lastCompleteAt?: string;
 }
 
 export type ConnectionStatus = "pending" | "active" | "degraded" | "error" | "disabled";
@@ -425,7 +429,7 @@ export interface SyncJob {
   capabilityResults: Partial<
     Record<
       Capability,
-      { status: "succeeded" | "skipped" | "failed"; message?: string; count?: number }
+      { status: "succeeded" | "partial" | "skipped" | "failed"; message?: string; count?: number }
     >
   >;
   stats: Record<string, number>;

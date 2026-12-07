@@ -7,7 +7,7 @@ import {
   type AzureReader,
   type AzureSubscription,
   type CostQueryRow,
-  type MetricSeriesPoint,
+  type MetricSeries,
 } from "@/lib/cloud/providers/azure/client";
 import { AzureApiError } from "@/lib/cloud/providers/azure/transport";
 import { demoEstate } from "@/lib/demo/estate";
@@ -38,7 +38,17 @@ class FakeReader implements AzureReader {
   costs: CostQueryRow[] = [];
   failAdvisor: AzureApiError | null = null;
   failCosts: AzureApiError | null = null;
-  health: Record<string, unknown>[] = [];
+  /** null: every VM of the estate reports "Available" (Resource Health covers VMs). */
+  health: Record<string, unknown>[] | null = null;
+
+  vmAvailability(): Record<string, unknown>[] {
+    return this.docs
+      .filter((d) => d.type.toLowerCase() === "microsoft.compute/virtualmachines")
+      .map((d) => ({
+        id: `${d.id}/providers/Microsoft.ResourceHealth/availabilityStatuses/current`,
+        properties: { availabilityState: "Available" },
+      }));
+  }
 
   async listSubscriptions(): Promise<AzureSubscription[]> {
     this.requestCount++;
@@ -57,7 +67,8 @@ class FakeReader implements AzureReader {
       subs.some((s) => id.toLowerCase().startsWith(`/subscriptions/${s.toLowerCase()}/`));
     let rows: unknown[] = [];
     if (query === RG_QUERIES.resources) rows = this.docs.filter((d) => inSubs(d.id));
-    else if (query === RG_QUERIES.health) rows = this.health;
+    else if (query === RG_QUERIES.health)
+      rows = this.health ?? this.vmAvailability().filter((r) => inSubs(String(r.id)));
     else if (query === RG_QUERIES.defender)
       rows = [
         {
@@ -89,7 +100,7 @@ class FakeReader implements AzureReader {
         },
       ];
     }
-    return { rows: rows as T[], truncated: false };
+    return { rows: rows as T[], complete: true };
   }
 
   async dailyCosts(subscriptionId: string, from: string, to: string): Promise<CostQueryRow[]> {
@@ -105,27 +116,46 @@ class FakeReader implements AzureReader {
     );
   }
 
-  async activityLog(): Promise<ActivityEvent[]> {
+  async resourceGroupResourceIds(_sub: string, rg: string) {
     this.requestCount++;
-    return [
-      {
-        eventDataId: "evt-1",
-        operationName: "Microsoft.Compute/virtualMachines/write",
-        status: "Succeeded",
-        caller: "engineer@example.test",
-        level: "Informational",
-        category: "Administrative",
-        resourceId: this.docs[0]!.id,
-        eventTimestamp: new Date().toISOString(),
-      },
-    ];
+    // ARM's view: the documents currently in the estate.
+    return new Set(
+      this.docs
+        .filter((d) => (d.resourceGroup ?? "").toLowerCase() === rg.toLowerCase())
+        .map((d) => d.id.toLowerCase()),
+    );
+  }
+
+  async activityLog(): Promise<{ rows: ActivityEvent[]; complete: boolean }> {
+    this.requestCount++;
+    return {
+      complete: true,
+      rows: [
+        {
+          eventDataId: "evt-1",
+          operationName: "Microsoft.Compute/virtualMachines/write",
+          status: "Succeeded",
+          caller: "engineer@example.test",
+          level: "Informational",
+          category: "Administrative",
+          resourceId: this.docs[0]!.id,
+          eventTimestamp: new Date().toISOString(),
+        },
+      ],
+    };
   }
 
   async metrics(_id: string, names: readonly string[], opts: { from: string; interval: string }) {
     this.requestCount++;
-    const out = new Map<string, MetricSeriesPoint[]>();
-    if (opts.interval !== "P1D") return out;
-    for (const n of names) out.set(n, [{ timeStamp: `${addDays(TODAY, -1)}T00:00:00Z`, value: 3 }]);
+    const out = new Map<string, MetricSeries>();
+    for (const n of names)
+      out.set(n, {
+        errorCode: null,
+        points:
+          opts.interval === "P1D"
+            ? [{ timeStamp: `${addDays(TODAY, -1)}T00:00:00Z`, value: 3 }]
+            : [],
+      });
     return out;
   }
 }

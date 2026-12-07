@@ -81,6 +81,39 @@ export function assertReadOnly(method: string, url: URL): void {
 
 export type TokenProvider = () => Promise<string>;
 
+/** Why a provider read could not be shown to be complete (F-12, F-150, F-256, F-02). */
+export type IncompleteReason =
+  "page_limit" | "repeated_token" | "result_truncated" | "row_limit" | "malformed";
+
+const INCOMPLETE_TEXT: Record<IncompleteReason, string> = {
+  page_limit: "the page limit was reached with more results outstanding",
+  repeated_token: "Azure repeated a continuation token",
+  result_truncated: "Azure reported a truncated result",
+  row_limit: "the row limit was reached",
+  malformed: "the response did not have the documented shape",
+};
+
+/**
+ * A read whose result is known to be incomplete. Callers must never treat what was read as a
+ * complete snapshot (no deletion, resolution or pruning may be inferred from it).
+ */
+export class IncompleteResultError extends Error {
+  constructor(
+    readonly reason: IncompleteReason,
+    readonly operation: string,
+  ) {
+    super(`Azure ${operation} result is incomplete: ${INCOMPLETE_TEXT[reason]}`);
+    this.name = "IncompleteResultError";
+  }
+}
+
+export function incompleteText(reason: IncompleteReason): string {
+  return INCOMPLETE_TEXT[reason];
+}
+
+/** Default bound for `nextLink` pagination (pages per listing). */
+export const DEFAULT_MAX_PAGES = 1000;
+
 export interface TransportOptions {
   fetch?: typeof fetch;
   maxRetries?: number;
@@ -151,14 +184,26 @@ export class ArmTransport {
     }
   }
 
-  /** Follows `nextLink` pagination (GET) and yields each page's `value` array. */
-  async *pages<T>(url: URL): AsyncGenerator<T[]> {
+  /**
+   * Follows `nextLink` pagination (GET) and yields each page's `value` array. Ends normally
+   * only when Azure returned no `nextLink`. A repeated link, or more than `maxPages` pages,
+   * throws IncompleteResultError after the pages read so far were yielded (F-150, F-256).
+   */
+  async *pages<T>(url: URL, operation: string, maxPages = DEFAULT_MAX_PAGES): AsyncGenerator<T[]> {
     let next: URL | null = url;
-    let guard = 0;
-    while (next && guard++ < 1000) {
-      const page: { value?: T[]; nextLink?: string | null } = await this.request("GET", next);
-      yield page.value ?? [];
-      next = page.nextLink ? ArmTransport.url(page.nextLink) : null;
+    const seen = new Set<string>();
+    for (let page = 0; next; page++) {
+      if (page >= maxPages) throw new IncompleteResultError("page_limit", operation);
+      const key = next.toString();
+      if (seen.has(key)) throw new IncompleteResultError("repeated_token", operation);
+      seen.add(key);
+      const body: { value?: unknown; nextLink?: unknown } | null = await this.request("GET", next);
+      if (!body || (body.value !== undefined && !Array.isArray(body.value)))
+        throw new IncompleteResultError("malformed", operation);
+      yield (body.value ?? []) as T[];
+      if (body.nextLink != null && typeof body.nextLink !== "string")
+        throw new IncompleteResultError("malformed", operation);
+      next = body.nextLink ? ArmTransport.url(body.nextLink) : null;
     }
   }
 }

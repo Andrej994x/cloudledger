@@ -4,6 +4,7 @@ import {
   ArmTransport,
   assertReadOnly,
   AzureApiError,
+  IncompleteResultError,
   ReadOnlyViolationError,
 } from "@/lib/cloud/providers/azure/transport";
 
@@ -62,7 +63,8 @@ describe("read-only enforcement", () => {
     const pages: unknown[] = [];
     await expect(
       (async () => {
-        for await (const p of t.pages(ArmTransport.url("/subscriptions"))) pages.push(p);
+        for await (const p of t.pages(ArmTransport.url("/subscriptions"), "subscription list"))
+          pages.push(p);
       })(),
     ).rejects.toThrow(ReadOnlyViolationError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -126,7 +128,7 @@ describe("AzureReadClient", () => {
         : json({ data: [{ id: "a" }], $skipToken: "tok" });
     });
     const res = await new AzureReadClient(t).resourceGraph("resources", [SUB]);
-    expect(res).toEqual({ rows: [{ id: "a" }, { id: "b" }], truncated: false });
+    expect(res).toEqual({ rows: [{ id: "a" }, { id: "b" }], complete: true });
     expect(bodies).toHaveLength(2);
     expect(bodies[0]).toMatchObject({ subscriptions: [SUB], query: "resources" });
   });
@@ -159,7 +161,186 @@ describe("AzureReadClient", () => {
         aggregation: "Average",
       },
     );
-    expect(res.get("Percentage CPU")).toEqual([{ timeStamp: "2026-12-01T00:00:00Z", value: 12.5 }]);
+    expect(res.get("Percentage CPU")).toEqual({
+      points: [{ timeStamp: "2026-12-01T00:00:00Z", value: 12.5 }],
+      errorCode: null,
+    });
+  });
+});
+
+/**
+ * B2-W1 (F-12, F-150, F-256, F-186, F-02): provider reads report incompleteness explicitly
+ * instead of returning a complete-looking result.
+ */
+describe("read completeness", () => {
+  const graph = (pages: (o: Record<string, unknown>) => Record<string, unknown>) => {
+    const bodies: Record<string, unknown>[] = [];
+    const { t } = transport((_url, init) => {
+      const body = JSON.parse(String(init.body)) as { options: Record<string, unknown> };
+      bodies.push(body.options);
+      return json(pages(body.options));
+    });
+    return { client: new AzureReadClient(t), bodies };
+  };
+
+  it("flags resultTruncated without a skip token (F-12)", async () => {
+    for (const flag of [true, "true"]) {
+      const { client } = graph(() => ({ data: [{ id: "a" }], resultTruncated: flag }));
+      await expect(client.resourceGraph("q", [SUB])).resolves.toEqual({
+        rows: [{ id: "a" }],
+        complete: false,
+        reason: "result_truncated",
+      });
+    }
+  });
+
+  it("flags fewer rows than totalRecords", async () => {
+    const { client } = graph(() => ({ data: [{ id: "a" }], totalRecords: 5 }));
+    await expect(client.resourceGraph("q", [SUB])).resolves.toMatchObject({
+      complete: false,
+      reason: "result_truncated",
+    });
+  });
+
+  it("stops on a repeated skip token without looping (F-256)", async () => {
+    const { client, bodies } = graph(() => ({ data: [], $skipToken: "same" }));
+    await expect(client.resourceGraph("q", [SUB])).resolves.toMatchObject({
+      complete: false,
+      reason: "repeated_token",
+    });
+    expect(bodies).toHaveLength(2);
+  });
+
+  it("stops at the page limit with continuation outstanding", async () => {
+    let n = 0;
+    const { client, bodies } = graph(() => ({ data: [{ id: n }], $skipToken: `t${n++}` }));
+    await expect(client.resourceGraph("q", [SUB], 50_000, 1001)).resolves.toMatchObject({
+      complete: false,
+      reason: "page_limit",
+    });
+    expect(bodies).toHaveLength(1001);
+  });
+
+  it("rejects a malformed Resource Graph page", async () => {
+    const { client } = graph(() => ({ rows: [] }));
+    await expect(client.resourceGraph("q", [SUB])).rejects.toBeInstanceOf(IncompleteResultError);
+  });
+
+  it("GET pagination never ends normally with a link outstanding (F-150)", async () => {
+    let n = 0;
+    const { t, fetchMock } = transport(() =>
+      json({ value: [{ n }], nextLink: `https://management.azure.com/next/${n++}` }),
+    );
+    const read = async (max: number) => {
+      const out: unknown[] = [];
+      for await (const p of t.pages(ArmTransport.url("/subscriptions"), "subscription list", max))
+        out.push(...p);
+      return out;
+    };
+    await expect(read(3)).rejects.toMatchObject({ reason: "page_limit" });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const loop = transport(() =>
+      json({ value: [], nextLink: "https://management.azure.com/same" }),
+    );
+    const pages: unknown[] = [];
+    await expect(
+      (async () => {
+        for await (const p of loop.t.pages(ArmTransport.url("/x"), "x")) pages.push(p);
+      })(),
+    ).rejects.toMatchObject({ reason: "repeated_token" });
+    expect(loop.fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("a subscription list that does not finish fails discovery", async () => {
+    let n = 0;
+    const { t } = transport(() =>
+      json({
+        value: [{ subscriptionId: `s${n}` }],
+        nextLink: `https://management.azure.com/p/${n++}`,
+      }),
+    );
+    await expect(new AzureReadClient(t).listSubscriptions()).rejects.toBeInstanceOf(
+      IncompleteResultError,
+    );
+  });
+
+  it("reads activity past 5,000 events and marks a capped read partial", async () => {
+    let n = 0;
+    const event = () => ({
+      eventDataId: `e${n++}`,
+      eventTimestamp: "2026-12-01T00:00:00Z",
+      operationName: { value: "Microsoft.Compute/virtualMachines/write" },
+    });
+    const { t } = transport((url) => {
+      const page = Number(new URL(String(url)).searchParams.get("page") ?? 0);
+      return json({
+        value: Array.from({ length: 2000 }, event),
+        ...(page < 3
+          ? { nextLink: `https://management.azure.com/subscriptions/${SUB}/x?page=${page + 1}` }
+          : {}),
+      });
+    });
+    const client = new AzureReadClient(t);
+    const full = await client.activityLog(SUB, "a", "b");
+    expect(full.complete).toBe(true);
+    expect(full.rows).toHaveLength(8000);
+    n = 0;
+    const capped = await client.activityLog(SUB, "a", "b", 2);
+    expect(capped).toMatchObject({ complete: false, reason: "page_limit" });
+    expect(capped.rows).toHaveLength(4000);
+  });
+
+  it("reports per-metric errors returned with HTTP 200 (F-186)", async () => {
+    const { t } = transport(() =>
+      json({
+        value: [
+          {
+            name: { value: "Percentage CPU" },
+            errorCode: "Success",
+            timeseries: [{ data: [{ timeStamp: "2026-12-01T00:00:00Z", average: 1 }] }],
+          },
+          { name: { value: "Disk Read Bytes" }, errorCode: "InvalidSamplingType", timeseries: [] },
+        ],
+      }),
+    );
+    const res = await new AzureReadClient(t).metrics(
+      `/subscriptions/${SUB}/x`,
+      ["Percentage CPU", "Disk Read Bytes", "Network In Total"],
+      { from: "a", to: "b", interval: "P1D", aggregation: "Average" },
+    );
+    expect(res.get("Percentage CPU")?.errorCode).toBeNull();
+    expect(res.get("Disk Read Bytes")).toEqual({ points: [], errorCode: "InvalidSamplingType" });
+    expect(res.get("Network In Total")).toEqual({ points: [], errorCode: "NotReturned" });
+  });
+
+  it("cost reads fail closed on malformed, cyclic or capped results (F-02)", async () => {
+    const cost = (body: unknown) =>
+      new AzureReadClient(transport(() => json(body)).t).dailyCosts(
+        SUB,
+        "2026-12-01",
+        "2026-12-02",
+      );
+    await expect(cost({ properties: { rows: [] } })).rejects.toMatchObject({ reason: "malformed" });
+    await expect(cost({})).rejects.toMatchObject({ reason: "malformed" });
+    await expect(
+      cost({
+        properties: {
+          columns: [{ name: "Cost" }, { name: "UsageDate" }, { name: "Currency" }],
+          rows: [],
+          nextLink: `https://management.azure.com/subscriptions/${SUB}/providers/Microsoft.CostManagement/query?x=1`,
+        },
+      }),
+    ).rejects.toMatchObject({ reason: "repeated_token" });
+  });
+
+  it("confirms a resource group as gone only on ResourceGroupNotFound", async () => {
+    const answer = (status: number, code: string) =>
+      new AzureReadClient(
+        transport(() => json({ error: { code } }, { status })).t,
+      ).resourceGroupResourceIds(SUB, "rg");
+    await expect(answer(404, "ResourceGroupNotFound")).resolves.toBeNull();
+    await expect(answer(403, "AuthorizationFailed")).rejects.toBeInstanceOf(AzureApiError);
+    await expect(answer(404, "NotFound")).rejects.toBeInstanceOf(AzureApiError);
   });
 });
 

@@ -55,15 +55,15 @@ stateDiagram-v2
 
 ## Job kinds and stages
 
-| Kind        | Capabilities                                                            |
-| ----------- | ----------------------------------------------------------------------- |
-| `full`      | inventory, resource health, security, costs, metrics, activity, Advisor |
-| `inventory` | inventory, resource health                                              |
-| `costs`     | costs                                                                   |
-| `security`  | security                                                                |
-| `metrics`   | metrics                                                                 |
-| `activity`  | activity                                                                |
-| `validate`  | none (authenticates and refreshes the subscription list)                |
+| Kind        | Capabilities                                                                      |
+| ----------- | --------------------------------------------------------------------------------- |
+| `full`      | inventory, resource health, security, Defender, costs, metrics, activity, Advisor |
+| `inventory` | inventory, resource health                                                        |
+| `costs`     | costs                                                                             |
+| `security`  | security, Defender                                                                |
+| `metrics`   | metrics                                                                           |
+| `activity`  | activity                                                                          |
+| `validate`  | none (authenticates and refreshes the subscription list)                          |
 
 A `full` job runs these stages in order. **Each stage fails in isolation**: an error is
 recorded against its capability and the next stage still runs.
@@ -78,28 +78,52 @@ recorded against its capability and the next stage still runs.
    - **Changes:** each resource's configuration is compared with the previous snapshot
      (`compareSnapshots`); created, changed and deleted resources produce `resource_changes`
      with a field-level diff.
-   - **Deletions** are inferred only when the inventory query was complete. A truncated
-     result never marks resources as deleted.
+   - **Completeness (B2-W1, F-12):** Resource Graph results are read with every documented
+     truncation signal (`$skipToken`, `resultTruncated`, fewer rows than `totalRecords`), a
+     repeated-token check and a page bound. An incomplete snapshot is reported as **partial**
+     and never infers a deletion.
+   - **Deletions** need a complete snapshot **and** confirmation from Azure Resource Manager,
+     because Resource Graph silently omits what the caller may not read and can lag behind
+     ARM: a missing resource is deleted when ARM answers that its resource group does not
+     exist (`ResourceGroupNotFound`), when ARM no longer lists the (top-level) resource or the
+     top-level parent of a child resource, or — for a child whose parent ARM still lists — when
+     it is absent from two consecutive complete snapshots. Otherwise it stays active with
+     `missing_since` set; if ARM cannot be asked (403, network) the inventory is partial.
    - **Classification** rules assign projects and environments on every sync; manual
      assignments made by users always win and are never overwritten.
-4. **Resource health** — `healthresources` availability status.
-5. **Security** — CloudLedger's configuration checks (`src/lib/domain/security-rules.ts`)
-   plus Microsoft Defender for Cloud assessments (`securityresources`). Findings are
-   reconciled: new ones open, fixed ones resolve automatically, and user triage (acknowledged,
-   accepted risk, false positive) is preserved.
-6. **Costs** — Cost Management query, daily `ActualCost` grouped by resource, service,
+4. **Resource health** — `healthresources` availability status. Microsoft documents this
+   table as covering virtual machines only, so other types are shown as "not reported". A
+   resource's state and `health_checked_at` change only when a signal for it arrives; open
+   health events are resolved only by a current "Available" signal. VMs without a signal and
+   incomplete results make the capability partial.
+5. **Security** — CloudLedger's configuration checks (`src/lib/domain/security-rules.ts`).
+   Findings are reconciled: new ones open, fixed ones resolve automatically, and user triage
+   (acknowledged, accepted risk, false positive) is preserved.
+6. **Defender** — Microsoft Defender for Cloud assessments (`securityresources`), a separate
+   capability (F-188): its failure is shown as such and never hidden behind the local rules.
+   Defender findings are resolved by absence only from a complete result.
+7. **Costs** — Cost Management query, daily `ActualCost` grouped by resource, service,
    meter category, resource group, location and charge type. See
-   [COST_MANAGEMENT.md](./COST_MANAGEMENT.md).
-7. **Metrics** — Azure Monitor metrics for up to 200 resources: daily points for 14 days and
-   hourly points for 48 hours.
-8. **Activity** — administrative activity-log events since the last successful sync, with
-   one hour of overlap (7 days on the first run).
-9. **Recommendations** — CloudLedger rules plus Azure Advisor (`advisorresources`).
-   Recommendations that no longer apply are completed automatically, but only when their
-   source answered; if Advisor was unavailable, its existing recommendations stay open.
-10. **Budgets and anomalies** — budget utilization and forecasts are re-evaluated, threshold
+   [COST_MANAGEMENT.md](./COST_MANAGEMENT.md). A malformed, cyclic or capped cost result
+   fails that subscription's cost read; restated rows are pruned only after a complete read
+   (F-02).
+8. **Metrics** — Azure Monitor metrics for at most 200 resources per run, **oldest collection
+   first** (`resources.metrics_collected_at`), so every resource is covered over successive
+   runs: daily points for 14 days and hourly points for 48 hours. Coverage ("200 of 350
+   resources") and Azure's per-metric `errorCode` answers (HTTP 200 with an error for one
+   metric) make the capability partial (F-186, O-06). An empty series without an error means
+   no data, never zero.
+9. **Activity** — administrative activity-log events since the last **complete** activity
+   read, with one hour of overlap (7 days on the first run, at most 89 days back). All pages
+   are read up to a page bound; a capped read is partial and is caught up in the next run
+   (F-150).
+10. **Recommendations** — CloudLedger rules plus Azure Advisor (`advisorresources`).
+    Recommendations that no longer apply are completed automatically, but only when their
+    source answered completely; if Advisor was unavailable or incomplete, its existing
+    recommendations stay open.
+11. **Budgets and anomalies** — budget utilization and forecasts are re-evaluated, threshold
     alerts and cost anomalies create notifications.
-11. **Finish** — connection status, capability statuses and `last_successful_sync_at` are
+12. **Finish** — connection status, capability statuses and `last_successful_sync_at` are
     updated; a sync summary is recorded in `sync_job_events`.
 
 ## Outcome and capability status
@@ -107,11 +131,16 @@ recorded against its capability and the next stage still runs.
 | Job status  | Meaning                                                                    | Connection status |
 | ----------- | -------------------------------------------------------------------------- | ----------------- |
 | `succeeded` | Every capability in the job completed                                      | `active`          |
-| `partial`   | At least one capability failed or lacks permission; the rest was stored    | `degraded`        |
+| `partial`   | At least one capability failed, lacks permission or is incomplete          | `degraded`        |
 | `failed`    | Nothing could be synchronized (authentication, configuration, fatal error) | `error`           |
 
-Each capability is recorded as `available`, `missing_permission`, `unsupported`, `error` or
-`unknown`, with the provider's message. The UI shows unavailable capabilities as
+Each capability is recorded as `available`, `partial` (ran, but the result is known to be
+incomplete), `missing_permission`, `unsupported`, `error` or `unknown`, with a message and
+`lastCompleteAt` (when it last completed with a complete result).
+**Pagination** (`ArmTransport.pages`) ends normally only when Azure returns no `nextLink`; a
+repeated link, a malformed page or the page bound raises `IncompleteResultError` (F-150,
+F-256). An incomplete subscription list fails discovery rather than silently skipping
+subscriptions. The UI shows unavailable capabilities as
 "data unavailable — missing permission" rather than as zero cost or zero findings.
 
 ## Running the worker

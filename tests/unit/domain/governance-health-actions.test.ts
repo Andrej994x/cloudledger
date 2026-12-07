@@ -73,12 +73,15 @@ describe("health", () => {
     ]);
     expect(latest.get("app")).toBe("2026-11-01T00:00:00.000Z");
     const s = summarizeHealth([vm, stale, nic], latest, new Date("2026-12-04T00:00:00Z"));
+    // Only virtual machines get a health state from CloudLedger's source (Resource Graph
+    // HealthResources: "only virtual machines"); App Service and NICs are "not reported"
+    // rather than counted with a state nothing refreshes (B2-W1, F-12 addendum).
     expect(s).toMatchObject({
       total: 3,
       warning: 1,
-      healthy: 1,
+      healthy: 0,
       unknown: 0,
-      notReported: 1,
+      notReported: 2,
       withoutMetrics: 1,
       staleMetrics: 1,
     });
