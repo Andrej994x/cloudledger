@@ -9,6 +9,8 @@ import type {
   Page,
   Recommendation,
   ReportLogEntry,
+  SavedView,
+  SavedViewPage,
   Resource,
 } from "@/lib/domain/types";
 import type { DemoDataset } from "@/lib/demo";
@@ -56,6 +58,8 @@ export interface DemoOverlay {
   >;
   reports: ReportLogEntry[];
   audit: AuditEntry[];
+  /** Saved views created in this browser (F-17). */
+  savedViews: SavedView[];
 }
 
 export const emptyOverlay = (): DemoOverlay => ({
@@ -70,6 +74,7 @@ export const emptyOverlay = (): DemoOverlay => ({
   classification: {},
   reports: [],
   audit: [],
+  savedViews: [],
 });
 
 export interface OverlayStore {
@@ -88,7 +93,9 @@ export const browserOverlayStore: OverlayStore = {
       if (!raw) return emptyOverlay();
       const parsed = JSON.parse(raw) as Partial<DemoOverlay>;
       if (parsed?.v !== 1) return emptyOverlay();
-      return { ...emptyOverlay(), ...parsed };
+      const overlay = { ...emptyOverlay(), ...parsed };
+      if (!Array.isArray(overlay.savedViews)) overlay.savedViews = [];
+      return overlay;
     } catch {
       return emptyOverlay();
     }
@@ -717,6 +724,45 @@ export class DemoRepository implements EstateRepository {
       (a) => (!q.clientId || a.clientId === q.clientId) && (!q.action || a.action === q.action),
     );
     return paginate(rows, q.page, q.pageSize);
+  }
+
+  // ------------------------------------------------------------------ saved views
+  async listSavedViews(page: SavedViewPage) {
+    return this.overlay.savedViews
+      .filter((v) => v.page === page)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async createSavedView(input: { page: SavedViewPage; name: string; state: unknown }) {
+    const view: SavedView = { ...input, id: crypto.randomUUID(), createdAt: this.now() };
+    this.persist((o) => {
+      o.savedViews = [...o.savedViews, view];
+    });
+    return view;
+  }
+
+  async updateSavedView(id: string, patch: { name?: string; state?: unknown }) {
+    if (!this.overlay.savedViews.some((v) => v.id === id))
+      throw new Error("This saved view no longer exists.");
+    this.persist((o) => {
+      o.savedViews = o.savedViews.map((v) =>
+        v.id === id
+          ? {
+              ...v,
+              ...(patch.name !== undefined ? { name: patch.name } : {}),
+              ...(patch.state !== undefined ? { state: patch.state } : {}),
+            }
+          : v,
+      );
+    });
+  }
+
+  async deleteSavedView(id: string) {
+    if (!this.overlay.savedViews.some((v) => v.id === id))
+      throw new Error("This saved view no longer exists.");
+    this.persist((o) => {
+      o.savedViews = o.savedViews.filter((v) => v.id !== id);
+    });
   }
 
   async listReports() {

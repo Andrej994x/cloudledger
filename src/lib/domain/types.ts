@@ -537,6 +537,17 @@ export interface ClassificationRule {
   createdAt: string;
 }
 
+export type SavedViewPage = "inventory" | "security" | "recommendations" | "changes";
+
+/** A user's named page state (F-17). `state` is validated by the page that applies it. */
+export interface SavedView {
+  id: string;
+  page: SavedViewPage;
+  name: string;
+  state: unknown;
+  createdAt: string;
+}
+
 export interface ReportLogEntry {
   id: string;
   clientId: string | null;

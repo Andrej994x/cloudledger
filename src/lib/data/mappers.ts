@@ -23,6 +23,8 @@ import type {
   Recommendation,
   Relationship,
   ReportLogEntry,
+  SavedView,
+  SavedViewPage,
   Resource,
   Subscription,
   SyncJob,
@@ -456,6 +458,16 @@ export function toInvitation(
     expiresAt: r.expires_at,
     acceptedAt: r.accepted_at,
     revokedAt: r.revoked_at,
+    createdAt: r.created_at,
+  };
+}
+
+export function toSavedView(r: Row<"saved_views">): SavedView {
+  return {
+    id: r.id,
+    page: r.page as SavedViewPage,
+    name: r.name,
+    state: r.state,
     createdAt: r.created_at,
   };
 }
