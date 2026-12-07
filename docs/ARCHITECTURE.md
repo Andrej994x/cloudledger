@@ -72,6 +72,11 @@ client bundle fails the build. An ESLint rule additionally forbids shared UI com
 ## Request paths
 
 - **Reads** (`/app`): browser → `LiveRepository` → PostgREST with the user's JWT → RLS.
+  PostgREST returns at most `max_rows` (1,000) rows per request and drops the rest silently,
+  so every read that must be complete pages over a total order (`src/lib/data/read-all.ts`,
+  F-502/F-531); the worker does the same. Whole-estate reads in the browser
+  (`fetchAllResources`) are complete up to 50,000 resources; above that, every page, report
+  and export that uses them says it is partial and a CSV is named `…-partial` (F-402).
 - **Writes**: either PostgREST under RLS (budgets, findings, recommendations, clients,
   projects, …) or a Server Action when the write needs server-only material (cloud
   credentials, invitation emails, demo-workspace seeding). Server Actions re-check the user's

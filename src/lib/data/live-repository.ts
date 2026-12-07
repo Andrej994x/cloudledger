@@ -14,6 +14,7 @@ import type {
 import type { Role } from "@/lib/permissions";
 import type { Database, Json } from "@/types/database";
 import * as m from "./mappers";
+import { readAll } from "./read-all";
 
 export { sanitizeSearch };
 import {
@@ -70,6 +71,10 @@ function check<T>(res: {
 }): NonNullable<T> {
   if (res.error) throw new RepositoryError(friendlyError(res.error), res.error.code);
   return res.data as NonNullable<T>;
+}
+
+function fail(e: { message: string; code?: string }): never {
+  throw new RepositoryError(friendlyError(e), e.code);
 }
 
 /**
@@ -261,25 +266,36 @@ export class LiveRepository implements EstateRepository {
   }
 
   async getTopology(scope: { clientId: string; subscriptionId?: string | null }) {
-    let q = this.db
-      .from("resources")
-      .select(LIST_COLUMNS)
-      .eq("organization_id", this.orgId)
-      .eq("client_id", scope.clientId)
-      .is("deleted_at", null)
-      .limit(2000);
-    if (scope.subscriptionId) q = q.eq("subscription_id", scope.subscriptionId);
     const resources = (
-      check(await q) as unknown as Database["public"]["Tables"]["resources"]["Row"][]
+      (await readAll(
+        "Topology resources",
+        (from, to) => {
+          let q = this.db
+            .from("resources")
+            .select(LIST_COLUMNS)
+            .eq("organization_id", this.orgId)
+            .eq("client_id", scope.clientId)
+            .is("deleted_at", null);
+          if (scope.subscriptionId) q = q.eq("subscription_id", scope.subscriptionId);
+          return q.order("id").range(from, to);
+        },
+        fail,
+      )) as unknown as Database["public"]["Tables"]["resources"]["Row"][]
     ).map(m.toResource);
     const ids = new Set(resources.map((r) => r.id));
-    const rels = check(
-      await this.db
-        .from("resource_relationships")
-        .select("*")
-        .eq("organization_id", this.orgId)
-        .eq("client_id", scope.clientId)
-        .limit(5000),
+    const rels = (
+      await readAll(
+        "Topology relationships",
+        (from, to) =>
+          this.db
+            .from("resource_relationships")
+            .select("*")
+            .eq("organization_id", this.orgId)
+            .eq("client_id", scope.clientId)
+            .order("id")
+            .range(from, to),
+        fail,
+      )
     ).map(m.toRelationship);
     return {
       resources,
@@ -309,17 +325,23 @@ export class LiveRepository implements EstateRepository {
 
   // ------------------------------------------------------------------ costs & budgets
   async costSummary(q: CostSummaryQuery): Promise<CostRow[]> {
-    const rows = check(
-      await this.db.rpc("cost_summary", {
-        p_org: this.orgId,
-        p_from: q.from,
-        p_to: q.to,
-        p_group: q.groupBy,
-        p_client: q.clientId ?? undefined,
-        p_subscription: q.subscriptionId ?? undefined,
-        p_project: q.projectId ?? undefined,
-        p_environment: q.environmentId ?? undefined,
-      }),
+    // Ordered by (key, currency), a total order: every group is read (F-502).
+    const rows = await readAll(
+      "Cost summary",
+      (from, to) =>
+        this.db
+          .rpc("cost_summary", {
+            p_org: this.orgId,
+            p_from: q.from,
+            p_to: q.to,
+            p_group: q.groupBy,
+            p_client: q.clientId ?? undefined,
+            p_subscription: q.subscriptionId ?? undefined,
+            p_project: q.projectId ?? undefined,
+            p_environment: q.environmentId ?? undefined,
+          })
+          .range(from, to),
+      fail,
     );
     return rows.map((r) => ({
       key: r.key,
@@ -331,29 +353,23 @@ export class LiveRepository implements EstateRepository {
   }
 
   async resourceDailyCosts(resourceId: string, from: string, to: string): Promise<CostRow[]> {
-    const rows = check(
-      await this.db
-        .from("cost_records")
-        .select("usage_date, cost, currency")
-        .eq("resource_id", resourceId)
-        .gte("usage_date", from)
-        .lte("usage_date", to)
-        .limit(10000),
+    // Summed in the database per day and currency (exact numeric), so the result has at
+    // most one row per day and currency however many cost records exist (F-502).
+    const rows = await readAll(
+      "Resource daily costs",
+      (f, t) =>
+        this.db
+          .rpc("resource_daily_costs", { p_resource: resourceId, p_from: from, p_to: to })
+          .range(f, t),
+      fail,
     );
-    const byDay = new Map<string, CostRow>();
-    for (const r of rows) {
-      const k = `${r.usage_date}|${r.currency}`;
-      const row = byDay.get(k) ?? {
-        key: r.usage_date,
-        label: null,
-        currency: r.currency,
-        amount: 0,
-        resourceCount: 1,
-      };
-      row.amount += Number(r.cost);
-      byDay.set(k, row);
-    }
-    return [...byDay.values()].sort((a, b) => a.key.localeCompare(b.key));
+    return rows.map((r) => ({
+      key: r.usage_date,
+      label: null,
+      currency: r.currency,
+      amount: Number(r.amount),
+      resourceCount: 1,
+    }));
   }
 
   async listBudgets(clientId?: string | null) {
@@ -422,17 +438,20 @@ export class LiveRepository implements EstateRepository {
 
   // ------------------------------------------------------------------ security
   async listFindings(q: FindingQuery) {
-    let query = this.db
-      .from("security_findings")
-      .select("*")
-      .eq("organization_id", this.orgId)
-      .limit(5000);
-    if (q.clientId) query = query.eq("client_id", q.clientId);
-    if (q.resourceId) query = query.eq("resource_id", q.resourceId);
-    if (q.statuses?.length) query = query.in("status", [...q.statuses]);
-    if (q.severities?.length) query = query.in("severity", [...q.severities]);
-    if (q.sources?.length) query = query.in("source", [...q.sources]);
-    return check(await query.order("last_observed_at", { ascending: false })).map(m.toFinding);
+    const rows = await readAll(
+      "Security findings",
+      (from, to) => {
+        let query = this.db.from("security_findings").select("*").eq("organization_id", this.orgId);
+        if (q.clientId) query = query.eq("client_id", q.clientId);
+        if (q.resourceId) query = query.eq("resource_id", q.resourceId);
+        if (q.statuses?.length) query = query.in("status", [...q.statuses]);
+        if (q.severities?.length) query = query.in("severity", [...q.severities]);
+        if (q.sources?.length) query = query.in("source", [...q.sources]);
+        return query.order("last_observed_at", { ascending: false }).order("id").range(from, to);
+      },
+      fail,
+    );
+    return rows.map(m.toFinding);
   }
 
   async getFindingHistory(findingId: string): Promise<HistoryEntry[]> {
@@ -492,19 +511,21 @@ export class LiveRepository implements EstateRepository {
 
   // ------------------------------------------------------------------ recommendations
   async listRecommendations(q: RecommendationQuery) {
-    let query = this.db
-      .from("recommendations")
-      .select("*")
-      .eq("organization_id", this.orgId)
-      .limit(5000);
-    if (q.clientId) query = query.eq("client_id", q.clientId);
-    if (q.resourceId) query = query.eq("resource_id", q.resourceId);
-    if (q.statuses?.length) query = query.in("status", [...q.statuses]);
-    if (q.categories?.length) query = query.in("category", [...q.categories]);
-    if (q.priorities?.length) query = query.in("priority", [...q.priorities]);
-    return check(await query.order("first_detected_at", { ascending: false })).map(
-      m.toRecommendation,
+    // Every matching recommendation is read (F-531): reports count and total all of them.
+    const rows = await readAll(
+      "Recommendations",
+      (from, to) => {
+        let query = this.db.from("recommendations").select("*").eq("organization_id", this.orgId);
+        if (q.clientId) query = query.eq("client_id", q.clientId);
+        if (q.resourceId) query = query.eq("resource_id", q.resourceId);
+        if (q.statuses?.length) query = query.in("status", [...q.statuses]);
+        if (q.categories?.length) query = query.in("category", [...q.categories]);
+        if (q.priorities?.length) query = query.in("priority", [...q.priorities]);
+        return query.order("first_detected_at", { ascending: false }).order("id").range(from, to);
+      },
+      fail,
     );
+    return rows.map(m.toRecommendation);
   }
 
   async getRecommendationHistory(id: string): Promise<HistoryEntry[]> {
@@ -550,38 +571,42 @@ export class LiveRepository implements EstateRepository {
 
   // ------------------------------------------------------------------ monitoring
   async getMetrics(q: MetricQuery) {
-    const rows = check(
-      await this.db
-        .from("metric_records")
-        .select("resource_id, metric, granularity, bucket_start, value")
-        .eq("resource_id", q.resourceId)
-        .in("metric", [...q.metrics])
-        .eq("granularity", q.granularity)
-        .gte("bucket_start", q.from)
-        .lte("bucket_start", q.to)
-        .order("bucket_start")
-        .limit(20000),
+    const rows = await readAll(
+      "Metrics",
+      (from, to) =>
+        this.db
+          .from("metric_records")
+          .select("resource_id, metric, granularity, bucket_start, value")
+          .eq("resource_id", q.resourceId)
+          .in("metric", [...q.metrics])
+          .eq("granularity", q.granularity)
+          .gte("bucket_start", q.from)
+          .lte("bucket_start", q.to)
+          .order("bucket_start")
+          .order("metric")
+          .range(from, to),
+      fail,
     );
     return rows.map(m.toMetric);
   }
 
   async latestMetricTimes(clientId?: string | null) {
-    // Bounded scan of the recent daily buckets; sufficient to compute coverage/staleness.
+    // The latest daily bucket per resource over the last 7 days, aggregated in the database
+    // (F-502: a raw scan stopped at 1,000 metric records); enough for coverage and staleness.
     const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
-    let q = this.db
-      .from("metric_records")
-      .select("resource_id, bucket_start")
-      .eq("organization_id", this.orgId)
-      .eq("granularity", "P1D")
-      .gte("bucket_start", since)
-      .limit(50000);
-    if (clientId) q = q.eq("client_id", clientId);
-    const out = new Map<string, string>();
-    for (const r of check(await q)) {
-      const prev = out.get(r.resource_id);
-      if (!prev || r.bucket_start > prev) out.set(r.resource_id, r.bucket_start);
-    }
-    return out;
+    const rows = await readAll(
+      "Metric coverage",
+      (from, to) =>
+        this.db
+          .rpc("latest_metric_times", {
+            p_org: this.orgId,
+            p_since: since,
+            p_client: clientId ?? undefined,
+          })
+          .range(from, to),
+      fail,
+    );
+    return new Map(rows.map((r) => [r.resource_id, r.bucket_start]));
   }
 
   async listHealthEvents(q: HealthEventQuery) {

@@ -24,6 +24,8 @@ a checklist, not a deployment guide for a specific host.
 
 - ☐ A hosted Supabase project in the intended region; apply migrations with
   `supabase db push` after reviewing the plan. **Never** run `db reset` against it.
+- ☐ Data API `max_rows` of at least 1,000 (the Supabase default; `supabase/config.toml`).
+  Complete reads page by 1,000 rows and treat a shorter page as the last (F-502).
 - ☐ Supabase Auth: site URL and redirect URLs for the production domain; email confirmation
   on; SMTP provider configured; password policy as in `supabase/config.toml`.
 - ☐ Hosting for the Next.js server (any Node.js 22 host or a platform such as Vercel).

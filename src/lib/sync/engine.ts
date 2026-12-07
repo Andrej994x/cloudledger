@@ -16,6 +16,7 @@ import {
 } from "@/lib/cloud/providers/azure/transport";
 import { safeDbCode } from "@/lib/errors/safe";
 import * as m from "@/lib/data/mappers";
+import { readAll } from "@/lib/data/read-all";
 import { budgetSpend, evaluateBudget, newlyCrossed } from "@/lib/domain/budgets";
 import { classifyResource, sortRules } from "@/lib/domain/classification";
 import { compareSnapshots } from "@/lib/domain/config-diff";
@@ -523,6 +524,7 @@ class SyncRun {
         .eq("organization_id", this.job.organization_id)
         .eq("connection_id", this.connection.id)
         .is("deleted_at", null)
+        .order("id")
         .range(from, to),
     );
     this.resources = rows.map((r) => m.toResource(r));
@@ -537,6 +539,7 @@ class SyncRun {
         .select("*")
         .eq("organization_id", this.job.organization_id)
         .eq("client_id", this.job.client_id)
+        .order("id")
         .range(from, to),
     );
     this.relationships = rows
@@ -544,20 +547,26 @@ class SyncRun {
       .map(m.toRelationship);
   }
 
-  private async selectAll<T>(
+  /**
+   * Reads every row (F-502): the Data API returns at most 1,000 rows per request, so a read
+   * pages until a short page. The query must end with a unique sort key.
+   */
+  private selectAll<T>(
     page: (
       from: number,
       to: number,
-    ) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
-    size = 1000,
+    ) => PromiseLike<{ data: T[] | null; error: { message: string; code?: string } | null }>,
+    what = "Read",
   ): Promise<T[]> {
-    const out: T[] = [];
-    for (let from = 0; ; from += size) {
-      const res = await page(from, from + size - 1);
-      const rows = must(res, "Read failed");
-      out.push(...rows);
-      if (rows.length < size) return out;
-    }
+    return readAll(what, page, (error) => must({ data: null, error }, what) as never);
+  }
+
+  /** Every group of `cost_summary` (ordered by key and currency); an error fails the stage. */
+  private costSummary(
+    what: string,
+    args: Database["public"]["Functions"]["cost_summary"]["Args"],
+  ): Promise<Database["public"]["Functions"]["cost_summary"]["Returns"]> {
+    return this.selectAll((from, to) => this.db.rpc("cost_summary", args).range(from, to), what);
   }
 
   // ---------------------------------------------------------------------------------------
@@ -593,6 +602,7 @@ class SyncRun {
         .select("*")
         .eq("organization_id", this.job.organization_id)
         .eq("connection_id", this.connection.id)
+        .order("id")
         .range(from, to),
     );
     const existing = new Map(existingRows.map((r) => [r.external_id_key, r]));
@@ -865,6 +875,7 @@ class SyncRun {
           .eq("organization_id", this.job.organization_id)
           .eq("client_id", this.job.client_id)
           .is("deleted_at", null)
+          .order("id")
           .range(from, to),
     );
     const idByKey = new Map(clientRows.map((r) => [r.external_id_key, r.id]));
@@ -897,6 +908,7 @@ class SyncRun {
         .select("*")
         .eq("organization_id", this.job.organization_id)
         .eq("client_id", this.job.client_id)
+        .order("id")
         .range(from, to),
     );
     const stale = existing.filter(
@@ -1036,15 +1048,18 @@ class SyncRun {
         .filter((r) => signalled.has(r.id) && r.healthState === "healthy")
         .map((r) => r.id),
     );
-    const open = must(
-      await this.db
-        .from("health_events")
-        .select("id, resource_id")
-        .eq("organization_id", this.job.organization_id)
-        .eq("client_id", this.job.client_id)
-        .eq("source", "resource_health")
-        .is("resolved_at", null),
-      "Loading health events failed",
+    const open = await this.selectAll<Pick<Tables<"health_events">, "id" | "resource_id">>(
+      (from, to) =>
+        this.db
+          .from("health_events")
+          .select("id, resource_id")
+          .eq("organization_id", this.job.organization_id)
+          .eq("client_id", this.job.client_id)
+          .eq("source", "resource_health")
+          .is("resolved_at", null)
+          .order("id")
+          .range(from, to),
+      "Loading health events",
     );
     const recovered = open
       .filter((e) => e.resource_id && healthy.has(e.resource_id))
@@ -1090,14 +1105,17 @@ class SyncRun {
     this.evaluations = evaluateResources(this.resources, this.relationships);
     Object.assign(this.stats, postureStats(this.evaluations));
     if (this.inventoryComplete || this.results.inventory === undefined) {
-      const existing = must(
-        await this.db
-          .from("security_findings")
-          .select("*")
-          .eq("organization_id", this.job.organization_id)
-          .eq("client_id", this.job.client_id)
-          .eq("source", "cloudledger"),
-        "Loading findings failed",
+      const existing = await this.selectAll<Tables<"security_findings">>(
+        (from, to) =>
+          this.db
+            .from("security_findings")
+            .select("*")
+            .eq("organization_id", this.job.organization_id)
+            .eq("client_id", this.job.client_id)
+            .eq("source", "cloudledger")
+            .order("id")
+            .range(from, to),
+        "Loading findings",
       );
       const byKey = new Map(existing.map((f) => [f.dedupe_key, f]));
       const actions = reconcileFindings(
@@ -1218,14 +1236,17 @@ class SyncRun {
     const rows = graph.rows;
     const resourceByKey = new Map(this.resources.map((r) => [armKey(r.externalId), r]));
     const subs = this.subByExternal();
-    const existing = must(
-      await this.db
-        .from("security_findings")
-        .select("*")
-        .eq("organization_id", this.job.organization_id)
-        .eq("client_id", this.job.client_id)
-        .eq("source", "defender"),
-      "Loading Defender findings failed",
+    const existing = await this.selectAll<Tables<"security_findings">>(
+      (from, to) =>
+        this.db
+          .from("security_findings")
+          .select("*")
+          .eq("organization_id", this.job.organization_id)
+          .eq("client_id", this.job.client_id)
+          .eq("source", "defender")
+          .order("id")
+          .range(from, to),
+      "Loading Defender findings",
     );
     const byKey = new Map(existing.map((f) => [f.dedupe_key, f]));
     const seen = new Set<string>();
@@ -1373,6 +1394,7 @@ class SyncRun {
         .select("id, external_id_key, region")
         .eq("organization_id", this.job.organization_id)
         .eq("connection_id", this.connection.id)
+        .order("id")
         .range(f, t),
     );
     for (const r of clientResources)
@@ -1695,24 +1717,28 @@ class SyncRun {
     const ids = this.resources.map((r) => r.id);
     const metricRows: Tables<"metric_records">[] = [];
     for (const part of chunk(ids, 100)) {
+      // 100 resources x 14 days x several metrics exceeds one 1,000-row page (F-502).
       metricRows.push(
-        ...must(
-          await this.db
-            .from("metric_records")
-            .select("*")
-            .eq("organization_id", this.job.organization_id)
-            .eq("granularity", "P1D")
-            .gte(
-              "bucket_start",
-              new Date(this.now.getTime() - METRIC_DAYS * 86_400_000).toISOString(),
-            )
-            .in("resource_id", part),
-          "Loading metrics failed",
-        ),
+        ...(await this.selectAll<Tables<"metric_records">>(
+          (from, to) =>
+            this.db
+              .from("metric_records")
+              .select("*")
+              .eq("organization_id", this.job.organization_id)
+              .eq("granularity", "P1D")
+              .gte(
+                "bucket_start",
+                new Date(this.now.getTime() - METRIC_DAYS * 86_400_000).toISOString(),
+              )
+              .in("resource_id", part)
+              .order("id")
+              .range(from, to),
+          "Loading metrics",
+        )),
       );
     }
     const metrics: MetricPoint[] = metricRows.map(m.toMetric);
-    const { data: costByResource } = await this.db.rpc("cost_summary", {
+    const costByResource = await this.costSummary("Loading resource costs", {
       p_org: this.job.organization_id,
       p_from: addDays(this.today, -30),
       p_to: this.today,
@@ -1720,7 +1746,7 @@ class SyncRun {
       p_client: this.job.client_id,
     });
     const resourceMonthlyCost = new Map<string, { amount: number; currency: string }>();
-    for (const row of costByResource ?? [])
+    for (const row of costByResource)
       if (row.key !== "(unattributed)")
         resourceMonthlyCost.set(row.key, { amount: Number(row.amount), currency: row.currency });
 
@@ -1803,13 +1829,16 @@ class SyncRun {
     }
 
     const merged = dedupeRecommendations(drafts);
-    const existing = must(
-      await this.db
-        .from("recommendations")
-        .select("*")
-        .eq("organization_id", this.job.organization_id)
-        .eq("client_id", this.job.client_id),
-      "Loading recommendations failed",
+    const existing = await this.selectAll<Tables<"recommendations">>(
+      (from, to) =>
+        this.db
+          .from("recommendations")
+          .select("*")
+          .eq("organization_id", this.job.organization_id)
+          .eq("client_id", this.job.client_id)
+          .order("id")
+          .range(from, to),
+      "Loading recommendations",
     );
     const byKey = new Map(existing.map((r) => [r.dedupe_key, r]));
     const upserts: TablesInsert<"recommendations">[] = [];
@@ -1966,7 +1995,7 @@ class SyncRun {
     ).map(m.toBudget);
     for (const b of budgets) {
       const from = addDays(this.today, -400);
-      const { data } = await this.db.rpc("cost_summary", {
+      const data = await this.costSummary("Loading budget costs", {
         p_org: this.job.organization_id,
         p_from: from,
         p_to: this.today,
@@ -1977,7 +2006,7 @@ class SyncRun {
         p_environment: b.environmentId ?? undefined,
       });
       // Budgets are single-currency: other currencies are never converted or summed in.
-      const series = (data ?? [])
+      const series = data
         .filter((r) => r.currency === b.currency)
         .map((r) => ({ date: r.key, amount: Number(r.amount) }));
       const spend = budgetSpend(series, b.period, this.today);
@@ -2020,14 +2049,14 @@ class SyncRun {
     }
 
     // Client-level daily cost anomalies on the latest complete day, per currency.
-    const { data: daily } = await this.db.rpc("cost_summary", {
+    const daily = await this.costSummary("Loading daily costs", {
       p_org: this.job.organization_id,
       p_from: addDays(this.today, -45),
       p_to: this.today,
       p_group: "day",
       p_client: this.job.client_id,
     });
-    const rows = (daily ?? []).map((r) => ({
+    const rows = daily.map((r) => ({
       key: r.key,
       label: null,
       currency: r.currency,
