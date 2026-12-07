@@ -46,7 +46,6 @@ as $$
 declare
   uid uuid := (select auth.uid());
   conn public.cloud_connections;
-  mem public.organization_members;
 begin
   if uid is null then
     raise exception 'Connection not found or not manageable' using errcode = '42501';
@@ -55,7 +54,7 @@ begin
   if not found then
     raise exception 'Connection not found or not manageable' using errcode = '42501';
   end if;
-  select * into mem from public.organization_members
+  perform 1 from public.organization_members
    where organization_id = conn.organization_id and user_id = uid
      for share;
   if not found then
