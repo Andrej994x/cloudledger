@@ -98,7 +98,9 @@ Notable constraints:
 | `apply_classification`                                                                                                      | authenticated | Re-applies classification rules (`classification.manage`)          |
 | `record_audit_event`, `create_notification`, `check_rate_limit`                                                             | authenticated | Audit, notifications and rate limiting with server-side checks     |
 | `claim_sync_job`, `recover_stale_sync_jobs`, `enqueue_scheduled_syncs`, `apply_retention`                                   | service_role  | Worker queue and maintenance                                       |
-| `store_connection_credential`, `get_connection_credential`, `revoke_connection_credential`, `list_credentials_for_rotation` | service_role  | Credential vault                                                   |
+| `create_service_principal_connection`, `replace_connection_credential`, `revoke_connection_access`, `can_create_connection` | authenticated | Credential changes; permission re-checked in the same transaction  |
+| `get_connection_credential`, `list_credentials_for_rotation`, `rotate_connection_credential` (compare-and-swap)             | service_role  | Credential vault                                                   |
+| `seed_demo_workspace`                                                                                                       | service_role  | Writes a demo workspace's synthetic estate in one transaction      |
 
 ## Retention
 

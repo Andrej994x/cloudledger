@@ -870,6 +870,9 @@ isOneToOne: false
 "apply_retention":
 { Args: Record<PropertyKey, never>; Returns: Json
                            },
+"can_create_connection":
+{ Args: { "p_client": string }; Returns: boolean
+                           },
 "can_manage_connection":
 { Args: { "p_connection_id": string }; Returns: boolean
                            },
@@ -920,6 +923,9 @@ isOneToOne: false
 "create_organization":
 { Args: { "p_is_demo"?: boolean,"p_name": string,"p_type"?: string }; Returns: string
                            },
+"create_service_principal_connection":
+{ Args: { "p_application_id": string,"p_auth_tag": string,"p_ciphertext": string,"p_client": string,"p_display_name": string,"p_expires_at"?: string,"p_id": string,"p_iv": string,"p_key_version": number,"p_subscription_count"?: number,"p_tenant_id": string }; Returns: string
+                           },
 "current_permissions":
 { Args: { "p_org": string }; Returns: (string)[]
                            },
@@ -938,7 +944,7 @@ isOneToOne: false
                            },
 "list_credentials_for_rotation":
 { Args: { "p_current_version": number }; Returns: {
-              "auth_tag": string,"ciphertext": string,"connection_id": string,"iv": string,"key_version": number
+              "auth_tag": string,"ciphertext": string,"connection_id": string,"iv": string,"key_version": number,"revision": number
             }[]
                            },
 "record_audit_event":
@@ -947,14 +953,20 @@ isOneToOne: false
 "recover_stale_sync_jobs":
 { Args: { "p_stale_seconds"?: number }; Returns: number
                            },
+"replace_connection_credential":
+{ Args: { "p_auth_tag": string,"p_ciphertext": string,"p_connection_id": string,"p_expires_at"?: string,"p_iv": string,"p_key_version": number }; Returns: undefined
+                           },
 "request_sync":
 { Args: { "p_connection_id": string,"p_kind"?: string }; Returns: string
                            },
-"revoke_connection_credential":
+"revoke_connection_access":
 { Args: { "p_connection_id": string }; Returns: undefined
                            },
-"store_connection_credential":
-{ Args: { "p_auth_tag": string,"p_ciphertext": string,"p_connection_id": string,"p_expires_at"?: string,"p_iv": string,"p_key_version": number }; Returns: undefined
+"rotate_connection_credential":
+{ Args: { "p_auth_tag": string,"p_ciphertext": string,"p_connection_id": string,"p_expected_revision": number,"p_iv": string,"p_key_version": number }; Returns: boolean
+                           },
+"seed_demo_workspace":
+{ Args: { "p_org": string,"p_owner": string,"p_seed": Json }; Returns: undefined
                            }
           }
           Enums: {

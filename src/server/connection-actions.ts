@@ -1,12 +1,11 @@
 "use server";
 
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { revokeCredential, storeCredential } from "@/lib/encryption/vault";
+import { sealCredential } from "@/lib/encryption/vault";
 import { appUrl } from "@/lib/env/public";
 import { serverEnv } from "@/lib/env/server";
-import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient, getAuthenticatedUser } from "@/lib/supabase/server";
 import {
   consentStartSchema,
@@ -22,11 +21,13 @@ import { CONSENT_COOKIE, consentCookieOptions, type ConsentState } from "@/serve
 /**
  * Server Functions for connecting cloud tenants.
  *
- * Authorization is always decided by the database with the caller's own session: the
- * connection row is inserted through RLS (`connections.manage` on the client) and later
- * operations check `can_manage_connection`. Only after that does the server use the
- * privileged credential vault. Secrets are validated, encrypted and stored in one request
- * and are never returned, logged or persisted in plaintext.
+ * Authorization is always decided by the database with the caller's own session. Credential
+ * changes are single database transactions (`create_service_principal_connection`,
+ * `replace_connection_credential`, `revoke_connection_access`) that re-check
+ * `connections.manage` for the caller while holding their membership rows, so a member removed
+ * while Azure validation runs cannot complete the change. Secrets are validated, sealed with
+ * the server's key and stored in one request and are never returned, logged or persisted in
+ * plaintext.
  */
 
 export type ConnectResult =
@@ -80,42 +81,22 @@ export async function connectServicePrincipal(
     return { ok: false, error: issue?.message ?? "Check the form", field: String(issue?.path[0]) };
   }
   const v = parsed.data;
-  const { supabase, user } = await authed("/app/connections/new");
+  const { supabase } = await authed("/app/connections/new");
   if (await rateLimited(supabase))
     return { ok: false, error: "Too many connection attempts. Try again in an hour." };
 
-  const { data: client } = await supabase
-    .from("clients")
-    .select("id, organization_id")
-    .eq("id", v.clientId)
-    .maybeSingle();
-  if (!client) return { ok: false, error: "Choose a client you can manage.", field: "clientId" };
+  // Cheap pre-check before contacting Azure; the binding check is repeated by the database
+  // in the same transaction that stores the connection and its credential.
+  const { data: allowed } = await supabase.rpc("can_create_connection", { p_client: v.clientId });
+  if (allowed !== true)
+    return { ok: false, error: "Choose a client you can manage.", field: "clientId" };
 
-  const { data: row, error } = await supabase
-    .from("cloud_connections")
-    .insert({
-      organization_id: client.organization_id,
-      client_id: client.id,
-      provider: "azure",
-      display_name: v.displayName,
-      auth_method: "service_principal",
-      external_tenant_id: v.tenantId.toLowerCase(),
-      application_id: v.applicationId.toLowerCase(),
-      status: "pending",
-      created_by: user.id,
-    })
-    .select("id")
-    .single();
-  if (error || !row) return { ok: false, error: insertError(error?.code) };
-
-  const discard = () => supabase.from("cloud_connections").delete().eq("id", row.id);
   const access = await checkAzureAccess({
     tenantId: v.tenantId,
     clientId: v.applicationId,
     clientSecret: v.clientSecret,
   });
   if (!access.ok) {
-    await discard();
     return {
       ok: false,
       error: access.message,
@@ -127,26 +108,37 @@ export async function connectServicePrincipal(
             : undefined,
     };
   }
+  // The envelope is bound to the connection id (AAD), so the id is chosen here.
+  const connectionId = randomUUID();
+  let sealed;
   try {
-    await storeCredential(
-      row.id,
-      { type: "client_secret", clientSecret: v.clientSecret },
-      v.secretExpiresOn ? `${v.secretExpiresOn}T00:00:00Z` : null,
-    );
+    sealed = sealCredential(connectionId, { type: "client_secret", clientSecret: v.clientSecret });
   } catch {
-    await discard();
     return { ok: false, error: "The credential could not be stored securely. Nothing was saved." };
   }
-  await supabase.rpc("record_audit_event", {
-    p_org: client.organization_id,
-    p_action: "connection.validated",
-    p_target_type: "connection",
-    p_target_id: row.id,
-    p_client: client.id,
-    p_metadata: { subscriptions: access.subscriptions.length, auth_method: "service_principal" },
+  // One transaction: connection row, encrypted credential and audit event, or nothing.
+  const { error } = await supabase.rpc("create_service_principal_connection", {
+    p_id: connectionId,
+    p_client: v.clientId,
+    p_display_name: v.displayName,
+    p_tenant_id: v.tenantId,
+    p_application_id: v.applicationId,
+    p_key_version: sealed.keyVersion,
+    p_iv: sealed.iv,
+    p_auth_tag: sealed.authTag,
+    p_ciphertext: sealed.ciphertext,
+    p_expires_at: v.secretExpiresOn ? `${v.secretExpiresOn}T00:00:00Z` : undefined,
+    p_subscription_count: access.subscriptions.length,
   });
-  const syncQueued = await queueInitialSync(supabase, row.id);
-  return { ok: true, connectionId: row.id, subscriptions: access.subscriptions, syncQueued };
+  if (error) {
+    if (error.code === "42501")
+      return { ok: false, error: "Choose a client you can manage.", field: "clientId" };
+    if (error.code === "23505" || error.code === "22023")
+      return { ok: false, error: insertError(error.code) };
+    return { ok: false, error: "The connection could not be saved. Nothing was saved." };
+  }
+  const syncQueued = await queueInitialSync(supabase, connectionId);
+  return { ok: true, connectionId, subscriptions: access.subscriptions, syncQueued };
 }
 
 async function manageable(supabase: UserDb, connectionId: string) {
@@ -184,61 +176,55 @@ export async function replaceConnectionSecret(input: ReplaceSecretInput): Promis
     clientSecret: v.clientSecret,
   });
   if (!access.ok) return { ok: false, error: access.message, field: "clientSecret" };
+  let sealed;
   try {
-    await storeCredential(
-      conn.id,
-      { type: "client_secret", clientSecret: v.clientSecret },
-      v.secretExpiresOn ? `${v.secretExpiresOn}T00:00:00Z` : null,
-    );
+    sealed = sealCredential(conn.id, { type: "client_secret", clientSecret: v.clientSecret });
   } catch {
     return { ok: false, error: "The credential could not be stored securely." };
   }
-  // Re-enable a connection that was disabled by revoking its previous credential.
-  await createAdminClient()
-    .from("cloud_connections")
-    .update({ status: "pending", status_message: null })
-    .eq("id", conn.id)
-    .eq("organization_id", conn.organization_id)
-    .in("status", ["disabled", "error"]);
-  await supabase.rpc("record_audit_event", {
-    p_org: conn.organization_id,
-    p_action: "connection.credentials_replaced",
-    p_target_type: "connection",
-    p_target_id: conn.id,
-    p_client: conn.client_id,
+  // One transaction: permission re-checked for the caller, credential replaced, connection
+  // re-enabled if it was disabled or failed, audit event written.
+  const { error } = await supabase.rpc("replace_connection_credential", {
+    p_connection_id: conn.id,
+    p_key_version: sealed.keyVersion,
+    p_iv: sealed.iv,
+    p_auth_tag: sealed.authTag,
+    p_ciphertext: sealed.ciphertext,
+    p_expires_at: v.secretExpiresOn ? `${v.secretExpiresOn}T00:00:00Z` : undefined,
   });
+  if (error)
+    return {
+      ok: false,
+      error:
+        error.code === "42501"
+          ? "You cannot change the credentials of this connection."
+          : "The credential could not be stored securely. The previous credential is unchanged.",
+    };
   const syncQueued = await queueInitialSync(supabase, conn.id);
   return { ok: true, connectionId: conn.id, subscriptions: access.subscriptions, syncQueued };
 }
 
-/** Destroys the stored credential and disables the connection. Synced data is kept. */
+/**
+ * Destroys the stored credential, disables the connection and cancels its queued and running
+ * synchronizations, in one transaction that re-checks the caller's permission. Synced data is
+ * kept.
+ */
 export async function revokeConnectionCredential(
   connectionId: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   if (typeof connectionId !== "string") return { ok: false, error: "Unknown connection" };
   const { supabase } = await authed("/app/connections");
-  const conn = await manageable(supabase, connectionId);
-  if (!conn) return { ok: false, error: "You cannot change this connection." };
-  try {
-    if (conn.auth_method === "service_principal") await revokeCredential(conn.id);
-  } catch {
-    return { ok: false, error: "The credential could not be revoked. Try again." };
-  }
-  await createAdminClient()
-    .from("cloud_connections")
-    .update({
-      status: "disabled",
-      status_message: "Credential revoked. Provide a new secret to resume synchronization.",
-    })
-    .eq("id", conn.id)
-    .eq("organization_id", conn.organization_id);
-  await supabase.rpc("record_audit_event", {
-    p_org: conn.organization_id,
-    p_action: "connection.credentials_revoked",
-    p_target_type: "connection",
-    p_target_id: conn.id,
-    p_client: conn.client_id,
+  const { error } = await supabase.rpc("revoke_connection_access", {
+    p_connection_id: connectionId,
   });
+  if (error)
+    return {
+      ok: false,
+      error:
+        error.code === "42501"
+          ? "You cannot change this connection."
+          : "The credential could not be revoked. Nothing was changed; try again.",
+    };
   return { ok: true };
 }
 

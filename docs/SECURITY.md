@@ -76,15 +76,15 @@ sequenceDiagram
   participant AZ as Microsoft Entra / ARM
   participant DB as Supabase
   B->>SA: tenant ID, application ID, client secret (HTTPS)
-  SA->>DB: check_rate_limit, insert pending connection (RLS)
+  SA->>DB: check_rate_limit, can_create_connection (user session)
   SA->>AZ: token request + list subscriptions (read-only)
   alt access verified
-    SA->>SA: AES-256-GCM encrypt (AAD = connection id)
-    SA->>DB: store_connection_credential (service role only)
+    SA->>SA: AES-256-GCM encrypt (AAD = new connection id)
+    SA->>DB: create_service_principal_connection (user session, one transaction)
+    Note over DB: re-checks connections.manage for auth.uid() holding the membership rows,<br/>inserts connection + credential + audit event, or nothing
     SA-->>B: connected (secret is never returned)
   else failed
-    SA->>DB: delete pending connection
-    SA-->>B: actionable error (no secret echoed)
+    SA-->>B: actionable error (no secret echoed); nothing was stored
   end
 ```
 
@@ -93,11 +93,18 @@ sequenceDiagram
   ciphertext copied to another connection fails to decrypt.
 - **Key versioning and rotation:** `CREDENTIAL_ENCRYPTION_KEYS="1:<b64>,2:<b64>"` with
   `CREDENTIAL_ENCRYPTION_KEY_VERSION` selecting the key for new ciphertext.
-  `pnpm credentials:rotate` re-encrypts every active credential that uses an older version.
-  Remove an old key only after rotation reports zero remaining.
+  `pnpm credentials:rotate` re-encrypts every credential that uses an older version. Each
+  write is a compare-and-swap on the credential's revision (`rotate_connection_credential`):
+  a credential replaced or revoked meanwhile is skipped, never overwritten or re-created.
+  Run it until it reports zero skipped and zero failures before removing an old key.
 - **Storage:** only in `private.cloud_credentials`, which `anon` and `authenticated` cannot
-  read. The RPCs that store, read, revoke and list credentials are executable by
-  `service_role` only.
+  read. Credential changes (`create_service_principal_connection`,
+  `replace_connection_credential`, `revoke_connection_access`) are SECURITY DEFINER functions
+  called with the user's own session; each re-checks `connections.manage` for `auth.uid()` in
+  the same transaction as the write while holding the caller's membership and client-grant
+  rows `FOR SHARE`, so a member removed or downgraded before the write commits cannot complete
+  it. Revocation also disables the connection and cancels its queued and running syncs in the
+  same transaction. Reading, listing and rotating credentials are `service_role` only.
 - **Lifetime of plaintext:** in memory for the duration of one Server Action or one sync job.
 - **Never logged:** `logging.serverFunctions` is disabled in `next.config.ts` because Next.js
   development logs Server Function arguments by default (which would include the secret).

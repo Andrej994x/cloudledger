@@ -458,55 +458,54 @@ export function buildDemoSeedRows(data: DemoDataset, target: DemoSeedTarget): De
 
 type Db = SupabaseClient<Database>;
 
-async function insertAll<T extends keyof Database["public"]["Tables"]>(
-  db: Db,
-  table: T,
-  rows: Insert<T>[],
-  batch = 1000,
-) {
-  for (let i = 0; i < rows.length; i += batch) {
-    const { error } = await db.from(table).insert(rows.slice(i, i + batch) as never);
-    if (error) throw new Error(`Seeding ${table} failed: ${error.message}`);
-  }
+/** Payload of `seed_demo_workspace`: rows keyed by table name, in the shape of the tables. */
+export function demoSeedPayload(seed: DemoSeedRows) {
+  return {
+    clients: seed.clients,
+    environments: seed.environments,
+    cloud_connections: seed.connections,
+    cloud_subscriptions: seed.subscriptions,
+    projects: seed.projects,
+    classification_rules: seed.classificationRules,
+    resources: seed.resources,
+    resource_relationships: seed.relationships,
+    cost_records: seed.costs,
+    budgets: seed.budgets,
+    budget_alerts: seed.budgetAlerts,
+    security_findings: seed.findings,
+    security_finding_history: seed.findingHistory,
+    recommendations: seed.recommendations,
+    recommendation_history: seed.recommendationHistory,
+    metric_records: seed.metrics,
+    health_events: seed.healthEvents,
+    sync_jobs: seed.syncJobs,
+    resource_changes: seed.changes,
+    org_policy: seed.orgPolicy,
+    governance_policies: seed.clientPolicies,
+    notifications: seed.notifications,
+    notification_preferences: seed.notificationPreferences,
+    audit_logs: seed.auditLogs,
+    reports: seed.reports,
+  };
 }
 
 /**
- * Inserts the rows in dependency order. Must be called with the privileged client: the
- * synthetic estate represents provider data that users can never write themselves. The
- * caller is responsible for verifying that `organizationId` is a demo organization owned
- * by `ownerId` (see `src/server/demo-workspace.ts`).
+ * Writes the synthetic estate in ONE database transaction (`seed_demo_workspace`): either
+ * every row is written or none is, so a failure never leaves a half-seeded workspace. Must be
+ * called with the privileged client: the synthetic estate represents provider data that
+ * users can never write themselves. The function re-checks that `organizationId` is a demo
+ * organization owned by `ownerId`.
  */
-export async function insertDemoSeed(db: Db, seed: DemoSeedRows, organizationId: string) {
-  await insertAll(db, "clients", seed.clients);
-  await insertAll(db, "environments", seed.environments);
-  await insertAll(db, "cloud_connections", seed.connections);
-  await insertAll(db, "cloud_subscriptions", seed.subscriptions);
-  await insertAll(db, "projects", seed.projects);
-  await insertAll(db, "classification_rules", seed.classificationRules);
-  await insertAll(db, "resources", seed.resources, 200);
-  await insertAll(db, "resource_relationships", seed.relationships);
-  await insertAll(db, "cost_records", seed.costs);
-  await insertAll(db, "budgets", seed.budgets);
-  await insertAll(db, "budget_alerts", seed.budgetAlerts);
-  await insertAll(db, "security_findings", seed.findings);
-  await insertAll(db, "security_finding_history", seed.findingHistory);
-  await insertAll(db, "recommendations", seed.recommendations);
-  await insertAll(db, "recommendation_history", seed.recommendationHistory);
-  await insertAll(db, "metric_records", seed.metrics);
-  await insertAll(db, "health_events", seed.healthEvents);
-  await insertAll(db, "sync_jobs", seed.syncJobs);
-  await insertAll(db, "resource_changes", seed.changes);
-  if (seed.orgPolicy) {
-    const { error } = await db
-      .from("governance_policies")
-      .update(seed.orgPolicy)
-      .eq("organization_id", organizationId)
-      .is("client_id", null);
-    if (error) throw new Error(`Seeding governance_policies failed: ${error.message}`);
-  }
-  await insertAll(db, "governance_policies", seed.clientPolicies);
-  await insertAll(db, "notifications", seed.notifications);
-  await insertAll(db, "notification_preferences", seed.notificationPreferences);
-  await insertAll(db, "audit_logs", seed.auditLogs);
-  await insertAll(db, "reports", seed.reports);
+export async function insertDemoSeed(
+  db: Db,
+  seed: DemoSeedRows,
+  organizationId: string,
+  ownerId: string,
+) {
+  const { error } = await db.rpc("seed_demo_workspace", {
+    p_org: organizationId,
+    p_owner: ownerId,
+    p_seed: demoSeedPayload(seed) as unknown as Json,
+  });
+  if (error) throw new Error(`Seeding the demo workspace failed (${error.code ?? "unknown"})`);
 }
