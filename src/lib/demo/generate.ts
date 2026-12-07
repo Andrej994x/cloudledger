@@ -264,6 +264,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
           "metrics",
           "advisor",
           "security",
+          "defender",
           "activity",
           "resource_health",
           "service_health",
@@ -274,7 +275,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       ]),
     ) as Partial<Record<Capability, CapabilityStatus>>;
     if (c.key === "horizon") {
-      caps.security = {
+      caps.defender = {
         status: "missing_permission",
         message:
           "Security Reader is not assigned on the subscriptions; Microsoft Defender for Cloud data is unavailable.",
@@ -1720,6 +1721,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
         "metrics",
         "advisor",
         "security",
+        "defender",
         "activity",
         "resource_health",
         "service_health",
@@ -1734,7 +1736,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
                 message: cap === "inventory" ? (error ?? undefined) : undefined,
               },
             ];
-          if (status === "partial" && cap === "security")
+          if (status === "partial" && cap === "defender")
             return [
               cap,
               {

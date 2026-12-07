@@ -8,7 +8,12 @@ import {
   type NormalizedResource,
 } from "@/lib/cloud/normalization/azure";
 import { RG_QUERIES, type AzureReader } from "@/lib/cloud/providers/azure/client";
-import { AzureApiError } from "@/lib/cloud/providers/azure/transport";
+import {
+  AzureApiError,
+  IncompleteResultError,
+  incompleteText,
+  type IncompleteReason,
+} from "@/lib/cloud/providers/azure/transport";
 import { safeDbCode } from "@/lib/errors/safe";
 import * as m from "@/lib/data/mappers";
 import { budgetSpend, evaluateBudget, newlyCrossed } from "@/lib/domain/budgets";
@@ -85,7 +90,7 @@ export interface SyncOutcome {
   status: "succeeded" | "partial" | "failed";
   capabilityResults: Record<
     string,
-    { status: "succeeded" | "skipped" | "failed"; message?: string; count?: number }
+    { status: "succeeded" | "partial" | "skipped" | "failed"; message?: string; count?: number }
   >;
   stats: Record<string, number>;
   errorSummary: string | null;
@@ -96,18 +101,40 @@ const COST_DAYS_INCREMENTAL = 10;
 const METRIC_DAYS = 14;
 const MAX_METRIC_RESOURCES = 200;
 const ACTIVITY_DAYS_INITIAL = 7;
+/** Activity Log keeps 90 days; a catch-up window never reaches further back. */
+const ACTIVITY_DAYS_MAX = 89;
 
 const KIND_CAPABILITIES: Record<string, readonly Capability[]> = {
-  full: ["inventory", "resource_health", "security", "costs", "metrics", "activity", "advisor"],
+  full: [
+    "inventory",
+    "resource_health",
+    "security",
+    "defender",
+    "costs",
+    "metrics",
+    "activity",
+    "advisor",
+  ],
   inventory: ["inventory", "resource_health"],
   costs: ["costs"],
-  security: ["security"],
+  security: ["security", "defender"],
   metrics: ["metrics"],
   activity: ["activity"],
   validate: [],
 };
 
 class StageError extends Error {}
+
+/**
+ * What a stage reports. `partial` explains why the stage's result is known to be incomplete
+ * (B2-W1): the capability is then shown as partial and nothing is inferred from absence.
+ */
+interface StageResult {
+  count: number;
+  partial?: string;
+}
+const partialText = (what: string, reason: IncompleteReason) =>
+  `${what} is incomplete: ${incompleteText(reason)}`;
 
 /** The job's claim is no longer current: it was recovered or re-claimed (SQLSTATE PT409). */
 export class LeaseLostError extends Error {
@@ -137,6 +164,13 @@ export function fenceErrorFromDb(error: { code?: string } | null | undefined) {
   return null;
 }
 
+/** `/subscriptions/…/resourceGroups/…/providers/<ns>/<type>/<name>` of a (child) resource id. */
+function topLevelArmId(key: string): string {
+  const parts = key.split("/");
+  const i = parts.indexOf("providers");
+  return i < 0 ? key : parts.slice(0, i + 4).join("/");
+}
+
 function chunk<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
@@ -160,6 +194,7 @@ function must<T>(
 
 function describe(e: unknown): string {
   if (e instanceof AzureApiError) return e.message;
+  if (e instanceof IncompleteResultError) return e.message;
   if (e instanceof StageError) return e.message;
   if (e instanceof Error && e.name === "AzureAuthError") return e.message;
   return "Unexpected error";
@@ -238,10 +273,11 @@ class SyncRun {
     }
     if (this.job.kind === "validate") return this.complete();
 
-    const stages: [Capability, number, () => Promise<number | void>][] = [
+    const stages: [Capability, number, () => Promise<number | void | StageResult>][] = [
       ["inventory", 15, () => this.syncInventory()],
       ["resource_health", 35, () => this.syncHealth()],
       ["security", 45, () => this.syncSecurity()],
+      ["defender", 50, () => this.syncDefender()],
       ["costs", 55, () => this.syncCosts()],
       ["metrics", 70, () => this.syncMetrics()],
       ["activity", 82, () => this.syncActivity()],
@@ -269,19 +305,41 @@ class SyncRun {
     return this.complete();
   }
 
-  private async stage(cap: Capability, fn: () => Promise<number | void>) {
+  private async stage(cap: Capability, fn: () => Promise<number | void | StageResult>) {
     const checkedAt = this.now.toISOString();
+    const previous = (this.connection.capabilities ?? {}) as Partial<
+      Record<Capability, CapabilityStatus>
+    >;
+    const lastCompleteAt = previous[cap]?.lastCompleteAt;
     try {
-      const count = await fn();
-      this.results[cap] = { status: "succeeded", ...(typeof count === "number" ? { count } : {}) };
-      this.capabilities[cap] = { status: "available", checkedAt };
+      const out = await fn();
+      const result: StageResult | null =
+        typeof out === "number" ? { count: out } : out ? out : null;
+      if (result?.partial) {
+        this.results[cap] = { status: "partial", count: result.count, message: result.partial };
+        this.capabilities[cap] = {
+          status: "partial",
+          message: result.partial,
+          checkedAt,
+          ...(lastCompleteAt ? { lastCompleteAt } : {}),
+        };
+        await this.log("warn", `${cap}: ${result.partial}`);
+        return;
+      }
+      this.results[cap] = { status: "succeeded", ...(result ? { count: result.count } : {}) };
+      this.capabilities[cap] = { status: "available", checkedAt, lastCompleteAt: checkedAt };
     } catch (e) {
       if (isFenceError(e)) throw e;
       this.assertLease();
       const message = describe(e);
       const status = e instanceof AzureApiError ? e.capabilityStatus : "error";
       this.results[cap] = { status: "failed", message };
-      this.capabilities[cap] = { status, message, checkedAt };
+      this.capabilities[cap] = {
+        status,
+        message,
+        checkedAt,
+        ...(lastCompleteAt ? { lastCompleteAt } : {}),
+      };
       await this.log(status === "error" ? "error" : "warn", `${cap}: ${message}`);
     }
   }
@@ -289,9 +347,10 @@ class SyncRun {
   private async complete(): Promise<SyncOutcome> {
     this.assertLease();
     const failed = Object.values(this.results).filter((r) => r.status === "failed");
+    const incomplete = Object.entries(this.results).filter(([, r]) => r.status === "partial");
     const inventoryFailed = this.results.inventory?.status === "failed";
     const status: SyncOutcome["status"] =
-      failed.length === 0
+      failed.length === 0 && incomplete.length === 0
         ? "succeeded"
         : inventoryFailed && failed.length === Object.keys(this.results).length
           ? "failed"
@@ -299,15 +358,23 @@ class SyncRun {
     this.stats.api_requests = this.reader.requestCount;
     const connStatus =
       status === "succeeded" ? "active" : status === "partial" ? "degraded" : "error";
-    const message =
-      failed.length === 0
-        ? null
-        : `${failed.length} capabilit${failed.length === 1 ? "y" : "ies"} unavailable: ${Object.entries(
-            this.results,
-          )
-            .filter(([, r]) => r.status === "failed")
-            .map(([k]) => k)
-            .join(", ")}`;
+    const parts: string[] = [];
+    if (failed.length > 0)
+      parts.push(
+        `${failed.length} capabilit${failed.length === 1 ? "y" : "ies"} unavailable: ${Object.entries(
+          this.results,
+        )
+          .filter(([, r]) => r.status === "failed")
+          .map(([k]) => k)
+          .join(", ")}`,
+      );
+    if (incomplete.length > 0)
+      parts.push(
+        `${incomplete.length} capabilit${incomplete.length === 1 ? "y" : "ies"} incomplete: ${incomplete
+          .map(([k]) => k)
+          .join(", ")}`,
+      );
+    const message = parts.length === 0 ? null : parts.join("; ");
     await this.finishConnection(connStatus, message, status !== "failed");
     if (status === "failed")
       await this.notify(
@@ -473,22 +540,21 @@ class SyncRun {
   // Inventory
   // ---------------------------------------------------------------------------------------
 
-  private async syncInventory(): Promise<number> {
+  private async syncInventory(): Promise<number | StageResult> {
     if (this.subscriptions.length === 0) {
       this.inventoryComplete = false;
       return 0;
     }
     const subs = this.subByExternal();
-    const { rows: docs, truncated } = await this.reader.resourceGraph<ArmResource>(
+    const graph = await this.reader.resourceGraph<ArmResource>(
       RG_QUERIES.resources,
       this.subscriptions.map((s) => s.external_id),
     );
-    this.inventoryComplete = !truncated;
-    if (truncated)
-      await this.log(
-        "warn",
-        "Inventory was truncated at the per-sync limit; deletions are not inferred this run.",
-      );
+    const docs = graph.rows;
+    this.inventoryComplete = graph.complete;
+    let partial: string | undefined = graph.reason
+      ? `${partialText("The inventory snapshot", graph.reason)}; no deletions were inferred`
+      : undefined;
 
     const normalized: NormalizedResource[] = [];
     for (const d of docs) {
@@ -572,6 +638,7 @@ class SyncRun {
         last_seen_at: nowIso,
         last_synced_at: nowIso,
         deleted_at: null,
+        missing_since: null,
       };
       upserts.push(row);
 
@@ -628,20 +695,23 @@ class SyncRun {
         "Saving resources failed",
       );
 
-    // Deletions are only inferred from a complete snapshot of the queried subscriptions.
+    // Deletions are inferred only from a complete snapshot, and only once Azure Resource
+    // Manager confirms them: Resource Graph silently omits what the caller may not read and
+    // can lag behind ARM (F-12).
     if (this.inventoryComplete) {
       const queried = new Set(this.subscriptions.map((s) => s.id));
-      const gone = existingRows.filter(
+      const missing = existingRows.filter(
         (r) =>
           !r.deleted_at &&
           queried.has(r.subscription_id) &&
           !seenKeys.has(r.external_id_key ?? r.external_id.toLowerCase()),
       );
+      const { gone, pending, uncertain } = await this.confirmDeletions(missing);
       for (const part of chunk(gone, 100)) {
         must(
           await this.db
             .from("resources")
-            .update({ deleted_at: nowIso })
+            .update({ deleted_at: nowIso, missing_since: null })
             .eq("organization_id", this.job.organization_id)
             .eq("connection_id", this.connection.id)
             .in(
@@ -651,6 +721,20 @@ class SyncRun {
           "Marking deleted resources failed",
         );
       }
+      const firstMissing = [...pending, ...uncertain].filter((r) => !r.missing_since);
+      for (const part of chunk(firstMissing, 100))
+        must(
+          await this.db
+            .from("resources")
+            .update({ missing_since: nowIso })
+            .eq("organization_id", this.job.organization_id)
+            .eq("connection_id", this.connection.id)
+            .in(
+              "id",
+              part.map((r) => r.id),
+            ),
+          "Recording missing resources failed",
+        );
       for (const r of gone)
         changes.push({
           ...this.scope,
@@ -665,6 +749,9 @@ class SyncRun {
           sync_job_id: this.job.id,
         });
       this.stats.resources_deleted = gone.length;
+      this.stats.resources_unconfirmed = pending.length + uncertain.length;
+      if (uncertain.length > 0)
+        partial ??= `Azure Resource Manager could not confirm whether ${uncertain.length} resource(s) missing from the inventory were deleted; they are kept`;
     }
 
     for (const part of chunk(changes, 500))
@@ -682,7 +769,56 @@ class SyncRun {
     );
     await this.syncRelationships(docs);
     this.stats.resources = this.resources.length;
-    return this.resources.length;
+    return { count: this.resources.length, partial };
+  }
+
+  /**
+   * Splits resources absent from a complete Resource Graph snapshot into confirmed deletions,
+   * resources ARM still lists or that need a second observation (`pending`), and resources
+   * whose state ARM could not establish (`uncertain`: permission or transient failures).
+   * - resource group answered "not found" → every resource in it is deleted;
+   * - a top-level resource ARM no longer lists in its group → deleted;
+   * - a child resource whose top-level parent is no longer listed → deleted;
+   * - a child resource whose parent is still listed → deleted when absent from two
+   *   consecutive complete snapshots (ARM listings need not include child resources).
+   */
+  private async confirmDeletions(missing: Tables<"resources">[]) {
+    const gone: Tables<"resources">[] = [];
+    const pending: Tables<"resources">[] = [];
+    const uncertain: Tables<"resources">[] = [];
+    const externalBySub = new Map(this.subscriptions.map((s) => [s.id, s.external_id]));
+    const groups = new Map<string, Tables<"resources">[]>();
+    for (const r of missing) {
+      const k = `${r.subscription_id}|${(r.resource_group ?? "").toLowerCase()}`;
+      groups.set(k, [...(groups.get(k) ?? []), r]);
+    }
+    for (const rows of groups.values()) {
+      this.assertLease();
+      const first = rows[0]!;
+      const sub = externalBySub.get(first.subscription_id);
+      if (!sub || !first.resource_group) {
+        // Subscription-level resources: two consecutive complete observations.
+        for (const r of rows) (r.missing_since ? gone : pending).push(r);
+        continue;
+      }
+      let listed: Set<string> | null;
+      try {
+        listed = await this.reader.resourceGroupResourceIds(sub, first.resource_group);
+      } catch (e) {
+        if (isFenceError(e)) throw e;
+        uncertain.push(...rows);
+        continue;
+      }
+      for (const r of rows) {
+        const key = armKey(r.external_id);
+        const top = topLevelArmId(key);
+        if (listed === null) gone.push(r);
+        else if (listed.has(key)) pending.push(r);
+        else if (key === top || !listed.has(top)) gone.push(r);
+        else (r.missing_since ? gone : pending).push(r);
+      }
+    }
+    return { gone, pending, uncertain };
   }
 
   private async syncRelationships(docs: ArmResource[]) {
@@ -763,12 +899,13 @@ class SyncRun {
   // Resource Health
   // ---------------------------------------------------------------------------------------
 
-  private async syncHealth(): Promise<number> {
+  private async syncHealth(): Promise<number | StageResult> {
     if (this.subscriptions.length === 0) return 0;
-    const { rows } = await this.reader.resourceGraph(
+    const graph = await this.reader.resourceGraph(
       RG_QUERIES.health,
       this.subscriptions.map((s) => s.external_id),
     );
+    const rows = graph.rows;
     for (const row of rows) {
       const sig = parseHealthRow(row as { id?: unknown; properties?: unknown });
       if (sig) this.healthByResource.set(armKey(sig.targetResourceId), sig);
@@ -783,17 +920,26 @@ class SyncRun {
             ? "unhealthy"
             : "unknown";
 
+    // Only an actual signal refreshes a resource's health and its check time. Resources
+    // without a signal keep their last state and timestamp (so their age stays visible), and
+    // types the source does not cover are "unknown" (F-12 addendum).
     const byState = new Map<HealthState, string[]>();
+    const notCovered: string[] = [];
     const newlyUnhealthy: Resource[] = [];
+    const signalled = new Set<string>();
+    let expectedWithoutSignal = 0;
     for (const r of this.resources) {
       const sig = this.healthByResource.get(armKey(r.externalId));
-      // Types Resource Health does not cover stay "unknown" rather than "healthy".
-      const state: HealthState = sig
-        ? toState(sig.state)
-        : reportsHealth(r.providerType)
-          ? r.healthState
-          : "unknown";
-      if (sig && state === "unhealthy" && r.healthState !== "unhealthy") newlyUnhealthy.push(r);
+      if (!sig) {
+        if (!reportsHealth(r.providerType)) {
+          if (r.healthState !== "unknown") notCovered.push(r.id);
+          r.healthState = "unknown";
+        } else expectedWithoutSignal++;
+        continue;
+      }
+      const state = toState(sig.state);
+      signalled.add(r.id);
+      if (state === "unhealthy" && r.healthState !== "unhealthy") newlyUnhealthy.push(r);
       r.healthState = state;
       const list = byState.get(state) ?? [];
       list.push(r.id);
@@ -810,6 +956,16 @@ class SyncRun {
             .in("id", part),
           "Saving health failed",
         );
+    for (const part of chunk(notCovered, 100))
+      must(
+        await this.db
+          .from("resources")
+          .update({ health_state: "unknown" })
+          .eq("organization_id", this.job.organization_id)
+          .eq("connection_id", this.connection.id)
+          .in("id", part),
+        "Saving health failed",
+      );
 
     // Events: one open event per non-available status; resolved when the resource recovers.
     const resourceByKey = new Map(this.resources.map((r) => [armKey(r.externalId), r]));
@@ -840,8 +996,11 @@ class SyncRun {
           .upsert(part, { onConflict: "organization_id,source,external_id" }),
         "Saving health events failed",
       );
+    // Events are resolved only by a current "available" signal, never by absence.
     const healthy = new Set(
-      this.resources.filter((r) => r.healthState === "healthy").map((r) => r.id),
+      this.resources
+        .filter((r) => signalled.has(r.id) && r.healthState === "healthy")
+        .map((r) => r.id),
     );
     const open = must(
       await this.db
@@ -874,7 +1033,15 @@ class SyncRun {
         `/app/inventory/${r.id}`,
       );
     this.stats.health_signals = this.healthByResource.size;
-    return this.healthByResource.size;
+    this.stats.health_without_signal = expectedWithoutSignal;
+    return {
+      count: this.healthByResource.size,
+      partial: graph.reason
+        ? `${partialText("The Resource Health result", graph.reason)}; resources without a signal keep their last known state`
+        : expectedWithoutSignal > 0
+          ? `Resource Health reported no status for ${expectedWithoutSignal} resource(s) it covers; they keep their last known state`
+          : undefined,
+    };
   }
 
   // ---------------------------------------------------------------------------------------
@@ -1002,26 +1169,20 @@ class SyncRun {
         );
     }
 
-    // Defender for Cloud is optional: failure here is reported as its own message but does not
-    // invalidate the CloudLedger evaluation above.
-    try {
-      opened += await this.syncDefender(nowIso);
-    } catch (e) {
-      if (isFenceError(e)) throw e;
-      const message = describe(e);
-      await this.log("warn", `Defender for Cloud assessments unavailable: ${message}`);
-      this.stats.defender_unavailable = 1;
-    }
+    // Microsoft Defender for Cloud is its own capability (stage "defender"): its failure is
+    // shown as such and never hidden behind this successful local evaluation (F-188).
     this.stats.findings_opened = opened;
     return this.evaluations.length;
   }
 
-  private async syncDefender(nowIso: string): Promise<number> {
+  private async syncDefender(): Promise<number | StageResult> {
     if (this.subscriptions.length === 0) return 0;
-    const { rows } = await this.reader.resourceGraph(
+    const nowIso = this.now.toISOString();
+    const graph = await this.reader.resourceGraph(
       RG_QUERIES.defender,
       this.subscriptions.map((s) => s.external_id),
     );
+    const rows = graph.rows;
     const resourceByKey = new Map(this.resources.map((r) => [armKey(r.externalId), r]));
     const subs = this.subByExternal();
     const existing = must(
@@ -1097,7 +1258,8 @@ class SyncRun {
         });
       }
     }
-    const queried = new Set(this.subscriptions.map((s) => s.id));
+    // Absence resolves a Defender finding only when the Defender result was complete.
+    const queried = new Set(graph.complete ? this.subscriptions.map((s) => s.id) : []);
     for (const f of existing)
       if (
         !seen.has(f.dedupe_key) &&
@@ -1128,7 +1290,13 @@ class SyncRun {
         "Saving finding history failed",
       );
     this.stats.defender_findings = seen.size;
-    return opened;
+    this.stats.defender_opened = opened;
+    return {
+      count: seen.size,
+      partial: graph.reason
+        ? `${partialText("The Defender for Cloud result", graph.reason)}; no finding was resolved`
+        : undefined,
+    };
   }
 
   // ---------------------------------------------------------------------------------------
@@ -1245,25 +1413,47 @@ class SyncRun {
   // Metrics
   // ---------------------------------------------------------------------------------------
 
-  private async syncMetrics(): Promise<number> {
-    const candidates = this.resources
-      .filter((r) => METRIC_SPECS[r.providerType.toLowerCase()])
+  /**
+   * Collects platform metrics for at most MAX_METRIC_RESOURCES resources per run, oldest
+   * collection first, so every resource is covered over successive runs. Coverage and
+   * per-metric Azure errors are reported as a partial result instead of "available" (F-186,
+   * O-06). Empty series without an error mean Azure has no data, never zero.
+   */
+  private async syncMetrics(): Promise<number | StageResult> {
+    const eligible = this.resources.filter((r) => METRIC_SPECS[r.providerType.toLowerCase()]);
+    const lastCollected = new Map<string, string | null>();
+    for (const part of chunk(
+      eligible.map((r) => r.id),
+      200,
+    )) {
+      const rows = must(
+        await this.db
+          .from("resources")
+          .select("id, metrics_collected_at")
+          .eq("organization_id", this.job.organization_id)
+          .eq("connection_id", this.connection.id)
+          .in("id", part),
+        "Loading metric coverage failed",
+      );
+      for (const row of rows) lastCollected.set(row.id, row.metrics_collected_at);
+    }
+    const order = (id: string) => lastCollected.get(id) ?? "";
+    const candidates = [...eligible]
+      .sort((x, y) => order(x.id).localeCompare(order(y.id)) || x.id.localeCompare(y.id))
       .slice(0, MAX_METRIC_RESOURCES);
-    if (
-      this.resources.filter((r) => METRIC_SPECS[r.providerType.toLowerCase()]).length >
-      MAX_METRIC_RESOURCES
-    )
-      await this.log("warn", `Metrics limited to ${MAX_METRIC_RESOURCES} resources per sync.`);
     const end = this.now.toISOString();
     const dailyFrom = new Date(this.now.getTime() - METRIC_DAYS * 86_400_000).toISOString();
     const hourlyFrom = new Date(this.now.getTime() - 48 * 3_600_000).toISOString();
     let points = 0;
     let failures = 0;
+    let withMetricErrors = 0;
     let lastError: unknown = null;
+    const collected: string[] = [];
     for (const r of candidates) {
       this.assertLease();
       const specs = METRIC_SPECS[r.providerType.toLowerCase()]!;
       const rows: TablesInsert<"metric_records">[] = [];
+      let metricError = false;
       try {
         for (const aggregation of ["Average", "Total"] as const) {
           const group = specs.filter((s) => s.aggregation === aggregation);
@@ -1277,8 +1467,13 @@ class SyncRun {
               group.map((s) => s.azureName),
               { from, to: end, interval, aggregation },
             );
-            for (const spec of group)
-              for (const p of series.get(spec.azureName) ?? [])
+            for (const spec of group) {
+              const one = series.get(spec.azureName);
+              if (!one || one.errorCode) {
+                metricError = true;
+                continue;
+              }
+              for (const p of one.points)
                 rows.push({
                   ...this.scope,
                   resource_id: r.id,
@@ -1288,6 +1483,7 @@ class SyncRun {
                   bucket_start: p.timeStamp,
                   value: p.value * (spec.scale ?? 1),
                 });
+            }
           }
         }
       } catch (e) {
@@ -1296,6 +1492,7 @@ class SyncRun {
         lastError = e;
         continue;
       }
+      if (metricError) withMetricErrors++;
       for (const part of chunk(rows, 1000))
         must(
           await this.db
@@ -1304,34 +1501,67 @@ class SyncRun {
           "Saving metrics failed",
         );
       points += rows.length;
+      collected.push(r.id);
     }
+    for (const part of chunk(collected, 100))
+      must(
+        await this.db
+          .from("resources")
+          .update({ metrics_collected_at: end })
+          .eq("organization_id", this.job.organization_id)
+          .eq("connection_id", this.connection.id)
+          .in("id", part),
+        "Saving metric coverage failed",
+      );
     if (candidates.length > 0 && failures === candidates.length && lastError) throw lastError;
-    if (failures > 0) await this.log("warn", `Metrics unavailable for ${failures} resource(s).`);
     this.stats.metric_points = points;
-    return points;
+    this.stats.metric_resources = collected.length;
+    this.stats.metric_eligible = eligible.length;
+    const notes: string[] = [];
+    if (eligible.length > candidates.length)
+      notes.push(
+        `metrics were collected for ${candidates.length} of ${eligible.length} resources this run; the others are collected in later runs, oldest first`,
+      );
+    if (failures > 0) notes.push(`metrics could not be read for ${failures} resource(s)`);
+    if (withMetricErrors > 0)
+      notes.push(`Azure returned an error for some metrics of ${withMetricErrors} resource(s)`);
+    return {
+      count: points,
+      partial: notes.length ? notes.join("; ").replace(/^./, (c) => c.toUpperCase()) : undefined,
+    };
   }
 
   // ---------------------------------------------------------------------------------------
   // Activity log
   // ---------------------------------------------------------------------------------------
 
-  private async syncActivity(): Promise<number> {
-    const since = this.connection.last_successful_sync_at
-      ? new Date(
-          Math.max(
-            Date.parse(this.connection.last_successful_sync_at) - 3_600_000,
-            this.now.getTime() - 7 * 86_400_000,
-          ),
-        )
-      : new Date(this.now.getTime() - ACTIVITY_DAYS_INITIAL * 86_400_000);
+  /**
+   * Reads the Activity Log from the last COMPLETE activity read (minus an hour of overlap),
+   * so an incomplete run is caught up later instead of being skipped (F-150). Inserts are
+   * idempotent; a partial read is reported as partial.
+   */
+  private async syncActivity(): Promise<number | StageResult> {
+    const previous = (this.connection.capabilities ?? {}) as Partial<
+      Record<Capability, CapabilityStatus>
+    >;
+    const lastComplete = previous.activity?.lastCompleteAt ?? null;
+    const floor = this.now.getTime() - ACTIVITY_DAYS_MAX * 86_400_000;
+    const sinceMs = lastComplete
+      ? Date.parse(lastComplete) - 3_600_000
+      : this.now.getTime() - ACTIVITY_DAYS_INITIAL * 86_400_000;
+    const since = new Date(Math.max(sinceMs, floor));
     const resourceByKey = new Map(this.resources.map((r) => [armKey(r.externalId), r.id]));
     let total = 0;
+    let reason: IncompleteReason | undefined;
     for (const sub of this.subscriptions) {
-      const events = await this.reader.activityLog(
+      this.assertLease();
+      const read = await this.reader.activityLog(
         sub.external_id,
         since.toISOString(),
         this.now.toISOString(),
       );
+      if (!read.complete) reason ??= read.reason;
+      const events = read.rows;
       const rows: TablesInsert<"provider_activity_events">[] = events
         // Read operations are noise for change tracking.
         .filter(
@@ -1364,14 +1594,22 @@ class SyncRun {
       total += rows.length;
     }
     this.stats.activity_events = total;
-    return total;
+    const gap = lastComplete && sinceMs < floor;
+    return {
+      count: total,
+      partial: reason
+        ? `${partialText("The Activity Log result", reason)}; the missing events are read again in the next run`
+        : gap
+          ? "Activity older than the Activity Log retention could not be read since the last complete run"
+          : undefined,
+    };
   }
 
   // ---------------------------------------------------------------------------------------
   // Recommendations (CloudLedger rules + Azure Advisor)
   // ---------------------------------------------------------------------------------------
 
-  private async syncRecommendations(): Promise<number> {
+  private async syncRecommendations(): Promise<number | StageResult> {
     const nowIso = this.now.toISOString();
     const [clientRow, connRows, budgetRows, policyRows] = await Promise.all([
       this.db
@@ -1443,11 +1681,14 @@ class SyncRun {
     // Azure Advisor (its own capability; failures do not discard CloudLedger rules).
     let advisorOk = false;
     let advisorError: unknown = null;
+    let advisorReason: IncompleteReason | undefined;
     try {
-      const { rows } = await this.reader.resourceGraph(
+      const graph = await this.reader.resourceGraph(
         RG_QUERIES.advisor,
         this.subscriptions.map((s) => s.external_id),
       );
+      const rows = graph.rows;
+      advisorReason = graph.reason;
       const resourceByKey = new Map(this.resources.map((r) => [armKey(r.externalId), r]));
       const subs = this.subByExternal();
       for (const row of rows) {
@@ -1547,10 +1788,12 @@ class SyncRun {
         upserts.push({ ...cur, ...fields });
       }
     }
-    // Advisor recommendations are retired only when Advisor answered and no longer lists them.
+    // Advisor recommendations are retired only when Advisor answered completely and no longer
+    // lists them (an incomplete Advisor result retires nothing, B2-W1).
+    const advisorComplete = advisorOk && !advisorReason;
     for (const r of existing) {
       if (!r.rule_id.startsWith("advisor.")) continue;
-      if (advisorOk) evaluatedRules.add(r.rule_id);
+      if (advisorComplete) evaluatedRules.add(r.rule_id);
       else evaluatedRules.delete(r.rule_id);
     }
     const stale = staleRecommendationIds(
@@ -1596,7 +1839,12 @@ class SyncRun {
     // Surfaces the Advisor failure (with its original status) after CloudLedger's own
     // recommendations were saved.
     if (!advisorOk) throw advisorError;
-    return merged.length;
+    return {
+      count: merged.length,
+      partial: advisorReason
+        ? `${partialText("The Azure Advisor result", advisorReason)}; no Advisor recommendation was retired`
+        : undefined,
+    };
   }
 
   // ---------------------------------------------------------------------------------------

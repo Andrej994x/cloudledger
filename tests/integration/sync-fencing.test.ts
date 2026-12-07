@@ -45,7 +45,7 @@ class ScriptedReader implements AzureReader {
         properties: {},
       },
     ];
-    return { rows: rows as T[], truncated: false };
+    return { rows: rows as T[], complete: true };
   }
   async dailyCosts() {
     this.requestCount++;
@@ -53,7 +53,11 @@ class ScriptedReader implements AzureReader {
   }
   async activityLog() {
     this.requestCount++;
-    return [];
+    return { rows: [], complete: true };
+  }
+  async resourceGroupResourceIds() {
+    this.requestCount++;
+    return new Set<string>();
   }
   async metrics() {
     this.requestCount++;

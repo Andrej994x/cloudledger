@@ -22,6 +22,7 @@ it is stale.
 | `20261207000300_tenant_isolation.sql`             | Remediation B1-W3: membership-bound views and preferences, tenant-consistent budgets and child rows, server-derived attribution, consent connection functions                  |
 | `20261207000400_org_admin.sql`                    | Remediation B1-W4: per-organization serialization of owner changes, validated organization settings, per-tenant maintenance isolation, rate-limited invitation failures        |
 | `20261207000500_consent_binding.sql`              | Remediation B1-W8 (F-155): one-time consent transactions, tenant bound only from a verified Microsoft identity, `consent_verified_at`, unverified consent connections disabled |
+| `20261207000600_read_completeness.sql`            | Remediation B2-W1: `resources.missing_since` (unconfirmed deletions) and `metrics_collected_at` (metric rotation)                                                              |
 
 ## Tenancy model
 
