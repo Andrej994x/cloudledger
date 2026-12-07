@@ -181,14 +181,14 @@ isOneToOne: false
                   ]
                 },"cloud_connections": {
                   Row: {
-                    "application_id": string | null,"auth_method": string,"capabilities": NonNullable<Json>,"client_id": string,"created_at": string,"created_by": string | null,"credential_expires_at": string | null,"credential_updated_at": string | null,"display_name": string,"external_tenant_id": string | null,"external_tenant_name": string | null,"id": string,"is_synthetic": boolean,"last_successful_sync_at": string | null,"last_sync_at": string | null,"last_validated_at": string | null,"organization_id": string,"provider": string,"status": string,"status_message": string | null,"updated_at": string
+                    "application_id": string | null,"auth_method": string,"capabilities": NonNullable<Json>,"client_id": string,"consent_verified_at": string | null,"created_at": string,"created_by": string | null,"credential_expires_at": string | null,"credential_updated_at": string | null,"display_name": string,"external_tenant_id": string | null,"external_tenant_name": string | null,"id": string,"is_synthetic": boolean,"last_successful_sync_at": string | null,"last_sync_at": string | null,"last_validated_at": string | null,"organization_id": string,"provider": string,"status": string,"status_message": string | null,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "application_id"?: string | null,"auth_method": string,"capabilities"?: NonNullable<Json>,"client_id": string,"created_at"?: string,"created_by"?: string | null,"credential_expires_at"?: string | null,"credential_updated_at"?: string | null,"display_name": string,"external_tenant_id"?: string | null,"external_tenant_name"?: string | null,"id"?: string,"is_synthetic"?: boolean,"last_successful_sync_at"?: string | null,"last_sync_at"?: string | null,"last_validated_at"?: string | null,"organization_id": string,"provider": string,"status"?: string,"status_message"?: string | null,"updated_at"?: string
+                    "application_id"?: string | null,"auth_method": string,"capabilities"?: NonNullable<Json>,"client_id": string,"consent_verified_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"credential_expires_at"?: string | null,"credential_updated_at"?: string | null,"display_name": string,"external_tenant_id"?: string | null,"external_tenant_name"?: string | null,"id"?: string,"is_synthetic"?: boolean,"last_successful_sync_at"?: string | null,"last_sync_at"?: string | null,"last_validated_at"?: string | null,"organization_id": string,"provider": string,"status"?: string,"status_message"?: string | null,"updated_at"?: string
                   }
                   Update: {
-                    "application_id"?: string | null,"auth_method"?: string,"capabilities"?: NonNullable<Json>,"client_id"?: string,"created_at"?: string,"created_by"?: string | null,"credential_expires_at"?: string | null,"credential_updated_at"?: string | null,"display_name"?: string,"external_tenant_id"?: string | null,"external_tenant_name"?: string | null,"id"?: string,"is_synthetic"?: boolean,"last_successful_sync_at"?: string | null,"last_sync_at"?: string | null,"last_validated_at"?: string | null,"organization_id"?: string,"provider"?: string,"status"?: string,"status_message"?: string | null,"updated_at"?: string
+                    "application_id"?: string | null,"auth_method"?: string,"capabilities"?: NonNullable<Json>,"client_id"?: string,"consent_verified_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"credential_expires_at"?: string | null,"credential_updated_at"?: string | null,"display_name"?: string,"external_tenant_id"?: string | null,"external_tenant_name"?: string | null,"id"?: string,"is_synthetic"?: boolean,"last_successful_sync_at"?: string | null,"last_sync_at"?: string | null,"last_validated_at"?: string | null,"organization_id"?: string,"provider"?: string,"status"?: string,"status_message"?: string | null,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -872,6 +872,17 @@ isOneToOne: false
 "apply_retention":
 { Args: Record<PropertyKey, never>; Returns: Json
                            },
+"azure_consent_begin":
+{ Args: { "p_actor": string,"p_connection_id": string,"p_nonce_hash": string,"p_state_hash": string }; Returns: undefined
+                           },
+"azure_consent_lookup":
+{ Args: { "p_actor": string,"p_state_hash": string }; Returns: {
+              "connection_id": string,"nonce_hash": string,"phase": string,"tenant_id": string
+            }[]
+                           },
+"azure_consent_verified":
+{ Args: { "p_actor": string,"p_next_state_hash": string,"p_state_hash": string,"p_subject": string,"p_subscription_ids": (string)[],"p_tenant_id": string }; Returns: undefined
+                           },
 "can_create_connection":
 { Args: { "p_client": string }; Returns: boolean
                            },
@@ -915,7 +926,9 @@ isOneToOne: false
         isSetofReturn: true
       } },
 "complete_consent_connection":
-{ Args: { "p_actor": string,"p_connection_id": string,"p_status_message": string,"p_subscription_count": number,"p_tenant_id": string }; Returns: undefined
+{ Args: { "p_actor": string,"p_state_hash": string,"p_status_message": string,"p_subscription_ids": (string)[] }; Returns: {
+              "connection_id": string,"tenant_id": string
+            }[]
                            },
 "cost_summary":
 { Args: { "p_client"?: string,"p_environment"?: string,"p_from": string,"p_group": string,"p_org": string,"p_project"?: string,"p_provider"?: string,"p_subscription"?: string,"p_to": string }; Returns: {

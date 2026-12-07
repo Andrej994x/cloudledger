@@ -8,6 +8,8 @@ import {
   createTestUser,
   seedEstate,
   type EstateFixture,
+  consentHash,
+  consentTransaction,
   type TestUser,
 } from "./helpers";
 
@@ -299,12 +301,16 @@ describe("tenant isolation and actor binding", () => {
         p_application_id: randomUUID(),
       });
       expect(started.error).toBeNull();
+      const sub = randomUUID();
+      const tx = await consentTransaction(started.data!, manager.id, {
+        tenantId: randomUUID(),
+        subscriptions: [sub],
+      });
       const args = {
-        p_connection_id: started.data!,
+        p_state_hash: consentHash(tx.consentState!),
         p_actor: manager.id,
-        p_tenant_id: randomUUID(),
+        p_subscription_ids: [sub],
         p_status_message: "x",
-        p_subscription_count: 1,
       };
       expect((await manager.client.rpc("complete_consent_connection", args)).error).not.toBeNull();
       await db
@@ -329,21 +335,28 @@ describe("tenant isolation and actor binding", () => {
         p_application_id: randomUUID(),
       });
       const tenant = randomUUID();
+      const subject = randomUUID();
+      const subs = [randomUUID(), randomUUID(), randomUUID()];
+      const tx = await consentTransaction(started.data!, ownerA.id, {
+        tenantId: tenant.toUpperCase(),
+        subscriptions: subs,
+        subject,
+      });
       const res = await db.rpc("complete_consent_connection", {
-        p_connection_id: started.data!,
+        p_state_hash: consentHash(tx.consentState!),
         p_actor: ownerA.id,
-        p_tenant_id: tenant.toUpperCase(),
+        p_subscription_ids: subs,
         p_status_message: null as unknown as string,
-        p_subscription_count: 3,
       });
       expect(res.error).toBeNull();
       const { data: conn } = await db
         .from("cloud_connections")
-        .select("external_tenant_id, last_validated_at, status")
+        .select("external_tenant_id, last_validated_at, consent_verified_at, status")
         .eq("id", started.data!)
         .single();
       expect(conn!.external_tenant_id).toBe(tenant);
       expect(conn!.last_validated_at).not.toBeNull();
+      expect(conn!.consent_verified_at).not.toBeNull();
       const { data: audit } = await db
         .from("audit_logs")
         .select("actor_id, metadata")
@@ -352,7 +365,12 @@ describe("tenant isolation and actor binding", () => {
       expect(audit).toEqual([
         {
           actor_id: ownerA.id,
-          metadata: { auth_method: "multi_tenant_consent", subscriptions: 3 },
+          metadata: {
+            auth_method: "multi_tenant_consent",
+            subscriptions: 3,
+            tenant_id: tenant,
+            verified_by_object_id: subject,
+          },
         },
       ]);
     });

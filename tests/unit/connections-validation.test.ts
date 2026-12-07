@@ -44,16 +44,24 @@ describe("service principal input", () => {
 describe("consent state", () => {
   const state = "s".repeat(43);
   it("parses only well-formed cookies", () => {
+    // F-155: the cookie carries no connection id; the server record is authoritative.
     expect(parseConsentCookie(JSON.stringify({ connectionId: "c", state, userId: "u" }))).toEqual({
-      connectionId: "c",
       state,
       userId: "u",
     });
+    const verifier = "v".repeat(43);
+    expect(parseConsentCookie(JSON.stringify({ state, userId: "u", verifier }))).toEqual({
+      state,
+      userId: "u",
+      verifier,
+    });
+    expect(
+      parseConsentCookie(JSON.stringify({ state, userId: "u", verifier: "short" })),
+    ).toBeNull();
+    expect(parseConsentCookie(JSON.stringify({ state, userId: "u", verifier: 1 }))).toBeNull();
     expect(parseConsentCookie(undefined)).toBeNull();
     expect(parseConsentCookie("{bad json")).toBeNull();
-    expect(
-      parseConsentCookie(JSON.stringify({ connectionId: "c", state: "short", userId: "u" })),
-    ).toBeNull();
+    expect(parseConsentCookie(JSON.stringify({ state: "short", userId: "u" }))).toBeNull();
   });
 
   it("compares state exactly", () => {

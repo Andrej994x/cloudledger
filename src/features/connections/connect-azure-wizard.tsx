@@ -59,6 +59,14 @@ const CONSENT_ERRORS: Record<string, string> = {
   invalid: "The consent response could not be verified. Start again from this page.",
   duplicate: "This tenant is already connected for that client.",
   unconfigured: "Multi-tenant consent is not configured on this server.",
+  unverified:
+    "Microsoft sign-in could not be verified. Nothing was connected. Start again from this page.",
+  personal_account:
+    "Sign in with a work or school account of the client's Microsoft Entra tenant, not a personal Microsoft account.",
+  no_access:
+    "The Microsoft account that signed in cannot read any Azure subscription in its tenant. Sign in with an administrator who can, or ask one to connect the tenant.",
+  scope:
+    "CloudLedger's application can read subscriptions that the Microsoft account that signed in cannot. Sign in with an administrator who can read all of them.",
 };
 
 /** Roles the read-only service principal needs, with what each one unlocks. */
@@ -356,10 +364,14 @@ export function ConnectAzureWizard({
             ) : (
               <ol className="grid list-decimal gap-2 pl-5">
                 <li>
-                  Continue to Microsoft and sign in as a <strong>Global</strong> or{" "}
-                  <strong>Privileged Role Administrator</strong> of the client&apos;s tenant.
+                  Continue to Microsoft and sign in with a work account of the client&apos;s tenant
+                  that can read the subscriptions to monitor. CloudLedger verifies this sign-in and
+                  takes the tenant from it.
                 </li>
-                <li>Review and accept the requested permission (read Azure Resource Manager).</li>
+                <li>
+                  As a <strong>Global</strong> or <strong>Privileged Role Administrator</strong>,
+                  review and accept the requested permission (read Azure Resource Manager).
+                </li>
                 <li>
                   Then assign CloudLedger&apos;s enterprise application the roles below on each
                   subscription to monitor. Until then the connection stays pending.

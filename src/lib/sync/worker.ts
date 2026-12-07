@@ -50,6 +50,11 @@ export const azureReaderFactory: ReaderFactory = async (connection) => {
     clientId = connection.application_id;
     clientSecret = credential.clientSecret;
   } else if (connection.auth_method === "multi_tenant_consent") {
+    // F-155: only a tenant verified from a Microsoft identity is ever read.
+    if (!connection.consent_verified_at)
+      throw new ConnectionConfigError(
+        "The Azure tenant of this connection was never verified. Connect the tenant again.",
+      );
     const env = serverEnv();
     if (!env.AZURE_MULTITENANT_CLIENT_ID || !env.AZURE_MULTITENANT_CLIENT_SECRET)
       throw new ConnectionConfigError("The multi-tenant application is not configured");

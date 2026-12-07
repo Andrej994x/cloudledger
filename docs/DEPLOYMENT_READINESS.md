@@ -38,8 +38,9 @@ a checklist, not a deployment guide for a specific host.
 - ☐ Generate a production `CREDENTIAL_ENCRYPTION_KEYS` value in a secret manager; back it up
   — losing it makes stored credentials unrecoverable (users would reconnect).
 - ☐ `SUPABASE_SECRET_KEY` only on the web server and the worker.
-- ☐ `AZURE_MULTITENANT_*` only if the consent flow is offered; register the production
-  redirect URI.
+- ☐ `AZURE_MULTITENANT_*` only if the consent flow is offered; register both production
+  redirect URIs (`/api/azure/consent/signin` and `/api/azure/consent/callback`) and the
+  delegated Azure Service Management `user_impersonation` permission (F-155).
 
 ### Security hardening
 

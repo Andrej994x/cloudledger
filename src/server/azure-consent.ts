@@ -1,7 +1,13 @@
 import "server-only";
 import { timingSafeEqual } from "node:crypto";
 
-/** One-time state for the Microsoft Entra admin-consent round trip (CSRF protection). */
+/**
+ * Browser half of the one-time consent transaction (F-155). The server half lives in
+ * `private.azure_consent_transactions` and is looked up by the SHA-256 of `state` together
+ * with the signed-in user; the connection and tenant always come from that server record.
+ * The cookie only binds the round trip to this browser and carries the PKCE verifier for the
+ * sign-in step.
+ */
 export const CONSENT_COOKIE = "cl_azure_consent";
 
 export const consentCookieOptions = {
@@ -14,22 +20,21 @@ export const consentCookieOptions = {
 };
 
 export interface ConsentState {
-  connectionId: string;
   state: string;
   userId: string;
+  /** PKCE code verifier; present only before the sign-in step. */
+  verifier?: string;
 }
 
 export function parseConsentCookie(raw: string | undefined): ConsentState | null {
   if (!raw) return null;
   try {
     const v = JSON.parse(raw) as Partial<ConsentState>;
-    if (
-      typeof v.connectionId === "string" &&
-      typeof v.state === "string" &&
-      typeof v.userId === "string" &&
-      v.state.length >= 32
-    )
-      return { connectionId: v.connectionId, state: v.state, userId: v.userId };
+    if (typeof v.state === "string" && typeof v.userId === "string" && v.state.length >= 32) {
+      if (v.verifier === undefined) return { state: v.state, userId: v.userId };
+      if (typeof v.verifier === "string" && /^[A-Za-z0-9_-]{43,128}$/.test(v.verifier))
+        return { state: v.state, userId: v.userId, verifier: v.verifier };
+    }
   } catch {
     /* malformed cookie */
   }

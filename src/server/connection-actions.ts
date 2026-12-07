@@ -1,11 +1,12 @@
 "use server";
 
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { sealCredential } from "@/lib/encryption/vault";
 import { appUrl } from "@/lib/env/public";
 import { serverEnv } from "@/lib/env/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient, getAuthenticatedUser } from "@/lib/supabase/server";
 import {
   consentStartSchema,
@@ -17,6 +18,7 @@ import {
 } from "@/lib/validation/connections";
 import { checkAzureAccess } from "@/server/azure-access";
 import { CONSENT_COOKIE, consentCookieOptions, type ConsentState } from "@/server/azure-consent";
+import { pkcePair, randomToken, sha256Hex, signInUrl } from "@/server/azure-identity";
 
 /**
  * Server Functions for connecting cloud tenants.
@@ -248,7 +250,8 @@ export async function deleteConnection(
 
 /**
  * Wizard path 2: Microsoft Entra admin consent for CloudLedger's multi-tenant application.
- * Creates a pending connection and returns the consent URL; the callback route completes it.
+ * Creates a pending connection and its one-time consent transaction, and returns the Microsoft
+ * sign-in URL. /api/azure/consent/signin and /callback complete it (F-155).
  */
 export async function startAzureConsent(
   input: ConsentStartInput,
@@ -272,15 +275,32 @@ export async function startAzureConsent(
     return error?.code === "42501" || !error
       ? { ok: false, error: "Choose a client you can manage.", field: "clientId" }
       : { ok: false, error: insertError(error.code) };
-  const row = { id: connectionId };
-
-  const state = randomBytes(32).toString("base64url");
-  const payload: ConsentState = { connectionId: row.id, state, userId: user.id };
+  // F-155: open the one-time server-side transaction (state and nonce stored as hashes).
+  const state = randomToken();
+  const nonce = randomToken();
+  const pkce = pkcePair();
+  const begun = await createAdminClient().rpc("azure_consent_begin", {
+    p_connection_id: connectionId,
+    p_actor: user.id,
+    p_state_hash: sha256Hex(state),
+    p_nonce_hash: sha256Hex(nonce),
+  });
+  if (begun.error) {
+    await supabase.from("cloud_connections").delete().eq("id", connectionId);
+    return { ok: false, error: "The consent request could not be started. Try again." };
+  }
+  const payload: ConsentState = { state, userId: user.id, verifier: pkce.verifier };
   (await cookies()).set(CONSENT_COOKIE, JSON.stringify(payload), consentCookieOptions);
-  const url = new URL("https://login.microsoftonline.com/organizations/v2.0/adminconsent");
-  url.searchParams.set("client_id", env.AZURE_MULTITENANT_CLIENT_ID);
-  url.searchParams.set("scope", "https://management.azure.com/.default");
-  url.searchParams.set("redirect_uri", `${appUrl()}/api/azure/consent/callback`);
-  url.searchParams.set("state", state);
-  return { ok: true, url: url.toString() };
+  // Step 2: the approving Microsoft account signs in first; admin consent follows in the
+  // tenant taken from its verified ID token (see /api/azure/consent/signin).
+  return {
+    ok: true,
+    url: signInUrl({
+      clientId: env.AZURE_MULTITENANT_CLIENT_ID,
+      redirectUri: `${appUrl()}/api/azure/consent/signin`,
+      state,
+      nonce,
+      codeChallenge: pkce.challenge,
+    }),
+  };
 }

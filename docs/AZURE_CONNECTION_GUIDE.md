@@ -82,11 +82,18 @@ the connection.
 ### One-time operator setup
 
 1. In the operator's own tenant: **App registrations → New registration**, _Accounts in any
-   organizational directory (multitenant)_, redirect URI (Web):
-   `<NEXT_PUBLIC_APP_URL>/api/azure/consent/callback`
-   (locally `http://localhost:3000/api/azure/consent/callback`).
-2. Create a client secret.
-3. Set the server-only environment variables (never commit them):
+   organizational directory (multitenant)_, with **two** Web redirect URIs:
+   - `<NEXT_PUBLIC_APP_URL>/api/azure/consent/signin` (verified Microsoft sign-in);
+   - `<NEXT_PUBLIC_APP_URL>/api/azure/consent/callback` (admin consent).
+
+   Locally: `http://localhost:3000/api/azure/consent/signin` and `.../callback`.
+
+2. **API permissions → Add a permission → Azure Service Management → Delegated →
+   `user_impersonation`.** CloudLedger uses it once, during connection, to read the
+   subscriptions the approving person can see (`GET /subscriptions`); the token is never
+   stored. The `openid` sign-in permission is requested automatically.
+3. Create a client secret.
+4. Set the server-only environment variables (never commit them):
 
    ```dotenv
    AZURE_MULTITENANT_CLIENT_ID=<application id>
@@ -98,16 +105,36 @@ the connection.
 ### Connecting a client tenant
 
 1. **Connect Azure → Multi-tenant consent → Continue to Microsoft.** CloudLedger creates a
-   pending connection and redirects to Microsoft's admin-consent page.
-2. A **Global Administrator** or **Privileged Role Administrator** of the client tenant signs
-   in and accepts. This creates the CloudLedger enterprise application (service principal) in
-   their tenant; it does **not** grant any Azure resource access by itself.
-3. Back in CloudLedger, the callback verifies the `state` value, the signed-in user and
-   their permission, records the tenant ID and checks access.
-4. In the client's Azure portal, assign the **CloudLedger** enterprise application **Reader**
+   pending connection and a one-time consent request (valid for 15 minutes, for the same
+   CloudLedger user and browser).
+2. **Verified sign-in.** A work account of the client's tenant signs in to Microsoft
+   (authorization code flow with PKCE). CloudLedger redeems the code on the server, validates
+   the ID token (Microsoft signature, issuer, audience, nonce, lifetime) and takes the tenant
+   **from the token** (`tid`). With that person's own delegated token it reads which
+   subscriptions they can see in that tenant; if none, nothing is connected. Personal
+   Microsoft accounts are refused.
+3. **Admin consent in that tenant.** CloudLedger then opens Microsoft's admin-consent page for
+   the verified tenant only. A **Global Administrator** or **Privileged Role Administrator**
+   accepts. This creates the CloudLedger enterprise application (service principal) in their
+   tenant; it does **not** grant any Azure resource access by itself. The `tenant` and
+   `admin_consent` values Microsoft sends back are **not trusted** (Microsoft documents that
+   the tenant value can be altered); a different tenant value is rejected.
+4. CloudLedger checks the application's access and binds the **verified** tenant. Binding is
+   refused if the application can already read a subscription that the person who signed in
+   in step 2 cannot read; sign in with an administrator who can see all of them.
+5. In the client's Azure portal, assign the **CloudLedger** enterprise application **Reader**
    (and **Cost Management Reader**) on the subscriptions to monitor, then choose **Sync now**.
 
-If the admin declines, the pending connection is removed.
+If the sign-in or the consent is declined or cannot be verified, the pending connection is
+removed.
+
+**Known limitation (F-155):** the approving person's subscription access is checked once, when
+the tenant is connected. Reader access that the tenant's administrators grant to CloudLedger's
+application **later** (on further subscriptions) is synchronized without a new approval in
+CloudLedger. Grant the application access only to subscriptions that this client should see.
+
+Consent connections created before this verification existed are marked with an error and are
+never synchronized; remove them and connect the tenant again.
 
 ## Live Azure integration test plan
 

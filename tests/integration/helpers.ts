@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import postgres from "postgres";
 import type { Database } from "@/types/database";
 
@@ -260,3 +260,40 @@ export async function seedEstate(
     projectId: project.id,
   };
 }
+
+const sha256 = (v: string) => createHash("sha256").update(v).digest("hex");
+
+/**
+ * Drives the server side of the F-155 consent protocol as the routes do: opens the one-time
+ * transaction for `actor` and, optionally, records a verified identity. Returns the raw
+ * states (the routes keep them in the browser cookie; the database only stores hashes).
+ */
+export async function consentTransaction(
+  connectionId: string,
+  actor: string,
+  verified?: { tenantId: string; subscriptions: string[]; subject?: string },
+) {
+  const db = admin();
+  const signInState = randomUUID() + randomUUID();
+  const nonce = randomUUID();
+  const begun = await db.rpc("azure_consent_begin", {
+    p_connection_id: connectionId,
+    p_actor: actor,
+    p_state_hash: sha256(signInState),
+    p_nonce_hash: sha256(nonce),
+  });
+  if (begun.error) throw begun.error;
+  if (!verified) return { signInState, nonce, consentState: null };
+  const consentState = randomUUID() + randomUUID();
+  const res = await db.rpc("azure_consent_verified", {
+    p_state_hash: sha256(signInState),
+    p_actor: actor,
+    p_tenant_id: verified.tenantId,
+    p_subject: verified.subject ?? randomUUID(),
+    p_subscription_ids: verified.subscriptions,
+    p_next_state_hash: sha256(consentState),
+  });
+  if (res.error) throw res.error;
+  return { signInState, nonce, consentState };
+}
+export { sha256 as consentHash };
