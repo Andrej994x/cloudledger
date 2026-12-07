@@ -167,6 +167,17 @@ See [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md). Security-relevant items:
   UI).
 - The worker uses the Supabase secret key; in production it should run in an isolated
   environment with its own key and network egress restricted to Azure and Supabase.
+- **Dependencies bundled inside Next.js (F-263, F-264).** Next.js 16.4.6 compiles in `ws`
+  8.2.3 (GHSA-37g9-w4hg-h9qr) and `picomatch` 4.0.1 (GHSA-c2c7-rcm5-vvqj,
+  GHSA-3v7f-55p6-f55p); `pnpm audit` cannot see them. As of 2026-12-07 no Next release
+  (16.5.0, 16.6.0-canary.6) declares fixed versions, so there is no vendor fix to adopt.
+  Boundary: the bundled `ws` is used only by the development server's hot reload and by a
+  `WebSocket` polyfill that Next installs only when Node lacks a native one — the supported
+  runtime (Node ≥ 22) has one, so production never loads it; the bundled `picomatch` only
+  compiles patterns from configuration (no image patterns are configured; proxy matchers are
+  static strings without extglob or POSIX classes). `tests/unit/dependency-boundaries.test.ts`
+  enforces this boundary and fails on any Next upgrade until the bundled versions are
+  re-checked. Do not expose the development server beyond localhost.
 
 ## 7. Security review log
 
