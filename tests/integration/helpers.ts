@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { randomUUID } from "node:crypto";
+import postgres from "postgres";
 import type { Database } from "@/types/database";
 
 export type Db = SupabaseClient<Database>;
@@ -23,6 +24,19 @@ function required(name: string): string {
 }
 
 const noSession = { auth: { persistSession: false, autoRefreshToken: false } } as const;
+
+/**
+ * Direct Postgres connection to the LOCAL test database, for tests that must interleave two
+ * open transactions (lock and race regressions). Never used to assert authorization.
+ */
+export function rawDb(): postgres.Sql {
+  const value = required("SUPABASE_DB_URL");
+  const host = new URL(value).hostname;
+  if (host !== "127.0.0.1" && host !== "localhost") {
+    throw new Error(`Refusing to connect to a non-local database (${host}).`);
+  }
+  return postgres(value, { max: 4, onnotice: () => {} });
+}
 
 /** Privileged client — used ONLY to arrange fixtures, never to assert authorization. */
 export function admin(): Db {

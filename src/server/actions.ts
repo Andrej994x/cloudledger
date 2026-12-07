@@ -116,16 +116,19 @@ export async function acceptInvitation(token: string): Promise<ActionResult> {
     return { error: "This invitation link is not valid." };
   const { supabase, user } = await authed();
   if (!user) redirect(`/login?next=${encodeURIComponent(`/invite/${token}`)}`);
-  const { data: orgId, error } = await supabase.rpc("accept_invitation", { p_token: token });
-  if (error || !orgId) {
+  // Failures are returned as an outcome rather than raised, so every attempt (including a
+  // failed one) commits its rate-limit hit (F-21).
+  const { data, error } = await supabase.rpc("accept_invitation", { p_token: token }).maybeSingle();
+  const outcome = error ? null : data?.outcome;
+  if (outcome !== "accepted" || !data?.organization_id) {
     const message =
-      error?.code === "42501"
+      outcome === "wrong_account"
         ? "This invitation was sent to a different email address. Sign in with that address to accept it."
-        : error?.code === "54000"
+        : outcome === "rate_limited"
           ? "Too many attempts. Try again later."
           : "This invitation is invalid, already used or expired. Ask for a new one.";
     return { error: message };
   }
-  await setActiveOrg(orgId);
+  await setActiveOrg(data.organization_id);
   redirect("/app");
 }

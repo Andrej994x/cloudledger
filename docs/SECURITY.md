@@ -51,7 +51,9 @@ flowchart LR
   (`src/lib/permissions`) only drives the UI. `tests/integration/permissions.test.ts` proves
   the two are identical. See [ROLE_PERMISSIONS.md](./ROLE_PERMISSIONS.md).
 - Triggers protect invariants that policies cannot express: no changing a row's organization
-  (`forbid_tenant_change`), no removing or demoting the last owner (`guard_membership_change`),
+  (`forbid_tenant_change`), no removing or demoting the last owner (`guard_membership_change`, serialized per
+  organization with a transaction-scoped advisory lock so concurrent removals cannot both
+  pass),
   no credentials for synthetic connections, connection mode consistency.
 - The secret-key (admin) client (`src/lib/supabase/admin.ts`) is used only by the sync
   worker, the credential vault, demo-workspace seeding and a few post-authorization updates.
@@ -127,7 +129,7 @@ sequenceDiagram
 | Authentication        | Supabase Auth (email + password with confirmation; optional Microsoft sign-in). Passwords ≥ 10 characters with upper, lower and digits.                                                                                                                   |
 | Session handling      | `@supabase/ssr` cookies, refreshed by `src/proxy.ts` on authenticated routes only                                                                                                                                                                         |
 | Open redirects        | `safeNext()` accepts only same-origin relative paths (`tests/unit/safe-next.test.ts`)                                                                                                                                                                     |
-| Rate limiting         | `check_rate_limit` (database-backed, per user): credential validation 15/hour, invitations 30/hour, invitation acceptance; Supabase Auth limits sign-in and email sending                                                                                 |
+| Rate limiting         | `check_rate_limit` (database-backed, per user): credential validation 15/hour, invitations 30/hour, invitation acceptance 20/hour (failed attempts included); Supabase Auth limits sign-in and email sending                                              |
 | Invitations           | Random token, only its SHA-256 is stored; the hash column is not selectable by clients; single use; expiry; email must match the signed-in account                                                                                                        |
 | Audit log             | Triggers and the operations themselves (credential, consent and report functions) record membership, roles, connections, monitored subscriptions, credentials, settings and exports with actor and time; no caller-chosen events; append-only for clients |
 | Security headers      | `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`; `X-Powered-By` removed                                                                                                          |

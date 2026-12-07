@@ -131,8 +131,8 @@ describe("invitations", () => {
     const inv = await insertInvitation(invitee.email);
     expect((await ownerRepo.listInvitations()).some((i) => i.id === inv.id)).toBe(true);
     await ownerRepo.revokeInvitation(inv.id);
-    const { error } = await invitee.client.rpc("accept_invitation", { p_token: inv.token });
-    expect(error).not.toBeNull();
+    const { data } = await invitee.client.rpc("accept_invitation", { p_token: inv.token }).single();
+    expect(data?.outcome).toBe("invalid");
     // Revoking twice reports that nothing changed (the original revocation time is kept).
     await expect(ownerRepo.revokeInvitation(inv.id)).rejects.toThrow(/not changed/);
   });

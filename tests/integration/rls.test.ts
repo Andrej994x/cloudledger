@@ -517,14 +517,15 @@ describe("invitations", () => {
     const listed = await ownerA.client.from("organization_invitations").select("id, email");
     expect(listed.error).toBeNull();
 
-    const wrongUser = await stranger.client.rpc("accept_invitation", { p_token: token });
-    expect(wrongUser.error).not.toBeNull();
-    const wrongToken = await invitee.client.rpc("accept_invitation", { p_token: "nope" });
-    expect(wrongToken.error).not.toBeNull();
-    const ok = await invitee.client.rpc("accept_invitation", { p_token: token });
-    expect(ok.data).toBe(orgA);
-    const reuse = await invitee.client.rpc("accept_invitation", { p_token: token });
-    expect(reuse.error).not.toBeNull();
+    const accept = async (c: typeof invitee.client, t: string) =>
+      (await c.rpc("accept_invitation", { p_token: t }).single()).data;
+    expect((await accept(stranger.client, token))?.outcome).toBe("wrong_account");
+    expect((await accept(invitee.client, "nope"))?.outcome).toBe("invalid");
+    expect(await accept(invitee.client, token)).toEqual({
+      outcome: "accepted",
+      organization_id: orgA,
+    });
+    expect((await accept(invitee.client, token))?.outcome).toBe("invalid");
 
     const { data: clients } = await invitee.client.from("clients").select("id");
     expect(clients?.map((c) => c.id)).toEqual([a2.clientId]);
