@@ -862,7 +862,9 @@ isOneToOne: false
           }
           Functions: {
             "accept_invitation":
-{ Args: { "p_token": string }; Returns: string
+{ Args: { "p_token": string }; Returns: {
+              "organization_id": string,"outcome": string
+            }[]
                            },
 "apply_classification":
 { Args: { "p_assignments": Json }; Returns: number

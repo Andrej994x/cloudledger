@@ -77,7 +77,8 @@ jobs:
             --override-name api.url=NEXT_PUBLIC_SUPABASE_URL \
             --override-name auth.publishable_key=NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY \
             --override-name auth.secret_key=SUPABASE_SECRET_KEY \
-            | grep -E '^(NEXT_PUBLIC_SUPABASE_URL|NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY|SUPABASE_SECRET_KEY)=' > .env.local
+            --override-name db.url=SUPABASE_DB_URL \
+            | grep -E '^(NEXT_PUBLIC_SUPABASE_URL|NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY|SUPABASE_SECRET_KEY|SUPABASE_DB_URL)=' > .env.local
           echo "NEXT_PUBLIC_APP_URL=http://localhost:3100" >> .env.local
           echo "CREDENTIAL_ENCRYPTION_KEYS=1:$(openssl rand -base64 32)" >> .env.local
           echo "CREDENTIAL_ENCRYPTION_KEY_VERSION=1" >> .env.local

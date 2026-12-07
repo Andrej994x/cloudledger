@@ -28,7 +28,8 @@ migration. Create `.env.local` from [`.env.example`](../.env.example):
 
 1. Copy the API URL, publishable key and secret key printed by `db:start` (or
    `npx supabase status`) into `NEXT_PUBLIC_SUPABASE_URL`,
-   `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` and `SUPABASE_SECRET_KEY`.
+   `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` and `SUPABASE_SECRET_KEY`. Integration tests also
+   need the local `SUPABASE_DB_URL` (the DB URL printed by `supabase status`).
 2. Generate an encryption key and set `CREDENTIAL_ENCRYPTION_KEYS=1:<key>`:
 
    ```powershell

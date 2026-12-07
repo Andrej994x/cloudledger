@@ -7,16 +7,20 @@ it is stale.
 
 ## Migrations
 
-| Migration                                         | Contents                                                                                                                                                 |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `20261204000100_foundation.sql`                   | Profiles, organizations, members, clients, client members, invitations; permission matrix; RLS helpers; audit triggers                                   |
-| `20261204000200_cloud_and_estate.sql`             | Connections, encrypted credentials, subscriptions, sync jobs/events, environments, projects, classification, resources, relationships, changes, activity |
-| `20261204000300_intelligence.sql`                 | Costs, budgets and alerts, security findings, recommendations, metrics, health events, governance policies                                               |
-| `20261204000400_management.sql`                   | Notifications, preferences, audit log, reports, rate limits, invitations acceptance, retention, cost summary RPC                                         |
-| `20261204000500_invitation_token_privacy.sql`     | Hides invitation token hashes from clients (column-level grants)                                                                                         |
-| `20261204000600_connection_management.sql`        | `can_manage_connection()` for the connection wizard and credential lifecycle                                                                             |
-| `20261204000700_clients_select_policy.sql`        | Fixes client creation through PostgREST (`INSERT … RETURNING` applies the SELECT policy)                                                                 |
-| `20261204000800_subscription_selection_audit.sql` | Audits including or excluding a subscription (`connection.subscriptions_selected`), written by a trigger                                                 |
+| Migration                                         | Contents                                                                                                                                                                |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `20261204000100_foundation.sql`                   | Profiles, organizations, members, clients, client members, invitations; permission matrix; RLS helpers; audit triggers                                                  |
+| `20261204000200_cloud_and_estate.sql`             | Connections, encrypted credentials, subscriptions, sync jobs/events, environments, projects, classification, resources, relationships, changes, activity                |
+| `20261204000300_intelligence.sql`                 | Costs, budgets and alerts, security findings, recommendations, metrics, health events, governance policies                                                              |
+| `20261204000400_management.sql`                   | Notifications, preferences, audit log, reports, rate limits, invitations acceptance, retention, cost summary RPC                                                        |
+| `20261204000500_invitation_token_privacy.sql`     | Hides invitation token hashes from clients (column-level grants)                                                                                                        |
+| `20261204000600_connection_management.sql`        | `can_manage_connection()` for the connection wizard and credential lifecycle                                                                                            |
+| `20261204000700_clients_select_policy.sql`        | Fixes client creation through PostgREST (`INSERT … RETURNING` applies the SELECT policy)                                                                                |
+| `20261204000800_subscription_selection_audit.sql` | Audits including or excluding a subscription (`connection.subscriptions_selected`), written by a trigger                                                                |
+| `20261207000100_sync_job_fencing.sql`             | Remediation B1-W1: sync job claim generations and lease fencing on every sync-written table                                                                             |
+| `20261207000200_credential_lifecycle.sql`         | Remediation B1-W2: transactional, re-authorized credential creation, replacement, revocation and rotation; single-call demo seeding                                     |
+| `20261207000300_tenant_isolation.sql`             | Remediation B1-W3: membership-bound views and preferences, tenant-consistent budgets and child rows, server-derived attribution, consent connection functions           |
+| `20261207000400_org_admin.sql`                    | Remediation B1-W4: per-organization serialization of owner changes, validated organization settings, per-tenant maintenance isolation, rate-limited invitation failures |
 
 ## Tenancy model
 
@@ -87,27 +91,39 @@ Notable constraints:
 
 ## Database functions (RPC)
 
-| Function                                                                                                                    | Caller        | Purpose                                                                                        |
-| --------------------------------------------------------------------------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------- |
-| `create_organization`                                                                                                       | authenticated | Creates an organization and its owner membership atomically                                    |
-| `accept_invitation`                                                                                                         | authenticated | Validates token hash, expiry, single use and matching email                                    |
-| `current_permissions`                                                                                                       | authenticated | The caller's permissions in an organization                                                    |
-| `can_manage_connection`                                                                                                     | authenticated | Authorization check used before admin-client credential operations                             |
-| `request_sync`                                                                                                              | authenticated | Queues a sync (`sync.trigger`), de-duplicating queued/running jobs                             |
-| `cost_summary`, `inventory_facets`                                                                                          | authenticated | Aggregations evaluated under the caller's RLS                                                  |
-| `apply_classification`                                                                                                      | authenticated | Re-applies classification rules (`classification.manage`)                                      |
-| `create_notification`, `check_rate_limit`, `start_consent_connection`                                                       | authenticated | Audit, notifications and rate limiting with server-side checks                                 |
-| `claim_sync_job`, `recover_stale_sync_jobs`, `enqueue_scheduled_syncs`, `apply_retention`                                   | service_role  | Worker queue and maintenance                                                                   |
-| `create_service_principal_connection`, `replace_connection_credential`, `revoke_connection_access`, `can_create_connection` | authenticated | Credential changes; permission re-checked in the same transaction                              |
-| `get_connection_credential`, `list_credentials_for_rotation`, `rotate_connection_credential` (compare-and-swap)             | service_role  | Credential vault                                                                               |
-| `seed_demo_workspace`                                                                                                       | service_role  | Writes a demo workspace's synthetic estate in one transaction                                  |
-| `complete_consent_connection`                                                                                               | service_role  | Binds a server-verified tenant; re-checks the acting user's permission in the same transaction |
+| Function                                                                                                                    | Caller        | Purpose                                                                                                                                                                                                             |
+| --------------------------------------------------------------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create_organization`                                                                                                       | authenticated | Creates an organization and its owner membership atomically                                                                                                                                                         |
+| `accept_invitation`                                                                                                         | authenticated | Validates token hash, expiry, single use and matching email. Returns an outcome (`accepted`, `invalid`, `wrong_account`, `rate_limited`) instead of raising, so failed attempts count against the 20-per-hour limit |
+| `current_permissions`                                                                                                       | authenticated | The caller's permissions in an organization                                                                                                                                                                         |
+| `can_manage_connection`                                                                                                     | authenticated | Authorization check used before admin-client credential operations                                                                                                                                                  |
+| `request_sync`                                                                                                              | authenticated | Queues a sync (`sync.trigger`), de-duplicating queued/running jobs                                                                                                                                                  |
+| `cost_summary`, `inventory_facets`                                                                                          | authenticated | Aggregations evaluated under the caller's RLS                                                                                                                                                                       |
+| `apply_classification`                                                                                                      | authenticated | Re-applies classification rules (`classification.manage`)                                                                                                                                                           |
+| `create_notification`, `check_rate_limit`, `start_consent_connection`                                                       | authenticated | Audit, notifications and rate limiting with server-side checks                                                                                                                                                      |
+| `claim_sync_job`, `recover_stale_sync_jobs`, `enqueue_scheduled_syncs`, `apply_retention`                                   | service_role  | Worker queue and maintenance                                                                                                                                                                                        |
+| `create_service_principal_connection`, `replace_connection_credential`, `revoke_connection_access`, `can_create_connection` | authenticated | Credential changes; permission re-checked in the same transaction                                                                                                                                                   |
+| `get_connection_credential`, `list_credentials_for_rotation`, `rotate_connection_credential` (compare-and-swap)             | service_role  | Credential vault                                                                                                                                                                                                    |
+| `seed_demo_workspace`                                                                                                       | service_role  | Writes a demo workspace's synthetic estate in one transaction                                                                                                                                                       |
+| `complete_consent_connection`                                                                                               | service_role  | Binds a server-verified tenant; re-checks the acting user's permission in the same transaction                                                                                                                      |
 
 ## Retention
 
 `apply_retention()` deletes, per organization setting (`settings.retention_days`): metrics
 (default 30 days), resource changes (180), sync job events (30), notifications (90); provider
-activity events after 90 days. Cost records and audit logs are kept.
+activity events after 90 days. Cost records and audit logs are kept. Each organization is
+processed in its own subtransaction; an organization whose settings cannot be read is skipped
+(nothing is deleted on a guessed period) and returned in `failed_organizations`, which worker
+maintenance logs.
+
+## Organization settings
+
+`organizations.settings` must match `private.valid_org_settings` (constraint
+`organizations_settings_valid`): exactly `sync_interval_hours` (1–168), `stale_after_hours`
+(2–336, greater than the interval) and `retention_days` with `metrics` (7–400), `changes`
+(30–730), `sync_events` (7–365) and `notifications` (7–365), all whole numbers. The bounds
+match the settings form (`src/lib/validation/settings.ts`). Migration
+`20261207000400_org_admin` repaired existing invalid values to the column defaults.
 
 ## Working with the schema
 

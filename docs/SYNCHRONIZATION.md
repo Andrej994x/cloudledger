@@ -32,7 +32,8 @@ stateDiagram-v2
   connection and kind, so repeated clicks do not pile up.
 - **Scheduling.** Worker maintenance calls `enqueue_scheduled_syncs()` every 5 minutes; it
   queues a `full` sync for every active, non-synthetic connection whose last success is
-  older than the organization's `sync_interval_hours` (default 24, minimum 1).
+  older than the organization's `sync_interval_hours` (1–168, enforced by a constraint; an
+  unreadable value falls back to 24 hours rather than aborting scheduling for every tenant).
 - **Claiming.** `claim_sync_job(worker_id)` atomically takes the oldest due job; several
   workers can run side by side. Every claim increments the job's `claim_generation`.
 - **Fencing (lease).** All reads and writes of a claimed job go through a client that sends
