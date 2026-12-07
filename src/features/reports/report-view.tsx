@@ -11,7 +11,20 @@ import {
   useBudgetStatuses,
   usePosture,
 } from "@/features/shared/insights";
-import { POSTURE_SHORT, postureProvenance } from "@/features/shared/posture-provenance";
+import {
+  POSTURE_REFINED,
+  POSTURE_SHORT,
+  postureProvenance,
+} from "@/features/shared/posture-provenance";
+import {
+  budgetInScope,
+  connectionInScope,
+  inRefinedScope,
+  resourceScopeQuery,
+  type ScopedRow,
+} from "@/features/shared/scope-filter";
+import type { EstateRepository } from "@/lib/data/repository";
+import { isRefined, type Refinement } from "@/lib/data/scope-context";
 import { fetchAllResources, truncationNotice, type AllResources } from "@/lib/data/fetch-all";
 import { TruncationNotice } from "@/features/shared/truncation-notice";
 import { useRepoQuery } from "@/lib/data/hooks";
@@ -66,8 +79,53 @@ interface Built {
   partial?: string | null;
 }
 
-function partialOf(res: AllResources): string | null {
-  return res.truncated ? truncationNotice(res) : null;
+/** The report's subscription / project / environment refinement (F-404). */
+function refineOf(p: ReportParams): Refinement {
+  return {
+    subscriptionId: p.subscription ?? null,
+    projectId: p.project ?? null,
+    environmentId: p.environment ?? null,
+  };
+}
+
+/** Cost filters of the report scope. */
+function costScope(p: ReportParams) {
+  return { clientId: p.client, ...refineOf(p) };
+}
+
+/** Resource filters of the report scope. */
+function resourceScope(p: ReportParams) {
+  return { clientId: p.client, ...resourceScopeQuery(refineOf(p)) };
+}
+
+/**
+ * Resources of a refined report scope (deleted ones included, so history stays attributable),
+ * or null for a client or organization report.
+ */
+async function scopeResources(r: EstateRepository, p: ReportParams): Promise<AllResources | null> {
+  return isRefined(refineOf(p))
+    ? fetchAllResources(r, { ...resourceScope(p), includeDeleted: true })
+    : null;
+}
+
+/** Rows of a refined report scope; all rows otherwise. */
+function inReportScope<T extends ScopedRow>(
+  rows: readonly T[],
+  p: ReportParams,
+  scope: AllResources | null,
+): T[] {
+  if (!scope) return [...rows];
+  const ids = new Set(scope.rows.map((x) => x.id));
+  return rows.filter((row) => inRefinedScope(row, refineOf(p), ids));
+}
+
+/** Posture is evaluated per connection and is not available for a refined scope. */
+function refinedPosture(p: ReportParams): boolean {
+  return isRefined(refineOf(p));
+}
+
+function partialOf(res: AllResources | null): string | null {
+  return res?.truncated ? truncationNotice(res) : null;
 }
 
 function csv<T>(name: string, rows: readonly T[], columns: CsvColumn<T>[]): ReportCsv {
@@ -204,28 +262,47 @@ function RecTable({ rows }: { rows: readonly Recommendation[] }) {
 function useExecutive(p: ReportParams): Built | null {
   const clientId = p.client;
   const days = diffDays(p.to, p.from) + 1;
+  const refine = refineOf(p);
   const q = useRepoQuery(["report", "executive", p], async (r) => {
-    const [cur, prev, services, findings, recs, res, latest, connections] = await Promise.all([
-      r.costSummary({ from: p.from, to: p.to, groupBy: "total", clientId }),
-      r.costSummary({
-        from: addDays(p.from, -days),
-        to: addDays(p.from, -1),
-        groupBy: "total",
-        clientId,
-      }),
-      r.costSummary({ from: p.from, to: p.to, groupBy: "service", clientId }),
-      r.listFindings({ clientId, statuses: ACTIVE_FINDING_STATUSES }),
-      r.listRecommendations({ clientId, statuses: ACTIVE_RECOMMENDATION_STATUSES }),
-      fetchAllResources(r, { clientId }),
-      r.latestMetricTimes(clientId),
-      r.listConnections(clientId),
-    ]);
-    return { cur, prev, services, findings, recs, res, latest, connections };
+    const [cur, prev, services, findings, recs, res, latest, connections, subs, scoped] =
+      await Promise.all([
+        r.costSummary({ from: p.from, to: p.to, groupBy: "total", ...costScope(p) }),
+        r.costSummary({
+          from: addDays(p.from, -days),
+          to: addDays(p.from, -1),
+          groupBy: "total",
+          ...costScope(p),
+        }),
+        r.costSummary({ from: p.from, to: p.to, groupBy: "service", ...costScope(p) }),
+        r.listFindings({ clientId, statuses: ACTIVE_FINDING_STATUSES }),
+        r.listRecommendations({ clientId, statuses: ACTIVE_RECOMMENDATION_STATUSES }),
+        fetchAllResources(r, resourceScope(p)),
+        r.latestMetricTimes(clientId),
+        r.listConnections(clientId),
+        r.listSubscriptions(clientId),
+        scopeResources(r, p),
+      ]);
+    const subConnection = refine.subscriptionId
+      ? (subs.find((x) => x.id === refine.subscriptionId)?.connectionId ?? null)
+      : null;
+    return {
+      cur,
+      prev,
+      services,
+      findings: inReportScope(findings, p, scoped),
+      recs: inReportScope(recs, p, scoped),
+      res,
+      latest,
+      connections: connections.filter((c) => connectionInScope(c.id, refine, subConnection)),
+      partial: partialOf(res) ?? partialOf(scoped),
+    };
   });
-  const posture = usePosture(clientId);
+  const clientPosture = usePosture(clientId);
+  const posture = refinedPosture(p) ? { ...clientPosture, data: undefined } : clientPosture;
   const budgets = useBudgetStatuses(clientId);
-  if (!q.data || posture.isLoading || budgets.isLoading) return null;
+  if (!q.data || clientPosture.isLoading || budgets.isLoading) return null;
   const d = q.data;
+  const scopedBudgets = (budgets.data ?? []).filter((b) => budgetInScope(b.budget, refine));
   const totals = totalsByCurrency(d.cur);
   const prev = totalsByCurrency(d.prev);
   const primary = Object.keys(totals).sort((a, b) => totals[b]! - totals[a]!)[0];
@@ -236,7 +313,7 @@ function useExecutive(p: ReportParams): Built | null {
     .slice(0, 5);
   const change = primary && prev[primary] ? compare(totals[primary]!, prev[primary]!) : null;
   return {
-    partial: partialOf(d.res),
+    partial: d.partial,
     csv: csv("executive-summary", Object.entries(totals), [
       { header: "Currency", value: ([c]) => c },
       { header: "Spend in period", value: ([, a]) => a.toFixed(2) },
@@ -246,7 +323,11 @@ function useExecutive(p: ReportParams): Built | null {
       <>
         <Section
           title="Headline"
-          note={`Security posture: ${postureProvenance(posture.data)} It reflects the latest evaluation, not the report period.`}
+          note={
+            refinedPosture(p)
+              ? `Security posture: ${POSTURE_REFINED}`
+              : `Security posture: ${postureProvenance(posture.data)} It reflects the latest evaluation, not the report period.`
+          }
         >
           <Kpis
             items={[
@@ -260,7 +341,11 @@ function useExecutive(p: ReportParams): Built | null {
               },
               {
                 label: "Security posture",
-                value: posture.data?.score != null ? `${posture.data.score}/100` : "Not evaluated",
+                value: refinedPosture(p)
+                  ? "Not available in this scope"
+                  : posture.data?.score != null
+                    ? `${posture.data.score}/100`
+                    : "Not evaluated",
                 hint: `${POSTURE_SHORT} · ${d.findings.length} open findings`,
               },
               {
@@ -284,9 +369,16 @@ function useExecutive(p: ReportParams): Built | null {
             />
           </Section>
         )}
-        <Section title="Budgets" note="Status as of today for the current budget period.">
+        <Section
+          title="Budgets"
+          note={
+            isRefined(refine)
+              ? "Status as of today for the current budget period. Only budgets defined on exactly this scope are shown."
+              : "Status as of today for the current budget period."
+          }
+        >
           <SimpleTable
-            rows={budgets.data ?? []}
+            rows={scopedBudgets}
             empty="No active budgets."
             columns={[
               { header: "Budget", cell: (b) => b.budget.name },
@@ -339,9 +431,9 @@ function useExecutive(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- infrastructure
 function useInfrastructure(p: ReportParams): Built | null {
-  const q = useRepoQuery(["report", "infra", p.client], async (r) => {
+  const q = useRepoQuery(["report", "infra", p], async (r) => {
     const [res, subs, envs, projects] = await Promise.all([
-      fetchAllResources(r, { clientId: p.client }),
+      fetchAllResources(r, resourceScope(p)),
       r.listSubscriptions(p.client),
       r.listEnvironments(),
       r.listProjects(p.client),
@@ -349,7 +441,8 @@ function useInfrastructure(p: ReportParams): Built | null {
     return { res, subs, envs, projects };
   });
   if (!q.data) return null;
-  const { res, subs } = q.data;
+  const { res } = q.data;
+  const subs = p.subscription ? q.data.subs.filter((x) => x.id === p.subscription) : q.data.subs;
   const env = new Map(q.data.envs.map((e) => [e.id, e.name]));
   const proj = new Map(q.data.projects.map((x) => [x.id, x.name]));
   const count = (f: (r: Resource) => string | null | undefined) => {
@@ -443,7 +536,7 @@ function useCostReport(p: ReportParams): Built | null {
   const clientId = p.client;
   const q = useRepoQuery(["report", "costs", p], async (r) => {
     const g = (groupBy: CostGroupBy) =>
-      r.costSummary({ from: p.from, to: p.to, groupBy, clientId });
+      r.costSummary({ from: p.from, to: p.to, groupBy, ...costScope(p) });
     const [day, service, subscription, rg, resource, subscriptions] = await Promise.all([
       g("day"),
       g("service"),
@@ -458,7 +551,7 @@ function useCostReport(p: ReportParams): Built | null {
       subscription,
       rg,
       resource,
-      coverage: costCoverage(subscriptions),
+      coverage: costCoverage(subscriptions, p.subscription ?? null),
     };
   });
   if (!q.data) return null;
@@ -538,14 +631,20 @@ function useCostReport(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- security
 function useSecurity(p: ReportParams): Built | null {
-  const q = useRepoQuery(["report", "security", p.client], (r) =>
-    r.listFindings({ clientId: p.client, statuses: ACTIVE_FINDING_STATUSES }),
-  );
-  const posture = usePosture(p.client);
-  if (!q.data || posture.isLoading) return null;
+  const q = useRepoQuery(["report", "security", p], async (r) => {
+    const [findings, scoped] = await Promise.all([
+      r.listFindings({ clientId: p.client, statuses: ACTIVE_FINDING_STATUSES }),
+      scopeResources(r, p),
+    ]);
+    return { rows: inReportScope(findings, p, scoped), partial: partialOf(scoped) };
+  });
+  const clientPosture = usePosture(p.client);
+  const posture = refinedPosture(p) ? { ...clientPosture, data: undefined } : clientPosture;
+  if (!q.data || clientPosture.isLoading) return null;
   const rank = (f: Finding) => SEVERITIES.indexOf(f.severity);
-  const rows = [...q.data].sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title));
+  const rows = [...q.data.rows].sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title));
   return {
+    partial: q.data.partial,
     csv: csv("security-findings", rows, [
       { header: "Severity", value: (f) => f.severity },
       { header: "Title", value: (f) => f.title },
@@ -556,12 +655,19 @@ function useSecurity(p: ReportParams): Built | null {
     ]),
     body: (
       <>
-        <Section title="Posture" note={postureProvenance(posture.data)}>
+        <Section
+          title="Posture"
+          note={refinedPosture(p) ? POSTURE_REFINED : postureProvenance(posture.data)}
+        >
           <Kpis
             items={[
               {
                 label: "Posture score",
-                value: posture.data?.score != null ? `${posture.data.score}/100` : "Not evaluated",
+                value: refinedPosture(p)
+                  ? "Not available in this scope"
+                  : posture.data?.score != null
+                    ? `${posture.data.score}/100`
+                    : "Not evaluated",
                 hint: posture.data?.asOf
                   ? `${POSTURE_SHORT} · as of ${formatDate(posture.data.asOf)}`
                   : POSTURE_SHORT,
@@ -598,12 +704,13 @@ function useSecurity(p: ReportParams): Built | null {
 // ---------------------------------------------------------------- health
 function useHealth(p: ReportParams): Built | null {
   const q = useRepoQuery(["report", "health", p], async (r) => {
-    const [res, latest, events] = await Promise.all([
-      fetchAllResources(r, { clientId: p.client }),
+    const [res, latest, events, scoped] = await Promise.all([
+      fetchAllResources(r, resourceScope(p)),
       r.latestMetricTimes(p.client),
       r.listHealthEvents({ clientId: p.client, limit: 500 }),
+      scopeResources(r, p),
     ]);
-    return { res, latest, events };
+    return { res, latest, events: inReportScope(events, p, scoped), scoped };
   });
   if (!q.data) return null;
   const { res, latest } = q.data;
@@ -614,7 +721,7 @@ function useHealth(p: ReportParams): Built | null {
   );
   const gaps = res.rows.filter((r) => expectsMetrics(r) && !latest.has(r.id));
   return {
-    partial: partialOf(res),
+    partial: partialOf(res) ?? partialOf(q.data.scoped),
     csv: csv("resource-health", res.rows, [
       { header: "Resource", value: (r) => r.name },
       { header: "Type", value: (r) => r.providerType },
@@ -688,6 +795,7 @@ function useChanges(p: ReportParams): Built | null {
     for (let page = 1; page <= 10; page++) {
       const res = await r.listChanges({
         clientId: p.client,
+        scope: refineOf(p),
         from: p.from,
         to: p.to,
         page,
@@ -754,11 +862,15 @@ function useChanges(p: ReportParams): Built | null {
 // ---------------------------------------------------------------- optimization
 function useOptimization(p: ReportParams): Built | null {
   const { organization } = useWorkspace();
-  const q = useRepoQuery(["report", "optimization", p.client], (r) =>
-    r.listRecommendations({ clientId: p.client, statuses: ACTIVE_RECOMMENDATION_STATUSES }),
-  );
+  const q = useRepoQuery(["report", "optimization", p], async (r) => {
+    const [recs, scoped] = await Promise.all([
+      r.listRecommendations({ clientId: p.client, statuses: ACTIVE_RECOMMENDATION_STATUSES }),
+      scopeResources(r, p),
+    ]);
+    return { rows: inReportScope(recs, p, scoped), partial: partialOf(scoped) };
+  });
   if (!q.data) return null;
-  const rows = [...q.data].sort(
+  const rows = [...q.data.rows].sort(
     (a, b) => (b.estimatedMonthlySavings ?? -1) - (a.estimatedMonthlySavings ?? -1),
   );
   const { totals: savings, overlapping } = savingsSummary(rows);
@@ -817,9 +929,9 @@ function useOptimization(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- governance
 function useGovernanceReport(p: ReportParams): Built | null {
-  const q = useRepoQuery(["report", "governance", p.client], async (r) => {
+  const q = useRepoQuery(["report", "governance", p], async (r) => {
     const [res, policies, clients, budgets] = await Promise.all([
-      fetchAllResources(r, { clientId: p.client }),
+      fetchAllResources(r, resourceScope(p)),
       r.listPolicies(),
       r.listClients(),
       r.listBudgets(p.client),

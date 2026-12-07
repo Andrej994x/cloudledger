@@ -59,26 +59,42 @@ export const REPORT_TYPES: Record<
 };
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+/** An optional id parameter: absent and empty both mean "not selected". */
+const optionalId = uuid
+  .nullable()
+  .optional()
+  .transform((v) => v ?? null);
 
 /** Validates report URL parameters; anything malformed is rejected rather than guessed. */
 export const reportParamsSchema = z
   .object({
     type: z.enum(Object.keys(REPORT_TYPES) as [ReportType, ...ReportType[]]),
-    client: z
-      .string()
-      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
-      .nullable(),
+    client: uuid.nullable(),
+    // Subscription, project and environment scopes (F-404). Whether they exist and belong to
+    // the client is checked against the user's own data before the report is shown.
+    subscription: optionalId,
+    project: optionalId,
+    environment: optionalId,
     from: isoDate,
     to: isoDate,
+  })
+  .refine((p) => p.client || (!p.subscription && !p.project), {
+    message: "Select a client to scope a report to a subscription or project",
   })
   .refine((p) => p.from <= p.to, { message: "Start date must be before end date" })
   .refine((p) => (Date.parse(p.to) - Date.parse(p.from)) / 86_400_000 <= 366, {
     message: "Reports cover at most one year",
   });
-export type ReportParams = z.infer<typeof reportParamsSchema>;
+export type ReportParams = z.output<typeof reportParamsSchema>;
+/** Parameters as written by callers: the refinements may be left out. */
+export type ReportParamsInput = z.input<typeof reportParamsSchema>;
 
-export function reportQueryString(p: ReportParams): string {
+export function reportQueryString(p: ReportParamsInput): string {
   const q = new URLSearchParams({ type: p.type, from: p.from, to: p.to });
   if (p.client) q.set("client", p.client);
+  if (p.subscription) q.set("subscription", p.subscription);
+  if (p.project) q.set("project", p.project);
+  if (p.environment) q.set("environment", p.environment);
   return q.toString();
 }

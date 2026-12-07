@@ -20,6 +20,7 @@ import { Label } from "@/components/ui/label";
 import { useClientMap, useEnvironments, useProjects, useRepoQuery } from "@/lib/data/hooks";
 import { fetchAllResources, truncationNotice } from "@/lib/data/fetch-all";
 import { UNASSIGNED, type ResourceQuery, type ResourceSortField } from "@/lib/data/repository";
+import { resourceScopeQuery } from "@/features/shared/scope-filter";
 import { useScope } from "@/lib/data/scope-context";
 import { useHref, useRepository } from "@/lib/data/workspace-context";
 import { relativeTime } from "@/lib/domain/format";
@@ -74,7 +75,8 @@ function filtersFromParams(params: URLSearchParams): Filters {
 }
 
 export function InventoryPage() {
-  const { clientId } = useScope();
+  const scope = useScope();
+  const { clientId } = scope;
   const href = useHref();
   const repo = useRepository();
   const clients = useClientMap();
@@ -100,8 +102,10 @@ export function InventoryPage() {
     regions: filters.regions,
     resourceGroups: filters.resourceGroups,
     healthStates: filters.healthStates as HealthState[],
-    environmentIds: filters.environmentIds,
-    projectIds: filters.projectIds,
+    // The top-bar scope (G-01) narrows the page; the page filters apply within it.
+    ...resourceScopeQuery(scope),
+    environmentIds: scope.environmentId ? [scope.environmentId] : filters.environmentIds,
+    projectIds: scope.projectId ? [scope.projectId] : filters.projectIds,
     includeDeleted: filters.includeDeleted,
     sort: sorting[0]
       ? { field: sorting[0].id as ResourceSortField, direction: sorting[0].desc ? "desc" : "asc" }
@@ -111,7 +115,14 @@ export function InventoryPage() {
   const resources = useRepoQuery(["resources", "list", query, page], (r) =>
     r.listResources({ ...query, page, pageSize: PAGE_SIZE }),
   );
-  const facets = useRepoQuery(["facets", clientId], (r) => r.resourceFacets(clientId));
+  const refine = {
+    subscriptionId: scope.subscriptionId,
+    projectId: scope.projectId,
+    environmentId: scope.environmentId,
+  };
+  const facets = useRepoQuery(["facets", clientId, refine], (r) =>
+    r.resourceFacets(clientId, refine),
+  );
   const facet = (name: string, label: (v: string) => string = (v) => v) =>
     (facets.data ?? [])
       .filter((f) => f.facet === name)
@@ -297,25 +308,29 @@ export function InventoryPage() {
           selected={filters.healthStates}
           onChange={(healthStates) => update({ healthStates })}
         />
-        <MultiFilter
-          label="Environment"
-          options={[
-            { value: UNASSIGNED, label: "Unassigned" },
-            ...environments.map((e) => ({ value: e.id, label: e.name })),
-          ]}
-          selected={filters.environmentIds}
-          onChange={(environmentIds) => update({ environmentIds })}
-        />
-        <MultiFilter
-          label="Project"
-          searchable
-          options={[
-            { value: UNASSIGNED, label: "Unassigned" },
-            ...projects.map((p) => ({ value: p.id, label: p.name })),
-          ]}
-          selected={filters.projectIds}
-          onChange={(projectIds) => update({ projectIds })}
-        />
+        {!scope.environmentId && (
+          <MultiFilter
+            label="Environment"
+            options={[
+              { value: UNASSIGNED, label: "Unassigned" },
+              ...environments.map((e) => ({ value: e.id, label: e.name })),
+            ]}
+            selected={filters.environmentIds}
+            onChange={(environmentIds) => update({ environmentIds })}
+          />
+        )}
+        {!scope.projectId && (
+          <MultiFilter
+            label="Project"
+            searchable
+            options={[
+              { value: UNASSIGNED, label: "Unassigned" },
+              ...projects.map((p) => ({ value: p.id, label: p.name })),
+            ]}
+            selected={filters.projectIds}
+            onChange={(projectIds) => update({ projectIds })}
+          />
+        )}
         <div className="flex items-center gap-2 px-1">
           <Checkbox
             id="include-deleted"

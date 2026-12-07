@@ -66,6 +66,8 @@ import {
   type RecommendationStatus,
 } from "@/lib/domain/types";
 import { ACTIVE_RECOMMENDATION_STATUSES } from "@/features/shared/insights";
+import { useScopeFilter } from "@/features/shared/scope-filter";
+import { ScopeNotice } from "@/features/shared/scope-notice";
 import { overlapNote, recommendationOrigin, savingsSummary } from "@/lib/domain/recommendations";
 
 const PRIORITY_RANK: Record<Priority, number> = { critical: 0, high: 1, medium: 2, low: 3 };
@@ -83,6 +85,7 @@ export function RecommendationsPage() {
   const recs = useRepoQuery(["recommendations", "all", clientId], (r) =>
     r.listRecommendations({ clientId }),
   );
+  const scope = useScopeFilter();
   const ids = useMemo(
     () => [...new Set((recs.data ?? []).map((x) => x.resourceId).filter((x): x is string => !!x))],
     [recs.data],
@@ -95,7 +98,7 @@ export function RecommendationsPage() {
     [resources.data],
   );
 
-  const all = recs.data ?? [];
+  const all = scope.ready ? scope.filter(recs.data ?? []) : [];
   const rows = all
     .filter(
       (x) =>
@@ -117,7 +120,7 @@ export function RecommendationsPage() {
   );
   // Overlapping estimates on the same resource are counted once (F-06).
   const { totals: savings, overlapping } = savingsSummary(open);
-  const selected = all.find((x) => x.id === selectedId) ?? null;
+  const selected = (recs.data ?? []).find((x) => x.id === selectedId) ?? null;
 
   const columns = useMemo<ColumnDef<Recommendation>[]>(
     () => [
@@ -212,6 +215,7 @@ export function RecommendationsPage() {
           />
         }
       />
+      <ScopeNotice filter={scope} />
       <div className="mb-5 grid gap-4 sm:grid-cols-3">
         <StatTile
           label="Open recommendations"
@@ -299,7 +303,7 @@ export function RecommendationsPage() {
           caption="Recommendations"
           data={rows}
           columns={columns}
-          isLoading={recs.isLoading}
+          isLoading={recs.isLoading || !scope.ready}
           getRowId={(x) => x.id}
           empty="No recommendations match these filters."
         />

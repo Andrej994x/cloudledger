@@ -128,6 +128,7 @@ export function ProjectsPage() {
   return (
     <>
       <PageHeader
+        scoped="client"
         title="Projects & Environments"
         description="Group resources by the workload they serve and the stage they run in. Rules assign them automatically; manual choices on a resource always win."
         actions={

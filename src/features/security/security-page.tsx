@@ -61,7 +61,13 @@ import {
   type Severity,
 } from "@/lib/domain/types";
 import { ACTIVE_FINDING_STATUSES, usePosture } from "@/features/shared/insights";
-import { POSTURE_SHORT, postureProvenance } from "@/features/shared/posture-provenance";
+import {
+  POSTURE_REFINED,
+  POSTURE_SHORT,
+  postureProvenance,
+} from "@/features/shared/posture-provenance";
+import { useScopeFilter } from "@/features/shared/scope-filter";
+import { ScopeNotice } from "@/features/shared/scope-notice";
 import { RuleBasis } from "@/features/security/rule-basis";
 
 const SOURCE_LABELS: Record<FindingSource, string> = {
@@ -90,6 +96,7 @@ export function SecurityPage() {
 
   const findings = useRepoQuery(["findings", "all", clientId], (r) => r.listFindings({ clientId }));
   const posture = usePosture(clientId);
+  const scope = useScopeFilter();
   const resourceIds = useMemo(
     () => [
       ...new Set((findings.data ?? []).map((f) => f.resourceId).filter((x): x is string => !!x)),
@@ -106,7 +113,7 @@ export function SecurityPage() {
     [resources.data],
   );
 
-  const all = findings.data ?? [];
+  const all = scope.ready ? scope.filter(findings.data ?? []) : [];
   const rows = all
     .filter(
       (f) =>
@@ -126,7 +133,7 @@ export function SecurityPage() {
   const active = all.filter((f) =>
     (ACTIVE_FINDING_STATUSES as readonly string[]).includes(f.status),
   );
-  const selected = all.find((f) => f.id === selectedId) ?? null;
+  const selected = (findings.data ?? []).find((f) => f.id === selectedId) ?? null;
 
   const columns = useMemo<ColumnDef<Finding>[]>(
     () => [
@@ -186,7 +193,7 @@ export function SecurityPage() {
     [clientId, clients, resourceName, setSelectedId],
   );
 
-  const p = posture.data;
+  const p = scope.refined ? undefined : posture.data;
   return (
     <>
       <PageHeader
@@ -214,12 +221,15 @@ export function SecurityPage() {
           />
         }
       />
+      <ScopeNotice filter={scope} />
       <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile
           label="Posture score"
           icon={<ShieldCheck />}
           value={
-            posture.isLoading ? (
+            scope.refined ? (
+              <span className="text-base text-muted-foreground">Not available in this scope</span>
+            ) : posture.isLoading ? (
               "…"
             ) : p?.score == null ? (
               <span className="text-base text-muted-foreground">Not assessed</span>
@@ -231,9 +241,11 @@ export function SecurityPage() {
             )
           }
           hint={
-            p?.asOf
-              ? `${POSTURE_SHORT} · as of ${relativeTime(p.asOf)}${p.coverage != null ? ` · ${formatPercent(p.coverage)} coverage` : ""}`
-              : POSTURE_SHORT
+            scope.refined
+              ? POSTURE_REFINED
+              : p?.asOf
+                ? `${POSTURE_SHORT} · as of ${relativeTime(p.asOf)}${p.coverage != null ? ` · ${formatPercent(p.coverage)} coverage` : ""}`
+                : POSTURE_SHORT
           }
         />
         <StatTile
@@ -335,7 +347,7 @@ export function SecurityPage() {
           caption="Security findings"
           data={rows}
           columns={columns}
-          isLoading={findings.isLoading}
+          isLoading={findings.isLoading || !scope.ready}
           getRowId={(f) => f.id}
           empty="No findings match these filters."
         />

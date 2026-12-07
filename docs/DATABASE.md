@@ -97,6 +97,11 @@ Notable constraints:
   `(organization_id, client_id, dedupe_key)`, and `health_events` on
   `(organization_id, client_id, source, external_id)`, so the same Azure resource connected
   to two clients keeps separate rows per client (N-01).
+- `reports.scope` records a report's subscription, project and environment refinement
+  (`{"subscriptionId", "projectId", "environmentId"}`). The `reports_validate_scope` trigger
+  rejects unknown keys and non-UUIDs, a subscription or project without a client or of
+  another client, and an environment of another organization; the audit entry carries the
+  scope (F-404). `inventory_facets` takes the same optional refinements (G-01).
 - `cloud_connections.is_synthetic` marks demo-workspace connections; triggers forbid storing
   credentials for them, and the worker refuses to run them.
 

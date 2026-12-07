@@ -20,10 +20,11 @@ import { PageHeader } from "@/components/shared/page-header";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Card } from "@/components/ui/card";
 import { useClientMap } from "@/lib/data/hooks";
-import { useScope } from "@/lib/data/scope-context";
 import { useHref } from "@/lib/data/workspace-context";
 import type { ActionKind } from "@/lib/domain/action-center";
 import { relativeTime } from "@/lib/domain/format";
+import { useScopeFilter } from "@/features/shared/scope-filter";
+import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useActionItems } from "@/features/shared/insights";
 
 const KIND: Record<ActionKind, { label: string; icon: LucideIcon }> = {
@@ -45,10 +46,11 @@ const SEVERITY_LABEL = {
 };
 
 export function ActionCenterPage() {
-  const { clientId } = useScope();
+  const scope = useScopeFilter();
+  const { clientId } = scope.scope;
   const href = useHref();
   const clients = useClientMap();
-  const { items, isLoading, error, refetch } = useActionItems(clientId);
+  const { items, isLoading, error, refetch } = useActionItems(clientId, scope);
   const [kinds, setKinds] = useState<string[]>([]);
   const [severities, setSeverities] = useState<string[]>([]);
   const all = items ?? [];
@@ -63,6 +65,10 @@ export function ActionCenterPage() {
       <PageHeader
         title="Action Center"
         description="Everything that needs attention across security, cost, budgets, health and connections, ranked by severity and recency."
+      />
+      <ScopeNotice
+        filter={scope}
+        note="Budgets appear only when defined on exactly this scope; connection items only for the connection that reads the selected subscription."
       />
       <FilterBar>
         <MultiFilter

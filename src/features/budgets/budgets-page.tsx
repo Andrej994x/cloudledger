@@ -66,6 +66,8 @@ import {
   type BudgetFormValues,
 } from "@/lib/validation/budget";
 import { useBudgetStatuses, type BudgetWithStatus } from "@/features/shared/insights";
+import { useScopeFilter } from "@/features/shared/scope-filter";
+import { ScopeNotice } from "@/features/shared/scope-notice";
 import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
 
 const STATE_VARIANT: Record<BudgetState, "success" | "warning" | "danger" | "muted"> = {
@@ -79,7 +81,10 @@ const STATE_VARIANT: Record<BudgetState, "success" | "warning" | "danger" | "mut
 export function BudgetsPage() {
   const { clientId } = useScope();
   const can = useCan();
-  const budgets = useRepoQuery(["budgets", "list", clientId], (r) => r.listBudgets(clientId));
+  const scope = useScopeFilter();
+  const listed = useRepoQuery(["budgets", "list", clientId], (r) => r.listBudgets(clientId));
+  // In a refined scope only budgets defined on exactly that scope apply (G-01).
+  const budgets = { ...listed, data: listed.data?.filter((b) => scope.budget(b)) };
   const statuses = useBudgetStatuses(clientId);
   const alerts = useRepoQuery(["budgets", "alerts"], (r) => r.listBudgetAlerts());
   const [editing, setEditing] = useState<Budget | "new" | null>(null);
@@ -105,6 +110,10 @@ export function BudgetsPage() {
             </Button>
           )
         }
+      />
+      <ScopeNotice
+        filter={scope}
+        message="Showing budgets defined on exactly the selected subscription, project or environment. Organization and client budgets cover more than this scope and are not shown."
       />
       <CostCoverageNotice clientId={clientId} />
       {budgets.error ? (

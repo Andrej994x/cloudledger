@@ -12,6 +12,14 @@ export const POSTURE_METHOD =
   "CloudLedger checks (critical 10, high 6, medium 3, low 1); unknown and not-applicable " +
   "checks are excluded.";
 
+/**
+ * Posture is evaluated per connection from rule statistics, not stored per resource, so it
+ * cannot be computed for a subscription, project or environment scope (G-01). Never shown as a
+ * client's score relabelled as the refined scope's.
+ */
+export const POSTURE_REFINED =
+  "Not computed for a subscription, project or environment scope: the score is evaluated per connection. Select the client scope to see it.";
+
 /** Short label for tiles: what the number is. */
 export const POSTURE_SHORT = "CloudLedger checks, not Microsoft Secure Score";
 

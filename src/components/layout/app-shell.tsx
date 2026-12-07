@@ -10,6 +10,7 @@ import { useHref } from "@/lib/data/workspace-context";
 import { ClientSwitcher } from "./client-switcher";
 import { CommandPalette } from "./command-palette";
 import { NotificationsBell } from "./notifications-bell";
+import { ScopeGuard, ScopeRefiner } from "./scope-refiner";
 import { Sidebar, SidebarNav } from "./sidebar";
 import { ThemeToggle } from "./theme-toggle";
 
@@ -34,6 +35,7 @@ export function AppShell({
 
   return (
     <div className="flex min-h-dvh flex-col">
+      <ScopeGuard />
       <a
         href="#main"
         className="sr-only z-[60] rounded-md bg-primary px-3 py-2 text-primary-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
@@ -59,6 +61,7 @@ export function AppShell({
             </Link>
             {orgSwitcher}
             <ClientSwitcher className="hidden sm:inline-flex" />
+            <ScopeRefiner className="hidden sm:inline-flex" />
             <div className="ml-auto flex flex-1 items-center justify-end gap-1.5 sm:gap-2">
               <div className="flex justify-end lg:max-w-xs lg:flex-1">
                 <CommandPalette />
@@ -69,7 +72,10 @@ export function AppShell({
             </div>
           </header>
           <div className="border-b px-3 py-2 sm:hidden print:hidden">
-            <ClientSwitcher className="w-full max-w-none" />
+            <div className="flex gap-2">
+              <ClientSwitcher className="max-w-none min-w-0 flex-1" />
+              <ScopeRefiner className="shrink-0" />
+            </div>
           </div>
           <main
             id="main"

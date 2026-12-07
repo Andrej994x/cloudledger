@@ -74,7 +74,8 @@ const GROUPS: { value: CostGroupBy; label: string; clientOnly?: boolean }[] = [
 const ALL = "__all__";
 
 export function CostsPage() {
-  const { clientId } = useScope();
+  const scope = useScope();
+  const { clientId } = scope;
   const href = useHref();
   const [preset, setPreset] = useState<RangePreset>("30d");
   const [groupBy, setGroupBy] = useState<CostGroupBy>(clientId ? "service" : "client");
@@ -87,14 +88,14 @@ export function CostsPage() {
   const { data: subs = [] } = useSubscriptions(clientId);
   const { data: projects = [] } = useProjects(clientId);
   const { data: environments = [] } = useEnvironments();
-  const overview = useCostOverview(clientId);
-
   const filters = {
     clientId,
-    subscriptionId: subscriptionId === ALL ? null : subscriptionId,
-    projectId: projectId === ALL ? null : projectId,
-    environmentId: environmentId === ALL ? null : environmentId,
+    // The top-bar scope (G-01) wins; the page selects narrow further when it leaves a level open.
+    subscriptionId: scope.subscriptionId ?? (subscriptionId === ALL ? null : subscriptionId),
+    projectId: scope.projectId ?? (projectId === ALL ? null : projectId),
+    environmentId: scope.environmentId ?? (environmentId === ALL ? null : environmentId),
   };
+  const overview = useCostOverview(clientId, filters);
   const daily = useRepoQuery(["costs", "daily", range, filters], (r) =>
     r.costSummary({ ...range, groupBy: "day", ...filters }),
   );
@@ -237,27 +238,33 @@ export function CostsPage() {
             ))}
           </SegmentedList>
         </Tabs>
-        <ScopeSelect
-          id="cost-subscription"
-          label="Subscription"
-          value={subscriptionId}
-          onChange={setSubscriptionId}
-          options={subs.map((s) => ({ value: s.id, label: s.displayName }))}
-        />
-        <ScopeSelect
-          id="cost-project"
-          label="Project"
-          value={projectId}
-          onChange={setProjectId}
-          options={projects.map((p) => ({ value: p.id, label: p.name }))}
-        />
-        <ScopeSelect
-          id="cost-env"
-          label="Environment"
-          value={environmentId}
-          onChange={setEnvironmentId}
-          options={environments.map((e) => ({ value: e.id, label: e.name }))}
-        />
+        {!scope.subscriptionId && (
+          <ScopeSelect
+            id="cost-subscription"
+            label="Subscription"
+            value={subscriptionId}
+            onChange={setSubscriptionId}
+            options={subs.map((s) => ({ value: s.id, label: s.displayName }))}
+          />
+        )}
+        {!scope.projectId && (
+          <ScopeSelect
+            id="cost-project"
+            label="Project"
+            value={projectId}
+            onChange={setProjectId}
+            options={projects.map((p) => ({ value: p.id, label: p.name }))}
+          />
+        )}
+        {!scope.environmentId && (
+          <ScopeSelect
+            id="cost-env"
+            label="Environment"
+            value={environmentId}
+            onChange={setEnvironmentId}
+            options={environments.map((e) => ({ value: e.id, label: e.name }))}
+          />
+        )}
         {currencies.length > 1 && (
           <Tabs value={cur} onValueChange={setCurrency} className="ml-auto">
             <SegmentedList aria-label="Currency">

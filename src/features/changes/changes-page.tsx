@@ -23,7 +23,8 @@ import {
 } from "@/components/ui/select";
 import { useClientMap, useRepoQuery } from "@/lib/data/hooks";
 import type { ChangeQuery } from "@/lib/data/repository";
-import { useScope } from "@/lib/data/scope-context";
+import { isRefined, useScope } from "@/lib/data/scope-context";
+import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useHref, useRepository } from "@/lib/data/workspace-context";
 import { RANGE_PRESET_LABELS, rangeFromPreset, type RangePreset } from "@/lib/domain/dates";
 import { formatDate } from "@/lib/domain/format";
@@ -39,7 +40,8 @@ const TYPE_VARIANT: Partial<Record<ChangeType, "success" | "danger" | "warning" 
 };
 
 export function ChangesPage() {
-  const { clientId } = useScope();
+  // Filtered in the database, so the scope's resources are not loaded here.
+  const { clientId, subscriptionId, projectId, environmentId } = useScope();
   const href = useHref();
   const repo = useRepository();
   const clients = useClientMap();
@@ -50,6 +52,8 @@ export function ChangesPage() {
   const range = rangeFromPreset(preset);
   const query: ChangeQuery = {
     clientId,
+    // Changes of resources in the top-bar scope (G-01), filtered in the database.
+    scope: { subscriptionId, projectId, environmentId },
     from: range.from,
     to: range.to,
     changeTypes: types as ChangeType[],
@@ -125,6 +129,15 @@ export function ChangesPage() {
       <PageHeader
         title="Change history"
         description="What changed in your estate: resources created or deleted, configuration, tags and status. Detected by comparing sync snapshots and, where available, the Azure Activity Log."
+      />
+      <ScopeNotice
+        filter={{
+          refined: isRefined({ subscriptionId, projectId, environmentId }),
+          error: null,
+          truncated: false,
+          excludedClientLevel: null,
+        }}
+        message="Showing changes of resources in the selected scope. Changes no longer linked to a resource are not shown."
       />
       <FilterBar>
         <Select

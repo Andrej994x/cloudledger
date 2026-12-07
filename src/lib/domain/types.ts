@@ -540,6 +540,10 @@ export interface ClassificationRule {
 export interface ReportLogEntry {
   id: string;
   clientId: string | null;
+  /** Refinement of the client scope (F-404); null when not refined. */
+  subscriptionId: string | null;
+  projectId: string | null;
+  environmentId: string | null;
   reportType: ReportType;
   dateFrom: string;
   dateTo: string;

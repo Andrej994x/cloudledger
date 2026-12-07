@@ -105,6 +105,7 @@ export function ConnectionsPage() {
   return (
     <>
       <PageHeader
+        scoped="client"
         title="Cloud connections"
         description="Read-only connections to client cloud tenants. CloudLedger only reads; it never creates, changes or deletes cloud resources."
         actions={

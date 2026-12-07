@@ -30,7 +30,6 @@ import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SegmentedList, SegmentedTrigger, Tabs } from "@/components/ui/tabs";
 import { useClientMap, useConnections, useRepoQuery } from "@/lib/data/hooks";
-import { useScope } from "@/lib/data/scope-context";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { BUDGET_STATE_LABELS } from "@/lib/domain/budgets";
 import { totalsByCurrency } from "@/lib/domain/costs";
@@ -51,11 +50,13 @@ import {
   useCostOverview,
   usePosture,
 } from "@/features/shared/insights";
-import { POSTURE_SHORT } from "@/features/shared/posture-provenance";
+import { POSTURE_REFINED, POSTURE_SHORT } from "@/features/shared/posture-provenance";
+import { useScopeFilter, type ScopeFilter } from "@/features/shared/scope-filter";
+import { ScopeNotice } from "@/features/shared/scope-notice";
 
 export function DashboardPage() {
   const { organization } = useWorkspace();
-  const { clientId } = useScope();
+  const scope = useScopeFilter();
   const can = useCan();
   const href = useHref();
 
@@ -72,33 +73,44 @@ export function DashboardPage() {
           )
         }
       />
+      <ScopeNotice filter={scope} />
       <div className="space-y-5">
-        <KpiRow clientId={clientId} />
+        <KpiRow scope={scope} />
         <div className="grid gap-5 xl:grid-cols-3">
-          {can("costs.view") && <CostTrendCard clientId={clientId} />}
-          {can("costs.view") && <SpendByCard clientId={clientId} />}
+          {can("costs.view") && <CostTrendCard scope={scope} />}
+          {can("costs.view") && <SpendByCard scope={scope} />}
         </div>
         <div className="grid gap-5 xl:grid-cols-2">
-          <TopActionsCard clientId={clientId} />
-          {can("costs.view") && <BudgetsCard clientId={clientId} />}
+          <TopActionsCard scope={scope} />
+          {can("costs.view") && <BudgetsCard scope={scope} />}
         </div>
         <div className="grid gap-5 xl:grid-cols-3">
-          {can("security.view") && <FindingsBySeverityCard clientId={clientId} />}
-          {can("changes.view") && <RecentChangesCard clientId={clientId} />}
-          <ConnectionsCard clientId={clientId} />
+          {can("security.view") && <FindingsBySeverityCard scope={scope} />}
+          {can("changes.view") && <RecentChangesCard scope={scope} />}
+          <ConnectionsCard scope={scope} />
         </div>
       </div>
     </>
   );
 }
 
-function KpiRow({ clientId }: { clientId: string | null }) {
+function KpiRow({ scope }: { scope: ScopeFilter }) {
+  const { clientId } = scope.scope;
   const can = useCan();
   const href = useHref();
-  const costs = useCostOverview(clientId);
-  const posture = usePosture(clientId);
-  const actions = useActionItems(clientId);
-  const facets = useRepoQuery(["facets", clientId], (r) => r.resourceFacets(clientId));
+  const costs = useCostOverview(clientId, scope.scope);
+  const clientPosture = usePosture(clientId);
+  // Posture is evaluated per connection; it is not shown for a refined scope (G-01).
+  const posture = scope.refined ? { ...clientPosture, data: undefined } : clientPosture;
+  const actions = useActionItems(clientId, scope);
+  const refine = {
+    subscriptionId: scope.scope.subscriptionId,
+    projectId: scope.scope.projectId,
+    environmentId: scope.scope.environmentId,
+  };
+  const facets = useRepoQuery(["facets", clientId, refine], (r) =>
+    r.resourceFacets(clientId, refine),
+  );
 
   const resourceTotal = facets.data
     ?.filter((f) => f.facet === "category")
@@ -175,7 +187,9 @@ function KpiRow({ clientId }: { clientId: string | null }) {
                   : "danger"
           }
           value={
-            posture.isLoading ? (
+            scope.refined ? (
+              <span className="text-base text-muted-foreground">Not available in this scope</span>
+            ) : posture.isLoading ? (
               loading
             ) : posture.data?.score == null ? (
               <span className="text-base text-muted-foreground">Not assessed</span>
@@ -187,17 +201,19 @@ function KpiRow({ clientId }: { clientId: string | null }) {
             )
           }
           hint={
-            posture.data && posture.data.score != null
-              ? `${POSTURE_SHORT} · ${formatNumber(posture.data.failed)} failing of ${formatNumber(posture.data.assessed)} assessed${
-                  posture.data.coverage != null
-                    ? ` · ${formatPercent(posture.data.coverage)} coverage`
-                    : ""
-                }${
-                  posture.data.missingConnections
-                    ? ` · ${posture.data.missingConnections} connection(s) not assessed`
-                    : ""
-                }`
-              : POSTURE_SHORT
+            scope.refined
+              ? POSTURE_REFINED
+              : posture.data && posture.data.score != null
+                ? `${POSTURE_SHORT} · ${formatNumber(posture.data.failed)} failing of ${formatNumber(posture.data.assessed)} assessed${
+                    posture.data.coverage != null
+                      ? ` · ${formatPercent(posture.data.coverage)} coverage`
+                      : ""
+                  }${
+                    posture.data.missingConnections
+                      ? ` · ${posture.data.missingConnections} connection(s) not assessed`
+                      : ""
+                  }`
+                : POSTURE_SHORT
           }
         />
       )}
@@ -228,8 +244,9 @@ function KpiRow({ clientId }: { clientId: string | null }) {
   );
 }
 
-function CostTrendCard({ clientId }: { clientId: string | null }) {
-  const { overview, isLoading, error, refetch } = useCostOverview(clientId);
+function CostTrendCard({ scope }: { scope: ScopeFilter }) {
+  const { clientId } = scope.scope;
+  const { overview, isLoading, error, refetch } = useCostOverview(clientId, scope.scope);
   const [selected, setSelected] = useState<string | null>(null);
   const current = overview.find((o) => o.currency === selected) ?? overview[0];
   const data = useMemo(
@@ -301,14 +318,26 @@ function CostTrendCard({ clientId }: { clientId: string | null }) {
   );
 }
 
-function SpendByCard({ clientId }: { clientId: string | null }) {
+function SpendByCard({ scope }: { scope: ScopeFilter }) {
+  const { clientId } = scope.scope;
   const href = useHref();
   const clients = useClientMap();
   const today = new Date().toISOString().slice(0, 10);
   const from = startOfMonth(today);
   const groupBy = clientId ? "service" : "client";
-  const q = useRepoQuery(["costs", "by", groupBy, clientId, from], (r) =>
-    r.costSummary({ from, to: today, groupBy, clientId }),
+  const { subscriptionId, projectId, environmentId } = scope.scope;
+  const q = useRepoQuery(
+    ["costs", "by", groupBy, clientId, subscriptionId, projectId, environmentId, from],
+    (r) =>
+      r.costSummary({
+        from,
+        to: today,
+        groupBy,
+        clientId,
+        subscriptionId,
+        projectId,
+        environmentId,
+      }),
   );
   const rows = q.data ?? [];
   const totals = totalsByCurrency(rows);
@@ -357,10 +386,11 @@ function SpendByCard({ clientId }: { clientId: string | null }) {
   );
 }
 
-function TopActionsCard({ clientId }: { clientId: string | null }) {
+function TopActionsCard({ scope }: { scope: ScopeFilter }) {
+  const { clientId } = scope.scope;
   const href = useHref();
   const clients = useClientMap();
-  const { items, isLoading, error, refetch } = useActionItems(clientId);
+  const { items, isLoading, error, refetch } = useActionItems(clientId, scope);
   return (
     <Card>
       <CardHeader>
@@ -416,10 +446,12 @@ function TopActionsCard({ clientId }: { clientId: string | null }) {
   );
 }
 
-function BudgetsCard({ clientId }: { clientId: string | null }) {
+function BudgetsCard({ scope }: { scope: ScopeFilter }) {
+  const { clientId } = scope.scope;
   const href = useHref();
   const q = useBudgetStatuses(clientId);
   const list = (q.data ?? [])
+    .filter((b) => scope.budget(b.budget))
     .slice()
     .sort((a, b) => (b.status.utilization ?? -1) - (a.status.utilization ?? -1))
     .slice(0, 5);
@@ -491,14 +523,16 @@ function BudgetsCard({ clientId }: { clientId: string | null }) {
   );
 }
 
-function FindingsBySeverityCard({ clientId }: { clientId: string | null }) {
+function FindingsBySeverityCard({ scope }: { scope: ScopeFilter }) {
+  const { clientId } = scope.scope;
   const href = useHref();
   const q = useRepoQuery(["findings", "active", clientId], (r) =>
     r.listFindings({ clientId, statuses: [...ACTIVE_FINDING_STATUSES] }),
   );
+  const active = scope.ready && q.data ? scope.filter(q.data) : null;
   const counts = SEVERITIES.map((s) => ({
     severity: s,
-    count: (q.data ?? []).filter((f) => f.severity === s).length,
+    count: (active ?? []).filter((f) => f.severity === s).length,
   }));
   const total = counts.reduce((s, c) => s + c.count, 0);
   return (
@@ -506,7 +540,7 @@ function FindingsBySeverityCard({ clientId }: { clientId: string | null }) {
       <CardHeader>
         <div>
           <CardTitle>Open security findings</CardTitle>
-          <CardDescription>{q.data ? `${formatNumber(total)} active` : " "}</CardDescription>
+          <CardDescription>{active ? `${formatNumber(total)} active` : " "}</CardDescription>
         </div>
         <Button asChild variant="ghost" size="sm">
           <Link href={href("/security")}>
@@ -545,10 +579,16 @@ function FindingsBySeverityCard({ clientId }: { clientId: string | null }) {
   );
 }
 
-function RecentChangesCard({ clientId }: { clientId: string | null }) {
+function RecentChangesCard({ scope }: { scope: ScopeFilter }) {
+  const { clientId } = scope.scope;
   const href = useHref();
-  const q = useRepoQuery(["changes", "recent", clientId], (r) =>
-    r.listChanges({ clientId, pageSize: 6 }),
+  const refine = {
+    subscriptionId: scope.scope.subscriptionId,
+    projectId: scope.scope.projectId,
+    environmentId: scope.scope.environmentId,
+  };
+  const q = useRepoQuery(["changes", "recent", clientId, refine], (r) =>
+    r.listChanges({ clientId, pageSize: 6, scope: refine }),
   );
   return (
     <Card>
@@ -598,10 +638,19 @@ function RecentChangesCard({ clientId }: { clientId: string | null }) {
   );
 }
 
-function ConnectionsCard({ clientId }: { clientId: string | null }) {
+function ConnectionsCard({ scope }: { scope: ScopeFilter }) {
+  const { clientId } = scope.scope;
   const href = useHref();
   const clients = useClientMap();
-  const connections = useConnections(clientId);
+  const listed = useConnections(clientId);
+  // A subscription scope shows the connection that reads it; project and environment scopes
+  // span the client's connections.
+  const connections = {
+    ...listed,
+    data: listed.data?.filter(
+      (c) => !scope.scope.subscriptionId || c.id === scope.subscriptionConnection,
+    ),
+  };
   const jobs = useRepoQuery(["sync-jobs", clientId], (r) =>
     r.listSyncJobs({ clientId, limit: 100 }),
   );
