@@ -1,10 +1,13 @@
 "use client";
 
-import { Eye, EyeOff } from "lucide-react";
-import { useState, type ComponentProps } from "react";
+import { Eye, EyeOff, Loader2 } from "lucide-react";
+import { useEffect, useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
+import { callbackUrl } from "@/features/auth/oauth";
+import { googleLoginEnabled } from "@/lib/env/public";
+import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 
 /**
@@ -64,34 +67,95 @@ function GoogleIcon() {
   );
 }
 
+const PROVIDER_BUTTON =
+  "relative h-11 w-full gap-2.5 text-[15px] font-medium transition-[background-color,border-color,box-shadow]";
+
 /**
- * "Continue with Google", shown but not active yet: there is no Google OAuth integration.
- * The button is `aria-disabled` (still focusable, so its state is announced) and does
- * nothing when pressed; the "Soon" badge says so visually.
+ * "Continue with Google" through Supabase Auth (PKCE: the browser client stores the code
+ * verifier in a cookie and `/auth/callback` exchanges the code on the server).
+ *
+ * Inactive unless the deployment enables it (`NEXT_PUBLIC_GOOGLE_LOGIN_ENABLED`): then the
+ * button is `aria-disabled`, does nothing and shows a "Soon" badge.
  */
-export function GoogleButton() {
+export function GoogleButton({ next }: { next: string }) {
+  const enabled = googleLoginEnabled();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Coming back with the browser's Back button restores this page from the back-forward
+  // cache with the button still "redirecting"; reset it so the visitor can try again.
+  useEffect(() => {
+    const reset = (e: PageTransitionEvent) => {
+      if (e.persisted) setPending(false);
+    };
+    window.addEventListener("pageshow", reset);
+    return () => window.removeEventListener("pageshow", reset);
+  }, []);
+
+  if (!enabled) {
+    return (
+      <>
+        <Button
+          type="button"
+          variant="outline"
+          aria-disabled="true"
+          aria-describedby="google-signin-status"
+          onClick={(e) => e.preventDefault()}
+          className={cn(PROVIDER_BUTTON, "cursor-not-allowed hover:bg-surface")}
+        >
+          <GoogleIcon />
+          Continue with Google
+          <span
+            aria-hidden
+            className="absolute right-3 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+          >
+            Soon
+          </span>
+        </Button>
+        <span id="google-signin-status" className="sr-only">
+          Google sign-in is not available yet.
+        </span>
+      </>
+    );
+  }
+
+  const start = async () => {
+    if (pending) return;
+    setError(null);
+    setPending(true);
+    const { error: e } = await createClient().auth.signInWithOAuth({
+      provider: "google",
+      options: {
+        redirectTo: callbackUrl(next, "oauth"),
+        // Let people with several Google accounts choose; no offline access is requested.
+        queryParams: { prompt: "select_account" },
+      },
+    });
+    // On success the browser is already navigating to Google.
+    if (e) {
+      setPending(false);
+      setError("Google sign-in is unavailable right now. Try again or use your email.");
+    }
+  };
+
   return (
     <>
       <Button
         type="button"
         variant="outline"
-        aria-disabled="true"
-        aria-describedby="google-signin-status"
-        onClick={(e) => e.preventDefault()}
-        className="relative h-11 w-full cursor-not-allowed gap-2.5 text-[15px] font-medium hover:bg-surface"
+        onClick={start}
+        aria-busy={pending || undefined}
+        disabled={pending}
+        className={cn(PROVIDER_BUTTON, "hover:border-foreground/20 hover:shadow-sm")}
       >
-        <GoogleIcon />
-        Continue with Google
-        <span
-          aria-hidden
-          className="absolute right-3 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
-        >
-          Soon
-        </span>
+        {pending ? <Loader2 aria-hidden className="size-[18px] animate-spin" /> : <GoogleIcon />}
+        {pending ? "Redirecting to Google…" : "Continue with Google"}
       </Button>
-      <span id="google-signin-status" className="sr-only">
-        Google sign-in is not available yet.
-      </span>
+      {error && (
+        <p role="alert" className="rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
+          {error}
+        </p>
+      )}
     </>
   );
 }
