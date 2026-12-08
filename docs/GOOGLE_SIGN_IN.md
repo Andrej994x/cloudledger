@@ -88,4 +88,5 @@ visible but inactive, marked "Soon".
 - `tests/unit/oauth-config.test.ts`: no credentials in the committed config, provider off by
   default, redirect allow list, `supabase/.env` gitignored.
 - `supabase/tests/database/019_oauth_profile.test.sql`: Google profile names, and linking
-  keeping the user, profile and memberships.
+  keeping the user, profile and memberships; invitation acceptance by a Google user
+  (single use, wrong account refused, no duplicate membership).
