@@ -87,6 +87,9 @@ flowchart LR
     everywhere, no `anon` table or function privileges, nothing in `private` granted to client
     roles, clients cannot write the audit log, every security-definer function pins its
     `search_path`, worker and credential functions are not executable by client roles.
+  - `supabase/tests/database/018_private_function_grants.test.sql` (pgTAP) — no function in
+    `private` is executable by PUBLIC or `anon`; every `private` function an RLS policy calls
+    stays executable by `authenticated`; the settings CHECK constraint still works for owners.
   - `tests/integration/connections.test.ts`, `clients.test.ts`, `sync-engine.test.ts`
     (tenant scoping of the worker).
 

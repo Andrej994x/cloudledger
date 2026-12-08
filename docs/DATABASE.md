@@ -28,6 +28,15 @@ it is stale.
 | `20261207000900_signal_semantics.sql`             | Remediation B2-W4/W5: `recommendations.provider_status` (F-185), removal of injected property defaults (F-07), trigger-written atomic lifecycle history with `status_note` (N-02) |
 | `20261207001000_complete_reads.sql`               | Remediation B3-W1 (F-502): total order for `cost_summary`; `resource_daily_costs` and `latest_metric_times` aggregates (SECURITY INVOKER)                                         |
 | `20261207001100_resource_cost_breakdown.sql`      | Remediation B3-W2 (F-06, F-506): `resource_cost_breakdown` — trailing cost per resource, service and currency for recommendations (SECURITY INVOKER)                              |
+| `20261207001200_client_scoped_dedupe.sql`         | Remediation N-01: findings, recommendations and health events are unique per client                                                                                               |
+| `20261207001300_scoped_inventory_facets.sql`      | Remediation G-01: inventory facets honour the subscription, project and environment scope                                                                                         |
+| `20261207001400_report_scope.sql`                 | Remediation F-404: reports can be scoped to a subscription, project and/or environment                                                                                            |
+| `20261207001500_saved_view_updates.sql`           | Remediation F-17: saved views can be renamed and updated in place                                                                                                                 |
+| `20261207001600_connection_check.sql`             | Remediation G-02: read-only per-capability check recorded at connection time                                                                                                      |
+| `20261207001700_notification_email.sql`           | Remediation G-03, N-03: notification email outbox; workspace-relative notification links                                                                                          |
+| `20261208000100_cost_summary_scale.sql`           | Remediation F-530: `cost_summary` aggregates before joining clients                                                                                                               |
+| `20261209000100_sync_eligibility.sql`             | Only connections that can authenticate are scheduled or accepted by `request_sync`; ineligible active connections are marked `error` with the reason                              |
+| `20261209000200_private_function_grants.sql`      | Removes the default PUBLIC EXECUTE grant from the two settings helpers in `private`                                                                                               |
 
 ## Tenancy model
 
