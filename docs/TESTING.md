@@ -4,7 +4,7 @@
 | ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | -------------------------- |
 | Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 635 in 45 files            |
 | Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 24 in 7 files              |
-| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 161 assertions in 17 files |
+| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 172 assertions in 18 files |
 | Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 262 in 28 files            |
 | End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 78 in 9 files              |
 
