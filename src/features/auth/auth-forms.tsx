@@ -10,7 +10,7 @@ import { CredentialForm } from "@/components/shared/credential-form";
 import { FormField } from "@/components/shared/form-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Separator } from "@/components/ui/separator";
+import { GoogleButton, OrDivider, PasswordInput } from "@/features/auth/auth-inputs";
 import { appUrl, microsoftLoginEnabled } from "@/lib/env/public";
 import { safeNext } from "@/lib/safe-next";
 import { createClient } from "@/lib/supabase/client";
@@ -52,7 +52,7 @@ function MicrosoftButton({ next }: { next: string }) {
       <Button
         type="button"
         variant="outline"
-        className="w-full"
+        className="h-11 w-full gap-2.5 text-[15px] font-medium"
         onClick={async () => {
           const { error: e } = await createClient().auth.signInWithOAuth({
             provider: "azure",
@@ -61,7 +61,7 @@ function MicrosoftButton({ next }: { next: string }) {
           if (e) setError("Microsoft sign-in is unavailable right now.");
         }}
       >
-        <svg aria-hidden viewBox="0 0 21 21" className="size-4">
+        <svg aria-hidden viewBox="0 0 21 21" className="size-[17px]">
           <path fill="#f25022" d="M1 1h9v9H1z" />
           <path fill="#7fba00" d="M11 1h9v9h-9z" />
           <path fill="#00a4ef" d="M1 11h9v9H1z" />
@@ -70,9 +70,19 @@ function MicrosoftButton({ next }: { next: string }) {
         Continue with Microsoft
       </Button>
       <FormError message={error} />
-      <div className="flex items-center gap-3 text-xs text-muted-foreground">
-        <Separator className="flex-1" /> or <Separator className="flex-1" />
+    </>
+  );
+}
+
+/** Third-party sign-in options above the email form (Google is shown but not active yet). */
+function ProviderButtons({ next }: { next: string }) {
+  return (
+    <>
+      <div className="grid gap-3">
+        <GoogleButton />
+        <MicrosoftButton next={next} />
       </div>
+      <OrDivider />
     </>
   );
 }
@@ -113,27 +123,36 @@ export function LoginForm() {
   };
 
   return (
-    <div className="grid gap-4">
-      <MicrosoftButton next={next} />
+    <div className="grid gap-5">
+      <ProviderButtons next={next} />
       <CredentialForm
         onSubmit={form.handleSubmit(onSubmit)}
         className="grid gap-4"
         noScriptMessage="JavaScript is required to sign in."
       >
         <FormError message={error} />
-        <FormField label="Email" htmlFor="email" error={err.email?.message}>
-          <Input id="email" type="email" autoComplete="email" {...form.register("email")} />
+        <FormField label="Email address" htmlFor="email" error={err.email?.message}>
+          <Input
+            id="email"
+            type="email"
+            autoComplete="email"
+            placeholder="you@example.com"
+            {...form.register("email")}
+          />
         </FormField>
         <FormField label="Password" htmlFor="password" error={err.password?.message}>
-          <Input
+          <PasswordInput
             id="password"
-            type="password"
             autoComplete="current-password"
+            placeholder="Enter your password"
             {...form.register("password")}
           />
         </FormField>
         <div className="-mt-2 text-right text-sm">
-          <Link href="/forgot-password" className="text-primary hover:underline">
+          <Link
+            href="/forgot-password"
+            className="font-medium text-primary underline-offset-2 hover:underline"
+          >
             Forgot password?
           </Link>
         </div>
@@ -214,8 +233,8 @@ export function SignupForm() {
     );
 
   return (
-    <div className="grid gap-4">
-      <MicrosoftButton next={next} />
+    <div className="grid gap-5">
+      <ProviderButtons next={next} />
       <CredentialForm
         onSubmit={form.handleSubmit(onSubmit)}
         className="grid gap-4"
@@ -223,10 +242,21 @@ export function SignupForm() {
       >
         <FormError message={error} />
         <FormField label="Full name" htmlFor="fullName" error={err.fullName?.message}>
-          <Input id="fullName" autoComplete="name" {...form.register("fullName")} />
+          <Input
+            id="fullName"
+            autoComplete="name"
+            placeholder="Jane Smith"
+            {...form.register("fullName")}
+          />
         </FormField>
-        <FormField label="Work email" htmlFor="email" error={err.email?.message}>
-          <Input id="email" type="email" autoComplete="email" {...form.register("email")} />
+        <FormField label="Email address" htmlFor="email" error={err.email?.message}>
+          <Input
+            id="email"
+            type="email"
+            autoComplete="email"
+            placeholder="you@example.com"
+            {...form.register("email")}
+          />
         </FormField>
         <FormField
           label="Password"
@@ -234,25 +264,18 @@ export function SignupForm() {
           error={err.password?.message}
           hint="10+ characters with upper and lower case letters and a digit"
         >
-          <Input
+          <PasswordInput
             id="password"
-            type="password"
             autoComplete="new-password"
+            placeholder="Create a password"
             {...form.register("password")}
           />
         </FormField>
         <Button type="submit" disabled={form.formState.isSubmitting}>
           {form.formState.isSubmitting ? "Creating account…" : "Create account"}
         </Button>
-        <p className="text-xs text-muted-foreground">
-          CloudLedger only ever reads from your cloud accounts. You can explore the{" "}
-          <Link
-            href="/demo"
-            className="text-primary underline underline-offset-2 hover:decoration-2"
-          >
-            public demo
-          </Link>{" "}
-          without an account.
+        <p className="text-center text-xs text-muted-foreground">
+          CloudLedger only ever reads from your cloud accounts.
         </p>
       </CredentialForm>
       <p className="text-center text-sm text-muted-foreground">
@@ -300,14 +323,20 @@ export function ForgotPasswordForm() {
       noScriptMessage="JavaScript is required to request a reset link."
     >
       <FormError message={error} />
-      <FormField label="Email" htmlFor="email" error={form.formState.errors.email?.message}>
-        <Input id="email" type="email" autoComplete="email" {...form.register("email")} />
+      <FormField label="Email address" htmlFor="email" error={form.formState.errors.email?.message}>
+        <Input
+          id="email"
+          type="email"
+          autoComplete="email"
+          placeholder="you@example.com"
+          {...form.register("email")}
+        />
       </FormField>
       <Button type="submit" disabled={form.formState.isSubmitting}>
         {form.formState.isSubmitting ? "Sending…" : "Send reset link"}
       </Button>
       <p className="text-center text-sm">
-        <Link href="/login" className="text-primary hover:underline">
+        <Link href="/login" className="font-medium text-primary underline-offset-2 hover:underline">
           Back to sign in
         </Link>
       </p>
@@ -352,18 +381,18 @@ export function ResetPasswordForm() {
         error={err.password?.message}
         hint="10+ characters with upper and lower case letters and a digit"
       >
-        <Input
+        <PasswordInput
           id="password"
-          type="password"
           autoComplete="new-password"
+          placeholder="Create a new password"
           {...form.register("password")}
         />
       </FormField>
       <FormField label="Confirm password" htmlFor="confirm" error={err.confirm?.message}>
-        <Input
+        <PasswordInput
           id="confirm"
-          type="password"
           autoComplete="new-password"
+          placeholder="Repeat the new password"
           {...form.register("confirm")}
         />
       </FormField>

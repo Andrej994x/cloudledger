@@ -11,7 +11,11 @@ export default async function ResetPasswordPage() {
   const user = await getAuthenticatedUser(await createClient());
   if (!user) redirect("/login?error=link");
   return (
-    <AuthShell title="Choose a new password" description={`For ${user.email ?? "your account"}.`}>
+    <AuthShell
+      showDemoLink={false}
+      title="Choose a new password"
+      description={`For ${user.email ?? "your account"}.`}
+    >
       <ResetPasswordForm />
     </AuthShell>
   );

@@ -1,6 +1,5 @@
 import { KeyRound, Layers, ShieldCheck } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
-import { LogoMark } from "@/components/shared/logo";
 import { cn } from "@/lib/utils";
 
 /**
@@ -287,13 +286,8 @@ export function AuthVisual() {
         className="absolute inset-0 -z-10 bg-[linear-gradient(to_right,rgb(255_255_255/0.05)_1px,transparent_1px),linear-gradient(to_bottom,rgb(255_255_255/0.05)_1px,transparent_1px)] [mask-image:radial-gradient(75%_65%_at_50%_45%,black,transparent)] bg-[size:44px_44px]"
       />
 
-      <div className="flex flex-1 flex-col px-10 pt-10 pb-8 xl:px-14">
-        <div className="flex items-center gap-2.5 text-white">
-          <LogoMark className="size-8" />
-          <span className="text-base font-semibold tracking-tight">CloudLedger</span>
-        </div>
-
-        <p className="mt-8 max-w-lg text-3xl leading-tight font-semibold tracking-tight text-balance text-white xl:text-4xl">
+      <div className="flex flex-1 flex-col px-10 pt-14 pb-8 xl:px-14">
+        <p className="max-w-lg text-3xl leading-tight font-semibold tracking-tight text-balance text-white xl:text-4xl">
           Your entire cloud estate.{" "}
           <span className="block bg-gradient-to-r from-sidebar-primary to-chart-3 bg-clip-text text-transparent">
             One clear view.
