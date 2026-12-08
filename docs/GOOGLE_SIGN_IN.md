@@ -41,6 +41,34 @@ Auth's Google provider. No Google API is called by CloudLedger itself, and only 
 - **Invitations.** Invitations are matched to the account's email (lower-cased), so an
   invitation sent to a Google address can be accepted after signing in with Google.
 
+## Verification status
+
+Verified end to end locally with a real Google account (Google Cloud consent screen in
+Testing mode, 2026-12-08):
+
+- registration, profile creation (Google name), onboarding, and organization creation with
+  the Owner role;
+- a returning Google sign-in keeps the same user, profile, organizations and roles;
+- accepting an invitation through Google Sign-in: the same user gained the invited Viewer
+  role in a second organization, kept Owner in their own, and got no duplicate user,
+  profile, identity or membership;
+- cancellation returns to the sign-in page with "Sign-in was cancelled";
+- an email sign-up with an address already used by a Google account is refused
+  (`user_already_exists`), with no second account and no password added;
+- the client ID and secret appear in no tracked file, git history, build output, log,
+  public endpoint or page.
+
+**Pending manual verification before production:** linking a Google sign-in to an
+_existing, confirmed email/password account_ with the same email. It needs a second Google
+test user and has not been exercised with a real Google account. It relies on Supabase
+Auth's automatic identity linking and is covered only by pgTAP 019 and the provider's
+documented behaviour. To verify:
+
+1. Create and confirm an email/password account.
+2. Sign in with Google using the same address.
+3. Expect the same user, with a `google` identity added and the same organizations and
+   roles.
+
 ## Local setup
 
 The committed `supabase/config.toml` has `[auth.external.google]` with `enabled = false`

@@ -55,6 +55,12 @@ do yet, so nothing is mistaken for a feature.
 - No Content-Security-Policy header yet (needs nonce support for Next.js inline scripts).
 - Multi-factor authentication is not enforced or offered in the UI.
 - Microsoft sign-in (Supabase `azure` provider) is wired but has not been tested end to end.
+- **Google sign-in: account linking is pending manual verification before production.**
+  Linking a Google sign-in to an existing, confirmed email/password account with the same email
+  has not been exercised with a real Google account, because it needs a second Google test user.
+  It relies on Supabase Auth's automatic identity linking, and is covered only at the database
+  level (pgTAP 019) and by the provider's documented behaviour. Everything else was verified
+  end to end locally. See [GOOGLE_SIGN_IN.md](./GOOGLE_SIGN_IN.md#verification-status).
 - No external penetration test or certification.
 
 ## Quality
