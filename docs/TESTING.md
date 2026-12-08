@@ -1,12 +1,15 @@
 # Testing
 
-| Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-04) |
-| ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | ------------------ |
-| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 216                |
-| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 14                 |
-| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 8                  |
-| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 115                |
-| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 16                 |
+| Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-08)         |
+| ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | -------------------------- |
+| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 628 in 44 files            |
+| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 24 in 7 files              |
+| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 127 assertions in 15 files |
+| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 260 in 27 files            |
+| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 28 in 6 files              |
+
+Counts are what the suites reported on the date shown; `pnpm test` and the CI logs are the
+source of truth.
 
 CI (`.github/workflows/ci.yml`) runs all of them on every pull request and push to `main`, in
 three jobs: _lint, types, unit tests, build_; _migrations, RLS, integration and E2E tests_
@@ -49,25 +52,21 @@ executable by client roles.
 ### Integration (`pnpm test:integration`)
 
 Requires `pnpm db:start` and `.env.local`. Users are created through the local admin API; all
-authorization assertions use those users' own JWTs, never the admin client.
+authorization assertions use those users' own JWTs, never the admin client. Engine suites run
+the real sync engine against the local database through `AzureProvider` with a fake reader fed
+from ARM fixtures (no network).
 
-- `rls.test.ts` (36 tests): anonymous access denied on every table and RPC; cross-organization
-  reads, IDOR, inserts, updates and composite foreign keys; immutable ownership fields;
-  restricted client access; role restrictions (finance vs security data, viewer writes, sync
-  requests); escalation attempts (self-promotion, administrators changing roles, last owner);
-  audit-log integrity; demo/real data separation; invitation acceptance; worker functions not
-  callable by users; notification fan-out by permission.
-- `permissions.test.ts`: the SQL and TypeScript permission matrices are identical (generated
-  test per role).
-- `live-admin.test.ts`: `LiveRepository` operations under RLS.
-- `demo-workspace.test.ts`: demo workspace ownership and isolation; live/demo repository parity.
-- `connections.test.ts`, `clients.test.ts`: connection management authorization; monitored
-  subscription selection (who may change it, only `is_selected` writable, audit entries);
-  client creation regression.
-- `sync-engine.test.ts`: the real sync engine against the local database with a fake Azure
-  reader fed from ARM fixtures — initial sync, created/changed/deleted resources, cost
-  restatement, excluded subscriptions skipped without deleting their data, partial permissions (403 → `missing_permission`, connection `degraded`, data
-  kept), tenant scoping, worker claim and completion.
+- **Authorization and isolation:** `rls` (anonymous access, cross-organization reads, IDOR,
+  composite foreign keys, escalation, audit-log integrity, demo separation), `permissions`
+  (SQL/TypeScript matrix parity), `tenant-isolation`, `scopes`, `org-admin`,
+  `consent-binding`, `credential-lifecycle`, `connections`, `clients`, `live-admin`,
+  `demo-workspace`, `saved-views`.
+- **Synchronization:** `sync-engine`, `sync-fencing`, `transactional-snapshots`,
+  `read-completeness`, `complete-reads`, `signal-semantics`, `service-health`,
+  `security-evidence`, `recommendation-evidence`, `client-scoped-dedupe`, `provider-contract`,
+  `error-redaction`.
+- **Costs:** `cost-contract`, `cost-days`.
+- **Notifications:** `notification-email`.
 
 ### End-to-end (`pnpm test:e2e`)
 
@@ -87,14 +86,43 @@ Requires a production build (`pnpm build`) and the local stack. Playwright start
 `screenshots.spec.ts` is not a test; it regenerates product screenshots
 (`pnpm screenshots`).
 
+## Negative, concurrency and partial-failure coverage (G-07)
+
+Most defects found by the audit lived in paths the original suite never exercised:
+
+- races between two requests;
+- a provider read that fails part-way;
+- a commit that fails after staging;
+- a caller who loses access between a check and a write.
+
+Every fix added a regression test for its path. Test names carry the finding ID, so
+`git grep F-10 tests supabase/tests` finds the evidence.
+
+| Category                      | What is exercised                                                                                                                                                                                                                                                                                            | Tests                                                                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Concurrency and races         | Two owners removed or demoted at once (F-10); two consent completions (F-155); a re-claimed job and its former worker (F-501); key rotation racing a replacement or revocation (F-201); duplicate sync requests coalesced; email claims under `SKIP LOCKED` (G-03)                                           | `org-admin`, `consent-binding`, `sync-fencing`, `credential-lifecycle`, `rls`; pgTAP `002`, `003`, `005`, `006`, `015`                |
+| Time-of-check / time-of-use   | Member removed after the pre-check (F-242); a removed member's still-valid session (F-203); revocation during a run (F-202); lease lost mid-run (F-501)                                                                                                                                                      | `credential-lifecycle`, `tenant-isolation`, `sync-fencing`                                                                            |
+| Partial provider failure      | Truncated or refused inventory never deletes (F-12); one failed cost subscription is partial (F-503); incomplete Defender, Advisor, Health and Service Health results never resolve (F-188, F-14); unreadable security evidence stays unknown (F-15); capabilities an adapter lacks are `unsupported` (G-04) | `read-completeness`, `cost-contract`, `service-health`, `security-evidence`, `sync-engine` › partial permissions, `provider-contract` |
+| Failed commits and atomicity  | A change-event insert or commit fails, or its response is lost (F-505); a restated cost window commit fails (F-02); a lifecycle history write fails (F-508); a credential cannot be stored (F-254)                                                                                                           | `transactional-snapshots`, `cost-contract`, `signal-semantics`, `credential-lifecycle`; pgTAP `007`, `008`, `009`                     |
+| Missing versus zero           | HTTP 204 cost reads (F-156); settled zero days versus unreported days (F-13, F-24); missing evidence (F-07, F-153); missing values rendered as unavailable                                                                                                                                                   | `cost-contract`, `cost-days`, `recommendation-evidence`, `signal-semantics`; component tests                                          |
+| Scale beyond API limits       | More than 1,000 rows per read for costs, groups, findings, topology, exports and budgets (F-502, F-531, F-402)                                                                                                                                                                                               | `complete-reads`; pgTAP `010`                                                                                                         |
+| Negative authorization        | Forged audit events (F-09); foreign budget scopes (F-20); spoofed attribution (F-270); ineligible assignees (F-243); cross-organization child rows (O-01); foreign report and inventory scopes (F-404, G-01); replayed or expired consent (F-155)                                                            | `rls`, `tenant-isolation`, `scopes`, `consent-binding`; pgTAP `001`, `004`, `013`                                                     |
+| Abuse limits and input bounds | Invitation guessing rate limit (F-21); organization settings bounds (F-22); connection check payload validation (G-02); outbox link and error constraints (G-03); worker arguments (G-05)                                                                                                                    | `org-admin`, `notification-email`; pgTAP `005`, `014`, `015`; `tests/unit/worker-runtime.test.ts`                                     |
+| Secret and error redaction    | Provider errors, network failures and unexpected exceptions never reach logs, jobs or the UI with secrets (F-240); credential forms never expose passwords (F-401)                                                                                                                                           | `error-redaction`, `tests/unit/safe-errors.test.ts`, `tests/e2e/credential-forms.spec.ts`                                             |
+| Read-only guard               | Every non-read request is refused before it is sent                                                                                                                                                                                                                                                          | `tests/unit/azure-transport.test.ts`                                                                                                  |
+
 ## What is not automated
 
 - **Live Azure.** All Azure behaviour is verified with fixtures and a fake reader. A live
-  tenant test plan is in [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan).
-- **Visual review** beyond overflow checks: see [MANUAL_TESTING.md](./MANUAL_TESTING.md).
-- **Accessibility** is checked manually (keyboard navigation, labels, contrast) rather than
-  with an automated axe scan.
-- **Load and performance** tests.
+  tenant test plan is in
+  [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan).
+- **Visual review** beyond overflow checks: see [MANUAL_TESTING.md](./MANUAL_TESTING.md)
+  (page-by-page review at every width is open, G-08).
+- **Accessibility.** No automated axe scan runs in the suite yet (F-16 is open).
+- **Load and performance.** There are no load tests. Cost summaries over a 166,667-row year
+  time out (F-530, open).
+- **Hosting.** The worker container image and any hosting platform (G-05) are untested.
+- **Property-based and fuzz testing.** None.
 
 ## Conventions
 

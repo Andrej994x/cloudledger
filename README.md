@@ -147,10 +147,10 @@ roles, step-by-step instructions, error messages and the live validation plan ar
 ## Testing
 
 ```powershell
-corepack pnpm check              # format, lint, types, 230 unit and component tests
-corepack pnpm test:integration   # 115 database, RLS and sync-engine tests (local Supabase)
-npx supabase test db             # pgTAP security invariants
-corepack pnpm build; corepack pnpm test:e2e   # 16 Playwright end-to-end tests
+corepack pnpm check              # format, lint, types, 652 unit and component tests
+corepack pnpm test:integration   # 260 database, RLS and sync-engine tests (local Supabase)
+npx supabase test db             # 127 pgTAP assertions (security and data invariants)
+corepack pnpm build; corepack pnpm test:e2e   # 28 Playwright end-to-end tests
 ```
 
 All suites run in CI on every pull request. What each suite proves:
@@ -183,8 +183,8 @@ with Next.js 16, React 19, TypeScript and Supabase. It aggregates cloud inventor
 security posture and change history across many client tenants, with read-only access.
 
 - **Authorization:** row-level security and security-definer functions in PostgreSQL. A
-  six-role permission model with per-client restrictions, verified by 115 integration tests
-  that use real user tokens, plus pgTAP invariants.
+  six-role permission model with per-client restrictions, tested by integration tests that use
+  real user tokens, plus pgTAP invariants.
 - **Azure integration:** a read-only Azure provider (Resource Graph, Cost Management, Monitor,
   activity log, Advisor, Defender) with a guarded transport, retries and throttling handling.
   It also has an AES-256-GCM credential vault with key rotation, and a job-queue sync worker
