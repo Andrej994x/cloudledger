@@ -186,6 +186,61 @@
   --radius-xl: calc(var(--radius) + 4px);
 }
 
+/* Authentication layout motion. Used only through `motion-safe:` so nothing moves when the
+ * visitor prefers reduced motion. Slow and small on purpose: ambience, not attention. */
+@theme {
+  --animate-auth-enter: auth-enter 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-auth-float: auth-float 7s ease-in-out infinite;
+  --animate-auth-flow: auth-flow 3.2s linear infinite;
+  --animate-auth-pulse: auth-pulse 3.6s ease-out infinite;
+  --animate-auth-glow: auth-glow 6s ease-in-out infinite;
+
+  @keyframes auth-enter {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  @keyframes auth-float {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+    50% {
+      transform: translateY(-8px);
+    }
+  }
+  @keyframes auth-flow {
+    to {
+      stroke-dashoffset: -40;
+    }
+  }
+  @keyframes auth-pulse {
+    0% {
+      opacity: 0.55;
+      transform: scale(0.6);
+    }
+    70%,
+    100% {
+      opacity: 0;
+      transform: scale(2.2);
+    }
+  }
+  @keyframes auth-glow {
+    0%,
+    100% {
+      opacity: 0.55;
+    }
+    50% {
+      opacity: 0.9;
+    }
+  }
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

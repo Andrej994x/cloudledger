@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
-import { AuthCard } from "@/components/layout/auth-card";
+import { AuthShell } from "@/components/layout/auth-shell";
 import { NoScriptNotice } from "@/components/shared/credential-form";
 import { SignupForm } from "@/features/auth/auth-forms";
 
@@ -13,7 +13,7 @@ export const metadata: Metadata = {
 
 export default function SignupPage() {
   return (
-    <AuthCard
+    <AuthShell
       title="Create your account"
       description="Start with a demo workspace or connect your first Azure tenant."
     >
@@ -23,6 +23,6 @@ export default function SignupPage() {
       >
         <SignupForm />
       </Suspense>
-    </AuthCard>
+    </AuthShell>
   );
 }

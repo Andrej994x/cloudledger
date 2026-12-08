@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
-import { AuthCard } from "@/components/layout/auth-card";
+import { AuthShell } from "@/components/layout/auth-shell";
 import { ResetPasswordForm } from "@/features/auth/auth-forms";
 import { createClient, getAuthenticatedUser } from "@/lib/supabase/server";
 
@@ -11,8 +11,8 @@ export default async function ResetPasswordPage() {
   const user = await getAuthenticatedUser(await createClient());
   if (!user) redirect("/login?error=link");
   return (
-    <AuthCard title="Choose a new password" description={`For ${user.email ?? "your account"}.`}>
+    <AuthShell title="Choose a new password" description={`For ${user.email ?? "your account"}.`}>
       <ResetPasswordForm />
-    </AuthCard>
+    </AuthShell>
   );
 }
