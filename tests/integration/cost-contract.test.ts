@@ -197,9 +197,11 @@ describe("B2-W3: cost ingestion contract", () => {
     const c = await connection();
     c.reader.costs = [cost(c.sub, 1, 1)];
     await c.sync();
+    // Both dates are anchored to the test's TODAY, not the database clock: a run that crosses
+    // midnight UTC otherwise compares against a TODAY one day older than now() (N-05).
     await sql`update public.cloud_subscriptions
-                 set cost_complete_at = now() - interval '40 days',
-                     cost_history_from = current_date - 130
+                 set cost_complete_at = ${addDays(TODAY, -40)}::date::timestamptz,
+                     cost_history_from = ${addDays(TODAY, -130)}::date
                where connection_id = ${c.connectionId}`;
     await c.sync("costs");
     const [, from] = c.reader.costWindows.at(-1)!;
