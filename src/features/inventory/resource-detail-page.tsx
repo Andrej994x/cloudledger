@@ -25,14 +25,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  SegmentedList,
-  SegmentedTrigger,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-} from "@/components/ui/tabs";
+import { Segmented, SegmentedItem } from "@/components/ui/segmented";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   useClientMap,
   useEnvironments,
@@ -472,12 +466,14 @@ function Metrics({ resource: r }: { resource: Resource }) {
   if (q.error) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
   return (
     <div className="space-y-4">
-      <Tabs value={granularity} onValueChange={(v) => setGranularity(v as "PT1H" | "P1D")}>
-        <SegmentedList aria-label="Time range">
-          <SegmentedTrigger value="PT1H">48 hours (hourly)</SegmentedTrigger>
-          <SegmentedTrigger value="P1D">30 days (daily)</SegmentedTrigger>
-        </SegmentedList>
-      </Tabs>
+      <Segmented
+        aria-label="Time range"
+        value={granularity}
+        onValueChange={(v) => setGranularity(v as "PT1H" | "P1D")}
+      >
+        <SegmentedItem value="PT1H">48 hours (hourly)</SegmentedItem>
+        <SegmentedItem value="P1D">30 days (daily)</SegmentedItem>
+      </Segmented>
       {q.isLoading ? (
         <LoadingBlock />
       ) : byMetric.size === 0 ? (

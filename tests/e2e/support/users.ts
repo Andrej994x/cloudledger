@@ -22,18 +22,18 @@ function admin() {
 
 export async function createConfirmedUser(label: string) {
   const email = `e2e-${label}-${randomUUID().slice(0, 8)}@cloudledger.test`;
-  const { error } = await admin().auth.admin.createUser({
+  const { data, error } = await admin().auth.admin.createUser({
     email,
     password: E2E_PASSWORD,
     email_confirm: true,
     user_metadata: { full_name: `E2E ${label}` },
   });
   if (error) throw error;
-  return { email, password: E2E_PASSWORD };
+  return { email, password: E2E_PASSWORD, id: data.user.id };
 }
 
 /** A confirmed user who owns a fresh (empty) organization, created through the user's own session. */
-export async function createUserWithOrganization(label: string) {
+export async function createUserWithOrganization(label: string, organizationName = `E2E ${label}`) {
   const user = await createConfirmedUser(label);
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -41,10 +41,13 @@ export async function createUserWithOrganization(label: string) {
   const client = createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-  const { error: signInError } = await client.auth.signInWithPassword(user);
+  const { error: signInError } = await client.auth.signInWithPassword({
+    email: user.email,
+    password: user.password,
+  });
   if (signInError) throw signInError;
   const { data: organizationId, error } = await client.rpc("create_organization", {
-    p_name: `E2E ${label}`,
+    p_name: organizationName,
     p_type: "msp",
     p_is_demo: false,
   });
@@ -61,4 +64,46 @@ export async function auditEvents(organizationId: string, action: string) {
     .eq("action", action);
   if (error) throw error;
   return data ?? [];
+}
+
+/** A client of the organization (created with the local admin API). */
+export async function createOrganizationClient(organizationId: string, name: string) {
+  const { data, error } = await admin()
+    .from("clients")
+    .insert({ organization_id: organizationId, name })
+    .select("id")
+    .single();
+  if (error) throw error;
+  return data.id as string;
+}
+
+type Role = "owner" | "admin" | "cloud_engineer" | "finance" | "security_analyst" | "viewer";
+
+/**
+ * A confirmed user added to an existing organization with one role. With `clientIds` the
+ * member is restricted to those clients only.
+ */
+export async function createOrganizationMember(
+  organizationId: string,
+  label: string,
+  role: Role,
+  clientIds?: string[],
+) {
+  const user = await createConfirmedUser(label);
+  const userId = user.id;
+  const db = admin();
+  const { error } = await db.from("organization_members").insert({
+    organization_id: organizationId,
+    user_id: userId,
+    role,
+    client_access: clientIds ? "restricted" : "all",
+  });
+  if (error) throw error;
+  for (const clientId of clientIds ?? []) {
+    const { error: e } = await db
+      .from("client_members")
+      .insert({ organization_id: organizationId, client_id: clientId, user_id: userId });
+    if (e) throw e;
+  }
+  return user;
 }

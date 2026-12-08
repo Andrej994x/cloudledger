@@ -101,7 +101,6 @@ const ResourceNode = memo(function ResourceNode({
     <button
       type="button"
       aria-pressed={!!selected}
-      aria-label={`${r.name}, ${typeLabel(r.providerType, r.kind)}, health ${r.healthState}`}
       className={cn(
         "flex h-full w-full flex-col justify-center rounded-md border border-l-4 bg-surface px-2.5 text-left shadow-xs transition-opacity outline-none focus-visible:ring-2 focus-visible:ring-ring",
         selected && "ring-2 ring-ring",
@@ -123,6 +122,8 @@ const ResourceNode = memo(function ResourceNode({
       <span className="block w-full truncate text-[11px] text-muted-foreground">
         {typeLabel(r.providerType, r.kind)}
       </span>
+      {/* The name is the visible text plus the health state, never a different wording (F-16). */}
+      <span className="sr-only">, health {r.healthState}</span>
       <Handle type="source" position={Position.Right} className="!size-1.5 !border-0 !bg-border" />
       <Handle
         id="in-right"
@@ -140,7 +141,6 @@ function ColumnNode({ data }: NodeProps<Node<ColumnNodeData>>) {
       type="button"
       onClick={data.onToggle}
       aria-expanded={!data.collapsed}
-      aria-label={`${data.collapsed ? "Expand" : "Collapse"} ${data.label} (${data.count} resources)`}
       className="flex w-full items-center gap-1 truncate rounded-sm text-left text-xs font-semibold tracking-wide text-muted-foreground uppercase outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
     >
       {data.collapsed ? (
@@ -150,6 +150,7 @@ function ColumnNode({ data }: NodeProps<Node<ColumnNodeData>>) {
       )}
       <span className="truncate">{data.label}</span>
       <span className="font-normal">({data.count})</span>
+      <span className="sr-only"> resources</span>
     </button>
   );
 }
@@ -160,7 +161,6 @@ const GroupNode = memo(function GroupNode({ data }: NodeProps<Node<GroupNodeData
     <button
       type="button"
       onClick={data.onExpand}
-      aria-label={`${data.label}: ${data.count} resources collapsed. Expand`}
       className="flex h-full w-full flex-col justify-center rounded-md border border-dashed bg-muted/50 px-2.5 text-left text-xs outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
     >
       <Handle type="target" position={Position.Left} className="!size-1.5 !border-0 !bg-border" />
@@ -170,6 +170,7 @@ const GroupNode = memo(function GroupNode({ data }: NodeProps<Node<GroupNodeData
         position={Position.Left}
         className="!size-1.5 !border-0 !bg-border"
       />
+      <span className="sr-only">{data.label}: </span>
       <span className="font-medium">{data.count} resources</span>
       <span className="text-[11px] text-muted-foreground">Collapsed · select to expand</span>
       <Handle type="source" position={Position.Right} className="!size-1.5 !border-0 !bg-border" />

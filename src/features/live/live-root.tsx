@@ -110,12 +110,14 @@ function OrgSwitcher({ workspace }: { workspace: Workspace }) {
         <Button
           variant="ghost"
           size="sm"
-          className="max-w-56 justify-between gap-2"
+          className="max-w-56 min-w-0 shrink justify-between gap-2"
           disabled={pending}
-          aria-label={`Organization: ${current.name}. Switch organization`}
         >
-          <Building2 aria-hidden className="text-muted-foreground" />
+          {/* Named by its content so the visible name is part of the accessible name (F-16). */}
+          <Building2 aria-hidden className="hidden text-muted-foreground sm:block" />
+          <span className="sr-only">Organization: </span>
           <span className="truncate">{current.name}</span>
+          <span className="sr-only">. Switch organization</span>
           <ChevronsUpDown aria-hidden className="text-muted-foreground" />
         </Button>
       </DropdownMenuTrigger>
@@ -153,10 +155,13 @@ function AccountMenu({ workspace }: { workspace: Workspace }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className="rounded-full" aria-label="Account menu">
+        <Button variant="ghost" size="icon" className="rounded-full">
+          {/* The name starts with the visible initials, so a speech user can say what they see,
+              and then says what the button opens (label in name, F-16). */}
           <span className="grid size-8 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
             {initials(name)}
           </span>
+          <span className="sr-only">: account menu for {name}</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">

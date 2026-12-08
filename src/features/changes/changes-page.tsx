@@ -106,6 +106,9 @@ export function ChangesPage() {
             <ChangeDiff diff={c.diff} initial={3} />
           </div>
         ),
+        // On a phone the table scrolls sideways instead of crushing the change text into a
+        // few characters per line (visual review, G-08).
+        meta: { className: "min-w-64 align-top" },
       },
       {
         id: "who",

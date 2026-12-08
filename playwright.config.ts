@@ -5,7 +5,7 @@ const baseURL = process.env.E2E_BASE_URL ?? `http://localhost:${PORT}`;
 
 export default defineConfig({
   testDir: "tests/e2e",
-  testIgnore: ["**/screenshots.spec.ts"],
+  testIgnore: ["**/screenshots.spec.ts", "**/visual-review.spec.ts"],
   fullyParallel: false,
   workers: process.env.CI ? 2 : 3,
   retries: process.env.CI ? 1 : 0,

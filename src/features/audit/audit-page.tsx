@@ -121,13 +121,18 @@ export function AuditPage() {
     [clients],
   );
 
+  // The page keeps its heading when the role may not view it (O-03), so it is still
+  // identifiable to screen readers and the restriction is explained under it.
   if (!can("audit.view"))
     return (
-      <EmptyState
-        icon={ScrollText}
-        title="Your role cannot view the audit log"
-        description="Owners, administrators and security analysts can review audit events."
-      />
+      <>
+        <PageHeader title="Audit log" />
+        <EmptyState
+          icon={ScrollText}
+          title="Your role cannot view the audit log"
+          description="Owners, administrators and security analysts can review audit events."
+        />
+      </>
     );
 
   return (

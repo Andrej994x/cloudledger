@@ -28,7 +28,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
-import { SegmentedList, SegmentedTrigger, Tabs } from "@/components/ui/tabs";
+import { Segmented, SegmentedItem } from "@/components/ui/segmented";
 import { useClientMap, useConnections, useRepoQuery } from "@/lib/data/hooks";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { BUDGET_STATE_LABELS } from "@/lib/domain/budgets";
@@ -275,15 +275,13 @@ function CostTrendCard({ scope }: { scope: ScopeFilter }) {
           </CardDescription>
         </div>
         {overview.length > 1 && (
-          <Tabs value={current?.currency} onValueChange={setSelected}>
-            <SegmentedList aria-label="Currency">
-              {overview.map((o) => (
-                <SegmentedTrigger key={o.currency} value={o.currency}>
-                  {o.currency}
-                </SegmentedTrigger>
-              ))}
-            </SegmentedList>
-          </Tabs>
+          <Segmented aria-label="Currency" value={current?.currency} onValueChange={setSelected}>
+            {overview.map((o) => (
+              <SegmentedItem key={o.currency} value={o.currency}>
+                {o.currency}
+              </SegmentedItem>
+            ))}
+          </Segmented>
         )}
       </CardHeader>
       <CardContent>

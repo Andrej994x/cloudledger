@@ -145,7 +145,7 @@ export function LoginForm() {
         New to CloudLedger?{" "}
         <Link
           href={`/signup${next !== "/app" ? `?next=${encodeURIComponent(next)}` : ""}`}
-          className="text-primary hover:underline"
+          className="text-primary underline underline-offset-2 hover:decoration-2"
         >
           Create an account
         </Link>
@@ -246,7 +246,10 @@ export function SignupForm() {
         </Button>
         <p className="text-xs text-muted-foreground">
           CloudLedger only ever reads from your cloud accounts. You can explore the{" "}
-          <Link href="/demo" className="text-primary hover:underline">
+          <Link
+            href="/demo"
+            className="text-primary underline underline-offset-2 hover:decoration-2"
+          >
             public demo
           </Link>{" "}
           without an account.
@@ -254,7 +257,10 @@ export function SignupForm() {
       </CredentialForm>
       <p className="text-center text-sm text-muted-foreground">
         Already have an account?{" "}
-        <Link href="/login" className="text-primary hover:underline">
+        <Link
+          href="/login"
+          className="text-primary underline underline-offset-2 hover:decoration-2"
+        >
           Sign in
         </Link>
       </p>

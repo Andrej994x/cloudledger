@@ -4,9 +4,9 @@
 | ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | -------------------------- |
 | Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 628 in 44 files            |
 | Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 24 in 7 files              |
-| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 127 assertions in 15 files |
-| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 260 in 27 files            |
-| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 28 in 6 files              |
+| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 137 assertions in 16 files |
+| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 262 in 28 files            |
+| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 78 in 9 files              |
 
 Counts are what the suites reported on the date shown; `pnpm test` and the CI logs are the
 source of truth.
@@ -116,11 +116,16 @@ Every fix added a regression test for its path. Test names carry the finding ID,
 - **Live Azure.** All Azure behaviour is verified with fixtures and a fake reader. A live
   tenant test plan is in
   [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan).
-- **Visual review** beyond overflow checks: see [MANUAL_TESTING.md](./MANUAL_TESTING.md)
-  (page-by-page review at every width is open, G-08).
-- **Accessibility.** No automated axe scan runs in the suite yet (F-16 is open).
-- **Load and performance.** There are no load tests. Cost summaries over a 166,667-row year
-  time out (F-530, open).
+- **Visual review** beyond overflow checks. `pnpm visual-review` captures every public page
+  at 1440, 1280, 768 and 390 px in both themes; a person reviews the captures. The last
+  review is recorded in [VISUAL_REVIEW.md](./VISUAL_REVIEW.md) (G-08).
+- **Accessibility** beyond automated rules. `tests/e2e/accessibility.spec.ts` runs axe-core
+  (WCAG 2.0–2.2 A/AA, best practices, label-in-name) on 21 public pages in both themes and on
+  19 signed-in pages (F-16). Automated rules do not prove conformance: keyboard-only and
+  screen-reader passes are manual ([MANUAL_TESTING.md](./MANUAL_TESTING.md#8-accessibility)).
+- **Load and performance.** There are no load tests. One scale test exists: cost summaries
+  over a 166,667-row year must answer every grouping within 5 s
+  (`tests/integration/cost-summary-scale.test.ts`, F-530).
 - **Hosting.** The worker container image and any hosting platform (G-05) are untested.
 - **Property-based and fuzz testing.** None.
 

@@ -24,9 +24,13 @@ export function CardHeader({ className, ...props }: React.ComponentProps<"div">)
   );
 }
 
-export function CardTitle({ className, ...props }: React.ComponentProps<"h3">) {
+/**
+ * Card titles are second-level headings: cards are the sections under a page's single `h1`, so
+ * the outline never skips a level (F-16). Headings inside a card use `h3`.
+ */
+export function CardTitle({ className, ...props }: React.ComponentProps<"h2">) {
   return (
-    <h3
+    <h2
       data-slot="card-title"
       className={cn("text-sm leading-tight font-semibold", className)}
       {...props}
