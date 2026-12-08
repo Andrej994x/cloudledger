@@ -38,6 +38,22 @@ export function rawDb(): postgres.Sql {
   return postgres(value, { max: 4, onnotice: () => {} });
 }
 
+/**
+ * Stores a placeholder encrypted credential for a fixture connection (the private schema is
+ * not exposed through the Data API, so this goes through the direct connection).
+ */
+export async function storeFixtureCredential(orgId: string, connectionId: string) {
+  const sql = rawDb();
+  try {
+    await sql`insert into private.cloud_credentials
+                (connection_id, organization_id, key_version, iv, auth_tag, ciphertext)
+              values (${connectionId}, ${orgId}, 1, 'Zml4dHVyZS1pdg==', 'Zml4dHVyZS10YWc=',
+                      'Zml4dHVyZS1jaXBoZXJ0ZXh0')`;
+  } finally {
+    await sql.end();
+  }
+}
+
 /** Privileged client — used ONLY to arrange fixtures, never to assert authorization. */
 export function admin(): Db {
   return createClient<Database>(url(), secretKey(), noSession);
@@ -162,6 +178,10 @@ export async function seedEstate(
       .select("id")
       .single(),
   );
+  // A real service-principal connection always has its encrypted credential (both are
+  // written in one transaction by create_service_principal_connection), so the fixture does
+  // too. The envelope is never decrypted by these tests.
+  if (!synthetic) await storeFixtureCredential(orgId, connection.id);
   const subscription = await one(
     db
       .from("cloud_subscriptions")
