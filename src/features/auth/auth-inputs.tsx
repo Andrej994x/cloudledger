@@ -1,0 +1,107 @@
+"use client";
+
+import { Eye, EyeOff } from "lucide-react";
+import { useState, type ComponentProps } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Separator } from "@/components/ui/separator";
+import { cn } from "@/lib/utils";
+
+/**
+ * Password field with a show/hide toggle. Only the input's `type` changes; the value is
+ * never copied anywhere else. The toggle is a separate button with its own label, so the
+ * field keeps the accessible name of its `<label>`.
+ */
+export function PasswordInput({ className, id, ...props }: ComponentProps<"input">) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <div className="relative">
+      <Input
+        id={id}
+        type={visible ? "text" : "password"}
+        className={cn("pr-11", className)}
+        {...props}
+      />
+      <button
+        type="button"
+        aria-label={visible ? "Hide password" : "Show password"}
+        aria-controls={id}
+        aria-pressed={visible}
+        onClick={() => setVisible((v) => !v)}
+        className="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-r-md text-muted-foreground transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+      >
+        {visible ? (
+          <EyeOff aria-hidden className="size-4" />
+        ) : (
+          <Eye aria-hidden className="size-4" />
+        )}
+      </button>
+    </div>
+  );
+}
+
+/** Google's multicolour "G" mark, as published in Google's sign-in branding guidelines. */
+function GoogleIcon() {
+  return (
+    <svg aria-hidden viewBox="0 0 48 48" className="size-[18px]">
+      <path
+        fill="#EA4335"
+        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+      />
+      <path
+        fill="#4285F4"
+        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+      />
+      <path
+        fill="#34A853"
+        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+      />
+    </svg>
+  );
+}
+
+/**
+ * "Continue with Google", shown but not active yet: there is no Google OAuth integration.
+ * The button is `aria-disabled` (still focusable, so its state is announced) and does
+ * nothing when pressed; the "Soon" badge says so visually.
+ */
+export function GoogleButton() {
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        aria-disabled="true"
+        aria-describedby="google-signin-status"
+        onClick={(e) => e.preventDefault()}
+        className="relative h-11 w-full cursor-not-allowed gap-2.5 text-[15px] font-medium hover:bg-surface"
+      >
+        <GoogleIcon />
+        Continue with Google
+        <span
+          aria-hidden
+          className="absolute right-3 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+        >
+          Soon
+        </span>
+      </Button>
+      <span id="google-signin-status" className="sr-only">
+        Google sign-in is not available yet.
+      </span>
+    </>
+  );
+}
+
+export function OrDivider() {
+  return (
+    <div className="flex items-center gap-3 text-xs tracking-wide text-muted-foreground uppercase">
+      <Separator className="flex-1" />
+      or
+      <Separator className="flex-1" />
+    </div>
+  );
+}
