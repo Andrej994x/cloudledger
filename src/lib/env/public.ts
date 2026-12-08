@@ -47,3 +47,12 @@ export const SOURCE_CODE_URL = "https://github.com/Andrej994x/cloudledger";
 export function microsoftLoginEnabled(): boolean {
   return process.env.NEXT_PUBLIC_MICROSOFT_LOGIN_ENABLED === "true";
 }
+
+/**
+ * Google sign-in is active only when the deployment declares it: the Supabase Auth Google
+ * provider must be configured (locally through supabase/.env, see docs/GOOGLE_SIGN_IN.md).
+ * Without it the button stays visible but inactive.
+ */
+export function googleLoginEnabled(): boolean {
+  return process.env.NEXT_PUBLIC_GOOGLE_LOGIN_ENABLED === "true";
+}

@@ -4,14 +4,15 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { MailCheck } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { CredentialForm } from "@/components/shared/credential-form";
 import { FormField } from "@/components/shared/form-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { GoogleButton, OrDivider, PasswordInput } from "@/features/auth/auth-inputs";
-import { appUrl, microsoftLoginEnabled } from "@/lib/env/public";
+import { CALLBACK_ERRORS, callbackUrl, oauthErrorCode } from "@/features/auth/oauth";
+import { microsoftLoginEnabled } from "@/lib/env/public";
 import { safeNext } from "@/lib/safe-next";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -30,10 +31,6 @@ import {
  * the session in cookies the server can verify). Error messages never reveal whether an
  * account exists.
  */
-
-function callbackUrl(next: string) {
-  return `${appUrl()}/auth/callback?next=${encodeURIComponent(next)}`;
-}
 
 function FormError({ message }: { message: string | null }) {
   if (!message) return null;
@@ -56,7 +53,7 @@ function MicrosoftButton({ next }: { next: string }) {
         onClick={async () => {
           const { error: e } = await createClient().auth.signInWithOAuth({
             provider: "azure",
-            options: { scopes: "email openid profile", redirectTo: callbackUrl(next) },
+            options: { scopes: "email openid profile", redirectTo: callbackUrl(next, "oauth") },
           });
           if (e) setError("Microsoft sign-in is unavailable right now.");
         }}
@@ -79,7 +76,7 @@ function ProviderButtons({ next }: { next: string }) {
   return (
     <>
       <div className="grid gap-3">
-        <GoogleButton />
+        <GoogleButton next={next} />
         <MicrosoftButton next={next} />
       </div>
       <OrDivider />
@@ -87,18 +84,26 @@ function ProviderButtons({ next }: { next: string }) {
   );
 }
 
-const CALLBACK_ERRORS: Record<string, string> = {
-  link: "That link is invalid or has expired. Request a new one.",
-  auth: "Sign-in could not be completed. Try again.",
-};
-
 export function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
   const next = safeNext(params.get("next"));
-  const [error, setError] = useState<string | null>(
-    CALLBACK_ERRORS[params.get("error") ?? ""] ?? null,
-  );
+  const [error, setError] = useState<string | null>(() => {
+    let code = params.get("error") ?? "";
+    // Supabase Auth may report an OAuth failure in the URL fragment, which only the browser
+    // sees; use it to tell a cancellation apart from other failures. (This form renders
+    // only in the browser: it reads search params inside a Suspense boundary.)
+    if (code === "oauth" && typeof window !== "undefined") {
+      const hash = new URLSearchParams(window.location.hash.slice(1));
+      code = oauthErrorCode(hash.get("error"), hash.get("error_code")) ?? code;
+    }
+    return CALLBACK_ERRORS[code] ?? null;
+  });
+  // Drop provider error details from the address bar once they have been read.
+  useEffect(() => {
+    if (/(^#|&)error/.test(window.location.hash))
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  }, []);
   const form = useForm<LoginValues>({
     resolver: zodResolver(loginSchema),
     defaultValues: { email: "", password: "" },

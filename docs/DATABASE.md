@@ -37,6 +37,7 @@ it is stale.
 | `20261208000100_cost_summary_scale.sql`           | Remediation F-530: `cost_summary` aggregates before joining clients                                                                                                               |
 | `20261209000100_sync_eligibility.sql`             | Only connections that can authenticate are scheduled or accepted by `request_sync`; ineligible active connections are marked `error` with the reason                              |
 | `20261209000200_private_function_grants.sql`      | Removes the default PUBLIC EXECUTE grant from the two settings helpers in `private`                                                                                               |
+| `20261210000100_oauth_profile_name.sql`           | New-user profiles fall back to the OAuth provider's `name` claim (Google sign-in); linking adds no user                                                                           |
 
 ## Tenancy model
 

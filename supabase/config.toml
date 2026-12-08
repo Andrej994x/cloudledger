@@ -342,6 +342,23 @@ skip_nonce_check = false
 # If enabled, it will allow the user to successfully authenticate when the provider does not return an email address.
 email_optional = false
 
+# Google sign-in (OAuth redirect flow with PKCE). Off by default, so CI and fresh clones start
+# without Google credentials. Locally it is switched on, and given its client ID and secret,
+# by the gitignored supabase/.env, which the CLI loads (see docs/GOOGLE_SIGN_IN.md):
+#   SUPABASE_AUTH_EXTERNAL_GOOGLE_ENABLED=true
+#   SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID=...
+#   SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET=...
+# Google redirects to Supabase Auth at http://127.0.0.1:54321/auth/v1/callback (the default
+# derived from api.port), which must be an authorized redirect URI of the Google client.
+[auth.external.google]
+enabled = false
+client_id = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID)"
+secret = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET)"
+redirect_uri = ""
+# The nonce check stays on; it only needs skipping for native ID-token sign-in.
+skip_nonce_check = false
+email_optional = false
+
 # Allow Solana wallet holders to sign in to your project via the Sign in with Solana (SIWS) standard.
 # You can configure "web3" rate limit in the [auth.rate_limit] section and set up [auth.captcha] if self-hosting.
 [auth.web3.solana]
