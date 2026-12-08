@@ -21,7 +21,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { SegmentedList, SegmentedTrigger, Tabs } from "@/components/ui/tabs";
+import { Segmented, SegmentedItem } from "@/components/ui/segmented";
 import {
   useClientMap,
   useEnvironments,
@@ -229,15 +229,17 @@ export function CostsPage() {
         }
       />
       <FilterBar>
-        <Tabs value={preset} onValueChange={(v) => setPreset(v as RangePreset)}>
-          <SegmentedList aria-label="Date range">
-            {(Object.keys(RANGE_PRESET_LABELS) as RangePreset[]).map((p) => (
-              <SegmentedTrigger key={p} value={p}>
-                {RANGE_PRESET_LABELS[p]}
-              </SegmentedTrigger>
-            ))}
-          </SegmentedList>
-        </Tabs>
+        <Segmented
+          aria-label="Date range"
+          value={preset}
+          onValueChange={(v) => setPreset(v as RangePreset)}
+        >
+          {(Object.keys(RANGE_PRESET_LABELS) as RangePreset[]).map((p) => (
+            <SegmentedItem key={p} value={p}>
+              {RANGE_PRESET_LABELS[p]}
+            </SegmentedItem>
+          ))}
+        </Segmented>
         {!scope.subscriptionId && (
           <ScopeSelect
             id="cost-subscription"
@@ -266,15 +268,18 @@ export function CostsPage() {
           />
         )}
         {currencies.length > 1 && (
-          <Tabs value={cur} onValueChange={setCurrency} className="ml-auto">
-            <SegmentedList aria-label="Currency">
-              {currencies.map((c) => (
-                <SegmentedTrigger key={c} value={c}>
-                  {c}
-                </SegmentedTrigger>
-              ))}
-            </SegmentedList>
-          </Tabs>
+          <Segmented
+            aria-label="Currency"
+            value={cur}
+            onValueChange={setCurrency}
+            className="ml-auto"
+          >
+            {currencies.map((c) => (
+              <SegmentedItem key={c} value={c}>
+                {c}
+              </SegmentedItem>
+            ))}
+          </Segmented>
         )}
       </FilterBar>
       <CostCoverageNotice clientId={clientId} />

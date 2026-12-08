@@ -119,6 +119,9 @@ export function TimeSeriesChart({
   const common = {
     data,
     margin: { top: 8, right: 8, bottom: 0, left: 0 },
+    // The drawing is hidden from assistive technology (the figure caption carries its summary
+    // and pages offer the data as a table), so it must not be focusable either (F-16).
+    accessibilityLayer: false,
   };
   const x = (
     <XAxis

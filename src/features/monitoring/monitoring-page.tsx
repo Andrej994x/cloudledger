@@ -329,7 +329,7 @@ function EventList({
                   {" · "}
                   <Link
                     href={href(`/inventory/${e.resourceId}`)}
-                    className="text-primary hover:underline"
+                    className="text-primary underline underline-offset-2 hover:decoration-2"
                   >
                     View resource
                   </Link>

@@ -58,9 +58,11 @@ export function CommandPalette() {
         size="sm"
         onClick={() => setOpen(true)}
         className="size-8 justify-center gap-2 px-0 text-muted-foreground lg:w-full lg:max-w-xs lg:justify-start lg:px-3"
-        aria-label="Search (Ctrl+K)"
+        aria-keyshortcuts="Control+K"
       >
         <Search aria-hidden />
+        {/* The accessible name always contains the visible label (F-16). */}
+        <span className="sr-only lg:hidden">Search</span>
         <span className="hidden truncate lg:inline">Search resources, pages…</span>
         <kbd className="ml-auto hidden rounded border bg-muted px-1.5 font-mono text-[10px] lg:inline">
           Ctrl K

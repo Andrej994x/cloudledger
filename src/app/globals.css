@@ -34,20 +34,20 @@
   --input: #d6dbe3;
   --ring: #4c5ee8;
 
-  --success: #2b8a3e;
+  --success: #267a37;
   --success-soft: #e6f4ea;
-  --warning: #b35c00;
+  --warning: #ab5800;
   --warning-soft: #fff4e0;
   --danger: #c92a2a;
   --danger-soft: #fdecec;
-  --info: #1c6ed4;
+  --info: #1b6acd;
   --info-soft: #e7f1fd;
 
   --sev-critical: #a61e1e;
-  --sev-high: #dc3c3d;
-  --sev-medium: #d97706;
-  --sev-low: #2f6fcf;
-  --sev-info: #64748b;
+  --sev-high: #d12627;
+  --sev-medium: #a55a05;
+  --sev-low: #2d69c5;
+  --sev-info: #566476;
 
   --sidebar: #0f1729;
   --sidebar-foreground: #c8d0e0;

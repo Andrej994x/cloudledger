@@ -133,10 +133,14 @@ function NotificationRow({
   onRead: () => void;
 }) {
   const title = (
-    <span className={cn("font-medium", !n.readAt && "text-foreground")}>{n.title}</span>
+    <span className={cn(n.readAt ? "font-normal" : "font-semibold text-foreground")}>
+      {n.title}
+    </span>
   );
+  // Read items are told apart by weight, not by fading: opacity pushed their secondary text
+  // below the 4.5:1 contrast minimum (F-16).
   return (
-    <li className={cn("flex gap-3 py-3", n.readAt && "opacity-75")}>
+    <li className="flex gap-3 py-3">
       <span
         aria-hidden
         className="mt-1.5 size-2 shrink-0 rounded-full"

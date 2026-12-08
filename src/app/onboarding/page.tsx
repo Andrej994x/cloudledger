@@ -27,7 +27,10 @@ export default async function OnboardingPage() {
           {hasAny && (
             <>
               {" "}
-              <Link href="/app" className="text-primary hover:underline">
+              <Link
+                href="/app"
+                className="text-primary underline underline-offset-2 hover:decoration-2"
+              >
                 Back to the app
               </Link>
             </>

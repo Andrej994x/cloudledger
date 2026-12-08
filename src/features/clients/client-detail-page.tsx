@@ -323,7 +323,7 @@ function CloudCard({ clientId }: { clientId: string }) {
             <p className="text-sm text-muted-foreground">
               No cloud connections yet.{" "}
               <Link
-                className="text-primary underline-offset-2 hover:underline"
+                className="text-primary underline underline-offset-2 hover:decoration-2"
                 href={href("/connections")}
               >
                 Connect Azure
@@ -407,7 +407,10 @@ function ProjectsCard({ clientId }: { clientId: string }) {
           <CardTitle>Projects</CardTitle>
           <CardDescription>
             Manage classification rules on the{" "}
-            <Link href={href("/projects")} className="text-primary hover:underline">
+            <Link
+              href={href("/projects")}
+              className="text-primary underline underline-offset-2 hover:decoration-2"
+            >
               Projects &amp; Environments
             </Link>{" "}
             page

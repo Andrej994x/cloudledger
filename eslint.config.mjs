@@ -56,7 +56,10 @@ export default defineConfig([
     "playwright-report/**",
     // Audit evidence (probes, working copies) is preserved verbatim and never linted.
     "docs/audit/**",
+    // Remediation evidence (replay scripts and their logs) is likewise kept as run.
+    "docs/remediation/evidence/**",
     "test-results/**",
+    "visual-review/**",
     "src/types/database.ts",
   ]),
 ]);

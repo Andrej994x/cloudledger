@@ -108,7 +108,8 @@ test("CSV export is generated locally", async ({ page }) => {
   expect(file.suggestedFilename()).toMatch(/\.csv$/);
 });
 
-for (const width of [768, 390]) {
+// The widths of the specification's visual review (R41, G-08).
+for (const width of [1440, 1280, 768, 390]) {
   test(`no page overflows horizontally at ${width}px`, async ({ page }) => {
     test.setTimeout(180_000);
     await page.setViewportSize({ width, height: 900 });
@@ -177,7 +178,9 @@ test("the map collapses groups and opens full screen (F-18)", async ({ page }) =
   await page.goto("/demo/map");
   await expect(page.getByRole("heading", { level: 1, name: "Infrastructure Map" })).toBeVisible();
   await page.getByRole("button", { name: "Collapse all" }).click();
-  const group = page.getByRole("button", { name: /resources collapsed\. Expand$/ }).first();
+  const group = page
+    .getByRole("button", { name: /\d+ resources\s*Collapsed · select to expand$/ })
+    .first();
   await expect(group).toBeVisible();
   await group.click();
   await page.getByRole("button", { name: "Full screen" }).click();
