@@ -6,7 +6,7 @@ select plan(6);
 
 select ok(
   pg_get_functiondef('public.cost_summary(uuid, date, date, text, uuid, uuid, uuid, uuid, text)'::regprocedure)
-    like '%order by 1, c.currency%',
+    like '%order by 1, a.currency%',
   'F-502: cost_summary has a total order (key, currency), so pages never overlap or skip');
 
 select ok(
