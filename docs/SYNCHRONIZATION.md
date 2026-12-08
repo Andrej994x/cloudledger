@@ -27,13 +27,21 @@ stateDiagram-v2
   failed --> [*]
 ```
 
-- **Queueing.** `request_sync(connection, kind)` requires `sync.trigger` and refuses demo or
-  disabled connections. A unique index allows at most one queued or running job per
+- **Eligibility.** A connection is synchronized only if it can authenticate
+  (`private.connection_sync_blocker`): it is not synthetic, it has a directory (tenant) ID,
+  and it has either an application ID with a stored encrypted credential (service principal)
+  or a tenant verified from a Microsoft identity (multi-tenant consent, F-155).
+- **Queueing.** `request_sync(connection, kind)` requires `sync.trigger` and refuses demo,
+  disabled and ineligible connections (with the reason, for example "No credential is
+  stored for this connection"). A unique index allows at most one queued or running job per
   connection and kind, so repeated clicks do not pile up.
 - **Scheduling.** Worker maintenance calls `enqueue_scheduled_syncs()` every 5 minutes; it
-  queues a `full` sync for every active, non-synthetic connection whose last success is
-  older than the organization's `sync_interval_hours` (1–168, enforced by a constraint; an
+  queues a `full` sync for every active or degraded, eligible connection whose last success
+  is older than the organization's `sync_interval_hours` (1–168, enforced by a constraint; an
   unreadable value falls back to 24 hours rather than aborting scheduling for every tenant).
+  An active or degraded connection that is not eligible is marked `error` with the reason
+  instead of being queued, and is not scheduled again until it is fixed (for example by
+  updating its credential).
 - **Claiming.** `claim_sync_job(worker_id)` atomically takes the oldest due job; several
   workers can run side by side. Every claim increments the job's `claim_generation`.
 - **Fencing (lease).** All reads and writes of a claimed job go through a client that sends
