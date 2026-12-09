@@ -1,10 +1,10 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { CheckCircle2, Loader2 } from "lucide-react";
+import { CheckCircle2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { CredentialForm } from "@/components/shared/credential-form";
 import { describedBy, FormField } from "@/components/shared/form-field";
@@ -18,6 +18,14 @@ import {
   callbackUrl,
   oauthErrorCode,
 } from "@/features/auth/oauth";
+import {
+  FormError,
+  FormNotice,
+  OFFLINE,
+  SubmitButton,
+  TOO_MANY,
+  useSingleFlight,
+} from "@/features/auth/form-kit";
 import { NewPasswordFields } from "@/features/auth/password-fields";
 import { microsoftLoginEnabled } from "@/lib/env/public";
 import { PRIVACY_PATH, TERMS_PATH, TERMS_VERSION } from "@/lib/legal";
@@ -39,64 +47,6 @@ import {
  * the session in cookies the server can verify). Messages never reveal whether an account
  * exists, provider error text is never shown, and every submit is guarded against repeats.
  */
-
-const OFFLINE = "CloudLedger could not be reached. Check your connection and try again.";
-const TOO_MANY = "Too many attempts. Wait a minute and try again.";
-
-function FormError({ message }: { message: string | null }) {
-  if (!message) return null;
-  return (
-    <p role="alert" className="rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
-      {message}
-    </p>
-  );
-}
-
-function FormNotice({ message }: { message: string | null }) {
-  if (!message) return null;
-  return (
-    <p
-      role="status"
-      className="flex items-start gap-2 rounded-md bg-success-soft px-3 py-2 text-sm text-success"
-    >
-      <CheckCircle2 aria-hidden className="mt-0.5 size-4 shrink-0" />
-      {message}
-    </p>
-  );
-}
-
-function SubmitButton({ pending, idle, busy }: { pending: boolean; idle: string; busy: string }) {
-  return (
-    <Button type="submit" disabled={pending} aria-busy={pending || undefined}>
-      {pending && <Loader2 aria-hidden className="animate-spin" />}
-      {pending ? busy : idle}
-    </Button>
-  );
-}
-
-/**
- * Runs a submit handler at most once at a time (Enter + click, double clicks) and reports
- * whether it is running. (`formState.isSubmitting` alone is not enough: a second, ignored
- * submission would reset it while the first is still in flight.)
- */
-function useSingleFlight() {
-  const busy = useRef(false);
-  const [pending, setPending] = useState(false);
-  const once =
-    <A extends unknown[]>(fn: (...args: A) => Promise<void>) =>
-    async (...args: A) => {
-      if (busy.current) return;
-      busy.current = true;
-      setPending(true);
-      try {
-        await fn(...args);
-      } finally {
-        busy.current = false;
-        setPending(false);
-      }
-    };
-  return [once, pending] as const;
-}
 
 function MicrosoftButton({ next }: { next: string }) {
   const [error, setError] = useState<string | null>(null);

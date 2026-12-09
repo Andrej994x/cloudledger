@@ -46,7 +46,7 @@ export function PasswordInput({ className, id, ...props }: ComponentProps<"input
 }
 
 /** Google's multicolour "G" mark, as published in Google's sign-in branding guidelines. */
-function GoogleIcon() {
+export function GoogleIcon() {
   return (
     <svg aria-hidden viewBox="0 0 48 48" className="size-[18px]">
       <path

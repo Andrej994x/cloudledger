@@ -60,6 +60,8 @@ export interface WorkspaceUser {
   id: string;
   email: string;
   fullName: string | null;
+  /** Profile picture in the private `avatars` bucket (live mode only). */
+  avatarPath?: string | null;
 }
 
 export interface Workspace {

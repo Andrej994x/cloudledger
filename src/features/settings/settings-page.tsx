@@ -2,7 +2,6 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Copy, MoreHorizontal, UserPlus } from "lucide-react";
-import { useTheme } from "next-themes";
 import { useState } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
@@ -47,6 +46,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { AccountSettings } from "@/features/account/account-settings";
+import { AppearanceCard } from "@/features/account/appearance-card";
 import { useClients, useMembers, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
@@ -79,19 +80,20 @@ const TABS = ["organization", "members", "data", "profile"] as const;
 export function SettingsPage() {
   const [tab, setTab] = useQueryParam("tab");
   const current = TABS.includes(tab as (typeof TABS)[number]) ? tab! : "organization";
+  const { mode } = useWorkspace();
   return (
     <>
       <PageHeader
         scoped={false}
         title="Settings"
-        description="Organization profile, members and access, data retention and your own profile."
+        description="Organization profile, members and access, data retention and your own account."
       />
       <Tabs value={current} onValueChange={(v) => setTab(v === "organization" ? null : v)}>
         <TabsList>
           <TabsTrigger value="organization">Organization</TabsTrigger>
           <TabsTrigger value="members">Members &amp; access</TabsTrigger>
           <TabsTrigger value="data">Sync &amp; retention</TabsTrigger>
-          <TabsTrigger value="profile">Your profile</TabsTrigger>
+          <TabsTrigger value="profile">Account</TabsTrigger>
         </TabsList>
         <TabsContent value="organization" className="mt-4">
           <OrganizationCard />
@@ -103,7 +105,7 @@ export function SettingsPage() {
           <DataCard />
         </TabsContent>
         <TabsContent value="profile" className="mt-4">
-          <ProfileCard />
+          {mode === "live" ? <AccountSettings /> : <ProfileCard />}
         </TabsContent>
       </Tabs>
     </>
@@ -702,9 +704,9 @@ function MemberDialog({ member, onClose }: { member: Member; onClose: () => void
   );
 }
 
+/** Demo workspace profile: the user is fictional and nothing reaches Supabase Auth. */
 function ProfileCard() {
-  const { user, mode } = useWorkspace();
-  const { theme, setTheme } = useTheme();
+  const { user } = useWorkspace();
   const form = useForm<ProfileFormInput, unknown, ProfileFormValues>({
     resolver: zodResolver(profileFormSchema),
     defaultValues: { fullName: user.fullName ?? "" },
@@ -720,11 +722,7 @@ function ProfileCard() {
         <CardHeader>
           <div>
             <CardTitle>Profile</CardTitle>
-            <CardDescription>
-              {mode === "demo"
-                ? "The demo user is fictional."
-                : "Visible to members of your organizations."}
-            </CardDescription>
+            <CardDescription>The demo user is fictional.</CardDescription>
           </div>
         </CardHeader>
         <CardContent>
@@ -743,7 +741,7 @@ function ProfileCard() {
             <FormField
               label="Email"
               htmlFor="p-email"
-              hint="Change your email from the sign-in provider."
+              hint="In your own workspace you can change your email, password and sign-in methods here."
             >
               <Input id="p-email" value={user.email} readOnly disabled />
             </FormField>
@@ -755,28 +753,7 @@ function ProfileCard() {
           </form>
         </CardContent>
       </Card>
-      <Card>
-        <CardHeader>
-          <div>
-            <CardTitle>Appearance</CardTitle>
-            <CardDescription>Stored in this browser.</CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <FormField label="Theme" htmlFor="p-theme">
-            <Select value={theme ?? "system"} onValueChange={setTheme}>
-              <SelectTrigger id="p-theme" className="w-48">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="system">Match system</SelectItem>
-                <SelectItem value="light">Light</SelectItem>
-                <SelectItem value="dark">Dark</SelectItem>
-              </SelectContent>
-            </Select>
-          </FormField>
-        </CardContent>
-      </Card>
+      <AppearanceCard />
     </div>
   );
 }

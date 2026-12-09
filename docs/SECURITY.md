@@ -209,6 +209,16 @@ See [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md). Security-relevant items:
   with the deployment work).
 - No multi-factor authentication enforcement (Supabase Auth supports TOTP; not wired into the
   UI).
+- **Account settings (Phase 3).** Email and password changes and Google linking call Supabase
+  Auth directly from the browser with the user's session, so its settings are the
+  enforcement point: `require_current_password`, `secure_password_change` (emailed code only
+  for sessions older than 24 hours) and `double_confirm_changes`. Someone holding a session
+  younger than 24 hours of a Google-only account could set a first password; the app asks for
+  a fresh Google sign-in first, but that is a UI step, not a server-side check. Account
+  deletion is enforced in the database (`delete_own_account`: sign-in within 10 minutes,
+  typed email, last-owner check). After deletion, access tokens already issued stay valid
+  until they expire (1 hour); sessions and refresh tokens are deleted. Profile pictures are in
+  a private bucket readable only by their owner.
 - The worker uses the Supabase secret key; in production it should run in an isolated
   environment with its own key and network egress restricted to Azure and Supabase.
 - **Dependencies bundled inside Next.js (F-263, F-264).** Next.js 16.4.6 compiles in `ws`

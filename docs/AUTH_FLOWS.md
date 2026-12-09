@@ -77,3 +77,33 @@ Signed in, **Accept invitation** calls `accept_invitation`, which now reports:
 Another account never learns the workspace of a used invitation. An existing member who
 accepts another invitation keeps their current role (no escalation, no duplicate membership).
 Covered by `supabase/tests/database/020_registration.test.sql` and the integration suites.
+
+## Account settings
+
+**Settings → Account** (`/app/settings?tab=profile`, live workspaces only; the demo keeps a
+fictional profile). Everything acts on the signed-in user's own account.
+
+| Action                      | How it is secured                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Name                        | Column-level update grant on `profiles.full_name`, RLS `id = auth.uid()`.                                                                                                                                                                                                                                                                                                                                                               |
+| Profile picture             | Private Storage bucket `avatars` (2 MiB, PNG/JPEG/WebP). Storage RLS: read, insert and delete only in the caller's own folder (`<uid>/avatar-<random>.<ext>`); no update policy, so nothing is overwritten. The browser checks the file signature, center-crops to 256 px and re-encodes (drops metadata). `profiles.avatar_path` may only point into the owner's folder. Shown through 1-hour signed URLs; only the owner can read it. |
+| Email                       | `updateUser({ email })` with `double_confirm_changes`: links go to the current and the new address and the email changes after both. The first link returns `notice=email_change_partial`, the second `email_changed`. A trigger copies the confirmed email to `profiles.email`.                                                                                                                                                        |
+| Password change             | `require_current_password`: Supabase Auth verifies `current_password` (`current_password_invalid` otherwise). `secure_password_change`: a session older than 24 h also needs the 6-digit code from `reauthenticate()`. Recovery sessions are exempt, so password reset is unchanged.                                                                                                                                                    |
+| First password (Google)     | Google-linked accounts confirm with a fresh Google sign-in first (`flow=reauth`, same-account check). Supabase Auth asks for the emailed code when the session is older than 24 h. No email identity is created; the password works with the account email.                                                                                                                                                                             |
+| Connect / disconnect Google | Manual linking (`linkIdentity`). Disconnect goes through the `unlinkGoogle` Server Function: refused without a password on a confirmed email; Supabase Auth refuses to remove the only identity. The email/password method is never offered for removal (it is the recovery path).                                                                                                                                                      |
+| Delete account              | Typed email + reauthentication (password re-entered, or a Google sign-in) within 10 minutes. `delete_own_account` re-checks the `amr` time, the email and last-owner status in the database; pictures are removed through the Storage API first. Organizations where the user is the only member are deleted; other memberships are removed (audited); then the user (sessions and identities cascade).                                 |
+
+Last-owner protection: `account_deletion_check` lists organizations where the caller is the
+only owner. With other members the deletion is refused until ownership is transferred; the
+dialog links to **Members & access**.
+
+Callback outcomes on the settings page: `notice=email_changed | email_change_partial |
+google_linked | reauthenticated` and `account_error=email_link | email_browser |
+identity_in_use | link_cancelled | link_failed | reauth_cancelled | reauth_failed`. A Google
+reauthentication that returns as a different account signs that session out
+(`/login?error=reauth_mismatch`).
+
+Covered by `supabase/tests/database/021_account_settings.test.sql`,
+`tests/integration/account-settings.test.ts`, `tests/unit/account/*`,
+`tests/unit/components/account-settings.test.tsx`, `profile-picture.test.tsx` and
+`tests/e2e/account-settings.spec.ts`.

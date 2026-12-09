@@ -1,9 +1,15 @@
 import type { EmailOtpType } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
-import { oauthErrorCode, type AuthFlow } from "@/features/auth/oauth";
+import {
+  ACCOUNT_FLOWS,
+  oauthErrorCode,
+  REAUTH_COOKIE,
+  type AccountFlow,
+  type AuthFlow,
+} from "@/features/auth/oauth";
 import { TERMS_VERSION } from "@/lib/legal";
 import { safeNext } from "@/lib/safe-next";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, type ServerSupabase } from "@/lib/supabase/server";
 
 const OTP_TYPES: readonly EmailOtpType[] = [
   "signup",
@@ -13,7 +19,7 @@ const OTP_TYPES: readonly EmailOtpType[] = [
   "email_change",
   "email",
 ];
-const FLOWS: readonly AuthFlow[] = ["oauth", "signup", "recovery"];
+const FLOWS: readonly AuthFlow[] = ["oauth", "signup", "recovery", ...ACCOUNT_FLOWS];
 
 function redirectTo(origin: string, path: string, params: Record<string, string>, next: string) {
   const target = new URL(path, origin);
@@ -28,8 +34,8 @@ function redirectTo(origin: string, path: string, params: Record<string, string>
  * started the flow) and `token_hash` links (custom email templates). `next` is restricted to
  * same-site paths and kept when a flow fails, so invitations and onboarding survive a retry.
  *
- * Redirect URLs carry `flow` (oauth | signup | recovery) so each failure is explained where
- * the user can act on it. `error=access_denied` means "cancelled" only for OAuth: Supabase
+ * Redirect URLs carry `flow` (oauth | signup | recovery | email_change | link | reauth) so
+ * each failure is explained where the user can act on it. `error=access_denied` means "cancelled" only for OAuth: Supabase
  * Auth uses the same code for expired or already-used email links.
  */
 export async function GET(request: NextRequest) {
@@ -41,6 +47,14 @@ export async function GET(request: NextRequest) {
   const code = url.searchParams.get("code");
   const tokenHash = url.searchParams.get("token_hash");
   const type = url.searchParams.get("type") as EmailOtpType | null;
+
+  if (flow && (ACCOUNT_FLOWS as readonly string[]).includes(flow))
+    return accountFlow(
+      request,
+      flow as AccountFlow,
+      safeNext(url.searchParams.get("next"), "/app/settings"),
+      code,
+    );
 
   const failed = (kind: "link" | "exchange") => {
     if (flow === "oauth") return redirectTo(origin, "/login", { error: "oauth" }, next);
@@ -93,4 +107,77 @@ export async function GET(request: NextRequest) {
     if (!error) return NextResponse.redirect(new URL(next, origin));
   }
   return failed("link");
+}
+
+/** `next` with one extra query parameter, as a redirect on this origin. */
+function backTo(origin: string, next: string, key: string, value: string) {
+  const target = new URL(next, origin);
+  target.searchParams.set(key, value);
+  return NextResponse.redirect(target);
+}
+
+/**
+ * Callbacks started from Account settings. Outcomes go back to `next` (the settings page)
+ * as `notice` / `account_error` codes; provider text is never shown.
+ *
+ * - `email_change`: with `double_confirm_changes`, the first of the two links only returns a
+ *   `message` (no code); the second returns a code once the change is complete.
+ * - `link`: Google identity linking (`linkIdentity`); the exchange adds the identity.
+ * - `reauth`: a fresh Google sign-in before deleting the account. It must be the same
+ *   account that started it (cookie set by the browser); otherwise the new session is ended.
+ */
+async function accountFlow(
+  request: NextRequest,
+  flow: AccountFlow,
+  next: string,
+  code: string | null,
+) {
+  const url = request.nextUrl;
+  const origin = url.origin;
+  const error = url.searchParams.get("error");
+  const errorCode = url.searchParams.get("error_code");
+  const fail = (reason: string) => backTo(origin, next, "account_error", reason);
+
+  if (!code) {
+    if (flow === "email_change")
+      return !error && !errorCode && url.searchParams.get("message")
+        ? backTo(origin, next, "notice", "email_change_partial")
+        : fail("email_link");
+    const cancelled = oauthErrorCode(error, errorCode) === "oauth_cancelled";
+    if (flow === "link")
+      return fail(
+        errorCode === "identity_already_exists"
+          ? "identity_in_use"
+          : cancelled
+            ? "link_cancelled"
+            : "link_failed",
+      );
+    return fail(cancelled ? "reauth_cancelled" : "reauth_failed");
+  }
+
+  const supabase = await createClient();
+  const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);
+  if (exchangeError)
+    return fail(
+      flow === "email_change" ? "email_browser" : flow === "link" ? "link_failed" : "reauth_failed",
+    );
+  if (flow === "email_change") return backTo(origin, next, "notice", "email_changed");
+  if (flow === "link") return backTo(origin, next, "notice", "google_linked");
+  return finishReauth(request, supabase, next);
+}
+
+async function finishReauth(request: NextRequest, supabase: ServerSupabase, next: string) {
+  const origin = request.nextUrl.origin;
+  const expected = request.cookies.get(REAUTH_COOKIE)?.value;
+  const { data } = await supabase.auth.getClaims();
+  const actual = data?.claims?.sub;
+  let response: NextResponse;
+  if (!expected || !actual || expected !== actual) {
+    await supabase.auth.signOut({ scope: "local" });
+    response = NextResponse.redirect(new URL("/login?error=reauth_mismatch", origin));
+  } else {
+    response = backTo(origin, next, "notice", "reauthenticated");
+  }
+  response.cookies.delete(REAUTH_COOKIE);
+  return response;
 }

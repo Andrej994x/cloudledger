@@ -44,6 +44,33 @@ Legend: ☐ to do · ✅ passed · ❌ failed (link an issue)
 - ☐ `?next=https://evil.example` is ignored (stays on the app).
 - ☐ Sign out from the account menu; back button does not show protected data.
 
+### Account settings (`/app/settings?tab=profile`)
+
+- ☐ Upload a PNG/JPEG/WebP picture → shown in the card and the account menu; replace it; remove
+  it (confirmation) → initials. A renamed non-image file and a file over 5 MB are refused.
+- ☐ Change the name → toast; the account menu shows the new name.
+- ☐ Change email → "Confirmation emails sent" and a pending notice; Mailpit has a message for
+  both addresses. First link → "Open the link sent to your other email address…"; second link
+  → "Your email address was changed"; sign in with the new address.
+- ☐ Change password with a wrong current password → "Your current password is incorrect";
+  with the right one → success; sign in with the new password. Requirements, strength meter
+  and match status update live.
+- ☐ Forgot-password reset still works (recovery is exempt from the current-password check).
+- ☐ Google-only account (Google enabled): **Set a password** → **Confirm with Google** → back
+  on the page → set a password → sign in with email and password.
+- ☐ **Connect Google** on an email account → Google → "Google is connected". **Disconnect** →
+  confirmation → removed. Without a password, Disconnect is disabled with the reason.
+  Connecting a Google account that belongs to another user → "already connected to another
+  CloudLedger account".
+- ☐ Delete account as the only owner of an organization with other members → the dialog lists
+  it and links to Members & access; no delete button.
+- ☐ Delete account as a sole member: wrong password → error; right password + typed email →
+  `/login` "Your account was deleted"; signing in again fails; the organization is gone.
+- ☐ Google-only deletion: **Confirm with Google** → back in the dialog with "Identity
+  confirmed" → typed email → deleted. Choosing a different Google account signs it out.
+- ☐ Keyboard only and 390 px width, light and dark: every control reachable, dialogs trap
+  focus, no horizontal scrolling.
+
 ## 4. Organizations, clients and members
 
 - ☐ Onboarding: create an organization → lands on Connections.

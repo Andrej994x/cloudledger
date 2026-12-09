@@ -25,9 +25,14 @@ describe("Google provider configuration", () => {
     expect(config).not.toMatch(/apps\.googleusercontent\.com|GOCSPX-/);
   });
 
-  it("keeps Microsoft sign-in inactive and manual identity linking off", () => {
+  it("keeps Microsoft sign-in inactive", () => {
     expect(config).not.toMatch(/^\[auth\.external\.azure\]/m);
-    expect(section("auth")).toMatch(/^enable_manual_linking = false$/m);
+  });
+
+  it("enables manual identity linking for Account settings > Sign-in methods", () => {
+    // Needed by linkIdentity / unlinkIdentity; Supabase Auth still refuses to unlink a
+    // user's only identity, and the app also requires a password before unlinking Google.
+    expect(section("auth")).toMatch(/^enable_manual_linking = true$/m);
   });
 
   it("only allows redirects back to this app", () => {
@@ -38,6 +43,23 @@ describe("Google provider configuration", () => {
 
   it("keeps supabase/.env out of git", () => {
     expect(readFileSync(".gitignore", "utf8")).toMatch(/^supabase\/\.env$/m);
+  });
+});
+
+describe("Account security configuration", () => {
+  const email = section("auth.email");
+
+  it("confirms email changes on both addresses", () => {
+    expect(email).toMatch(/^double_confirm_changes = true$/m);
+  });
+
+  it("requires the current password, and reauthentication for old sessions", () => {
+    expect(email).toMatch(/^require_current_password = true$/m);
+    expect(email).toMatch(/^secure_password_change = true$/m);
+  });
+
+  it("enables Storage for the private avatars bucket", () => {
+    expect(section("storage")).toMatch(/^enabled = true$/m);
   });
 });
 
