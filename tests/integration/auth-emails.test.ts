@@ -24,9 +24,17 @@ import { createTestUser, rawDb, TEST_PASSWORD } from "./helpers";
 const MAILPIT = process.env.MAILPIT_URL ?? "http://127.0.0.1:54324";
 const SUPABASE = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const APP = (process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000").replace(/\/+$/, "");
-const settings = readAuthEmailSettings(
-  readFileSync(path.join(process.cwd(), "supabase", "config.toml"), "utf8"),
-);
+const configToml = readFileSync(path.join(process.cwd(), "supabase", "config.toml"), "utf8");
+const settings = readAuthEmailSettings(configToml);
+/**
+ * `{{ .SiteURL }}` in the templates is Supabase Auth's `[auth] site_url`, not the app URL the
+ * tests run against (CI serves the app on :3100 while `site_url` stays :3000). In production
+ * both must be the app's public origin (docs/EMAIL.md). `SUPABASE_AUTH_SITE_URL` names it for a
+ * stack started from a different config (a disposable copy on other ports).
+ */
+const SITE_URL = new URL(
+  process.env.SUPABASE_AUTH_SITE_URL ?? /^site_url\s*=\s*"([^"]+)"/m.exec(configToml)![1]!,
+).origin;
 const subject = (name: string) => AUTH_TEMPLATES.find((t) => t.name === name)!.subject;
 
 function anonClient() {
@@ -196,8 +204,8 @@ describe("Supabase Auth emails (branded templates, delivered to Mailpit)", () =>
     expectBranded(notice);
     expect(notice.html).toContain("Your password was changed");
     expect(notice.html).toContain("Didn&#39;t make this change?");
-    expect(links(notice.html)).toContain(`${new URL(APP).origin}/forgot-password`);
-    expect(links(notice.html)).toContain(`${new URL(APP).origin}/app/settings?tab=security`);
+    expect(links(notice.html)).toContain(`${SITE_URL}/forgot-password`);
+    expect(links(notice.html)).toContain(`${SITE_URL}/app/settings?tab=security`);
   });
 
   it("email change: both addresses confirm, then the previous address is notified", async () => {
