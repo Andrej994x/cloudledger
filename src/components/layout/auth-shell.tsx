@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { AuthVisual } from "@/components/layout/auth-visual";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { Logo } from "@/components/shared/logo";
+import { PRIVACY_PATH, TERMS_PATH } from "@/lib/legal";
 
 /**
  * Roomier fields and a submit button with depth and a press response, scoped to the auth
@@ -112,8 +113,22 @@ export function AuthShell({
           </div>
         </main>
 
-        <footer className="text-center text-xs text-muted-foreground lg:text-left">
-          CloudLedger · Read-only cloud intelligence
+        <footer className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-muted-foreground lg:justify-between">
+          <span>CloudLedger · Read-only cloud intelligence</span>
+          <nav aria-label="Legal" className="flex gap-4">
+            <Link
+              href={TERMS_PATH}
+              className="underline-offset-2 hover:text-foreground hover:underline"
+            >
+              Terms
+            </Link>
+            <Link
+              href={PRIVACY_PATH}
+              className="underline-offset-2 hover:text-foreground hover:underline"
+            >
+              Privacy
+            </Link>
+          </nav>
         </footer>
       </div>
 

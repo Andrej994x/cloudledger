@@ -61,6 +61,10 @@ do yet, so nothing is mistaken for a feature.
   It relies on Supabase Auth's automatic identity linking, and is covered only at the database
   level (pgTAP 019) and by the provider's documented behaviour. Everything else was verified
   end to end locally. See [GOOGLE_SIGN_IN.md](./GOOGLE_SIGN_IN.md#verification-status).
+- **Terms of Service and Privacy Policy are drafts** pending legal approval; consent is recorded
+  but existing users are not asked to re-accept a new version. See [LEGAL_REVIEW.md](./LEGAL_REVIEW.md).
+- Email templates are Supabase defaults (branded templates are a later phase); CAPTCHA is not
+  enabled on sign-up or password reset.
 - No external penetration test or certification.
 
 ## Quality

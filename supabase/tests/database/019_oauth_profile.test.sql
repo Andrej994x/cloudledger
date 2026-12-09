@@ -70,7 +70,7 @@ select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-0000000
 select is((select outcome from public.accept_invitation('invite-grace')),
   'accepted', 'a Google user accepts an invitation sent to their (lower-cased) email');
 select is((select outcome from public.accept_invitation('invite-grace')),
-  'invalid', 'the invitation cannot be used twice');
+  'already_accepted', 'a repeated acceptance is reported and not applied twice');
 select is((select outcome from public.accept_invitation('invite-other')),
   'wrong_account', 'an invitation for another email is refused');
 select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-0000000019b1","role":"authenticated"}', true);

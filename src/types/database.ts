@@ -866,6 +866,9 @@ isOneToOne: false
               "organization_id": string,"outcome": string
             }[]
                            },
+"accept_terms":
+{ Args: { "p_method": string,"p_version": string }; Returns: undefined
+                           },
 "apply_classification":
 { Args: { "p_assignments": Json }; Returns: number
                            },

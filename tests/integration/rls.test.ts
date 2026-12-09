@@ -525,7 +525,7 @@ describe("invitations", () => {
       outcome: "accepted",
       organization_id: orgA,
     });
-    expect((await accept(invitee.client, token))?.outcome).toBe("invalid");
+    expect((await accept(invitee.client, token))?.outcome).toBe("already_accepted");
 
     const { data: clients } = await invitee.client.from("clients").select("id");
     expect(clients?.map((c) => c.id)).toEqual([a2.clientId]);

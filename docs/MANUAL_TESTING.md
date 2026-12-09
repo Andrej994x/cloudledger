@@ -34,7 +34,10 @@ Legend: ☐ to do · ✅ passed · ❌ failed (link an issue)
 ## 3. Authentication
 
 - ☐ Sign up → confirmation email in the mail catcher (`http://127.0.0.1:54324`) → link signs in
-  → onboarding.
+  → "Email verified" → onboarding. Registration, verification, recovery and invitation details:
+  [AUTH_FLOWS.md](./AUTH_FLOWS.md).
+- ☐ Sign-up shows live password requirements, strength and confirmation matching; the Terms
+  checkbox is required; resend counts down from 60 s.
 - ☐ Sign in with a wrong password → generic error; repeated attempts → rate-limit message.
 - ☐ Forgot password → email → reset → sign in with the new password.
 - ☐ `/app/...` while signed out → `/login?next=...` → after sign-in, back to the requested page.

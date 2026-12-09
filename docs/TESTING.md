@@ -1,12 +1,12 @@
 # Testing
 
-| Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-08)         |
+| Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-09)         |
 | ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | -------------------------- |
-| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 651 in 47 files            |
-| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 33 in 8 files              |
-| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 187 assertions in 19 files |
+| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 672 in 48 files            |
+| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 59 in 10 files             |
+| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 211 assertions in 20 files |
 | Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 262 in 28 files            |
-| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 78 in 9 files              |
+| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 86 in 9 files              |
 
 Counts are what the suites reported on the date shown; `pnpm test` and the CI logs are the
 source of truth.
