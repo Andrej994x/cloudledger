@@ -42,7 +42,7 @@ const schema = z.object({
     .string()
     .optional()
     .or(z.literal("").transform(() => undefined)),
-  EMAIL_TRANSPORT: z.enum(["file", "console", "none"]).default("console"),
+  EMAIL_TRANSPORT: z.enum(["file", "console", "mailpit", "none"]).default("console"),
   EMAIL_FROM: z.string().default("CloudLedger <notifications@cloudledger.localhost>"),
 });
 

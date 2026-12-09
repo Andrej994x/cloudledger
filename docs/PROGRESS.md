@@ -24,7 +24,7 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   remediation (#10–#37); sign-in layout and Google sign-in (#38, #39); registration and
   password UX (#40); account settings (#41); two-step verification and session security
   (#42, Phase 4).
-- **Test totals (2026-12-09):** 754 unit, 91 component, 346 pgTAP assertions, 304
+- **Test totals (2026-12-09):** 811 unit, 91 component, 346 pgTAP assertions, 310
   integration and 96 E2E, all passing locally. See [TESTING.md](./TESTING.md).
 - **Independent audit and remediation (2026-12):** the audit's findings and gaps are tracked
   with their evidence in
@@ -54,6 +54,14 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   other sessions or everywhere, immediate denial for revoked and downgraded sessions; security
   activity and authenticator emails; no MFA bypass (recovery: second authenticator or operator
   runbook). Platform limits documented. See [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md).
+- **Branded emails (Phase 5, 2026-12-09, in review):** one self-contained email design (logo
+  from table cells, no images or tracking, responsive, dark-mode aware) for every Supabase Auth
+  email (verification, password reset, email change, reauthentication code, invite, magic link)
+  and security notification (password and email changed, sign-in method linked and removed,
+  authenticator added and removed), and for invitations and alert emails. Templates are
+  generated from one source with expiry wording read from `config.toml`, verified by real
+  delivery to Mailpit. Production SMTP, sender domain and SPF/DKIM/DMARC requirements are
+  documented, not configured. See [EMAIL.md](./EMAIL.md).
 - **Evidence:** [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).
 - **Next:** live Azure validation with a
   dedicated test tenant (requires credentials and approval); see

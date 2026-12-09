@@ -2,10 +2,10 @@
 
 | Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-09)         |
 | ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | -------------------------- |
-| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 754 in 55 files            |
+| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 811 in 57 files            |
 | Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 91 in 13 files             |
 | Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 346 assertions in 23 files |
-| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 304 in 31 files            |
+| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 310 in 32 files            |
 | End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 96 in 11 files             |
 
 Counts are what the suites reported on the date shown; `pnpm test` and the CI logs are the
@@ -32,6 +32,10 @@ scanning_ (Gitleaks over the full history, `pnpm audit --prod --audit-level high
   binding, unknown key version, rotation; `safeNext` open-redirect protection; input
   validation schemas.
 - **Demo**: dataset determinism, size and integrity; `DemoRepository` behaviour.
+- **Email** (`tests/unit/email`): every Supabase Auth email type is branded, committed
+  templates match the generator, config subjects and paths match, only allowed template
+  variables, no external resources, expiry wording matches `otp_expiry`, application emails
+  escape every value, the Mailpit transport refuses non-local URLs ([EMAIL.md](./EMAIL.md)).
 - **Permissions**: UI matrix helpers.
 
 ### Component (`pnpm test`, jsdom)
@@ -69,6 +73,9 @@ from ARM fixtures (no network).
   `error-redaction`.
 - **Costs:** `cost-contract`, `cost-days`.
 - **Notifications:** `notification-email`.
+- **Emails:** `auth-emails` (real delivery to Mailpit: sign-up, recovery and email-change links
+  opened and redirected, reauthentication code accepted, security notifications, value
+  escaping by Supabase Auth's template engine, invitation through the Mailpit transport).
 - **Two-step verification and sessions:** `mfa-enforcement` (real Supabase Auth TOTP:
   roles at `aal1`/`aal2`, Storage, step-up with an aged verification, session listing and
   revocation, factor removal downgrading sessions, notification emails). `createTestUser`

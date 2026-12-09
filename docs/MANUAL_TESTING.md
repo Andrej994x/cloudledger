@@ -225,6 +225,63 @@ Recovery (no bypass)
   stack (Studio → Authentication → Users → the user → remove factors) → the user is asked to set
   up a new authenticator at the next sign-in and receives the "authenticator removed" email.
 
+## 7b. Branded emails (Phase 5)
+
+Design, inventory and production requirements: [EMAIL.md](./EMAIL.md). All emails arrive in
+Mailpit at http://127.0.0.1:54324: Supabase Auth emails always, and the app's own emails when
+`.env.local` has `EMAIL_TRANSPORT=mailpit` (restart `pnpm dev` and `pnpm worker` after
+changing it). Use a new test address such as `you+p5@example.test`; never a real inbox.
+
+For every email below, check:
+
+- The sender is **CloudLedger**, the subject matches the inventory in EMAIL.md, and the logo,
+  heading, card and footer are present.
+- The rendering in Mailpit's HTML tab looks right at desktop width and at a phone width
+  (resize the window, or use Mailpit's device preview), with no images requested (Mailpit's
+  HTML Check shows no remote content).
+- The plain-text tab is readable, and the link it shows is the same as the button's.
+- In dark mode (OS dark theme, Mailpit HTML view) the text stays readable and the card
+  turns dark.
+
+Steps:
+
+- ☐ **Email verification.** `/signup` with a new address → "Confirm your email address for
+  CloudLedger". The text says "expires in 1 hour". Open the button → `/auth/verified`. Open the
+  same link again → "That link is invalid, has expired or was already used".
+- ☐ **Resend.** On `/verify-email` choose Resend after 60 s → a second email arrives; only the
+  newest link works.
+- ☐ **Password reset.** `/forgot-password` → "Reset your CloudLedger password". The link opens
+  `/reset-password` in the same browser. Opening it in another browser explains that the reset
+  must be finished in the browser that asked for it. After the reset → "Your CloudLedger
+  password was changed".
+- ☐ **Reauthentication code.** Supabase Auth asks for the code only when the session is older
+  than 24 hours, so keep a signed-in browser from the previous day (on a fresh session no code
+  is sent; the automated test covers the code path). Settings → Account → change password →
+  "Your CloudLedger verification code". The subject has no code, the code is six digits, and
+  entering it completes the change → password-changed notification.
+- ☐ **Email change.** Settings → Account → change email → the current and the new address both
+  receive "Confirm your new CloudLedger email address", each listing both addresses. Open
+  both links → the previous address receives "Your CloudLedger email address was changed",
+  listing previous and new.
+- ☐ **Authenticator added and removed.** Settings → Security → add a backup authenticator →
+  "An authenticator was added…" with type "Authenticator app" and no secret, setup key or
+  name. Remove it → "An authenticator was removed…".
+- ☐ **Sign-in method linked and removed (needs a real Google account).** Settings → Account →
+  Sign-in methods → connect Google → "A sign-in method was added…" naming Google. Disconnect →
+  "A sign-in method was removed…".
+- ☐ **Organization invitation.** Members → invite a new address → "Join {organization} on
+  CloudLedger" in Mailpit, with organization, role and the exact expiry in UTC. Accept from the
+  email link.
+- ☐ **"Didn't make this change?"** In each security notification, the reset link opens
+  `/forgot-password` and the Settings link opens Settings → Security (after sign-in and
+  two-step verification).
+- ☐ **Escaping.** Create an organization named `<b>Acme</b> & "Co"` and invite someone → the
+  email shows the name as literal text, not bold.
+- ☐ **Real clients (before production, with the production SMTP provider):** send each email
+  to Gmail (web, Android or iOS), Outlook (Windows desktop, web) and Apple Mail (macOS, iOS),
+  in light and dark mode → layout, button, code and links work; the received headers show SPF,
+  DKIM and DMARC `pass`.
+
 ## 8. Accessibility
 
 - ☐ Keyboard only: skip link, sidebar, dialogs (focus trapped and restored), menus, tables,

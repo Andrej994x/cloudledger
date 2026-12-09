@@ -36,12 +36,14 @@ migration. Create `.env.local` from [`.env.example`](../.env.example):
    node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
    ```
 
-3. Keep `EMAIL_TRANSPORT=file` to write invitation and notification emails to
-   `.email-outbox/` (a safe local preview: open the HTML files in a browser). Notification
-   emails are sent by the worker (`pnpm worker`) for categories a member turned email on.
-   `console` logs a redacted one-line summary instead; `none` turns email off (queued
+3. `EMAIL_TRANSPORT=mailpit` (the default in `.env.example`) delivers invitation and alert
+   emails to the local Mailpit inbox at <http://127.0.0.1:54324>, next to the Supabase Auth
+   emails. It only accepts a local `MAILPIT_URL`. `file` writes them to `.email-outbox/`
+   instead, `console` logs a redacted one-line summary, and `none` turns email off (queued
    notification emails are then dropped as `transport_disabled`, never reported as sent).
-   No paid provider is needed; the production provider is configured at deployment.
+   Alert emails are sent by the worker (`pnpm worker`) for categories a member turned email
+   on. No paid provider is needed; the production provider is configured at deployment
+   ([EMAIL.md](./EMAIL.md)).
 
 `.env.local` is git-ignored. Never commit it, and never put hosted-project keys in it while
 running tests.
@@ -52,7 +54,11 @@ corepack pnpm dev        # http://localhost:3000
 
 - `/` landing page, `/demo` public demo (works without Supabase running).
 - `/signup` creates an account. Confirmation emails from Supabase Auth arrive in the local
-  mail catcher at <http://127.0.0.1:54324>.
+  mail catcher at <http://127.0.0.1:54324>, sent by "CloudLedger" with the branded templates
+  from `supabase/templates/`. After editing `src/lib/email/auth-templates.ts`, run
+  `corepack pnpm email:templates` and `docker restart supabase_auth_cloudledger` (Supabase Auth
+  caches the files); after editing the email settings in `supabase/config.toml`, run
+  `corepack pnpm db:stop` and `corepack pnpm db:start` (data is kept).
 
 ### Optional: a ready-made account
 

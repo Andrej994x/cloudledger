@@ -15,6 +15,7 @@ challenge. It is not an audit result: CloudLedger has not been externally audite
 | Google sign-in (PKCE)                                       | 2     | [GOOGLE_SIGN_IN.md](./GOOGLE_SIGN_IN.md)                                                                 |
 | Account settings, deletion, ended sessions                  | 3     | [AUTH_FLOWS.md](./AUTH_FLOWS.md#account-settings)                                                        |
 | Two-step verification (TOTP), step-up, sessions, recovery   | 4     | [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md)                                                             |
+| Authentication, security and invitation emails              | 5     | [EMAIL.md](./EMAIL.md)                                                                                   |
 | Tenant isolation, RBAC, credentials, read-only cloud access | 1–4   | [SECURITY.md](./SECURITY.md), [ROLE_PERMISSIONS.md](./ROLE_PERMISSIONS.md), [DATABASE.md](./DATABASE.md) |
 
 Enforcement points to audit first: the RLS helpers in `private` (with `private.mfa_satisfied`),
@@ -103,8 +104,10 @@ Application-level items for the auditors to challenge:
     `20261212000200_step_up_self_access.sql`, pgTAP `023`).
 14. Demo-only users (no real organization) are not required to use MFA; setting up an
     authenticator makes it required for that account.
-15. Content-Security-Policy header missing; no CAPTCHA on sign-up or password reset; email
-    templates are Supabase defaults.
+15. Content-Security-Policy header missing; no CAPTCHA on sign-up or password reset. Email
+    templates are branded (Phase 5), but emailed one-time links can be used up by link
+    scanners that open them first (Supabase-documented; [EMAIL.md](./EMAIL.md#known-limitations)),
+    and no production SMTP, sender domain or SPF/DKIM/DMARC is configured yet.
 16. Terms of Service and Privacy Policy are drafts pending legal review.
 
 ## Suggested audit scenarios
@@ -118,6 +121,10 @@ Application-level items for the auditors to challenge:
 - Open redirects in `next` parameters through `/mfa`, `/auth/callback`, `/login`.
 - Secrets in logs, responses, error messages and the browser bundle.
 - Recovery paths: anything that removes or skips a factor without operator action.
+- Emails (Phase 5): HTML or header injection through every value that reaches an email
+  (addresses, organization and inviter names, alert titles); `redirect_to` and `next`
+  manipulation in emailed links; links or codes leaking to logs; misleading claims or expiry
+  wording; the Mailpit transport's local-only guard.
 
 Audit environment: use a disposable local stack (never the development database or hosted
 Supabase), run `pnpm check:clock` first, and follow [TESTING.md](./TESTING.md) for the suites.

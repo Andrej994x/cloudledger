@@ -28,6 +28,11 @@ a checklist, not a deployment guide for a specific host.
   Complete reads page by 1,000 rows and treat a shorter page as the last (F-502).
 - ☐ Supabase Auth: site URL and redirect URLs for the production domain; email confirmation
   on; SMTP provider configured; password policy as in `supabase/config.toml`.
+- ☐ Email (Phase 5, [EMAIL.md](./EMAIL.md#production-email-not-configured-yet)): custom SMTP
+  for Supabase Auth with `rate_limit_email_sent` raised; every `supabase/templates/*.html`
+  file and subject uploaded to the hosted project; security notifications enabled; a dedicated
+  sender subdomain with SPF, DKIM and DMARC aligned (`p=none`, then `quarantine`/`reject`); click
+  and open tracking off; seed test in Gmail, Outlook and Apple Mail.
 - ☐ Account settings (Phase 3): the hosted project must match `supabase/config.toml`; see
   [Account settings in production](#account-settings-in-production).
 - ☐ Hosting for the Next.js server (any Node.js 22 host or a platform such as Vercel).
@@ -64,7 +69,8 @@ a checklist, not a deployment guide for a specific host.
 - ☐ Monitoring: app `/api/health`, worker `/health`, queue depth and age, quiet running jobs,
   failed job rate and the email outbox (queries and alert thresholds in
   [WORKER_OPERATIONS.md](./WORKER_OPERATIONS.md#monitoring)).
-- ☐ Email provider for invitations (add a transport in `src/lib/email`).
+- ☐ Email provider for invitations and alert emails (add an `EmailTransport` in
+  `src/lib/email/index.ts`; `mailpit` is local-only).
 - ☐ Retention settings reviewed with customers (see [PRIVACY.md](./PRIVACY.md)).
 - ☐ Live Azure validation completed
   ([test plan](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan)).

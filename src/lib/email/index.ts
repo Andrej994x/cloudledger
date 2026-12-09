@@ -5,10 +5,10 @@ import { z } from "zod";
 import type { RenderedEmail } from "./templates";
 
 /**
- * Email delivery behind a small interface. Local development uses the "file" transport
- * (rendered emails land in `.email-outbox/`, git-ignored) or "console" (a redacted one-line
- * summary). No production provider is bundled; deployments add one by implementing
- * `EmailTransport`.
+ * Email delivery behind a small interface. Local development uses "mailpit" (delivered to the
+ * local Mailpit inbox next to the Supabase Auth emails), "file" (rendered emails land in
+ * `.email-outbox/`, git-ignored) or "console" (a redacted one-line summary). No production
+ * provider is bundled; deployments add one by implementing `EmailTransport` (docs/EMAIL.md).
  */
 export interface EmailMessage extends RenderedEmail {
   to: string;
@@ -20,9 +20,29 @@ export interface EmailTransport {
 }
 
 const emailEnv = z.object({
-  EMAIL_TRANSPORT: z.enum(["file", "console", "none"]).default("console"),
+  EMAIL_TRANSPORT: z.enum(["file", "console", "mailpit", "none"]).default("console"),
   EMAIL_FROM: z.string().default("CloudLedger <notifications@cloudledger.localhost>"),
+  MAILPIT_URL: z.string().default("http://127.0.0.1:54324"),
 });
+
+/** `Name <address>` or a bare address. */
+export function parseSender(from: string): { name: string; email: string } {
+  const m = /^\s*"?([^"<]*?)"?\s*<([^<>\s]+@[^<>\s]+)>\s*$/.exec(from);
+  if (m) return { name: m[1]!.trim(), email: m[2]! };
+  return { name: "", email: from.trim() };
+}
+
+/**
+ * The Mailpit URL, only when it points at this machine: the transport exists for local
+ * development and must never send rendered emails (one-time links) anywhere else.
+ */
+export function localMailpitUrl(value: string): URL {
+  const url = new URL(value);
+  const local = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  if (!local || !["http:", "https:"].includes(url.protocol))
+    throw new Error("MAILPIT_URL must be a local http(s) URL (127.0.0.1, localhost or [::1])");
+  return url;
+}
 
 /** Masks the local part so logs never contain full addresses. */
 export function redactEmail(address: string): string {
@@ -61,6 +81,37 @@ class FileTransport implements EmailTransport {
   }
 }
 
+/** Local Mailpit through its HTTP send API (`POST /api/v1/send`). */
+export class MailpitTransport implements EmailTransport {
+  readonly name = "mailpit";
+  private readonly endpoint: URL;
+  constructor(
+    baseUrl: string,
+    private readonly from: string,
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {
+    this.endpoint = new URL("/api/v1/send", localMailpitUrl(baseUrl));
+  }
+  async send(m: EmailMessage) {
+    const sender = parseSender(this.from);
+    const res = await this.fetchImpl(this.endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        From: { Email: sender.email, Name: sender.name },
+        To: [{ Email: m.to }],
+        Subject: m.subject,
+        Text: m.text,
+        HTML: m.html,
+      }),
+    });
+    // The response body is never logged: it could echo the message.
+    if (!res.ok) throw new Error(`mailpit_status_${res.status}`);
+    // eslint-disable-next-line no-console -- local delivery log, address redacted
+    console.info(`[email] delivered to Mailpit for ${redactEmail(m.to)}`);
+  }
+}
+
 class NoneTransport implements EmailTransport {
   readonly name = "none";
   async send() {}
@@ -74,8 +125,10 @@ export function emailTransport(): EmailTransport {
   cached =
     env.EMAIL_TRANSPORT === "file"
       ? new FileTransport(path.join(process.cwd(), ".email-outbox"), env.EMAIL_FROM)
-      : env.EMAIL_TRANSPORT === "none"
-        ? new NoneTransport()
-        : new ConsoleTransport();
+      : env.EMAIL_TRANSPORT === "mailpit"
+        ? new MailpitTransport(env.MAILPIT_URL, env.EMAIL_FROM)
+        : env.EMAIL_TRANSPORT === "none"
+          ? new NoneTransport()
+          : new ConsoleTransport();
   return cached;
 }
