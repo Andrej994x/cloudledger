@@ -271,6 +271,76 @@ describe("authenticator app compatibility and clock drift", () => {
   });
 });
 
+describe("enrollment → sign out → sign in → challenge lifecycle", () => {
+  // Regression for Phase 4 manual testing: after a successful enrollment, the next sign-in's
+  // codes were refused. The flow below is what /mfa does on enrollment and on every later
+  // sign-in; the cause was the development machine's clock (56 s behind after a manual time
+  // change), which a phone on network time cannot match.
+  it("a new session challenges the same verified factor and accepts its current code", async () => {
+    const user = await createTestUser("mfa-lifecycle", { mfa: false });
+    const { data: enrolled } = await user.client.auth.mfa.enroll({
+      factorType: "totp",
+      friendlyName: "Authenticator app",
+      issuer: "CloudLedger",
+    });
+    const secret = enrolled!.totp.secret;
+    const factorId = enrolled!.id;
+    expect(
+      (await user.client.auth.mfa.challengeAndVerify({ factorId, code: totpCode(secret) })).error,
+    ).toBeNull();
+    expect((await user.client.auth.signOut()).error).toBeNull();
+
+    // Next sign-in: a fresh browser session at aal1 that must step up to aal2.
+    const next = await signInAal1(user);
+    const { data: level } = await next.auth.mfa.getAuthenticatorAssuranceLevel();
+    expect(level).toMatchObject({ currentLevel: "aal1", nextLevel: "aal2" });
+    const { data: factors } = await next.auth.mfa.listFactors();
+    // The form offers exactly the registered factor, never a leftover unverified one.
+    expect(factors!.totp.map((f) => [f.id, f.status])).toEqual([[factorId, "verified"]]);
+
+    // A phone on network time while the server clock is 56 s behind: refused (both codes are
+    // valid for the phone, neither is within one 30-second step of the server).
+    for (const offset of [56, 75]) {
+      const r = await next.auth.mfa.challengeAndVerify({
+        factorId,
+        code: totpCode(secret, Date.now() + offset * 1000),
+      });
+      expect(r.error?.code, `phone ${offset} s ahead`).toBe("mfa_verification_failed");
+    }
+    // Clocks in step: the same authenticator's current code works and reaches aal2.
+    const ok = await next.auth.mfa.challengeAndVerify({ factorId, code: totpCode(secret) });
+    expect(ok.error).toBeNull();
+    const { data: after } = await next.auth.mfa.getAuthenticatorAssuranceLevel();
+    expect(after?.currentLevel).toBe("aal2");
+  });
+
+  it("codes from an abandoned setup never work for the authenticator set up afterwards", async () => {
+    // Every unfinished setup creates a new secret. An authenticator-app entry scanned during an
+    // earlier, unfinished attempt keeps producing codes that are refused.
+    const user = await createTestUser("mfa-stale-entry", { mfa: false });
+    const { data: abandoned } = await user.client.auth.mfa.enroll({
+      factorType: "totp",
+      issuer: "CloudLedger",
+    });
+    await user.client.auth.mfa.unenroll({ factorId: abandoned!.id });
+    const { data: current } = await user.client.auth.mfa.enroll({
+      factorType: "totp",
+      issuer: "CloudLedger",
+    });
+    expect(current!.totp.secret).not.toBe(abandoned!.totp.secret);
+    const stale = await user.client.auth.mfa.challengeAndVerify({
+      factorId: current!.id,
+      code: totpCode(abandoned!.totp.secret),
+    });
+    expect(stale.error?.code).toBe("mfa_verification_failed");
+    const fresh = await user.client.auth.mfa.challengeAndVerify({
+      factorId: current!.id,
+      code: totpCode(current!.totp.secret),
+    });
+    expect(fresh.error).toBeNull();
+  });
+});
+
 describe("step-up with a real Supabase Auth token", () => {
   /** Ages the session's authenticator verification, then takes a token that carries it. */
   async function ageVerification(user: TestUser, seconds: number) {

@@ -58,13 +58,14 @@ export function assessClock(
       driftSeconds: drift,
       message: `${label} is within ${Math.abs(drift)} s of internet time.`,
     };
-  const direction = drift > 0 ? "ahead" : "behind";
+  const direction = drift > 0 ? "ahead of" : "behind";
   return {
     status: "drift",
     driftSeconds: drift,
     message:
-      `${label} is ${Math.abs(drift)} s ${direction} of internet time. Authenticator codes ` +
+      `${label} is ${Math.abs(drift)} s ${direction} internet time. Authenticator codes ` +
       `are accepted only within ±30 s, so two-step verification fails. Synchronize the clock ` +
-      `(Windows: Settings → Time & language → Date & time → Sync now), then check again.`,
+      `automatically (Windows: Settings → Time & language → Date & time → Sync now; do not ` +
+      `type the time by hand, it is only minute-accurate), then check again.`,
   };
 }

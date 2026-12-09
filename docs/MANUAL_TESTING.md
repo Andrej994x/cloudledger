@@ -155,7 +155,11 @@ Live Azure steps: [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-a
 Use a phone with **Microsoft Authenticator** and one with **Google Authenticator** (or both
 apps on one phone). First run `pnpm check:clock`: both clocks must be within 10 s of internet
 time, otherwise every authenticator code is refused (see
-[LOCAL_DEVELOPMENT.md](./LOCAL_DEVELOPMENT.md#troubleshooting)). Design and limits: [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md).
+[LOCAL_DEVELOPMENT.md](./LOCAL_DEVELOPMENT.md#troubleshooting)). Run it again whenever the time
+was changed. Before starting, delete old "CloudLedger" entries in the authenticator apps that
+belong to setups you did not finish. Note which account each entry belongs to (the entry shows
+the email): the Google account and the email/password owner are separate accounts with
+separate authenticators. Design and limits: [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md).
 Outgoing emails appear in the mail catcher (`http://127.0.0.1:54324`).
 
 Setup and sign-in

@@ -44,7 +44,10 @@ describe("clock drift check", () => {
     expect(result.message).toMatch(/96 s ahead of internet time/);
     expect(result.message).toMatch(/±30 s/);
     expect(result.message).toMatch(/Sync now/);
-    expect(assessClock("Local Supabase", [-45]).status).toBe("drift");
+    // The second manual-testing incident: a manual time change left the clock 56 s behind.
+    const behind = assessClock("Local Supabase", [-56, -55, -56]);
+    expect(behind).toMatchObject({ status: "drift", driftSeconds: -56 });
+    expect(behind.message).toMatch(/56 s behind internet time\./);
   });
 
   it("accepts small drift and reports unreachable references as unknown", () => {

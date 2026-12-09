@@ -119,6 +119,10 @@ describe("adding an authenticator", () => {
       "data:image/svg+xml;utf-8,<svg/>",
     );
     expect(screen.getByTestId("mfa-setup-key")).toHaveTextContent("JBSW Y3DP EHPK 3PXP");
+    // An entry scanned during an earlier, unfinished setup has another secret and never works.
+    expect(screen.getByTestId("mfa-stale-entry-hint")).toHaveTextContent(
+      /setup you did not finish, delete it/,
+    );
     expect(mfa.unenroll).toHaveBeenCalledWith({ factorId: "stale" });
     expect(mfa.enroll).toHaveBeenCalledWith({
       factorType: "totp",

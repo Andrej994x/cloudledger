@@ -14,7 +14,7 @@ import {
  * sensitive change, authenticators and sessions in Settings → Security.
  */
 
-test("first sign-in sets up an authenticator app with the setup key, then reaches the app", async ({
+test("set up an authenticator, sign out, sign in again: the same authenticator's code works", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -45,6 +45,21 @@ test("first sign-in sets up an authenticator app with the setup key, then reache
   await page.getByRole("button", { name: "Verify and turn on" }).click();
   await expect(page.getByText("Two-step verification is on.")).toBeVisible();
   await page.getByRole("button", { name: "Continue to CloudLedger" }).click();
+  await page.waitForURL(/\/app/);
+  await expect(page.locator("main h1").first()).toBeVisible({ timeout: 20_000 });
+
+  // Full lifecycle (Phase 4 manual-testing regression): sign out, sign in again, and the
+  // second step asks for a code from the authenticator just registered, not a new setup.
+  await page.getByRole("button", { name: /account menu/ }).click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+  await page.waitForURL(/\/login/);
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password", { exact: true }).fill(user.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.waitForURL(/\/mfa/);
+  await expect(page.getByRole("heading", { name: "Two-step verification" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Set up authenticator app" })).toHaveCount(0);
+  await enterAuthenticatorCode(page, key);
   await page.waitForURL(/\/app/);
   await expect(page.locator("main h1").first()).toBeVisible({ timeout: 20_000 });
 });

@@ -159,9 +159,15 @@ export function EnrollFlow({
       }}
     >
       <ol className="grid list-decimal gap-4 pl-5 text-sm">
-        <li>
-          Open Microsoft Authenticator, Google Authenticator or another authenticator app and add an
-          account.
+        <li className="grid gap-1">
+          <span>
+            Open Microsoft Authenticator, Google Authenticator or another authenticator app and add
+            an account.
+          </span>
+          <span className="text-muted-foreground" data-testid="mfa-stale-entry-hint">
+            Each setup has its own code. If the app already shows a CloudLedger entry from a setup
+            you did not finish, delete it: only the entry you add now will work.
+          </span>
         </li>
         <li className="grid gap-3">
           <span>Scan this QR code with the app.</span>

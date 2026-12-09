@@ -146,6 +146,18 @@ with internet time and fails above 10 s; `tests/integration/mfa-enforcement.test
 authenticator URI format (SHA-1, 6 digits, 30 s, issuer `CloudLedger`) and that a code 95 s
 off is refused while one step off is accepted.
 
+A second incident followed: right after an NTP sync, the clock was set by hand (the change
+landed on an exact minute, `12:24:00.000`), leaving it 56 s **behind**. An enrollment made in
+the minute before succeeded; every later sign-in code for that authenticator was refused. The
+sign-in flow itself was correct — a new session challenges the registered, verified factor
+(`tests/integration/mfa-enforcement.test.ts` › lifecycle, `tests/e2e/mfa.spec.ts` set up → sign
+out → sign in). Always re-run `pnpm check:clock` after changing the time, and compare against
+NTP with `w32tm /stripchart /computer:time.windows.com /samples:3 /dataonly`.
+
+Each setup that is not finished gets a new secret, so an authenticator-app entry scanned during
+an abandoned attempt never produces valid codes. The setup screen says so; delete such entries
+in the app.
+
 ## Prepared for later (not implemented)
 
 - **Organization security policies:** `private.mfa_satisfied(org)` is the single decision
