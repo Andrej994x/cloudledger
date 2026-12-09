@@ -118,6 +118,7 @@ const APP_PAGES = [
   "/app/notifications",
   "/app/audit",
   "/app/settings",
+  "/app/settings?tab=profile",
 ];
 
 test("signed-in pages have no accessibility violations", async ({ page }) => {

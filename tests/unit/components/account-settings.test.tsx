@@ -1,0 +1,409 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AccountInfo } from "@/features/account/use-account";
+
+/**
+ * Account settings forms against scripted Supabase Auth and Server Functions: email change
+ * with double confirmation, password change (current password, reauthentication code) and
+ * first password for Google accounts, Google linking and the unlink guard, and account
+ * deletion (last-owner block, password reauthentication, typed confirmation).
+ */
+const auth = {
+  updateUser: vi.fn(),
+  reauthenticate: vi.fn(),
+  linkIdentity: vi.fn(),
+  signInWithPassword: vi.fn(),
+  signInWithOAuth: vi.fn(),
+};
+const rpc = vi.fn();
+const actions = { unlinkGoogle: vi.fn(), deleteAccount: vi.fn() };
+const router = { replace: vi.fn() };
+const search = { value: "" };
+const env = { google: true };
+
+vi.mock("@/lib/env/public", () => ({
+  appUrl: () => "http://localhost:3000",
+  googleLoginEnabled: () => env.google,
+  microsoftLoginEnabled: () => false,
+}));
+vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth, rpc }) }));
+vi.mock("@/server/account", () => actions);
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("next/navigation", () => ({
+  useRouter: () => router,
+  usePathname: () => "/app/settings",
+  useSearchParams: () => new URLSearchParams(search.value),
+}));
+
+const { EmailSection } = await import("@/features/account/email-section");
+const { PasswordSection } = await import("@/features/account/password-section");
+const { ConnectedAccounts } = await import("@/features/account/connected-accounts");
+const { DeleteAccountSection } = await import("@/features/account/delete-account");
+
+// Fake passwords meeting the policy; TEST_ONLY_ marks them for secret scanning.
+const TEST_CURRENT = "TEST_ONLY_Maple7leaf";
+const TEST_NEW = "TEST_ONLY_Cedar8bark";
+
+const account = (over: Partial<AccountInfo> = {}): AccountInfo => ({
+  id: "00000000-0000-4000-8000-0000000000a1",
+  email: "me@example.com",
+  newEmail: null,
+  emailConfirmed: true,
+  hasPassword: true,
+  identities: [{ identityId: "e1", provider: "email", email: "me@example.com" }],
+  lastSignInAt: Math.floor(Date.now() / 1000) - 3600,
+  ...over,
+});
+const google = { identityId: "g1", provider: "google", email: "me@gmail.com" };
+
+function wrap(ui: ReactNode) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
+}
+const type = (label: RegExp | string, value: string) =>
+  fireEvent.input(screen.getByLabelText(label, { selector: "input" }), { target: { value } });
+
+beforeEach(() => {
+  search.value = "";
+  env.google = true;
+  for (const fn of [...Object.values(auth), ...Object.values(actions), rpc, router.replace])
+    fn.mockReset();
+});
+
+describe("email change", () => {
+  it("starts a confirmed change to the new address and explains both links", async () => {
+    auth.updateUser.mockResolvedValue({ data: {}, error: null });
+    wrap(<EmailSection account={account()} />);
+    expect(screen.getByText("Verified")).toBeInTheDocument();
+    type("New email address", " New@Example.com ");
+    fireEvent.click(screen.getByRole("button", { name: "Change email" }));
+    await screen.findByText("Confirmation emails sent.");
+    expect(auth.updateUser).toHaveBeenCalledExactlyOnceWith(
+      { email: "new@example.com" },
+      {
+        emailRedirectTo:
+          "http://localhost:3000/auth/callback?next=%2Fapp%2Fsettings%3Ftab%3Dprofile&flow=email_change",
+      },
+    );
+    expect(screen.getByText(/both your current and your new address/)).toBeInTheDocument();
+  });
+
+  it("refuses the current address without calling Supabase", async () => {
+    wrap(<EmailSection account={account()} />);
+    type("New email address", "ME@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Change email" }));
+    expect(await screen.findByText("That is already your email address")).toBeInTheDocument();
+    expect(auth.updateUser).not.toHaveBeenCalled();
+  });
+
+  it("explains an address in use and the resend limit", async () => {
+    auth.updateUser.mockResolvedValueOnce({ error: { code: "email_exists", status: 422 } });
+    wrap(<EmailSection account={account()} />);
+    type("New email address", "taken@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Change email" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/already used by another account/);
+
+    auth.updateUser.mockResolvedValueOnce({
+      error: {
+        code: "over_email_send_rate_limit",
+        status: 429,
+        message: "For security purposes, you can only request this after 42 seconds.",
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Change email" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/Wait 42 seconds/));
+  });
+
+  it("shows a pending change from Supabase Auth", () => {
+    wrap(<EmailSection account={account({ newEmail: "next@example.com" })} />);
+    expect(screen.getByText("next@example.com")).toBeInTheDocument();
+  });
+});
+
+describe("password change", () => {
+  function fill(current = TEST_CURRENT, next = TEST_NEW) {
+    type("Current password", current);
+    type("New password", next);
+    type("Confirm password", next);
+    fireEvent.click(screen.getByRole("button", { name: "Change password" }));
+  }
+
+  it("sends the current password for verification by Supabase Auth", async () => {
+    auth.updateUser.mockResolvedValue({ data: {}, error: null });
+    wrap(<PasswordSection account={account()} />);
+    expect(screen.getByRole("list", { name: "Password requirements" })).toBeInTheDocument();
+    fill();
+    await screen.findByText(/Your password was changed/);
+    expect(auth.updateUser).toHaveBeenCalledExactlyOnceWith({
+      password: TEST_NEW,
+      current_password: TEST_CURRENT,
+    });
+  });
+
+  it("marks a wrong current password on its field", async () => {
+    auth.updateUser.mockResolvedValue({
+      error: { code: "current_password_invalid", status: 400 },
+    });
+    wrap(<PasswordSection account={account()} />);
+    fill();
+    expect(await screen.findByText("Your current password is incorrect")).toBeInTheDocument();
+    expect(screen.getByLabelText("Current password", { selector: "input" })).toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+  });
+
+  it("asks for an emailed code when Supabase Auth requires reauthentication", async () => {
+    auth.updateUser
+      .mockResolvedValueOnce({ error: { code: "reauthentication_needed", status: 400 } })
+      .mockResolvedValueOnce({ data: {}, error: null });
+    auth.reauthenticate.mockResolvedValue({ error: null });
+    wrap(<PasswordSection account={account()} />);
+    fill();
+    const code = await screen.findByLabelText("Verification code");
+    expect(auth.reauthenticate).toHaveBeenCalledOnce();
+    fireEvent.input(code, { target: { value: "12 34 56" } });
+    fireEvent.click(screen.getByRole("button", { name: "Change password" }));
+    await screen.findByText(/Your password was changed/);
+    expect(auth.updateUser).toHaveBeenLastCalledWith({
+      password: TEST_NEW,
+      current_password: TEST_CURRENT,
+      nonce: "123456",
+    });
+  });
+
+  it("does not submit twice", async () => {
+    let resolve!: (v: unknown) => void;
+    auth.updateUser.mockReturnValue(new Promise((r) => (resolve = r)));
+    wrap(<PasswordSection account={account()} />);
+    fill();
+    await waitFor(() => expect(auth.updateUser).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: /Changing password/ }));
+    resolve({ data: {}, error: null });
+    await screen.findByText(/Your password was changed/);
+    expect(auth.updateUser).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("first password for a Google account", () => {
+  const recent = () => Math.floor(Date.now() / 1000) - 30;
+
+  it("confirms with Google before offering a password", async () => {
+    auth.signInWithOAuth.mockResolvedValue({ data: {}, error: null });
+    wrap(<PasswordSection account={account({ hasPassword: false, identities: [google] })} />);
+    expect(screen.getByRole("heading", { name: "Set a password" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("New password")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm with Google" }));
+    await waitFor(() => expect(auth.signInWithOAuth).toHaveBeenCalledOnce());
+    expect(auth.signInWithOAuth.mock.calls[0]![0].options.redirectTo).toBe(
+      "http://localhost:3000/auth/callback?next=%2Fapp%2Fsettings%3Ftab%3Dprofile&flow=reauth",
+    );
+  });
+
+  it("sets the password right after confirming, without a current password", async () => {
+    auth.updateUser.mockResolvedValue({ data: {}, error: null });
+    wrap(
+      <PasswordSection
+        account={account({ hasPassword: false, identities: [google], lastSignInAt: recent() })}
+      />,
+    );
+    expect(screen.queryByLabelText("Current password")).not.toBeInTheDocument();
+    type("New password", TEST_NEW);
+    type("Confirm password", TEST_NEW);
+    fireEvent.click(screen.getByRole("button", { name: "Set password" }));
+    await waitFor(() =>
+      expect(auth.updateUser).toHaveBeenCalledExactlyOnceWith({ password: TEST_NEW }),
+    );
+  });
+
+  it("asks for the emailed code when Supabase Auth requires it, and explains a wrong code", async () => {
+    auth.reauthenticate.mockResolvedValue({ error: null });
+    auth.updateUser
+      .mockResolvedValueOnce({ error: { code: "reauthentication_needed", status: 400 } })
+      .mockResolvedValueOnce({ error: { code: "reauthentication_not_valid", status: 400 } })
+      .mockResolvedValueOnce({ data: {}, error: null });
+    wrap(
+      <PasswordSection
+        account={account({ hasPassword: false, identities: [google], lastSignInAt: recent() })}
+      />,
+    );
+    type("New password", TEST_NEW);
+    type("Confirm password", TEST_NEW);
+    fireEvent.click(screen.getByRole("button", { name: "Set password" }));
+    await screen.findByLabelText("Verification code");
+    expect(auth.reauthenticate).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole("button", { name: "Set password" }));
+    expect(await screen.findByText("Enter the 6-digit code from the email")).toBeInTheDocument();
+
+    type("Verification code", "111111");
+    fireEvent.click(screen.getByRole("button", { name: "Set password" }));
+    expect(await screen.findByText(/invalid or has expired/)).toBeInTheDocument();
+
+    type("Verification code", "654321");
+    fireEvent.click(screen.getByRole("button", { name: "Set password" }));
+    await waitFor(() =>
+      expect(auth.updateUser).toHaveBeenLastCalledWith({ password: TEST_NEW, nonce: "654321" }),
+    );
+  });
+});
+
+describe("sign-in methods", () => {
+  it("links Google through Supabase Auth back to this page", async () => {
+    auth.linkIdentity.mockResolvedValue({ data: {}, error: null });
+    wrap(<ConnectedAccounts account={account()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Connect Google" }));
+    await waitFor(() =>
+      expect(auth.linkIdentity).toHaveBeenCalledExactlyOnceWith({
+        provider: "google",
+        options: {
+          redirectTo:
+            "http://localhost:3000/auth/callback?next=%2Fapp%2Fsettings%3Ftab%3Dprofile&flow=link",
+          queryParams: { prompt: "select_account" },
+        },
+      }),
+    );
+  });
+
+  it("does not offer linking when Google is not configured", () => {
+    env.google = false;
+    wrap(<ConnectedAccounts account={account()} />);
+    expect(screen.queryByRole("button", { name: "Connect Google" })).not.toBeInTheDocument();
+    expect(screen.getByText("Not available on this server")).toBeInTheDocument();
+  });
+
+  it("disconnects Google after confirmation when a password is set", async () => {
+    actions.unlinkGoogle.mockResolvedValue({});
+    wrap(
+      <ConnectedAccounts account={account({ identities: [account().identities[0]!, google] })} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect Google" }));
+    await waitFor(() => expect(actions.unlinkGoogle).toHaveBeenCalledOnce());
+  });
+
+  it("never offers removing the last way to sign in", () => {
+    wrap(<ConnectedAccounts account={account({ hasPassword: false, identities: [google] })} />);
+    const button = screen.getByRole("button", { name: "Disconnect" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAccessibleDescription(/Set a password first/);
+    fireEvent.click(button);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(actions.unlinkGoogle).not.toHaveBeenCalled();
+    // The email identity is never removable.
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+  });
+});
+
+describe("account deletion", () => {
+  it("blocks the last owner of an organization with other members", async () => {
+    search.value = "tab=profile&confirm=delete";
+    rpc.mockResolvedValue({
+      data: [{ organization_id: "o1", name: "Acme MSP", other_members: 3, blocking: true }],
+      error: null,
+    });
+    wrap(<DeleteAccountSection account={account()} />);
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText(/Acme MSP \(3 other members\)/)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /Delete my account/ })).toBeNull();
+    expect(within(dialog).getByRole("link", { name: /Members/ })).toHaveAttribute(
+      "href",
+      "/app/settings?tab=members",
+    );
+  });
+
+  it("reauthenticates with the password, then deletes with the typed email", async () => {
+    search.value = "tab=profile&confirm=delete";
+    rpc.mockResolvedValue({
+      data: [{ organization_id: "o1", name: "Just Me", other_members: 0, blocking: false }],
+      error: null,
+    });
+    auth.signInWithPassword.mockResolvedValue({ data: {}, error: null });
+    actions.deleteAccount.mockResolvedValue({ error: "boom", code: "failed" });
+    wrap(<DeleteAccountSection account={account()} />);
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("Just Me")).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /Delete my account/ }));
+    expect(
+      await within(dialog).findByText("Type your email address to confirm"),
+    ).toBeInTheDocument();
+    expect(actions.deleteAccount).not.toHaveBeenCalled();
+
+    type("Your password", TEST_CURRENT);
+    type(/Type me@example.com to confirm/, "me@example.com");
+    fireEvent.click(within(dialog).getByRole("button", { name: /Delete my account/ }));
+    await waitFor(() =>
+      expect(actions.deleteAccount).toHaveBeenCalledExactlyOnceWith("me@example.com"),
+    );
+    expect(auth.signInWithPassword).toHaveBeenCalledWith({
+      email: "me@example.com",
+      password: TEST_CURRENT,
+    });
+    expect(auth.signInWithPassword.mock.invocationCallOrder[0]!).toBeLessThan(
+      actions.deleteAccount.mock.invocationCallOrder[0]!,
+    );
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("boom");
+  });
+
+  it("stops on a wrong password", async () => {
+    search.value = "tab=profile&confirm=delete";
+    rpc.mockResolvedValue({ data: [], error: null });
+    auth.signInWithPassword.mockResolvedValue({
+      error: { code: "invalid_credentials", status: 400 },
+    });
+    wrap(<DeleteAccountSection account={account()} />);
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByLabelText("Your password", { selector: "input" });
+    type("Your password", "TEST_ONLY_Wrong1pass");
+    type(/Type me@example.com to confirm/, "me@example.com");
+    fireEvent.click(within(dialog).getByRole("button", { name: /Delete my account/ }));
+    expect(await within(dialog).findByText("That password is not correct")).toBeInTheDocument();
+    expect(actions.deleteAccount).not.toHaveBeenCalled();
+  });
+
+  it("asks a Google-only user to confirm with Google when the sign-in is not recent", async () => {
+    search.value = "tab=profile&confirm=delete";
+    rpc.mockResolvedValue({ data: [], error: null });
+    auth.signInWithOAuth.mockResolvedValue({ data: {}, error: null });
+    const cookie = vi.spyOn(document, "cookie", "set");
+    wrap(<DeleteAccountSection account={account({ hasPassword: false, identities: [google] })} />);
+    const dialog = await screen.findByRole("dialog");
+    const submit = await within(dialog).findByRole("button", { name: /Delete my account/ });
+    expect(submit).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: /Confirm with Google/ }));
+    await waitFor(() => expect(auth.signInWithOAuth).toHaveBeenCalledOnce());
+    expect(auth.signInWithOAuth.mock.calls[0]![0].options.redirectTo).toBe(
+      "http://localhost:3000/auth/callback?next=%2Fapp%2Fsettings%3Ftab%3Dprofile%26confirm%3Ddelete&flow=reauth",
+    );
+    // Names the account that started it, scoped to the callback, short-lived.
+    expect(cookie).toHaveBeenCalledWith(
+      "cl_reauth_uid=00000000-0000-4000-8000-0000000000a1; path=/auth/callback; max-age=900; samesite=lax",
+    );
+    cookie.mockRestore();
+  });
+
+  it("lets a Google-only user delete right after confirming", async () => {
+    search.value = "tab=profile&confirm=delete";
+    rpc.mockResolvedValue({ data: [], error: null });
+    actions.deleteAccount.mockResolvedValue({});
+    wrap(
+      <DeleteAccountSection
+        account={account({
+          hasPassword: false,
+          identities: [google],
+          lastSignInAt: Math.floor(Date.now() / 1000) - 20,
+        })}
+      />,
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText(/Identity confirmed with Google/)).toBeInTheDocument();
+    type(/Type me@example.com to confirm/, "me@example.com");
+    fireEvent.click(within(dialog).getByRole("button", { name: /Delete my account/ }));
+    await waitFor(() => expect(actions.deleteAccount).toHaveBeenCalledOnce());
+    expect(auth.signInWithPassword).not.toHaveBeenCalled();
+  });
+});

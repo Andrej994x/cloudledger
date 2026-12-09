@@ -463,14 +463,14 @@ isOneToOne: false
                   ]
                 },"profiles": {
                   Row: {
-                    "created_at": string,"currency": string,"default_organization_id": string | null,"email": string,"full_name": string | null,"id": string,"onboarding_completed_at": string | null,"theme": string,"timezone": string,"updated_at": string
+                    "avatar_path": string | null,"created_at": string,"currency": string,"default_organization_id": string | null,"email": string,"full_name": string | null,"id": string,"onboarding_completed_at": string | null,"theme": string,"timezone": string,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"currency"?: string,"default_organization_id"?: string | null,"email": string,"full_name"?: string | null,"id": string,"onboarding_completed_at"?: string | null,"theme"?: string,"timezone"?: string,"updated_at"?: string
+                    "avatar_path"?: string | null,"created_at"?: string,"currency"?: string,"default_organization_id"?: string | null,"email": string,"full_name"?: string | null,"id": string,"onboarding_completed_at"?: string | null,"theme"?: string,"timezone"?: string,"updated_at"?: string
                   }
                   Update: {
-                    "created_at"?: string,"currency"?: string,"default_organization_id"?: string | null,"email"?: string,"full_name"?: string | null,"id"?: string,"onboarding_completed_at"?: string | null,"theme"?: string,"timezone"?: string,"updated_at"?: string
+                    "avatar_path"?: string | null,"created_at"?: string,"currency"?: string,"default_organization_id"?: string | null,"email"?: string,"full_name"?: string | null,"id"?: string,"onboarding_completed_at"?: string | null,"theme"?: string,"timezone"?: string,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -869,6 +869,16 @@ isOneToOne: false
 "accept_terms":
 { Args: { "p_method": string,"p_version": string }; Returns: undefined
                            },
+"account_auth_methods":
+{ Args: Record<PropertyKey, never>; Returns: {
+              "email_confirmed": boolean,"has_password": boolean,"providers": (string)[]
+            }[]
+                           },
+"account_deletion_check":
+{ Args: Record<PropertyKey, never>; Returns: {
+              "blocking": boolean,"name": string,"organization_id": string,"other_members": number
+            }[]
+                           },
 "apply_classification":
 { Args: { "p_assignments": Json }; Returns: number
                            },
@@ -894,6 +904,9 @@ isOneToOne: false
                            },
 "check_rate_limit":
 { Args: { "p_action": string,"p_limit"?: number,"p_window_seconds"?: number }; Returns: boolean
+                           },
+"check_request":
+{ Args: Record<PropertyKey, never>; Returns: undefined
                            },
 "claim_notification_emails":
 { Args: { "p_limit"?: number }; Returns: {
@@ -957,6 +970,9 @@ isOneToOne: false
                            },
 "current_permissions":
 { Args: { "p_org": string }; Returns: (string)[]
+                           },
+"delete_own_account":
+{ Args: { "p_confirm_email": string }; Returns: undefined
                            },
 "enqueue_scheduled_syncs":
 { Args: Record<PropertyKey, never>; Returns: number

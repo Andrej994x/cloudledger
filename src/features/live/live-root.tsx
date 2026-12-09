@@ -41,9 +41,9 @@ import { loadLiveWorkspace } from "@/lib/data/live-workspace";
 import type { Workspace } from "@/lib/data/repository";
 import { ScopeProvider } from "@/lib/data/scope-context";
 import { WorkspaceProvider } from "@/lib/data/workspace-context";
-import { initials } from "@/lib/domain/format";
 import { ROLE_LABELS } from "@/lib/permissions";
 import { createClient } from "@/lib/supabase/client";
+import { UserAvatar } from "@/features/account/user-avatar";
 import { resetDemoWorkspace, signOut, switchOrganization } from "@/server/actions";
 
 /**
@@ -156,11 +156,9 @@ function AccountMenu({ workspace }: { workspace: Workspace }) {
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" size="icon" className="rounded-full">
-          {/* The name starts with the visible initials, so a speech user can say what they see,
-              and then says what the button opens (label in name, F-16). */}
-          <span className="grid size-8 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
-            {initials(name)}
-          </span>
+          {/* The name starts with the visible initials (or picture), so a speech user can say
+              what they see, and then says what the button opens (label in name, F-16). */}
+          <UserAvatar name={name} path={user.avatarPath} decorative={false} />
           <span className="sr-only">: account menu for {name}</span>
         </Button>
       </DropdownMenuTrigger>

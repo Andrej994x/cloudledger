@@ -9,6 +9,9 @@ const email = z
   .email("Enter a valid email address, like name@example.com")
   .max(254, "That email address is too long");
 
+/** A normalized (trimmed, lowercase) email address. */
+export const emailSchema = email;
+
 /**
  * Mirrors the Supabase Auth policy in supabase/config.toml (length 10, mixed case, digit);
  * see src/lib/validation/password.ts and tests/unit/password-policy.test.ts.

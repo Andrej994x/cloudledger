@@ -25,7 +25,7 @@ export async function loadLiveWorkspace(
   const [profileRes, membershipsRes] = await Promise.all([
     db
       .from("profiles")
-      .select("email, full_name, default_organization_id")
+      .select("email, full_name, avatar_path, default_organization_id")
       .eq("id", userId)
       .maybeSingle(),
     db
@@ -64,7 +64,12 @@ export async function loadLiveWorkspace(
     mode: "live",
     basePath: "/app",
     organization: toOrganization(orgRow),
-    user: { id: userId, email: profile?.email ?? "", fullName: profile?.full_name ?? null },
+    user: {
+      id: userId,
+      email: profile?.email ?? "",
+      fullName: profile?.full_name ?? null,
+      avatarPath: profile?.avatar_path ?? null,
+    },
     role: active.role,
     permissions: ROLE_PERMISSIONS[active.role],
     memberships,

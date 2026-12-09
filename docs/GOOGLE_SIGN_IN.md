@@ -37,7 +37,12 @@ Auth's Google provider. No Google API is called by CloudLedger itself, and only 
   so organization memberships, roles, client access and RLS scope are unchanged.
   - To prevent pre-account takeover, Supabase Auth removes the user's other unconfirmed
     identities when it links one (per its identity-linking documentation).
-- **Manual linking.** `enable_manual_linking` stays off.
+- **Manual linking.** `enable_manual_linking` is on for **Settings → Account → Sign-in
+  methods**: a signed-in user can connect Google (`linkIdentity`, PKCE round trip through
+  `/auth/callback?flow=link`) and disconnect it. Disconnecting requires a password on a
+  confirmed email, and Supabase Auth refuses to remove a user's only identity. A Google
+  account already linked to another user is refused (`identity_in_use`). See
+  [AUTH_FLOWS.md](./AUTH_FLOWS.md#account-settings).
 - **Invitations.** Invitations are matched to the account's email (lower-cased), so an
   invitation sent to a Google address can be accepted after signing in with Google.
 

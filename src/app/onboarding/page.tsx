@@ -1,17 +1,20 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { AuthCard } from "@/components/layout/auth-card";
 import { OnboardingChoices } from "@/features/onboarding/onboarding-choices";
+import { isSessionEnded, SESSION_ENDED_PATH } from "@/lib/supabase/session-ended";
 import { requireUser } from "@/server/workspace";
 
 export const metadata: Metadata = { title: "Get started", robots: { index: false } };
 
 export default async function OnboardingPage() {
   const { supabase, user } = await requireUser("/onboarding");
-  const { data: memberships } = await supabase
+  const { data: memberships, error } = await supabase
     .from("organization_members")
     .select("organization_id, organizations!inner(is_demo)")
     .eq("user_id", user.id);
+  if (isSessionEnded(error)) redirect(SESSION_ENDED_PATH);
   const hasDemo = (memberships ?? []).some(
     (m) => (m.organizations as { is_demo: boolean } | null)?.is_demo,
   );

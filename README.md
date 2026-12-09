@@ -148,8 +148,8 @@ roles, step-by-step instructions, error messages and the live validation plan ar
 
 ```powershell
 corepack pnpm check              # format, lint, types, 684 unit and component tests
-corepack pnpm test:integration   # 262 database, RLS and sync-engine tests (local Supabase)
-npx supabase test db             # 211 pgTAP assertions (security and data invariants)
+corepack pnpm test:integration   # 281 database, RLS and sync-engine tests (local Supabase)
+npx supabase test db             # 274 pgTAP assertions (security and data invariants)
 corepack pnpm build; corepack pnpm test:e2e   # 78 Playwright end-to-end tests
 ```
 

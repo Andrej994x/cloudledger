@@ -53,7 +53,17 @@ do yet, so nothing is mistaken for a feature.
 ## Security
 
 - No Content-Security-Policy header yet (needs nonce support for Next.js inline scripts).
-- Multi-factor authentication is not enforced or offered in the UI.
+- Multi-factor authentication is not enforced or offered in the UI; there is no session
+  management (other devices cannot be signed out from Account settings).
+- **Account settings limits.** A Google-only account that sets a password keeps Google as its
+  only linked identity (Supabase Auth does not create an email identity for it), so Google
+  cannot be disconnected from that account; the password still works. Supabase Auth lets a
+  session younger than 24 hours set a first password or link an identity without a fresh
+  sign-in (fixed in Supabase Auth, no hook); CloudLedger asks for a Google confirmation in the
+  UI and relies on Supabase Auth's security notification emails as the server-side safeguard. Profile pictures are
+  visible only to their owner (other members see initials). Connecting Google and the Google
+  confirmation before deletion need a real Google account and are not covered by automated
+  tests (the callback handling is unit-tested).
 - Microsoft sign-in (Supabase `azure` provider) is wired but has not been tested end to end.
 - **Google sign-in: account linking is pending manual verification before production.**
   Linking a Google sign-in to an existing, confirmed email/password account with the same email
