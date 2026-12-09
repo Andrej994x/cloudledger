@@ -55,9 +55,19 @@ hourly `email_sent` limit applies in hosted Supabase (not enforced by the local 
 - The email link goes through `/auth/callback?flow=recovery` (PKCE) to `/reset-password`, which
   shows the account, the requirements, strength and confirmation, then a **Password updated**
   screen (the user stays signed in).
+- **Accounts with an authenticator** verify a code first: the recovery session is `aal1`
+  (`amr: recovery`), and Supabase Auth refuses to change the password of such an account from
+  it (`insufficient_aal`, 401). `/auth/callback` and `/reset-password` therefore send the
+  session to `/mfa?next=/reset-password`; after the code the same recovery continues to the
+  form (no current password is asked for). A wrong code leaves the session at `aal1`, and the
+  form maps a late `insufficient_aal` to "Confirm with your authenticator app", never to an
+  expired session. Accounts without an authenticator go straight to the form.
 - Expired, invalid or already-used links → `/forgot-password?error=link`; a link opened in
   another browser → `/forgot-password?error=browser`; `/reset-password` without a recovery
-  session → `/forgot-password?error=link`.
+  session → `/forgot-password?error=link`. A reset session that ended while the form was open
+  ("Your reset session has expired") ends the local session before "Request a new link" opens
+  `/forgot-password?error=session`; otherwise the auth pages would send the still-signed-in
+  browser into the app.
 - Redirect targets are fixed paths or `safeNext()` (same-site relative paths only).
 
 ## Invitations

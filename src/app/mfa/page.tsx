@@ -37,7 +37,9 @@ export default async function MfaPage({ searchParams }: PageProps<"/mfa">) {
       description={
         enroll
           ? "Your organization's cloud data is protected with an authenticator app. Set one up to continue."
-          : "Enter the code from your authenticator app to continue."
+          : next === "/reset-password"
+            ? "Enter the code from your authenticator app, then choose a new password."
+            : "Enter the code from your authenticator app to continue."
       }
     >
       <MfaGate mode={enroll ? "enroll" : "challenge"} next={next} email={user.email} />

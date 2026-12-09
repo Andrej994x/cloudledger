@@ -57,8 +57,10 @@ Still to be performed (checklist: [MANUAL_TESTING.md §7a](./MANUAL_TESTING.md))
 - [ ] Sessions: two browsers, "This session", sign out others (immediate data denial), sign
       out everywhere.
 - [ ] Removing a backup and the last authenticator; notification emails; security activity.
-- [ ] Password reset keeps the authenticator requirement; operator recovery runbook on the
-      local stack.
+- [ ] Password reset keeps the authenticator requirement (code before the new password; the
+      `aal1` recovery session gets `insufficient_aal` from Supabase Auth and no organization
+      rows: `tests/integration/password-recovery-mfa.test.ts`,
+      `tests/e2e/password-recovery.spec.ts`); operator recovery runbook on the local stack.
 - [ ] Google-only account with MFA: first password via the code step; Google disconnect
       requires `aal2`.
 - [ ] `aal1` token from DevTools against the Data API returns no organization rows.

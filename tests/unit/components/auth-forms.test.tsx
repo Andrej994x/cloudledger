@@ -13,6 +13,7 @@ const auth = {
   resend: vi.fn(),
   resetPasswordForEmail: vi.fn(),
   updateUser: vi.fn(),
+  signOut: vi.fn(),
 };
 const mfa = { getAuthenticatorAssuranceLevel: vi.fn() };
 const router = { replace: vi.fn(), refresh: vi.fn() };
@@ -331,10 +332,51 @@ describe("password recovery", () => {
     fireEvent.click(screen.getByRole("button", { name: "Update password" }));
     await waitFor(() => expect(auth.updateUser).toHaveBeenCalled());
     expect(await screen.findByRole("alert")).toHaveTextContent("Your reset session has expired.");
-    expect(screen.getByRole("link", { name: "Request a new link" })).toHaveAttribute(
-      "href",
-      "/forgot-password",
+    // The ended recovery session is cleared first, or the auth pages would send the visitor
+    // into the app (Phase 5 manual-testing regression).
+    auth.signOut.mockResolvedValue({ error: null });
+    fireEvent.click(screen.getByRole("button", { name: "Request a new link" }));
+    await waitFor(() =>
+      expect(router.replace).toHaveBeenCalledExactlyOnceWith("/forgot-password?error=session"),
     );
+    expect(auth.signOut).toHaveBeenCalledExactlyOnceWith({ scope: "local" });
+    expect(auth.signOut.mock.invocationCallOrder[0]!).toBeLessThan(
+      router.replace.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("treats a session ended on the server (no local session left) as expired", async () => {
+    const { AuthSessionMissingError } = await import("@supabase/supabase-js");
+    auth.updateUser.mockResolvedValue({ data: {}, error: new AuthSessionMissingError() });
+    render(<ResetPasswordForm email="ana@example.com" />);
+    type("New password", TEST_PASSWORD);
+    type("Confirm password", TEST_PASSWORD);
+    fireEvent.click(screen.getByRole("button", { name: "Update password" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your reset session has expired.");
+    expect(screen.getByRole("button", { name: "Request a new link" })).toBeVisible();
+  });
+
+  it("sends an account with an authenticator to verify a code, not to an expired-session message", async () => {
+    auth.updateUser.mockResolvedValue({
+      data: {},
+      error: {
+        status: 401,
+        code: "insufficient_aal",
+        message: "AAL2 session is required to update email or password when MFA is enabled.",
+      },
+    });
+    render(<ResetPasswordForm email="ana@example.com" />);
+    type("New password", TEST_PASSWORD);
+    type("Confirm password", TEST_PASSWORD);
+    fireEvent.click(screen.getByRole("button", { name: "Update password" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Confirm with your authenticator app");
+    expect(alert).not.toHaveTextContent(/expired|AAL2/);
+    expect(screen.getByRole("link", { name: "Continue to two-step verification" })).toHaveAttribute(
+      "href",
+      "/mfa?next=%2Freset-password",
+    );
+    expect(auth.signOut).not.toHaveBeenCalled();
   });
 });
 

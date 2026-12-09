@@ -147,6 +147,29 @@ describe("/auth/callback — password recovery", () => {
     ).toBe("/forgot-password?error=link");
   });
 
+  it("asks an account with an authenticator for its code before the reset page", async () => {
+    // Phase 5 manual-testing regression: the recovery session is aal1, and Supabase Auth
+    // refuses to change the password of an account with an authenticator from it.
+    getAuthenticatorAssuranceLevel.mockResolvedValue({
+      data: { currentLevel: "aal1", nextLevel: "aal2" },
+      error: null,
+    });
+    expect(await call("next=%2Freset-password&flow=recovery&code=abc")).toBe(
+      "/mfa?next=%2Freset-password",
+    );
+    expect(await call("next=%2Freset-password&token_hash=h&type=recovery")).toBe(
+      "/mfa?next=%2Freset-password",
+    );
+  });
+
+  it("an account that already verified its code goes straight to the reset page", async () => {
+    getAuthenticatorAssuranceLevel.mockResolvedValue({
+      data: { currentLevel: "aal2", nextLevel: "aal2" },
+      error: null,
+    });
+    expect(await call("next=%2Freset-password&flow=recovery&code=abc")).toBe("/reset-password");
+  });
+
   it("explains a reset link opened in another browser", async () => {
     exchangeCodeForSession.mockResolvedValue({ error: { code: "flow_state_not_found" } });
     expect(await call("next=%2Freset-password&flow=recovery&code=abc")).toBe(

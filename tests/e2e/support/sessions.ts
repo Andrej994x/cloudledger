@@ -76,3 +76,28 @@ export async function ageAuthenticatorVerification(
   if (error) throw error;
   await session.save();
 }
+
+/** Ends every Auth session of the user server-side, as an expired or revoked session looks. */
+export async function endAllSessions(userId: string) {
+  const sql = postgres(local(process.env.SUPABASE_DB_URL, "SUPABASE_DB_URL"), { max: 1 });
+  try {
+    await sql`delete from auth.sessions where user_id = ${userId}`;
+  } finally {
+    await sql.end();
+  }
+}
+
+/**
+ * Calls Supabase Auth directly with the browser's own session (not through the app's pages)
+ * to change the password, and returns the error code (null when it was changed).
+ */
+export async function updatePasswordWithBrowserSession(
+  context: BrowserContext,
+  baseURL: string,
+  password: string,
+): Promise<string | null> {
+  const { client, load } = contextClient(context, baseURL);
+  await load();
+  const { error } = await client.auth.updateUser({ password });
+  return error ? (error.code ?? `status_${error.status}`) : null;
+}

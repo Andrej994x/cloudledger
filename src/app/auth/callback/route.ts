@@ -99,17 +99,26 @@ export async function GET(request: NextRequest) {
       }
     }
     if (flow === "signup") return redirectTo(origin, "/auth/verified", {}, next);
-    // Google sign-in is the first step only: verify (or set up) an authenticator next.
-    if (flow === "oauth" && (await mfaPending(supabase)))
-      return NextResponse.redirect(new URL(`/mfa?next=${encodeURIComponent(next)}`, origin));
-    return NextResponse.redirect(new URL(next, origin));
+    return continueTo(supabase, origin, next);
   }
 
   if (flow !== "oauth" && tokenHash && type && OTP_TYPES.includes(type)) {
     const { error } = await supabase.auth.verifyOtp({ type, token_hash: tokenHash });
-    if (!error) return NextResponse.redirect(new URL(next, origin));
+    if (!error) return continueTo(supabase, origin, next);
   }
   return failed("link");
+}
+
+/**
+ * Google sign-in and emailed links (password recovery included) are the first step only: an
+ * account with an authenticator verifies a code next, then continues to `next`. Supabase Auth
+ * refuses to change the password of such an account from the aal1 recovery session
+ * (`insufficient_aal`), so recovery goes `/mfa` → `/reset-password`, never around it.
+ */
+async function continueTo(supabase: ServerSupabase, origin: string, next: string) {
+  if (await mfaPending(supabase))
+    return NextResponse.redirect(new URL(`/mfa?next=${encodeURIComponent(next)}`, origin));
+  return NextResponse.redirect(new URL(next, origin));
 }
 
 /**

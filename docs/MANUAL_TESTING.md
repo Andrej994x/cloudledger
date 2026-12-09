@@ -254,6 +254,20 @@ Steps:
   `/reset-password` in the same browser. Opening it in another browser explains that the reset
   must be finished in the browser that asked for it. After the reset → "Your CloudLedger
   password was changed".
+- ☐ **Password reset with an authenticator (Phase 5 regression).** Register a new address,
+  verify it, create a workspace, set up the authenticator, sign out. `/forgot-password` → open
+  the newest reset email in the same browser → **Two-step verification** "Enter the code from
+  your authenticator app, then choose a new password" (not the reset form, not "expired").
+  Before entering the code, open `/reset-password`, `/app` and `/app/settings` in the address
+  bar → each returns to the code step. Enter a wrong code → refused. Enter the right code →
+  **Choose a new password** → set it → **Password updated** → Continue to CloudLedger opens the
+  dashboard. "Your CloudLedger password was changed" arrives. Sign out, sign in with the new
+  password → the code is asked for again; the old password is refused.
+- ☐ **Expired reset session.** Open a reset link (code verified if asked), then in a second
+  browser sign in to the same account and use Settings → Security → **Sign out everywhere**.
+  Back in the first browser submit a new password → "Your reset session has expired." →
+  **Request a new link** → the reset request form (`/forgot-password`, with the expired message),
+  not the dashboard or the code step.
 - ☐ **Reauthentication code.** Supabase Auth asks for the code only when the session is older
   than 24 hours, so keep a signed-in browser from the previous day (on a fresh session no code
   is sent; the automated test covers the code path). Settings → Account → change password →

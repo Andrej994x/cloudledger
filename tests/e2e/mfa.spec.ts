@@ -172,10 +172,11 @@ test("Settings → Security: add and remove an authenticator, sign out other ses
       .getByRole("alertdialog")
       .getByRole("button", { name: "Remove authenticator" })
       .click();
-    await expect(page.getByText("Authenticator removed")).toBeVisible({ timeout: 20_000 });
     // This session was last verified with the backup, so Supabase Auth lowered it to aal1:
-    // confirm with the remaining authenticator to continue.
-    await page.waitForURL(/\/mfa\?next=/);
+    // confirm with the remaining authenticator to continue. (The "Authenticator removed" toast
+    // can be gone before the redirect under load, so the removal is asserted on the list below
+    // and in Security activity.)
+    await page.waitForURL(/\/mfa\?next=/, { timeout: 20_000 });
     await enterAuthenticatorCode(page, user.totpSecret!);
     await page.waitForURL(/\/app\/settings\?tab=security/);
     await expect(factors.getByRole("listitem")).toHaveCount(1, { timeout: 20_000 });
