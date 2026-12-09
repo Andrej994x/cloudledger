@@ -35,13 +35,16 @@ export function SubmitButton({
   pending,
   idle,
   busy,
+  disabled = false,
 }: {
   pending: boolean;
   idle: string;
   busy: string;
+  /** Not yet possible (for example, the security check is still running). */
+  disabled?: boolean;
 }) {
   return (
-    <Button type="submit" disabled={pending} aria-busy={pending || undefined}>
+    <Button type="submit" disabled={pending || disabled} aria-busy={pending || undefined}>
       {pending && <Loader2 aria-hidden className="animate-spin" />}
       {pending ? busy : idle}
     </Button>

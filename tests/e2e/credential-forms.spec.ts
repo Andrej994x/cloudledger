@@ -62,16 +62,20 @@ async function holdScripts(page: Page) {
 test.describe("F-401: credential forms without JavaScript", () => {
   test.use({ javaScriptEnabled: false });
 
+  // Pages are rendered per request (nonce CSP), so the form is in the server HTML: every
+  // password field must be disabled and the form must post, never put fields in a URL.
   for (const [path, message] of [
     ["/login", "JavaScript is required to sign in."],
     ["/signup", "JavaScript is required to create an account."],
   ] as const) {
-    test(`${path} offers no password field and explains why`, async ({ page, context }) => {
+    test(`${path} is inert, posts and explains why`, async ({ page, context }) => {
       const urls = recordUrls(context);
       const res = await page.goto(path);
       // Chromium's script-disabled emulation does not render <noscript>; check the HTML.
       expect(await res!.text()).toContain(message);
-      await expect(page.locator('input[type="password"]')).toHaveCount(0);
+      await expectInert(page, ["email", "password"]);
+      const passwords = page.locator('input[type="password"]');
+      for (const field of await passwords.all()) await expect(field).toBeDisabled();
       expect(urls.filter((u) => SECRET_FIELDS.test(u))).toEqual([]);
     });
   }
@@ -133,6 +137,8 @@ test.describe("F-401: credential forms before hydration", () => {
 
     release();
     await expect(page.locator("#password")).toBeEnabled();
+    // Submitting waits for the CAPTCHA token (the button is disabled until then).
+    await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeEnabled();
     await page.locator("#email").fill("nobody@cloudledger.test");
     await page.locator("#password").fill("Inert_value_1A");
     await page.locator("#password").press("Enter");

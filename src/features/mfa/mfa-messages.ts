@@ -26,6 +26,9 @@ export function formatSetupKey(secret: string): string {
   );
 }
 
+export const MFA_THROTTLED =
+  "Too many incorrect codes. Code entry is paused for up to 15 minutes; then enter the newest code from your authenticator app.";
+
 /** Supabase Auth error → message; provider text is never shown. */
 export function mfaErrorMessage(error: { code?: string; status?: number } | null): string {
   if (!error) return OFFLINE;
@@ -51,7 +54,9 @@ export function mfaErrorMessage(error: { code?: string; status?: number } | null
     case "over_request_rate_limit":
       return TOO_MANY;
   }
-  if (error.status === 429) return TOO_MANY;
+  // 429 without over_request_rate_limit: the MFA Verification Attempt hook paused code entry for
+  // this account after repeated wrong codes (supabase/migrations/20261213000100_auth_hardening.sql).
+  if (error.status === 429) return MFA_THROTTLED;
   if (error.status && error.status >= 500)
     return "Verification is temporarily unavailable. Try again shortly.";
   return "The authenticator could not be verified. Try again.";

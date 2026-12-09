@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { isSupabaseConfigured, supabasePublicEnv } from "@/lib/env/public";
+import { sessionCookieOptions } from "@/lib/supabase/cookies";
 import type { Database } from "@/types/database";
 
 type CookieToSet = {
@@ -18,12 +19,18 @@ type CookieToSet = {
  * the refresh token, so a response without the new cookies would leave the browser holding a
  * spent token (O-02).
  */
-export async function updateSession(request: NextRequest): Promise<{
+export async function updateSession(
+  request: NextRequest,
+  requestHeaders: Headers = new Headers(request.headers),
+): Promise<{
   response: NextResponse;
   userId: string | null;
   withSession: <R extends NextResponse>(res: R) => R;
 }> {
-  let response = NextResponse.next({ request });
+  // `requestHeaders` carries extra headers for the render (the CSP nonce); refreshed cookies
+  // are copied into it so Server Components see the new session.
+  const forward = () => NextResponse.next({ request: { headers: requestHeaders } });
+  let response = forward();
   let refreshed: CookieToSet[] = [];
   let refreshHeaders: Record<string, string> = {};
   const withSession = <R extends NextResponse>(res: R): R => {
@@ -34,15 +41,19 @@ export async function updateSession(request: NextRequest): Promise<{
   if (!isSupabaseConfigured()) return { response, userId: null, withSession };
   const env = supabasePublicEnv();
   const supabase = createServerClient<Database>(env.supabaseUrl, env.supabasePublishableKey, {
+    cookieOptions: sessionCookieOptions(),
     cookies: {
       getAll() {
         return request.cookies.getAll();
       },
       setAll(cookiesToSet, headers) {
         for (const { name, value } of cookiesToSet) request.cookies.set(name, value);
+        const cookie = request.headers.get("cookie");
+        if (cookie === null) requestHeaders.delete("cookie");
+        else requestHeaders.set("cookie", cookie);
         refreshed = cookiesToSet;
         refreshHeaders = { ...(headers ?? {}) };
-        response = withSession(NextResponse.next({ request }));
+        response = withSession(forward());
       },
     },
   });

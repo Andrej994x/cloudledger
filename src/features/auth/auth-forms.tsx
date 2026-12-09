@@ -12,6 +12,7 @@ import { describedBy, FormField } from "@/components/shared/form-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { GoogleButton, LegalLink, OrDivider, PasswordInput } from "@/features/auth/auth-inputs";
+import { CAPTCHA_FAILED, useCaptcha } from "@/features/auth/captcha";
 import { EmailSentPanel, ResendButton, sendAuthEmail } from "@/features/auth/email-sent";
 import {
   CALLBACK_ERRORS,
@@ -42,6 +43,14 @@ import {
   type ResetPasswordValues,
   type SignupValues,
 } from "@/lib/validation/auth";
+
+/**
+ * The answer to every failed password sign-in: a wrong password, an unknown address, and an
+ * account whose password sign-in is paused after repeated failures (the Password Verification
+ * Attempt hook) all look the same, so the answer never reveals whether an account exists.
+ */
+export const INVALID_LOGIN =
+  "Email or password is incorrect. After repeated failed attempts, sign-in is paused for up to 15 minutes.";
 
 /**
  * Email/password authentication through Supabase Auth in the browser (the SSR client stores
@@ -124,22 +133,26 @@ export function LoginForm() {
   });
   const err = form.formState.errors;
   const [once, submitting] = useSingleFlight();
+  const captcha = useCaptcha("login");
 
   const onSubmit = once(async (v: LoginValues) => {
     setError(null);
     setUnverified(null);
     try {
       const db = createClient();
-      const { error: e } = await db.auth.signInWithPassword(v);
+      const { error: e } = await db.auth.signInWithPassword({ ...v, options: captcha.options });
+      captcha.reset();
       if (e) {
         if (e.code === "email_not_confirmed") setUnverified(v.email);
         else
           setError(
-            e.status === 429
-              ? TOO_MANY
-              : e.status && e.status >= 500
-                ? "Sign-in is temporarily unavailable. Try again shortly."
-                : "Email or password is incorrect.",
+            e.code === "captcha_failed"
+              ? CAPTCHA_FAILED
+              : e.status === 429
+                ? TOO_MANY
+                : e.status && e.status >= 500
+                  ? "Sign-in is temporarily unavailable. Try again shortly."
+                  : INVALID_LOGIN,
           );
         return;
       }
@@ -220,8 +233,10 @@ export function LoginForm() {
             Forgot password?
           </Link>
         </div>
+        {captcha.element}
         <SubmitButton
           pending={submitting || form.formState.isSubmitting}
+          disabled={!captcha.ready}
           idle="Sign in"
           busy="Signing in…"
         />
@@ -256,6 +271,7 @@ export function SignupForm() {
     name: ["password", "confirm", "fullName", "email"],
   });
   const [once, submitting] = useSingleFlight();
+  const captcha = useCaptcha("signup");
 
   const onSubmit = once(async (v: SignupValues) => {
     setError(null);
@@ -266,8 +282,10 @@ export function SignupForm() {
         options: {
           data: { full_name: v.fullName, terms_version: TERMS_VERSION },
           emailRedirectTo: callbackUrl(next, "signup"),
+          ...captcha.options,
         },
       });
+      captcha.reset();
       if (e) {
         // An existing address gets the same "check your email" answer (no enumeration).
         if (e.code === "user_already_exists" || e.code === "email_exists") setSentTo(v.email);
@@ -275,11 +293,13 @@ export function SignupForm() {
           setError(
             e.code === "weak_password"
               ? "Choose a stronger password that meets every requirement below."
-              : e.status === 429
-                ? TOO_MANY
-                : e.code === "signup_disabled"
-                  ? "New registrations are closed right now."
-                  : "The account could not be created. Try again.",
+              : e.code === "captcha_failed"
+                ? CAPTCHA_FAILED
+                : e.status === 429
+                  ? TOO_MANY
+                  : e.code === "signup_disabled"
+                    ? "New registrations are closed right now."
+                    : "The account could not be created. Try again.",
           );
         return;
       }
@@ -369,8 +389,10 @@ export function SignupForm() {
             </p>
           )}
         </div>
+        {captcha.element}
         <SubmitButton
           pending={submitting || form.formState.isSubmitting}
+          disabled={!captcha.ready}
           idle="Create account"
           busy="Creating account…"
         />
@@ -423,9 +445,11 @@ function EmailRequestForm({
     defaultValues: { email: "" },
   });
   const [once, submitting] = useSingleFlight();
+  const captcha = useCaptcha(kind === "signup" ? "resend" : "recovery");
   const onSubmit = once(async (v: EmailOnlyValues) => {
     setError(null);
-    const res = await sendAuthEmail(kind, v.email, next);
+    const res = await sendAuthEmail(kind, v.email, next, captcha.options);
+    captcha.reset();
     // Same answer whether or not the account exists; only rate limits and outages differ.
     if (res.ok) setSentTo(v.email);
     else setError(res.message);
@@ -462,8 +486,10 @@ function EmailRequestForm({
           {...form.register("email")}
         />
       </FormField>
+      {captcha.element}
       <SubmitButton
         pending={submitting || form.formState.isSubmitting}
+        disabled={!captcha.ready}
         idle={submitLabel}
         busy={busyLabel}
       />

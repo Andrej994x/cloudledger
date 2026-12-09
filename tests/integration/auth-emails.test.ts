@@ -13,6 +13,7 @@ import { MailpitTransport } from "@/lib/email";
 import type { Database } from "@/types/database";
 import { totpCode } from "../support/totp";
 import { createTestUser, rawDb, TEST_PASSWORD } from "./helpers";
+import { captcha } from "../support/captcha";
 
 /**
  * Branded emails, delivered for real (Phase 5): every flow below runs against the local Supabase
@@ -133,7 +134,7 @@ describe("Supabase Auth emails (branded templates, delivered to Mailpit)", () =>
     const { error } = await anonClient().auth.signUp({
       email,
       password: TEST_PASSWORD,
-      options: { emailRedirectTo: redirect },
+      options: { emailRedirectTo: redirect, ...captcha },
     });
     expect(error).toBeNull();
 
@@ -166,6 +167,7 @@ describe("Supabase Auth emails (branded templates, delivered to Mailpit)", () =>
     const redirect = `${APP}/auth/callback?next=%2Freset-password&flow=recovery`;
     const { error } = await anonClient().auth.resetPasswordForEmail(user.email, {
       redirectTo: redirect,
+      ...captcha,
     });
     expect(error).toBeNull();
 

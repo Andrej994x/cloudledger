@@ -11,6 +11,7 @@ let claims: { sub: string } | null = null;
 let rotate = true;
 
 vi.mock("@/lib/env/public", () => ({
+  appUrl: () => "http://localhost:3000",
   isSupabaseConfigured: () => true,
   supabasePublicEnv: () => ({ supabaseUrl: "http://127.0.0.1:54321", supabasePublishableKey: "k" }),
 }));

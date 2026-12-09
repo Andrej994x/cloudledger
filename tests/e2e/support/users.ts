@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { totpCode } from "../../support/totp";
 import "./env";
+import { captcha } from "../../support/captcha";
 
 /**
  * Test users for the authenticated E2E flows. They are created through the LOCAL Supabase
@@ -32,7 +33,11 @@ export async function enrollAuthenticator(email: string, password: string): Prom
   const client = createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-  const { error: signInError } = await client.auth.signInWithPassword({ email, password });
+  const { error: signInError } = await client.auth.signInWithPassword({
+    email,
+    password,
+    options: captcha,
+  });
   if (signInError) throw signInError;
   const { data, error } = await client.auth.mfa.enroll({
     factorType: "totp",
@@ -76,6 +81,7 @@ export async function createUserWithOrganization(
   const { error: signInError } = await client.auth.signInWithPassword({
     email: user.email,
     password: user.password,
+    options: captcha,
   });
   if (signInError) throw signInError;
   const { data: organizationId, error } = await client.rpc("create_organization", {

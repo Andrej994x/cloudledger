@@ -15,6 +15,8 @@ vi.mock("@/lib/env/public", () => ({
   appUrl: () => "http://localhost:3000",
   googleLoginEnabled: () => flags.google,
   microsoftLoginEnabled: () => false,
+  // No CAPTCHA configured: these tests are about the provider buttons.
+  turnstileSiteKey: () => null,
 }));
 vi.mock("@/lib/supabase/client", () => ({
   createClient: () => ({ auth: { signInWithOAuth, signInWithPassword: vi.fn() } }),

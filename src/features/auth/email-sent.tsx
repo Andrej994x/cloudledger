@@ -4,6 +4,7 @@ import { Loader2, MailCheck, RotateCw } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { CAPTCHA_FAILED, useCaptcha } from "@/features/auth/captcha";
 import { callbackUrl, RESEND_COOLDOWN_SECONDS, retryAfterSeconds } from "@/features/auth/oauth";
 import { createClient } from "@/lib/supabase/client";
 
@@ -18,6 +19,7 @@ export async function sendAuthEmail(
   kind: EmailKind,
   email: string,
   next: string,
+  captcha: { captchaToken?: string } = {},
 ): Promise<{ ok: true } | { ok: false; retryAfter?: number; message: string }> {
   try {
     const auth = createClient().auth;
@@ -26,12 +28,14 @@ export async function sendAuthEmail(
         ? await auth.resend({
             type: "signup",
             email,
-            options: { emailRedirectTo: callbackUrl(next, "signup") },
+            options: { emailRedirectTo: callbackUrl(next, "signup"), ...captcha },
           })
         : await auth.resetPasswordForEmail(email, {
             redirectTo: callbackUrl("/reset-password", "recovery"),
+            ...captcha,
           });
     if (!error) return { ok: true };
+    if (error.code === "captcha_failed") return { ok: false, message: CAPTCHA_FAILED };
     if (error.status === 429) {
       const retryAfter = retryAfterSeconds(error.message);
       return {
@@ -67,6 +71,7 @@ export function ResendButton({
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const busy = useRef(false);
+  const captcha = useCaptcha("resend");
 
   useEffect(() => {
     if (remaining <= 0) return;
@@ -75,11 +80,12 @@ export function ResendButton({
   }, [remaining]);
 
   const resend = async () => {
-    if (busy.current || remaining > 0) return;
+    if (busy.current || remaining > 0 || !captcha.ready) return;
     busy.current = true;
     setPending(true);
     setStatus(null);
-    const res = await sendAuthEmail(kind, email, next);
+    const res = await sendAuthEmail(kind, email, next, captcha.options);
+    captcha.reset();
     busy.current = false;
     setPending(false);
     if (res.ok) {
@@ -98,7 +104,7 @@ export function ResendButton({
         variant="outline"
         className="h-11 w-full"
         onClick={resend}
-        disabled={pending || remaining > 0}
+        disabled={pending || remaining > 0 || !captcha.ready}
         aria-describedby={status ? "resend-status" : undefined}
       >
         {pending ? (
@@ -108,6 +114,7 @@ export function ResendButton({
         )}
         {pending ? "Sending…" : remaining > 0 ? `${label} in ${remaining}s` : label}
       </Button>
+      {captcha.element}
       {status && (
         <p
           id="resend-status"

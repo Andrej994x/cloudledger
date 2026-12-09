@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { describe, expect, it } from "vitest";
 import type { Database } from "@/types/database";
 import { admin, createTestUser, rawDb, TEST_PASSWORD, type TestUser } from "./helpers";
+import { captcha } from "../support/captcha";
 
 /**
  * Account security review (Phase 3), against the real local Auth, Data API, Storage and Postgres:
@@ -142,6 +143,7 @@ describe("disconnecting Google", () => {
     const signIn = await again.auth.signInWithPassword({
       email: user.email,
       password: TEST_PASSWORD,
+      options: captcha,
     });
     expect(signIn.error).toBeNull();
   });

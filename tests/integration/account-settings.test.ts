@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { newAvatarPath } from "@/lib/account/avatar";
 import { addMember, admin, anon, createOrg, createTestUser, TEST_PASSWORD } from "./helpers";
+import { captcha } from "../support/captcha";
 
 /**
  * Account & profile settings against the local Supabase stack (Auth, Storage, Postgres):
@@ -115,6 +116,7 @@ describe("password and sign-in methods", () => {
     const signIn = await anon().auth.signInWithPassword({
       email: u.email,
       password: TEST_ONLY_NEW_PASSWORD,
+      options: captcha,
     });
     expect(signIn.error).toBeNull();
   });
@@ -176,8 +178,14 @@ describe("account deletion", () => {
     expect((await db.from("profiles").select("id").eq("id", u.id)).data).toHaveLength(0);
     // Sign-in and refresh no longer work.
     expect(
-      (await anon().auth.signInWithPassword({ email: u.email, password: TEST_PASSWORD })).error,
-    ).not.toBeNull();
+      (
+        await anon().auth.signInWithPassword({
+          email: u.email,
+          password: TEST_PASSWORD,
+          options: captcha,
+        })
+      ).error?.code,
+    ).toBe("invalid_credentials");
     expect(
       (await anon().auth.refreshSession({ refresh_token: refreshToken })).error,
     ).not.toBeNull();

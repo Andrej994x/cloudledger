@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createHash, randomUUID } from "node:crypto";
 import postgres from "postgres";
 import type { Database } from "@/types/database";
+import { captcha } from "../support/captcha";
 import { totpCode } from "../support/totp";
 
 export type Db = SupabaseClient<Database>;
@@ -119,6 +120,7 @@ export async function signInAal1(user: { email: string }): Promise<Db> {
   const { error } = await client.auth.signInWithPassword({
     email: user.email,
     password: TEST_PASSWORD,
+    options: captcha,
   });
   if (error) throw error;
   return client;
@@ -145,6 +147,7 @@ export async function createTestUser(
   const { error: signInError } = await client.auth.signInWithPassword({
     email,
     password: TEST_PASSWORD,
+    options: captcha,
   });
   if (signInError) throw signInError;
   const totp = opts.mfa === false ? null : await enrollTotp(client);

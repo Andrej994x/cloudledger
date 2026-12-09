@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { GoogleIcon, PasswordInput } from "@/features/auth/auth-inputs";
+import { CAPTCHA_FAILED, useCaptcha } from "@/features/auth/captcha";
 import { FormError, OFFLINE, TOO_MANY, useSingleFlight } from "@/features/auth/form-kit";
 import { isRecentlyAuthenticated, REAUTH_WINDOW_SECONDS } from "@/lib/account/reauth";
 import { useQueryParam } from "@/lib/data/use-query-param";
@@ -142,6 +143,8 @@ function DeleteForm({
   const [error, setError] = useState<string | null>(null);
   const [needsReauth, setNeedsReauth] = useState(false);
   const [once, pending] = useSingleFlight();
+  // The password is confirmed by signing in again, which Supabase Auth protects with CAPTCHA.
+  const captcha = useCaptcha("reauthenticate");
   // With two-step verification the authenticator code (step-up) confirms the deletion; a
   // password sign-in here would replace the verified session with an unverified one.
   const useAuthenticator = account.mfaRequired;
@@ -167,9 +170,12 @@ function DeleteForm({
         const { error: e } = await createClient().auth.signInWithPassword({
           email: account.email,
           password: v.password,
+          options: captcha.options,
         });
+        captcha.reset();
         if (e) {
-          if (e.status === 429) setError(TOO_MANY);
+          if (e.code === "captcha_failed") setError(CAPTCHA_FAILED);
+          else if (e.status === 429) setError(TOO_MANY);
           else form.setError("password", { message: "That password is not correct" });
           return;
         }
@@ -242,6 +248,7 @@ function DeleteForm({
         )
       ) : null}
 
+      {usePassword && captcha.element}
       <FormField
         label={`Type ${account.email} to confirm`}
         htmlFor="delete-confirm"
@@ -260,7 +267,11 @@ function DeleteForm({
         <Button
           type="submit"
           variant="destructive"
-          disabled={pending || (!usePassword && !useAuthenticator && !fresh)}
+          disabled={
+            pending ||
+            (usePassword && !captcha.ready) ||
+            (!usePassword && !useAuthenticator && !fresh)
+          }
           aria-busy={pending || undefined}
         >
           {pending && <Loader2 aria-hidden className="animate-spin" />}

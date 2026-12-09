@@ -57,11 +57,20 @@ do yet, so nothing is mistaken for a feature.
 
 ## Security
 
-- No Content-Security-Policy header yet (needs nonce support for Next.js inline scripts).
+- **Authentication hardening (Phase 6, [AUTH_HARDENING.md](./AUTH_HARDENING.md)).** In
+  production, leaked-password protection and session time-box/inactivity need the Supabase Pro
+  plan and per-account password/code throttling (Auth Hooks) the Team plan; CAPTCHA needs a
+  Cloudflare Turnstile widget (free) configured in Supabase. Supabase Auth reveals an existing
+  address when a second reset or resend request arrives within 60 s (`429`), and answers
+  unknown addresses slightly faster at sign-in; CAPTCHA limits both. An attacker can keep one
+  account's password sign-in paused (10 wrong passwords per 15 minutes, each with a solved
+  CAPTCHA); reset and Google sign-in keep working. CAPTCHA refusals are logged only by Supabase
+  Auth. Session cookies are not `HttpOnly` (`@supabase/ssr` design); CSP is the mitigation.
+  Every page is rendered per request because of the nonce CSP.
 - **Two-step verification (Supabase Auth limits).** A TOTP code can be verified more than once
   within its 30–60 s window; removing an authenticator needs a verified session but not a
   recent code (CloudLedger asks for one in the UI, and Supabase Auth emails the user); other
-  sessions can be signed out only all together, not one by one; there is no new-device
+  sessions can be signed out one by one (Phase 6) or all together; there is no new-device
   sign-in email; Supabase recovery codes are experimental and not used (recovery: a second
   authenticator, or an operator-assisted reset after identity verification). Details in
   [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md).
@@ -83,8 +92,8 @@ do yet, so nothing is mistaken for a feature.
   end to end locally. See [GOOGLE_SIGN_IN.md](./GOOGLE_SIGN_IN.md#verification-status).
 - **Terms of Service and Privacy Policy are drafts** pending legal approval; consent is recorded
   but existing users are not asked to re-accept a new version. See [LEGAL_REVIEW.md](./LEGAL_REVIEW.md).
-- Email templates are Supabase defaults (branded templates are a later phase); CAPTCHA is not
-  enabled on sign-up or password reset.
+- Emailed one-time links can be consumed by link scanners that open them first
+  ([EMAIL.md](./EMAIL.md#known-limitations)).
 - No external penetration test or certification.
 
 ## Quality

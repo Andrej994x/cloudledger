@@ -1037,6 +1037,9 @@ isOneToOne: false
 "revoke_connection_access":
 { Args: { "p_connection_id": string }; Returns: undefined
                            },
+"revoke_my_session":
+{ Args: { "p_session_id": string }; Returns: boolean
+                           },
 "rotate_connection_credential":
 { Args: { "p_auth_tag": string,"p_ciphertext": string,"p_connection_id": string,"p_expected_revision": number,"p_iv": string,"p_key_version": number }; Returns: boolean
                            },

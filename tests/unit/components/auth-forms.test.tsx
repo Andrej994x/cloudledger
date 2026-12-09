@@ -24,6 +24,20 @@ vi.mock("@/lib/env/public", () => ({
   googleLoginEnabled: () => false,
   microsoftLoginEnabled: () => false,
 }));
+// Cloudflare Turnstile (src/features/auth/captcha.tsx): a fake that hands out one token and
+// records resets, so the tests can check every protected request carries it.
+const captchaState = { ready: true };
+const captchaReset = vi.fn();
+vi.mock("@/features/auth/captcha", () => ({
+  CAPTCHA_FAILED: "The security check did not pass. Wait for it to finish, then try again.",
+  useCaptcha: () => ({
+    required: true,
+    ready: captchaState.ready,
+    options: captchaState.ready ? { captchaToken: "TEST_ONLY_captcha_token" } : {},
+    reset: captchaReset,
+    element: null,
+  }),
+}));
 vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth: { ...auth, mfa } }) }));
 vi.mock("next/navigation", () => ({
   useRouter: () => router,
@@ -47,6 +61,8 @@ const blur = (label: RegExp | string) =>
   fireEvent.blur(screen.getByLabelText(label, { selector: "input" }));
 
 beforeEach(() => {
+  captchaState.ready = true;
+  captchaReset.mockReset();
   search.value = "";
   for (const fn of Object.values(auth)) fn.mockReset();
   mfa.getAuthenticatorAssuranceLevel
@@ -141,6 +157,7 @@ describe("sign-up", () => {
       options: {
         data: { full_name: "Ana Jovanovic", terms_version: "2026-12-09" },
         emailRedirectTo: "http://localhost:3000/auth/callback?next=%2Finvite%2Ftok123&flow=signup",
+        captchaToken: "TEST_ONLY_captcha_token",
       },
     });
     await act(async () => resolve({ data: { user: {}, session: null }, error: null }));
@@ -207,6 +224,7 @@ describe("sign-in", () => {
       email: "ana@example.com",
       options: {
         emailRedirectTo: "http://localhost:3000/auth/callback?next=%2Finvite%2Ftok123&flow=signup",
+        captchaToken: "TEST_ONLY_captcha_token",
       },
     });
     expect(router.replace).not.toHaveBeenCalled();
@@ -272,6 +290,7 @@ describe("password recovery", () => {
     expect(await screen.findByText(/If an account exists for/)).toBeVisible();
     expect(auth.resetPasswordForEmail).toHaveBeenCalledExactlyOnceWith("nobody@example.com", {
       redirectTo: "http://localhost:3000/auth/callback?next=%2Freset-password&flow=recovery",
+      captchaToken: "TEST_ONLY_captcha_token",
     });
   });
 
@@ -414,5 +433,93 @@ describe("verification resend", () => {
     expect(auth.resend).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("status")).toHaveTextContent("A new email is on its way.");
     expect(button).toHaveTextContent("Resend email in 60s");
+  });
+});
+
+describe("CAPTCHA (Cloudflare Turnstile, verified by Supabase Auth)", () => {
+  const fillLogin = () => {
+    type("Email address", "ana@example.com");
+    type("Password", "whatever");
+  };
+
+  it("sends the token with every protected request and takes a fresh one afterwards", async () => {
+    auth.signInWithPassword.mockResolvedValue({ data: {}, error: null });
+    render(<LoginForm />);
+    fillLogin();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/app"));
+    expect(auth.signInWithPassword).toHaveBeenCalledExactlyOnceWith({
+      email: "ana@example.com",
+      password: "whatever",
+      options: { captchaToken: "TEST_ONLY_captcha_token" },
+    });
+    // Tokens are single-use.
+    expect(captchaReset).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the submit buttons disabled until the security check has a token", () => {
+    captchaState.ready = false;
+    const { unmount } = render(<LoginForm />);
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeDisabled();
+    unmount();
+    const signup = render(<SignupForm />);
+    expect(screen.getByRole("button", { name: "Create account" })).toBeDisabled();
+    signup.unmount();
+    const forgot = render(<ForgotPasswordForm />);
+    expect(screen.getByRole("button", { name: "Send reset link" })).toBeDisabled();
+    forgot.unmount();
+    render(<ResendButton kind="recovery" email="ana@example.com" next="/" initialCooldown={0} />);
+    expect(screen.getByRole("button", { name: /Resend email/ })).toBeDisabled();
+  });
+
+  it("explains a refused security check without provider text and allows another try", async () => {
+    auth.signInWithPassword.mockResolvedValue({
+      data: {},
+      error: {
+        code: "captcha_failed",
+        status: 400,
+        message: "captcha protection: request disallowed (TEST_ONLY_provider_text)",
+      },
+    });
+    render(<LoginForm />);
+    fillLogin();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The security check did not pass.");
+    expect(alert).not.toHaveTextContent(/TEST_ONLY_provider_text/);
+    expect(captchaReset).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a paused account exactly like a wrong password (no account enumeration)", async () => {
+    // The Password Verification Attempt hook refuses with Supabase Auth's own wording.
+    const refusal = {
+      code: "invalid_credentials",
+      status: 400,
+      message: "Invalid login credentials",
+    };
+    auth.signInWithPassword.mockResolvedValue({ data: {}, error: refusal });
+    const first = render(<LoginForm />);
+    fillLogin();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    const wrong = (await screen.findByRole("alert")).textContent;
+    first.unmount();
+    render(<LoginForm />);
+    type("Email address", "nobody@example.com");
+    type("Password", "whatever");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(wrong);
+    expect(wrong).toMatch(/paused for up to 15 minutes/);
+  });
+
+  it("sends the token with reset and resend requests", async () => {
+    auth.resetPasswordForEmail.mockResolvedValue({ data: {}, error: null });
+    render(<ForgotPasswordForm />);
+    type("Email address", "ana@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Send reset link" }));
+    await screen.findByText(/If an account exists for/);
+    expect(auth.resetPasswordForEmail.mock.calls[0]![1]).toMatchObject({
+      captchaToken: "TEST_ONLY_captcha_token",
+    });
+    expect(captchaReset).toHaveBeenCalled();
   });
 });

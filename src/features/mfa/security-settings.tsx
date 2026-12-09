@@ -260,7 +260,30 @@ function SessionsCard() {
   });
   const router = useRouter();
   const [busy, setBusy] = useState<"others" | "global" | null>(null);
+  const [revoking, setRevoking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Ends one other session (Supabase Auth itself can only end this, all other or all sessions):
+  // the database deletes the session, so it can no longer be refreshed or read any data.
+  const revoke = async (session: SessionRow) => {
+    setError(null);
+    setRevoking(session.id);
+    try {
+      const { data, error: e } = await createClient().rpc("revoke_my_session", {
+        p_session_id: session.id,
+      });
+      if (e) {
+        setError("The session could not be signed out. Try again.");
+        return;
+      }
+      toast.success(data ? "Session signed out" : "That session had already ended");
+      await sessions.refetch();
+    } catch {
+      setError("The session could not be signed out. Try again.");
+    } finally {
+      setRevoking(null);
+    }
+  };
 
   const signOut = async (scope: "others" | "global") => {
     setError(null);
@@ -322,6 +345,18 @@ function SessionsCard() {
                     {s.ip ? ` · ${s.ip}` : ""}
                   </p>
                 </div>
+                {!s.is_current && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy !== null || revoking !== null}
+                    aria-label={`Sign out ${describeUserAgent(s.user_agent)}, signed in ${formatShortDate(s.created_at)}`}
+                    onClick={() => void revoke(s)}
+                  >
+                    {revoking === s.id ? "Signing out…" : "Sign out"}
+                  </Button>
+                )}
               </li>
             ))}
           </ul>
@@ -331,7 +366,7 @@ function SessionsCard() {
           <Button
             type="button"
             variant="outline"
-            disabled={busy !== null || others === 0}
+            disabled={busy !== null || revoking !== null || others === 0}
             onClick={() => void signOut("others")}
           >
             <LogOut aria-hidden />
@@ -340,7 +375,7 @@ function SessionsCard() {
           <Button
             type="button"
             variant="ghost"
-            disabled={busy !== null}
+            disabled={busy !== null || revoking !== null}
             onClick={() => void signOut("global")}
           >
             {busy === "global" ? "Signing out…" : "Sign out everywhere"}
@@ -366,7 +401,7 @@ function ActivityCard() {
         <div>
           <CardTitle>Recent security activity</CardTitle>
           <CardDescription>
-            Sign-ins and changes to how you sign in, from the last 90 days.
+            Sign-ins, failed attempts and changes to how you sign in, from the last 90 days.
           </CardDescription>
         </div>
       </CardHeader>

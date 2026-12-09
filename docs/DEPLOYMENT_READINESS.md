@@ -56,8 +56,11 @@ a checklist, not a deployment guide for a specific host.
 
 ### Security hardening
 
-- ☐ Content-Security-Policy with nonces.
-- ☐ MFA for owners and administrators.
+- ☑ Content-Security-Policy with nonces (Phase 6; derived from `NEXT_PUBLIC_SUPABASE_URL`, so a
+  custom Supabase domain is picked up automatically).
+- ☑ MFA for every role with access to real data (Phase 4).
+- ☐ Authentication hardening configured on the hosted project (Phase 6): see
+  [Authentication hardening in production](#authentication-hardening-in-production).
 - ☐ Separate Supabase keys for the web server and the worker, if the platform supports it.
 - ☐ Log shipping with redaction (the application never logs secrets; keep it that way at the
   platform level — no request body logging).
@@ -76,6 +79,59 @@ a checklist, not a deployment guide for a specific host.
   ([test plan](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan)).
 - ☐ Status of every requirement re-checked in
   [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).
+
+## Authentication hardening in production
+
+Phase 6 ([AUTH_HARDENING.md](./AUTH_HARDENING.md)). Everything is configured in
+`supabase/config.toml` for the local stack; the hosted project needs the same settings. Dashboard
+menu names can change; the Management API fields (`PATCH /v1/projects/{ref}/config/auth`) are
+given in brackets.
+
+### CAPTCHA (Cloudflare Turnstile)
+
+Free on every plan. Order matters: deploy the site key first, then switch on enforcement, or
+sign-ins fail until the new build is live.
+
+1. Cloudflare dashboard → **Turnstile** → **Add widget**: name `CloudLedger`; hostnames: the
+   production domain (and any staging domain); widget mode **Managed**; pre-clearance **No**.
+2. Copy the **site key** into the web host's environment as `NEXT_PUBLIC_TURNSTILE_SITE_KEY`
+   (public; read at build time, so rebuild and deploy).
+3. Copy the **secret key** into Supabase → Authentication → **Attack Protection** → enable
+   **CAPTCHA protection**, provider **Turnstile by Cloudflare**, paste the secret, save
+   [`security_captcha_enabled: true`, `security_captcha_provider: "turnstile"`,
+   `security_captcha_secret`]. Store the secret only there (and in the secret manager); the app
+   never needs it.
+4. Check: sign in through the app works; `POST /auth/v1/token?grant_type=password` without
+   `gotrue_meta_security.captcha_token` answers `400 captcha_failed`.
+
+Never use Cloudflare's test keys (`1x00000000000000000000AA` /
+`1x0000000000000000000000000000000AA`) in production: they accept any token.
+
+### Supabase Auth settings
+
+| Setting                               | Value                                                                                                                            | Plan | Management API                                                                                                       |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---- | -------------------------------------------------------------------------------------------------------------------- |
+| Password verification attempt hook    | Postgres function `private.password_verification_attempt` (Authentication → Hooks)                                               | Team | `hook_password_verification_attempt_enabled`, `…_uri: pg-functions://postgres/private/password_verification_attempt` |
+| MFA verification attempt hook         | Postgres function `private.mfa_verification_attempt`                                                                             | Team | `hook_mfa_verification_attempt_enabled`, `…_uri: pg-functions://postgres/private/mfa_verification_attempt`           |
+| Prevent use of leaked passwords       | On (Attack Protection)                                                                                                           | Pro  | `password_hibp_enabled: true`                                                                                        |
+| Session time-box / inactivity timeout | 7 days / 12 hours (Authentication → Sessions)                                                                                    | Pro  | `sessions_timebox: 604800`, `sessions_inactivity_timeout: 43200`                                                     |
+| Rate limits                           | Sign-ins/sign-ups 30 per 5 min per IP; token verifications 30; email sent per hour as SMTP allows (Authentication → Rate Limits) | All  | `rate_limit_otp`, `rate_limit_verify`, `rate_limit_email_sent`, …                                                    |
+| Email `max_frequency`                 | 60 s                                                                                                                             | All  | `smtp_max_frequency: 60`                                                                                             |
+| Password requirements                 | 10 characters, lower + upper + digits                                                                                            | All  | `password_min_length: 10`, `password_required_characters`                                                            |
+
+The migration `20261213000100_auth_hardening.sql` already grants the hook functions to
+`supabase_auth_admin` only; apply it before enabling the hooks. On a plan without hooks the
+hooks stay off: CAPTCHA and the per-IP limits still apply, the per-account pause does not
+(Free-plan compatibility verified, see
+[AUTH_HARDENING.md](./AUTH_HARDENING.md#supabase-free-compatibility-verified-2026-12-09)).
+
+### Operations
+
+- Watch Supabase Auth logs for `captcha_failed` and `429` spikes (log drain on Pro, or the
+  dashboard's Logs → Auth), and query `private.security_events` for `password_throttled`,
+  `mfa_throttled` and `rate_limited` (operator SQL; the table is not exposed to the Data API).
+- HSTS is sent with `includeSubDomains` and without `preload`; submitting the domain to the
+  preload list is an owner decision once every subdomain serves HTTPS.
 
 ## Account settings in production
 
