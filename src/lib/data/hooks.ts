@@ -10,6 +10,7 @@ import {
 import { useCallback, useMemo } from "react";
 import { toast } from "sonner";
 import type { Client } from "@/lib/domain/types";
+import { StepUpCancelledError, withStepUp } from "@/lib/mfa/step-up";
 import type { EstateRepository } from "./repository";
 import { DemoActionUnavailableError } from "./repository";
 import { useScope } from "./scope-context";
@@ -52,7 +53,8 @@ export function useRepoMutation<TInput, TResult = unknown>(
   const ns = useWorkspaceKey();
   const qc = useQueryClient();
   return useMutation<TResult, Error, TInput>({
-    mutationFn: (input) => fn(repo, input),
+    // Sensitive changes may need a fresh authenticator code (step-up); ask once and retry.
+    mutationFn: (input) => withStepUp(() => fn(repo, input)),
     onSuccess: async (result, input) => {
       if (opts.success)
         toast.success(
@@ -64,7 +66,9 @@ export function useRepoMutation<TInput, TResult = unknown>(
       opts.onSuccess?.(result, input);
     },
     onError: (error) => {
-      if (error instanceof DemoActionUnavailableError) {
+      if (error instanceof StepUpCancelledError) {
+        toast.info("Not changed", { description: error.message });
+      } else if (error instanceof DemoActionUnavailableError) {
         toast.info("Not available in the public demo", { description: error.message });
       } else {
         toast.error("Action failed", { description: error.message });

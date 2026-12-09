@@ -38,8 +38,20 @@ vi.mock("next/navigation", () => ({
     throw new Error(`redirect ${url}`);
   },
 }));
+// The signed-in user's verified token: aal2 with an authenticator code from 30 seconds ago
+// unless a test changes it (step-up, migration 20261212000100).
+const claims: { value: Record<string, unknown> } = { value: {} };
+const freshClaims = () => ({
+  sub: "00000000-0000-4000-8000-0000000000aa",
+  aal: "aal2",
+  amr: [{ method: "totp", timestamp: Math.floor(Date.now() / 1000) - 30 }],
+});
 vi.mock("@/lib/supabase/server", () => ({
-  createClient: async () => ({ rpc: userRpc, from: userFrom }),
+  createClient: async () => ({
+    rpc: userRpc,
+    from: userFrom,
+    auth: { getClaims: async () => ({ data: { claims: claims.value }, error: null }) },
+  }),
   getAuthenticatedUser: async () => ({ id: "00000000-0000-4000-8000-0000000000aa" }),
 }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient }));
@@ -88,6 +100,7 @@ function scriptUserRpc(results: Record<string, Result>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  claims.value = freshClaims();
   userFrom.mockImplementation(() =>
     chain(
       ok({
@@ -218,6 +231,60 @@ describe("connection actions report the actual outcome (F-254)", () => {
     scriptUserRpc({ revoke_connection_access: ok() });
     expect(await revokeConnectionCredential(CONN)).toEqual({ ok: true });
     expect(createAdminClient).not.toHaveBeenCalled();
+  });
+});
+
+describe("connection actions need a recent authenticator code (step-up)", () => {
+  const stale = () => ({
+    sub: "00000000-0000-4000-8000-0000000000aa",
+    aal: "aal2",
+    amr: [{ method: "totp", timestamp: Math.floor(Date.now() / 1000) - 3600 }],
+  });
+
+  it("connect asks for a code before contacting Azure or the database", async () => {
+    const { connectServicePrincipal } = await import("@/server/connection-actions");
+    scriptUserRpc({ check_rate_limit: ok(true), can_create_connection: ok(true) });
+    for (const value of [
+      stale(),
+      { ...freshClaims(), aal: "aal1" },
+      { ...freshClaims(), amr: [{ method: "password", timestamp: Math.floor(Date.now() / 1000) }] },
+    ]) {
+      claims.value = value;
+      expect(await connectServicePrincipal(spInput)).toMatchObject({ ok: false, stepUp: true });
+    }
+    expect(checkAzureAccess).not.toHaveBeenCalled();
+    expect(userRpc).not.toHaveBeenCalled();
+  });
+
+  it("replacing a secret asks for a code before validating it with Azure", async () => {
+    const { replaceConnectionSecret } = await import("@/server/connection-actions");
+    claims.value = stale();
+    expect(
+      await replaceConnectionSecret({ connectionId: CONN, clientSecret: "TEST_ONLY_x" }),
+    ).toMatchObject({ ok: false, stepUp: true });
+    expect(checkAzureAccess).not.toHaveBeenCalled();
+  });
+
+  it("passes the database's step-up refusal on, whatever the client-side claims said", async () => {
+    const { connectServicePrincipal, revokeConnectionCredential, replaceConnectionSecret } =
+      await import("@/server/connection-actions");
+    const refused: Result = {
+      data: null,
+      error: { code: "42501", message: "mfa_step_up_required" },
+    };
+    scriptUserRpc({
+      check_rate_limit: ok(true),
+      can_create_connection: ok(true),
+      can_manage_connection: ok(true),
+      create_service_principal_connection: refused,
+      replace_connection_credential: refused,
+      revoke_connection_access: refused,
+    });
+    expect(await connectServicePrincipal(spInput)).toMatchObject({ ok: false, stepUp: true });
+    expect(
+      await replaceConnectionSecret({ connectionId: CONN, clientSecret: "TEST_ONLY_x" }),
+    ).toMatchObject({ ok: false, stepUp: true });
+    expect(await revokeConnectionCredential(CONN)).toMatchObject({ ok: false, stepUp: true });
   });
 });
 

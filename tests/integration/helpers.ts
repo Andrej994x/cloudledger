@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createHash, randomUUID } from "node:crypto";
 import postgres from "postgres";
 import type { Database } from "@/types/database";
+import { totpCode } from "../support/totp";
 
 export type Db = SupabaseClient<Database>;
 
@@ -82,10 +83,56 @@ export const TEST_PASSWORD = "TEST_ONLY_Passw0rd!x";
 export interface TestUser {
   id: string;
   email: string;
+  /** Signed in with the password and, unless created with `{ mfa: false }`, a TOTP code (aal2). */
   client: Db;
+  /** The user's authenticator (TOTP factor); null for `{ mfa: false }` users. */
+  totp: { factorId: string; secret: string } | null;
 }
 
-export async function createTestUser(label: string): Promise<TestUser> {
+/**
+ * Enrolls a TOTP factor for a signed-in client and verifies it, as a user does with an
+ * authenticator app: the client then holds an aal2 session.
+ */
+export async function enrollTotp(client: Db, friendlyName = "Test authenticator") {
+  const { data, error } = await client.auth.mfa.enroll({ factorType: "totp", friendlyName });
+  if (error || !data) throw error ?? new Error("enroll failed");
+  const totp = { factorId: data.id, secret: data.totp.secret };
+  await verifyTotp(client, totp);
+  return totp;
+}
+
+/**
+ * Verifies a fresh code (challenge + verify): an aal2 session with a new `totp` timestamp,
+ * which is what step-up authentication asks for.
+ */
+export async function verifyTotp(client: Db, totp: { factorId: string; secret: string }) {
+  const { error } = await client.auth.mfa.challengeAndVerify({
+    factorId: totp.factorId,
+    code: totpCode(totp.secret),
+  });
+  if (error) throw error;
+}
+
+/** A second, password-only session (aal1) of an existing user. */
+export async function signInAal1(user: { email: string }): Promise<Db> {
+  const client = createClient<Database>(url(), publishableKey(), noSession);
+  const { error } = await client.auth.signInWithPassword({
+    email: user.email,
+    password: TEST_PASSWORD,
+  });
+  if (error) throw error;
+  return client;
+}
+
+/**
+ * A confirmed user signed in with the password. Members of organizations with real data must
+ * use two-step verification (migration 20261212000100), so by default the user also sets up a
+ * TOTP authenticator and verifies it; `{ mfa: false }` keeps a password-only (aal1) session.
+ */
+export async function createTestUser(
+  label: string,
+  opts: { mfa?: boolean } = {},
+): Promise<TestUser> {
   const email = `${label}-${randomUUID().slice(0, 8)}@cloudledger.test`;
   const { data, error } = await admin().auth.admin.createUser({
     email,
@@ -100,7 +147,8 @@ export async function createTestUser(label: string): Promise<TestUser> {
     password: TEST_PASSWORD,
   });
   if (signInError) throw signInError;
-  return { id: data.user.id, email, client };
+  const totp = opts.mfa === false ? null : await enrollTotp(client);
+  return { id: data.user.id, email, client, totp };
 }
 
 export async function createOrg(owner: TestUser, name: string, isDemo = false): Promise<string> {

@@ -4,6 +4,7 @@ import { appUrl } from "@/lib/env/public";
 import { serverEnv } from "@/lib/env/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient, getAuthenticatedUser } from "@/lib/supabase/server";
+import { hasAal2, mfaPath } from "@/server/mfa";
 import {
   CONSENT_COOKIE,
   consentCookieOptions,
@@ -41,6 +42,9 @@ export async function GET(request: NextRequest) {
   const supabase = await createClient();
   const user = await getAuthenticatedUser(supabase);
   if (!user || user.id !== saved.userId) return to("/login?next=/app/connections");
+  // The secret-key calls below act for this user: require the same aal2 session that RLS
+  // requires for the organization's data (the transaction is lost; the user starts again).
+  if (!(await hasAal2(supabase))) return to(mfaPath("/app/connections/new"));
 
   const admin = createAdminClient();
   const stateHash = sha256Hex(saved.state);

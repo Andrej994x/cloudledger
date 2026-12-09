@@ -82,6 +82,13 @@ client bundle fails the build. An ESLint rule additionally forbids shared UI com
   credentials, invitation emails, demo-workspace seeding). Server Actions re-check the user's
   permission through the database (`can_manage_connection`, `has_permission`) before using the
   admin client.
+- **Assurance level** (Phase 4): every request carries the session's `aal` and `amr` in the
+  JWT. The database permission helpers require `aal2` for real organizations
+  (`private.mfa_satisfied`) and a TOTP verification within 10 minutes for sensitive changes
+  (`private.require_recent_mfa`); Server Actions check the same before Azure or secret-key
+  work. The browser turns `mfa_required` into a redirect to `/mfa` and
+  `mfa_step_up_required` into the "Confirm it's you" dialog, then retries once. See
+  [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md).
 - **Synchronization**: the UI calls `request_sync` (permission `sync.trigger`); the worker
   claims the job with `claim_sync_job` (`FOR UPDATE SKIP LOCKED`) and runs it. See
   [SYNCHRONIZATION.md](./SYNCHRONIZATION.md).

@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { AVATAR_BUCKET } from "@/lib/account/avatar";
 import { isRecentlyAuthenticated } from "@/lib/account/reauth";
 import { createClient } from "@/lib/supabase/server";
+import { getMfaStatus, hasRecentMfa, isStepUpError, STEP_UP_RESULT } from "@/server/mfa";
 import { ACTIVE_ORG_COOKIE } from "@/server/workspace";
 
 /**
@@ -18,6 +19,8 @@ export type AccountActionResult = {
   error?: string;
   /** Lets the dialog show the right step: sign in again, transfer ownership, retype. */
   code?: "reauth" | "last_owner" | "confirm" | "failed";
+  /** A recent authenticator code is needed (step-up); the dialog asks for one and retries. */
+  stepUp?: true;
 };
 
 const FAILED = "Something went wrong. Nothing was deleted. Try again.";
@@ -32,6 +35,12 @@ export async function unlinkGoogle(): Promise<AccountActionResult> {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) redirect("/login?next=/app/settings%3Ftab%3Dprofile");
+  // Supabase Auth itself does not check the assurance level on unlink; with two-step
+  // verification, CloudLedger requires a verified (aal2) session for it.
+  const mfa = await getMfaStatus(supabase).catch(() => null);
+  if (!mfa) return { error: "Your sign-in methods could not be checked. Try again." };
+  if (mfa.required && mfa.aal !== "aal2")
+    return { error: "Verify with your authenticator app first, then try again." };
 
   const { data: methods, error } = await supabase.rpc("account_auth_methods").maybeSingle();
   if (error || !methods) return { error: "Your sign-in methods could not be checked. Try again." };
@@ -99,7 +108,14 @@ export async function deleteAccount(confirmEmail: unknown): Promise<AccountActio
 
   if (confirmEmail.trim().toLowerCase() !== (user.email ?? "").toLowerCase())
     return { code: "confirm", error: "This does not match your email address." };
-  if (!isRecentlyAuthenticated(claims.amr))
+  // With MFA, a recent authenticator code (step-up) is the confirmation; otherwise a recent
+  // sign-in. Checked before anything is removed; the database checks again
+  // (public.delete_own_account).
+  const mfa = await getMfaStatus(supabase).catch(() => null);
+  if (!mfa) return { code: "failed", error: FAILED };
+  if (mfa.required) {
+    if (!(await hasRecentMfa(supabase))) return { error: STEP_UP_RESULT.error, stepUp: true };
+  } else if (!isRecentlyAuthenticated(claims.amr))
     return { code: "reauth", error: "Confirm it is you again to delete your account." };
 
   const { data: owned, error: checkError } = await supabase.rpc("account_deletion_check");
@@ -121,6 +137,7 @@ export async function deleteAccount(confirmEmail: unknown): Promise<AccountActio
 
   const { error } = await supabase.rpc("delete_own_account", { p_confirm_email: confirmEmail });
   if (error) {
+    if (isStepUpError(error)) return { error: STEP_UP_RESULT.error, stepUp: true };
     if (error.message.includes("reauthentication_required"))
       return { code: "reauth", error: "Confirm it is you again to delete your account." };
     if (error.message.includes("confirmation_mismatch"))

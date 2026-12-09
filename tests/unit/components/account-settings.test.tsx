@@ -54,6 +54,7 @@ const account = (over: Partial<AccountInfo> = {}): AccountInfo => ({
   hasPassword: true,
   identities: [{ identityId: "e1", provider: "email", email: "me@example.com" }],
   lastSignInAt: Math.floor(Date.now() / 1000) - 3600,
+  mfaRequired: false,
   ...over,
 });
 const google = { identityId: "g1", provider: "google", email: "me@gmail.com" };
@@ -405,5 +406,31 @@ describe("account deletion", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: /Delete my account/ }));
     await waitFor(() => expect(actions.deleteAccount).toHaveBeenCalledOnce());
     expect(auth.signInWithPassword).not.toHaveBeenCalled();
+  });
+
+  it("with two-step verification, confirms with the authenticator instead of a password sign-in", async () => {
+    search.value = "tab=profile&confirm=delete";
+    rpc.mockResolvedValue({ data: [], error: null });
+    // No step-up prompt is mounted here, so a refusal is reported back as it is.
+    actions.deleteAccount.mockResolvedValue({
+      error: "Confirm with your authenticator app to continue.",
+      stepUp: true,
+    });
+    wrap(<DeleteAccountSection account={account({ mfaRequired: true, identities: [google] })} />);
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await within(dialog).findByText(
+        "You confirm the deletion with a code from your authenticator app.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText("Your password")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /Confirm with Google/ })).toBeNull();
+    type(/Type me@example.com to confirm/, "me@example.com");
+    fireEvent.click(within(dialog).getByRole("button", { name: /Delete my account/ }));
+    await waitFor(() => expect(actions.deleteAccount).toHaveBeenCalledOnce());
+    expect(auth.signInWithPassword).not.toHaveBeenCalled();
+    expect(
+      await within(dialog).findByText("Confirm with your authenticator app to continue."),
+    ).toBeInTheDocument();
   });
 });

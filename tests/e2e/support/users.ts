@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
+import { totpCode } from "../../support/totp";
 import "./env";
 
 /**
@@ -20,6 +21,33 @@ function admin() {
   return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
 }
 
+/**
+ * Sets up an authenticator app (TOTP) for the user through their own session, as they would
+ * on /mfa, and returns its secret so tests can type codes. Members of organizations with real
+ * data must have one (migration 20261212000100_mfa_session_security).
+ */
+export async function enrollAuthenticator(email: string, password: string): Promise<string> {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!;
+  const client = createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { error: signInError } = await client.auth.signInWithPassword({ email, password });
+  if (signInError) throw signInError;
+  const { data, error } = await client.auth.mfa.enroll({
+    factorType: "totp",
+    friendlyName: "E2E phone",
+  });
+  if (error || !data) throw error ?? new Error("enroll failed");
+  const verified = await client.auth.mfa.challengeAndVerify({
+    factorId: data.id,
+    code: totpCode(data.totp.secret),
+  });
+  if (verified.error) throw verified.error;
+  await client.auth.signOut({ scope: "local" });
+  return data.totp.secret;
+}
+
 export async function createConfirmedUser(label: string) {
   const email = `e2e-${label}-${randomUUID().slice(0, 8)}@cloudledger.test`;
   const { data, error } = await admin().auth.admin.createUser({
@@ -33,7 +61,11 @@ export async function createConfirmedUser(label: string) {
 }
 
 /** A confirmed user who owns a fresh (empty) organization, created through the user's own session. */
-export async function createUserWithOrganization(label: string, organizationName = `E2E ${label}`) {
+export async function createUserWithOrganization(
+  label: string,
+  organizationName = `E2E ${label}`,
+  opts: { demo?: boolean; mfa?: boolean } = {},
+) {
   const user = await createConfirmedUser(label);
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -49,10 +81,14 @@ export async function createUserWithOrganization(label: string, organizationName
   const { data: organizationId, error } = await client.rpc("create_organization", {
     p_name: organizationName,
     p_type: "msp",
-    p_is_demo: false,
+    p_is_demo: !!opts.demo,
   });
   if (error) throw error;
-  return { ...user, organizationId: organizationId as string };
+  // A demo workspace needs no MFA; a real organization does (`mfa: false` leaves the setup to
+  // the test, as on a first sign-in).
+  const totpSecret =
+    opts.demo || opts.mfa === false ? null : await enrollAuthenticator(user.email, user.password);
+  return { ...user, organizationId: organizationId as string, totpSecret };
 }
 
 /** Audit events of one organization (read with the local admin API). */
@@ -105,5 +141,5 @@ export async function createOrganizationMember(
       .insert({ organization_id: organizationId, client_id: clientId, user_id: userId });
     if (e) throw e;
   }
-  return user;
+  return { ...user, totpSecret: await enrollAuthenticator(user.email, user.password) };
 }

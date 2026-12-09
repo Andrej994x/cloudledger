@@ -53,7 +53,7 @@ insert into public.organization_members (organization_id, user_id, role)
   values ('00000000-0000-4000-8000-0000000018a1', '00000000-0000-4000-8000-0000000018f1', 'owner');
 
 set local role authenticated;
-select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-0000000018f1","role":"authenticated"}', true);
+select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-0000000018f1","role":"authenticated","aal":"aal2"}', true);
 select lives_ok(
   $$ update public.organizations set settings = jsonb_set(settings, '{sync_interval_hours}', '12')
       where id = '00000000-0000-4000-8000-0000000018a1' $$,

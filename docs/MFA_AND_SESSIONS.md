@@ -1,0 +1,159 @@
+# Two-step verification (MFA) and session security
+
+Phase 4. CloudLedger requires an authenticator app (TOTP) for everyone who can see real cloud
+data, asks for a fresh code before sensitive changes, and lets users see and end their
+sessions. Enforcement lives in the database and in Supabase Auth; the redirects in the app are
+the user experience on top of that.
+
+Platform: Supabase Auth (GoTrue v2.197 locally, `@supabase/supabase-js` auth-js 2.119). Every
+platform statement below was checked against the Supabase documentation and then exercised on
+the local stack (probe scripts and the integration tests named here).
+
+## What users see
+
+| Situation                                              | Result                                                                                                                                                                                                                                               |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sign-in (password or Google) with an authenticator     | `/mfa?next=…`: "Two-step verification", one 6-digit code, then the original destination.                                                                                                                                                             |
+| Member of a real organization without an authenticator | `/mfa?next=…`: "Set up two-step verification" with QR code, setup key (grouped, copy button) and one code to finish. Works with Microsoft Authenticator, Google Authenticator and any RFC 6238 app (SHA-1, 6 digits, 30 s; issuer `CloudLedger`).    |
+| Public demo, registration, onboarding                  | No authenticator needed. A new user creates an organization at `aal1`; the authenticator is requested immediately afterwards, before any organization data is shown. Accepting an invitation also works at `aal1`, the organization's data does not. |
+| User whose only workspace is a demo workspace          | No authenticator needed (synthetic data). Setting one up anyway makes it required for that account.                                                                                                                                                  |
+| Sensitive change > 10 minutes after the last code      | A "Confirm it's you" dialog asks for a new code, then repeats the operation once. Cancelling leaves nothing changed.                                                                                                                                 |
+| Settings → Security                                    | Authenticator apps (add a backup, remove), active sessions (device, IP, last activity, "This session"), **Sign out other sessions**, **Sign out everywhere**, and the last 90 days of security activity.                                             |
+
+Sensitive changes that need a code from the last 10 minutes (step-up): connecting Azure
+(service principal and admin consent, also its callback), replacing or revoking credentials,
+deleting connections, changing a member's role or client access (including granting or
+transferring ownership), removing members, inviting members, adding an authenticator when one
+exists, removing an authenticator, and deleting the account (which deletes the organizations
+where the user is the only member; CloudLedger has no other organization deletion).
+
+## Enforcement layers
+
+```mermaid
+flowchart TB
+  B["Browser"] -->|"aal1 or aal2 JWT"| P["Next.js proxy + Server Components<br/>(redirect to /mfa — UX only)"]
+  B --> API["Data API / Storage"]
+  P --> SA["Server Actions & route handlers<br/>hasAal2 / hasRecentMfa before Azure or secret-key work"]
+  API --> CR["check_request (pre-request)<br/>ended or downgraded session → 401"]
+  CR --> RLS["RLS policies → private.has_permission & co.<br/>+ private.mfa_satisfied(org)"]
+  RLS --> TRG["Triggers & RPCs<br/>private.require_recent_mfa (step-up)"]
+  SA --> RLS
+```
+
+1. **Database gate — `private.mfa_satisfied(org)`.** Inlined into every permission helper the
+   RLS policies and RPCs use (`has_permission`, `accessible_client_ids`, `can_view_client`,
+   `orgs_with_permission`, `orgs_with_permission_all_clients`, `shares_org_with`,
+   `current_permissions`). It is true for non-`authenticated` callers (service role), for an
+   `aal2` token, or for a demo organization. An `aal1` token of a Viewer — or any role — reads
+   zero rows of a real organization and every write is refused. The account-level variant
+   `private.account_mfa_ok()` guards the caller's own profile update and avatar Storage
+   objects, and `private.require_account_mfa()` guards `my_sessions`,
+   `my_security_activity` and `account_deletion_check`.
+2. **Step-up — `private.require_recent_mfa()`.** Reads the signed `amr` claim and requires a
+   `totp` (or future `webauthn`/`phone`) entry within 600 s (and at most 60 s in the future).
+   It raises `mfa_step_up_required` (SQLSTATE 42501). Called from
+   `lock_client_for_connection_manager` and `lock_manageable_connection` (all credential and
+   consent RPCs), from the triggers `cloud_connections_step_up` (delete),
+   `organization_invitations_step_up` (insert), `client_members_step_up` (insert/delete, not
+   for the caller's own row when accepting an invitation), from `guard_membership_change`
+   (role/client-access updates, removing another member) and from `delete_own_account`.
+   Triggers act only for direct user statements (`pg_trigger_depth() = 1`, `auth.uid()` set),
+   so cascades and the worker are unaffected. A pending consent connection that was never
+   bound to a tenant can be cleaned up without step-up (it gave no access).
+3. **Downgraded sessions.** Removing an authenticator makes Supabase Auth set every session
+   verified with it back to `aal1`, but already issued `aal2` tokens stay valid until they
+   expire. `private.jwt_session_active()` (used by `public.check_request()` and the Storage
+   policies) refuses an `aal2` token whose session row is `aal1`, like an ended session.
+4. **Supabase Auth.** With a verified factor, an `aal1` session cannot enroll another factor,
+   unenroll one, or change the password or email (`insufficient_aal`). Verifying a factor
+   ends the user's other `aal1` sessions.
+5. **Server code.** Server Actions that contact Azure or use the secret key check the
+   assurance level first (`src/server/mfa.ts`: `hasAal2`, `hasRecentMfa`), so no Azure call is
+   made and no secret is stored without recent MFA. The Azure consent sign-in and callback
+   routes require `aal2`. Disconnecting Google requires `aal2` for MFA accounts (Supabase Auth
+   has no assurance check on unlink).
+6. **App.** `getLiveWorkspace`, `/onboarding` and `createOrganization` redirect to `/mfa`;
+   login and the OAuth callback send users with a pending second step to `/mfa`; a
+   `mfa_required` error from any query does the same; a `mfa_step_up_required` error opens the
+   step-up dialog and retries once (`withStepUp`, `src/lib/mfa/step-up.ts`).
+
+## Sessions
+
+- **List:** `public.my_sessions()` reads the caller's rows of `auth.sessions` (created, last
+  refresh, assurance level, user agent, IP, `is_current` from the token's `session_id`), at
+  most 50. It needs `aal2` when MFA applies.
+- **Revoke:** Supabase Auth's `signOut({ scope: 'others' | 'global' })`. Revocation is
+  immediate for data: `public.check_request()` refuses any token whose session row is gone
+  (`401 session_ended`), the Storage avatar policies do the same, and the app sends the user
+  to `/login?error=session_ended`.
+- **Security activity:** `public.my_security_activity()` returns the caller's own Supabase Auth
+  audit events (sign-ins, sign-outs, password and email changes, authenticator setup,
+  verification attempts and removal, identity unlinking) for 90 days. IP addresses are shown;
+  tokens and factor secrets are never part of these events.
+- **Notifications:** Supabase Auth emails the account holder when an authenticator is added or
+  removed (`[auth.email.notification.mfa_factor_enrolled|unenrolled]`), in addition to the
+  Phase 3 notifications (password, email, identity linked/unlinked).
+- **Audit:** organization changes made after step-up are recorded by the existing audit
+  triggers; authentication events are in Supabase Auth's audit log (shown above).
+
+## Account recovery (no bypass)
+
+CloudLedger adds no way to skip the second step. Supported recovery paths:
+
+1. **A second authenticator** (Settings → Security → Add authenticator app; up to 10 per
+   account). Users are encouraged to add one when they set up the first.
+2. **Password reset** restores the password only. The recovery session is `aal1`; the
+   authenticator is still required to reach organization data.
+3. **Operator-assisted reset** (lost all authenticators): after verifying the person's
+   identity out of band (for example a call-back to a number on file and confirmation by
+   another owner of their organization), an operator removes the factors with the Supabase
+   Admin API `auth.admin.mfa.deleteFactor({ userId, id })` or the dashboard (Authentication →
+   Users → user → factors). The user then sets up a new authenticator at the next sign-in.
+   The removal is in Supabase Auth's audit log and the user receives the "authenticator
+   removed" email. There is no self-service UI for this on purpose.
+
+Supabase Auth's recovery codes (`recovery_code` factor) are marked **experimental** in auth-js
+2.119 (`auth.experimental.recoveryCodes`), so CloudLedger does not use them yet.
+
+## Platform limitations and residual risks
+
+| Limitation (Supabase Auth)                                                                                                                                         | Consequence and mitigation                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A TOTP code can be verified more than once within its validity window (verified locally).                                                                          | An observed code could be replayed for ~30–60 s. The attacker also needs the password session; the code alone is not enough.                                                                                                                     |
+| Removing an authenticator needs only `aal2`, not a recent verification.                                                                                            | CloudLedger asks for a fresh code in the UI before removal, and Supabase Auth emails the user and logs `factor_unenrolled`. A stolen `aal2` session could remove a factor through the API directly.                                              |
+| No API to revoke one specific other session; only `others` or `global`.                                                                                            | Settings offers "Sign out other sessions" and "Sign out everywhere". Per-session revoke would need direct writes to `auth.sessions`, which is not a supported interface.                                                                         |
+| No "new device sign-in" email.                                                                                                                                     | The Security activity list shows every sign-in with IP; authenticator and password changes are emailed.                                                                                                                                          |
+| Session time-box and inactivity timeout are paid-plan settings (`[auth.sessions]`).                                                                                | Not configured locally; recommended for production (see DEPLOYMENT_READINESS).                                                                                                                                                                   |
+| Recovery codes are experimental.                                                                                                                                   | Recovery uses a second authenticator and the operator runbook above.                                                                                                                                                                             |
+| `aal2` tokens remain cryptographically valid until expiry after a downgrade.                                                                                       | Refused by `jwt_session_active` (database and Storage). The Next.js proxy verifies tokens locally, so a page shell can render once before the redirect; no data is returned.                                                                     |
+| Email-change and identity-link callbacks create new `aal1` sessions.                                                                                               | The user is asked for the code again (`/mfa`).                                                                                                                                                                                                   |
+| Google first password (Phase 3): with a verified factor, Supabase Auth refuses `updateUser({ password })` at `aal1` (`insufficient_aal`), and allows it at `aal2`. | Re-investigated: a Google-only MFA user sets a first password from an `aal2` session, which closes the Phase 3 "fresh session < 24 h" gap for MFA accounts. Users without MFA (demo-only) keep the Phase 3 behaviour and the notification email. |
+| Identity linking (Phase 3): `linkIdentity` has no assurance-level check.                                                                                           | A linked Google sign-in still yields an `aal1` session and needs the authenticator. Unlinking requires `aal2` in CloudLedger. Linking still does not create an email identity for a Google-only account (unchanged Phase 3 limitation).          |
+| Service-role code paths bypass RLS.                                                                                                                                | Each such path (Azure consent routes, credential vault, account deletion avatar cleanup) checks `aal2`/recent MFA in application code first; the corresponding RPCs re-check in the database.                                                    |
+
+## Prepared for later (not implemented)
+
+- **Organization security policies:** `private.mfa_satisfied(org)` is the single decision
+  point. An `organizations.security_policy` column (for example `mfa_required`,
+  `sso_required`, allowed methods, step-up window) can be read there without touching the
+  policies or RPCs.
+- **Enterprise SSO (SAML/OIDC):** Supabase SSO sessions carry `amr` method `sso/saml`; the gate
+  can accept them for SSO-enforced organizations, and `require_recent_mfa` already accepts any
+  method listed in its set.
+- **Passkeys / WebAuthn:** Supabase Auth's `webauthn` factor produces `aal2` and an `amr`
+  `webauthn` entry, which `require_recent_mfa` already accepts. The UI factor list is typed by
+  `factor_type`.
+
+## Tests
+
+| Layer       | File                                                                                                                                                                                                            |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Database    | `supabase/tests/database/023_mfa_enforcement.test.sql` (68 assertions: all 6 roles at `aal1` and `aal2`, demo, onboarding, step-up for every sensitive change, forged `amr`, downgraded sessions, service role) |
+| Integration | `tests/integration/mfa-enforcement.test.ts` (real Supabase Auth TOTP: roles, writes, Storage, step-up with an aged verification, sessions, revocation, downgrade, emails)                                       |
+| Unit        | `tests/unit/mfa/step-up.test.ts`, MFA cases in `auth-forms`, `auth-callback`, `account-actions`, `credential-actions`, `consent-routes`                                                                         |
+| Component   | `tests/unit/components/mfa.test.tsx`, `account-settings.test.tsx`                                                                                                                                               |
+| End to end  | `tests/e2e/mfa.spec.ts` (setup with the setup key, challenge, no skipping, step-up, Security tab); every other signed-in spec signs in with TOTP                                                                |
+
+Test-only helpers generate TOTP codes from the enrolled secret (`tests/support/totp.ts`); E2E
+ages a session's verification in the local database to test step-up
+(`tests/e2e/support/sessions.ts`, refuses non-local hosts).

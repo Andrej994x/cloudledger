@@ -1,11 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createOrganizationMember, createUserWithOrganization } from "./support/users";
+import { signIn } from "./support/sign-in";
 
 /**
  * Account settings in a real browser against local Supabase: profile picture upload and
  * removal (private Storage bucket, signed URLs), name, password change with the current
- * password, and account deletion with password reauthentication, typed confirmation and
- * last-owner protection.
+ * password, and account deletion with password reauthentication (or the authenticator, with
+ * two-step verification), typed confirmation and last-owner protection.
  */
 
 // A valid 1×1 PNG, decoded and re-encoded by the browser before upload.
@@ -15,14 +16,6 @@ const PNG = Buffer.from(
 );
 // Meets the password policy; the TEST_ONLY_ prefix marks it for secret scanning.
 const TEST_ONLY_NEW_PASSWORD = "TEST_ONLY_Cedar8bark";
-
-async function signIn(page: Page, user: { email: string; password: string }) {
-  await page.goto("/login");
-  await page.getByLabel("Email").fill(user.email);
-  await page.getByLabel("Password", { exact: true }).fill(user.password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL(/\/app/);
-}
 
 async function openAccount(page: Page) {
   await page.goto("/app/settings?tab=profile");
@@ -79,12 +72,18 @@ test("profile picture, name and password", async ({ page }) => {
   await page.getByRole("button", { name: /account menu/ }).click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
   await page.waitForURL(/\/login/);
-  await signIn(page, { email: user.email, password: TEST_ONLY_NEW_PASSWORD });
+  await signIn(page, {
+    email: user.email,
+    password: TEST_ONLY_NEW_PASSWORD,
+    totpSecret: user.totpSecret,
+  });
 });
 
 test("account deletion with reauthentication and typed confirmation", async ({ page }) => {
   test.setTimeout(120_000);
-  const user = await createUserWithOrganization("delete-me", "Delete Me Org");
+  // Without two-step verification (only a demo workspace), deletion is confirmed with the
+  // password.
+  const user = await createUserWithOrganization("delete-me", "Delete Me Org", { demo: true });
   await signIn(page, user);
   await openAccount(page);
   await page.getByRole("button", { name: "Delete account…" }).click();
@@ -106,6 +105,26 @@ test("account deletion with reauthentication and typed confirmation", async ({ p
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByText("Email or password is incorrect.")).toBeVisible();
   await expect(page).toHaveURL(/\/login/);
+});
+
+test("with two-step verification, deletion is confirmed with the authenticator", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const user = await createUserWithOrganization("delete-mfa", "Delete MFA Org");
+  await signIn(page, user);
+  await openAccount(page);
+  await page.getByRole("button", { name: "Delete account…" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("Delete MFA Org")).toBeVisible();
+  await expect(
+    dialog.getByText("You confirm the deletion with a code from your authenticator app."),
+  ).toBeVisible();
+  // No password sign-in here: it would replace the verified session with an aal1 one.
+  await expect(dialog.getByLabel("Your password")).toHaveCount(0);
+  await dialog.getByLabel(/to confirm/).fill(user.email);
+  await dialog.getByRole("button", { name: "Delete my account permanently" }).click();
+  await page.waitForURL(/\/login\?notice=account_deleted/, { timeout: 30_000 });
 });
 
 test("the last owner of a shared organization cannot delete their account", async ({ page }) => {

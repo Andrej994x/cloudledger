@@ -23,6 +23,7 @@ import { GoogleIcon, PasswordInput } from "@/features/auth/auth-inputs";
 import { FormError, OFFLINE, TOO_MANY, useSingleFlight } from "@/features/auth/form-kit";
 import { isRecentlyAuthenticated, REAUTH_WINDOW_SECONDS } from "@/lib/account/reauth";
 import { useQueryParam } from "@/lib/data/use-query-param";
+import { withStepUp } from "@/lib/mfa/step-up";
 import { createClient } from "@/lib/supabase/client";
 import { deleteAccountSchema, type DeleteAccountValues } from "@/lib/validation/account";
 import { deleteAccount } from "@/server/account";
@@ -141,8 +142,11 @@ function DeleteForm({
   const [error, setError] = useState<string | null>(null);
   const [needsReauth, setNeedsReauth] = useState(false);
   const [once, pending] = useSingleFlight();
-  const usePassword = account.hasPassword;
-  const hasGoogle = account.identities.some((i) => i.provider === "google");
+  // With two-step verification the authenticator code (step-up) confirms the deletion; a
+  // password sign-in here would replace the verified session with an unverified one.
+  const useAuthenticator = account.mfaRequired;
+  const usePassword = account.hasPassword && !useAuthenticator;
+  const hasGoogle = !useAuthenticator && account.identities.some((i) => i.provider === "google");
   const fresh =
     !needsReauth && isRecentlyAuthenticated([{ timestamp: account.lastSignInAt ?? undefined }]);
   const form = useForm<DeleteAccountValues>({
@@ -171,7 +175,7 @@ function DeleteForm({
         }
       }
       // Redirects to the sign-in page when the account is gone.
-      const res = await deleteAccount(v.confirmEmail);
+      const res = await withStepUp(() => deleteAccount(v.confirmEmail));
       if (res?.code === "reauth") setNeedsReauth(true);
       if (res?.error) setError(res.error);
     } catch {
@@ -206,7 +210,11 @@ function DeleteForm({
       )}
       <FormError message={error} />
 
-      {usePassword ? (
+      {useAuthenticator ? (
+        <p className="text-sm text-muted-foreground">
+          You confirm the deletion with a code from your authenticator app.
+        </p>
+      ) : usePassword ? (
         <FormField label="Your password" htmlFor="delete-password" error={err.password?.message}>
           <PasswordInput
             id="delete-password"
@@ -252,7 +260,7 @@ function DeleteForm({
         <Button
           type="submit"
           variant="destructive"
-          disabled={pending || (!usePassword && !fresh)}
+          disabled={pending || (!usePassword && !useAuthenticator && !fresh)}
           aria-busy={pending || undefined}
         >
           {pending && <Loader2 aria-hidden className="animate-spin" />}

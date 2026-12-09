@@ -2,6 +2,7 @@ import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import "./support/env";
 import { createOrganizationClient, createUserWithOrganization } from "./support/users";
+import { signIn } from "./support/sign-in";
 
 /**
  * F-16 (R34.3): automated accessibility scan with axe-core on every public page, in the light
@@ -119,17 +120,14 @@ const APP_PAGES = [
   "/app/audit",
   "/app/settings",
   "/app/settings?tab=profile",
+  "/app/settings?tab=security",
 ];
 
 test("signed-in pages have no accessibility violations", async ({ page }) => {
   test.setTimeout(300_000);
   const owner = await createUserWithOrganization("axe-owner");
   await createOrganizationClient(owner.organizationId, "Axe Client");
-  await page.goto("/login");
-  await page.getByLabel("Email").fill(owner.email);
-  await page.getByLabel("Password", { exact: true }).fill(owner.password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL(/\/app/);
+  await signIn(page, owner);
   const found: string[] = [];
   for (const route of APP_PAGES) {
     await page.goto(route);

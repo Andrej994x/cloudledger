@@ -114,6 +114,9 @@ Vitest · Playwright · pgTAP · GitHub Actions · Gitleaks.
   in a schema no client can read, never logged and never returned.
 - **Never fabricate data.** Unavailable data is shown as unavailable, never as zero.
   Currencies are never summed.
+- **Two-step verification required** for every role that can see real cloud data (TOTP,
+  Microsoft or Google Authenticator), enforced in the database; a fresh code for sensitive
+  changes; session list and revocation. See [docs/MFA_AND_SESSIONS.md](docs/MFA_AND_SESSIONS.md).
 
 Full threat model and controls: [docs/SECURITY.md](docs/SECURITY.md) ·
 [docs/PRIVACY.md](docs/PRIVACY.md) · [docs/ROLE_PERMISSIONS.md](docs/ROLE_PERMISSIONS.md).
@@ -147,10 +150,10 @@ roles, step-by-step instructions, error messages and the live validation plan ar
 ## Testing
 
 ```powershell
-corepack pnpm check              # format, lint, types, 684 unit and component tests
-corepack pnpm test:integration   # 281 database, RLS and sync-engine tests (local Supabase)
-npx supabase test db             # 274 pgTAP assertions (security and data invariants)
-corepack pnpm build; corepack pnpm test:e2e   # 78 Playwright end-to-end tests
+corepack pnpm check              # format, lint, types, 840 unit and component tests
+corepack pnpm test:integration   # 300 database, RLS, MFA and sync-engine tests (local Supabase)
+npx supabase test db             # 343 pgTAP assertions (security and data invariants)
+corepack pnpm build; corepack pnpm test:e2e   # 96 Playwright end-to-end tests
 ```
 
 All suites run in CI on every pull request. What each suite proves:

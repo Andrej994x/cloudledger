@@ -2,11 +2,11 @@
 
 | Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-09)         |
 | ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | -------------------------- |
-| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 724 in 53 files            |
-| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 83 in 12 files             |
-| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 274 assertions in 22 files |
-| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 281 in 30 files            |
-| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 90 in 10 files             |
+| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 749 in 54 files            |
+| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 91 in 13 files             |
+| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 343 assertions in 23 files |
+| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 300 in 31 files            |
+| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 96 in 11 files             |
 
 Counts are what the suites reported on the date shown; `pnpm test` and the CI logs are the
 source of truth.
@@ -47,7 +47,9 @@ caption, sorts with `aria-sort`, and shows an empty message.
 Every public table has RLS; `anon` has no table or function privileges; clients cannot
 truncate or write the audit log; nothing in `private` is granted to client roles; every
 `security definer` function pins `search_path`; worker and credential functions are not
-executable by client roles.
+executable by client roles. `023_mfa_enforcement` proves two-step verification in the
+database: every role at `aal1` and `aal2`, demo and onboarding without MFA, step-up for each
+sensitive change, forged `amr` claims, downgraded sessions and service-role exemption.
 
 ### Integration (`pnpm test:integration`)
 
@@ -67,6 +69,10 @@ from ARM fixtures (no network).
   `error-redaction`.
 - **Costs:** `cost-contract`, `cost-days`.
 - **Notifications:** `notification-email`.
+- **Two-step verification and sessions:** `mfa-enforcement` (real Supabase Auth TOTP:
+  roles at `aal1`/`aal2`, Storage, step-up with an aged verification, session listing and
+  revocation, factor removal downgrading sessions, notification emails). `createTestUser`
+  enrolls and verifies an authenticator by default, so every other suite runs at `aal2`.
 
 ### End-to-end (`pnpm test:e2e`)
 
@@ -82,6 +88,11 @@ Requires a production build (`pnpm build`) and the local stack. Playwright start
   validation; first run — sign in, create an organization and a client, walk the Azure wizard
   to local validation (nothing is sent to Microsoft).
 - `smoke.spec.ts`: health endpoint.
+- `mfa.spec.ts`: first-time authenticator setup with the setup key (QR code shown), wrong
+  codes refused, `/app` unreachable until verified, step-up dialog for a role change after 10
+  minutes, public demo and onboarding without MFA, Settings → Security (add and remove an
+  authenticator, sessions, sign out other sessions ends the other browser's access).
+  All signed-in specs sign in with a TOTP code (`tests/e2e/support/sign-in.ts`).
 
 `screenshots.spec.ts` is not a test; it regenerates product screenshots
 (`pnpm screenshots`).

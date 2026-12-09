@@ -31,6 +31,7 @@ export const CALLBACK_ERRORS: Record<string, string> = {
 
 /** Messages for `?notice=` codes: outcomes that are not errors. */
 export const CALLBACK_NOTICES: Record<string, string> = {
+  signed_out_everywhere: "You were signed out on every device.",
   verified: "Your email address is verified. Sign in to continue.",
   password_updated: "Your password was changed. Sign in with your new password.",
   account_deleted: "Your account was deleted. Thank you for using CloudLedger.",

@@ -4,12 +4,23 @@ import { redirect } from "next/navigation";
 import { AuthCard } from "@/components/layout/auth-card";
 import { OnboardingChoices } from "@/features/onboarding/onboarding-choices";
 import { isSessionEnded, SESSION_ENDED_PATH } from "@/lib/supabase/session-ended";
+import { getMfaStatus, mfaPath, needsMfa } from "@/server/mfa";
 import { requireUser } from "@/server/workspace";
 
 export const metadata: Metadata = { title: "Get started", robots: { index: false } };
 
 export default async function OnboardingPage() {
   const { supabase, user } = await requireUser("/onboarding");
+  // New accounts onboard without MFA; an account that already needs it verifies first, so
+  // its existing organizations are visible here.
+  let mfa;
+  try {
+    mfa = await getMfaStatus(supabase);
+  } catch (e) {
+    if (isSessionEnded(e)) redirect(SESSION_ENDED_PATH);
+    throw e;
+  }
+  if (needsMfa(mfa)) redirect(mfaPath("/onboarding"));
   const { data: memberships, error } = await supabase
     .from("organization_members")
     .select("organization_id, organizations!inner(is_demo)")
