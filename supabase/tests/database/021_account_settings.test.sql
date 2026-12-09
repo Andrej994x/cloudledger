@@ -3,7 +3,7 @@
 -- deletion with reauthentication and last-owner protection.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(43);
+select plan(44);
 
 -- Fixtures ---------------------------------------------------------------------------------
 -- a1: only member and owner of Solo Org       a2: only owner of Shared Org (a3 is a member)
@@ -20,8 +20,8 @@ insert into auth.identities (provider_id, user_id, identity_data, provider) valu
   ('google-a6', '00000000-0000-4000-8000-0000000021a6', '{"sub":"google-a6"}', 'google');
 -- One Auth session per user (id ...21eN for user ...21aN): the avatar policies require the
 -- token's session to exist (migration 20261211000200, test 022).
-insert into auth.sessions (id, user_id)
-  select replace(u.id::text, '-0000000021a', '-0000000021e')::uuid, u.id
+insert into auth.sessions (id, user_id, aal)
+  select replace(u.id::text, '-0000000021a', '-0000000021e')::uuid, u.id, 'aal2'
     from auth.users u where u.id::text like '00000000-0000-4000-8000-0000000021a_';
 insert into public.organizations (id, name) values
   ('00000000-0000-4000-8000-0000000021c1', 'Solo Org'),
@@ -35,14 +35,20 @@ insert into public.organization_members (organization_id, user_id, role) values
   ('00000000-0000-4000-8000-0000000021c3', '00000000-0000-4000-8000-0000000021a5', 'owner');
 
 -- Signs in as `uid`, authenticated `age` seconds ago (the access token's `amr` timestamp).
-create function pg_temp.as_user(uid text, age int default 0) returns void language sql as $$
+-- Members of organizations with real data use aal2 tokens (TOTP verified `age` seconds ago,
+-- migration 20261212000100); `aal1` signs in with the password only.
+create function pg_temp.as_user(uid text, age int default 0, aal text default 'aal2') returns void language sql as $$
   select set_config('request.jwt.claims', json_build_object(
-    'sub', uid, 'role', 'authenticated',
+    'sub', uid, 'role', 'authenticated', 'aal', aal,
     'session_id', replace(uid, '-0000000021a', '-0000000021e'),
-    'amr', json_build_array(json_build_object('method', 'password',
-           'timestamp', extract(epoch from now())::bigint - age)))::text, true);
+    'amr', case when aal = 'aal2'
+                then json_build_array(
+                       json_build_object('method', 'totp', 'timestamp', extract(epoch from now())::bigint - age),
+                       json_build_object('method', 'password', 'timestamp', extract(epoch from now())::bigint - age))
+                else json_build_array(json_build_object('method', 'password',
+                       'timestamp', extract(epoch from now())::bigint - age)) end)::text, true);
 $$;
-grant execute on function pg_temp.as_user(text, int) to authenticated;
+grant execute on function pg_temp.as_user(text, int, text) to authenticated;
 
 -- Bucket -------------------------------------------------------------------------------------
 select is((select public from storage.buckets where id = 'avatars'), false,
@@ -156,11 +162,14 @@ select ok(not has_function_privilege('anon', 'public.delete_own_account(text)', 
 set local role authenticated;
 select pg_temp.as_user('00000000-0000-4000-8000-0000000021a4', 3600);
 select throws_ok($$ select public.delete_own_account('coowner@example.test') $$, '42501',
-  'reauthentication_required', 'a sign-in older than 10 minutes is refused');
+  'mfa_step_up_required', 'with MFA, an authenticator verification older than 10 minutes is refused');
 select set_config('request.jwt.claims',
   '{"sub":"00000000-0000-4000-8000-0000000021a4","role":"authenticated"}', true);
 select throws_ok($$ select public.delete_own_account('coowner@example.test') $$, '42501',
-  'reauthentication_required', 'a token without amr is refused');
+  'mfa_step_up_required', 'a token without amr is refused');
+select pg_temp.as_user('00000000-0000-4000-8000-0000000021a6', 3600, 'aal1');
+select throws_ok($$ select public.delete_own_account('google@example.test') $$, '42501',
+  'reauthentication_required', 'without MFA, a sign-in older than 10 minutes is refused');
 select pg_temp.as_user('00000000-0000-4000-8000-0000000021a4');
 select throws_ok($$ select public.delete_own_account('someone@example.test') $$, '22023',
   'confirmation_mismatch', 'the typed email must match the account');

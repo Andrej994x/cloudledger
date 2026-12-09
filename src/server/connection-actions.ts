@@ -19,6 +19,7 @@ import {
 } from "@/lib/validation/connections";
 import { checkAzureAccess } from "@/server/azure-access";
 import { recordConnectionCheck } from "@/server/connection-check";
+import { hasRecentMfa, isStepUpError, STEP_UP_RESULT } from "@/server/mfa";
 import { CONSENT_COOKIE, consentCookieOptions, type ConsentState } from "@/server/azure-consent";
 import { pkcePair, randomToken, sha256Hex, signInUrl } from "@/server/azure-identity";
 
@@ -43,7 +44,9 @@ export type ConnectResult =
       /** Connect-time read-only result per capability (G-02); absent when not checked. */
       capabilities?: ConnectionCheck;
     }
-  | { ok: false; error: string; field?: string };
+  | { ok: false; error: string; field?: string; stepUp?: true };
+
+type SimpleResult = { ok: true } | { ok: false; error: string; stepUp?: true };
 
 async function authed(next: string) {
   const supabase = await createClient();
@@ -88,6 +91,8 @@ export async function connectServicePrincipal(
   }
   const v = parsed.data;
   const { supabase, user } = await authed("/app/connections/new");
+  // Step-up first: nothing is sent to Azure without a recent authenticator code.
+  if (!(await hasRecentMfa(supabase))) return STEP_UP_RESULT;
   if (await rateLimited(supabase))
     return { ok: false, error: "Too many connection attempts. Try again in an hour." };
 
@@ -136,6 +141,7 @@ export async function connectServicePrincipal(
     p_subscription_count: access.subscriptions.length,
   });
   if (error) {
+    if (isStepUpError(error)) return STEP_UP_RESULT;
     if (error.code === "42501")
       return { ok: false, error: "Choose a client you can manage.", field: "clientId" };
     if (error.code === "23505" || error.code === "22023")
@@ -171,6 +177,7 @@ export async function replaceConnectionSecret(input: ReplaceSecretInput): Promis
     return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the form" };
   const v = parsed.data;
   const { supabase } = await authed("/app/connections");
+  if (!(await hasRecentMfa(supabase))) return STEP_UP_RESULT;
   if (await rateLimited(supabase))
     return { ok: false, error: "Too many connection attempts. Try again in an hour." };
   const conn = await manageable(supabase, v.connectionId);
@@ -204,6 +211,7 @@ export async function replaceConnectionSecret(input: ReplaceSecretInput): Promis
     p_ciphertext: sealed.ciphertext,
     p_expires_at: v.secretExpiresOn ? `${v.secretExpiresOn}T00:00:00Z` : undefined,
   });
+  if (isStepUpError(error)) return STEP_UP_RESULT;
   if (error)
     return {
       ok: false,
@@ -221,14 +229,13 @@ export async function replaceConnectionSecret(input: ReplaceSecretInput): Promis
  * synchronizations, in one transaction that re-checks the caller's permission. Synced data is
  * kept.
  */
-export async function revokeConnectionCredential(
-  connectionId: string,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function revokeConnectionCredential(connectionId: string): Promise<SimpleResult> {
   if (typeof connectionId !== "string") return { ok: false, error: "Unknown connection" };
   const { supabase } = await authed("/app/connections");
   const { error } = await supabase.rpc("revoke_connection_access", {
     p_connection_id: connectionId,
   });
+  if (isStepUpError(error)) return STEP_UP_RESULT;
   if (error)
     return {
       ok: false,
@@ -244,9 +251,7 @@ export async function revokeConnectionCredential(
  * Removes the connection and CloudLedger's copy of its data. Nothing changes in Azure; the
  * customer should also delete the service principal or its secret there.
  */
-export async function deleteConnection(
-  connectionId: string,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function deleteConnection(connectionId: string): Promise<SimpleResult> {
   if (typeof connectionId !== "string") return { ok: false, error: "Unknown connection" };
   const { supabase } = await authed("/app/connections");
   const { data, error } = await supabase
@@ -254,6 +259,7 @@ export async function deleteConnection(
     .delete()
     .eq("id", connectionId)
     .select("id");
+  if (isStepUpError(error)) return STEP_UP_RESULT;
   if (error || !data?.length) return { ok: false, error: "You cannot remove this connection." };
   return { ok: true };
 }
@@ -265,7 +271,9 @@ export async function deleteConnection(
  */
 export async function startAzureConsent(
   input: ConsentStartInput,
-): Promise<{ ok: true; url: string } | { ok: false; error: string; field?: string }> {
+): Promise<
+  { ok: true; url: string } | { ok: false; error: string; field?: string; stepUp?: true }
+> {
   const parsed = consentStartSchema.safeParse(input);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -281,6 +289,7 @@ export async function startAzureConsent(
     p_display_name: parsed.data.displayName,
     p_application_id: env.AZURE_MULTITENANT_CLIENT_ID,
   });
+  if (isStepUpError(error)) return STEP_UP_RESULT;
   if (error || !connectionId)
     return error?.code === "42501" || !error
       ? { ok: false, error: "Choose a client you can manage.", field: "clientId" }

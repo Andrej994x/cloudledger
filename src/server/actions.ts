@@ -10,6 +10,7 @@ import {
   provisionDemoWorkspace,
   resetDemoWorkspace as resetDemo,
 } from "@/server/demo-workspace";
+import { getMfaStatus, mfaPath, needsMfa } from "@/server/mfa";
 import { ACTIVE_ORG_COOKIE, activeOrgCookieOptions, UUID_RE } from "@/server/workspace";
 
 /**
@@ -79,6 +80,9 @@ export async function createOrganization(input: {
           : "The organization could not be created.",
     };
   await setActiveOrg(orgId);
+  // A real organization's data needs two-step verification: set it up (or verify) first.
+  if (needsMfa(await getMfaStatus(supabase).catch(() => null)))
+    redirect(mfaPath("/app/connections?welcome=1"));
   redirect("/app/connections?welcome=1");
 }
 

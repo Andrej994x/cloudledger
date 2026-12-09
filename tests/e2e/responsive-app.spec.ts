@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { createUserWithOrganization } from "./support/users";
+import { signIn } from "./support/sign-in";
 
 /**
  * F-23 regression: the signed-in workspace must fit a 390 px phone. Before the fix the
@@ -26,6 +27,7 @@ const ROUTES = [
   "/app/reports",
   "/app/notifications",
   "/app/audit",
+  "/app/settings?tab=security",
   "/app/settings",
 ];
 
@@ -37,11 +39,7 @@ for (const width of [390, 768]) {
       "Northwind Managed Cloud Services Holdings International",
     );
     await page.setViewportSize({ width, height: 900 });
-    await page.goto("/login");
-    await page.getByLabel("Email").fill(user.email);
-    await page.getByLabel("Password", { exact: true }).fill(user.password);
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await page.waitForURL(/\/app/);
+    await signIn(page, user);
 
     const overflowing: string[] = [];
     for (const route of ROUTES) {

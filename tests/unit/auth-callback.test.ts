@@ -11,8 +11,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const exchangeCodeForSession = vi.fn();
 const verifyOtp = vi.fn();
 const rpc = vi.fn();
+const getAuthenticatorAssuranceLevel = vi.fn();
 vi.mock("@/lib/supabase/server", () => ({
-  createClient: async () => ({ auth: { exchangeCodeForSession, verifyOtp }, rpc }),
+  createClient: async () => ({
+    auth: { exchangeCodeForSession, verifyOtp, mfa: { getAuthenticatorAssuranceLevel } },
+    rpc,
+  }),
 }));
 vi.mock("@/lib/env/public", () => ({ appUrl: () => "http://localhost:3000" }));
 
@@ -30,6 +34,9 @@ beforeEach(() => {
   exchangeCodeForSession.mockReset().mockResolvedValue({ error: null });
   verifyOtp.mockReset().mockResolvedValue({ error: null });
   rpc.mockReset().mockResolvedValue({ data: null, error: null });
+  getAuthenticatorAssuranceLevel
+    .mockReset()
+    .mockResolvedValue({ data: { currentLevel: "aal1", nextLevel: "aal1" }, error: null });
 });
 
 describe("/auth/callback — Google sign-in", () => {
@@ -40,6 +47,15 @@ describe("/auth/callback — Google sign-in", () => {
 
   it("sends new and returning users to /app by default (onboarding follows from there)", async () => {
     expect(await call("flow=oauth&code=abc")).toBe("/app");
+  });
+
+  it("asks an account with an authenticator for its code next, keeping the destination", async () => {
+    getAuthenticatorAssuranceLevel.mockResolvedValue({
+      data: { currentLevel: "aal1", nextLevel: "aal2" },
+      error: null,
+    });
+    expect(await call("next=%2Fapp%2Fcosts&flow=oauth&code=abc")).toBe("/mfa?next=%2Fapp%2Fcosts");
+    expect(await call("flow=oauth&code=abc")).toBe("/mfa?next=%2Fapp");
   });
 
   it("never redirects off-site through next", async () => {

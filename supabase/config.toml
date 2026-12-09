@@ -278,6 +278,14 @@ subject = "A sign-in method was added to your CloudLedger account"
 enabled = true
 subject = "A sign-in method was removed from your CloudLedger account"
 
+[auth.email.notification.mfa_factor_enrolled]
+enabled = true
+subject = "An authenticator was added to your CloudLedger account"
+
+[auth.email.notification.mfa_factor_unenrolled]
+enabled = true
+subject = "An authenticator was removed from your CloudLedger account"
+
 [auth.sms]
 # Allow/disallow the phone provider. When false, users can't sign up or sign in with SMS.
 # To block new signups only, set enable_signup = false under [auth] instead.
@@ -321,13 +329,15 @@ auth_token = "env(SUPABASE_AUTH_SMS_TWILIO_AUTH_TOKEN)"
 
 # Multi-factor-authentication is available to Supabase Pro plan.
 [auth.mfa]
-# Control how many MFA factors can be enrolled at once per user.
+# Control how many MFA factors can be enrolled at once per user. CloudLedger asks users to
+# keep a second authenticator as their recovery path (docs/MFA_AND_SESSIONS.md).
 max_enrolled_factors = 10
 
-# Control MFA via App Authenticator (TOTP)
+# Authenticator apps (TOTP: Microsoft Authenticator, Google Authenticator, ...). Required
+# for every organization with real cloud data (migration 20261212000100_mfa_session_security).
 [auth.mfa.totp]
-enroll_enabled = false
-verify_enabled = false
+enroll_enabled = true
+verify_enabled = true
 
 # Configure MFA via Phone Messaging
 [auth.mfa.phone]

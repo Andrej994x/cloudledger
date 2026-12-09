@@ -11,7 +11,12 @@ export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   const { response, userId, withSession } = await updateSession(request);
 
-  if (pathname === "/app" || pathname.startsWith("/app/") || pathname.startsWith("/onboarding")) {
+  if (
+    pathname === "/app" ||
+    pathname.startsWith("/app/") ||
+    pathname.startsWith("/onboarding") ||
+    pathname === "/mfa"
+  ) {
     if (!userId) {
       const url = request.nextUrl.clone();
       url.pathname = "/login";
@@ -35,6 +40,7 @@ export const config = {
     // need a session.
     "/app/:path*",
     "/onboarding/:path*",
+    "/mfa",
     "/login",
     "/signup",
     "/forgot-password",

@@ -105,6 +105,7 @@ select is((select outcome || '/' || organization_id from public.accept_invitatio
 -- A second invitation for someone who is already a member keeps their role (no escalation,
 -- no duplicate membership).
 reset role;
+select set_config('request.jwt.claims', '', true);
 insert into public.organization_invitations (id, organization_id, email, role, token_hash) values
   ('00000000-0000-4000-8000-0000000020d4', '00000000-0000-4000-8000-0000000020c1',
    'signup@example.test', 'owner', encode(extensions.digest('inv-second', 'sha256'), 'hex'));

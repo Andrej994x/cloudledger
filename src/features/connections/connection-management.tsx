@@ -31,6 +31,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { useWorkspaceKey } from "@/lib/data/hooks";
 import type { Connection } from "@/lib/domain/types";
+import { withStepUp } from "@/lib/mfa/step-up";
 import { replaceSecretSchema, type ReplaceSecretInput } from "@/lib/validation/connections";
 import {
   deleteConnection,
@@ -67,7 +68,7 @@ export function ConnectionManagement({
 
   const replace = form.handleSubmit((values) =>
     startTransition(async () => {
-      const res = await replaceConnectionSecret(values);
+      const res = await withStepUp(() => replaceConnectionSecret(values));
       if (!res.ok) {
         form.setError("clientSecret", { message: res.error });
         return;
@@ -83,7 +84,7 @@ export function ConnectionManagement({
 
   const run = (action: () => Promise<{ ok: boolean; error?: string }>, success: string) =>
     startTransition(async () => {
-      const res = await action();
+      const res = await withStepUp(action);
       if (!res.ok) {
         toast.error("Action failed", { description: res.error });
         return;

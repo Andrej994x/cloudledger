@@ -1,9 +1,10 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import {
   createOrganizationClient,
   createOrganizationMember,
   createUserWithOrganization,
 } from "./support/users";
+import { signIn } from "./support/sign-in";
 
 /**
  * O-03 re-run: the audit's route matrix recorded unresolved outcomes ("H?": heading missing or
@@ -26,14 +27,6 @@ const ROUTES: [string, string][] = [
   ["/app/audit", "Audit log"],
   ["/app/settings", "Settings"],
 ];
-
-async function signIn(page: Page, user: { email: string; password: string }) {
-  await page.goto("/login");
-  await page.getByLabel("Email").fill(user.email);
-  await page.getByLabel("Password", { exact: true }).fill(user.password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL(/\/app/);
-}
 
 test("every role renders every page heading (O-03)", async ({ browser }) => {
   test.setTimeout(420_000);

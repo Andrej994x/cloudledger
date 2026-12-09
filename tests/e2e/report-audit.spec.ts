@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { auditEvents, createUserWithOrganization } from "./support/users";
+import { signIn } from "./support/sign-in";
 
 /**
  * F-403 regression: a report is shown, downloaded or printed only after its generation was
@@ -8,14 +9,6 @@ import { auditEvents, createUserWithOrganization } from "./support/users";
  */
 
 const VIEW = "/app/reports/view?type=monthly_cost&from=2026-11-01&to=2026-11-30";
-
-async function signIn(page: Page, email: string, password: string) {
-  await page.goto("/login");
-  await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL(/\/app/);
-}
 
 /** Makes window.print observable instead of opening the dialog. */
 async function stubPrint(page: Page) {
@@ -53,7 +46,7 @@ test.describe("F-403: reports are recorded before they are shown or exported", (
   test("success: exactly one event per view, CSV download and print", async ({ page }) => {
     const user = await createUserWithOrganization("report-ok");
     await stubPrint(page);
-    await signIn(page, user.email, user.password);
+    await signIn(page, user);
 
     await page.goto("/app/reports");
     await page.getByRole("button", { name: /Cost report/ }).click();
@@ -73,7 +66,7 @@ test.describe("F-403: reports are recorded before they are shown or exported", (
 
   test("a rejected record blocks a direct report link until a retry succeeds", async ({ page }) => {
     const user = await createUserWithOrganization("report-denied");
-    await signIn(page, user.email, user.password);
+    await signIn(page, user);
     const failing = await failReportInserts(page, "reject");
 
     await page.goto(VIEW);
@@ -91,7 +84,7 @@ test.describe("F-403: reports are recorded before they are shown or exported", (
   test("a network failure blocks CSV download and printing", async ({ page }) => {
     const user = await createUserWithOrganization("report-network");
     await stubPrint(page);
-    await signIn(page, user.email, user.password);
+    await signIn(page, user);
     await page.goto(VIEW);
     await expect(page.getByRole("heading", { name: "Cost report", level: 1 })).toBeVisible();
     await expect.poll(() => formats(user.organizationId)).toEqual(["html"]);

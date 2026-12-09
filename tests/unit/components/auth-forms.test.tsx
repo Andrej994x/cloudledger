@@ -14,6 +14,7 @@ const auth = {
   resetPasswordForEmail: vi.fn(),
   updateUser: vi.fn(),
 };
+const mfa = { getAuthenticatorAssuranceLevel: vi.fn() };
 const router = { replace: vi.fn(), refresh: vi.fn() };
 const search = { value: "" };
 
@@ -22,7 +23,7 @@ vi.mock("@/lib/env/public", () => ({
   googleLoginEnabled: () => false,
   microsoftLoginEnabled: () => false,
 }));
-vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth }) }));
+vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth: { ...auth, mfa } }) }));
 vi.mock("next/navigation", () => ({
   useRouter: () => router,
   useSearchParams: () => new URLSearchParams(search.value),
@@ -47,6 +48,9 @@ const blur = (label: RegExp | string) =>
 beforeEach(() => {
   search.value = "";
   for (const fn of Object.values(auth)) fn.mockReset();
+  mfa.getAuthenticatorAssuranceLevel
+    .mockReset()
+    .mockResolvedValue({ data: { currentLevel: "aal1", nextLevel: "aal1" }, error: null });
   router.replace.mockReset();
   router.refresh.mockReset();
 });
@@ -228,6 +232,21 @@ describe("sign-in", () => {
     fireEvent.click(submit);
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/app"));
     expect(auth.signInWithPassword).toHaveBeenCalledTimes(1);
+  });
+
+  it("continues to the authenticator step when the account has one", async () => {
+    search.value = "next=%2Fapp%2Fcosts";
+    auth.signInWithPassword.mockResolvedValue({ data: {}, error: null });
+    mfa.getAuthenticatorAssuranceLevel.mockResolvedValue({
+      data: { currentLevel: "aal1", nextLevel: "aal2" },
+      error: null,
+    });
+    render(<LoginForm />);
+    type("Email address", "ana@example.com");
+    type("Password", "whatever");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/mfa?next=%2Fapp%2Fcosts"));
+    expect(router.replace).not.toHaveBeenCalledWith("/app/costs");
   });
 
   it("confirms a verified email and explains invalid links", () => {

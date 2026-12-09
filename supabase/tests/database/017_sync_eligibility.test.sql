@@ -110,7 +110,7 @@ select is(pg_temp.queued('00000000-0000-4000-8000-0000000017d2'), 0::bigint, 'an
 
 -- Manual requests, as the owner.
 set local role authenticated;
-select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-0000000017f1","role":"authenticated"}', true);
+select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-0000000017f1","role":"authenticated","aal":"aal2"}', true);
 
 select throws_ok(
   $$ select public.request_sync('00000000-0000-4000-8000-0000000017d2', 'full') $$,

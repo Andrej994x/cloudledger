@@ -997,6 +997,21 @@ isOneToOne: false
               "auth_tag": string,"ciphertext": string,"connection_id": string,"iv": string,"key_version": number,"revision": number
             }[]
                            },
+"mfa_status":
+{ Args: Record<PropertyKey, never>; Returns: {
+              "aal": string,"has_verified_factor": boolean,"mfa_required": boolean,"real_memberships": number
+            }[]
+                           },
+"my_security_activity":
+{ Args: { "p_limit"?: number }; Returns: {
+              "action": string,"ip": string,"occurred_at": string
+            }[]
+                           },
+"my_sessions":
+{ Args: Record<PropertyKey, never>; Returns: {
+              "aal": string,"created_at": string,"id": string,"ip": string,"is_current": boolean,"last_active_at": string,"user_agent": string
+            }[]
+                           },
 "record_connection_check":
 { Args: { "p_actor": string,"p_capabilities": Json,"p_connection_id": string }; Returns: undefined
                            },

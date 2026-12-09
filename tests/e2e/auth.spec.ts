@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { totpCode } from "../support/totp";
 import { createConfirmedUser } from "./support/users";
 
 async function signIn(page: Page, email: string, password: string) {
@@ -39,6 +40,14 @@ test.describe("first run", () => {
     await expect(page).toHaveURL(/\/onboarding/);
     await page.getByLabel("Organization name").fill("E2E Managed Services");
     await page.getByRole("button", { name: "Create organization" }).click();
+    // A real organization needs two-step verification before its data is shown.
+    await page.waitForURL(/\/mfa\?next=/);
+    await expect(page.getByRole("heading", { name: "Set up two-step verification" })).toBeVisible();
+    await page.getByRole("button", { name: "Set up authenticator app" }).click();
+    const key = (await page.getByTestId("mfa-setup-key").textContent())!.replace(/\s+/g, "");
+    await page.getByLabel("Authentication code").fill(totpCode(key));
+    await page.getByRole("button", { name: "Verify and turn on" }).click();
+    await page.getByRole("button", { name: "Continue to CloudLedger" }).click();
     await expect(page).toHaveURL(/\/app\/connections\?welcome=1/);
 
     // Create a client.

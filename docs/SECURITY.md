@@ -68,6 +68,11 @@ flowchart LR
 - Policies call `security definer` helpers in the `private` schema (`has_permission`,
   `can_access_client`, `can_view_client`, `accessible_client_ids`) that check
   `organization_members` (role, client access mode) and `client_members`.
+- **Two-step verification is part of every permission check.** The helpers also require
+  `private.mfa_satisfied(org)`: an `aal2` token for any organization with real cloud data
+  (demo organizations excepted). An `aal1` session of any role — Viewer included — reads
+  nothing and changes nothing; sensitive changes additionally need a TOTP verification within
+  10 minutes. See [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md).
 - The permission matrix lives in SQL (`private.role_permissions`); the TypeScript copy
   (`src/lib/permissions`) only drives the UI. `tests/integration/permissions.test.ts` proves
   the two are identical. See [ROLE_PERMISSIONS.md](./ROLE_PERMISSIONS.md).
@@ -183,7 +188,8 @@ sequenceDiagram
 | Control               | Implementation                                                                                                                                                                                                                                                                                                                                                                |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Authentication        | Supabase Auth (email + password with confirmation; optional Google sign-in, see [GOOGLE_SIGN_IN.md](./GOOGLE_SIGN_IN.md); optional Microsoft sign-in). Passwords ≥ 10 characters with upper, lower and digits, mirrored in the browser and tested for drift; sign-up, resend and reset answers never reveal whether an account exists ([AUTH_FLOWS.md](./AUTH_FLOWS.md)).     |
-| Session handling      | `@supabase/ssr` cookies, refreshed by `src/proxy.ts` on authenticated routes only                                                                                                                                                                                                                                                                                             |
+| Session handling      | `@supabase/ssr` cookies, refreshed by `src/proxy.ts` on authenticated routes only. Users list their sessions and sign out other sessions or everywhere (Settings → Security); ended and downgraded sessions are refused by `public.check_request()` and the Storage policies                                                                                                  |
+| Two-step verification | TOTP (Supabase Auth MFA) required for real organization data, enforced in RLS, RPCs, triggers and Storage policies; step-up (code within 10 minutes) for connections, credentials, roles, members, invitations, authenticators and account deletion; no bypass, recovery through a second authenticator or an operator runbook ([MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md)) |
 | Open redirects        | `safeNext()` accepts only same-origin relative paths (`tests/unit/safe-next.test.ts`)                                                                                                                                                                                                                                                                                         |
 | Rate limiting         | `check_rate_limit` (database-backed, per user): credential validation 15/hour, invitations 30/hour, invitation acceptance 20/hour (failed attempts included); Supabase Auth limits sign-in and email sending (one verification or reset email per address per 60 s, `max_frequency`)                                                                                          |
 | Invitations           | Random token, only its SHA-256 is stored; the hash column is not selectable by clients; single use; expiry; email must match the signed-in account; outcomes (expired, revoked, used, wrong account) are reported only to a signed-in caller holding the token, and never reveal another account's workspace                                                                  |
@@ -207,8 +213,12 @@ See [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md). Security-relevant items:
 
 - No Content-Security-Policy header yet (Next.js inline runtime scripts need nonces; planned
   with the deployment work).
-- No multi-factor authentication enforcement (Supabase Auth supports TOTP; not wired into the
-  UI).
+- **Two-step verification (Phase 4).** TOTP is mandatory for every role with access to real
+  cloud data and enforced in the database (`private.mfa_satisfied`, step-up
+  `private.require_recent_mfa`). Residual platform limitations — TOTP codes can be replayed
+  within their window, removing a factor needs `aal2` but no recent verification, no
+  per-session revoke, recovery codes still experimental — are listed with their mitigations
+  in [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md#platform-limitations-and-residual-risks).
 - **Account settings (Phase 3).** Email and password changes and Google linking call Supabase
   Auth directly from the browser with the user's session, so its settings are the
   enforcement point: `require_current_password`, `secure_password_change` (emailed code only
@@ -254,6 +264,9 @@ See [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md). Security-relevant items:
   administrators later grant to the shared multi-tenant application is synchronized for every
   CloudLedger client bound to that tenant without a new approval. The live two-tenant
   validation (V-EXT-2) has not been performed; F-155 is not independently verified.
+
+Open items and limitations for the final authentication and security audit:
+[AUTH_SECURITY_AUDIT_SCOPE.md](./AUTH_SECURITY_AUDIT_SCOPE.md).
 
 ## 7. Security review log
 

@@ -29,6 +29,7 @@
     "db:types": "supabase gen types typescript --local --schema public > src/types/database.ts",
     "worker": "tsx --conditions=react-server --env-file-if-exists=.env.local scripts/worker.ts",
     "credentials:rotate": "tsx --conditions=react-server --env-file-if-exists=.env.local scripts/rotate-credentials.ts",
+    "check:clock": "tsx --env-file-if-exists=.env.local scripts/check-clock.ts",
     "seed:dev": "tsx --conditions=react-server --env-file-if-exists=.env.local scripts/seed-dev.ts",
     "screenshots": "playwright test --config playwright.screenshots.config.ts",
     "visual-review": "playwright test --config playwright.visual-review.config.ts",

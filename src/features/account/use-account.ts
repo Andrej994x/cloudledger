@@ -27,6 +27,11 @@ export interface AccountInfo {
   identities: LinkedIdentity[];
   /** Newest sign-in of this session (seconds since the epoch), from the token's `amr`. */
   lastSignInAt: number | null;
+  /**
+   * Two-step verification applies (an authenticator is set up, or the user belongs to an
+   * organization with real data): sensitive changes are confirmed with an authenticator code.
+   */
+  mfaRequired: boolean;
 }
 
 export const ACCOUNT_QUERY_KEY = ["account"] as const;
@@ -37,13 +42,15 @@ export const ACCOUNT_QUERY_KEY = ["account"] as const;
  * set (`account_auth_methods`, which only ever describes the caller).
  */
 export async function loadAccount(db: Db): Promise<AccountInfo> {
-  const [{ data, error }, methods, claims] = await Promise.all([
+  const [{ data, error }, methods, claims, mfa] = await Promise.all([
     db.auth.getUser(),
     db.rpc("account_auth_methods").maybeSingle(),
     db.auth.getClaims(),
+    db.rpc("mfa_status").maybeSingle(),
   ]);
   if (error || !data.user) throw error ?? new Error("Not signed in");
   if (methods.error) throw methods.error;
+  if (mfa.error) throw mfa.error;
   const user = data.user;
   return {
     id: user.id,
@@ -57,6 +64,7 @@ export async function loadAccount(db: Db): Promise<AccountInfo> {
       email: typeof i.identity_data?.email === "string" ? i.identity_data.email : null,
     })),
     lastSignInAt: lastAuthenticatedAt(claims.data?.claims?.amr),
+    mfaRequired: mfa.data?.mfa_required ?? false,
   };
 }
 

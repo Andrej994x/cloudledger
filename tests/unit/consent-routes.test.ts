@@ -23,7 +23,7 @@ const VERIFIER = "V".repeat(43);
 const hash = (v: string) => createHash("sha256").update(v).digest("hex");
 
 const jar = { value: undefined as string | undefined, set: vi.fn(), delete: vi.fn() };
-const signedIn = { id: USER as string | null };
+const signedIn = { id: USER as string | null, aal: "aal2" };
 const adminRpc = vi.fn<(name: string, args?: unknown) => Result>();
 const userRpc = vi.fn<(name: string, args?: unknown) => Promise<Result>>(async () => ok());
 const deleted: string[] = [];
@@ -48,6 +48,12 @@ vi.mock("@/lib/env/server", () => ({
 }));
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
+    auth: {
+      getClaims: async () => ({
+        data: signedIn.id ? { claims: { sub: signedIn.id, aal: signedIn.aal } } : null,
+        error: null,
+      }),
+    },
     rpc: userRpc,
     from: () => ({
       delete: () => ({
@@ -108,6 +114,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   deleted.length = 0;
   signedIn.id = USER;
+  signedIn.aal = "aal2";
   jar.value = undefined;
   checkAzureAccess.mockResolvedValue({
     ok: true,
@@ -180,6 +187,17 @@ describe("F-155 step 2: /api/azure/consent/signin", () => {
       location(await signin(req("/api/azure/consent/signin", { state: STATE, code: "c" }))),
     ).toContain("/login");
     expect(called("azure_consent_lookup")).toHaveLength(0);
+  });
+
+  it("requires two-step verification before acting for the user with the secret key", async () => {
+    cookie();
+    transaction("sign_in");
+    signedIn.aal = "aal1";
+    expect(
+      location(await signin(req("/api/azure/consent/signin", { state: STATE, code: "c" }))),
+    ).toContain("/mfa?next=");
+    expect(called("azure_consent_lookup")).toHaveLength(0);
+    expect(redeemCode).not.toHaveBeenCalled();
   });
 
   it("rejects a replayed response (no live transaction) without side effects", async () => {
@@ -281,6 +299,18 @@ describe("F-155 step 3: /api/azure/consent/callback", () => {
     expect(checkAzureAccess).not.toHaveBeenCalled();
     expect(called("complete_consent_connection")).toHaveLength(0);
     expect(userRpc).not.toHaveBeenCalled();
+  });
+
+  it("does not bind a tenant for a session without two-step verification", async () => {
+    cookie();
+    transaction("consent");
+    signedIn.aal = "aal1";
+    expect(location(await callback(req("/api/azure/consent/callback", success)))).toContain(
+      "/mfa?next=",
+    );
+    expect(called("azure_consent_lookup")).toHaveLength(0);
+    expect(checkAzureAccess).not.toHaveBeenCalled();
+    expect(called("complete_consent_connection")).toHaveLength(0);
   });
 
   it("rejects a forged success that skipped the verified sign-in", async () => {

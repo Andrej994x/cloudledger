@@ -150,6 +150,81 @@ Live Azure steps: [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-a
   clicked repeatedly.
 - ☐ Stop the worker mid-job → after 10 minutes the job is re-queued.
 
+## 7a. Two-step verification and sessions (Phase 4)
+
+Use a phone with **Microsoft Authenticator** and one with **Google Authenticator** (or both
+apps on one phone). First run `pnpm check:clock`: both clocks must be within 10 s of internet
+time, otherwise every authenticator code is refused (see
+[LOCAL_DEVELOPMENT.md](./LOCAL_DEVELOPMENT.md#troubleshooting)). Run it again whenever the time
+was changed. Before starting, delete old "CloudLedger" entries in the authenticator apps that
+belong to setups you did not finish. Note which account each entry belongs to (the entry shows
+the email): the Google account and the email/password owner are separate accounts with
+separate authenticators. Design and limits: [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md).
+Outgoing emails appear in the mail catcher (`http://127.0.0.1:54324`).
+
+Setup and sign-in
+
+- ☐ Existing owner without an authenticator signs in → "Set up two-step verification". The
+  sidebar and organization pages are not reachable (typing `/app/costs` returns to `/mfa`).
+- ☐ Scan the QR code with Microsoft Authenticator → the entry is named "CloudLedger" with the
+  account email; enter its code → "Two-step verification is on." → Continue → the app.
+- ☐ Mail catcher: "authenticator added" email for that address.
+- ☐ Sign out, sign in again → "Two-step verification" asks for a code; a wrong code shows an
+  error; the correct one returns to the page originally requested (`?next=`).
+- ☐ Google sign-in (account with an authenticator) → after Google, the same code step.
+- ☐ Google-only account with an authenticator: Settings → Account → set a first password →
+  the Google confirmation returns through the code step, then the password can be set
+  (Supabase Auth refuses it from an `aal1` session).
+- ☐ Add a second authenticator by typing the **setup key** into Google Authenticator (no QR) in
+  Settings → Security → Add authenticator app; both apps' codes work at sign-in (choose the
+  authenticator when asked).
+- ☐ Copy button copies the setup key; the key and QR disappear after verification.
+
+Roles and access
+
+- ☐ Invite a **Viewer**; they accept, then cannot see any organization data until they have set
+  up an authenticator. Repeat for Finance or Engineer.
+- ☐ With the publishable key and an `aal1` access token (sign in with the password only, copy
+  the token from DevTools before entering the code), query `clients` or `cost_records` → no
+  rows; `rpc/current_permissions` → empty.
+- ☐ Public demo (`/demo`), registration, email confirmation, password reset and onboarding
+  (create an organization) work without an authenticator.
+- ☐ A new user creates an organization → is asked to set up an authenticator before the
+  connections page appears.
+
+Step-up (sensitive changes)
+
+- ☐ Wait more than 10 minutes after the last code (or sign in and wait), then change a member's
+  role → "Confirm it's you" → enter a code → the role changes. Cancel instead → "Not changed".
+- ☐ Same for: invite a member, remove a member, make someone an owner, start the Azure wizard's
+  service-principal connection (stops before Microsoft with local validation errors if the
+  values are fake), replace or revoke a credential, delete a connection.
+- ☐ Delete account (as a user with an authenticator): the dialog asks for no password, says the
+  deletion is confirmed with the authenticator, and asks for a code when the last one is older
+  than 10 minutes.
+
+Sessions and authenticators
+
+- ☐ Sign in from two browsers. Settings → Security lists two sessions, one marked "This
+  session", with device and IP.
+- ☐ "Sign out other sessions" → the other browser is sent to sign-in on its next navigation;
+  its data requests fail immediately.
+- ☐ "Sign out everywhere" → this browser goes to `/login` with a notice.
+- ☐ Remove the second authenticator → a code from the remaining one may be asked; mail
+  catcher shows "authenticator removed". Remove the last authenticator → you are asked to set
+  up a new one before organization data is shown again.
+- ☐ Security activity shows sign-ins, the authenticator changes and verification attempts, only
+  for your own account.
+
+Recovery (no bypass)
+
+- ☐ Forgot password → reset → sign in with the new password → the authenticator is still
+  asked for.
+- ☐ Lost all authenticators: follow the operator runbook in
+  [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md#account-recovery-no-bypass) on the **local**
+  stack (Studio → Authentication → Users → the user → remove factors) → the user is asked to set
+  up a new authenticator at the next sign-in and receives the "authenticator removed" email.
+
 ## 8. Accessibility
 
 - ☐ Keyboard only: skip link, sidebar, dialogs (focus trapped and restored), menus, tables,
@@ -166,4 +241,6 @@ Live Azure steps: [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-a
   `Referrer-Policy`, `Permissions-Policy`; no `X-Powered-By`.
 - ☐ Using the publishable key from DevTools, query another organization's tables → no rows.
 - ☐ `private.cloud_credentials` not reachable through the API.
+- ☐ No TOTP secret, code or token in the browser console, server logs (`next start` output) or
+  worker logs after enrolling and verifying.
 - ☐ `git log -p | gitleaks` locally (or CI) → no findings.

@@ -36,6 +36,7 @@ import { useClients, useWorkspaceKey } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
 import { AZURE_ROLES, nonReadDisclosure } from "@/lib/domain/azure-roles";
+import { withStepUp } from "@/lib/mfa/step-up";
 import { cn } from "@/lib/utils";
 import { CapabilityCheckList } from "./capability-status";
 import { servicePrincipalSchema, type ServicePrincipalInput } from "@/lib/validation/connections";
@@ -169,10 +170,12 @@ export function ConnectAzureWizard({
       if (method === "service_principal") setStep("credentials");
       else
         startTransition(async () => {
-          const res = await startAzureConsent({
-            clientId: form.getValues("clientId"),
-            displayName: form.getValues("displayName"),
-          });
+          const res = await withStepUp(() =>
+            startAzureConsent({
+              clientId: form.getValues("clientId"),
+              displayName: form.getValues("displayName"),
+            }),
+          );
           if (!res.ok) setServerError(res.error);
           else window.location.assign(res.url);
         });
@@ -182,7 +185,7 @@ export function ConnectAzureWizard({
   const submit = form.handleSubmit((values) => {
     setServerError(null);
     startTransition(async () => {
-      const res = await connectServicePrincipal(values);
+      const res = await withStepUp(() => connectServicePrincipal(values));
       if (!res.ok) {
         setServerError(res.error);
         if (res.field && res.field in values)

@@ -99,6 +99,9 @@ export async function GET(request: NextRequest) {
       }
     }
     if (flow === "signup") return redirectTo(origin, "/auth/verified", {}, next);
+    // Google sign-in is the first step only: verify (or set up) an authenticator next.
+    if (flow === "oauth" && (await mfaPending(supabase)))
+      return NextResponse.redirect(new URL(`/mfa?next=${encodeURIComponent(next)}`, origin));
     return NextResponse.redirect(new URL(next, origin));
   }
 
@@ -107,6 +110,15 @@ export async function GET(request: NextRequest) {
     if (!error) return NextResponse.redirect(new URL(next, origin));
   }
   return failed("link");
+}
+
+/**
+ * The new session belongs to an account with an authenticator and still needs its code.
+ * (Accounts that must set one up first are sent to `/mfa` by the app layout.)
+ */
+async function mfaPending(supabase: ServerSupabase): Promise<boolean> {
+  const { data } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  return data?.nextLevel === "aal2" && data.currentLevel !== "aal2";
 }
 
 /** `next` with one extra query parameter, as a redirect on this origin. */

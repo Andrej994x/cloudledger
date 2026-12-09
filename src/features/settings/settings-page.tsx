@@ -46,6 +46,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { SecuritySettings } from "@/features/mfa/security-settings";
 import { AccountSettings } from "@/features/account/account-settings";
 import { AppearanceCard } from "@/features/account/appearance-card";
 import { useClients, useMembers, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
@@ -75,7 +76,7 @@ const ORG_TYPES: Record<OrganizationType, string> = {
   other: "Other",
 };
 
-const TABS = ["organization", "members", "data", "profile"] as const;
+const TABS = ["organization", "members", "data", "profile", "security"] as const;
 
 export function SettingsPage() {
   const [tab, setTab] = useQueryParam("tab");
@@ -86,7 +87,7 @@ export function SettingsPage() {
       <PageHeader
         scoped={false}
         title="Settings"
-        description="Organization profile, members and access, data retention and your own account."
+        description="Organization profile, members and access, data retention, your own account and its security."
       />
       <Tabs value={current} onValueChange={(v) => setTab(v === "organization" ? null : v)}>
         <TabsList>
@@ -94,6 +95,7 @@ export function SettingsPage() {
           <TabsTrigger value="members">Members &amp; access</TabsTrigger>
           <TabsTrigger value="data">Sync &amp; retention</TabsTrigger>
           <TabsTrigger value="profile">Account</TabsTrigger>
+          {mode === "live" && <TabsTrigger value="security">Security</TabsTrigger>}
         </TabsList>
         <TabsContent value="organization" className="mt-4">
           <OrganizationCard />
@@ -107,6 +109,11 @@ export function SettingsPage() {
         <TabsContent value="profile" className="mt-4">
           {mode === "live" ? <AccountSettings /> : <ProfileCard />}
         </TabsContent>
+        {mode === "live" && (
+          <TabsContent value="security" className="mt-4">
+            <SecuritySettings />
+          </TabsContent>
+        )}
       </Tabs>
     </>
   );

@@ -12,6 +12,7 @@ import type {
   Resource,
   SavedViewPage,
 } from "@/lib/domain/types";
+import { MFA_REQUIRED_CODE, STEP_UP_CODE } from "@/lib/mfa/step-up";
 import type { Role } from "@/lib/permissions";
 import type { Database, Json } from "@/types/database";
 import * as m from "./mappers";
@@ -71,12 +72,19 @@ function check<T>(res: {
   data: T;
   error: { message: string; code?: string } | null;
 }): NonNullable<T> {
-  if (res.error) throw new RepositoryError(friendlyError(res.error), res.error.code);
+  if (res.error) fail(res.error);
   return res.data as NonNullable<T>;
 }
 
 function fail(e: { message: string; code?: string }): never {
-  throw new RepositoryError(friendlyError(e), e.code);
+  throw new RepositoryError(friendlyError(e), errorCode(e));
+}
+
+/** MFA refusals keep their own code, so the app can ask for an authenticator code. */
+function errorCode(e: { message: string; code?: string }): string | undefined {
+  if (e.message === STEP_UP_CODE) return STEP_UP_CODE;
+  if (e.message === MFA_REQUIRED_CODE) return MFA_REQUIRED_CODE;
+  return e.code;
 }
 
 /**
@@ -95,6 +103,8 @@ function checkAffected<T>(
 }
 
 function friendlyError(e: { message: string; code?: string }): string {
+  if (e.message === STEP_UP_CODE) return "Confirm with your authenticator app to continue.";
+  if (e.message === MFA_REQUIRED_CODE) return "Verify with your authenticator app to continue.";
   if (e.code === "42501") return "You do not have permission to perform this action.";
   if (e.code === "23505") return "An item with the same name or key already exists.";
   if (e.code === "23503") return "A referenced item no longer exists or belongs to another client.";
@@ -1113,9 +1123,10 @@ export class LiveRepository implements EstateRepository {
       inviteUrl?: string;
       emailSent?: boolean;
       error?: string;
+      code?: string;
     };
     if (!res.ok || !body.inviteUrl)
-      throw new RepositoryError(body.error ?? "The invitation could not be created");
+      throw new RepositoryError(body.error ?? "The invitation could not be created", body.code);
     return { inviteUrl: body.inviteUrl, emailSent: !!body.emailSent };
   }
 

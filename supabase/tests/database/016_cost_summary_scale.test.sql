@@ -143,7 +143,7 @@ grant execute on function public.cost_summary_mismatches_test() to authenticated
 
 set local role authenticated;
 
-select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-000000001601","role":"authenticated"}', true);
+select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-000000001601","role":"authenticated","aal":"aal2"}', true);
 select is(public.cost_summary_mismatches_test(), 0, 'F-530: owner — identical results to the previous query for 98 groupings and filters');
 select is(
   (select array_agg(distinct label order by label) from public.cost_summary('00000000-0000-4000-8000-0000000016a0', '2026-09-01', '2026-12-31', 'client')),
@@ -155,7 +155,7 @@ select is(
   'Project A',
   'F-530: project labels are looked up after aggregation');
 
-select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-000000001602","role":"authenticated"}', true);
+select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-000000001602","role":"authenticated","aal":"aal2"}', true);
 select is(public.cost_summary_mismatches_test(), 0, 'F-530: restricted finance member — identical results to the previous query');
 select is(
   (select array_agg(distinct key) from public.cost_summary('00000000-0000-4000-8000-0000000016a0', '2026-09-01', '2026-12-31', 'client')),
@@ -167,13 +167,13 @@ select is(
   0,
   'F-530: and nothing of client B''s subscription');
 
-select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-000000001603","role":"authenticated"}', true);
+select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-000000001603","role":"authenticated","aal":"aal2"}', true);
 select is(public.cost_summary_mismatches_test(), 0, 'F-530: member without costs.view — identical (empty) results');
 select is(
   (select count(*)::int from public.cost_summary('00000000-0000-4000-8000-0000000016a0', '2026-09-01', '2026-12-31', 'total')),
   0, 'F-530: a member without costs.view sees no costs');
 
-select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-000000001604","role":"authenticated"}', true);
+select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-000000001604","role":"authenticated","aal":"aal2"}', true);
 select is(
   (select count(*)::int from public.cost_summary('00000000-0000-4000-8000-0000000016a0', '2026-09-01', '2026-12-31', 'total')),
   0, 'F-530: a non-member sees no costs');

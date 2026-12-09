@@ -4,6 +4,7 @@ import { z } from "zod";
 import { appUrl } from "@/lib/env/public";
 import { emailTransport } from "@/lib/email";
 import { invitationEmail } from "@/lib/email/templates";
+import { STEP_UP_CODE } from "@/lib/mfa/step-up";
 import { ROLE_LABELS, ROLES } from "@/lib/permissions";
 import { createClient, getAuthenticatedUser } from "@/lib/supabase/server";
 import { jsonError, rejectCrossSite } from "@/server/http";
@@ -61,6 +62,11 @@ export async function POST(request: Request) {
     expires_at: expiresAt,
   });
   if (error) {
+    if (error.message === STEP_UP_CODE)
+      return NextResponse.json(
+        { error: "Confirm with your authenticator app to continue.", code: STEP_UP_CODE },
+        { status: 403 },
+      );
     if (error.code === "23505")
       return jsonError(409, "A pending invitation for this email already exists");
     // RLS rejection (no members.manage) and constraint failures look the same to the caller.

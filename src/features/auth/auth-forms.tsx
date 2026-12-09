@@ -128,7 +128,8 @@ export function LoginForm() {
     setError(null);
     setUnverified(null);
     try {
-      const { error: e } = await createClient().auth.signInWithPassword(v);
+      const db = createClient();
+      const { error: e } = await db.auth.signInWithPassword(v);
       if (e) {
         if (e.code === "email_not_confirmed") setUnverified(v.email);
         else
@@ -139,6 +140,14 @@ export function LoginForm() {
                 ? "Sign-in is temporarily unavailable. Try again shortly."
                 : "Email or password is incorrect.",
           );
+        return;
+      }
+      // Second step for accounts with an authenticator (accounts that must set one up are
+      // sent there by the app layout); this keeps the page the user was going to.
+      const { data: aal } = await db.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (aal?.nextLevel === "aal2" && aal.currentLevel !== "aal2") {
+        router.replace(`/mfa?next=${encodeURIComponent(next)}`);
+        router.refresh();
         return;
       }
     } catch {

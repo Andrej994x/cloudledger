@@ -14,26 +14,29 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 | M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | Complete                                                                                                                        |
 | M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Complete except automated accessibility (F-16), page-by-page visual review (G-08) and load testing (F-530)                      |
 
-## Current state (2026-12-04)
+## Current state (2026-12-09)
 
 - **Merged:** schema, RLS and grants (#1); domain engines, demo dataset, repositories (#2);
   application shell and all feature pages for `/demo` and `/app`, auth, onboarding, settings
   (#3); Azure read-only provider, credential vault, sync engine and worker (#4); connection
   wizard and credential lifecycle (#5); landing page, SEO, screenshots (#6); E2E coverage and
-  responsive fixes (#7); V1.0 documentation set (#8); subscription selection (#9).
-- **Test totals (2026-12-09):** 724 unit, 83 component, 274 pgTAP assertions, 281
-  integration and 90 E2E, all passing locally. See [TESTING.md](./TESTING.md).
+  responsive fixes (#7); V1.0 documentation set (#8); subscription selection (#9); audit
+  remediation (#10–#37); sign-in layout and Google sign-in (#38, #39); registration and
+  password UX (#40); account settings (#41); two-step verification and session security
+  (#42, Phase 4).
+- **Test totals (2026-12-09):** 754 unit, 91 component, 346 pgTAP assertions, 304
+  integration and 96 E2E, all passing locally. See [TESTING.md](./TESTING.md).
 - **Independent audit and remediation (2026-12):** the audit's findings and gaps are tracked
   with their evidence in
   [remediation/REMEDIATION_PROGRESS.md](./remediation/REMEDIATION_PROGRESS.md) and summarized in
   [remediation/REMEDIATION_REPORT.md](./remediation/REMEDIATION_REPORT.md). Fixes await
   independent verification. CloudLedger is **not** production-ready until that verification
   and live Azure validation are done.
-- **Registration & password UX (2026-12-09, in review):** confirm password, live
+- **Registration & password UX (2026-12-09, merged in #40):** confirm password, live
   requirements and strength, Terms/Privacy acceptance (drafts pending legal approval), email
   verification and recovery screens with resend limits, specific invitation outcomes. See
   [AUTH_FLOWS.md](./AUTH_FLOWS.md) and [LEGAL_REVIEW.md](./LEGAL_REVIEW.md).
-- **Account & profile settings (2026-12-09, in review):** name and private profile picture,
+- **Account & profile settings (2026-12-09, merged in #41):** name and private profile picture,
   secure email change (both addresses), password change with current-password verification
   and strength guidance, first password for Google accounts, Google linking/unlinking that
   never removes the last sign-in method, and account deletion with reauthentication and
@@ -43,6 +46,14 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   summaries no longer depend on plan statistics to stay within the timeout (F-530
   follow-up). See
   [AUTH_FLOWS.md](./AUTH_FLOWS.md#account-settings).
+- **Two-step verification & session security (Phase 4, merged in #42 on 2026-12-09; awaiting the comprehensive authentication and security audit, see [AUTH_SECURITY_AUDIT_SCOPE.md](./AUTH_SECURITY_AUDIT_SCOPE.md)):** TOTP
+  (Microsoft/Google Authenticator) with QR code and setup key, second step after password and
+  Google sign-in, mandatory for every role with real cloud data and enforced in RLS, RPCs,
+  triggers and Storage policies; step-up within 10 minutes for connections, credentials,
+  roles, members, invitations, authenticators and account deletion; session list, sign out
+  other sessions or everywhere, immediate denial for revoked and downgraded sessions; security
+  activity and authenticator emails; no MFA bypass (recovery: second authenticator or operator
+  runbook). Platform limits documented. See [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md).
 - **Evidence:** [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).
 - **Next:** live Azure validation with a
   dedicated test tenant (requires credentials and approval); see
