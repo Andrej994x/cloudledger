@@ -1,7 +1,8 @@
 # Authentication and security audit — scope and open items
 
-Handoff for the final comprehensive authentication and security audit (Claude and Codex),
-written when Phase 4 (two-step verification and session security) was merged, 2026-12-09.
+Handoff for the final comprehensive authentication and security audits (Claude and Codex),
+written when Phase 4 (two-step verification and session security) was merged to `main` in
+pull request #42 on 2026-12-09 (merge commit; CI green on the final commit).
 Phase 5 has not started. This document lists what is covered by automated tests, what still
 needs manual or independent verification, and every known limitation the auditors should
 challenge. It is not an audit result: CloudLedger has not been externally audited.
