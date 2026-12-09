@@ -905,6 +905,9 @@ isOneToOne: false
 "check_rate_limit":
 { Args: { "p_action": string,"p_limit"?: number,"p_window_seconds"?: number }; Returns: boolean
                            },
+"check_request":
+{ Args: Record<PropertyKey, never>; Returns: undefined
+                           },
 "claim_notification_emails":
 { Args: { "p_limit"?: number }; Returns: {
               "attempts": number,"body": string,"category": string,"id": string,"link_path": string,"organization_name": string,"recipient": string,"severity": string,"title": string

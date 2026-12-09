@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { cache } from "react";
 import { loadLiveWorkspace } from "@/lib/data/live-workspace";
 import { createClient, getAuthenticatedUser } from "@/lib/supabase/server";
+import { isSessionEnded, SESSION_ENDED_PATH } from "@/lib/supabase/session-ended";
 
 /** Cookie holding the active organization id. A hint only: membership is re-checked. */
 export const ACTIVE_ORG_COOKIE = "cl_org";
@@ -30,11 +31,19 @@ export const requireUser = cache(async (next = "/app") => {
 export const getLiveWorkspace = cache(async () => {
   const { supabase, user } = await requireUser();
   const preferred = (await cookies()).get(ACTIVE_ORG_COOKIE)?.value ?? null;
-  const workspace = await loadLiveWorkspace(
-    supabase,
-    user.id,
-    preferred && UUID_RE.test(preferred) ? preferred : null,
-  );
+  let workspace: Awaited<ReturnType<typeof loadLiveWorkspace>>;
+  try {
+    workspace = await loadLiveWorkspace(
+      supabase,
+      user.id,
+      preferred && UUID_RE.test(preferred) ? preferred : null,
+    );
+  } catch (error) {
+    // The token is signed but its session has ended (account deleted, or signed out
+    // elsewhere): clear it and sign in again instead of showing an error page.
+    if (isSessionEnded(error)) redirect(SESSION_ENDED_PATH);
+    throw error;
+  }
   if (!workspace) redirect("/onboarding");
   return workspace;
 });

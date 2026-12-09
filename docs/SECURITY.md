@@ -212,13 +212,30 @@ See [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md). Security-relevant items:
 - **Account settings (Phase 3).** Email and password changes and Google linking call Supabase
   Auth directly from the browser with the user's session, so its settings are the
   enforcement point: `require_current_password`, `secure_password_change` (emailed code only
-  for sessions older than 24 hours) and `double_confirm_changes`. Someone holding a session
-  younger than 24 hours of a Google-only account could set a first password; the app asks for
-  a fresh Google sign-in first, but that is a UI step, not a server-side check. Account
-  deletion is enforced in the database (`delete_own_account`: sign-in within 10 minutes,
-  typed email, last-owner check). After deletion, access tokens already issued stay valid
-  until they expire (1 hour); sessions and refresh tokens are deleted. Profile pictures are in
-  a private bucket readable only by their owner.
+  for sessions older than 24 hours) and `double_confirm_changes`.
+  - **Supabase Auth limitation:** a session younger than 24 hours can set a _first_ password
+    (no current password exists) or link an identity without any fresh sign-in. The 24-hour
+    window is fixed in Supabase Auth and no Auth Hook runs on password updates or linking, so
+    this cannot be enforced on the server; Supabase's own docs describe adding a password with
+    `updateUser({ password })` alone. The app asks a Google-only user to confirm with Google
+    first (a UI step). The server-side safeguard is Supabase Auth's **security notifications**
+    (`[auth.email.notification.*]`: password changed, email changed, sign-in method added or
+    removed), which email the account holder after each change. Hosted projects must enable
+    them too (dashboard, or Management API `mailer_notifications_*_enabled`).
+  - Disconnecting Google requires a password and an email identity for the account's own
+    address; Supabase Auth refuses to remove the only identity and keeps the account email.
+  - Account deletion is enforced in the database (`delete_own_account`: sign-in within 10
+    minutes, typed email, last-owner check); sessions and refresh tokens are deleted with the
+    user.
+  - **Ended sessions.** An access token keeps a valid signature until it expires (1 hour), also
+    after its user is deleted or signs out. The database refuses such tokens: the Data API
+    pre-request function `public.check_request()` answers `401 session_ended` when the token's
+    `session_id` is no longer in `auth.sessions` (Supabase's recommended check), and the avatar
+    Storage policies apply the same check (the pre-request function does not run for Storage).
+    The app then clears the cookies and asks for a new sign-in (`/auth/session-ended`). The
+    Next.js proxy still verifies tokens locally (`getClaims`), so a page shell may render once
+    before the redirect; no data is returned.
+  - Profile pictures are in a private bucket readable only by their owner.
 - The worker uses the Supabase secret key; in production it should run in an isolated
   environment with its own key and network egress restricted to Azure and Supabase.
 - **Dependencies bundled inside Next.js (F-263, F-264).** Next.js 16.4.6 compiles in `ws`

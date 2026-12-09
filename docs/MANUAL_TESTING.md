@@ -68,8 +68,22 @@ Legend: ☐ to do · ✅ passed · ❌ failed (link an issue)
   `/login` "Your account was deleted"; signing in again fails; the organization is gone.
 - ☐ Google-only deletion: **Confirm with Google** → back in the dialog with "Identity
   confirmed" → typed email → deleted. Choosing a different Google account signs it out.
+- ☐ Security notifications in Mailpit: "Your CloudLedger password was changed" after a password
+  change or a first password; "…email address was changed" at the old address; "A sign-in
+  method was added/removed…" after connecting/disconnecting Google.
+- ☐ Ended session: sign in in two browsers, delete the account (or **Sign out** with global
+  scope) in one; in the other, reload or navigate → `/login` "Your session has ended".
 - ☐ Keyboard only and 390 px width, light and dark: every control reachable, dialogs trap
   focus, no horizontal scrolling.
+
+Google flows that need a real Google account (not automated):
+
+- ☐ Connect Google on an email/password account; the identity appears with its email.
+- ☐ Connect a Google account that is already linked to another CloudLedger user → refused.
+- ☐ Disconnect Google → the account email is unchanged; password sign-in still works.
+- ☐ Google-only account: **Confirm with Google** → set a first password → sign in with it.
+- ☐ Google-only account deletion through **Confirm with Google**; a different Google account
+  returned from the confirmation signs that session out.
 
 ## 4. Organizations, clients and members
 

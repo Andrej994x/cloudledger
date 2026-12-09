@@ -21,8 +21,8 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   (#3); Azure read-only provider, credential vault, sync engine and worker (#4); connection
   wizard and credential lifecycle (#5); landing page, SEO, screenshots (#6); E2E coverage and
   responsive fixes (#7); V1.0 documentation set (#8); subscription selection (#9).
-- **Test totals (2026-12-09):** 719 unit, 83 component, 254 pgTAP assertions, 272
-  integration and 89 E2E, all passing locally. See [TESTING.md](./TESTING.md).
+- **Test totals (2026-12-09):** 724 unit, 83 component, 274 pgTAP assertions, 281
+  integration and 90 E2E, all passing locally. See [TESTING.md](./TESTING.md).
 - **Independent audit and remediation (2026-12):** the audit's findings and gaps are tracked
   with their evidence in
   [remediation/REMEDIATION_PROGRESS.md](./remediation/REMEDIATION_PROGRESS.md) and summarized in
@@ -37,7 +37,9 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   secure email change (both addresses), password change with current-password verification
   and strength guidance, first password for Google accounts, Google linking/unlinking that
   never removes the last sign-in method, and account deletion with reauthentication and
-  last-owner protection. Local Supabase now runs Storage. See
+  last-owner protection. Local Supabase now runs Storage. Security review: tokens of ended
+  sessions (deleted user, signed out) are refused by the Data API and avatar Storage; Supabase
+  Auth security notifications are on; the unlink guard checks the email identity. See
   [AUTH_FLOWS.md](./AUTH_FLOWS.md#account-settings).
 - **Evidence:** [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).
 - **Next:** live Azure validation with a

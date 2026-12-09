@@ -257,11 +257,26 @@ otp_expiry = 3600
 # subject = "You have been invited"
 # content_path = "./supabase/templates/invite.html"
 
-# Uncomment to customize notification email template
-# [auth.email.notification.password_changed]
-# enabled = true
-# subject = "Your password has been changed"
-# content_path = "./supabase/templates/password_changed_notification.html"
+# Security notifications: Supabase Auth emails the account holder after these changes, so a
+# change made with a stolen session is noticed. Supabase Auth cannot require a fresh sign-in
+# before a first password is set or an identity is linked by a session younger than 24 h, so
+# these emails are the server-side safeguard (docs/SECURITY.md). Hosted projects enable them in
+# the dashboard or with the Management API (`mailer_notifications_*_enabled`).
+[auth.email.notification.password_changed]
+enabled = true
+subject = "Your CloudLedger password was changed"
+
+[auth.email.notification.email_changed]
+enabled = true
+subject = "Your CloudLedger email address was changed"
+
+[auth.email.notification.identity_linked]
+enabled = true
+subject = "A sign-in method was added to your CloudLedger account"
+
+[auth.email.notification.identity_unlinked]
+enabled = true
+subject = "A sign-in method was removed from your CloudLedger account"
 
 [auth.sms]
 # Allow/disallow the phone provider. When false, users can't sign up or sign in with SMS.

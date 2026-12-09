@@ -57,7 +57,10 @@ do yet, so nothing is mistaken for a feature.
   management (other devices cannot be signed out from Account settings).
 - **Account settings limits.** A Google-only account that sets a password keeps Google as its
   only linked identity (Supabase Auth does not create an email identity for it), so Google
-  cannot be disconnected from that account; the password still works. Profile pictures are
+  cannot be disconnected from that account; the password still works. Supabase Auth lets a
+  session younger than 24 hours set a first password or link an identity without a fresh
+  sign-in (fixed in Supabase Auth, no hook); CloudLedger asks for a Google confirmation in the
+  UI and relies on Supabase Auth's security notification emails as the server-side safeguard. Profile pictures are
   visible only to their owner (other members see initials). Connecting Google and the Google
   confirmation before deletion need a real Google account and are not covered by automated
   tests (the callback handling is unit-tested).

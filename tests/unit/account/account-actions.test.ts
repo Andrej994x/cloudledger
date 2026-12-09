@@ -40,7 +40,13 @@ vi.mock("next/navigation", () => ({
 const { deleteAccount, unlinkGoogle } = await import("@/server/account");
 
 const google = { identity_id: "g1", provider: "google", id: "g", user_id: USER };
-const email = { identity_id: "e1", provider: "email", id: "e", user_id: USER };
+const email = {
+  identity_id: "e1",
+  provider: "email",
+  id: "e",
+  user_id: USER,
+  identity_data: { email: "Me@Example.com" },
+};
 
 beforeEach(() => {
   getUser.mockReset().mockResolvedValue({
@@ -88,6 +94,23 @@ describe("unlinkGoogle", () => {
       data: { user: { id: USER, email: "me@example.com", identities: [google] } },
     });
     expect((await unlinkGoogle()).error).toMatch(/only identity/);
+    expect(unlinkIdentity).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the email sign-in is for another address than the account", async () => {
+    // Supabase Auth would then replace the account email with another identity's email.
+    for (const identity_data of [{ email: "old@example.com" }, {}]) {
+      getUser.mockResolvedValue({
+        data: {
+          user: {
+            id: USER,
+            email: "me@example.com",
+            identities: [{ ...email, identity_data }, google],
+          },
+        },
+      });
+      expect((await unlinkGoogle()).error).toMatch(/does not match your account email/);
+    }
     expect(unlinkIdentity).not.toHaveBeenCalled();
   });
 

@@ -26,6 +26,7 @@ export const CALLBACK_ERRORS: Record<string, string> = {
   oauth: "Sign-in with your provider could not be completed. Try again or use your email.",
   reauth_mismatch:
     "You confirmed with a different Google account, so you were signed out. Sign in with the account you want to manage.",
+  session_ended: "Your session has ended. Sign in again to continue.",
 };
 
 /** Messages for `?notice=` codes: outcomes that are not errors. */

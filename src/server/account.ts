@@ -43,10 +43,26 @@ export async function unlinkGoogle(): Promise<AccountActionResult> {
   const identities = user.identities ?? [];
   const google = identities.find((i) => i.provider === "google");
   if (!google) return { error: "Google is not connected to this account." };
-  if (identities.length < 2)
+  // Supabase Auth refuses to remove the only identity, and after an unlink it keeps the
+  // account email only while another identity has that email (otherwise it promotes another
+  // identity's email). Require the email identity for the account's own address, so the
+  // password sign-in that remains is the one the user knows.
+  const accountEmail = user.email?.toLowerCase();
+  const emailIdentity = identities.find((i) => i.provider === "email");
+  if (!emailIdentity)
     return {
       error:
         "Google is the only identity linked to this account, so it cannot be disconnected. You can keep using your password as well.",
+    };
+  const identityEmail = emailIdentity.identity_data?.email;
+  if (
+    !accountEmail ||
+    typeof identityEmail !== "string" ||
+    identityEmail.toLowerCase() !== accountEmail
+  )
+    return {
+      error:
+        "Your email sign-in does not match your account email, so Google cannot be disconnected safely. Contact support.",
     };
 
   const { error: unlinkError } = await supabase.auth.unlinkIdentity(google);

@@ -18,6 +18,11 @@ insert into auth.users (id, email, encrypted_password, email_confirmed_at, raw_u
 insert into auth.identities (provider_id, user_id, identity_data, provider) values
   ('00000000-0000-4000-8000-0000000021a1', '00000000-0000-4000-8000-0000000021a1', '{"sub":"a1"}', 'email'),
   ('google-a6', '00000000-0000-4000-8000-0000000021a6', '{"sub":"google-a6"}', 'google');
+-- One Auth session per user (id ...21eN for user ...21aN): the avatar policies require the
+-- token's session to exist (migration 20261211000200, test 022).
+insert into auth.sessions (id, user_id)
+  select replace(u.id::text, '-0000000021a', '-0000000021e')::uuid, u.id
+    from auth.users u where u.id::text like '00000000-0000-4000-8000-0000000021a_';
 insert into public.organizations (id, name) values
   ('00000000-0000-4000-8000-0000000021c1', 'Solo Org'),
   ('00000000-0000-4000-8000-0000000021c2', 'Shared Org'),
@@ -33,6 +38,7 @@ insert into public.organization_members (organization_id, user_id, role) values
 create function pg_temp.as_user(uid text, age int default 0) returns void language sql as $$
   select set_config('request.jwt.claims', json_build_object(
     'sub', uid, 'role', 'authenticated',
+    'session_id', replace(uid, '-0000000021a', '-0000000021e'),
     'amr', json_build_array(json_build_object('method', 'password',
            'timestamp', extract(epoch from now())::bigint - age)))::text, true);
 $$;

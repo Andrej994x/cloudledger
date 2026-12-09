@@ -119,3 +119,34 @@ test("the last owner of a shared organization cannot delete their account", asyn
   await expect(dialog.getByText(/Shared Owner Org \(1 other member\)/)).toBeVisible();
   await expect(dialog.getByRole("button", { name: /Delete my account/ })).toHaveCount(0);
 });
+
+test("a session ended elsewhere is cleared and asks for a new sign-in", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const user = await createUserWithOrganization("session-ended");
+  const first = await browser.newContext();
+  const second = await browser.newContext();
+  try {
+    const stale = await first.newPage();
+    await signIn(stale, user);
+    const other = await second.newPage();
+    await signIn(other, user);
+
+    // Signing out ends every session of the account (Supabase's default global scope). The
+    // first browser's access token keeps a valid signature, but the database now refuses it.
+    await other.getByRole("button", { name: /account menu/ }).click();
+    await other.getByRole("menuitem", { name: "Sign out" }).click();
+    await other.waitForURL(/\/login/);
+
+    await stale.goto("/app/settings?tab=profile");
+    await stale.waitForURL(/\/login\?error=session_ended/);
+    await expect(
+      stale.getByText("Your session has ended. Sign in again to continue."),
+    ).toBeVisible();
+    // The stale cookies are gone: the app no longer treats this browser as signed in.
+    await stale.goto("/app");
+    await stale.waitForURL(/\/login/);
+  } finally {
+    await first.close();
+    await second.close();
+  }
+});

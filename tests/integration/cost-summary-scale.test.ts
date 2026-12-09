@@ -55,8 +55,12 @@ describe("F-530: cost summaries at the scale of a year", () => {
           from generate_series(1, ${ROWS}) g
           join public.resources r
             on r.organization_id = ${orgId} and r.external_id = '/scale/' || (g / 10 + 1)`;
-      await sql`analyze public.cost_records`;
-      await sql`analyze public.resources`;
+      // Settle the tables before timing them, as a table that has been in use for a year is.
+      // A bulk insert this large also triggers Postgres's insert-driven autovacuum; left to
+      // itself it ran while the summaries were being timed and slowed one of them past the
+      // budget in full runs. VACUUM here does that work up front and refreshes statistics.
+      await sql`vacuum (analyze) public.cost_records`;
+      await sql`vacuum (analyze) public.resources`;
     } finally {
       await sql.end();
     }
