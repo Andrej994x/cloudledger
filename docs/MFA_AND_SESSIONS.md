@@ -54,8 +54,10 @@ flowchart TB
    It raises `mfa_step_up_required` (SQLSTATE 42501). Called from
    `lock_client_for_connection_manager` and `lock_manageable_connection` (all credential and
    consent RPCs), from the triggers `cloud_connections_step_up` (delete),
-   `organization_invitations_step_up` (insert), `client_members_step_up` (insert/delete, not
-   for the caller's own row when accepting an invitation), from `guard_membership_change`
+   `organization_invitations_step_up` (insert), `client_members_step_up` (insert/delete,
+   including the caller's own rows; `accept_invitation` is exempt because it runs as a
+   security-definer function that validates token and email itself — migration
+   `20261212000200_step_up_self_access.sql`), from `guard_membership_change`
    (role/client-access updates, removing another member) and from `delete_own_account`.
    Triggers act only for direct user statements (`pg_trigger_depth() = 1`, `auth.uid()` set),
    so cascades and the worker are unaffected. A pending consent connection that was never
@@ -175,7 +177,7 @@ in the app.
 
 | Layer       | File                                                                                                                                                                                                            |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Database    | `supabase/tests/database/023_mfa_enforcement.test.sql` (68 assertions: all 6 roles at `aal1` and `aal2`, demo, onboarding, step-up for every sensitive change, forged `amr`, downgraded sessions, service role) |
+| Database    | `supabase/tests/database/023_mfa_enforcement.test.sql` (71 assertions: all 6 roles at `aal1` and `aal2`, demo, onboarding, step-up for every sensitive change, forged `amr`, downgraded sessions, service role) |
 | Integration | `tests/integration/mfa-enforcement.test.ts` (real Supabase Auth TOTP: roles, writes, Storage, step-up with an aged verification, sessions, revocation, downgrade, emails)                                       |
 | Unit        | `tests/unit/mfa/step-up.test.ts`, MFA cases in `auth-forms`, `auth-callback`, `account-actions`, `credential-actions`, `consent-routes`                                                                         |
 | Component   | `tests/unit/components/mfa.test.tsx`, `account-settings.test.tsx`                                                                                                                                               |

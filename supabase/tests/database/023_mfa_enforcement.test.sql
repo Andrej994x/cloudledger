@@ -4,7 +4,7 @@
 -- verification from the last 10 minutes; aal2 tokens of a downgraded session are refused.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(68);
+select plan(71);
 
 -- Fixtures ---------------------------------------------------------------------------------
 -- Real org ...23c1 with one member per role (users ...23a1-a6); demo org ...23c2 (owner a1 and
@@ -240,6 +240,12 @@ select throws_ok($$ delete from public.cloud_connections where id = '00000000-00
   '42501', 'mfa_step_up_required', 'deleting a connection needs a recent verification');
 select throws_ok($$ select public.delete_own_account('mfa-owner@example.test') $$,
   '42501', 'mfa_step_up_required', 'deleting the account needs a recent verification');
+-- Own client access is no exception: an admin adding themselves to a client needs step-up too.
+select pg_temp.as_user(2, 'aal2', 1200);
+select throws_ok($$ insert into public.client_members (organization_id, client_id, user_id)
+                    values ('00000000-0000-4000-8000-0000000023c1', '00000000-0000-4000-8000-0000000023b1',
+                            '00000000-0000-4000-8000-0000000023a2') $$,
+  '42501', 'mfa_step_up_required', 'granting yourself client access needs a recent verification');
 
 -- Tokens that only look recent are not accepted.
 select set_config('request.jwt.claims', json_build_object(
@@ -279,6 +285,27 @@ reset role;
 select is((select count(*)::int from public.organization_members
             where user_id = '00000000-0000-4000-8000-0000000023a4'), 1,
   'leaving a real organization needs aal2 (the membership is not visible at aal1)');
+set local role authenticated;
+
+-- Accepting an invitation (accept_invitation validates the token and email) needs no
+-- verification, including the invited client access.
+reset role;
+select set_config('request.jwt.claims', '', true);
+insert into public.organization_invitations
+  (organization_id, email, role, client_access, client_ids, token_hash, invited_by)
+values ('00000000-0000-4000-8000-0000000023c1', 'mfa-new@example.test', 'viewer', 'restricted',
+        array['00000000-0000-4000-8000-0000000023b1']::uuid[],
+        encode(extensions.digest('mfa-accept-token', 'sha256'), 'hex'),
+        '00000000-0000-4000-8000-0000000023a1');
+set local role authenticated;
+select pg_temp.as_user(8, 'aal1');
+select is((select outcome from public.accept_invitation('mfa-accept-token')), 'accepted',
+  'an invitation is accepted at aal1 (before the invitee sets up an authenticator)');
+reset role;
+select is((select count(*)::int from public.client_members
+            where user_id = '00000000-0000-4000-8000-0000000023a8'
+              and client_id = '00000000-0000-4000-8000-0000000023b1'), 1,
+  'and grants the invited client access without a step-up prompt');
 set local role authenticated;
 
 -- Downgraded sessions ---------------------------------------------------------------------------

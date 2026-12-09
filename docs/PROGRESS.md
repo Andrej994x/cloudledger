@@ -21,7 +21,7 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   (#3); Azure read-only provider, credential vault, sync engine and worker (#4); connection
   wizard and credential lifecycle (#5); landing page, SEO, screenshots (#6); E2E coverage and
   responsive fixes (#7); V1.0 documentation set (#8); subscription selection (#9).
-- **Test totals (2026-12-09):** 754 unit, 91 component, 343 pgTAP assertions, 304
+- **Test totals (2026-12-09):** 754 unit, 91 component, 346 pgTAP assertions, 304
   integration and 96 E2E, all passing locally. See [TESTING.md](./TESTING.md).
 - **Independent audit and remediation (2026-12):** the audit's findings and gaps are tracked
   with their evidence in
@@ -43,7 +43,7 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   summaries no longer depend on plan statistics to stay within the timeout (F-530
   follow-up). See
   [AUTH_FLOWS.md](./AUTH_FLOWS.md#account-settings).
-- **Two-step verification & session security (Phase 4, 2026-12-09, draft PR):** TOTP
+- **Two-step verification & session security (Phase 4, 2026-12-09, merged; awaiting the comprehensive authentication and security audit, see [AUTH_SECURITY_AUDIT_SCOPE.md](./AUTH_SECURITY_AUDIT_SCOPE.md)):** TOTP
   (Microsoft/Google Authenticator) with QR code and setup key, second step after password and
   Google sign-in, mandatory for every role with real cloud data and enforced in RLS, RPCs,
   triggers and Storage policies; step-up within 10 minutes for connections, credentials,

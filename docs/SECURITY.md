@@ -265,6 +265,9 @@ See [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md). Security-relevant items:
   CloudLedger client bound to that tenant without a new approval. The live two-tenant
   validation (V-EXT-2) has not been performed; F-155 is not independently verified.
 
+Open items and limitations for the final authentication and security audit:
+[AUTH_SECURITY_AUDIT_SCOPE.md](./AUTH_SECURITY_AUDIT_SCOPE.md).
+
 ## 7. Security review log
 
 ### 2026-12-04 — V1.0 release candidate review
