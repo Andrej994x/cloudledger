@@ -28,6 +28,20 @@ vi.mock("@/lib/env/public", () => ({
   googleLoginEnabled: () => env.google,
   microsoftLoginEnabled: () => false,
 }));
+// Cloudflare Turnstile (src/features/auth/captcha.tsx): a fake that hands out one token and
+// records resets, so the tests can check every protected request carries it.
+const captchaState = { ready: true };
+const captchaReset = vi.fn();
+vi.mock("@/features/auth/captcha", () => ({
+  CAPTCHA_FAILED: "The security check did not pass. Wait for it to finish, then try again.",
+  useCaptcha: () => ({
+    required: true,
+    ready: captchaState.ready,
+    options: captchaState.ready ? { captchaToken: "TEST_ONLY_captcha_token" } : {},
+    reset: captchaReset,
+    element: null,
+  }),
+}));
 vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth, rpc }) }));
 vi.mock("@/server/account", () => actions);
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -67,6 +81,8 @@ const type = (label: RegExp | string, value: string) =>
   fireEvent.input(screen.getByLabelText(label, { selector: "input" }), { target: { value } });
 
 beforeEach(() => {
+  captchaState.ready = true;
+  captchaReset.mockReset();
   search.value = "";
   env.google = true;
   for (const fn of [...Object.values(auth), ...Object.values(actions), rpc, router.replace])
@@ -343,7 +359,9 @@ describe("account deletion", () => {
     expect(auth.signInWithPassword).toHaveBeenCalledWith({
       email: "me@example.com",
       password: TEST_CURRENT,
+      options: { captchaToken: "TEST_ONLY_captcha_token" },
     });
+    expect(captchaReset).toHaveBeenCalled();
     expect(auth.signInWithPassword.mock.invocationCallOrder[0]!).toBeLessThan(
       actions.deleteAccount.mock.invocationCallOrder[0]!,
     );

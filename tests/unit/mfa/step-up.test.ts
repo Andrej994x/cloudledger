@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   formatSetupKey,
   isCompleteTotpCode,
+  MFA_THROTTLED,
   mfaErrorMessage,
   normalizeTotpCode,
 } from "@/features/mfa/mfa-messages";
@@ -150,6 +151,12 @@ describe("MFA display helpers", () => {
     expect(mfaErrorMessage({ code: "mfa_verification_failed" })).toMatch(/did not work/);
     expect(mfaErrorMessage({ code: "mfa_challenge_expired" })).toMatch(/expired/);
     expect(mfaErrorMessage({ status: 429 })).toMatch(/Too many/);
+    // Phase 6: a 429 from the MFA Verification Attempt hook (no Supabase rate-limit code) is the
+    // per-account pause; Supabase Auth's own request limit keeps its message.
+    expect(mfaErrorMessage({ status: 429 })).toBe(MFA_THROTTLED);
+    expect(mfaErrorMessage({ code: "over_request_rate_limit", status: 429 })).not.toBe(
+      MFA_THROTTLED,
+    );
     expect(mfaErrorMessage({ code: "something_new", status: 400 })).toBe(
       "The authenticator could not be verified. Try again.",
     );

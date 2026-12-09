@@ -62,6 +62,11 @@ jobs:
         with:
           version: 3.1.0
       - name: Start local Supabase (applies all migrations from scratch)
+        env:
+          # Cloudflare Turnstile's published always-pass TEST secret (not a credential):
+          # Supabase Auth enforces CAPTCHA (supabase/config.toml [auth.captcha]) and the tests
+          # send Cloudflare's dummy token. developers.cloudflare.com/turnstile/troubleshooting/testing/
+          SUPABASE_AUTH_CAPTCHA_SECRET: 1x0000000000000000000000000000000AA
         run: supabase start
       - name: Lint database schema
         run: supabase db lint --level warning --fail-on warning
@@ -80,6 +85,8 @@ jobs:
             --override-name db.url=SUPABASE_DB_URL \
             | grep -E '^(NEXT_PUBLIC_SUPABASE_URL|NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY|SUPABASE_SECRET_KEY|SUPABASE_DB_URL)=' > .env.local
           echo "NEXT_PUBLIC_APP_URL=http://localhost:3100" >> .env.local
+          # Cloudflare Turnstile's published always-pass TEST site key (renders a real widget).
+          echo "NEXT_PUBLIC_TURNSTILE_SITE_KEY=1x00000000000000000000AA" >> .env.local
           echo "CREDENTIAL_ENCRYPTION_KEYS=1:$(openssl rand -base64 32)" >> .env.local
           echo "CREDENTIAL_ENCRYPTION_KEY_VERSION=1" >> .env.local
           echo "EMAIL_TRANSPORT=console" >> .env.local

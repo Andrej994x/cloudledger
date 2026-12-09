@@ -24,8 +24,8 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   remediation (#10–#37); sign-in layout and Google sign-in (#38, #39); registration and
   password UX (#40); account settings (#41); two-step verification and session security
   (#42, Phase 4); branded authentication, security and invitation emails (#43, Phase 5).
-- **Test totals (2026-12-09):** 816 unit, 93 component, 346 pgTAP assertions, 312
-  integration and 98 E2E, all passing locally. See [TESTING.md](./TESTING.md).
+- **Test totals (2026-12-09, Phase 6 branch):** 826 unit, 107 component, 392 pgTAP
+  assertions, 333 integration and 105 E2E, all passing locally. See [TESTING.md](./TESTING.md).
 - **Independent audit and remediation (2026-12):** the audit's findings and gaps are tracked
   with their evidence in
   [remediation/REMEDIATION_PROGRESS.md](./remediation/REMEDIATION_PROGRESS.md) and summarized in
@@ -65,6 +65,15 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   password reset for accounts with an authenticator now asks for the code before the new
   password (it was refused by Supabase Auth and reported as an expired session), and "Request a
   new link" restarts recovery instead of opening the dashboard.
+- **Authentication hardening (Phase 6, draft pull request on `feat/auth-hardening`, not merged;
+  awaiting manual testing and the comprehensive audit):** Cloudflare Turnstile enforced by
+  Supabase Auth on sign-up, sign-in, reset, resend and OTP; per-account pause after 10 wrong
+  passwords or 5 wrong codes in 15 minutes (Auth Hooks, Postgres, exact under concurrency,
+  enumeration-safe, never permanent); invitation limits for every insert path; nonce CSP, HSTS,
+  `no-store` on session pages, `no-referrer` on token pages, explicit cookie attributes;
+  security events in Security activity; sign out one specific session; session time-box and
+  inactivity limits locally. Paid-plan dependencies and residual risks documented. See
+  [AUTH_HARDENING.md](./AUTH_HARDENING.md).
 - **Evidence:** [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).
 - **Next:** live Azure validation with a
   dedicated test tenant (requires credentials and approval); see

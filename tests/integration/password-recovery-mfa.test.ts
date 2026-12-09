@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Database } from "@/types/database";
 import { totpCode } from "../support/totp";
 import { anon, createOrg, createTestUser, TEST_PASSWORD, type Db } from "./helpers";
+import { captcha } from "../support/captcha";
 
 /**
  * Password recovery for accounts with two-step verification (Phase 5 manual-testing
@@ -61,7 +62,7 @@ async function waitForMail(to: string, subject: string): Promise<string> {
 async function startRecovery(browser: Db, email: string) {
   const redirect = `${APP}/auth/callback?next=%2Freset-password&flow=recovery`;
   expect(
-    (await browser.auth.resetPasswordForEmail(email, { redirectTo: redirect })).error,
+    (await browser.auth.resetPasswordForEmail(email, { redirectTo: redirect, ...captcha })).error,
   ).toBeNull();
   const html = await waitForMail(email, "Reset your CloudLedger password");
   const href = /href="([^"]*\/auth\/v1\/verify[^"]*)"/.exec(html)![1]!.replaceAll("&amp;", "&");
@@ -75,7 +76,8 @@ async function startRecovery(browser: Db, email: string) {
 }
 
 async function canSignIn(email: string, password: string) {
-  const { error } = await anon().auth.signInWithPassword({ email, password });
+  const { error } = await anon().auth.signInWithPassword({ email, password, options: captcha });
+  if (error && error.code !== "invalid_credentials") throw error;
   return !error;
 }
 
@@ -155,7 +157,11 @@ describe("password recovery with two-step verification", () => {
     const { data: factors } = await browser.auth.mfa.listFactors();
     expect(factors?.totp.map((f) => f.id)).toEqual([user.totp!.factorId]);
     const next = anon();
-    await next.auth.signInWithPassword({ email: user.email, password: NEW_PASSWORD });
+    await next.auth.signInWithPassword({
+      email: user.email,
+      password: NEW_PASSWORD,
+      options: captcha,
+    });
     const { data: nextLevel } = await next.auth.mfa.getAuthenticatorAssuranceLevel();
     expect(nextLevel).toMatchObject({ currentLevel: "aal1", nextLevel: "aal2" });
   });

@@ -302,6 +302,79 @@ Steps:
   in light and dark mode → layout, button, code and links work; the received headers show SPF,
   DKIM and DMARC `pass`.
 
+## 7c. Authentication hardening (Phase 6)
+
+Design and limits: [AUTH_HARDENING.md](./AUTH_HARDENING.md). Local stack at
+http://localhost:3000 with Cloudflare's test keys: `.env.local` has
+`NEXT_PUBLIC_TURNSTILE_SITE_KEY=1x00000000000000000000AA` and the gitignored `supabase/.env` has
+`SUPABASE_AUTH_CAPTCHA_SECRET=1x0000000000000000000000000000000AA`. Restart `pnpm dev` after
+changing `.env.local`; restart Supabase (`supabase stop` then `supabase start`, data is kept)
+after changing `supabase/.env`. Use fresh `@cloudledger.test` accounts for the throttling
+checks. Mailpit: http://127.0.0.1:54324.
+
+**CAPTCHA**
+
+- ☐ **Invisible check.** Open `/login`, `/signup` and `/forgot-password` → the button shows
+  "Running a quick security check…" for a moment, then becomes active; sign-in, sign-up and the
+  reset request work as before. DevTools → Network shows `challenges.cloudflare.com`.
+- ☐ **Interactive challenge.** Set the site key to Cloudflare's `3x00000000000000000000FF`
+  (forces a visible checkbox), restart `pnpm dev` → a Turnstile checkbox appears; the button
+  stays disabled until it is ticked; then sign-in works. Restore `1x…AA`.
+- ☐ **Blocked browser.** Site key `2x00000000000000000000AB` (always fails) → "The security check
+  could not load…" or "did not pass…" appears and no request is sent. Restore `1x…AA`.
+- ☐ **Server enforcement.** Remove `NEXT_PUBLIC_TURNSTILE_SITE_KEY` (the browser then skips the
+  widget), restart `pnpm dev`, sign in → refused with "The security check did not pass…".
+  Restore it. Also, in a terminal:
+  `curl -s -X POST "http://127.0.0.1:54321/auth/v1/token?grant_type=password" -H "apikey: <publishable key>" -H "content-type: application/json" -d '{"email":"a@b.test","password":"x"}'`
+  → `"error_code":"captcha_failed"`.
+- ☐ **Other forms.** Resend on the "Check your email" screen, "Resend verification email" on
+  the sign-in form, and Settings → Profile → Delete account with a password all still work.
+- ☐ **Content blocker.** Block `challenges.cloudflare.com` (uBlock or DevTools → Network
+  request blocking) → the unavailable message appears; nothing is submitted.
+
+**Brute force and enumeration**
+
+- ☐ **Password pause.** Enter a wrong password 10 times for a test account → each time
+  "Email or password is incorrect…". The 11th attempt with the **correct** password shows the
+  same message. Compare with an address that has no account → identical message.
+- ☐ **Pause ends.** Wait 15 minutes (or, local stack only, in Studio → SQL:
+  `update private.security_events set cleared = true where user_id = '<id>'`) → the correct
+  password works. "Forgot password" and Google sign-in work during the pause.
+- ☐ **Code pause.** Sign in to an account with an authenticator and enter a wrong 6-digit code
+  5 times → "That code did not work…". The next code (even correct) → "Too many incorrect codes.
+  Code entry is paused for up to 15 minutes…". Reload → still on the code step (not signed
+  out). After the pause the newest code works.
+- ☐ **Security activity.** Settings → Security → Security activity lists "Failed sign-in
+  attempt (wrong password)", "Password sign-in paused…", "Incorrect authenticator code" and
+  "Authenticator code entry paused…" for the account; no passwords or codes appear.
+- ☐ **Resend/reset answers.** `/forgot-password` for an unknown address and a known one → the
+  same confirmation. (Known residual: a second request for a known address within 60 s shows the
+  wait time; for an unknown address it does not.)
+- ☐ **Invitation limit.** Not practical by hand (30 per hour); covered by pgTAP 024 and the
+  integration suite.
+
+**Sessions**
+
+- ☐ **Sign out one session.** Sign in as the same user in three browsers (for example Edge,
+  Chrome and a private window). Settings → Security → Sessions shows three rows; "This session"
+  has no button. Click **Sign out** on one other row → "Session signed out", two rows remain;
+  that browser is sent to the sign-in page ("session ended") at its next navigation; the third
+  browser keeps working. Security activity shows "A session was signed out".
+- ☐ **Lifetime.** Inactivity (12 h) and time-box (7 days) are not practical by hand; they are
+  Supabase Auth settings (`[auth.sessions]` in `supabase/config.toml`).
+
+**Headers**
+
+- ☐ DevTools → Network → the document request for `/login`: `Content-Security-Policy` with
+  `'nonce-…' 'strict-dynamic'`, a different nonce on every reload; `Cache-Control: private,
+no-store`; `Strict-Transport-Security`. `/auth/callback` and `/invite/…`:
+  `Referrer-Policy: no-referrer`. `/api/health`: `Content-Security-Policy: default-src 'none'…`.
+- ☐ DevTools → Console on `/`, `/login`, `/app`, `/app/settings`, `/demo` and the onboarding
+  page: no "Content Security Policy" or "Permissions-Policy" errors; theme switching and toasts
+  work.
+- ☐ Paste `<img src=x onerror=alert(1)>` into an organization or client name → shown as text
+  (React escaping); CSP would block it in any case.
+
 ## 8. Accessibility
 
 - ☐ Keyboard only: skip link, sidebar, dialogs (focus trapped and restored), menus, tables,
@@ -314,8 +387,9 @@ Steps:
 
 ## 9. Security spot checks
 
-- ☐ Response headers on `/` and `/app`: `X-Frame-Options: DENY`, `X-Content-Type-Options`,
-  `Referrer-Policy`, `Permissions-Policy`; no `X-Powered-By`.
+- ☐ Response headers on `/` and `/app`: `Content-Security-Policy` (nonce),
+  `Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options`,
+  `Referrer-Policy`, `Permissions-Policy`; no `X-Powered-By` (details in §7c).
 - ☐ Using the publishable key from DevTools, query another organization's tables → no rows.
 - ☐ `private.cloud_credentials` not reachable through the API.
 - ☐ No TOTP secret, code or token in the browser console, server logs (`next start` output) or

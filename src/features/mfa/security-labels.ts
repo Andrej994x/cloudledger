@@ -48,6 +48,12 @@ const ACTIVITY_LABELS: Record<string, string> = {
   factor_deleted: "Authenticator removed",
   identity_unlinked: "Sign-in method removed",
   user_deleted: "Account deleted",
+  // CloudLedger's own security events (private.security_events).
+  password_failed: "Failed sign-in attempt (wrong password)",
+  password_throttled: "Password sign-in paused after repeated failed attempts",
+  mfa_failed: "Incorrect authenticator code",
+  mfa_throttled: "Authenticator code entry paused after repeated incorrect codes",
+  session_revoked: "A session was signed out",
 };
 
 export function activityLabel(action: string): string {

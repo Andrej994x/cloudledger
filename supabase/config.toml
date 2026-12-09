@@ -215,11 +215,16 @@ token_verifications = 30
 # Number of Web3 logins that can be made in a 5 minute interval per IP address.
 web3 = 30
 
-# Configure one of the supported captcha providers: `hcaptcha`, `turnstile`.
-# [auth.captcha]
-# enabled = true
-# provider = "hcaptcha"
-# secret = ""
+# Cloudflare Turnstile (docs/AUTH_HARDENING.md). Supabase Auth verifies the token on the server
+# for sign-up, password sign-in, password reset, resend, OTP and magic-link requests; a request
+# without a valid token is refused (400 captcha_failed). The secret comes from the gitignored
+# supabase/.env. Local development and CI use Cloudflare's published always-pass test secret
+# 1x0000000000000000000000000000000AA (any non-empty token passes; tests send the dummy token
+# XXXX.DUMMY.TOKEN.XXXX); production uses the real widget secret, set in the Supabase dashboard.
+[auth.captcha]
+enabled = true
+provider = "turnstile"
+secret = "env(SUPABASE_AUTH_CAPTCHA_SECRET)"
 
 [auth.email]
 # Allow/disallow the email provider. When false, users can't sign up or sign in with email.
@@ -332,12 +337,25 @@ max_frequency = "5s"
 # [auth.sms.test_otp]
 # 14152127777 = "123456"
 
-# Configure logged in session timeouts.
-# [auth.sessions]
-# Force log out after the specified duration.
-# timebox = "24h"
-# Force log out if the user has been inactive longer than the specified duration.
-# inactivity_timeout = "8h"
+# Session lifetime (docs/MFA_AND_SESSIONS.md). Enforced by Supabase Auth when a session is
+# refreshed, so a session ends at most one access-token lifetime (1 h) after either limit.
+# Hosted projects need the Pro plan for these settings.
+[auth.sessions]
+# Sign in again (password or Google, then the authenticator code) after 7 days.
+timebox = "168h"
+# Sign in again after 12 hours without activity.
+inactivity_timeout = "12h"
+
+# Per-account throttling of wrong passwords and wrong authenticator codes, stored in Postgres
+# (supabase/migrations/20261213000100_auth_hardening.sql). Hosted projects need the Team plan
+# or above for these two hooks (docs/AUTH_HARDENING.md).
+[auth.hook.password_verification_attempt]
+enabled = true
+uri = "pg-functions://postgres/private/password_verification_attempt"
+
+[auth.hook.mfa_verification_attempt]
+enabled = true
+uri = "pg-functions://postgres/private/mfa_verification_attempt"
 
 # This hook runs before a new user is created and allows developers to reject the request based on the incoming user object.
 # [auth.hook.before_user_created]

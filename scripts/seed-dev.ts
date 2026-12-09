@@ -40,7 +40,13 @@ async function main() {
   const user = createClient<Database>(env.supabaseUrl, env.supabasePublishableKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-  const signIn = await user.auth.signInWithPassword({ email, password });
+  // The local stack verifies CAPTCHA with Cloudflare's always-pass test secret, which accepts
+  // Cloudflare's published dummy token (supabase/config.toml [auth.captcha]).
+  const signIn = await user.auth.signInWithPassword({
+    email,
+    password,
+    options: { captchaToken: "XXXX.DUMMY.TOKEN.XXXX" },
+  });
   if (signIn.error || !signIn.data.user)
     throw new Error("Signing in as the development user failed.");
   const userId = signIn.data.user.id;

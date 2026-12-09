@@ -12,6 +12,10 @@ approved is listed in [LEGAL_REVIEW.md](./LEGAL_REVIEW.md).
 | lower + upper case + digit | same                                                 | `password_requirements = "lower_upper_letters_digits"` |
 | ≤ 72 bytes (bcrypt limit)  | `passwordSchema`                                     | Supabase Auth                                          |
 
+The same server-side rules apply to sign-up, reset, a change in settings and a Google user's
+first password. Leaked-password protection (HaveIBeenPwned) is a hosted Pro-plan setting
+([AUTH_HARDENING.md](./AUTH_HARDENING.md#password-security)).
+
 `tests/unit/password-policy.test.ts` fails if the browser rules and `supabase/config.toml`
 drift apart. The **strength meter** (`passwordStrength`) is guidance only: it estimates entropy
 and penalises common passwords, the user's own name or email, repeats and sequences. Sign-in
@@ -21,6 +25,16 @@ The sign-up and reset forms show the requirements live (with "(done)/(not yet)" 
 readers), a strength label, and a live "Passwords match" status for the confirmation field.
 Fields use `autocomplete="new-password"` (reset also carries a hidden `username` field) so
 password managers offer to generate and save the password for the right account.
+
+## Bot and brute-force protection (Phase 6)
+
+Sign-in, sign-up, forgot password, the verification resend and the password confirmation
+before account deletion run an invisible Cloudflare Turnstile check; the button stays disabled
+("Running a quick security check…") until it passes, and Supabase Auth refuses any request
+without a valid token. After 10 wrong passwords in 15 minutes password sign-in for that account
+is paused (the message is the same as for a wrong password and mentions the pause); after 5
+wrong authenticator codes code entry is paused. Details:
+[AUTH_HARDENING.md](./AUTH_HARDENING.md).
 
 ## Registration
 
@@ -46,7 +60,10 @@ password managers offer to generate and save the password for the right account.
 
 Supabase Auth enforces `[auth.email] max_frequency = "60s"` per address for verification and
 reset emails, answering `429` with the remaining seconds; the UI shows that wait time and
-restarts its countdown from it. Unknown addresses get the same answer as known ones. The
+restarts its countdown from it. The first request gets the same answer for unknown and known
+addresses; a second request within 60 s is answered `429` only for an existing account
+(Supabase Auth behaviour, verified locally; each request needs a CAPTCHA token, see
+[AUTH_HARDENING.md](./AUTH_HARDENING.md#account-enumeration)). The
 hourly `email_sent` limit applies in hosted Supabase (not enforced by the local stack).
 
 ## Password recovery

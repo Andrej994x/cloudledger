@@ -56,3 +56,14 @@ export function microsoftLoginEnabled(): boolean {
 export function googleLoginEnabled(): boolean {
   return process.env.NEXT_PUBLIC_GOOGLE_LOGIN_ENABLED === "true";
 }
+
+/**
+ * Cloudflare Turnstile site key for the CAPTCHA on sign-in, sign-up, password reset and email
+ * resend. Supabase Auth enforces the CAPTCHA on the server whenever its own CAPTCHA setting is
+ * on, so this must be set wherever that setting is (docs/AUTH_HARDENING.md); without it the
+ * widget is not shown. Local development and CI use Cloudflare's always-pass test site key.
+ */
+export function turnstileSiteKey(): string | null {
+  const key = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim();
+  return key ? key : null;
+}

@@ -23,8 +23,9 @@ const INVITE_DAYS = 7;
 
 /**
  * Creates an organization invitation. Authorization is enforced by RLS on
- * `organization_invitations` (requires `members.manage` in the organization); this handler only
- * generates the one-time token, stores its SHA-256 hash and sends the email.
+ * `organization_invitations` (requires `members.manage` in the organization) and the rate limit
+ * by a trigger on the same table; this handler only generates the one-time token, stores its
+ * SHA-256 hash and sends the email.
  */
 export async function POST(request: Request) {
   const rejected = rejectCrossSite(request);
@@ -39,13 +40,6 @@ export async function POST(request: Request) {
   const body = parsed.data;
   if (body.clientAccess === "restricted" && body.clientIds.length === 0)
     return jsonError(400, "Choose at least one client for restricted access");
-
-  const { data: allowed } = await supabase.rpc("check_rate_limit", {
-    p_action: "invite.create",
-    p_limit: 30,
-    p_window_seconds: 3600,
-  });
-  if (allowed !== true) return jsonError(429, "Too many invitations. Try again later.");
 
   const token = randomBytes(32).toString("base64url");
   const tokenHash = createHash("sha256").update(token).digest("hex");
@@ -67,6 +61,9 @@ export async function POST(request: Request) {
         { error: "Confirm with your authenticator app to continue.", code: STEP_UP_CODE },
         { status: 403 },
       );
+    // Database limit (trigger invitation_rate_limit): 30 per inviter and 100 per organization
+    // per hour, for every insert path.
+    if (error.code === "54000") return jsonError(429, "Too many invitations. Try again later.");
     if (error.code === "23505")
       return jsonError(409, "A pending invitation for this email already exists");
     // RLS rejection (no members.manage) and constraint failures look the same to the caller.

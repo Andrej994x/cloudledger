@@ -1,11 +1,28 @@
 import type { NextConfig } from "next";
 
+/**
+ * Headers for every response (docs/SECURITY.md#security-headers). Pages also get a per-request
+ * nonce Content-Security-Policy from src/proxy.ts, which additionally marks authenticated and
+ * authentication pages `no-store` and token-bearing URLs `Referrer-Policy: no-referrer`.
+ */
 const securityHeaders = [
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "X-Frame-Options", value: "DENY" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+  {
+    key: "Permissions-Policy",
+    value: "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=()",
+  },
   { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+  // Browsers ignore HSTS over plain HTTP (local development); in production it pins HTTPS for
+  // two years. Not "preload": submitting the domain to the preload list is an operator choice.
+  { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
+];
+
+/** JSON API responses: never rendered as documents, never cached. */
+const apiHeaders = [
+  { key: "Content-Security-Policy", value: "default-src 'none'; frame-ancestors 'none'" },
+  { key: "Cache-Control", value: "no-store" },
 ];
 
 const nextConfig: NextConfig = {
@@ -30,7 +47,10 @@ const nextConfig: NextConfig = {
     },
   },
   async headers() {
-    return [{ source: "/:path*", headers: securityHeaders }];
+    return [
+      { source: "/:path*", headers: securityHeaders },
+      { source: "/api/:path*", headers: apiHeaders },
+    ];
   },
 };
 

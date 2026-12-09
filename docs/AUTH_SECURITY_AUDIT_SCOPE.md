@@ -3,7 +3,9 @@
 Handoff for the final comprehensive authentication and security audits (Claude and Codex).
 Phase 4 (two-step verification and session security) was merged to `main` in pull request
 #42 and Phase 5 (branded authentication, security and invitation emails) in pull request #43,
-both on 2026-12-09 (merge commits; CI green on the final commits). Phase 6 has not started.
+both on 2026-12-09 (merge commits; CI green on the final commits). Phase 6 (authentication
+hardening: CAPTCHA, brute-force throttling, rate limits, headers, monitoring, per-session
+sign-out) is in a draft pull request on `feat/auth-hardening`, pending manual testing.
 This document lists what is covered by automated tests, what still
 needs manual or independent verification, and every known limitation the auditors should
 challenge. It is not an audit result: CloudLedger has not been externally audited.
@@ -17,12 +19,17 @@ challenge. It is not an audit result: CloudLedger has not been externally audite
 | Account settings, deletion, ended sessions                  | 3     | [AUTH_FLOWS.md](./AUTH_FLOWS.md#account-settings)                                                        |
 | Two-step verification (TOTP), step-up, sessions, recovery   | 4     | [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md)                                                             |
 | Authentication, security and invitation emails              | 5     | [EMAIL.md](./EMAIL.md)                                                                                   |
+| CAPTCHA, throttling, rate limits, headers, monitoring       | 6     | [AUTH_HARDENING.md](./AUTH_HARDENING.md)                                                                 |
 | Tenant isolation, RBAC, credentials, read-only cloud access | 1–4   | [SECURITY.md](./SECURITY.md), [ROLE_PERMISSIONS.md](./ROLE_PERMISSIONS.md), [DATABASE.md](./DATABASE.md) |
 
 Enforcement points to audit first: the RLS helpers in `private` (with `private.mfa_satisfied`),
 `private.require_recent_mfa` and its callers, `public.check_request` /
 `private.jwt_session_active`, the Storage policies on `avatars`, every call site of the secret-key
-client (`src/lib/supabase/admin.ts`), and the Server Actions in `src/server`.
+client (`src/lib/supabase/admin.ts`), and the Server Actions in `src/server`. Phase 6 adds: the
+Auth Hook functions `private.password_verification_attempt` and
+`private.mfa_verification_attempt`, `public.revoke_my_session`, the invitation rate-limit
+trigger, `src/proxy.ts` with `src/lib/security/csp.ts`, and `[auth.captcha]` in
+`supabase/config.toml`.
 
 ## Automated evidence (all passing locally and in CI at merge)
 
@@ -87,6 +94,12 @@ performed:
 - [ ] Real Gmail, Outlook and Apple Mail rendering, and SPF/DKIM/DMARC `pass` (needs the
       production SMTP provider; not configured).
 
+Phase 6 (checklist: [MANUAL_TESTING.md §7c](./MANUAL_TESTING.md)): all items still to be
+performed by the owner, including the visible Turnstile challenge (test key `3x…FF`), the
+password and code pauses in the UI, signing out one of three browsers, and the headers in
+DevTools. A real Turnstile widget and the hosted Supabase settings (CAPTCHA secret, hooks,
+leaked-password protection, session limits) are untested until production setup.
+
 Never performed and outside local testing: hosted Supabase configuration (TOTP, notifications,
 SMTP, session time-box — [DEPLOYMENT_READINESS.md](./DEPLOYMENT_READINESS.md)), Microsoft sign-in
 end to end, Google identity linking with a second real Google account, live Azure validation.
@@ -99,9 +112,12 @@ Platform (Supabase Auth) — details and mitigations in
 1. A TOTP code can be verified more than once within its window (replay ~30–60 s).
 2. Removing an authenticator needs `aal2` but not a recent verification (the UI asks; email and
    audit log follow). A stolen `aal2` session could remove a factor through the API.
-3. No per-session revocation (only other sessions or all sessions).
+3. ~~No per-session revocation~~ — resolved in Phase 6 (`public.revoke_my_session`, which
+   deletes the caller's own row in `auth.sessions`; audit that it cannot reach other users'
+   sessions or the current one).
 4. No new-device sign-in email.
-5. Session time-box and inactivity timeout need a paid plan; not configured.
+5. Session time-box (7 days) and inactivity timeout (12 h) are configured locally since
+   Phase 6; hosted projects need the Pro plan.
 6. Recovery codes are experimental and unused; recovery is a second authenticator or an
    operator-assisted factor removal after out-of-band identity verification.
 7. Already issued tokens stay cryptographically valid until expiry (1 h); the database refuses
@@ -127,7 +143,9 @@ Application-level items for the auditors to challenge:
     `20261212000200_step_up_self_access.sql`, pgTAP `023`).
 14. Demo-only users (no real organization) are not required to use MFA; setting up an
     authenticator makes it required for that account.
-15. Content-Security-Policy header missing; no CAPTCHA on sign-up or password reset.
+15. ~~Content-Security-Policy header missing; no CAPTCHA~~ — resolved in Phase 6 (nonce CSP
+    with `strict-dynamic`; Turnstile enforced by Supabase Auth). Inline styles remain allowed
+    (`style-src 'unsafe-inline'`).
 16. Emails (Phase 5, [EMAIL.md](./EMAIL.md#known-limitations)): emailed one-time links can be
     used up by link scanners that open them first (Supabase-documented); no production SMTP,
     sender domain or SPF/DKIM/DMARC is configured, and the app's own emails have no production
@@ -138,6 +156,32 @@ Application-level items for the auditors to challenge:
 17. Password recovery for an account with an authenticator needs the authenticator (no bypass
     by email alone); a user who lost every authenticator depends on the operator runbook.
 18. Terms of Service and Privacy Policy are drafts pending legal review.
+
+Phase 6 items ([AUTH_HARDENING.md](./AUTH_HARDENING.md)):
+
+19. Account enumeration residuals in Supabase Auth: a second reset or resend for an existing
+    address within 60 s answers `429` (unknown: `200`); sign-in for unknown addresses skips
+    bcrypt (timing). Mitigated by CAPTCHA, not removable from CloudLedger.
+20. Targeted pause: anyone who knows an address can keep its password sign-in paused (10 wrong
+    passwords per 15 minutes, each with a solved CAPTCHA). Reset and Google sign-in keep working;
+    no permanent lockout exists by design.
+21. Per-account throttling relies on Auth Hooks (Team plan on hosted), leaked-password checks and
+    session limits on the Pro plan; without them only CAPTCHA and Supabase Auth's per-IP limits
+    apply. Supabase Auth's MFA per-IP limit is not configurable.
+22. The MFA hook answers `429` with an error object instead of `reject`, so the session survives
+    (a reject signs the user out everywhere). The pause is per account, not per session.
+23. Concurrent MFA challenges for one factor can deadlock inside Supabase Auth (`500`, observed
+    locally with 8 parallel challenges; no data effect). Not caused by CloudLedger's hooks
+    (the challenge endpoint runs none), but worth confirming against the hosted version.
+24. CAPTCHA refusals happen before any hook runs, so they are recorded only in Supabase Auth's
+    logs, not in `private.security_events`. Cloudflare's always-pass test secret accepts any
+    token; it must never reach production (setup in
+    [DEPLOYMENT_READINESS.md](./DEPLOYMENT_READINESS.md#authentication-hardening-in-production)).
+25. Session cookies are readable by scripts (`@supabase/ssr` design, not `HttpOnly`); the nonce
+    CSP is the mitigation. `next dev` relaxes the CSP (`'unsafe-eval'`, WebSockets); production
+    does not.
+26. `revoke_my_session` writes to `auth.sessions`, a Supabase-managed table (documented schema,
+    no API alternative); a Supabase Auth schema change could break it (pgTAP 024 would fail).
 
 ## Suggested audit scenarios
 
@@ -150,6 +194,13 @@ Application-level items for the auditors to challenge:
 - Open redirects in `next` parameters through `/mfa`, `/auth/callback`, `/login`.
 - Secrets in logs, responses, error messages and the browser bundle.
 - Recovery paths: anything that removes or skips a factor without operator action.
+- Phase 6: call every Supabase Auth endpoint directly without, with a reused and with an expired
+  CAPTCHA token; parallel password and code guesses across many IPs and sessions (counts must
+  stay exact); compare response bodies, status codes and timing for unknown, existing, paused
+  and unconfirmed accounts; try to revoke another user's session or the current one through
+  `revoke_my_session`; insert invitations through the Data API past the limit; look for any page
+  or script that runs without the nonce, any CSP violation, and sensitive pages cached by the
+  browser or a proxy.
 - Emails (Phase 5): HTML or header injection through every value that reaches an email
   (addresses, organization and inviter names, alert titles); `redirect_to` and `next`
   manipulation in emailed links; links or codes leaking to logs; misleading claims or expiry
