@@ -3,6 +3,7 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import type { Role } from "@/lib/permissions";
 import { createClient, getAuthenticatedUser } from "@/lib/supabase/server";
 import {
   DemoWorkspaceError,
@@ -111,24 +112,60 @@ export async function resetDemoWorkspace(orgId: string): Promise<ActionResult> {
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{32,128}$/;
 
-export async function acceptInvitation(token: string): Promise<ActionResult> {
-  if (typeof token !== "string" || !TOKEN_RE.test(token))
-    return { error: "This invitation link is not valid." };
+/** What happened when the signed-in user opened an invitation (see `accept_invitation`). */
+export type InvitationResult =
+  | { status: "joined" | "already_accepted"; organization: string | null; role: Role | null }
+  | {
+      status:
+        "wrong_account" | "rate_limited" | "used" | "revoked" | "expired" | "invalid" | "error";
+    };
+
+type FailedStatus = Exclude<InvitationResult["status"], "joined" | "already_accepted" | "error">;
+const FAILED_OUTCOMES: readonly string[] = [
+  "wrong_account",
+  "rate_limited",
+  "used",
+  "revoked",
+  "expired",
+  "invalid",
+] satisfies FailedStatus[];
+
+export async function acceptInvitation(token: string): Promise<InvitationResult> {
+  if (typeof token !== "string" || !TOKEN_RE.test(token)) return { status: "invalid" };
   const { supabase, user } = await authed();
   if (!user) redirect(`/login?next=${encodeURIComponent(`/invite/${token}`)}`);
   // Failures are returned as an outcome rather than raised, so every attempt (including a
   // failed one) commits its rate-limit hit (F-21).
   const { data, error } = await supabase.rpc("accept_invitation", { p_token: token }).maybeSingle();
   const outcome = error ? null : data?.outcome;
-  if (outcome !== "accepted" || !data?.organization_id) {
-    const message =
-      outcome === "wrong_account"
-        ? "This invitation was sent to a different email address. Sign in with that address to accept it."
-        : outcome === "rate_limited"
-          ? "Too many attempts. Try again later."
-          : "This invitation is invalid, already used or expired. Ask for a new one.";
-    return { error: message };
+  if ((outcome === "accepted" || outcome === "already_accepted") && data?.organization_id) {
+    const orgId = data.organization_id;
+    await setActiveOrg(orgId);
+    // Now a member, the user can read the organization and their own membership (RLS).
+    const [{ data: org }, { data: member }] = await Promise.all([
+      supabase.from("organizations").select("name").eq("id", orgId).maybeSingle(),
+      supabase
+        .from("organization_members")
+        .select("role")
+        .eq("organization_id", orgId)
+        .eq("user_id", user.id)
+        .maybeSingle(),
+    ]);
+    return {
+      status: outcome === "accepted" ? "joined" : "already_accepted",
+      organization: org?.name ?? null,
+      role: (member?.role as Role | undefined) ?? null,
+    };
   }
-  await setActiveOrg(data.organization_id);
-  redirect("/app");
+  if (outcome && FAILED_OUTCOMES.includes(outcome)) return { status: outcome as FailedStatus };
+  return { status: "error" };
+}
+
+/** Signs out so the invitation can be accepted with the address it was sent to. */
+export async function switchInvitationAccount(token: string): Promise<void> {
+  const next = typeof token === "string" && TOKEN_RE.test(token) ? `/invite/${token}` : "/app";
+  const supabase = await createClient();
+  await supabase.auth.signOut();
+  (await cookies()).delete(ACTIVE_ORG_COOKIE);
+  redirect(`/login?next=${encodeURIComponent(next)}`);
 }

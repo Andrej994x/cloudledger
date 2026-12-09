@@ -21,14 +21,18 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   (#3); Azure read-only provider, credential vault, sync engine and worker (#4); connection
   wizard and credential lifecycle (#5); landing page, SEO, screenshots (#6); E2E coverage and
   responsive fixes (#7); V1.0 documentation set (#8); subscription selection (#9).
-- **Test totals (2026-12-08):** 651 unit, 33 component, 187 pgTAP assertions, 262
-  integration and 78 E2E, all passing locally and in CI. See [TESTING.md](./TESTING.md).
+- **Test totals (2026-12-09):** 672 unit, 59 component, 211 pgTAP assertions, 262
+  integration and 86 E2E, all passing locally and in CI. See [TESTING.md](./TESTING.md).
 - **Independent audit and remediation (2026-12):** the audit's findings and gaps are tracked
   with their evidence in
   [remediation/REMEDIATION_PROGRESS.md](./remediation/REMEDIATION_PROGRESS.md) and summarized in
   [remediation/REMEDIATION_REPORT.md](./remediation/REMEDIATION_REPORT.md). Fixes await
   independent verification. CloudLedger is **not** production-ready until that verification
   and live Azure validation are done.
+- **Registration & password UX (2026-12-09, in review):** confirm password, live
+  requirements and strength, Terms/Privacy acceptance (drafts pending legal approval), email
+  verification and recovery screens with resend limits, specific invitation outcomes. See
+  [AUTH_FLOWS.md](./AUTH_FLOWS.md) and [LEGAL_REVIEW.md](./LEGAL_REVIEW.md).
 - **Evidence:** [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).
 - **Next:** live Azure validation with a
   dedicated test tenant (requires credentials and approval); see

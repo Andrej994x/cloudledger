@@ -2,15 +2,17 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * Regression tests for /auth/callback with Google sign-in (PKCE): code exchange, provider
- * cancellation and errors, email links that share Supabase's error codes, and `next`.
- * Supabase is scripted; the browser side is covered in components/google-button.test.tsx.
+ * Regression tests for /auth/callback: Google sign-in (PKCE) with Terms acceptance, email
+ * verification and password recovery links (valid, expired, used, other browser), provider
+ * cancellation and errors, and `next`. Supabase is scripted; the browser side is covered in
+ * components/google-button.test.tsx and components/auth-forms.test.tsx.
  */
 
 const exchangeCodeForSession = vi.fn();
 const verifyOtp = vi.fn();
+const rpc = vi.fn();
 vi.mock("@/lib/supabase/server", () => ({
-  createClient: async () => ({ auth: { exchangeCodeForSession, verifyOtp } }),
+  createClient: async () => ({ auth: { exchangeCodeForSession, verifyOtp }, rpc }),
 }));
 vi.mock("@/lib/env/public", () => ({ appUrl: () => "http://localhost:3000" }));
 
@@ -27,6 +29,7 @@ async function call(query: string) {
 beforeEach(() => {
   exchangeCodeForSession.mockReset().mockResolvedValue({ error: null });
   verifyOtp.mockReset().mockResolvedValue({ error: null });
+  rpc.mockReset().mockResolvedValue({ data: null, error: null });
 });
 
 describe("/auth/callback — Google sign-in", () => {
@@ -70,7 +73,73 @@ describe("/auth/callback — Google sign-in", () => {
   });
 });
 
-describe("/auth/callback — email links are unchanged", () => {
+describe("/auth/callback — Terms acceptance with Google", () => {
+  it("records acceptance of the version shown next to the Google button", async () => {
+    expect(await call("flow=oauth&terms=2026-12-09&code=abc")).toBe("/app");
+    expect(rpc).toHaveBeenCalledExactlyOnceWith("accept_terms", {
+      p_version: "2026-12-09",
+      p_method: "google",
+    });
+  });
+
+  it("records nothing for an unknown version, a failed exchange or a non-OAuth flow", async () => {
+    await call("flow=oauth&terms=1999-01-01&code=abc");
+    await call("flow=signup&terms=2026-12-09&code=abc");
+    exchangeCodeForSession.mockResolvedValue({ error: { code: "flow_state_not_found" } });
+    await call("flow=oauth&terms=2026-12-09&code=abc");
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("does not block sign-in when recording fails", async () => {
+    rpc.mockRejectedValue(new Error("network"));
+    expect(await call("flow=oauth&terms=2026-12-09&code=abc")).toBe("/app");
+  });
+});
+
+describe("/auth/callback — email verification", () => {
+  it("confirms the account and shows the verified page, keeping the destination", async () => {
+    expect(await call("next=%2Fonboarding&flow=signup&code=abc")).toBe(
+      "/auth/verified?next=%2Fonboarding",
+    );
+    expect(await call("next=%2Finvite%2Ftok123&flow=signup&code=abc")).toBe(
+      "/auth/verified?next=%2Finvite%2Ftok123",
+    );
+  });
+
+  it("sends an expired or already-used link to request a new one", async () => {
+    expect(
+      await call("next=%2Fonboarding&flow=signup&error=access_denied&error_code=otp_expired"),
+    ).toBe("/verify-email?error=link&next=%2Fonboarding");
+  });
+
+  it("treats a link opened in another browser as verified and asks to sign in", async () => {
+    exchangeCodeForSession.mockResolvedValue({ error: { code: "flow_state_not_found" } });
+    expect(await call("next=%2Finvite%2Ftok123&flow=signup&code=abc")).toBe(
+      "/login?notice=verified&next=%2Finvite%2Ftok123",
+    );
+  });
+});
+
+describe("/auth/callback — password recovery", () => {
+  it("continues to the reset page with a recovery session", async () => {
+    expect(await call("next=%2Freset-password&flow=recovery&code=abc")).toBe("/reset-password");
+  });
+
+  it("sends an expired or used reset link to request a new one", async () => {
+    expect(
+      await call("next=%2Freset-password&flow=recovery&error=access_denied&error_code=otp_expired"),
+    ).toBe("/forgot-password?error=link");
+  });
+
+  it("explains a reset link opened in another browser", async () => {
+    exchangeCodeForSession.mockResolvedValue({ error: { code: "flow_state_not_found" } });
+    expect(await call("next=%2Freset-password&flow=recovery&code=abc")).toBe(
+      "/forgot-password?error=browser",
+    );
+  });
+});
+
+describe("/auth/callback — email links without a flow (older emails)", () => {
   it("an expired email link (access_denied / otp_expired) keeps the link message", async () => {
     expect(await call("next=%2Freset-password&error=access_denied&error_code=otp_expired")).toBe(
       "/login?error=link&next=%2Freset-password",

@@ -311,7 +311,12 @@ describe("F-21: failed invitation attempts count against the rate limit", () => 
       organization_id: null,
     });
     expect(await accept(invitee, token)).toEqual({ outcome: "accepted", organization_id: org });
-    expect(await accept(invitee, token)).toEqual({ outcome: "invalid", organization_id: null });
+    // A second acceptance by the same invitee is reported as such, without a duplicate.
+    expect(await accept(invitee, token)).toEqual({
+      outcome: "already_accepted",
+      organization_id: org,
+    });
+    expect(await accept(stranger, token)).toEqual({ outcome: "used", organization_id: null });
     expect(await ownersOrMembers(invitee.id)).toEqual([org]);
     expect(await ownersOrMembers(stranger.id)).toEqual([]);
   });

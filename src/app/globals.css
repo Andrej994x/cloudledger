@@ -263,6 +263,29 @@
   .tabular {
     font-variant-numeric: tabular-nums;
   }
+  /* Draft legal documents (/terms, /privacy). */
+  .legal-prose {
+    @apply text-[15px] leading-relaxed text-muted-foreground;
+  }
+  .legal-prose h1 {
+    @apply text-3xl font-semibold tracking-tight text-foreground;
+  }
+  .legal-prose h2 {
+    @apply mt-8 mb-2 text-lg font-semibold tracking-tight text-foreground;
+  }
+  .legal-prose p,
+  .legal-prose ul {
+    @apply mt-3;
+  }
+  .legal-prose ul {
+    @apply list-disc space-y-1.5 pl-5;
+  }
+  .legal-prose strong {
+    @apply font-medium text-foreground;
+  }
+  .legal-prose .legal-meta {
+    @apply mt-2 text-sm;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,12 +1,14 @@
 "use client";
 
 import { Eye, EyeOff, Loader2 } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { callbackUrl } from "@/features/auth/oauth";
 import { googleLoginEnabled } from "@/lib/env/public";
+import { PRIVACY_PATH, TERMS_PATH, TERMS_VERSION } from "@/lib/legal";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 
@@ -126,7 +128,8 @@ export function GoogleButton({ next }: { next: string }) {
     const { error: e } = await createClient().auth.signInWithOAuth({
       provider: "google",
       options: {
-        redirectTo: callbackUrl(next, "oauth"),
+        // Continuing accepts the Terms (notice below); the callback records this version.
+        redirectTo: callbackUrl(next, "oauth", { terms: TERMS_VERSION }),
         // Let people with several Google accounts choose; no offline access is requested.
         queryParams: { prompt: "select_account" },
       },
@@ -156,7 +159,27 @@ export function GoogleButton({ next }: { next: string }) {
           {error}
         </p>
       )}
+      <p className="text-center text-xs leading-relaxed text-muted-foreground">
+        By continuing with Google, you agree to the{" "}
+        <LegalLink href={TERMS_PATH}>Terms of Service</LegalLink> and{" "}
+        <LegalLink href={PRIVACY_PATH}>Privacy Policy</LegalLink>.
+      </p>
     </>
+  );
+}
+
+/** Legal links open in a new tab so a half-filled form is not lost. */
+export function LegalLink({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <Link
+      href={href}
+      target="_blank"
+      rel="noopener"
+      className="text-foreground underline underline-offset-2 hover:decoration-2"
+    >
+      {children}
+      <span className="sr-only"> (opens in a new tab)</span>
+    </Link>
   );
 }
 

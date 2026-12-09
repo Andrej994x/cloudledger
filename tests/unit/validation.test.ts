@@ -186,6 +186,8 @@ describe("auth schemas", () => {
       fullName: " Ana ",
       email: " Ana@Example.COM ",
       password: "Valid-Passw0rd",
+      confirm: "Valid-Passw0rd",
+      acceptTerms: true,
     });
     expect(s).toMatchObject({ fullName: "Ana", email: "ana@example.com" });
     const r = resetPasswordSchema.safeParse({

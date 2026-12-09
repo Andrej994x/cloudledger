@@ -1,26 +1,34 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { MailCheck } from "lucide-react";
+import { CheckCircle2, Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useEffect, useRef, useState } from "react";
+import { useForm, useWatch } from "react-hook-form";
 import { CredentialForm } from "@/components/shared/credential-form";
-import { FormField } from "@/components/shared/form-field";
+import { describedBy, FormField } from "@/components/shared/form-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { GoogleButton, OrDivider, PasswordInput } from "@/features/auth/auth-inputs";
-import { CALLBACK_ERRORS, callbackUrl, oauthErrorCode } from "@/features/auth/oauth";
+import { GoogleButton, LegalLink, OrDivider, PasswordInput } from "@/features/auth/auth-inputs";
+import { EmailSentPanel, ResendButton, sendAuthEmail } from "@/features/auth/email-sent";
+import {
+  CALLBACK_ERRORS,
+  CALLBACK_NOTICES,
+  callbackUrl,
+  oauthErrorCode,
+} from "@/features/auth/oauth";
+import { NewPasswordFields } from "@/features/auth/password-fields";
 import { microsoftLoginEnabled } from "@/lib/env/public";
+import { PRIVACY_PATH, TERMS_PATH, TERMS_VERSION } from "@/lib/legal";
 import { safeNext } from "@/lib/safe-next";
 import { createClient } from "@/lib/supabase/client";
 import {
-  forgotPasswordSchema,
+  emailOnlySchema,
   loginSchema,
   resetPasswordSchema,
   signupSchema,
-  type ForgotPasswordValues,
+  type EmailOnlyValues,
   type LoginValues,
   type ResetPasswordValues,
   type SignupValues,
@@ -28,9 +36,12 @@ import {
 
 /**
  * Email/password authentication through Supabase Auth in the browser (the SSR client stores
- * the session in cookies the server can verify). Error messages never reveal whether an
- * account exists.
+ * the session in cookies the server can verify). Messages never reveal whether an account
+ * exists, provider error text is never shown, and every submit is guarded against repeats.
  */
+
+const OFFLINE = "CloudLedger could not be reached. Check your connection and try again.";
+const TOO_MANY = "Too many attempts. Wait a minute and try again.";
 
 function FormError({ message }: { message: string | null }) {
   if (!message) return null;
@@ -39,6 +50,52 @@ function FormError({ message }: { message: string | null }) {
       {message}
     </p>
   );
+}
+
+function FormNotice({ message }: { message: string | null }) {
+  if (!message) return null;
+  return (
+    <p
+      role="status"
+      className="flex items-start gap-2 rounded-md bg-success-soft px-3 py-2 text-sm text-success"
+    >
+      <CheckCircle2 aria-hidden className="mt-0.5 size-4 shrink-0" />
+      {message}
+    </p>
+  );
+}
+
+function SubmitButton({ pending, idle, busy }: { pending: boolean; idle: string; busy: string }) {
+  return (
+    <Button type="submit" disabled={pending} aria-busy={pending || undefined}>
+      {pending && <Loader2 aria-hidden className="animate-spin" />}
+      {pending ? busy : idle}
+    </Button>
+  );
+}
+
+/**
+ * Runs a submit handler at most once at a time (Enter + click, double clicks) and reports
+ * whether it is running. (`formState.isSubmitting` alone is not enough: a second, ignored
+ * submission would reset it while the first is still in flight.)
+ */
+function useSingleFlight() {
+  const busy = useRef(false);
+  const [pending, setPending] = useState(false);
+  const once =
+    <A extends unknown[]>(fn: (...args: A) => Promise<void>) =>
+    async (...args: A) => {
+      if (busy.current) return;
+      busy.current = true;
+      setPending(true);
+      try {
+        await fn(...args);
+      } finally {
+        busy.current = false;
+        setPending(false);
+      }
+    };
+  return [once, pending] as const;
 }
 
 function MicrosoftButton({ next }: { next: string }) {
@@ -71,7 +128,7 @@ function MicrosoftButton({ next }: { next: string }) {
   );
 }
 
-/** Third-party sign-in options above the email form (Google is shown but not active yet). */
+/** Third-party sign-in options above the email form. */
 function ProviderButtons({ next }: { next: string }) {
   return (
     <>
@@ -82,6 +139,10 @@ function ProviderButtons({ next }: { next: string }) {
       <OrDivider />
     </>
   );
+}
+
+function signupLink(next: string) {
+  return `/signup${next !== "/app" ? `?next=${encodeURIComponent(next)}` : ""}`;
 }
 
 export function LoginForm() {
@@ -99,6 +160,8 @@ export function LoginForm() {
     }
     return CALLBACK_ERRORS[code] ?? null;
   });
+  const [notice] = useState<string | null>(CALLBACK_NOTICES[params.get("notice") ?? ""] ?? null);
+  const [unverified, setUnverified] = useState<string | null>(null);
   // Drop provider error details from the address bar once they have been read.
   useEffect(() => {
     if (/(^#|&)error/.test(window.location.hash))
@@ -109,23 +172,32 @@ export function LoginForm() {
     defaultValues: { email: "", password: "" },
   });
   const err = form.formState.errors;
+  const [once, submitting] = useSingleFlight();
 
-  const onSubmit = async (v: LoginValues) => {
+  const onSubmit = once(async (v: LoginValues) => {
     setError(null);
-    const { error: e } = await createClient().auth.signInWithPassword(v);
-    if (e) {
-      setError(
-        e.code === "email_not_confirmed"
-          ? "Confirm your email address first — check your inbox for the link."
-          : e.status === 429
-            ? "Too many attempts. Wait a moment and try again."
-            : "Email or password is incorrect.",
-      );
+    setUnverified(null);
+    try {
+      const { error: e } = await createClient().auth.signInWithPassword(v);
+      if (e) {
+        if (e.code === "email_not_confirmed") setUnverified(v.email);
+        else
+          setError(
+            e.status === 429
+              ? TOO_MANY
+              : e.status && e.status >= 500
+                ? "Sign-in is temporarily unavailable. Try again shortly."
+                : "Email or password is incorrect.",
+          );
+        return;
+      }
+    } catch {
+      setError(OFFLINE);
       return;
     }
     router.replace(next);
     router.refresh();
-  };
+  });
 
   return (
     <div className="grid gap-5">
@@ -135,13 +207,39 @@ export function LoginForm() {
         className="grid gap-4"
         noScriptMessage="JavaScript is required to sign in."
       >
+        <FormNotice message={notice} />
         <FormError message={error} />
+        {unverified && (
+          <div
+            role="alert"
+            className="grid gap-3 rounded-lg border border-warning/40 bg-warning-soft px-3.5 py-3 text-sm"
+          >
+            <p>
+              Verify your email address first. Open the link we sent to{" "}
+              <span className="inline-block max-w-full font-medium [overflow-wrap:anywhere]">
+                {unverified}
+              </span>
+              , or get a new one.
+            </p>
+            <ResendButton
+              kind="signup"
+              email={unverified}
+              next={next === "/app" ? "/onboarding" : next}
+              initialCooldown={0}
+              label="Resend verification email"
+            />
+          </div>
+        )}
         <FormField label="Email address" htmlFor="email" error={err.email?.message}>
           <Input
             id="email"
             type="email"
-            autoComplete="email"
+            autoComplete="username"
+            inputMode="email"
+            autoCapitalize="none"
+            spellCheck={false}
             placeholder="you@example.com"
+            {...describedBy("email", err.email?.message)}
             {...form.register("email")}
           />
         </FormField>
@@ -150,6 +248,7 @@ export function LoginForm() {
             id="password"
             autoComplete="current-password"
             placeholder="Enter your password"
+            {...describedBy("password", err.password?.message)}
             {...form.register("password")}
           />
         </FormField>
@@ -161,34 +260,21 @@ export function LoginForm() {
             Forgot password?
           </Link>
         </div>
-        <Button type="submit" disabled={form.formState.isSubmitting}>
-          {form.formState.isSubmitting ? "Signing in…" : "Sign in"}
-        </Button>
+        <SubmitButton
+          pending={submitting || form.formState.isSubmitting}
+          idle="Sign in"
+          busy="Signing in…"
+        />
       </CredentialForm>
       <p className="text-center text-sm text-muted-foreground">
         New to CloudLedger?{" "}
         <Link
-          href={`/signup${next !== "/app" ? `?next=${encodeURIComponent(next)}` : ""}`}
+          href={signupLink(next)}
           className="text-primary underline underline-offset-2 hover:decoration-2"
         >
           Create an account
         </Link>
       </p>
-    </div>
-  );
-}
-
-function CheckEmail({ email, children }: { email: string; children: React.ReactNode }) {
-  return (
-    <div className="grid justify-items-center gap-3 text-center" role="status">
-      <MailCheck aria-hidden className="size-10 text-primary" />
-      <p className="font-medium">Check your inbox</p>
-      <p className="text-sm text-muted-foreground">
-        If <span className="font-medium text-foreground">{email}</span> {children}
-      </p>
-      <Button asChild variant="outline" className="mt-2">
-        <Link href="/login">Back to sign in</Link>
-      </Button>
     </div>
   );
 }
@@ -201,40 +287,64 @@ export function SignupForm() {
   const [error, setError] = useState<string | null>(null);
   const form = useForm<SignupValues>({
     resolver: zodResolver(signupSchema),
-    defaultValues: { fullName: "", email: "", password: "" },
+    mode: "onTouched",
+    defaultValues: { fullName: "", email: "", password: "", confirm: "", acceptTerms: false },
   });
   const err = form.formState.errors;
+  const [password, confirm, fullName, email] = useWatch({
+    control: form.control,
+    name: ["password", "confirm", "fullName", "email"],
+  });
+  const [once, submitting] = useSingleFlight();
 
-  const onSubmit = async (v: SignupValues) => {
+  const onSubmit = once(async (v: SignupValues) => {
     setError(null);
-    const { data, error: e } = await createClient().auth.signUp({
-      email: v.email,
-      password: v.password,
-      options: { data: { full_name: v.fullName }, emailRedirectTo: callbackUrl(next) },
-    });
-    if (e) {
-      setError(
-        e.code === "weak_password"
-          ? "Choose a stronger password."
-          : e.status === 429
-            ? "Too many attempts. Wait a moment and try again."
-            : "The account could not be created. Try again.",
-      );
-      return;
+    try {
+      const { data, error: e } = await createClient().auth.signUp({
+        email: v.email,
+        password: v.password,
+        options: {
+          data: { full_name: v.fullName, terms_version: TERMS_VERSION },
+          emailRedirectTo: callbackUrl(next, "signup"),
+        },
+      });
+      if (e) {
+        // An existing address gets the same "check your email" answer (no enumeration).
+        if (e.code === "user_already_exists" || e.code === "email_exists") setSentTo(v.email);
+        else
+          setError(
+            e.code === "weak_password"
+              ? "Choose a stronger password that meets every requirement below."
+              : e.status === 429
+                ? TOO_MANY
+                : e.code === "signup_disabled"
+                  ? "New registrations are closed right now."
+                  : "The account could not be created. Try again.",
+          );
+        return;
+      }
+      if (data.session) {
+        router.replace(next);
+        router.refresh();
+      } else {
+        setSentTo(v.email);
+      }
+    } catch {
+      setError(OFFLINE);
     }
-    if (data.session) {
-      router.replace(next);
-      router.refresh();
-    } else {
-      setSentTo(v.email);
-    }
-  };
+  });
 
   if (sentTo)
     return (
-      <CheckEmail email={sentTo}>
-        can be registered, we sent a confirmation link to it. Open it to finish signing up.
-      </CheckEmail>
+      <EmailSentPanel
+        kind="signup"
+        email={sentTo}
+        next={next}
+        onChangeEmail={() => {
+          setSentTo(null);
+          form.reset({ ...form.getValues(), password: "", confirm: "" });
+        }}
+      />
     );
 
   return (
@@ -251,6 +361,7 @@ export function SignupForm() {
             id="fullName"
             autoComplete="name"
             placeholder="Jane Smith"
+            {...describedBy("fullName", err.fullName?.message)}
             {...form.register("fullName")}
           />
         </FormField>
@@ -259,26 +370,50 @@ export function SignupForm() {
             id="email"
             type="email"
             autoComplete="email"
+            inputMode="email"
+            autoCapitalize="none"
+            spellCheck={false}
             placeholder="you@example.com"
+            {...describedBy("email", err.email?.message)}
             {...form.register("email")}
           />
         </FormField>
-        <FormField
-          label="Password"
-          htmlFor="password"
-          error={err.password?.message}
-          hint="10+ characters with upper and lower case letters and a digit"
-        >
-          <PasswordInput
-            id="password"
-            autoComplete="new-password"
-            placeholder="Create a password"
-            {...form.register("password")}
-          />
-        </FormField>
-        <Button type="submit" disabled={form.formState.isSubmitting}>
-          {form.formState.isSubmitting ? "Creating account…" : "Create account"}
-        </Button>
+        <NewPasswordFields
+          password={password ?? ""}
+          confirm={confirm ?? ""}
+          passwordField={form.register("password", {
+            // Re-check the confirmation as the password changes.
+            onChange: () => form.formState.touchedFields.confirm && void form.trigger("confirm"),
+          })}
+          confirmField={form.register("confirm")}
+          errors={{ password: err.password?.message, confirm: err.confirm?.message }}
+          context={[fullName ?? "", email ?? ""]}
+        />
+        <div className="grid gap-1.5">
+          <label htmlFor="acceptTerms" className="flex items-start gap-2.5 text-sm leading-snug">
+            <input
+              id="acceptTerms"
+              type="checkbox"
+              className="mt-0.5 size-4 shrink-0 cursor-pointer rounded accent-primary focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+              {...describedBy("acceptTerms", err.acceptTerms?.message)}
+              {...form.register("acceptTerms")}
+            />
+            <span>
+              I agree to the <LegalLink href={TERMS_PATH}>Terms of Service</LegalLink> and{" "}
+              <LegalLink href={PRIVACY_PATH}>Privacy Policy</LegalLink>.
+            </span>
+          </label>
+          {err.acceptTerms?.message && (
+            <p id="acceptTerms-error" role="alert" className="text-xs text-danger">
+              {err.acceptTerms.message}
+            </p>
+          )}
+        </div>
+        <SubmitButton
+          pending={submitting || form.formState.isSubmitting}
+          idle="Create account"
+          busy="Creating account…"
+        />
         <p className="text-center text-xs text-muted-foreground">
           CloudLedger only ever reads from your cloud accounts.
         </p>
@@ -286,7 +421,7 @@ export function SignupForm() {
       <p className="text-center text-sm text-muted-foreground">
         Already have an account?{" "}
         <Link
-          href="/login"
+          href={`/login${next !== "/onboarding" ? `?next=${encodeURIComponent(next)}` : ""}`}
           className="text-primary underline underline-offset-2 hover:decoration-2"
         >
           Sign in
@@ -296,82 +431,199 @@ export function SignupForm() {
   );
 }
 
-export function ForgotPasswordForm() {
+const RECOVERY_ERRORS: Record<string, string> = {
+  link: "That reset link is invalid, has expired or was already used. Request a new one below.",
+  browser:
+    "Open the reset link in the same browser where you requested it, or request a new link below.",
+  session: "Your reset session has expired. Request a new link below.",
+};
+
+/** Email-only form that sends a verification or reset email and then shows "check your email". */
+function EmailRequestForm({
+  kind,
+  next,
+  initialError,
+  submitLabel,
+  busyLabel,
+  backLink,
+  noScriptMessage,
+}: {
+  kind: "signup" | "recovery";
+  next: string;
+  initialError: string | null;
+  submitLabel: string;
+  busyLabel: string;
+  backLink: { href: string; label: string };
+  noScriptMessage: string;
+}) {
   const [sentTo, setSentTo] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const form = useForm<ForgotPasswordValues>({
-    resolver: zodResolver(forgotPasswordSchema),
+  const [error, setError] = useState<string | null>(initialError);
+  const form = useForm<EmailOnlyValues>({
+    resolver: zodResolver(emailOnlySchema),
     defaultValues: { email: "" },
   });
-
-  const onSubmit = async (v: ForgotPasswordValues) => {
+  const [once, submitting] = useSingleFlight();
+  const onSubmit = once(async (v: EmailOnlyValues) => {
     setError(null);
-    const { error: e } = await createClient().auth.resetPasswordForEmail(v.email, {
-      redirectTo: callbackUrl("/reset-password"),
-    });
-    // Same response whether or not the account exists.
-    if (e?.status === 429) setError("Too many requests. Wait a moment and try again.");
-    else setSentTo(v.email);
-  };
+    const res = await sendAuthEmail(kind, v.email, next);
+    // Same answer whether or not the account exists; only rate limits and outages differ.
+    if (res.ok) setSentTo(v.email);
+    else setError(res.message);
+  });
 
   if (sentTo)
     return (
-      <CheckEmail email={sentTo}>
-        belongs to an account, we sent a link to reset the password.
-      </CheckEmail>
+      <EmailSentPanel
+        kind={kind}
+        email={sentTo}
+        next={next}
+        onChangeEmail={() => setSentTo(null)}
+      />
     );
 
+  const emailError = form.formState.errors.email?.message;
   return (
     <CredentialForm
       onSubmit={form.handleSubmit(onSubmit)}
       className="grid gap-4"
-      noScriptMessage="JavaScript is required to request a reset link."
+      noScriptMessage={noScriptMessage}
     >
       <FormError message={error} />
-      <FormField label="Email address" htmlFor="email" error={form.formState.errors.email?.message}>
+      <FormField label="Email address" htmlFor="email" error={emailError}>
         <Input
           id="email"
           type="email"
           autoComplete="email"
+          inputMode="email"
+          autoCapitalize="none"
+          spellCheck={false}
           placeholder="you@example.com"
+          {...describedBy("email", emailError)}
           {...form.register("email")}
         />
       </FormField>
-      <Button type="submit" disabled={form.formState.isSubmitting}>
-        {form.formState.isSubmitting ? "Sending…" : "Send reset link"}
-      </Button>
+      <SubmitButton
+        pending={submitting || form.formState.isSubmitting}
+        idle={submitLabel}
+        busy={busyLabel}
+      />
       <p className="text-center text-sm">
-        <Link href="/login" className="font-medium text-primary underline-offset-2 hover:underline">
-          Back to sign in
+        <Link
+          href={backLink.href}
+          className="font-medium text-primary underline-offset-2 hover:underline"
+        >
+          {backLink.label}
         </Link>
       </p>
     </CredentialForm>
   );
 }
 
-export function ResetPasswordForm() {
-  const router = useRouter();
-  const [error, setError] = useState<string | null>(null);
+/** Server-rendered (no search params read here), so the page works before hydration. */
+export function ForgotPasswordForm({ error }: { error?: string | null }) {
+  return (
+    <EmailRequestForm
+      kind="recovery"
+      next="/reset-password"
+      initialError={RECOVERY_ERRORS[error ?? ""] ?? null}
+      submitLabel="Send reset link"
+      busyLabel="Sending…"
+      backLink={{ href: "/login", label: "Back to sign in" }}
+      noScriptMessage="JavaScript is required to request a reset link."
+    />
+  );
+}
+
+/** Request a new verification email (expired link, or coming from sign-in). */
+export function ResendVerificationForm({
+  error,
+  next: rawNext,
+}: {
+  error?: string | null;
+  next?: string | null;
+}) {
+  const next = safeNext(rawNext, "/onboarding");
+  return (
+    <EmailRequestForm
+      kind="signup"
+      next={next}
+      initialError={
+        error === "link"
+          ? "That verification link is invalid, has expired or was already used. If you already verified your email, sign in; otherwise request a new link."
+          : null
+      }
+      submitLabel="Send verification link"
+      busyLabel="Sending…"
+      backLink={{
+        href: `/login${next !== "/onboarding" ? `?next=${encodeURIComponent(next)}` : ""}`,
+        label: "Back to sign in",
+      }}
+      noScriptMessage="JavaScript is required to request a verification email."
+    />
+  );
+}
+
+export function ResetPasswordForm({ email }: { email: string }) {
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<React.ReactNode>(null);
   const form = useForm<ResetPasswordValues>({
     resolver: zodResolver(resetPasswordSchema),
+    mode: "onTouched",
     defaultValues: { password: "", confirm: "" },
   });
   const err = form.formState.errors;
+  const [password, confirm] = useWatch({ control: form.control, name: ["password", "confirm"] });
+  const [once, submitting] = useSingleFlight();
 
-  const onSubmit = async (v: ResetPasswordValues) => {
+  const onSubmit = once(async (v: ResetPasswordValues) => {
     setError(null);
-    const { error: e } = await createClient().auth.updateUser({ password: v.password });
-    if (e) {
-      setError(
-        e.code === "same_password"
-          ? "Choose a password different from the current one."
-          : "The password could not be changed. Request a new reset link.",
-      );
-      return;
+    try {
+      const { error: e } = await createClient().auth.updateUser({ password: v.password });
+      if (e) {
+        setError(
+          e.code === "same_password" ? (
+            "Choose a password different from your current one."
+          ) : e.code === "weak_password" ? (
+            "Choose a stronger password that meets every requirement below."
+          ) : e.status === 401 ||
+            e.code === "session_not_found" ||
+            e.code === "reauthentication_needed" ? (
+            <>
+              Your reset session has expired.{" "}
+              <Link href="/forgot-password" className="underline underline-offset-2">
+                Request a new link
+              </Link>
+              .
+            </>
+          ) : (
+            "The password could not be changed. Try again or request a new reset link."
+          ),
+        );
+        return;
+      }
+      setDone(true);
+    } catch {
+      setError(OFFLINE);
     }
-    router.replace("/app");
-    router.refresh();
-  };
+  });
+
+  if (done)
+    return (
+      <div className="grid gap-6">
+        <div role="status" className="grid justify-items-center gap-3 text-center">
+          <span className="flex size-14 items-center justify-center rounded-2xl bg-success-soft text-success">
+            <CheckCircle2 aria-hidden className="size-7" />
+          </span>
+          <h2 className="text-lg font-semibold tracking-tight">Password updated</h2>
+          <p className="text-[15px] text-muted-foreground">
+            Your new password is set and you are signed in. Use it next time you sign in.
+          </p>
+        </div>
+        <Button asChild className="h-11">
+          <Link href="/app">Continue to CloudLedger</Link>
+        </Button>
+      </div>
+    );
 
   return (
     <CredentialForm
@@ -379,31 +631,37 @@ export function ResetPasswordForm() {
       className="grid gap-4"
       noScriptMessage="JavaScript is required to set a new password."
     >
-      <FormError message={error} />
-      <FormField
-        label="New password"
-        htmlFor="password"
-        error={err.password?.message}
-        hint="10+ characters with upper and lower case letters and a digit"
-      >
-        <PasswordInput
-          id="password"
-          autoComplete="new-password"
-          placeholder="Create a new password"
-          {...form.register("password")}
-        />
-      </FormField>
-      <FormField label="Confirm password" htmlFor="confirm" error={err.confirm?.message}>
-        <PasswordInput
-          id="confirm"
-          autoComplete="new-password"
-          placeholder="Repeat the new password"
-          {...form.register("confirm")}
-        />
-      </FormField>
-      <Button type="submit" disabled={form.formState.isSubmitting}>
-        {form.formState.isSubmitting ? "Saving…" : "Set new password"}
-      </Button>
+      {/* Lets password managers file the new password under the right account. */}
+      <input
+        type="email"
+        name="username"
+        autoComplete="username"
+        value={email}
+        readOnly
+        hidden
+        aria-hidden
+      />
+      {error && (
+        <p role="alert" className="rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
+          {error}
+        </p>
+      )}
+      <NewPasswordFields
+        password={password ?? ""}
+        confirm={confirm ?? ""}
+        passwordField={form.register("password", {
+          onChange: () => form.formState.touchedFields.confirm && void form.trigger("confirm"),
+        })}
+        confirmField={form.register("confirm")}
+        errors={{ password: err.password?.message, confirm: err.confirm?.message }}
+        passwordLabel="New password"
+        context={[email]}
+      />
+      <SubmitButton
+        pending={submitting || form.formState.isSubmitting}
+        idle="Update password"
+        busy="Updating password…"
+      />
     </CredentialForm>
   );
 }
