@@ -24,7 +24,7 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   remediation (#10–#37); sign-in layout and Google sign-in (#38, #39); registration and
   password UX (#40); account settings (#41); two-step verification and session security
   (#42, Phase 4); branded authentication, security and invitation emails (#43, Phase 5).
-- **Test totals (2026-12-09, Phase 6 branch):** 826 unit, 107 component, 392 pgTAP
+- **Test totals (2026-12-09, Phase 6):** 826 unit, 107 component, 392 pgTAP
   assertions, 333 integration and 105 E2E, all passing locally. See [TESTING.md](./TESTING.md).
 - **Independent audit and remediation (2026-12):** the audit's findings and gaps are tracked
   with their evidence in
@@ -65,8 +65,8 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   password reset for accounts with an authenticator now asks for the code before the new
   password (it was refused by Supabase Auth and reported as an expired session), and "Request a
   new link" restarts recovery instead of opening the dashboard.
-- **Authentication hardening (Phase 6, draft pull request on `feat/auth-hardening`, not merged;
-  awaiting manual testing and the comprehensive audit):** Cloudflare Turnstile enforced by
+- **Authentication hardening (Phase 6, merged in #44 on 2026-12-09; awaiting the comprehensive
+  authentication and security audit; remaining manual checks deferred to Phase 7):** Cloudflare Turnstile enforced by
   Supabase Auth on sign-up, sign-in, reset, resend and OTP; per-account pause after 10 wrong
   passwords or 5 wrong codes in 15 minutes (Auth Hooks, Postgres, exact under concurrency,
   enumeration-safe, never permanent); invitation limits for every insert path; nonce CSP, HSTS,

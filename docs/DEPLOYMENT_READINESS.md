@@ -121,7 +121,9 @@ Never use Cloudflare's test keys (`1x00000000000000000000AA` /
 
 The migration `20261213000100_auth_hardening.sql` already grants the hook functions to
 `supabase_auth_admin` only; apply it before enabling the hooks. On a plan without hooks the
-hooks stay off: CAPTCHA and the per-IP limits still apply, the per-account pause does not.
+hooks stay off: CAPTCHA and the per-IP limits still apply, the per-account pause does not
+(Free-plan compatibility verified, see
+[AUTH_HARDENING.md](./AUTH_HARDENING.md#supabase-free-compatibility-verified-2026-12-09)).
 
 ### Operations
 

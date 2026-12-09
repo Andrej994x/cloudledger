@@ -312,42 +312,54 @@ changing `.env.local`; restart Supabase (`supabase stop` then `supabase start`, 
 after changing `supabase/.env`. Use fresh `@cloudledger.test` accounts for the throttling
 checks. Mailpit: http://127.0.0.1:54324.
 
+Result (owner, 2026-12-09, local development stack, PR #44 at `088b720`, Chrome on Windows;
+confirmed from the Supabase Auth audit log and `private.security_events`): two sign-ins with
+password and authenticator code through the Turnstile check passed (Supabase Auth enforcing
+CAPTCHA), and signing out one other session from Settings → Security passed (`session_revoked`
+recorded; the signed-out browser's next request was refused with `session_not_found`). Every
+other item below is **deferred to Phase 7** and stays open for the final Claude and Codex
+audits ([AUTH_SECURITY_AUDIT_SCOPE.md](./AUTH_SECURITY_AUDIT_SCOPE.md)); all of them are
+covered by the automated suites (pgTAP `024`, `auth-hardening` integration and E2E specs).
+
 **CAPTCHA**
 
-- ☐ **Invisible check.** Open `/login`, `/signup` and `/forgot-password` → the button shows
-  "Running a quick security check…" for a moment, then becomes active; sign-in, sign-up and the
-  reset request work as before. DevTools → Network shows `challenges.cloudflare.com`.
-- ☐ **Interactive challenge.** Set the site key to Cloudflare's `3x00000000000000000000FF`
+- ✅ **Sign-in through the invisible check** (owner, 2026-12-09): password and authenticator code
+  accepted by Supabase Auth with CAPTCHA enforced.
+
+- ☐ **Invisible check on the other forms** (Phase 7). Open `/signup` and `/forgot-password` →
+  the button shows "Running a quick security check…" for a moment, then becomes active; sign-up
+  and the reset request work as before. DevTools → Network shows `challenges.cloudflare.com`.
+- ☐ **Interactive challenge (Phase 7).** Set the site key to Cloudflare's `3x00000000000000000000FF`
   (forces a visible checkbox), restart `pnpm dev` → a Turnstile checkbox appears; the button
   stays disabled until it is ticked; then sign-in works. Restore `1x…AA`.
-- ☐ **Blocked browser.** Site key `2x00000000000000000000AB` (always fails) → "The security check
+- ☐ **Blocked browser (Phase 7).** Site key `2x00000000000000000000AB` (always fails) → "The security check
   could not load…" or "did not pass…" appears and no request is sent. Restore `1x…AA`.
-- ☐ **Server enforcement.** Remove `NEXT_PUBLIC_TURNSTILE_SITE_KEY` (the browser then skips the
+- ☐ **Server enforcement (Phase 7).** Remove `NEXT_PUBLIC_TURNSTILE_SITE_KEY` (the browser then skips the
   widget), restart `pnpm dev`, sign in → refused with "The security check did not pass…".
   Restore it. Also, in a terminal:
   `curl -s -X POST "http://127.0.0.1:54321/auth/v1/token?grant_type=password" -H "apikey: <publishable key>" -H "content-type: application/json" -d '{"email":"a@b.test","password":"x"}'`
   → `"error_code":"captcha_failed"`.
-- ☐ **Other forms.** Resend on the "Check your email" screen, "Resend verification email" on
+- ☐ **Other forms (Phase 7).** Resend on the "Check your email" screen, "Resend verification email" on
   the sign-in form, and Settings → Profile → Delete account with a password all still work.
-- ☐ **Content blocker.** Block `challenges.cloudflare.com` (uBlock or DevTools → Network
+- ☐ **Content blocker (Phase 7).** Block `challenges.cloudflare.com` (uBlock or DevTools → Network
   request blocking) → the unavailable message appears; nothing is submitted.
 
 **Brute force and enumeration**
 
-- ☐ **Password pause.** Enter a wrong password 10 times for a test account → each time
+- ☐ **Password pause (Phase 7).** Enter a wrong password 10 times for a test account → each time
   "Email or password is incorrect…". The 11th attempt with the **correct** password shows the
   same message. Compare with an address that has no account → identical message.
-- ☐ **Pause ends.** Wait 15 minutes (or, local stack only, in Studio → SQL:
+- ☐ **Pause ends (Phase 7).** Wait 15 minutes (or, local stack only, in Studio → SQL:
   `update private.security_events set cleared = true where user_id = '<id>'`) → the correct
   password works. "Forgot password" and Google sign-in work during the pause.
-- ☐ **Code pause.** Sign in to an account with an authenticator and enter a wrong 6-digit code
+- ☐ **Code pause (Phase 7).** Sign in to an account with an authenticator and enter a wrong 6-digit code
   5 times → "That code did not work…". The next code (even correct) → "Too many incorrect codes.
   Code entry is paused for up to 15 minutes…". Reload → still on the code step (not signed
   out). After the pause the newest code works.
-- ☐ **Security activity.** Settings → Security → Security activity lists "Failed sign-in
+- ☐ **Security activity (Phase 7).** Settings → Security → Security activity lists "Failed sign-in
   attempt (wrong password)", "Password sign-in paused…", "Incorrect authenticator code" and
   "Authenticator code entry paused…" for the account; no passwords or codes appear.
-- ☐ **Resend/reset answers.** `/forgot-password` for an unknown address and a known one → the
+- ☐ **Resend/reset answers (Phase 7).** `/forgot-password` for an unknown address and a known one → the
   same confirmation. (Known residual: a second request for a known address within 60 s shows the
   wait time; for an unknown address it does not.)
 - ☐ **Invitation limit.** Not practical by hand (30 per hour); covered by pgTAP 024 and the
@@ -355,24 +367,28 @@ checks. Mailpit: http://127.0.0.1:54324.
 
 **Sessions**
 
-- ☐ **Sign out one session.** Sign in as the same user in three browsers (for example Edge,
+- ✅ **Sign out one session** (owner, 2026-12-09, two browsers): the other session was signed out
+  from Settings → Security and its browser was refused at its next request (`session_not_found`).
+  Still open (Phase 7): the three-browser variant below, where the third browser must keep
+  working.
+- ☐ **Sign out one of three sessions (Phase 7).** Sign in as the same user in three browsers (for example Edge,
   Chrome and a private window). Settings → Security → Sessions shows three rows; "This session"
   has no button. Click **Sign out** on one other row → "Session signed out", two rows remain;
   that browser is sent to the sign-in page ("session ended") at its next navigation; the third
   browser keeps working. Security activity shows "A session was signed out".
-- ☐ **Lifetime.** Inactivity (12 h) and time-box (7 days) are not practical by hand; they are
+- ☐ **Lifetime (Phase 7).** Inactivity (12 h) and time-box (7 days) are not practical by hand; they are
   Supabase Auth settings (`[auth.sessions]` in `supabase/config.toml`).
 
 **Headers**
 
-- ☐ DevTools → Network → the document request for `/login`: `Content-Security-Policy` with
+- ☐ (Phase 7) DevTools → Network → the document request for `/login`: `Content-Security-Policy` with
   `'nonce-…' 'strict-dynamic'`, a different nonce on every reload; `Cache-Control: private,
 no-store`; `Strict-Transport-Security`. `/auth/callback` and `/invite/…`:
   `Referrer-Policy: no-referrer`. `/api/health`: `Content-Security-Policy: default-src 'none'…`.
-- ☐ DevTools → Console on `/`, `/login`, `/app`, `/app/settings`, `/demo` and the onboarding
+- ☐ (Phase 7) DevTools → Console on `/`, `/login`, `/app`, `/app/settings`, `/demo` and the onboarding
   page: no "Content Security Policy" or "Permissions-Policy" errors; theme switching and toasts
   work.
-- ☐ Paste `<img src=x onerror=alert(1)>` into an organization or client name → shown as text
+- ☐ (Phase 7) Paste `<img src=x onerror=alert(1)>` into an organization or client name → shown as text
   (React escaping); CSP would block it in any case.
 
 ## 8. Accessibility

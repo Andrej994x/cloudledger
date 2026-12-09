@@ -231,6 +231,28 @@ before any hook runs. Alerting on these logs (log drains, Pro plan) is an operat
 Plans and prices change; check [supabase.com/pricing](https://supabase.com/pricing) before
 deciding. Everything is enabled in the local stack and CI.
 
+### Supabase Free compatibility (verified 2026-12-09)
+
+CloudLedger runs on the Free plan without code changes. The migration only creates tables,
+functions, grants and a trigger (no extensions, no plan-gated features); the hook functions
+simply stay unused while the hooks are off. On Free, enable CAPTCHA, the rate limits,
+`max_frequency` and the password requirements; leave the hooks, leaked-password protection and
+session limits off.
+
+Verified on a disposable local stack configured like Free (both hooks disabled, no
+`[auth.sessions]` limits, CAPTCHA on):
+
+| Suite       | Result                                                                                                                                                       |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Integration | 327 of 333 pass; the 6 failures are exactly the tests that assert the hooks' per-account pause                                                               |
+| End-to-end  | 104 of 105 pass; the failure is the test that expects the paused-code message                                                                                |
+| Still works | CAPTCHA refusal on every endpoint, sign-in and MFA, `check_rate_limit` and invitation limits under concurrency, per-session sign-out, CSP, security activity |
+
+What a Free project loses: the per-account pause (sign-in is then limited by CAPTCHA and Supabase
+Auth's per-IP limits only, and repeated wrong codes by Supabase Auth's own MFA limit), the
+`password_failed`/`mfa_failed`/`*_throttled` security events, leaked-password checks and the
+7-day/12-hour session limits. CI keeps every feature on, so those 7 tests run there.
+
 ## Investigated limitations
 
 | Topic                                                              | Finding                                                                                                                                                                                                                              | Decision                                                                                                                                                                                                                                                                                 |

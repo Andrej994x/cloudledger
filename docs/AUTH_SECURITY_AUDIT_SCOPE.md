@@ -2,10 +2,11 @@
 
 Handoff for the final comprehensive authentication and security audits (Claude and Codex).
 Phase 4 (two-step verification and session security) was merged to `main` in pull request
-#42 and Phase 5 (branded authentication, security and invitation emails) in pull request #43,
-both on 2026-12-09 (merge commits; CI green on the final commits). Phase 6 (authentication
-hardening: CAPTCHA, brute-force throttling, rate limits, headers, monitoring, per-session
-sign-out) is in a draft pull request on `feat/auth-hardening`, pending manual testing.
+#42, Phase 5 (branded authentication, security and invitation emails) in pull request #43 and
+Phase 6 (authentication hardening: CAPTCHA, brute-force throttling, rate limits, headers,
+monitoring, per-session sign-out) in pull request #44, all on 2026-12-09 (merge commits; CI
+green on the final commits). Phase 7 has not started; the manual checks deferred from Phase 6
+are listed below.
 This document lists what is covered by automated tests, what still
 needs manual or independent verification, and every known limitation the auditors should
 challenge. It is not an audit result: CloudLedger has not been externally audited.
@@ -94,11 +95,26 @@ performed:
 - [ ] Real Gmail, Outlook and Apple Mail rendering, and SPF/DKIM/DMARC `pass` (needs the
       production SMTP provider; not configured).
 
-Phase 6 (checklist: [MANUAL_TESTING.md §7c](./MANUAL_TESTING.md)): all items still to be
-performed by the owner, including the visible Turnstile challenge (test key `3x…FF`), the
-password and code pauses in the UI, signing out one of three browsers, and the headers in
-DevTools. A real Turnstile widget and the hosted Supabase settings (CAPTCHA secret, hooks,
-leaked-password protection, session limits) are untested until production setup.
+Phase 6 (checklist: [MANUAL_TESTING.md §7c](./MANUAL_TESTING.md)). Passed (owner, 2026-12-09,
+local development stack, confirmed from the Supabase Auth audit log and
+`private.security_events`): sign-in with password and authenticator code through the
+Turnstile check with CAPTCHA enforced; signing out one other session from Settings → Security
+(the signed-out browser was refused with `session_not_found`). **Deferred to Phase 7** (all
+covered by automated tests, still to be checked by hand):
+
+- [ ] Turnstile on sign-up, forgot password, resend and account deletion; the visible challenge
+      (test key `3x…FF`), the always-failing key (`2x…AB`), a missing site key and a blocked
+      `challenges.cloudflare.com`.
+- [ ] Password pause after 10 wrong passwords (identical message for unknown addresses), its
+      end after 15 minutes, and reset or Google sign-in during it.
+- [ ] Code pause after 5 wrong codes without sign-out; the entries in Security activity.
+- [ ] Reset and resend answers for unknown and known addresses (residual 60 s signal).
+- [ ] Signing out one of three sessions (the third keeps working).
+- [ ] CSP, HSTS, `no-store` and `no-referrer` headers in DevTools; no CSP or Permissions-Policy
+      console errors on the main pages.
+
+A real Turnstile widget and the hosted Supabase settings (CAPTCHA secret, and on paid plans the
+hooks, leaked-password protection and session limits) are untested until production setup.
 
 Never performed and outside local testing: hosted Supabase configuration (TOTP, notifications,
 SMTP, session time-box — [DEPLOYMENT_READINESS.md](./DEPLOYMENT_READINESS.md)), Microsoft sign-in
@@ -167,7 +183,10 @@ Phase 6 items ([AUTH_HARDENING.md](./AUTH_HARDENING.md)):
     no permanent lockout exists by design.
 21. Per-account throttling relies on Auth Hooks (Team plan on hosted), leaked-password checks and
     session limits on the Pro plan; without them only CAPTCHA and Supabase Auth's per-IP limits
-    apply. Supabase Auth's MFA per-IP limit is not configurable.
+    apply. Supabase Auth's MFA per-IP limit is not configurable. Free-plan compatibility was
+    verified with hooks and session limits off: everything else passes (327/333 integration,
+    104/105 E2E; the failures are exactly the hook tests), see
+    [AUTH_HARDENING.md](./AUTH_HARDENING.md#supabase-free-compatibility-verified-2026-12-09).
 22. The MFA hook answers `429` with an error object instead of `reject`, so the session survives
     (a reject signs the user out everywhere). The pause is per account, not per session.
 23. Concurrent MFA challenges for one factor can deadlock inside Supabase Auth (`500`, observed
