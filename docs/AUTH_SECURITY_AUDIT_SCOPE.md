@@ -1,9 +1,10 @@
 # Authentication and security audit — scope and open items
 
-Handoff for the final comprehensive authentication and security audits (Claude and Codex),
-written when Phase 4 (two-step verification and session security) was merged to `main` in
-pull request #42 on 2026-12-09 (merge commit; CI green on the final commit).
-Phase 5 has not started. This document lists what is covered by automated tests, what still
+Handoff for the final comprehensive authentication and security audits (Claude and Codex).
+Phase 4 (two-step verification and session security) was merged to `main` in pull request
+#42 and Phase 5 (branded authentication, security and invitation emails) in pull request #43,
+both on 2026-12-09 (merge commits; CI green on the final commits). Phase 6 has not started.
+This document lists what is covered by automated tests, what still
 needs manual or independent verification, and every known limitation the auditors should
 challenge. It is not an audit result: CloudLedger has not been externally audited.
 
@@ -25,13 +26,13 @@ client (`src/lib/supabase/admin.ts`), and the Server Actions in `src/server`.
 
 ## Automated evidence (all passing locally and in CI at merge)
 
-| Suite                   | Count at merge             | Authentication and security focus                                                                                                                                                |
-| ----------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| pgTAP                   | 346 assertions in 23 files | `001` invariants, `018` function grants, `019`–`021` auth/account, `023_mfa_enforcement` (all 6 roles at `aal1`/`aal2`, step-up, forged `amr`, downgraded sessions, invitations) |
-| Integration             | 304 tests in 31 files      | `rls`, `permissions`, `tenant-isolation`, `account-settings`, `account-security`, `mfa-enforcement` (real Supabase Auth TOTP, lifecycle, drift, sessions)                        |
-| Unit + component        | 845 tests                  | auth forms and callbacks, account actions, credential and consent actions with step-up, step-up store, MFA components, clock check                                               |
-| End-to-end (Playwright) | 96 tests                   | `mfa.spec.ts` (setup, sign out/in, challenge, no skipping, step-up, Security tab), `auth`, `account-settings`, `role-routes`; every signed-in spec signs in with TOTP            |
-| Gitleaks, `pnpm audit`  | CI                         | Secrets in history; production dependencies                                                                                                                                      |
+| Suite                   | Count at merge             | Authentication and security focus                                                                                                                                                                                                                        |
+| ----------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| pgTAP                   | 346 assertions in 23 files | `001` invariants, `018` function grants, `019`–`021` auth/account, `023_mfa_enforcement` (all 6 roles at `aal1`/`aal2`, step-up, forged `amr`, downgraded sessions, invitations)                                                                         |
+| Integration             | 312 tests in 33 files      | `rls`, `permissions`, `tenant-isolation`, `account-settings`, `account-security`, `mfa-enforcement` (real Supabase Auth TOTP, lifecycle, drift, sessions), `auth-emails` and `password-recovery-mfa` (real delivery to Mailpit, PKCE recovery at `aal1`) |
+| Unit + component        | 909 tests                  | auth forms and callbacks, reset page, account actions, credential and consent actions with step-up, step-up store, MFA components, clock check, email templates and transport                                                                            |
+| End-to-end (Playwright) | 98 tests                   | `mfa.spec.ts` (setup, sign out/in, challenge, no skipping, step-up, Security tab), `password-recovery.spec.ts`, `auth`, `account-settings`, `role-routes`; every signed-in spec signs in with TOTP                                                       |
+| Gitleaks, `pnpm audit`  | CI                         | Secrets in history; production dependencies                                                                                                                                                                                                              |
 
 Automated tests compute TOTP codes from the machine's own clock, so they cannot detect clock
 drift between Supabase Auth and phones; `pnpm check:clock` covers that operationally.
@@ -57,14 +58,34 @@ Still to be performed (checklist: [MANUAL_TESTING.md §7a](./MANUAL_TESTING.md))
 - [ ] Sessions: two browsers, "This session", sign out others (immediate data denial), sign
       out everywhere.
 - [ ] Removing a backup and the last authenticator; notification emails; security activity.
-- [ ] Password reset keeps the authenticator requirement (code before the new password; the
-      `aal1` recovery session gets `insufficient_aal` from Supabase Auth and no organization
-      rows: `tests/integration/password-recovery-mfa.test.ts`,
-      `tests/e2e/password-recovery.spec.ts`); operator recovery runbook on the local stack.
+- [x] Password reset keeps the authenticator requirement: code before the new password
+      (owner, Phase 5 manual testing, 2026-12-09; automated in
+      `tests/integration/password-recovery-mfa.test.ts` and `tests/e2e/password-recovery.spec.ts`).
+- [ ] Operator recovery runbook (lost every authenticator) on the local stack.
 - [ ] Google-only account with MFA: first password via the code step; Google disconnect
       requires `aal2`.
 - [ ] `aal1` token from DevTools against the Data API returns no organization rows.
 - [ ] No TOTP secret, code or token in browser console, server or worker logs.
+
+Phase 5 emails (checklist: [MANUAL_TESTING.md §7b](./MANUAL_TESTING.md)). Passed (owner,
+2026-12-09): email verification; password reset with an authenticator (fixed during manual
+testing: the reset was refused by Supabase Auth at `aal1` and reported as an expired session);
+password-changed, authenticator-added and organization-invitation emails. Still to be
+performed:
+
+- [ ] Verification resend (only the newest link works).
+- [ ] Password reset for an account without an authenticator, and a reset link opened in
+      another browser.
+- [ ] Expired reset session → "Request a new link" reaches the reset request form.
+- [ ] Reauthentication code (needs a session older than 24 h).
+- [ ] Email change: both addresses confirm; the previous address gets the changed notice.
+- [ ] Authenticator-removed email.
+- [ ] Sign-in method linked and removed emails (needs a real Google account).
+- [ ] "Didn't make this change?" links in each security notice.
+- [ ] Escaping: an organization named `<b>Acme</b> & "Co"` in an invitation.
+- [ ] Phone width, dark mode and plain-text part of every email in Mailpit.
+- [ ] Real Gmail, Outlook and Apple Mail rendering, and SPF/DKIM/DMARC `pass` (needs the
+      production SMTP provider; not configured).
 
 Never performed and outside local testing: hosted Supabase configuration (TOTP, notifications,
 SMTP, session time-box — [DEPLOYMENT_READINESS.md](./DEPLOYMENT_READINESS.md)), Microsoft sign-in
@@ -106,11 +127,17 @@ Application-level items for the auditors to challenge:
     `20261212000200_step_up_self_access.sql`, pgTAP `023`).
 14. Demo-only users (no real organization) are not required to use MFA; setting up an
     authenticator makes it required for that account.
-15. Content-Security-Policy header missing; no CAPTCHA on sign-up or password reset. Email
-    templates are branded (Phase 5), but emailed one-time links can be used up by link
-    scanners that open them first (Supabase-documented; [EMAIL.md](./EMAIL.md#known-limitations)),
-    and no production SMTP, sender domain or SPF/DKIM/DMARC is configured yet.
-16. Terms of Service and Privacy Policy are drafts pending legal review.
+15. Content-Security-Policy header missing; no CAPTCHA on sign-up or password reset.
+16. Emails (Phase 5, [EMAIL.md](./EMAIL.md#known-limitations)): emailed one-time links can be
+    used up by link scanners that open them first (Supabase-documented); no production SMTP,
+    sender domain or SPF/DKIM/DMARC is configured, and the app's own emails have no production
+    transport; rendering not yet checked in real Gmail, Outlook or Apple Mail (Gmail applies its
+    own dark mode, Outlook on Windows shows square buttons); security-notice links use
+    Supabase Auth's `site_url`, which must equal the app's public origin in production; the
+    Google linked/removed emails are untested end to end; English only.
+17. Password recovery for an account with an authenticator needs the authenticator (no bypass
+    by email alone); a user who lost every authenticator depends on the operator runbook.
+18. Terms of Service and Privacy Policy are drafts pending legal review.
 
 ## Suggested audit scenarios
 

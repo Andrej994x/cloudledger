@@ -47,7 +47,9 @@ do yet, so nothing is mistaken for a feature.
   are bundled. A production email provider, Supabase Auth custom SMTP, the sender domain and
   SPF/DKIM/DMARC are configured at deployment ([EMAIL.md](./EMAIL.md)). Emailed one-time links
   can be used up by link scanners that open them first; rendering was verified in Mailpit and a
-  browser, not yet in real Gmail, Outlook and Apple Mail inboxes.
+  browser, not yet in real Gmail, Outlook and Apple Mail inboxes. Links in security notices use
+  Supabase Auth's `site_url`, which must equal the app's public origin. Password recovery for
+  an account with an authenticator requires the authenticator code before the new password.
 - No scheduled or emailed reports; reports are generated on demand as CSV or a print-optimized
   page (use the browser's "Save as PDF").
 - English only; dates and numbers follow the browser locale.

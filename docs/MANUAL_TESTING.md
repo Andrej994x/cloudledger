@@ -232,6 +232,11 @@ Mailpit at http://127.0.0.1:54324: Supabase Auth emails always, and the app's ow
 `.env.local` has `EMAIL_TRANSPORT=mailpit` (restart `pnpm dev` and `pnpm worker` after
 changing it). Use a new test address such as `you+p5@example.test`; never a real inbox.
 
+Result (owner, 2026-12-09, local stack, PR #43 at `dd5fe9c`): email verification, password
+reset with an authenticator, the password-changed notification, the authenticator-added
+notification and the organization invitation passed. The remaining items are open for the
+final Claude and Codex audits ([AUTH_SECURITY_AUDIT_SCOPE.md](./AUTH_SECURITY_AUDIT_SCOPE.md)).
+
 For every email below, check:
 
 - The sender is **CloudLedger**, the subject matches the inventory in EMAIL.md, and the logo,
@@ -245,16 +250,17 @@ For every email below, check:
 
 Steps:
 
-- ☐ **Email verification.** `/signup` with a new address → "Confirm your email address for
+- ✅ **Email verification.** `/signup` with a new address → "Confirm your email address for
   CloudLedger". The text says "expires in 1 hour". Open the button → `/auth/verified`. Open the
   same link again → "That link is invalid, has expired or was already used".
 - ☐ **Resend.** On `/verify-email` choose Resend after 60 s → a second email arrives; only the
   newest link works.
-- ☐ **Password reset.** `/forgot-password` → "Reset your CloudLedger password". The link opens
-  `/reset-password` in the same browser. Opening it in another browser explains that the reset
-  must be finished in the browser that asked for it. After the reset → "Your CloudLedger
-  password was changed".
-- ☐ **Password reset with an authenticator (Phase 5 regression).** Register a new address,
+- ☐ **Password reset (account without an authenticator).** `/forgot-password` → "Reset your
+  CloudLedger password". The link opens `/reset-password` in the same browser. Opening it in
+  another browser explains that the reset must be finished in the browser that asked for it.
+  After the reset → "Your CloudLedger password was changed" (✅ this notification, via the
+  authenticator reset below).
+- ✅ **Password reset with an authenticator (Phase 5 regression).** Register a new address,
   verify it, create a workspace, set up the authenticator, sign out. `/forgot-password` → open
   the newest reset email in the same browser → **Two-step verification** "Enter the code from
   your authenticator app, then choose a new password" (not the reset form, not "expired").
@@ -277,13 +283,13 @@ Steps:
   receive "Confirm your new CloudLedger email address", each listing both addresses. Open
   both links → the previous address receives "Your CloudLedger email address was changed",
   listing previous and new.
-- ☐ **Authenticator added and removed.** Settings → Security → add a backup authenticator →
-  "An authenticator was added…" with type "Authenticator app" and no secret, setup key or
-  name. Remove it → "An authenticator was removed…".
+- ✅ **Authenticator added.** Settings → Security → add a backup authenticator → "An
+  authenticator was added…" with type "Authenticator app" and no secret, setup key or name.
+- ☐ **Authenticator removed.** Remove the backup → "An authenticator was removed…".
 - ☐ **Sign-in method linked and removed (needs a real Google account).** Settings → Account →
   Sign-in methods → connect Google → "A sign-in method was added…" naming Google. Disconnect →
   "A sign-in method was removed…".
-- ☐ **Organization invitation.** Members → invite a new address → "Join {organization} on
+- ✅ **Organization invitation.** Members → invite a new address → "Join {organization} on
   CloudLedger" in Mailpit, with organization, role and the exact expiry in UTC. Accept from the
   email link.
 - ☐ **"Didn't make this change?"** In each security notification, the reset link opens
