@@ -298,9 +298,11 @@ describe("enrollment → sign out → sign in → challenge lifecycle", () => {
     // The form offers exactly the registered factor, never a leftover unverified one.
     expect(factors!.totp.map((f) => [f.id, f.status])).toEqual([[factorId, "verified"]]);
 
-    // A phone on network time while the server clock is 56 s behind: refused (both codes are
-    // valid for the phone, neither is within one 30-second step of the server).
-    for (const offset of [56, 75]) {
+    // A phone on network time while the server clock is a minute or more behind: refused.
+    // Supabase Auth accepts the current 30-second step and one step either side, so 60 s is
+    // the smallest offset that is two steps away wherever in the step the code is entered
+    // (the 56 s of the manual-testing incident is two steps away only most of the time).
+    for (const offset of [60, 75]) {
       const r = await next.auth.mfa.challengeAndVerify({
         factorId,
         code: totpCode(secret, Date.now() + offset * 1000),

@@ -9,11 +9,16 @@ export const metadata: Metadata = { title: "Choose a new password", robots: { in
 /**
  * Reached through the recovery link (`/auth/callback` establishes the session first). Without
  * a session the link was invalid, expired or already used, so the visitor is sent to request
- * a new one.
+ * a new one. An account with an authenticator verifies a code first: the recovery session is
+ * aal1, and Supabase Auth only changes the password of such an account from an aal2 session.
  */
 export default async function ResetPasswordPage() {
-  const user = await getAuthenticatedUser(await createClient());
+  const supabase = await createClient();
+  const user = await getAuthenticatedUser(supabase);
   if (!user) redirect("/forgot-password?error=link");
+  const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (aal?.nextLevel === "aal2" && aal.currentLevel !== "aal2")
+    redirect("/mfa?next=%2Freset-password");
   return (
     <AuthShell
       showDemoLink={false}

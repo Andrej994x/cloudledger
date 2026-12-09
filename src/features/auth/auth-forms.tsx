@@ -1,6 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
+import { isAuthSessionMissingError } from "@supabase/supabase-js";
 import { CheckCircle2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -533,6 +534,19 @@ export function ResetPasswordForm({ email }: { email: string }) {
   const err = form.formState.errors;
   const [password, confirm] = useWatch({ control: form.control, name: ["password", "confirm"] });
   const [once, submitting] = useSingleFlight();
+  const router = useRouter();
+
+  // The unusable recovery session is ended first: while it exists, the auth pages send a
+  // signed-in visitor into the app instead of to the reset request form.
+  const requestNewLink = async () => {
+    try {
+      await createClient().auth.signOut({ scope: "local" });
+    } catch {
+      // Offline: the cookies are cleared by the next successful sign-in or reset instead.
+    }
+    router.replace("/forgot-password?error=session");
+    router.refresh();
+  };
 
   const onSubmit = once(async (v: ResetPasswordValues) => {
     setError(null);
@@ -544,14 +558,31 @@ export function ResetPasswordForm({ email }: { email: string }) {
             "Choose a password different from your current one."
           ) : e.code === "weak_password" ? (
             "Choose a stronger password that meets every requirement below."
-          ) : e.status === 401 ||
+          ) : e.code === "insufficient_aal" ? (
+            // The account has an authenticator: Supabase Auth changes its password only from
+            // an aal2 session. The page sends such sessions to /mfa first; this covers a
+            // session that changed while the page was open.
+            <>
+              Confirm with your authenticator app before choosing a new password.{" "}
+              <Link href="/mfa?next=%2Freset-password" className="underline underline-offset-2">
+                Continue to two-step verification
+              </Link>
+              .
+            </>
+          ) : isAuthSessionMissingError(e) ||
+            e.status === 401 ||
+            e.status === 403 ||
             e.code === "session_not_found" ||
             e.code === "reauthentication_needed" ? (
             <>
               Your reset session has expired.{" "}
-              <Link href="/forgot-password" className="underline underline-offset-2">
+              <button
+                type="button"
+                onClick={requestNewLink}
+                className="underline underline-offset-2"
+              >
                 Request a new link
-              </Link>
+              </button>
               .
             </>
           ) : (

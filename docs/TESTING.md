@@ -2,11 +2,11 @@
 
 | Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-09)         |
 | ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | -------------------------- |
-| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 754 in 55 files            |
-| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 91 in 13 files             |
+| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 816 in 58 files            |
+| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 93 in 13 files             |
 | Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 346 assertions in 23 files |
-| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 304 in 31 files            |
-| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 96 in 11 files             |
+| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 312 in 33 files            |
+| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 98 in 12 files             |
 
 Counts are what the suites reported on the date shown; `pnpm test` and the CI logs are the
 source of truth.
@@ -32,6 +32,10 @@ scanning_ (Gitleaks over the full history, `pnpm audit --prod --audit-level high
   binding, unknown key version, rotation; `safeNext` open-redirect protection; input
   validation schemas.
 - **Demo**: dataset determinism, size and integrity; `DemoRepository` behaviour.
+- **Email** (`tests/unit/email`): every Supabase Auth email type is branded, committed
+  templates match the generator, config subjects and paths match, only allowed template
+  variables, no external resources, expiry wording matches `otp_expiry`, application emails
+  escape every value, the Mailpit transport refuses non-local URLs ([EMAIL.md](./EMAIL.md)).
 - **Permissions**: UI matrix helpers.
 
 ### Component (`pnpm test`, jsdom)
@@ -69,6 +73,15 @@ from ARM fixtures (no network).
   `error-redaction`.
 - **Costs:** `cost-contract`, `cost-days`.
 - **Notifications:** `notification-email`.
+- **Emails:** `auth-emails` (real delivery to Mailpit: sign-up, recovery and email-change links
+  opened and redirected, reauthentication code accepted, security notifications, value
+  escaping by Supabase Auth's template engine, invitation through the Mailpit transport).
+- **Password recovery with an authenticator:** `password-recovery-mfa` (PKCE recovery link
+  from Mailpit exchanged like `/auth/callback`: the `aal1` recovery session is refused a new
+  password, an email change, adding or removing an authenticator and organization rows; a
+  wrong code keeps it at `aal1`; after the code the password changes without the current one,
+  the notification arrives, the authenticator stays required; accounts without one reset
+  directly).
 - **Two-step verification and sessions:** `mfa-enforcement` (real Supabase Auth TOTP:
   roles at `aal1`/`aal2`, Storage, step-up with an aged verification, session listing and
   revocation, factor removal downgrading sessions, notification emails). `createTestUser`
@@ -93,6 +106,11 @@ Requires a production build (`pnpm build`) and the local stack. Playwright start
   minutes, public demo and onboarding without MFA, Settings → Security (add and remove an
   authenticator, sessions, sign out other sessions ends the other browser's access).
   All signed-in specs sign in with a TOTP code (`tests/e2e/support/sign-in.ts`).
+- `password-recovery.spec.ts`: reset request → link from Mailpit (`MAILPIT_URL`) → code step
+  before the reset form; `/reset-password`, `/app` and Settings unreachable and a direct Supabase
+  Auth call with the browser's session refused (`insufficient_aal`) until the code; new password
+  → dashboard → sign-in with the new password still asks for the code. A reset session ended on
+  the server → "expired" → **Request a new link** reaches the reset request form, not the app.
 
 `screenshots.spec.ts` is not a test; it regenerates product screenshots
 (`pnpm screenshots`).

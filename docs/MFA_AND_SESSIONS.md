@@ -104,8 +104,11 @@ CloudLedger adds no way to skip the second step. Supported recovery paths:
 
 1. **A second authenticator** (Settings → Security → Add authenticator app; up to 10 per
    account). Users are encouraged to add one when they set up the first.
-2. **Password reset** restores the password only. The recovery session is `aal1`; the
-   authenticator is still required to reach organization data.
+2. **Password reset** restores the password only, and only after the authenticator code. The
+   recovery session is `aal1`: Supabase Auth refuses the new password (`insufficient_aal`) and
+   the database withholds organization data until the code is verified on
+   `/mfa?next=/reset-password`. The authenticator stays enrolled and is required again at the
+   next sign-in. A person who lost every authenticator uses path 3.
 3. **Operator-assisted reset** (lost all authenticators): after verifying the person's
    identity out of band (for example a call-back to a number on file and confirmation by
    another owner of their organization), an operator removes the factors with the Supabase
