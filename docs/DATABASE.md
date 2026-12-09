@@ -42,6 +42,7 @@ it is stale.
 | `20261210000300_invitation_outcomes.sql`          | `accept_invitation` reports specific outcomes (used, revoked, expired, already accepted)                                                                                                                |
 | `20261211000100_account_settings.sql`             | Account settings: `profiles.avatar_path`, private `avatars` Storage bucket and per-user Storage RLS, profile email follows Auth, `account_auth_methods`, `account_deletion_check`, `delete_own_account` |
 | `20261211000200_session_checks.sql`               | Tokens of ended sessions are refused: `private.jwt_session_active()`, Data API pre-request `public.check_request()` (401 `session_ended`), the same check in the avatar Storage policies                |
+| `20261211000300_cost_summary_plan.sql`            | F-530 follow-up: `cost_summary` collects visible clients and subscriptions once per call (`= any(array(...))`), so its generic plan never evaluates the clients policy per cost row                     |
 
 ## Tenancy model
 

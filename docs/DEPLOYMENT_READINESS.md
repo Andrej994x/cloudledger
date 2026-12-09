@@ -28,6 +28,8 @@ a checklist, not a deployment guide for a specific host.
   Complete reads page by 1,000 rows and treat a shorter page as the last (F-502).
 - ☐ Supabase Auth: site URL and redirect URLs for the production domain; email confirmation
   on; SMTP provider configured; password policy as in `supabase/config.toml`.
+- ☐ Account settings (Phase 3): the hosted project must match `supabase/config.toml`; see
+  [Account settings in production](#account-settings-in-production).
 - ☐ Hosting for the Next.js server (any Node.js 22 host or a platform such as Vercel).
 - ☐ Hosting for the worker as an always-on process (container or VM) with restart policy and
   a health check on `/health`, or a scheduler running bounded `--once --max-seconds` runs;
@@ -68,6 +70,45 @@ a checklist, not a deployment guide for a specific host.
   ([test plan](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan)).
 - ☐ Status of every requirement re-checked in
   [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).
+
+## Account settings in production
+
+`supabase/config.toml` configures only the local stack. A hosted project needs the same
+settings in the dashboard (Authentication, Storage) or through the Management API
+(`PATCH /v1/projects/{ref}/config/auth`):
+
+| Setting                                                                               | Local key                                                           | Why                                                                                                                            |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Storage enabled                                                                       | `[storage] enabled`                                                 | Profile pictures; the private `avatars` bucket and its policies come from the migrations.                                      |
+| Manual identity linking                                                               | `auth.enable_manual_linking`                                        | **Connect Google** in Settings → Account.                                                                                      |
+| Secure email change (both addresses confirm)                                          | `auth.email.double_confirm_changes`                                 | An email change needs the current and the new address.                                                                         |
+| Secure password change                                                                | `auth.email.secure_password_change`                                 | Sessions older than 24 hours need the emailed code to change the password.                                                     |
+| Require current password                                                              | `auth.email.require_current_password`                               | Supabase Auth verifies the current password on change.                                                                         |
+| Security notifications: password changed, email changed, identity linked and unlinked | `[auth.email.notification.*]`; API `mailer_notifications_*_enabled` | The server-side safeguard for changes Supabase Auth allows without a fresh sign-in (see below).                                |
+| JWT expiry 1 hour (default)                                                           | `auth.jwt_expiry`                                                   | Bounds how long a page shell can render for an ended session; data is refused at once.                                         |
+| Redirect URLs                                                                         | `auth.additional_redirect_urls`                                     | `https://<domain>/auth/callback` (flows `email_change`, `link`, `reauth`) must be allowed.                                     |
+| Google provider                                                                       | `[auth.external.google]`                                            | Google client ID and secret; authorized redirect URI `<supabase>/auth/v1/callback` ([GOOGLE_SIGN_IN.md](./GOOGLE_SIGN_IN.md)). |
+| SMTP                                                                                  | `[auth.email.smtp]`                                                 | Confirmation, reauthentication codes and notifications; the built-in sender is rate limited and not for production.            |
+
+After `supabase db push`, check that the Data API session check is active:
+`select rolconfig from pg_roles where rolname = 'authenticator'` must include
+`pgrst.db_pre_request=public.check_request` (set by `20261211000200_session_checks.sql`, which
+also reloads the PostgREST configuration).
+
+**Supabase Auth limitations that remain** (documented in [SECURITY.md](./SECURITY.md)):
+
+- A session younger than 24 hours can set a first password or link an identity without a
+  fresh sign-in. The 24-hour window is fixed and no Auth Hook runs on these changes. The
+  security notifications are the safeguard; the Google confirmation before a first password is
+  a UI step.
+- Setting a password on a Google-only account creates no email identity, so Google cannot be
+  disconnected from it later.
+- Access tokens are verified locally by the Next.js proxy (`getClaims`): after a deletion or
+  sign-out elsewhere, a page shell may render once before the redirect to sign-in; the
+  database returns no data for the ended session.
+
+**Manual tests before production** (need a real Google account): see
+[MANUAL_TESTING.md](./MANUAL_TESTING.md#account-settings-appsettingstabprofile).
 
 ## Public demo hosting
 

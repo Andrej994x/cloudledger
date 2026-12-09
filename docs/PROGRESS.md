@@ -39,7 +39,9 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   never removes the last sign-in method, and account deletion with reauthentication and
   last-owner protection. Local Supabase now runs Storage. Security review: tokens of ended
   sessions (deleted user, signed out) are refused by the Data API and avatar Storage; Supabase
-  Auth security notifications are on; the unlink guard checks the email identity. See
+  Auth security notifications are on; the unlink guard checks the email identity. Cost
+  summaries no longer depend on plan statistics to stay within the timeout (F-530
+  follow-up). See
   [AUTH_FLOWS.md](./AUTH_FLOWS.md#account-settings).
 - **Evidence:** [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).
 - **Next:** live Azure validation with a
