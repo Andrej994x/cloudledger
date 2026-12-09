@@ -21,7 +21,7 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   (#3); Azure read-only provider, credential vault, sync engine and worker (#4); connection
   wizard and credential lifecycle (#5); landing page, SEO, screenshots (#6); E2E coverage and
   responsive fixes (#7); V1.0 documentation set (#8); subscription selection (#9).
-- **Test totals (2026-12-09):** 749 unit, 91 component, 343 pgTAP assertions, 300
+- **Test totals (2026-12-09):** 754 unit, 91 component, 343 pgTAP assertions, 302
   integration and 96 E2E, all passing locally. See [TESTING.md](./TESTING.md).
 - **Independent audit and remediation (2026-12):** the audit's findings and gaps are tracked
   with their evidence in

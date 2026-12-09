@@ -153,7 +153,9 @@ Live Azure steps: [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-a
 ## 7a. Two-step verification and sessions (Phase 4)
 
 Use a phone with **Microsoft Authenticator** and one with **Google Authenticator** (or both
-apps on one phone). Design and limits: [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md).
+apps on one phone). First run `pnpm check:clock`: both clocks must be within 10 s of internet
+time, otherwise every authenticator code is refused (see
+[LOCAL_DEVELOPMENT.md](./LOCAL_DEVELOPMENT.md#troubleshooting)). Design and limits: [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md).
 Outgoing emails appear in the mail catcher (`http://127.0.0.1:54324`).
 
 Setup and sign-in

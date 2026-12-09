@@ -131,6 +131,21 @@ Supabase Auth's recovery codes (`recovery_code` factor) are marked **experimenta
 | Identity linking (Phase 3): `linkIdentity` has no assurance-level check.                                                                                           | A linked Google sign-in still yields an `aal1` session and needs the authenticator. Unlinking requires `aal2` in CloudLedger. Linking still does not create an email identity for a Google-only account (unchanged Phase 3 limitation).          |
 | Service-role code paths bypass RLS.                                                                                                                                | Each such path (Azure consent routes, credential vault, account deletion avatar cleanup) checks `aal2`/recent MFA in application code first; the corresponding RPCs re-check in the database.                                                    |
 
+## Clock synchronization
+
+TOTP depends on time. Supabase Auth accepts the code of the current 30-second step and one
+step either side (not configurable; CloudLedger does not change it), and authenticator apps
+use the phone's network time. The Supabase Auth server's clock must therefore be synchronized
+(NTP). Hosted Supabase is; a local stack runs in Docker on the developer's clock.
+
+Phase 4 manual testing hit exactly this: the Windows host had never synchronized (`w32tm`
+source "Local CMOS Clock") and ran 95 s fast, so every Microsoft Authenticator code was
+refused (`422 mfa_verification_failed`) while all automated tests passed — they compute codes
+from the same drifted clock. `pnpm check:clock` compares this computer and the local stack
+with internet time and fails above 10 s; `tests/integration/mfa-enforcement.test.ts` pins the
+authenticator URI format (SHA-1, 6 digits, 30 s, issuer `CloudLedger`) and that a code 95 s
+off is refused while one step off is accepted.
+
 ## Prepared for later (not implemented)
 
 - **Organization security policies:** `private.mfa_satisfied(org)` is the single decision

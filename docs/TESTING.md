@@ -2,10 +2,10 @@
 
 | Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-09)         |
 | ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | -------------------------- |
-| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 749 in 54 files            |
+| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 754 in 55 files            |
 | Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 91 in 13 files             |
 | Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 343 assertions in 23 files |
-| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 300 in 31 files            |
+| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 302 in 31 files            |
 | End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 96 in 11 files             |
 
 Counts are what the suites reported on the date shown; `pnpm test` and the CI logs are the

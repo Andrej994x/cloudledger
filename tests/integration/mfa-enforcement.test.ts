@@ -222,6 +222,55 @@ describe("Supabase Auth rules at aal1 for an account with an authenticator", () 
   });
 });
 
+describe("authenticator app compatibility and clock drift", () => {
+  // Regression for Phase 4 manual testing: Microsoft Authenticator's codes were refused because
+  // the development machine's clock (and with it Supabase Auth in Docker) ran 95 s fast. These
+  // tests pin what real authenticator apps rely on and the tolerance Supabase Auth applies;
+  // CloudLedger does not widen it. `pnpm check:clock` detects the drift itself.
+  it("enrolls with a standard otpauth URI that authenticator apps accept", async () => {
+    const user = await createTestUser("mfa-compat", { mfa: false });
+    const { data, error } = await user.client.auth.mfa.enroll({
+      factorType: "totp",
+      friendlyName: "Authenticator app",
+      issuer: "CloudLedger",
+    });
+    expect(error).toBeNull();
+    const uri = new URL(data!.totp.uri);
+    expect(uri.protocol).toBe("otpauth:");
+    expect(uri.host).toBe("totp");
+    expect(decodeURIComponent(uri.pathname)).toBe(`/CloudLedger:${user.email}`);
+    expect(uri.searchParams.get("issuer")).toBe("CloudLedger");
+    // Microsoft and Google Authenticator support only SHA-1, 6 digits, 30-second steps.
+    expect(uri.searchParams.get("algorithm")).toBe("SHA1");
+    expect(uri.searchParams.get("digits")).toBe("6");
+    expect(uri.searchParams.get("period")).toBe("30");
+    // The setup key shown for manual entry is the secret inside the QR code.
+    expect(uri.searchParams.get("secret")).toBe(data!.totp.secret);
+    expect(data!.totp.secret).toMatch(/^[A-Z2-7]{32}$/);
+    expect(data!.totp.qr_code).toMatch(/^data:image\/svg\+xml/);
+  });
+
+  it("accepts a code one 30-second step off, refuses a phone ~95 s away from the server", async () => {
+    const user = await createTestUser("mfa-drift", { mfa: false });
+    const { data } = await user.client.auth.mfa.enroll({
+      factorType: "totp",
+      issuer: "CloudLedger",
+    });
+    const factorId = data!.id;
+    const secret = data!.totp.secret;
+    const at = (offsetSeconds: number) => totpCode(secret, Date.now() + offsetSeconds * 1000);
+    for (const offset of [-95, 95, -65, 65]) {
+      const r = await user.client.auth.mfa.challengeAndVerify({ factorId, code: at(offset) });
+      expect(r.error?.code, `offset ${offset} s`).toBe("mfa_verification_failed");
+    }
+    // Still unverified after the failures; a code from a phone 25 s behind works.
+    const ok = await user.client.auth.mfa.challengeAndVerify({ factorId, code: at(-25) });
+    expect(ok.error).toBeNull();
+    const { data: aal } = await user.client.auth.mfa.getAuthenticatorAssuranceLevel();
+    expect(aal?.currentLevel).toBe("aal2");
+  });
+});
+
 describe("step-up with a real Supabase Auth token", () => {
   /** Ages the session's authenticator verification, then takes a token that carries it. */
   async function ageVerification(user: TestUser, seconds: number) {

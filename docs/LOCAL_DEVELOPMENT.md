@@ -82,15 +82,16 @@ synthetic and are never queued. See [SYNCHRONIZATION.md](./SYNCHRONIZATION.md) a
 
 ## Everyday commands
 
-| Command                           | Purpose                                                               |
-| --------------------------------- | --------------------------------------------------------------------- |
-| `pnpm check`                      | Format check, lint, typecheck, unit and component tests               |
-| `pnpm test:integration`           | Database, RLS and sync-engine tests against the local stack           |
-| `pnpm build` then `pnpm test:e2e` | Production build and Playwright end-to-end tests                      |
-| `pnpm screenshots`                | Regenerates `public/screenshots` from the public demo (after a build) |
-| `pnpm db:reset`                   | Recreates the **local** database from migrations                      |
-| `pnpm db:types`                   | Regenerates `src/types/database.ts` after a migration                 |
-| `pnpm credentials:rotate`         | Re-encrypts stored credentials with the current key version           |
+| Command                           | Purpose                                                                                                            |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `pnpm check`                      | Format check, lint, typecheck, unit and component tests                                                            |
+| `pnpm test:integration`           | Database, RLS and sync-engine tests against the local stack                                                        |
+| `pnpm build` then `pnpm test:e2e` | Production build and Playwright end-to-end tests                                                                   |
+| `pnpm screenshots`                | Regenerates `public/screenshots` from the public demo (after a build)                                              |
+| `pnpm db:reset`                   | Recreates the **local** database from migrations                                                                   |
+| `pnpm db:types`                   | Regenerates `src/types/database.ts` after a migration                                                              |
+| `pnpm credentials:rotate`         | Re-encrypts stored credentials with the current key version                                                        |
+| `pnpm check:clock`                | Checks this computer's and local Supabase's clock against internet time (two-step verification needs < 30 s drift) |
 
 See [TESTING.md](./TESTING.md) for details.
 
@@ -114,10 +115,11 @@ scripts/             worker, credential rotation, dev seed
 
 ## Troubleshooting
 
-| Symptom                                               | Fix                                                                    |
-| ----------------------------------------------------- | ---------------------------------------------------------------------- |
-| Environment validation error at startup               | `.env.local` missing or incomplete; compare with `.env.example`        |
-| Sign-in says "Confirm your email address first"       | Open the confirmation email in the mail catcher (port 54324)           |
-| `ERR_PNPM_OUTDATED_LOCKFILE` in CI                    | Run `pnpm install` locally and commit `pnpm-lock.yaml`                 |
-| Generated types check fails in CI                     | Run `pnpm db:types` after changing migrations                          |
-| Worker: "No credential is stored for this connection" | The connection was created without completing the wizard; reconnect it |
+| Symptom                                                                                             | Fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Environment validation error at startup                                                             | `.env.local` missing or incomplete; compare with `.env.example`                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Sign-in says "Confirm your email address first"                                                     | Open the confirmation email in the mail catcher (port 54324)                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `ERR_PNPM_OUTDATED_LOCKFILE` in CI                                                                  | Run `pnpm install` locally and commit `pnpm-lock.yaml`                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Generated types check fails in CI                                                                   | Run `pnpm db:types` after changing migrations                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Worker: "No credential is stored for this connection"                                               | The connection was created without completing the wizard; reconnect it                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Authenticator app codes are always refused ("That code did not work") although automated tests pass | The computer's clock is off: local Supabase Auth runs in Docker on the host clock, the phone uses network time, and codes are accepted only within ±30 s. Run `pnpm check:clock`. On Windows, Settings → Time & language → Date & time → **Sync now** (or, as administrator, `w32tm /resync /force`); on a managed machine whose time service has no source, ask IT. Then run the check again; if Docker still differs, restart Docker Desktop. Do not widen the TOTP tolerance. |
