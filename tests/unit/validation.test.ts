@@ -177,7 +177,7 @@ describe("auth schemas", () => {
     expect(passwordSchema.safeParse("short1A").success).toBe(false);
     expect(passwordSchema.safeParse("alllowercase1").success).toBe(false);
     expect(passwordSchema.safeParse("NoDigitsHere").success).toBe(false);
-    expect(passwordSchema.safeParse("Valid-Passw0rd").success).toBe(true);
+    expect(passwordSchema.safeParse("TEST_ONLY_Valid_Passw0rd").success).toBe(true);
   });
 
   it("normalizes email and checks password confirmation", async () => {
@@ -185,14 +185,14 @@ describe("auth schemas", () => {
     const s = signupSchema.parse({
       fullName: " Ana ",
       email: " Ana@Example.COM ",
-      password: "Valid-Passw0rd",
-      confirm: "Valid-Passw0rd",
+      password: "TEST_ONLY_Valid_Passw0rd",
+      confirm: "TEST_ONLY_Valid_Passw0rd",
       acceptTerms: true,
     });
     expect(s).toMatchObject({ fullName: "Ana", email: "ana@example.com" });
     const r = resetPasswordSchema.safeParse({
-      password: "Valid-Passw0rd",
-      confirm: "Other-Passw0rd",
+      password: "TEST_ONLY_Valid_Passw0rd",
+      confirm: "TEST_ONLY_Other_Passw0rd",
     });
     expect(r.success).toBe(false);
   });

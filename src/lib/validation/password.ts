@@ -1,29 +1,39 @@
 /**
- * The password policy, shared by the sign-up and reset forms and mirrored by Supabase Auth
- * (`minimum_password_length` and `password_requirements` in supabase/config.toml, enforced
- * server-side; tests/unit/password-policy.test.ts keeps the two in sync).
+ * The password policy, shared by every password form and enforced identically by Supabase Auth
+ * (`minimum_password_length` and `password_requirements` in supabase/config.toml;
+ * tests/unit/password-policy.test.ts keeps the two in sync).
+ *
+ * Supabase Auth measures a password in UTF-8 bytes, not characters (Auth v2.197.0,
+ * `checkPasswordStrength`), so this policy does too: 16–72 bytes. A letter, digit or symbol
+ * from the basic Latin set is 1 byte; accented letters and other scripts take 2–4 bytes each,
+ * so the number of characters a password needs varies. The byte limits say nothing about
+ * entropy: the strength meter below guides that.
  */
-export const PASSWORD_MIN_LENGTH = 10;
-/** bcrypt, which Supabase Auth uses, only reads the first 72 bytes. */
-export const PASSWORD_MAX_LENGTH = 72;
+export const PASSWORD_MIN_BYTES = 16;
+/** bcrypt, which Supabase Auth uses, only reads the first 72 bytes; longer passwords are refused. */
+export const PASSWORD_MAX_BYTES = 72;
+
+/** Length of a string in UTF-8 bytes, the unit Supabase Auth applies to passwords. */
+export function utf8Length(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
 
 export type PasswordRule = { id: string; label: string; test: (password: string) => boolean };
 
 export const PASSWORD_RULES: readonly PasswordRule[] = [
   {
     id: "length",
-    label: `At least ${PASSWORD_MIN_LENGTH} characters`,
-    test: (p) => p.length >= PASSWORD_MIN_LENGTH,
+    label: `At least ${PASSWORD_MIN_BYTES} bytes (basic letters, digits and symbols are 1 byte each)`,
+    test: (p) => utf8Length(p) >= PASSWORD_MIN_BYTES,
   },
-  { id: "lower", label: "A lowercase letter", test: (p) => /[a-z]/.test(p) },
-  { id: "upper", label: "An uppercase letter", test: (p) => /[A-Z]/.test(p) },
-  { id: "digit", label: "A number", test: (p) => /[0-9]/.test(p) },
+  { id: "lower", label: "A lowercase letter (a–z)", test: (p) => /[a-z]/.test(p) },
+  { id: "upper", label: "An uppercase letter (A–Z)", test: (p) => /[A-Z]/.test(p) },
+  { id: "digit", label: "A number (0–9)", test: (p) => /[0-9]/.test(p) },
 ];
 
 export function meetsPasswordPolicy(password: string): boolean {
   return (
-    PASSWORD_RULES.every((r) => r.test(password)) &&
-    new TextEncoder().encode(password).length <= PASSWORD_MAX_LENGTH
+    PASSWORD_RULES.every((r) => r.test(password)) && utf8Length(password) <= PASSWORD_MAX_BYTES
   );
 }
 

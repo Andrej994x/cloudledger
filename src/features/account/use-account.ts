@@ -11,7 +11,7 @@ import type { Database } from "@/types/database";
 type Db = SupabaseClient<Database>;
 
 export interface LinkedIdentity {
-  /** `auth.identities.identity_id`, needed to unlink. */
+  /** `auth.identities.identity_id`. */
   identityId: string;
   provider: string;
   email: string | null;
@@ -25,7 +25,10 @@ export interface AccountInfo {
   emailConfirmed: boolean;
   hasPassword: boolean;
   identities: LinkedIdentity[];
-  /** Newest sign-in of this session (seconds since the epoch), from the token's `amr`. */
+  /**
+   * Newest confirming sign-in of this session (password or emailed code; seconds since the
+   * epoch), from the token's `amr`. A Google sign-in does not count (OD-09).
+   */
   lastSignInAt: number | null;
   /**
    * Two-step verification applies (an authenticator is set up, or the user belongs to an

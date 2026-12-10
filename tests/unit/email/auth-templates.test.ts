@@ -86,7 +86,8 @@ describe("Supabase Auth templates", () => {
         expect(ALLOWED_ACTIONS as readonly string[]).toContain(action);
       // No user metadata, token hash, or code outside the reauthentication email.
       expect(html).not.toMatch(/\.Data\b|\.TokenHash\b|\.RedirectTo\b/);
-      if (t.name !== "reauthentication") expect(html).not.toContain("{{ .Token }}");
+      if (t.name !== "reauthentication" && t.name !== "magic_link")
+        expect(html).not.toContain("{{ .Token }}");
       // Ifs and ends balance.
       expect((html.match(/\{\{ if /g) ?? []).length).toBe(
         (html.match(/\{\{ end \}\}/g) ?? []).length,
@@ -106,7 +107,9 @@ describe("Supabase Auth templates", () => {
 
   it("links in emails with a button are also shown as text", () => {
     for (const t of AUTH_TEMPLATES.filter(
-      (x) => x.kind === "template" && x.name !== "reauthentication",
+      // Code-only emails: the reauthentication code and the sign-in code (OD-09), which must
+      // be entered in the browser that asked for it.
+      (x) => x.kind === "template" && x.name !== "reauthentication" && x.name !== "magic_link",
     )) {
       const html = committed(t.file);
       expect(html.match(/href="\{\{ \.ConfirmationURL \}\}"/g)?.length, t.name).toBe(2);

@@ -68,22 +68,34 @@ describe("profile picture files", () => {
 
 describe("recent authentication", () => {
   const now = 1_800_000_000;
-  it("uses the newest amr timestamp", () => {
+  it("uses the newest password or emailed-code sign-in, not a Google sign-in (OD-09)", () => {
     expect(
       lastAuthenticatedAt([
         { method: "password", timestamp: now - 9000 },
         { method: "oauth", timestamp: now - 60 },
       ]),
-    ).toBe(now - 60);
+    ).toBe(now - 9000);
+    expect(
+      lastAuthenticatedAt([
+        { method: "password", timestamp: now - 9000 },
+        { method: "otp", timestamp: now - 120 },
+        { method: "totp", timestamp: now - 30 },
+      ]),
+    ).toBe(now - 120);
+    expect(lastAuthenticatedAt([{ method: "oauth", timestamp: now - 60 }])).toBeNull();
     expect(lastAuthenticatedAt(undefined)).toBeNull();
     expect(lastAuthenticatedAt([{ method: "password", timestamp: "soon" }])).toBeNull();
   });
 
   it("accepts sign-ins within 10 minutes only", () => {
-    expect(isRecentlyAuthenticated([{ timestamp: now - 599 }], now)).toBe(true);
-    expect(isRecentlyAuthenticated([{ timestamp: now - 601 }], now)).toBe(false);
+    const at = (method: string, timestamp: number) => [{ method, timestamp }];
+    expect(isRecentlyAuthenticated(at("password", now - 599), now)).toBe(true);
+    expect(isRecentlyAuthenticated(at("otp", now - 599), now)).toBe(true);
+    expect(isRecentlyAuthenticated(at("password", now - 601), now)).toBe(false);
+    expect(isRecentlyAuthenticated(at("oauth", now - 5), now)).toBe(false);
+    expect(isRecentlyAuthenticated([{ timestamp: now - 5 }], now)).toBe(false);
     expect(isRecentlyAuthenticated([], now)).toBe(false);
-    expect(isRecentlyAuthenticated([{ timestamp: now + 3600 }], now)).toBe(false);
+    expect(isRecentlyAuthenticated(at("password", now + 3600), now)).toBe(false);
   });
 });
 
@@ -111,7 +123,9 @@ describe("account forms", () => {
     expect(issues({ password: TEST_ONLY_PASSWORD, confirm: TEST_ONLY_PASSWORD })).toContain(
       "Choose a password different from your current one",
     );
-    expect(issues({ password: "short", confirm: "short" })).toContain("Use at least 10 characters");
+    expect(issues({ password: "short", confirm: "short" })).toContain(
+      "Use at least 16 bytes (accented letters and other scripts count as 2–4)",
+    );
   });
 
   it("checks a first password and the emailed code", () => {

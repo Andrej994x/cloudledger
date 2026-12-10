@@ -1,4 +1,5 @@
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { emailedAuthLink } from "./support/mailpit";
 import { createConfirmedUser } from "./support/users";
 
 /**
@@ -28,6 +29,23 @@ async function expectInert(page: Page, fields: string[]) {
   await expect(form.locator('button[type="submit"]')).toBeDisabled();
 }
 
+/** A recovery session: the reset link requested and opened in the same browser (PKCE). */
+async function recoveryState(browser: Browser) {
+  const user = await createConfirmedUser("f401-recovery");
+  const js = await browser.newContext({ javaScriptEnabled: true });
+  const page = await js.newPage();
+  await page.goto("/forgot-password");
+  await page.getByLabel("Email address").fill(user.email);
+  await page.getByRole("button", { name: "Send reset link" }).click();
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+  await page.goto(await emailedAuthLink(user.email, "Reset your CloudLedger password"));
+  await page.waitForURL(/\/reset-password$/);
+  const state = await js.storageState();
+  await js.close();
+  return state;
+}
+
+/** An ordinary password session. */
 async function signedInState(browser: Browser) {
   const user = await createConfirmedUser("f401-reset");
   const js = await browser.newContext({ javaScriptEnabled: true });
@@ -88,8 +106,9 @@ test.describe("F-401: credential forms without JavaScript", () => {
     expect(urls.filter((u) => /[?&]email=/.test(u))).toEqual([]);
   });
 
-  test("/reset-password is inert for a signed-in user", async ({ browser }) => {
-    const state = await signedInState(browser);
+  test("/reset-password is inert for a recovery session", async ({ browser }) => {
+    test.setTimeout(90_000);
+    const state = await recoveryState(browser);
     const noJs = await browser.newContext({ javaScriptEnabled: false, storageState: state });
     const urls = recordUrls(noJs);
     const page = await noJs.newPage();
@@ -101,9 +120,24 @@ test.describe("F-401: credential forms without JavaScript", () => {
   });
 });
 
+test.describe("/reset-password for an ordinary session (A03-001)", () => {
+  test("sends a password session to Account settings instead of an unusable form", async ({
+    browser,
+  }) => {
+    const state = await signedInState(browser);
+    const context = await browser.newContext({ storageState: state });
+    const page = await context.newPage();
+    await page.goto("/reset-password");
+    await page.waitForURL(/\/(app\/settings\?tab=profile|onboarding)/);
+    await expect(page.locator("#password")).toHaveCount(0);
+    await context.close();
+  });
+});
+
 test.describe("F-401: credential forms before hydration", () => {
   test("/reset-password stays inert until its handler is ready", async ({ browser }) => {
-    const state = await signedInState(browser);
+    test.setTimeout(90_000);
+    const state = await recoveryState(browser);
     const context = await browser.newContext({ storageState: state });
     const urls = recordUrls(context);
     const page = await context.newPage();
