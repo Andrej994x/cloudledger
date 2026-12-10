@@ -81,7 +81,8 @@ An operator can also delete a user in Supabase Auth. What remains afterwards (R6
   and their histories) stay with the organization, with the user reference cleared.
 - **Kept as an identifier only:** audit entries about the user as a member (for example
   `member.created`, `member.deleted`) keep the former account id in `target_id` and
-  `metadata.user_id`, and `invitation.created` entries keep the invited email address in their
+  `metadata.user_id` (and `metadata.changes` where a reference to the account was cleared), and
+  `invitation.created` entries keep the invited email address in their
   metadata. The id no longer resolves to any account; whether to strip it is an owner decision
   (R7 review).
 - **Kept by Supabase Auth:** its own audit log (`auth.audit_log_entries`: sign-ins, sign-outs

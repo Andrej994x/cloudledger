@@ -161,15 +161,17 @@ answers).
 Observed on the disposable stack A (Supabase Auth v2.197.0, both hooks on) on 2026-12-10, by
 temporarily replacing each hook function and restoring the saved definition afterwards:
 
-| Hook result                       | Password hook                                                     | MFA hook                                                |
-| --------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------- |
-| Raises an error                   | Every password sign-in fails with 500, correct passwords included | Every code entry fails with 500, correct codes included |
-| Returns an unexpected JSON object | Treated as "continue": no pause, sign-in works                    | Treated as "continue": no pause, codes work             |
-| Returns null                      | Treated as "continue"                                             | Treated as "continue"                                   |
+| Hook result                                        | Password hook                                                     | MFA hook                                                |
+| -------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------- |
+| Raises an error                                    | Every password sign-in fails with 500, correct passwords included | Every code entry fails with 500, correct codes included |
+| Returns an unexpected JSON object                  | Treated as "continue": no pause, sign-in works                    | Treated as "continue": no pause, codes work             |
+| Returns null                                       | Treated as "continue"                                             | Treated as "continue"                                   |
+| Returns a `decision` of the wrong type (R7 review) | Every password sign-in fails with 500                             | Not tested (OD-02)                                      |
 
 So a hook that errors locks everyone out of that sign-in step: it fails closed, which is an
-availability risk. A hook that answers in the wrong shape silently turns the per-account pause
-off: it fails open. The hook functions are covered by pgTAP (`024_auth_hardening`) and by
+availability risk. A hook that answers without a decision (null, or an object without
+`decision`) silently turns the per-account pause off: it fails open. A decision of the wrong type
+fails closed like an error. The hook functions are covered by pgTAP (`024_auth_hardening`) and by
 integration tests on stack A, which fail in both cases. Operators should alert on 500
 responses from `/token` and `/factors/*/verify` (Supabase Auth logs). Evidence:
 `docs/audit/authentication/remediation/r5-impl/runs/hookfail-a.log` (local).
