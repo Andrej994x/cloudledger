@@ -19,6 +19,7 @@ import {
 } from "@/lib/validation/connections";
 import { checkAzureAccess } from "@/server/azure-access";
 import { recordConnectionCheck } from "@/server/connection-check";
+import { getLiveSession } from "@/server/live-session";
 import { hasRecentMfa, isStepUpError, STEP_UP_RESULT } from "@/server/mfa";
 import { CONSENT_COOKIE, consentCookieOptions, type ConsentState } from "@/server/azure-consent";
 import { pkcePair, randomToken, sha256Hex, signInUrl } from "@/server/azure-identity";
@@ -294,7 +295,13 @@ export async function startAzureConsent(
     return error?.code === "42501" || !error
       ? { ok: false, error: "Choose a client you can manage.", field: "clientId" }
       : { ok: false, error: insertError(error.code) };
-  // F-155: open the one-time server-side transaction (state and nonce stored as hashes).
+  // F-155: open the one-time server-side transaction (state and nonce stored as hashes), bound
+  // to this live aal2 session (A06-001): only it can continue the flow.
+  const live = await getLiveSession(supabase);
+  if (!live || live.aal !== "aal2") {
+    await supabase.from("cloud_connections").delete().eq("id", connectionId);
+    return STEP_UP_RESULT;
+  }
   const state = randomToken();
   const nonce = randomToken();
   const pkce = pkcePair();
@@ -303,6 +310,7 @@ export async function startAzureConsent(
     p_actor: user.id,
     p_state_hash: sha256Hex(state),
     p_nonce_hash: sha256Hex(nonce),
+    p_session_id: live.sessionId,
   });
   if (begun.error) {
     await supabase.from("cloud_connections").delete().eq("id", connectionId);

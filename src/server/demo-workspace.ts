@@ -3,6 +3,7 @@ import { generateDemoDataset } from "@/lib/demo";
 import { buildDemoSeedRows, insertDemoSeed } from "@/lib/demo/seed";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient, getAuthenticatedUser } from "@/lib/supabase/server";
+import { getLiveSession } from "@/server/live-session";
 
 /**
  * Authenticated demo workspace: a private, synthetic copy of the public demo estate that a
@@ -11,7 +12,7 @@ import { createClient, getAuthenticatedUser } from "@/lib/supabase/server";
  * The organization is created through `create_organization` with the user's own session
  * (which enforces one demo workspace per user and rate limits). Only the synthetic estate
  * is then written with the privileged client, after re-validating that the target is a
- * demo organization owned by the caller.
+ * demo organization owned by the caller and that the caller's session is still live.
  */
 
 export const DEMO_WORKSPACE_NAME = "Atlas Cloud Partners (Demo)";
@@ -63,6 +64,9 @@ export async function provisionDemoWorkspace(): Promise<{ organizationId: string
     );
   }
   await assertOwnedDemoOrg(orgId, user.id);
+  // The estate is written with the secret key: confirm the session is still live first.
+  if (!(await getLiveSession(supabase)))
+    throw new DemoWorkspaceError("Your session has ended. Sign in again.");
 
   const db = createAdminClient();
   try {
@@ -105,15 +109,20 @@ export async function provisionDemoWorkspace(): Promise<{ organizationId: string
   return { organizationId: orgId };
 }
 
-/** Deletes the caller's demo workspace and provisions a fresh one with current dates. */
+/**
+ * Deletes the caller's demo workspace and provisions a fresh one with current dates. The
+ * deletion runs as the signed-in user (`public.reset_demo_workspace`), which re-checks the live
+ * session, ownership and demo status in one transaction (A06-003): an ended session deletes
+ * nothing.
+ */
 export async function resetDemoWorkspace(orgId: string): Promise<{ organizationId: string }> {
-  const { user } = await requireUser();
-  await assertOwnedDemoOrg(orgId, user.id);
-  const { error } = await createAdminClient()
-    .from("organizations")
-    .delete()
-    .eq("id", orgId)
-    .eq("is_demo", true);
-  if (error) throw new DemoWorkspaceError("The demo workspace could not be reset.");
+  const { supabase } = await requireUser();
+  const { error } = await supabase.rpc("reset_demo_workspace", { p_org: orgId });
+  if (error)
+    throw new DemoWorkspaceError(
+      error.code === "42501"
+        ? "Only the owner of a demo workspace can do this."
+        : "The demo workspace could not be reset.",
+    );
   return provisionDemoWorkspace();
 }

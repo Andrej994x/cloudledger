@@ -139,5 +139,13 @@ async function accountFlow(request: NextRequest, next: string, code: string | nu
   const supabase = await createClient();
   const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);
   if (exchangeError) return fail("email_browser");
+  // OD-13: the database already refuses data to every session created before the change
+  // (private.session_cutoffs); also revoke their refresh tokens through Supabase Auth. This new
+  // session stays signed in. A failure here leaves the database refusal in place.
+  try {
+    await supabase.auth.signOut({ scope: "others" });
+  } catch {
+    // Data access by the other sessions is refused regardless.
+  }
   return backTo(origin, next, "notice", "email_changed");
 }

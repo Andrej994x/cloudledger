@@ -11,6 +11,7 @@ import {
   consentHash,
   consentTransaction,
   type TestUser,
+  sessionOf,
 } from "./helpers";
 
 /**
@@ -309,6 +310,7 @@ describe("tenant isolation and actor binding", () => {
       const args = {
         p_state_hash: consentHash(tx.consentState!),
         p_actor: manager.id,
+        p_session_id: sessionOf(manager.id),
         p_subscription_ids: [sub],
         p_status_message: "x",
       };
@@ -345,6 +347,7 @@ describe("tenant isolation and actor binding", () => {
       const res = await db.rpc("complete_consent_connection", {
         p_state_hash: consentHash(tx.consentState!),
         p_actor: ownerA.id,
+        p_session_id: sessionOf(ownerA.id),
         p_subscription_ids: subs,
         p_status_message: null as unknown as string,
       });

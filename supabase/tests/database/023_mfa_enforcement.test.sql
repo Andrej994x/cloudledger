@@ -23,11 +23,11 @@ insert into private.terms_acceptances (user_id, version, method)
 select id, private.current_terms_version(), 'terms_screen' from auth.users
 on conflict (user_id) do update set version = excluded.version;
 -- Session ...23eN belongs to user ...23aN and is aal2; ...23d1 is a1's aal1 session.
-insert into auth.sessions (id, user_id, aal)
-  select replace(u.id::text, '-0000000023a', '-0000000023e')::uuid, u.id, 'aal2'
+insert into auth.sessions (id, user_id, aal, created_at)
+  select replace(u.id::text, '-0000000023a', '-0000000023e')::uuid, u.id, 'aal2', now() - interval '1 minute'
     from auth.users u where u.id::text like '00000000-0000-4000-8000-0000000023a_';
-insert into auth.sessions (id, user_id, aal) values
-  ('00000000-0000-4000-8000-0000000023d1', '00000000-0000-4000-8000-0000000023a1', 'aal1');
+insert into auth.sessions (id, user_id, aal, created_at) values
+  ('00000000-0000-4000-8000-0000000023d1', '00000000-0000-4000-8000-0000000023a1', 'aal1', now() - interval '1 minute');
 insert into auth.mfa_factors (id, user_id, friendly_name, factor_type, status, secret, created_at, updated_at) values
   ('00000000-0000-4000-8000-0000000023f1', '00000000-0000-4000-8000-0000000023a1', 'Phone', 'totp',
    'verified', 'TEST_ONLY_NOT_A_SECRET', now(), now());

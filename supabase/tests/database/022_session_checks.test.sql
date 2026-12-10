@@ -8,10 +8,10 @@ select plan(20);
 insert into auth.users (id, email, encrypted_password, email_confirmed_at, raw_user_meta_data) values
   ('00000000-0000-4000-8000-0000000022a1', 'session-live@example.test', 'x', now(), '{}'),
   ('00000000-0000-4000-8000-0000000022a2', 'session-other@example.test', 'x', now(), '{}');
-insert into auth.sessions (id, user_id, not_after) values
-  ('00000000-0000-4000-8000-0000000022e1', '00000000-0000-4000-8000-0000000022a1', null),
-  ('00000000-0000-4000-8000-0000000022e2', '00000000-0000-4000-8000-0000000022a2', null),
-  ('00000000-0000-4000-8000-0000000022e3', '00000000-0000-4000-8000-0000000022a1', now() - interval '1 minute');
+insert into auth.sessions (id, user_id, not_after, created_at) values
+  ('00000000-0000-4000-8000-0000000022e1', '00000000-0000-4000-8000-0000000022a1', null, now() - interval '2 minutes'),
+  ('00000000-0000-4000-8000-0000000022e2', '00000000-0000-4000-8000-0000000022a2', null, now() - interval '2 minutes'),
+  ('00000000-0000-4000-8000-0000000022e3', '00000000-0000-4000-8000-0000000022a1', now() - interval '1 minute', now() - interval '2 minutes');
 
 create function pg_temp.claims(sub text, sid text, role text default 'authenticated') returns void
 language sql as $$
@@ -80,8 +80,8 @@ select throws_ok($$ insert into storage.objects (bucket_id, name, owner_id)
           '00000000-0000-4000-8000-0000000022a1') $$, '42501', null,
   'a deleted user cannot upload a picture with an old token');
 reset role;
-insert into auth.sessions (id, user_id) values
-  ('00000000-0000-4000-8000-0000000022e4', '00000000-0000-4000-8000-0000000022a2');
+insert into auth.sessions (id, user_id, created_at) values
+  ('00000000-0000-4000-8000-0000000022e4', '00000000-0000-4000-8000-0000000022a2', now() - interval '1 minute');
 set local role authenticated;
 select pg_temp.claims('00000000-0000-4000-8000-0000000022a2', '00000000-0000-4000-8000-0000000022e4');
 select lives_ok($$ insert into storage.objects (bucket_id, name, owner_id)

@@ -23,9 +23,24 @@ const VERIFIER = "V".repeat(43);
 const hash = (v: string) => createHash("sha256").update(v).digest("hex");
 
 const jar = { value: undefined as string | undefined, set: vi.fn(), delete: vi.fn() };
-const signedIn = { id: USER as string | null, aal: "aal2" };
+const SESSION = "00000000-0000-4000-8000-0000000000e1";
+/** `aal` is the token's claim; `live`/`sessionAal` are what the database reports. */
+const signedIn = {
+  id: USER as string | null,
+  aal: "aal2",
+  live: true,
+  sessionAal: null as string | null,
+};
 const adminRpc = vi.fn<(name: string, args?: unknown) => Result>();
-const userRpc = vi.fn<(name: string, args?: unknown) => Promise<Result>>(async () => ok());
+const userRpc = vi.fn<(name: string, args?: unknown) => Promise<Result>>(async (name) =>
+  name === "current_session"
+    ? signedIn.id && signedIn.live
+      ? ok({ session_id: SESSION, aal: signedIn.sessionAal ?? signedIn.aal })
+      : signedIn.id
+        ? { data: null, error: { code: "PGRST301" } }
+        : ok()
+    : ok(),
+);
 const deleted: string[] = [];
 const checkAzureAccess = vi.fn();
 const redeemCode = vi.fn();
@@ -54,7 +69,10 @@ vi.mock("@/lib/supabase/server", () => ({
         error: null,
       }),
     },
-    rpc: userRpc,
+    rpc: (name: string, args?: unknown) => {
+      const p = userRpc(name, args);
+      return Object.assign(p, { maybeSingle: () => p });
+    },
     from: () => ({
       delete: () => ({
         eq: async (_c: string, id: string) => {
@@ -90,6 +108,8 @@ const req = (path: string, query: Record<string, string>) =>
   new NextRequest(`http://localhost:3000${path}?${new URLSearchParams(query)}`);
 const location = (res: Response) => res.headers.get("location") ?? "";
 const called = (name: string) => adminRpc.mock.calls.filter(([n]) => n === name);
+/** User-scoped calls other than the live-session check (i.e. sync requests). */
+const syncRequests = () => userRpc.mock.calls.filter(([n]) => n !== "current_session");
 
 function transaction(phase: "sign_in" | "consent" | null, tenant: string | null = VERIFIED) {
   adminRpc.mockImplementation((name) => {
@@ -115,6 +135,8 @@ beforeEach(() => {
   deleted.length = 0;
   signedIn.id = USER;
   signedIn.aal = "aal2";
+  signedIn.live = true;
+  signedIn.sessionAal = null;
   jar.value = undefined;
   checkAzureAccess.mockResolvedValue({
     ok: true,
@@ -252,6 +274,55 @@ describe("F-155 step 2: /api/azure/consent/signin", () => {
   });
 });
 
+describe("A06-001: only the live session that started the flow continues it", () => {
+  const cookie = (verifier = true) =>
+    (jar.value = JSON.stringify({
+      state: STATE,
+      userId: USER,
+      ...(verifier ? { verifier: VERIFIER } : {}),
+    }));
+
+  for (const [name, route, path, phase] of [
+    ["signin", () => signin, "/api/azure/consent/signin", "sign_in"],
+    ["callback", () => callback, "/api/azure/consent/callback", "consent"],
+  ] as const) {
+    it(`${name}: an ended session (token still valid) does no secret-key work`, async () => {
+      cookie(name === "signin");
+      transaction(phase);
+      signedIn.live = false;
+      const res = await route()(
+        req(path, { state: STATE, code: "c", tenant: VERIFIED, admin_consent: "True" }),
+      );
+      expect(location(res)).toBe("http://localhost:3000/login?next=/app/connections");
+      expect(adminRpc).not.toHaveBeenCalled();
+      expect(redeemCode).not.toHaveBeenCalled();
+      expect(checkAzureAccess).not.toHaveBeenCalled();
+    });
+
+    it(`${name}: a session downgraded to aal1 (token still claims aal2) does no secret-key work`, async () => {
+      cookie(name === "signin");
+      transaction(phase);
+      signedIn.sessionAal = "aal1";
+      const res = await route()(
+        req(path, { state: STATE, code: "c", tenant: VERIFIED, admin_consent: "True" }),
+      );
+      expect(location(res)).toContain("/mfa");
+      expect(adminRpc).not.toHaveBeenCalled();
+    });
+
+    it(`${name}: every secret-key step carries the live session for the database re-check`, async () => {
+      cookie(name === "signin");
+      transaction(phase);
+      await route()(
+        req(path, { state: STATE, code: "c", tenant: VERIFIED, admin_consent: "True" }),
+      );
+      expect(adminRpc.mock.calls.length).toBeGreaterThan(0);
+      for (const [, args] of adminRpc.mock.calls)
+        expect(args).toMatchObject({ p_actor: USER, p_session_id: SESSION });
+    });
+  }
+});
+
 describe("F-155 step 3: /api/azure/consent/callback", () => {
   const cookie = () => (jar.value = JSON.stringify({ state: STATE, userId: USER }));
   const success = { state: STATE, admin_consent: "True", tenant: VERIFIED };
@@ -298,7 +369,7 @@ describe("F-155 step 3: /api/azure/consent/callback", () => {
     expect(location(res)).toContain("consent=invalid");
     expect(checkAzureAccess).not.toHaveBeenCalled();
     expect(called("complete_consent_connection")).toHaveLength(0);
-    expect(userRpc).not.toHaveBeenCalled();
+    expect(syncRequests()).toEqual([]);
   });
 
   it("does not bind a tenant for a session without two-step verification", async () => {
@@ -355,7 +426,7 @@ describe("F-155 step 3: /api/azure/consent/callback", () => {
     ).toContain("consent=denied");
     expect(deleted).toEqual([CONN]);
     expect(checkAzureAccess).not.toHaveBeenCalled();
-    expect(userRpc).not.toHaveBeenCalled();
+    expect(syncRequests()).toEqual([]);
   });
 
   it("does not discard or sync when a concurrent callback already consumed it", async () => {
@@ -371,7 +442,7 @@ describe("F-155 step 3: /api/azure/consent/callback", () => {
       "consent=invalid",
     );
     expect(deleted).toEqual([]);
-    expect(userRpc).not.toHaveBeenCalled();
+    expect(syncRequests()).toEqual([]);
   });
 
   it("reports a scope mismatch and a revoked permission without syncing", async () => {
@@ -393,6 +464,6 @@ describe("F-155 step 3: /api/azure/consent/callback", () => {
         `consent=${shown}`,
       );
     }
-    expect(userRpc).not.toHaveBeenCalled();
+    expect(syncRequests()).toEqual([]);
   });
 });

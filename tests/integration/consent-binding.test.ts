@@ -8,7 +8,11 @@ import {
   createOrg,
   createTestUser,
   rawDb,
+  sessionIdOf,
+  sessionOf,
+  signInAal1,
   type TestUser,
+  verifyTotp,
 } from "./helpers";
 
 /**
@@ -54,6 +58,7 @@ describe("F-155: verified, one-time consent binding", () => {
       .rpc("complete_consent_connection", {
         p_state_hash: consentHash(state),
         p_actor: actor,
+        p_session_id: sessionOf(actor),
         p_subscription_ids: subs,
         p_status_message: null as unknown as string,
       })
@@ -74,6 +79,68 @@ describe("F-155: verified, one-time consent binding", () => {
         .eq("target_id", id)
         .eq("action", "connection.validated")
     ).data!.length;
+
+  describe("A06-001: only the live session that started the flow can continue it", () => {
+    async function verifiedFor(label: string) {
+      const manager = await createTestUser(label);
+      await addMember(orgId, manager, "admin");
+      const id = await pending(manager);
+      const sub = randomUUID();
+      const tx = await consentTransaction(id, manager.id, {
+        tenantId: randomUUID(),
+        subscriptions: [sub],
+      });
+      return { manager, id, sub, tx };
+    }
+
+    it("a signed-out session cannot complete it, and the transaction is not consumed", async () => {
+      const { manager, id, sub, tx } = await verifiedFor("consent-ended");
+      const session = sessionOf(manager.id);
+      await manager.client.auth.signOut({ scope: "global" });
+      const res = await complete(tx.consentState!, manager.id, [sub]);
+      expect(res.error?.code).toBe("CL002");
+      expect((await connection(id)).external_tenant_id).toBeNull();
+      const [row] = await sql`select count(*)::int as n from private.azure_consent_transactions
+                               where session_id = ${session}`;
+      expect(row!.n).toBe(1);
+      const lookup = await db.rpc("azure_consent_lookup", {
+        p_state_hash: consentHash(tx.consentState!),
+        p_actor: manager.id,
+        p_session_id: session,
+      });
+      expect(lookup.data).toEqual([]);
+    });
+
+    it("a session downgraded by removing the authenticator cannot complete it", async () => {
+      const { manager, id, sub, tx } = await verifiedFor("consent-downgraded");
+      const { error } = await manager.client.auth.mfa.unenroll({
+        factorId: manager.totp!.factorId,
+      });
+      expect(error).toBeNull();
+      const res = await complete(tx.consentState!, manager.id, [sub]);
+      expect(res.error?.code).toBe("CL002");
+      expect((await connection(id)).external_tenant_id).toBeNull();
+    });
+
+    it("another live session of the same user cannot continue it", async () => {
+      const { manager, id, sub, tx } = await verifiedFor("consent-other-session");
+      const second = await signInAal1(manager);
+      await verifyTotp(second, manager.totp!);
+      const res = await db
+        .rpc("complete_consent_connection", {
+          p_state_hash: consentHash(tx.consentState!),
+          p_actor: manager.id,
+          p_subscription_ids: [sub],
+          p_status_message: null as unknown as string,
+          p_session_id: await sessionIdOf(second),
+        })
+        .maybeSingle();
+      expect(res.error?.code).toBe("22023");
+      expect((await connection(id)).external_tenant_id).toBeNull();
+      // The session that started it still can (positive control).
+      expect((await complete(tx.consentState!, manager.id, [sub])).error).toBeNull();
+    });
+  });
 
   it("binds exactly the verified tenant", async () => {
     const id = await pending();
@@ -105,6 +172,7 @@ describe("F-155: verified, one-time consent binding", () => {
     const again = await db.rpc("azure_consent_verified", {
       p_state_hash: consentHash(tx.signInState),
       p_actor: owner.id,
+      p_session_id: sessionOf(owner.id),
       p_tenant_id: randomUUID(),
       p_subject: randomUUID(),
       p_subscription_ids: [sub],
@@ -144,6 +212,7 @@ describe("F-155: verified, one-time consent binding", () => {
     const lookup = await db.rpc("azure_consent_lookup", {
       p_state_hash: consentHash(tx.consentState!),
       p_actor: colleague.id,
+      p_session_id: sessionOf(colleague.id),
     });
     expect(lookup.data).toEqual([]);
     expect((await complete(tx.consentState!, colleague.id, [sub])).error?.code).toBe("22023");
@@ -163,6 +232,7 @@ describe("F-155: verified, one-time consent binding", () => {
     const verified = await db.rpc("azure_consent_verified", {
       p_state_hash: consentHash(tx.signInState),
       p_actor: manager.id,
+      p_session_id: sessionOf(manager.id),
       p_tenant_id: randomUUID(),
       p_subject: randomUUID(),
       p_subscription_ids: [randomUUID()],
@@ -235,6 +305,7 @@ describe("F-155: verified, one-time consent binding", () => {
         {
           p_connection_id: id,
           p_actor: owner.id,
+          p_session_id: sessionOf(owner.id),
           p_state_hash: "0".repeat(64),
           p_nonce_hash: "0".repeat(64),
         },

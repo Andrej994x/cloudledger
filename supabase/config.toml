@@ -351,7 +351,9 @@ max_frequency = "5s"
 # refreshed, so a session ends at most one access-token lifetime (1 h) after either limit.
 # Hosted projects need the Pro plan for these settings.
 [auth.sessions]
-# Sign in again (password or Google, then the authenticator code) after 7 days.
+# Sign in again (password or Google, then the authenticator code) after 7 days. Team/Pro
+# projects enforce this in Supabase Auth; on every plan (Free included) the database also stops
+# serving data to an older session (private.session_max_age, same value; OD-07).
 timebox = "168h"
 # Sign in again after 12 hours without activity.
 inactivity_timeout = "12h"

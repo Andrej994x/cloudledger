@@ -55,6 +55,10 @@ vi.mock("@/lib/supabase/server", () => ({
   getAuthenticatedUser: async () => ({ id: "00000000-0000-4000-8000-0000000000aa" }),
 }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient }));
+const liveSession = vi.fn(
+  async () => ({ sessionId: "00000000-0000-4000-8000-0000000000e1", aal: "aal2" }) as unknown,
+);
+vi.mock("@/server/live-session", () => ({ getLiveSession: liveSession }));
 vi.mock("@/lib/env/server", () => ({ serverEnv: () => ({}) }));
 vi.mock("@/lib/env/public", () => ({ appUrl: () => "http://localhost:3000" }));
 vi.mock("@/lib/encryption/vault", () => ({
@@ -285,6 +289,35 @@ describe("connection actions need a recent authenticator code (step-up)", () => 
       await replaceConnectionSecret({ connectionId: CONN, clientSecret: "TEST_ONLY_x" }),
     ).toMatchObject({ ok: false, stepUp: true });
     expect(await revokeConnectionCredential(CONN)).toMatchObject({ ok: false, stepUp: true });
+  });
+});
+
+describe("demo workspace with an ended session (A06-003)", () => {
+  it("writes no synthetic estate with the secret key when the session has ended", async () => {
+    const { provisionDemoWorkspace } = await import("@/server/demo-workspace");
+    userRpc.mockImplementation(async () => ok("00000000-0000-4000-8000-0000000000f1"));
+    adminFrom.mockImplementation((table: string) => {
+      if (table === "organization_members")
+        return chain(ok({ role: "owner", organizations: { id: "x", is_demo: true } }));
+      throw new Error(`unexpected table ${table}`);
+    });
+    liveSession.mockResolvedValueOnce(null);
+    await expect(provisionDemoWorkspace()).rejects.toThrow(/session has ended/);
+    expect(adminRpc).not.toHaveBeenCalled();
+  });
+
+  it("resets only through the user-scoped database function, never a secret-key delete", async () => {
+    const { resetDemoWorkspace } = await import("@/server/demo-workspace");
+    userRpc.mockImplementation(async (name: string) =>
+      name === "reset_demo_workspace" ? { data: null, error: { code: "CL002" } } : ok(),
+    );
+    await expect(resetDemoWorkspace("00000000-0000-4000-8000-0000000000f1")).rejects.toThrow(
+      "The demo workspace could not be reset.",
+    );
+    expect(userRpc).toHaveBeenCalledWith("reset_demo_workspace", {
+      p_org: "00000000-0000-4000-8000-0000000000f1",
+    });
+    expect(adminFrom).not.toHaveBeenCalledWith("organizations");
   });
 });
 
