@@ -192,6 +192,17 @@ Residual signals (Supabase Auth behaviour, not changeable from CloudLedger):
   stack). Each probe needs a solved CAPTCHA, which makes this impractical at scale.
 - Sign-in for an unknown address skips the bcrypt comparison and answers measurably faster.
   Supabase Auth's per-IP limit and the CAPTCHA bound how many timing samples an attacker gets.
+- **Sign-up** (R7 review, A01-002; same on the hooks-on and Free stacks): a new address and an
+  existing unconfirmed one cannot be told apart, but an existing **confirmed** address can be,
+  in three ways:
+  - the API body has `identities: []` and an empty `role` (the app shows the same screen);
+  - a second sign-up within 60 s answers `200` again, while a new address gets
+    `429 over_email_send_rate_limit` (the reverse of the reset signal above);
+  - it answers faster (measured locally at about 20 ms against about 83 ms), because no
+    confirmation email is sent.
+
+  Each attempt needs a solved CAPTCHA. Supabase Auth offers no setting that removes these
+  signals; accepting them is an owner decision (OD-05), not taken here.
 
 ## Password security
 
