@@ -275,8 +275,9 @@ type). Rows are deleted after 90 days by `apply_retention()`.
 
 The account holder sees these events, `rate_limited` included (R5, A07-002), with their
 Supabase Auth audit events in **Settings → Security → Security activity**
-(`public.my_security_activity`). The function returns only the time and the kind of the
-caller's own events, never the detail object. Operators query the table
+(`public.my_security_activity`). The function returns the caller's own events only: time and
+kind, plus the IP address Supabase Auth recorded for its own audit events (R7 correction).
+CloudLedger's security events carry no IP address, and their detail object is never returned. Operators query the table
 with the secret key or SQL.
 
 What Supabase Auth records itself (container logs locally, **Logs → Auth** in the dashboard):
@@ -300,7 +301,7 @@ before any hook runs. Alerting on these logs (log drains, Pro plan) is an operat
 Plans and prices change; check [supabase.com/pricing](https://supabase.com/pricing) before
 deciding. Everything is enabled in the local stack and CI.
 
-### Supabase Free compatibility (verified 2026-12-09)
+### Supabase Free compatibility (verified 2026-12-09, rechecked after R6 on 2026-12-10)
 
 CloudLedger runs on the Free plan without code changes. The migration only creates tables,
 functions, grants and a trigger (no extensions, no plan-gated features); the hook functions
@@ -311,18 +312,19 @@ session limits off.
 Verified on a disposable local stack configured like Free (both hooks disabled, no
 `[auth.sessions]` limits, CAPTCHA on):
 
-| Suite       | Result                                                                                                                                                       |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Integration | 327 of 333 pass; the 6 failures are exactly the tests that assert the hooks' per-account pause                                                               |
-| End-to-end  | 104 of 105 pass; the failure is the test that expects the paused-code message                                                                                |
-| Still works | CAPTCHA refusal on every endpoint, sign-in and MFA, `check_rate_limit` and invitation limits under concurrency, per-session sign-out, CSP, security activity |
+| Suite       | Result                                                                                                                                                          |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Integration | 398 of 405 pass after R6; the 6 failures are exactly the tests that assert the hooks' per-account pause, and 1 test needs a local mock OAuth provider (skipped) |
+| End-to-end  | 114 of 115 pass after R6; the failure is the test that expects the paused-code message                                                                          |
+| Still works | CAPTCHA refusal on every endpoint, sign-in and MFA, `check_rate_limit` and invitation limits under concurrency, per-session sign-out, CSP, security activity    |
 
 What a Free project loses: the per-account pause (sign-in is then limited by CAPTCHA and by
 whatever per-IP limit the hosted Supabase Auth applies, which was not measured; the local stack
 applies none to password sign-in, see "Measured provider limits". Repeated wrong codes are then
 limited by Supabase Auth's own MFA limit), the
 `password_failed`/`mfa_failed`/`*_throttled` security events, leaked-password checks and the
-7-day/12-hour session limits. CI keeps every feature on, so those 7 tests run there.
+12-hour inactivity timeout. The 7-day session limit still applies: the database enforces it on
+every plan (OD-07). CI keeps every feature on, so those 7 tests run there.
 
 ## Investigated limitations
 
