@@ -107,6 +107,22 @@ jobs:
           name: playwright-report
           path: playwright-report
           retention-days: 7
+      # C1-CI-01: an Auth-side HTTP 500 during test setup could not be diagnosed because the
+      # ephemeral stack's service logs were lost with the runner. On failure only, keep them.
+      # The stack is local to this job and holds only test users and throwaway CI secrets.
+      - name: Collect local Supabase service logs
+        if: failure()
+        run: |
+          mkdir -p supabase-logs
+          for c in $(docker ps -a --format '{{.Names}}' | grep -E '^supabase_[a-z_]+_cloudledger$'); do
+            docker logs --timestamps "$c" > "supabase-logs/$c.log" 2>&1 || true
+          done
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: supabase-service-logs
+          path: supabase-logs
+          retention-days: 7
 
   security:
     name: Secret and dependency scanning
