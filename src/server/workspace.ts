@@ -6,6 +6,7 @@ import { loadLiveWorkspace } from "@/lib/data/live-workspace";
 import { createClient, getAuthenticatedUser } from "@/lib/supabase/server";
 import { isSessionEnded, SESSION_ENDED_PATH } from "@/lib/supabase/session-ended";
 import { getMfaStatus, mfaPath, needsMfa } from "@/server/mfa";
+import { requireTermsAccepted } from "@/server/terms";
 
 /** Cookie holding the active organization id. A hint only: membership is re-checked. */
 export const ACTIVE_ORG_COOKIE = "cl_org";
@@ -37,6 +38,9 @@ export const getLiveWorkspace = cache(async () => {
     // Two-step verification first: without it the database returns no organization data
     // (`private.mfa_satisfied`), which would otherwise look like "no workspace yet".
     if (needsMfa(await getMfaStatus(supabase))) redirect(mfaPath());
+    // The current Terms first (OD-03): without them the database returns no organization data
+    // either (`private.terms_accepted` in `private.mfa_satisfied`).
+    await requireTermsAccepted(supabase, "/app");
     workspace = await loadLiveWorkspace(
       supabase,
       user.id,

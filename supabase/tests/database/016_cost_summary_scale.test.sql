@@ -78,6 +78,10 @@ insert into auth.users (id, email) values
   ('00000000-0000-4000-8000-000000001602', 'f530-finance@example.test'),
   ('00000000-0000-4000-8000-000000001603', 'f530-security@example.test'),
   ('00000000-0000-4000-8000-000000001604', 'f530-outsider@example.test');
+-- Synthetic users accepted the current Terms (R2: organization data and joining need it).
+insert into private.terms_acceptances (user_id, version, method)
+select id, private.current_terms_version(), 'terms_screen' from auth.users
+on conflict (user_id) do update set version = excluded.version;
 insert into public.organizations (id, name) values ('00000000-0000-4000-8000-0000000016a0', 'F530');
 insert into public.organization_members (organization_id, user_id, role, client_access) values
   ('00000000-0000-4000-8000-0000000016a0', '00000000-0000-4000-8000-000000001601', 'owner', 'all'),

@@ -55,10 +55,25 @@ wrong authenticator codes code entry is paused. Details:
 
 ## Registration
 
-- Email sign-up requires an unchecked **Terms of Service / Privacy Policy** checkbox; the
-  accepted `TERMS_VERSION` is sent as metadata and recorded by `handle_new_user` in
-  `private.terms_acceptances`. Google shows a "By continuing with Google…" notice and the
-  callback records acceptance through `accept_terms` (see LEGAL_REVIEW.md).
+- **Terms of Service / Privacy Policy (OD-03).** Every account must have accepted the
+  current version (`private.current_terms_version()`, mirrored by `TERMS_VERSION`) before any
+  product page, organization data or new membership:
+  - Email sign-up requires an unchecked checkbox. The form then sends the version as
+    metadata, and `handle_new_user` records it (method `signup_metadata`) only if it is
+    exactly the current version. A missing, malformed, obsolete or future version records
+    nothing.
+  - Everyone else is sent to **/accept-terms** after signing in, before `/app`, `/onboarding` or
+    an invitation: new Google accounts, accounts whose sign-up recorded nothing, and existing
+    accounts after the Terms change. That screen has an unchecked box, and the acceptance is
+    recorded by `accept_terms` (method `terms_screen`) before the user continues. An error
+    leaves the user on the screen with a retry, and nothing is reported as accepted.
+  - The Google callback records nothing: a URL parameter is not an acceptance.
+  - The database enforces the rule. `private.terms_accepted()` is part of
+    `private.mfa_satisfied`, so every RLS permission helper returns no organization data
+    without it. A trigger refuses the caller's own new membership (`create_organization`,
+    `accept_invitation`) with `terms_not_accepted`.
+  - Account settings and account deletion stay available without an acceptance.
+  - See LEGAL_REVIEW.md.
 - After submitting, the form is replaced by **Check your email** with the destination address,
   tips and a **Resend** button that counts down from 60 s.
 - An address that already has an account gets the **same** screen. The Auth API itself is not

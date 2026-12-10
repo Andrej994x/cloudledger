@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { totpCode } from "../../support/totp";
 import "./env";
+import { TERMS_VERSION } from "../../../src/lib/legal";
 import { captcha } from "../../support/captcha";
 
 /**
@@ -53,13 +54,20 @@ export async function enrollAuthenticator(email: string, password: string): Prom
   return data.totp.secret;
 }
 
-export async function createConfirmedUser(label: string) {
+/**
+ * A confirmed user. By default the sign-up asserted the current Terms version (as the sign-up
+ * form does once the box is ticked); `{ terms: false }` leaves a user who has not accepted them.
+ */
+export async function createConfirmedUser(label: string, opts: { terms?: boolean } = {}) {
   const email = `e2e-${label}-${randomUUID().slice(0, 8)}@cloudledger.test`;
   const { data, error } = await admin().auth.admin.createUser({
     email,
     password: E2E_PASSWORD,
     email_confirm: true,
-    user_metadata: { full_name: `E2E ${label}` },
+    user_metadata: {
+      full_name: `E2E ${label}`,
+      ...(opts.terms === false ? {} : { terms_version: TERMS_VERSION }),
+    },
   });
   if (error) throw error;
   return { email, password: E2E_PASSWORD, id: data.user.id };

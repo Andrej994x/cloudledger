@@ -36,6 +36,10 @@ select is((select char_length(full_name) from public.profiles where id = '000000
 -- Linking Google to an existing member (same email): no new user, profile or membership.
 insert into auth.users (id, email, raw_user_meta_data) values (
   '00000000-0000-4000-8000-0000000019b1', 'member@example.test', '{"full_name": "Existing Member"}');
+-- Synthetic users accepted the current Terms (R2: organization data and joining need it).
+insert into private.terms_acceptances (user_id, version, method)
+select id, private.current_terms_version(), 'terms_screen' from auth.users
+on conflict (user_id) do update set version = excluded.version;
 insert into public.organizations (id, name) values ('00000000-0000-4000-8000-0000000019c1', 'Linking Org');
 insert into public.organization_members (organization_id, user_id, role) values
   ('00000000-0000-4000-8000-0000000019c1', '00000000-0000-4000-8000-0000000019b1', 'admin');

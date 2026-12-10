@@ -15,6 +15,10 @@ insert into auth.users (id, email, encrypted_password, email_confirmed_at, raw_u
   ('00000000-0000-4000-8000-0000000021a4', 'coowner@example.test', 'x', now(), '{}'),
   ('00000000-0000-4000-8000-0000000021a5', 'otherowner@example.test', 'x', now(), '{}'),
   ('00000000-0000-4000-8000-0000000021a6', 'google@example.test', null, now(), '{}');
+-- Synthetic users accepted the current Terms (R2: organization data and joining need it).
+insert into private.terms_acceptances (user_id, version, method)
+select id, private.current_terms_version(), 'terms_screen' from auth.users
+on conflict (user_id) do update set version = excluded.version;
 insert into auth.identities (provider_id, user_id, identity_data, provider) values
   ('00000000-0000-4000-8000-0000000021a1', '00000000-0000-4000-8000-0000000021a1', '{"sub":"a1"}', 'email'),
   ('google-a6', '00000000-0000-4000-8000-0000000021a6', '{"sub":"google-a6"}', 'google');

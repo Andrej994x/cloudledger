@@ -4,6 +4,7 @@ import Link from "next/link";
 import { AuthShell } from "@/components/layout/auth-shell";
 import { Button } from "@/components/ui/button";
 import { createClient, getAuthenticatedUser } from "@/lib/supabase/server";
+import { requireTermsAccepted } from "@/server/terms";
 import { AcceptInvitation } from "./accept-invitation";
 
 export const metadata: Metadata = {
@@ -19,7 +20,8 @@ export const metadata: Metadata = {
  */
 export default async function InvitePage({ params }: PageProps<"/invite/[token]">) {
   const { token } = await params;
-  const user = await getAuthenticatedUser(await createClient());
+  const supabase = await createClient();
+  const user = await getAuthenticatedUser(supabase);
   const next = encodeURIComponent(`/invite/${token}`);
 
   if (!user)
@@ -51,6 +53,10 @@ export default async function InvitePage({ params }: PageProps<"/invite/[token]"
         </div>
       </AuthShell>
     );
+
+  // Joining a workspace needs the current Terms accepted first (OD-03; enforced again by the
+  // database when the membership is created).
+  await requireTermsAccepted(supabase, `/invite/${token}`);
 
   return (
     <AuthShell

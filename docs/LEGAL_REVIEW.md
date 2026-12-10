@@ -29,20 +29,32 @@ Both pages show a "Draft — pending legal approval" banner and are excluded fro
 
 ## Consent records
 
-- **Version:** `TERMS_VERSION` in `src/lib/legal.ts` (currently `2026-12-09`). Bump it when the
-  approved documents change materially; the stored version shows which text each user accepted.
-- **Email registration:** a required, unchecked checkbox. The version is sent as sign-up
-  metadata and recorded by the `handle_new_user` trigger in `private.terms_acceptances`
-  (method `signup_checkbox`).
-- **Google:** "By continuing with Google, you agree to…" is shown next to the button; the
-  callback records acceptance through `public.accept_terms` (method `google`) after the code
-  exchange. Counsel should confirm that this notice-based consent is sufficient for the target
-  markets.
+- **Version:** `private.current_terms_version()` in the database (currently `2026-12-09`),
+  mirrored by `TERMS_VERSION` in `src/lib/legal.ts`; a unit test keeps them equal. When the
+  approved documents change materially, bump both through a new migration. Every user is then
+  asked to accept the new version, because an earlier acceptance no longer counts. The stored
+  version shows which text each user accepted.
+- **Email registration:** a required, unchecked checkbox. The form sends the version as sign-up
+  metadata. The `handle_new_user` trigger records it in `private.terms_acceptances` (method
+  `signup_metadata`) only when it is exactly the current version. The method name says what the
+  record is: the version the sign-up request asserted. A missing, malformed, obsolete or future
+  version records nothing, and the user is asked on the acceptance screen instead.
+- **Acceptance screen (`/accept-terms`):** for Google accounts, accounts without a record and
+  existing accounts after a version change. It has an unchecked box and links to both documents.
+  `public.accept_terms(version)` records method `terms_screen` for the signed-in user, current
+  version only. Repeating it keeps the original record and time. The Google button only says
+  that new users will be asked to accept the documents; nothing is recorded from the Google
+  callback.
+- **Enforcement:** no product page, organization data or new membership without the current
+  acceptance, enforced in the database (`private.terms_accepted()` in the RLS gate, and a
+  membership trigger). Account settings and account deletion stay available.
+- **Historical records:** acceptances recorded before R2 keep their methods `signup_checkbox`
+  and `google`. A `google` record was written by the callback from a URL parameter. Since
+  version `2026-12-09` is still current, those records still count. Counsel should confirm that
+  this is acceptable, or the version can be bumped so that everyone accepts again on the screen.
 - `private.terms_acceptances` is not exposed through the Data API; only the service role can
   read it.
 
 ## Not yet implemented (decide before production)
 
-- Re-acceptance prompt when `TERMS_VERSION` changes for existing users.
-- Accounts created before this feature have no acceptance record.
 - Branded, legally reviewed email templates (verification, password reset, invitations).

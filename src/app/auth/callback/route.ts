@@ -1,7 +1,6 @@
 import type { EmailOtpType } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
 import { ACCOUNT_FLOWS, oauthErrorCode, type AuthFlow } from "@/features/auth/oauth";
-import { TERMS_VERSION } from "@/lib/legal";
 import { safeNext } from "@/lib/safe-next";
 import { createClient, type ServerSupabase } from "@/lib/supabase/server";
 
@@ -78,15 +77,8 @@ export async function GET(request: NextRequest) {
   if (code) {
     const { error } = await supabase.auth.exchangeCodeForSession(code);
     if (error) return failed("exchange");
-    if (flow === "oauth" && url.searchParams.get("terms") === TERMS_VERSION) {
-      // The Google button is shown with "By continuing, you agree to the Terms…"; record
-      // that acceptance server-side. Failing to record it must not block sign-in.
-      try {
-        await supabase.rpc("accept_terms", { p_version: TERMS_VERSION, p_method: "google" });
-      } catch {
-        // Recorded on the next Google sign-in instead.
-      }
-    }
+    // Terms are never recorded here (OD-03): a URL parameter is not an acceptance. A user
+    // without a current acceptance is sent to /accept-terms by the app before any product page.
     if (flow === "signup") return redirectTo(origin, "/auth/verified", {}, next);
     return continueTo(supabase, origin, next);
   }

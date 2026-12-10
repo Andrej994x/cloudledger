@@ -89,26 +89,12 @@ describe("/auth/callback — Google sign-in", () => {
   });
 });
 
-describe("/auth/callback — Terms acceptance with Google", () => {
-  it("records acceptance of the version shown next to the Google button", async () => {
+describe("/auth/callback — Terms are never recorded from the URL (OD-03)", () => {
+  it("records nothing, whatever version a Google callback URL carries", async () => {
     expect(await call("flow=oauth&terms=2026-12-09&code=abc")).toBe("/app");
-    expect(rpc).toHaveBeenCalledExactlyOnceWith("accept_terms", {
-      p_version: "2026-12-09",
-      p_method: "google",
-    });
-  });
-
-  it("records nothing for an unknown version, a failed exchange or a non-OAuth flow", async () => {
     await call("flow=oauth&terms=1999-01-01&code=abc");
     await call("flow=signup&terms=2026-12-09&code=abc");
-    exchangeCodeForSession.mockResolvedValue({ error: { code: "flow_state_not_found" } });
-    await call("flow=oauth&terms=2026-12-09&code=abc");
     expect(rpc).not.toHaveBeenCalled();
-  });
-
-  it("does not block sign-in when recording fails", async () => {
-    rpc.mockRejectedValue(new Error("network"));
-    expect(await call("flow=oauth&terms=2026-12-09&code=abc")).toBe("/app");
   });
 });
 

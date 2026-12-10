@@ -18,6 +18,10 @@ insert into auth.users (id, email, encrypted_password, email_confirmed_at, raw_u
   ('00000000-0000-4000-8000-0000000023a6', 'mfa-viewer@example.test', 'x', now(), '{}'),
   ('00000000-0000-4000-8000-0000000023a7', 'mfa-demo@example.test', 'x', now(), '{}'),
   ('00000000-0000-4000-8000-0000000023a8', 'mfa-new@example.test', 'x', now(), '{}');
+-- Synthetic users accepted the current Terms (R2: organization data and joining need it).
+insert into private.terms_acceptances (user_id, version, method)
+select id, private.current_terms_version(), 'terms_screen' from auth.users
+on conflict (user_id) do update set version = excluded.version;
 -- Session ...23eN belongs to user ...23aN and is aal2; ...23d1 is a1's aal1 session.
 insert into auth.sessions (id, user_id, aal)
   select replace(u.id::text, '-0000000023a', '-0000000023e')::uuid, u.id, 'aal2'
