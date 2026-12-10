@@ -149,8 +149,12 @@ describe("F-240: errors are redacted before every sink", () => {
       readerFor(() => providerError(403)),
     );
     expect(sinks).not.toContain(MARKER);
-    expect(job?.error_summary).toBe("Azure returned HTTP 403 (Other)");
-    expect(conn?.status_message).toBe("Azure returned HTTP 403 (Other)");
+    expect(job?.error_summary).toBe(
+      "The connection's identity is not allowed to read this (HTTP 403). Grant the read-only role listed in the Azure connection guide.",
+    );
+    expect(conn?.status_message).toBe(
+      "The connection's identity is not allowed to read this (HTTP 403). Grant the read-only role listed in the Azure connection guide.",
+    );
   });
 
   it("a provider error in a later capability", async () => {
@@ -160,7 +164,7 @@ describe("F-240: errors are redacted before every sink", () => {
       ),
     );
     expect(sinks).not.toContain(MARKER);
-    expect(sinks).toContain("Azure returned HTTP 500 (Other)");
+    expect(sinks).toContain("Azure had a temporary service problem (HTTP 500)");
   });
 
   it("a known Azure error code is kept for diagnosis", async () => {
@@ -170,7 +174,7 @@ describe("F-240: errors are redacted before every sink", () => {
       ),
     );
     expect(sinks).not.toContain(MARKER);
-    expect(sinks).toContain("Azure returned HTTP 403 (AuthorizationFailed)");
+    expect(sinks).toContain("(HTTP 403, AuthorizationFailed)");
   });
 
   it("a network failure whose exception carries the marker", async () => {

@@ -64,6 +64,18 @@ export type ReadErrorStatus = "available" | "missing_permission" | "unsupported"
  */
 export class ProviderReadError extends Error {
   readonly capabilityStatus: ReadErrorStatus = "error";
+  /**
+   * The failure may go away on its own (throttling, timeout, a provider-side 5xx) after the
+   * adapter's own retries were used up, so a later attempt is worthwhile (CB-12).
+   */
+  readonly transient: boolean = false;
+  /** How long the provider asked to wait before the next attempt, when it said so (CB-12). */
+  readonly retryAfterMs: number | null = null;
+  /**
+   * The provider rejected the request itself as invalid (Azure: HTTP 400), for example one
+   * unsupported name in a combined metric request, so narrower requests may succeed (CB-11).
+   */
+  readonly invalidRequest: boolean = false;
 }
 
 export interface ReadResult<T> {
@@ -118,6 +130,8 @@ export interface ActivityEvent {
   caller: string | null;
   level: string | null;
   category: string | null;
+  /** Shared by the events of one operation (Activity Log schema); null when absent. */
+  correlationId: string | null;
   resourceId: string | null;
   eventTimestamp: string;
 }

@@ -122,6 +122,7 @@ class TestOnlyProvider implements CloudProvider {
           caller: null,
           level: "Informational",
           category: "Administrative",
+          correlationId: null,
           resourceId: "acct-1:instance/web-1",
           eventTimestamp: new Date().toISOString(),
         },

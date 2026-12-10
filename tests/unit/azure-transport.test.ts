@@ -174,7 +174,9 @@ describe("retries and errors", () => {
       const err = await t.request("GET", ArmTransport.url("/subscriptions")).catch((e) => e);
       expect(err).toBeInstanceOf(AzureThrottledError);
       expect(err).toBeInstanceOf(AzureApiError);
-      expect((err as Error).message).toMatch(/wait 301 seconds.*deferred to the next run/);
+      expect((err as Error).message).toMatch(
+        /asked CloudLedger to wait 6 minutes; this read was postponed/,
+      );
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(sleeps).toEqual([]);
     });

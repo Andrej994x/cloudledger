@@ -10,6 +10,8 @@ import {
   type CloudProvider,
   type HealthSignal,
   type IncompleteReason,
+  type MetricQuery,
+  type MetricSeries,
   type NormalizedResource,
   type RelationshipRef,
   type ServiceHealthType,
@@ -50,7 +52,7 @@ import type {
   Relationship,
   Resource,
 } from "@/lib/domain/types";
-import type { Database, Json, Tables, TablesInsert } from "@/types/database";
+import type { Database, Json, Tables, TablesInsert, TablesUpdate } from "@/types/database";
 
 /**
  * Synchronization engine: runs one claimed `sync_jobs` row for one cloud connection.
@@ -94,6 +96,12 @@ export interface SyncOutcome {
   >;
   stats: Record<string, number>;
   errorSummary: string | null;
+  /**
+   * Capabilities that failed, or are incomplete, for a temporary reason such as Azure
+   * throttling, and the longest wait Azure asked for. The worker queues a bounded follow-up
+   * for them (CB-12).
+   */
+  followUp?: { capabilities: Capability[]; retryAfterMs: number | null };
 }
 
 const COST_DAYS_INITIAL = 90;
@@ -135,6 +143,73 @@ class StageError extends Error {}
 interface StageResult {
   count: number;
   partial?: string;
+  /** The incompleteness is temporary (for example throttling); see SyncOutcome.followUp. */
+  transient?: { retryAfterMs: number | null };
+  /** Shown with a complete result, e.g. that Azure published no signal at all (CB-14). */
+  note?: string;
+}
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+/** One metric query window: complete UTC buckets only (CB-10). */
+interface MetricWindow {
+  interval: "P1D" | "PT1H";
+  sizeMs: number;
+  from: string;
+  to: string;
+  fromMs: number;
+  toMs: number;
+}
+
+/**
+ * The daily window (the last `days` complete UTC days) and the hourly window (the last 48
+ * complete UTC hours). Both start and end on a bucket boundary, so the bucket still in
+ * progress is never requested (CB-10).
+ */
+export function metricWindows(now: Date, days: number): MetricWindow[] {
+  const hourEnd = Math.floor(now.getTime() / HOUR_MS) * HOUR_MS;
+  const dayEnd = Math.floor(now.getTime() / DAY_MS) * DAY_MS;
+  const w = (interval: MetricWindow["interval"], sizeMs: number, toMs: number, n: number) => {
+    const fromMs = toMs - n * sizeMs;
+    return {
+      interval,
+      sizeMs,
+      fromMs,
+      toMs,
+      from: new Date(fromMs).toISOString(),
+      to: new Date(toMs).toISOString(),
+    };
+  };
+  return [w("P1D", DAY_MS, dayEnd, days), w("PT1H", HOUR_MS, hourEnd, 48)];
+}
+
+interface MetricOutcome {
+  resource: Resource;
+  status: "collected" | "no_data" | "partial" | "failed";
+  points: number;
+  failure: unknown;
+  metricErrors: { metric: string; code: string }[];
+}
+
+/** A short, safe class of a failed read for messages and job events (CB-11, CB-70). */
+function errorClass(e: unknown): string {
+  if (e instanceof ProviderReadError) {
+    if (e.transient) return "temporary error or throttling";
+    if (e.capabilityStatus === "missing_permission") return "missing permission";
+    if (e.capabilityStatus === "unsupported") return "not available";
+    if (e.invalidRequest) return "request rejected as not valid";
+    return "provider error";
+  }
+  if (e instanceof IncompleteResultError) return "incomplete response";
+  return "unexpected error";
+}
+
+/** At most three names, then a count of the rest. */
+function nameList(names: string[]): string {
+  return names.length <= 3
+    ? names.join(", ")
+    : `${names.slice(0, 3).join(", ")} and ${names.length - 3} more`;
 }
 const SERVICE_HEALTH_LABEL: Record<ServiceHealthType, string> = {
   ServiceIssue: "Service issue",
@@ -238,6 +313,8 @@ class SyncRun {
   private inventoryComplete = false;
   private healthByResource = new Map<string, HealthSignal>();
   private evaluations: Evaluation[] = [];
+  /** Capabilities that failed or are incomplete for a temporary reason (CB-12). */
+  private readonly transient = new Map<Capability, number | null>();
 
   constructor(
     private readonly job: JobRow,
@@ -275,6 +352,19 @@ class SyncRun {
       return this.fail(describe(e));
     }
     const caps = KIND_CAPABILITIES[this.job.kind] ?? [];
+    // Checked before any Azure request, so a superseded follow-up costs none.
+    if (this.supersededFollowUp(caps)) {
+      await this.log(
+        "info",
+        "Nothing to retry: a later synchronization already read these capabilities successfully",
+      );
+      return {
+        status: "succeeded",
+        capabilityResults: {},
+        stats: { api_requests: this.provider.requestCount },
+        errorSummary: "Nothing to retry: a later synchronization already refreshed this data",
+      };
+    }
 
     // Credentials and subscription discovery gate everything else.
     await this.progress(5, "subscriptions");
@@ -333,6 +423,22 @@ class SyncRun {
     return this.complete();
   }
 
+  /**
+   * A follow-up job (CB-12) whose capabilities were all read successfully after it was queued,
+   * for example by a manual or scheduled full synchronization, has nothing left to do.
+   */
+  private supersededFollowUp(caps: readonly Capability[]): boolean {
+    if (!this.job.follow_up_of || caps.length === 0) return false;
+    const queuedAt = Date.parse(this.job.created_at);
+    const current = (this.connection.capabilities ?? {}) as Partial<
+      Record<Capability, CapabilityStatus>
+    >;
+    return caps.every((cap) => {
+      const c = current[cap];
+      return c?.status === "available" && !!c.checkedAt && Date.parse(c.checkedAt) > queuedAt;
+    });
+  }
+
   private async stage(cap: Capability, fn: () => Promise<number | void | StageResult>) {
     const checkedAt = this.now.toISOString();
     const previous = (this.connection.capabilities ?? {}) as Partial<
@@ -344,6 +450,7 @@ class SyncRun {
       const result: StageResult | null =
         typeof out === "number" ? { count: out } : out ? out : null;
       if (result?.partial) {
+        if (result.transient) this.transient.set(cap, result.transient.retryAfterMs);
         this.results[cap] = { status: "partial", count: result.count, message: result.partial };
         this.capabilities[cap] = {
           status: "partial",
@@ -354,13 +461,23 @@ class SyncRun {
         await this.log("warn", `${cap}: ${result.partial}`);
         return;
       }
-      this.results[cap] = { status: "succeeded", ...(result ? { count: result.count } : {}) };
-      this.capabilities[cap] = { status: "available", checkedAt, lastCompleteAt: checkedAt };
+      this.results[cap] = {
+        status: "succeeded",
+        ...(result ? { count: result.count } : {}),
+        ...(result?.note ? { message: result.note } : {}),
+      };
+      this.capabilities[cap] = {
+        status: "available",
+        checkedAt,
+        lastCompleteAt: checkedAt,
+        ...(result?.note ? { message: result.note } : {}),
+      };
     } catch (e) {
       if (isFenceError(e)) throw e;
       this.assertLease();
       const message = describe(e);
       const status = e instanceof ProviderReadError ? e.capabilityStatus : "error";
+      if (e instanceof ProviderReadError && e.transient) this.transient.set(cap, e.retryAfterMs);
       this.results[cap] = { status: "failed", message };
       this.capabilities[cap] = {
         status,
@@ -415,7 +532,21 @@ class SyncRun {
         "/connections",
       );
     await this.log("info", `Sync finished: ${status}`);
-    return { status, capabilityResults: this.results, stats: this.stats, errorSummary: message };
+    const waits = [...this.transient.values()].filter((v): v is number => v !== null);
+    return {
+      status,
+      capabilityResults: this.results,
+      stats: this.stats,
+      errorSummary: message,
+      ...(this.transient.size > 0
+        ? {
+            followUp: {
+              capabilities: [...this.transient.keys()],
+              retryAfterMs: waits.length ? Math.max(...waits) : null,
+            },
+          }
+        : {}),
+    };
   }
 
   private async fail(message: string): Promise<SyncOutcome> {
@@ -1111,6 +1242,12 @@ class SyncRun {
         : expectedWithoutSignal > 0
           ? `Resource Health reported no status for ${expectedWithoutSignal} resource(s) it covers; they keep their last known state`
           : undefined,
+      // CB-14: access worked, but an empty answer is not "healthy".
+      ...(this.healthByResource.size === 0 && !graph.reason
+        ? {
+            note: "Access works, but Azure published no Resource Health status for these resources; their health is shown as unknown, not as healthy",
+          }
+        : {}),
     };
   }
 
@@ -1206,6 +1343,11 @@ class SyncRun {
         : withoutStart > 0
           ? `${withoutStart} Service Health event(s) had no readable start time and were not recorded`
           : undefined,
+      ...(events.length === 0 && !graph.reason
+        ? {
+            note: "Azure Resource Graph reported no active Service Health event for these subscriptions (emerging issues are not listed there)",
+          }
+        : {}),
     };
   }
 
@@ -1631,15 +1773,26 @@ class SyncRun {
 
   /**
    * Collects platform metrics for at most MAX_METRIC_RESOURCES resources per run, oldest
-   * collection first, so every resource is covered over successive runs. Coverage and
-   * per-metric Azure errors are reported as a partial result instead of "available" (F-186,
-   * O-06). Empty series without an error mean Azure has no data, never zero.
+   * attempt first, so every resource is covered over successive runs (F-186, O-06).
+   *
+   * Windows (CB-10): only completed UTC buckets are requested. The hourly window ends at the
+   * start of the current hour and the daily window at the start of the current UTC day, and
+   * both start on a boundary, so Azure's buckets start on UTC hours and days. A point that does
+   * not start on its boundary (F-510), lies outside the requested window or would end after it
+   * (a bucket still in progress), or repeats a bucket already read, is not stored. Empty series
+   * mean Azure has no data, never zero.
+   *
+   * Outcome per resource (CB-71): `metrics_collected_at` changes only when points were stored;
+   * every attempt sets `metrics_status`, and `metrics_attempted_at` (the rotation order) unless
+   * the failure was temporary, so a throttled resource is read first next time. Resources that
+   * failed or returned errors for some metrics are named in the result and recorded with their
+   * error class in the job events (CB-11).
    */
   private async syncMetrics(): Promise<number | StageResult> {
     const eligible = this.resources.filter(
       (r) => this.provider.metricSpecs(r.providerType).length > 0,
     );
-    const lastCollected = new Map<string, string | null>();
+    const lastAttempted = new Map<string, string | null>();
     for (const part of chunk(
       eligible.map((r) => r.id),
       200,
@@ -1647,66 +1800,75 @@ class SyncRun {
       const rows = must(
         await this.db
           .from("resources")
-          .select("id, metrics_collected_at")
+          .select("id, metrics_attempted_at")
           .eq("organization_id", this.job.organization_id)
           .eq("connection_id", this.connection.id)
           .in("id", part),
         "Loading metric coverage failed",
       );
-      for (const row of rows) lastCollected.set(row.id, row.metrics_collected_at);
+      for (const row of rows) lastAttempted.set(row.id, row.metrics_attempted_at);
     }
-    const order = (id: string) => lastCollected.get(id) ?? "";
+    const order = (id: string) => lastAttempted.get(id) ?? "";
     const candidates = [...eligible]
       .sort((x, y) => order(x.id).localeCompare(order(y.id)) || x.id.localeCompare(y.id))
       .slice(0, MAX_METRIC_RESOURCES);
-    const end = this.now.toISOString();
-    const dailyFrom = new Date(this.now.getTime() - METRIC_DAYS * 86_400_000).toISOString();
-    const hourlyFrom = new Date(this.now.getTime() - 48 * 3_600_000).toISOString();
+    const windows = metricWindows(this.now, METRIC_DAYS);
+    const attemptedAt = this.now.toISOString();
     let points = 0;
-    let failures = 0;
-    let withMetricErrors = 0;
     let misaligned = 0;
-    let lastError: unknown = null;
-    const collected: string[] = [];
+    let outside = 0;
+    let duplicates = 0;
+    const outcomes: MetricOutcome[] = [];
     for (const r of candidates) {
       this.assertLease();
       const specs = this.provider.metricSpecs(r.providerType);
-      const rows: TablesInsert<"metric_records">[] = [];
-      let metricError = false;
+      const rows = new Map<string, TablesInsert<"metric_records">>();
+      const metricErrors = new Map<string, string>();
+      // Names Azure rejected for this resource are not asked again in the next window.
+      const rejected = new Set<string>();
+      let failure: unknown = null;
       try {
         for (const aggregation of ["Average", "Total"] as const) {
           const group = specs.filter((s) => s.aggregation === aggregation);
           if (group.length === 0) continue;
-          for (const [interval, from] of [
-            ["P1D", dailyFrom],
-            ["PT1H", hourlyFrom],
-          ] as const) {
-            const series = await this.provider.readMetrics(
+          for (const w of windows) {
+            const series = await this.readMetricGroup(
               r.externalId,
               group.map((s) => s.providerName),
-              { from, to: end, interval, aggregation },
+              { from: w.from, to: w.to, interval: w.interval, aggregation },
+              rejected,
             );
             for (const spec of group) {
               const one = series.get(spec.providerName);
               if (!one || one.errorCode) {
-                metricError = true;
+                metricErrors.set(spec.metric, one?.errorCode ?? "NotReturned");
                 continue;
               }
               for (const p of one.points) {
-                // F-510: a bucket must start on its interval boundary (UTC); overlapping or
-                // misaligned points would otherwise count as extra days or hours.
                 const ms = Date.parse(p.timeStamp);
-                if (!Number.isFinite(ms) || ms % (interval === "P1D" ? 86_400_000 : 3_600_000)) {
+                // F-510: a bucket must start on its interval boundary (UTC).
+                if (!Number.isFinite(ms) || ms % w.sizeMs !== 0) {
                   misaligned++;
                   continue;
                 }
-                rows.push({
+                // Only complete buckets inside the requested window (CB-10).
+                if (ms < w.fromMs || ms + w.sizeMs > w.toMs) {
+                  outside++;
+                  continue;
+                }
+                const bucket = new Date(ms).toISOString();
+                const key = `${spec.metric}|${w.interval}|${bucket}`;
+                if (rows.has(key)) {
+                  duplicates++;
+                  continue;
+                }
+                rows.set(key, {
                   ...this.scope,
                   resource_id: r.id,
                   metric: spec.metric,
                   aggregation: aggregation === "Average" ? "average" : "total",
-                  granularity: interval,
-                  bucket_start: p.timeStamp,
+                  granularity: w.interval,
+                  bucket_start: bucket,
                   value: p.value * (spec.scale ?? 1),
                 });
               }
@@ -1715,51 +1877,156 @@ class SyncRun {
         }
       } catch (e) {
         if (isFenceError(e)) throw e;
-        failures++;
-        lastError = e;
-        continue;
+        failure = e;
       }
-      if (metricError) withMetricErrors++;
-      for (const part of chunk(rows, 1000))
+      if (!failure)
+        for (const part of chunk([...rows.values()], 1000))
+          must(
+            await this.db
+              .from("metric_records")
+              .upsert(part, { onConflict: "resource_id,metric,granularity,bucket_start" }),
+            "Saving metrics failed",
+          );
+      const stored = failure ? 0 : rows.size;
+      points += stored;
+      const erroredAll = specs.every((s) => metricErrors.has(s.metric));
+      const status: MetricOutcome["status"] = failure
+        ? "failed"
+        : metricErrors.size === 0
+          ? stored > 0
+            ? "collected"
+            : "no_data"
+          : erroredAll && stored === 0
+            ? "failed"
+            : "partial";
+      outcomes.push({
+        resource: r,
+        status,
+        points: stored,
+        failure,
+        metricErrors: [...metricErrors].map(([metric, code]) => ({ metric, code })),
+      });
+    }
+
+    // Persist each resource's outcome; grouped by identical update.
+    const groups = new Map<string, { update: TablesUpdate<"resources">; ids: string[] }>();
+    for (const o of outcomes) {
+      const transient = o.failure instanceof ProviderReadError && o.failure.transient;
+      const update: TablesUpdate<"resources"> = {
+        metrics_status: o.status,
+        ...(transient ? {} : { metrics_attempted_at: attemptedAt }),
+        ...(o.points > 0 ? { metrics_collected_at: attemptedAt } : {}),
+      };
+      const key = JSON.stringify(update);
+      const g = groups.get(key) ?? { update, ids: [] };
+      g.ids.push(o.resource.id);
+      groups.set(key, g);
+    }
+    for (const { update, ids } of groups.values())
+      for (const part of chunk(ids, 100))
         must(
           await this.db
-            .from("metric_records")
-            .upsert(part, { onConflict: "resource_id,metric,granularity,bucket_start" }),
-          "Saving metrics failed",
+            .from("resources")
+            .update(update)
+            .eq("organization_id", this.job.organization_id)
+            .eq("connection_id", this.connection.id)
+            .in("id", part),
+          "Saving metric coverage failed",
         );
-      points += rows.length;
-      collected.push(r.id);
-    }
-    for (const part of chunk(collected, 100))
-      must(
-        await this.db
-          .from("resources")
-          .update({ metrics_collected_at: end })
-          .eq("organization_id", this.job.organization_id)
-          .eq("connection_id", this.connection.id)
-          .in("id", part),
-        "Saving metric coverage failed",
+
+    const failed = outcomes.filter((o) => o.failure);
+    const withMetricErrors = outcomes.filter((o) => !o.failure && o.metricErrors.length > 0);
+    for (const o of [...failed, ...withMetricErrors].slice(0, 50))
+      await this.log(
+        o.failure ? "warn" : "info",
+        `metrics: ${o.resource.name}: ${o.failure ? describe(o.failure) : `Azure returned an error for ${o.metricErrors.map((e) => `${e.metric} (${e.code})`).join(", ")}`}`,
+        {
+          capability: "metrics",
+          resource_id: o.resource.id,
+          resource_name: o.resource.name,
+          resource_type: o.resource.providerType,
+          outcome: o.status,
+          points: o.points,
+          ...(o.failure ? { error_class: errorClass(o.failure) } : {}),
+          ...(o.metricErrors.length
+            ? { metric_errors: o.metricErrors.map((e) => ({ metric: e.metric, code: e.code })) }
+            : {}),
+        },
       );
-    if (candidates.length > 0 && failures === candidates.length && lastError) throw lastError;
+    if (candidates.length > 0 && failed.length === candidates.length) throw failed[0]!.failure;
+
     this.stats.metric_points = points;
-    this.stats.metric_resources = collected.length;
+    this.stats.metric_resources = outcomes.filter((o) => o.points > 0).length;
+    this.stats.metric_attempted = outcomes.length;
+    this.stats.metric_no_data = outcomes.filter((o) => o.status === "no_data").length;
+    this.stats.metric_failed = failed.length;
     this.stats.metric_eligible = eligible.length;
     const notes: string[] = [];
     if (eligible.length > candidates.length)
       notes.push(
-        `metrics were collected for ${candidates.length} of ${eligible.length} resources this run; the others are collected in later runs, oldest first`,
+        `metrics were read for ${candidates.length} of ${eligible.length} resources this run; the others are read in later runs, oldest first`,
       );
-    if (failures > 0) notes.push(`metrics could not be read for ${failures} resource(s)`);
-    if (withMetricErrors > 0)
-      notes.push(`Azure returned an error for some metrics of ${withMetricErrors} resource(s)`);
+    if (failed.length > 0)
+      notes.push(
+        `metrics could not be read for ${failed.length} resource(s): ${nameList(failed.map((o) => `${o.resource.name} (${errorClass(o.failure)})`))}`,
+      );
+    if (withMetricErrors.length > 0)
+      notes.push(
+        `Azure returned an error for some metrics of ${withMetricErrors.length} resource(s): ${nameList(withMetricErrors.map((o) => `${o.resource.name} (${o.metricErrors.map((e) => `${e.metric}: ${e.code}`).join(", ")})`))}`,
+      );
     if (misaligned > 0)
       notes.push(
         `${misaligned} metric point(s) did not start on a UTC day or hour and were ignored`,
       );
+    if (duplicates > 0)
+      notes.push(`${duplicates} repeated metric point(s) for the same bucket were ignored`);
+    // Points outside the requested complete buckets are expected at the window edges and are
+    // reported in the statistics only.
+    this.stats.metric_points_outside_window = outside;
+    const transient = failed.find(
+      (o) => o.failure instanceof ProviderReadError && o.failure.transient,
+    )?.failure as ProviderReadError | undefined;
     return {
       count: points,
       partial: notes.length ? notes.join("; ").replace(/^./, (c) => c.toUpperCase()) : undefined,
+      ...(transient ? { transient: { retryAfterMs: transient.retryAfterMs } } : {}),
     };
+  }
+
+  /**
+   * Reads one group of metrics. When Azure rejects the combined request as not valid (HTTP
+   * 400), for example because one metric is not supported by this resource, each metric is
+   * read on its own so the others are still collected, and the rejected ones are reported
+   * per metric (CB-11). Rejected names are remembered in `rejected` for this resource.
+   */
+  private async readMetricGroup(
+    externalId: string,
+    names: readonly string[],
+    query: MetricQuery,
+    rejected: Set<string>,
+  ): Promise<Map<string, MetricSeries>> {
+    const out = new Map<string, MetricSeries>();
+    for (const n of names)
+      if (rejected.has(n)) out.set(n, { points: [], errorCode: "InvalidRequest" });
+    const ask = names.filter((n) => !rejected.has(n));
+    if (ask.length === 0) return out;
+    try {
+      for (const [k, v] of await this.provider.readMetrics(externalId, ask, query)) out.set(k, v);
+      return out;
+    } catch (e) {
+      if (!(e instanceof ProviderReadError) || !e.invalidRequest || ask.length < 2) throw e;
+    }
+    for (const n of ask) {
+      try {
+        const one = await this.provider.readMetrics(externalId, [n], query);
+        out.set(n, one.get(n) ?? { points: [], errorCode: "NotReturned" });
+      } catch (e) {
+        if (!(e instanceof ProviderReadError) || !e.invalidRequest) throw e;
+        rejected.add(n);
+        out.set(n, { points: [], errorCode: "InvalidRequest" });
+      }
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------------------------------
@@ -1796,9 +2063,11 @@ class SyncRun {
       if (!read.complete) reason ??= read.reason;
       const events = read.rows;
       const rows: TablesInsert<"provider_activity_events">[] = events
-        // F-152: the Administrative category records create, update, delete and action
-        // operations (Microsoft, Activity Log schema). `/action` operations such as VM start,
-        // deallocate, restart or listKeys are kept; only explicit reads are skipped.
+        // F-152: create, update, delete and action operations are kept (`/action` such as VM
+        // start, deallocate, restart or listKeys); only explicit reads are skipped. The
+        // endpoint returns every category, not only Administrative: Policy and Recommendation
+        // events are stored too (C1, CB-15). Each row is one event; the events of one
+        // operation share `correlation_id`.
         .filter((e) => !/\/read$/i.test(e.operationName))
         .map((e) => ({
           ...this.scope,
@@ -1813,6 +2082,7 @@ class SyncRun {
           caller: e.caller?.slice(0, 320) ?? null,
           level: e.level,
           category: e.category,
+          correlation_id: e.correlationId,
           resource_external_id: e.resourceId,
           event_time: e.eventTimestamp,
         }));
@@ -1916,6 +2186,20 @@ class SyncRun {
         (entry.byService[row.service_name] ?? 0) + amount;
     }
 
+    // CB-46: only resources whose last metric read returned no usable data count as "without
+    // monitoring data"; never-read and failed reads are not evidence of missing data.
+    const metricsWithoutData = new Set<string>();
+    for (const part of chunk(ids, 200))
+      for (const row of must(
+        await this.db
+          .from("resources")
+          .select("id")
+          .eq("organization_id", this.job.organization_id)
+          .eq("metrics_status", "no_data")
+          .in("id", part),
+        "Loading metric coverage failed",
+      ))
+        metricsWithoutData.add(row.id);
     const drafts: RecommendationDraft[] = evaluateRecommendations({
       today: this.today,
       clients: [client],
@@ -1925,6 +2209,7 @@ class SyncRun {
       budgets: must(budgetRows, "Loading budgets failed").map(m.toBudget),
       policies: must(policyRows, "Loading policies failed").map(m.toPolicy),
       metrics,
+      metricsWithoutData,
       resourceMonthlyCost,
       staleAfterHours: m.toOrganization(this.org).settings.stale_after_hours,
     });
@@ -2320,13 +2605,19 @@ class SyncRun {
       .eq("organization_id", this.job.organization_id);
   }
 
-  private async log(level: Level, message: string) {
+  /**
+   * Records a job event. `data` is structured diagnostics (CB-11): only identifiers, names
+   * and allowlisted error classes the engine built itself, never provider response text or
+   * secrets (F-240).
+   */
+  private async log(level: Level, message: string, data?: Record<string, Json>) {
     this.deps.onLog?.(level, message);
     await this.db.from("sync_job_events").insert({
       organization_id: this.job.organization_id,
       job_id: this.job.id,
       level,
       message: message.slice(0, 2000),
+      ...(data ? { data: data as JsonValue } : {}),
     });
   }
 

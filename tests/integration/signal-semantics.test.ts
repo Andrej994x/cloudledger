@@ -120,6 +120,7 @@ describe("B2-W4/W5: provider signal semantics", () => {
         caller: "ops@contoso.test",
         level: "Informational",
         category: "Administrative",
+        correlationId: null,
         resourceId: vm("a").id,
         eventTimestamp: new Date(Date.now() - (i + 1) * 60_000).toISOString(),
       })),

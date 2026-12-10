@@ -99,6 +99,11 @@ export interface CapabilityStatus {
   /** When this capability last completed with a complete result. */
   lastCompleteAt?: string;
   /**
+   * When an automatic follow-up read of this capability is queued, after a temporary failure
+   * such as Azure throttling (CB-12). A later result for the capability replaces it.
+   */
+  retryAt?: string;
+  /**
    * `connection_check`: recorded by the read-only check when the connection was made (G-02),
    * before any synchronization; a synchronization replaces it. Absent for sync results.
    */

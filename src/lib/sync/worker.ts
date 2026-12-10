@@ -308,6 +308,23 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
     throw new WorkerDbError(
       `Recording the job result failed (database error ${safeDbCode(finishError)})`,
     );
+  // Capabilities that failed for a temporary reason (throttling, timeouts) get one narrower,
+  // delayed follow-up job instead of waiting for the next scheduled run (CB-12). The database
+  // bounds the chain and the delay; the job is no longer running, so the call carries no lease.
+  if (!retry && outcome.followUp?.capabilities.length) {
+    const { data: queued, error: followUpError } = await db.rpc("schedule_sync_follow_up", {
+      p_job_id: job.id,
+      p_capabilities: outcome.followUp.capabilities,
+      ...(outcome.followUp.retryAfterMs !== null
+        ? { p_retry_after_seconds: Math.ceil(outcome.followUp.retryAfterMs / 1000) }
+        : {}),
+    });
+    if (followUpError)
+      log(
+        `job ${job.id}: queuing the follow-up failed (database error ${safeDbCode(followUpError)})`,
+      );
+    else if (queued) log(`job ${job.id}: ${queued} follow-up job(s) queued`);
+  }
   return { jobId: job.id, outcome, recorded: true };
 }
 

@@ -64,6 +64,12 @@ export interface RecommendationInputs {
   policies: readonly GovernancePolicy[];
   /** Daily metric points for the last 14 days (P1D granularity). */
   metrics: readonly MetricPoint[];
+  /**
+   * Resources whose last metric read succeeded and returned no usable data (CB-46). When
+   * given, "workloads without monitoring data" counts only these: a resource whose metrics
+   * were never read, or whose read failed, is not evidence of missing monitoring data.
+   */
+  metricsWithoutData?: ReadonlySet<string>;
   /** Trailing-30-day cost per resource id, one entry per billing currency (F-506). */
   resourceMonthlyCost: ReadonlyMap<string, readonly ResourceCost[]>;
   staleAfterHours: number;
@@ -544,7 +550,11 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
       });
     }
     const monitored = active.filter((r) => r.clientId === client.id && expectsMetrics(r));
-    const unmonitored = monitored.filter((r) => !metricsByResource.has(r.id));
+    const unmonitored = monitored.filter(
+      (r) =>
+        !metricsByResource.has(r.id) &&
+        (!input.metricsWithoutData || input.metricsWithoutData.has(r.id)),
+    );
     if (monitored.length > 0 && unmonitored.length > 0) {
       drafts.push({
         dedupeKey: recommendationKey("operational.no_monitoring", client.id),
