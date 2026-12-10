@@ -4,7 +4,7 @@
 -- signing out one session.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(46);
+select plan(48);
 
 -- Fixtures ---------------------------------------------------------------------------------
 insert into auth.users (id, email, encrypted_password, email_confirmed_at, raw_user_meta_data) values
@@ -160,12 +160,20 @@ select lives_ok($$
          md5('TEST_ONLY_' || g) || md5('x' || g), '00000000-0000-4000-8000-0000000024a1', now() + interval '7 days'
     from generate_series(1, 30) g
 $$, 'thirty invitations in an hour are accepted (direct Data API insert)');
-select throws_ok($$
+-- R5 (A07-001): refused without an exception, so the event is not rolled back with it.
+select lives_ok($$
   insert into public.organization_invitations (organization_id, email, role, token_hash, invited_by, expires_at)
   values ('00000000-0000-4000-8000-0000000024c1', 'invitee31@example.test', 'viewer',
           md5('TEST_ONLY_31') || md5('x31'), '00000000-0000-4000-8000-0000000024a1', now() + interval '7 days')
-$$, '54000', 'rate_limited', 'the 31st invitation in an hour is refused, also without the endpoint');
+$$, 'the 31st invitation in an hour is refused without an exception, also without the endpoint');
 reset role;
+select is((select count(*)::int from public.organization_invitations
+            where organization_id = '00000000-0000-4000-8000-0000000024c1'), 30,
+  'the refused invitation was not stored');
+select is((select count(*)::int from private.security_events
+            where user_id = '00000000-0000-4000-8000-0000000024a1' and kind = 'rate_limited'
+              and detail ->> 'action' = 'invite_create'), 1,
+  'the refusal is recorded as a security event in the same statement (A07-001)');
 
 -- Signing out one session ------------------------------------------------------------------
 select ok(has_function_privilege('authenticated', 'public.revoke_my_session(uuid)', 'execute')

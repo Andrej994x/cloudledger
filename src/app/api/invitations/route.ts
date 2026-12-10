@@ -45,30 +45,35 @@ export async function POST(request: Request) {
   const tokenHash = createHash("sha256").update(token).digest("hex");
   const expiresAt = new Date(Date.now() + INVITE_DAYS * 86_400_000).toISOString();
 
-  const { error } = await supabase.from("organization_invitations").insert({
-    organization_id: body.organizationId,
-    email: body.email,
-    role: body.role,
-    client_access: body.clientAccess,
-    client_ids: body.clientAccess === "restricted" ? body.clientIds : [],
-    token_hash: tokenHash,
-    invited_by: user.id,
-    expires_at: expiresAt,
-  });
+  const { data: inserted, error } = await supabase
+    .from("organization_invitations")
+    .insert({
+      organization_id: body.organizationId,
+      email: body.email,
+      role: body.role,
+      client_access: body.clientAccess,
+      client_ids: body.clientAccess === "restricted" ? body.clientIds : [],
+      token_hash: tokenHash,
+      invited_by: user.id,
+      expires_at: expiresAt,
+    })
+    .select("id");
   if (error) {
     if (error.message === STEP_UP_CODE)
       return NextResponse.json(
         { error: "Confirm with your authenticator app to continue.", code: STEP_UP_CODE },
         { status: 403 },
       );
-    // Database limit (trigger invitation_rate_limit): 30 per inviter and 100 per organization
-    // per hour, for every insert path.
     if (error.code === "54000") return jsonError(429, "Too many invitations. Try again later.");
     if (error.code === "23505")
       return jsonError(409, "A pending invitation for this email already exists");
     // RLS rejection (no members.manage) and constraint failures look the same to the caller.
     return jsonError(403, "You cannot invite members to this organization");
   }
+  // Database limit (trigger invitation_rate_limit): 30 per inviter and 100 per organization per
+  // hour, for every insert path. A refused insert stores no row and records a security event
+  // (A07-001), so it is recognised by the missing row rather than by an error.
+  if (!inserted?.length) return jsonError(429, "Too many invitations. Try again later.");
 
   const [{ data: org }, { data: profile }] = await Promise.all([
     supabase.from("organizations").select("name").eq("id", body.organizationId).single(),

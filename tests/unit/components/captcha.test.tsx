@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -9,8 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const site = { key: "1x00000000000000000000AA" as string | null };
 vi.mock("@/lib/env/public", () => ({ turnstileSiteKey: () => site.key }));
 
-const { useCaptcha, TURNSTILE_SCRIPT, CAPTCHA_UNAVAILABLE } =
-  await import("@/features/auth/captcha");
+const {
+  useCaptcha,
+  TURNSTILE_SCRIPT,
+  CAPTCHA_UNAVAILABLE,
+  CAPTCHA_LOAD_TIMEOUT_MS,
+  CAPTCHA_TOKEN_TIMEOUT_MS,
+} = await import("@/features/auth/captcha");
 
 type Options = Record<string, unknown> & {
   callback: (token: string) => void;
@@ -46,6 +51,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   delete window.turnstile;
+  vi.useRealTimers();
+  document.head.querySelectorAll("script[src*='turnstile']").forEach((s) => s.remove());
 });
 
 describe("useCaptcha", () => {
@@ -107,5 +114,53 @@ describe("useCaptcha", () => {
     expect(TURNSTILE_SCRIPT).toBe(
       "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit",
     );
+  });
+
+  describe("a check that hangs or fails is recoverable (A07-NV-2)", () => {
+    it("reports a script that never loads, then loads it again on retry", async () => {
+      vi.useFakeTimers();
+      delete window.turnstile;
+      render(<Probe />);
+      await act(async () => {});
+      expect(document.head.querySelectorAll("script[src*='turnstile']")).toHaveLength(1);
+      await act(async () => vi.advanceTimersByTime(CAPTCHA_LOAD_TIMEOUT_MS + 1));
+      expect(screen.getByRole("alert")).toHaveTextContent(CAPTCHA_UNAVAILABLE);
+      expect(document.head.querySelectorAll("script[src*='turnstile']")).toHaveLength(0);
+      expect(latest!.ready).toBe(false);
+
+      window.turnstile = turnstile;
+      fireEvent.click(screen.getByRole("button", { name: "Try the security check again" }));
+      await act(async () => {});
+      expect(turnstile.render).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("alert")).toBeNull();
+      act(() => rendered!.callback("TEST_ONLY_token"));
+      expect(latest!.ready).toBe(true);
+    });
+
+    it("reports a widget that produces no token, unless Cloudflare asked for an interaction", async () => {
+      vi.useFakeTimers();
+      render(<Probe />);
+      await act(async () => {});
+      await act(async () => vi.advanceTimersByTime(CAPTCHA_TOKEN_TIMEOUT_MS + 1));
+      expect(screen.getByRole("alert")).toHaveTextContent(CAPTCHA_UNAVAILABLE);
+
+      fireEvent.click(screen.getByRole("button", { name: "Try the security check again" }));
+      await act(async () => {});
+      expect(turnstile.remove).toHaveBeenCalledWith("widget-1");
+      expect(turnstile.render).toHaveBeenCalledTimes(2);
+      act(() => (rendered!["before-interactive-callback"] as () => void)());
+      await act(async () => vi.advanceTimersByTime(CAPTCHA_TOKEN_TIMEOUT_MS * 4));
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("offers a retry after a widget error", async () => {
+      render(<Probe />);
+      await act(async () => {});
+      act(() => rendered!["error-callback"]());
+      fireEvent.click(screen.getByRole("button", { name: "Try the security check again" }));
+      await act(async () => {});
+      expect(turnstile.render).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("status")).toHaveTextContent("Running a quick security check");
+    });
   });
 });

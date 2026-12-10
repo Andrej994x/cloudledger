@@ -54,6 +54,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   mfa_failed: "Incorrect authenticator code",
   mfa_throttled: "Authenticator code entry paused after repeated incorrect codes",
   session_revoked: "A session was signed out",
+  rate_limited: "An action was paused because it was repeated too often",
 };
 
 export function activityLabel(action: string): string {
