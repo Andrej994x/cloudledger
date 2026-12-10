@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { createClient } from "@supabase/supabase-js";
 import { afterAll, describe, expect, it } from "vitest";
+import type { Database } from "@/types/database";
 import { addMember, createOrg, createTestUser, rawDb, type TestUser } from "./helpers";
 
 /**
@@ -113,6 +115,107 @@ describe("invitation refusals are retained (A07-001)", () => {
       select coalesce(sum(hits), 0)::int as hits from private.rate_limits
        where key in (${"invite_create:" + outsider.id}, ${"invite_create:" + viewer.id})`;
     expect(hits).toBe(0);
+  });
+});
+
+const row = (user: TestUser, org: string) => ({
+  organization_id: org,
+  email: `invitee-${randomBytes(6).toString("hex")}@example.test`,
+  role: "viewer" as const,
+  token_hash: randomBytes(32).toString("hex"),
+  invited_by: user.id,
+  expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+});
+
+describe("every insert path and the window (A07-NV-3, A07-M3, A07-M4)", () => {
+  it("a single request inserting 35 rows stores exactly 30", async () => {
+    const owner = await createTestUser("r5-bulk");
+    const org = await createOrg(owner, "R5 Bulk Org");
+    const res = await owner.client
+      .from("organization_invitations")
+      .insert(Array.from({ length: 35 }, () => row(owner, org)))
+      .select("id");
+    expect(res.error).toBeNull();
+    expect(res.data).toHaveLength(30);
+    expect(await invitationsIn(org)).toBe(30);
+    expect(await events(owner.id)).toHaveLength(1);
+  });
+
+  it("an upsert (insert … on conflict) is limited like an insert", async () => {
+    const owner = await createTestUser("r5-upsert");
+    const org = await createOrg(owner, "R5 Upsert Org");
+    for (let i = 0; i < 30; i++) expect((await invite(owner, org)).data).toHaveLength(1);
+    const res = await owner.client
+      .from("organization_invitations")
+      .upsert(row(owner, org), { ignoreDuplicates: true })
+      .select("id");
+    expect(res.error).toBeNull();
+    expect(res.data).toEqual([]);
+    expect(await invitationsIn(org)).toBe(30);
+  });
+
+  it("the limit applies per clock hour: the next window starts from zero", async () => {
+    const owner = await createTestUser("r5-window");
+    const org = await createOrg(owner, "R5 Window Org");
+    for (let i = 0; i < 30; i++) await invite(owner, org);
+    expect((await invite(owner, org)).data).toEqual([]);
+    // Move this inviter's counters one hour back, as if the hour had ended.
+    await db`update private.rate_limits set window_start = window_start - interval '1 hour'
+              where key in (${"invite_create:" + owner.id}, ${"refused:invite_create:" + owner.id})`;
+    expect((await invite(owner, org)).data).toHaveLength(1);
+    const [{ hits }] = await db<{ hits: number }[]>`
+      select hits from private.rate_limits
+       where key = ${"invite_create:" + owner.id}
+       order by window_start desc limit 1`;
+    expect(hits).toBe(1);
+  });
+
+  it("check_rate_limit refuses invalid input and is not callable without a session", async () => {
+    const user = await createTestUser("r5-crl-input");
+    for (const [p_action, p_limit, p_window_seconds] of [
+      ["Upper", 5, 60],
+      ["digits1", 5, 60],
+      ["a".repeat(41), 5, 60],
+      ["", 5, 60],
+      ["ok.action", 0, 60],
+      ["ok.action", 1001, 60],
+      ["ok.action", 5, 9],
+      ["ok.action", 5, 86_401],
+    ] as const) {
+      const { error } = await user.client.rpc("check_rate_limit", {
+        p_action,
+        p_limit,
+        p_window_seconds,
+      });
+      expect(error?.code, `${p_action}/${p_limit}/${p_window_seconds}`).toBe("22023");
+    }
+    const anon = createClient<Database>(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+      { auth: { persistSession: false, autoRefreshToken: false } },
+    );
+    const { data, error } = await anon.rpc("check_rate_limit", {
+      p_action: "ok.action",
+      p_limit: 5,
+      p_window_seconds: 60,
+    });
+    expect(data).not.toBe(true);
+    expect(error?.code).toBe("42501");
+  });
+
+  it("check_rate_limit counts per user: one user's limit does not affect another", async () => {
+    const a = await createTestUser("r5-crl-a");
+    const b = await createTestUser("r5-crl-b");
+    const call = (u: TestUser) =>
+      u.client.rpc("check_rate_limit", {
+        p_action: "rfive.per_user",
+        p_limit: 3,
+        p_window_seconds: 3600,
+      });
+    const results = [];
+    for (let i = 0; i < 4; i++) results.push((await call(a)).data);
+    expect(results).toEqual([true, true, true, false]);
+    expect((await call(b)).data).toBe(true);
   });
 });
 
