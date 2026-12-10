@@ -22,6 +22,7 @@ stateDiagram-v2
   running --> failed: authentication or fatal error
   running --> queued: transient error, attempts < max_attempts (back-off)
   running --> queued: heartbeat lost > 10 min (recover_stale_sync_jobs)
+  partial --> queued: follow-up job for capabilities that failed transiently (C1, at most 3)
   succeeded --> [*]
   partial --> [*]
   failed --> [*]
@@ -34,16 +35,20 @@ stateDiagram-v2
 - **Queueing.** `request_sync(connection, kind)` requires `sync.trigger` and refuses demo,
   disabled and ineligible connections (with the reason, for example "No credential is
   stored for this connection"). A unique index allows at most one queued or running job per
-  connection and kind, so repeated clicks do not pile up.
+  connection and kind, so repeated clicks do not pile up, and a second unique index allows at
+  most **one running job per connection** (C1): jobs of different kinds for the same
+  connection run one after the other, so they never rewrite each other's capability status.
 - **Scheduling.** Worker maintenance calls `enqueue_scheduled_syncs()` every 5 minutes; it
-  queues a `full` sync for every active or degraded, eligible connection whose last success
-  is older than the organization's `sync_interval_hours` (1–168, enforced by a constraint; an
+  queues a `full` sync for every active or degraded, eligible connection whose last finished
+  synchronization (`last_sync_at`, whatever its outcome) is older than the organization's
+  `sync_interval_hours` (1–168, enforced by a constraint; an
   unreadable value falls back to 24 hours rather than aborting scheduling for every tenant).
   An active or degraded connection that is not eligible is marked `error` with the reason
   instead of being queued, and is not scheduled again until it is fixed (for example by
   updating its credential).
-- **Claiming.** `claim_sync_job(worker_id)` atomically takes the oldest due job; several
-  workers can run side by side. Every claim increments the job's `claim_generation`.
+- **Claiming.** `claim_sync_job(worker_id)` atomically takes the due job with the lowest
+  priority number, then the oldest, skipping connections that already have a running job;
+  several workers can run side by side. Every claim increments the job's `claim_generation`.
 - **Fencing (lease).** All reads and writes of a claimed job go through a client that sends
   `x-cloudledger-lease: <job id>:<claim generation>`. A statement trigger
   (`private.enforce_sync_lease`, migration `20261207000100_sync_job_fencing`) on every table a
@@ -56,17 +61,36 @@ stateDiagram-v2
 - **Heartbeat.** The worker updates `heartbeat_at` every 30 seconds (each beat awaited, matched
   on the claim generation); a beat that matches no row stops the run. Jobs without a heartbeat
   for 10 minutes are re-queued by `recover_stale_sync_jobs`.
-- **Retries.** Transient failures (throttling, 5xx, network) are retried up to
-  `max_attempts` (default 3) with back-off `min(3600, 60 × 2^attempts)` seconds, respecting
-  Azure `Retry-After`. Permanent failures — no stored credential, invalid secret, tenant not
-  found, consent missing — are not retried.
+- **Job retries.** A job that failed before any capability ran (for example Azure could not
+  be reached) is queued again up to `max_attempts` (default 3) with back-off
+  `min(3600, 60 × 2^attempts)` seconds. Permanent failures — no stored credential, invalid
+  secret, tenant not found, consent missing — are not retried.
+- **Capability follow-up (C1, CB-12).** When a finished `partial` or `failed` job has
+  capabilities that failed, or are incomplete, for a **temporary** reason (HTTP 429, 529,
+  408, 5xx or no response, after the transport's own retries), the worker calls
+  `schedule_sync_follow_up`, which queues one narrower job per affected kind (`costs`,
+  `metrics`, `activity`, `security` or `inventory`; Advisor is read only by a `full` job and
+  waits for the next scheduled run) with `trigger = 'retry'`, `follow_up_of` and
+  `follow_up_depth`. The delay is 15, 30 and 60 minutes for the first three follow-ups, or
+  the longer delay Azure asked for (at most 6 hours); a chain stops after three follow-ups,
+  and nothing is queued for a disabled, synthetic or ineligible connection or when a job of
+  that kind is already queued or running. The capability records `retryAt`, shown in the
+  connection details as "Retried automatically at …" while the follow-up is queued. A
+  follow-up whose capabilities were all read successfully after it was queued (for example
+  by a manual sync) finishes at once without any Azure request.
 - **Throttling within a request (F-151).** The transport reads `Retry-After` (seconds or
   HTTP date) and the Cost Management headers
   `x-ms-ratelimit-microsoft.costmanagement-{qpu,entity,tenant}-retry-after` and
   `x-ms-ratelimit-microsoft.consumption-retry-after`, waits for the longest requested delay
   and never retries earlier (Microsoft: a request sent before the delay expires is not
   processed). A delay longer than 5 minutes is not waited out in place: the read fails with
-  "Azure asked to wait N seconds … deferred to the next run", and the capability reports it.
+  "Azure is limiting requests (throttling) and asked CloudLedger to wait N minutes; this read
+  was postponed …", the capability reports it, and a follow-up is queued (above).
+- **Error messages (C1, CB-70).** Provider failures are shown as a plain sentence with a next
+  step, built only from the HTTP status and an allowlisted Azure error code (F-240), for
+  example "The connection's identity is not allowed to read this (HTTP 403,
+  AuthorizationFailed). Grant the read-only role listed in the Azure connection guide." An
+  unrecognized Azure code is left out rather than shown as "Other".
 
 ## Job kinds and stages
 
@@ -120,7 +144,10 @@ recorded against its capability and the next stage still runs.
    table as covering virtual machines only, so other types are shown as "not reported". A
    resource's state and `health_checked_at` change only when a signal for it arrives; open
    health events are resolved only by a current "Available" signal. VMs without a signal and
-   incomplete results make the capability partial.
+   incomplete results make the capability partial. When the read works but Azure published
+   no status at all, the capability is `available` with the message "Access works, but Azure
+   published no Resource Health status for these resources; their health is shown as
+   unknown, not as healthy" (C1, CB-14): provider access and signal coverage are separate.
    **Service Health** (F-14) — Resource Graph `servicehealthresources`, type
    `Microsoft.ResourceHealth/events`: service issues, planned maintenance, health and security
    advisories, recorded per subscription (`source = service_health`, no resource). A service
@@ -128,6 +155,8 @@ recorded against its capability and the next stage still runs.
    time. An event without a readable start time is not recorded and makes the capability
    partial; open events Azure no longer reports are resolved only from a complete result.
    Emerging issues are not subscription-bound and are not available through Resource Graph.
+   An empty complete answer is recorded with the message that Resource Graph reported no
+   active Service Health event (CB-14).
    It is a separate capability (`service_health`): a refused read is shown as missing
    permission and does not affect Resource Health.
 5. **Security** — CloudLedger's configuration checks (`src/lib/domain/security-rules.ts`;
@@ -162,19 +191,49 @@ recorded against its capability and the next stage still runs.
    result, or HTTP 204, fails that subscription's cost read and keeps its data; a window is
    replaced atomically (F-02, F-03, F-156). Some subscriptions failing makes the capability
    partial (F-503); per-subscription coverage drives backfill after recovery (F-504).
-8. **Metrics** — Azure Monitor metrics for at most 200 resources per run, **oldest collection
-   first** (`resources.metrics_collected_at`), so every resource is covered over successive
-   runs: daily points for 14 days and hourly points for 48 hours. Coverage ("200 of 350
-   resources") and Azure's per-metric `errorCode` answers (HTTP 200 with an error for one
-   metric) make the capability partial (F-186, O-06). An empty series without an error means
-   no data, never zero. A point that does not start on a UTC day (daily) or hour (hourly) is
-   not stored and makes the capability partial (F-510).
-9. **Activity** — administrative activity-log events since the last **complete** activity
+8. **Metrics** — Azure Monitor metrics for at most 200 resources per run, **oldest attempt
+   first** (`resources.metrics_attempted_at`), so every resource is covered over successive
+   runs.
+   - **Windows (C1, CB-10).** Only complete UTC buckets are requested: daily points for the
+     14 complete UTC days before today (`timespan` from 00:00 UTC 14 days ago to 00:00 UTC
+     today) and hourly points for the 48 complete hours before the current hour. Because the
+     window starts on a boundary, Azure's buckets start on UTC days and hours. Microsoft does
+     not document how buckets align to an unaligned start or whether the end is inclusive, so
+     a point is stored only if it starts on its boundary (F-510), lies inside the window and
+     ends by the window end (the bucket still in progress is never stored), and is the first
+     point for its bucket; misaligned and repeated points make the capability partial. Points
+     outside the window are counted in the job statistics (`metric_points_outside_window`).
+     A response in another grain than requested (`interval`) is not used (Azure adjusts the
+     grain only when asked to). Writes are upserts by (resource, metric, grain, bucket), so a
+     repeated sync stores nothing twice.
+   - **Outcome per resource (C1, CB-71).** `metrics_status` records the last attempt:
+     `collected` (points stored), `no_data` (Azure answered with empty series), `partial`
+     (some metrics failed) or `failed`. `metrics_collected_at` changes only when points were
+     stored. `metrics_attempted_at` is set on every attempt except a temporary failure, so a
+     throttled resource is read first next time.
+   - **Diagnostics (C1, CB-11).** A resource whose read failed, or for which Azure returned an
+     error for some metrics, is named in the capability message with its error class
+     (`missing permission`, `temporary error or throttling`, `request rejected as not valid`,
+     `not available`, …) and recorded as a job event whose `data` holds the resource id, name,
+     type, outcome, error class and per-metric error codes — never response text or secrets.
+     When Azure rejects a combined request as not valid (HTTP 400), each metric is read on its
+     own so the others are still collected, and the rejected metric is reported per metric.
+   - Coverage ("200 of 350 resources") and Azure's per-metric `errorCode` answers (HTTP 200
+     with an error for one metric) make the capability partial (F-186, O-06). An empty series
+     without an error means no data, never zero.
+9. **Activity** — Activity Log events of the subscription since the last **complete** activity
    read, with one hour of overlap (7 days on the first run, at most 89 days back). All pages
    are read up to a page bound; a capped read is partial and is caught up in the next run
-   (F-150). The Administrative category records create, update, delete and **action**
-   operations (Microsoft); every event except explicit `/read` operations is kept, including
-   state-changing actions such as VM start, deallocate, restart or `listKeys` (F-152).
+   (F-150). The endpoint returns events of every category, not only Administrative: stored
+   events include Policy and Recommendation events (C1, CB-15). Every event except explicit
+   `/read` operations is kept, including state-changing actions such as VM start,
+   deallocate, restart or `listKeys` (F-152). Each stored row is **one event**, identified by
+   `eventDataId` (inserts are idempotent, so the overlap stores nothing twice); the events of
+   one operation (for example Started, then Succeeded) share `correlation_id`, which the
+   portal uses to group them, so CloudLedger's event count is higher than the portal's
+   operation count by design. Microsoft documents a typical latency of 3–20 minutes; an
+   event that becomes visible more than an hour after its timestamp is not read by the
+   overlap (see KNOWN_LIMITATIONS.md).
 10. **Recommendations** — CloudLedger rules plus Azure Advisor (`advisorresources`).
     Recommendations that no longer apply are completed automatically, but only when their
     source answered completely; if Advisor was unavailable or incomplete, its existing
@@ -189,8 +248,10 @@ recorded against its capability and the next stage still runs.
     same statement as each status change (N-02); the worker only supplies the note.
 11. **Budgets and anomalies** — budget utilization and forecasts are re-evaluated, threshold
     alerts and cost anomalies create notifications.
-12. **Finish** — connection status, capability statuses and `last_successful_sync_at` are
-    updated; a sync summary is recorded in `sync_job_events`.
+12. **Finish** — connection status, capability statuses, `last_sync_at` (every finished run)
+    and `last_successful_sync_at` (a run that was not `failed`, i.e. succeeded or partial) are
+    updated; a sync summary is recorded in `sync_job_events`. Whether each capability's data
+    is complete is its own `lastCompleteAt`.
 
 ## Outcome and capability status
 
@@ -201,8 +262,12 @@ recorded against its capability and the next stage still runs.
 | `failed`    | Nothing could be synchronized (authentication, configuration, fatal error) | `error`           |
 
 Each capability is recorded as `available`, `partial` (ran, but the result is known to be
-incomplete), `missing_permission`, `unsupported`, `error` or `unknown`, with a message and
-`lastCompleteAt` (when it last completed with a complete result).
+incomplete), `missing_permission`, `unsupported`, `error` or `unknown`, with a message,
+`checkedAt` (this run), `lastCompleteAt` (when it last completed with a complete result) and,
+while an automatic follow-up is queued, `retryAt`. The connections page refreshes the
+connection, its capabilities and the workspace data as soon as a polled job finishes (C1,
+CB-13), and labels each capability's count (Activity Log: individual events, not grouped
+operations).
 **Pagination** (`ArmTransport.pages`) ends normally only when Azure returns no `nextLink`; a
 repeated link, a malformed page or the page bound raises `IncompleteResultError` (F-150,
 F-256). An incomplete subscription list fails discovery rather than silently skipping
