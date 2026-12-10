@@ -301,7 +301,9 @@ before any hook runs. Alerting on these logs (log drains, Pro plan) is an operat
 Plans and prices change; check [supabase.com/pricing](https://supabase.com/pricing) before
 deciding. Everything is enabled in the local stack and CI.
 
-### Supabase Free compatibility (verified 2026-12-09, rechecked after R6 on 2026-12-10)
+### Supabase Free compatibility (verified 2026-12-09)
+
+Rechecked after the R1–R6 remediation on 2026-12-10; the counts below are from that run.
 
 CloudLedger runs on the Free plan without code changes. The migration only creates tables,
 functions, grants and a trigger (no extensions, no plan-gated features); the hook functions
