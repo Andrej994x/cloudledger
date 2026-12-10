@@ -55,6 +55,10 @@ vi.mock("@/lib/supabase/server", () => ({
   getAuthenticatedUser: async () => ({ id: "00000000-0000-4000-8000-0000000000aa" }),
 }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient }));
+const liveSession = vi.fn(
+  async () => ({ sessionId: "00000000-0000-4000-8000-0000000000e1", aal: "aal2" }) as unknown,
+);
+vi.mock("@/server/live-session", () => ({ getLiveSession: liveSession }));
 vi.mock("@/lib/env/server", () => ({ serverEnv: () => ({}) }));
 vi.mock("@/lib/env/public", () => ({ appUrl: () => "http://localhost:3000" }));
 vi.mock("@/lib/encryption/vault", () => ({
@@ -288,6 +292,35 @@ describe("connection actions need a recent authenticator code (step-up)", () => 
   });
 });
 
+describe("demo workspace with an ended session (A06-003)", () => {
+  it("writes no synthetic estate with the secret key when the session has ended", async () => {
+    const { provisionDemoWorkspace } = await import("@/server/demo-workspace");
+    userRpc.mockImplementation(async () => ok("00000000-0000-4000-8000-0000000000f1"));
+    adminFrom.mockImplementation((table: string) => {
+      if (table === "organization_members")
+        return chain(ok({ role: "owner", organizations: { id: "x", is_demo: true } }));
+      throw new Error(`unexpected table ${table}`);
+    });
+    liveSession.mockResolvedValueOnce(null);
+    await expect(provisionDemoWorkspace()).rejects.toThrow(/session has ended/);
+    expect(adminRpc).not.toHaveBeenCalled();
+  });
+
+  it("resets only through the user-scoped database function, never a secret-key delete", async () => {
+    const { resetDemoWorkspace } = await import("@/server/demo-workspace");
+    userRpc.mockImplementation(async (name: string) =>
+      name === "reset_demo_workspace" ? { data: null, error: { code: "CL002" } } : ok(),
+    );
+    await expect(resetDemoWorkspace("00000000-0000-4000-8000-0000000000f1")).rejects.toThrow(
+      "The demo workspace could not be reset.",
+    );
+    expect(userRpc).toHaveBeenCalledWith("reset_demo_workspace", {
+      p_org: "00000000-0000-4000-8000-0000000000f1",
+    });
+    expect(adminFrom).not.toHaveBeenCalledWith("organizations");
+  });
+});
+
 describe("demo provisioning never reports a clean failure it cannot verify (F-255)", () => {
   function scriptDemo(seed: Result, cleanup: Result) {
     userRpc.mockImplementation(async () => ok("00000000-0000-4000-8000-0000000000f1"));
@@ -351,5 +384,30 @@ describe("demo provisioning never reports a clean failure it cannot verify (F-25
     await expect(provisionDemoWorkspace()).resolves.toEqual({
       organizationId: "00000000-0000-4000-8000-0000000000f1",
     });
+  });
+});
+
+describe("Azure-contacting actions with an ended session (A08-NV-3)", () => {
+  it("connect contacts neither Azure nor the database writes once the session has ended", async () => {
+    const { connectServicePrincipal } = await import("@/server/connection-actions");
+    scriptUserRpc({ check_rate_limit: ok(true), can_create_connection: ok(true) });
+    liveSession.mockResolvedValueOnce(null);
+    const res = await connectServicePrincipal(spInput);
+    expect(res).toMatchObject({ ok: false, error: expect.stringMatching(/session has ended/) });
+    expect(checkAzureAccess).not.toHaveBeenCalled();
+    expect(userRpc.mock.calls.map((c) => c[0])).not.toContain(
+      "create_service_principal_connection",
+    );
+    expect(createAdminClient).not.toHaveBeenCalled();
+  });
+
+  it("secret replacement does not contact Azure once the session has ended", async () => {
+    const { replaceConnectionSecret } = await import("@/server/connection-actions");
+    scriptUserRpc({ check_rate_limit: ok(true), can_manage_connection: ok(true) });
+    liveSession.mockResolvedValueOnce(null);
+    const res = await replaceConnectionSecret({ connectionId: CONN, clientSecret: "TEST_ONLY_x" });
+    expect(res).toMatchObject({ ok: false, error: expect.stringMatching(/session has ended/) });
+    expect(checkAzureAccess).not.toHaveBeenCalled();
+    expect(userRpc.mock.calls.map((c) => c[0])).not.toContain("replace_connection_credential");
   });
 });

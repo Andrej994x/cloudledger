@@ -97,6 +97,33 @@ flowchart LR
     stays executable by `authenticated`; the settings CHECK constraint still works for owners.
   - `tests/integration/connections.test.ts`, `clients.test.ts`, `sync-engine.test.ts`
     (tenant scoping of the worker).
+  - `tests/integration/authorization-matrix-r3.test.ts` (R3b) — builds the table list from
+    the catalog, so a new table with organization data fails the test until it has a fixture.
+    For each table and each of the six roles it checks with real JWTs that another
+    organization's rows cannot be read, changed, deleted or inserted. It also checks that a
+    row in the caller's own organization cannot reference another organization's rows. The
+    refusals must come from RLS (`42501`) or a tenant-scoped foreign key (`23503`), never
+    from an unrelated constraint.
+
+### Secret-key call sites and live sessions (R3)
+
+Every server path that uses the secret-key client, or contacts Azure, for a signed-in user
+first confirms that the database still considers the session live. A session that ended
+(sign-out, deletion, an email change, the maximum age) cannot finish a privileged step it
+began earlier. The review covered every `createAdminClient()` call (2026-12-10):
+
+| Call site                                                | Session check                                                                                                                                        |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connectServicePrincipal`, `replaceConnectionSecret`     | `getLiveSession` before any Azure contact; the credential is written by the user-scoped transactional RPC                                            |
+| `startAzureConsent`, consent sign-in and callback routes | `getLiveSession` (aal2); every service-role consent step calls `private.lock_live_session` with the session that started the transaction, row locked |
+| `recordConnectionCheck`                                  | runs only after a user-scoped write succeeded; the database re-checks that the actor may manage the connection                                       |
+| `provisionDemoWorkspace`                                 | `getLiveSession` before seeding; the target is re-validated as a demo organization owned by the caller                                               |
+| `resetDemoWorkspace`                                     | no secret key: `public.reset_demo_workspace` runs as the user and locks the live session                                                             |
+| `loadCredential`, `rotateCredentials`                    | worker and operator only; never reachable from a user request                                                                                        |
+
+Tests: `tests/unit/consent-routes.test.ts`, `tests/unit/credential-actions.test.ts`,
+`tests/integration/consent-binding.test.ts`, `tests/integration/session-termination-r3.test.ts`,
+`supabase/tests/database/027_privileged_sessions.test.sql`.
 
 ## 3. Credential handling
 

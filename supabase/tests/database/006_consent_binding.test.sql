@@ -16,15 +16,15 @@ select is(
   0, 'F-155: no API role has table privileges on consent transactions');
 
 select ok(
-  not has_function_privilege('authenticated', 'public.azure_consent_begin(uuid, uuid, text, text)', 'execute')
-  and not has_function_privilege('authenticated', 'public.azure_consent_lookup(text, uuid)', 'execute')
-  and not has_function_privilege('authenticated', 'public.azure_consent_verified(text, uuid, text, text, text[], text)', 'execute')
-  and not has_function_privilege('authenticated', 'public.complete_consent_connection(text, uuid, text[], text)', 'execute')
-  and not has_function_privilege('anon', 'public.complete_consent_connection(text, uuid, text[], text)', 'execute'),
+  not has_function_privilege('authenticated', 'public.azure_consent_begin(uuid, uuid, text, text, uuid)', 'execute')
+  and not has_function_privilege('authenticated', 'public.azure_consent_lookup(text, uuid, uuid)', 'execute')
+  and not has_function_privilege('authenticated', 'public.azure_consent_verified(text, uuid, text, text, text[], text, uuid)', 'execute')
+  and not has_function_privilege('authenticated', 'public.complete_consent_connection(text, uuid, text[], text, uuid)', 'execute')
+  and not has_function_privilege('anon', 'public.complete_consent_connection(text, uuid, text[], text, uuid)', 'execute'),
   'F-155: consent protocol functions are not callable by users');
 
 select ok(
-  has_function_privilege('service_role', 'public.complete_consent_connection(text, uuid, text[], text)', 'execute'),
+  has_function_privilege('service_role', 'public.complete_consent_connection(text, uuid, text[], text, uuid)', 'execute'),
   'F-155: the server completes consent through the service role');
 
 select hasnt_function('public', 'complete_consent_connection',
@@ -32,12 +32,12 @@ select hasnt_function('public', 'complete_consent_connection',
   'F-155: the old completion that accepted a caller-supplied tenant is gone');
 
 select ok(
-  pg_get_functiondef('public.complete_consent_connection(text, uuid, text[], text)'::regprocedure)
+  pg_get_functiondef('public.complete_consent_connection(text, uuid, text[], text, uuid)'::regprocedure)
     like '%external_tenant_id = tx.tenant_id%',
   'F-155: the bound tenant comes from the verified transaction');
 
 select ok(
-  pg_get_functiondef('public.complete_consent_connection(text, uuid, text[], text)'::regprocedure)
+  pg_get_functiondef('public.complete_consent_connection(text, uuid, text[], text, uuid)'::regprocedure)
     like '%lock_manageable_connection_for%',
   'F-155: completion re-checks connections.manage');
 

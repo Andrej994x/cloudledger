@@ -33,7 +33,7 @@ where the user is the only member; CloudLedger has no other organization deletio
 flowchart TB
   B["Browser"] -->|"aal1 or aal2 JWT"| P["Next.js proxy + Server Components<br/>(redirect to /mfa — UX only)"]
   B --> API["Data API / Storage"]
-  P --> SA["Server Actions & route handlers<br/>hasAal2 / hasRecentMfa before Azure or secret-key work"]
+  P --> SA["Server Actions & route handlers<br/>live session (current_session) / hasRecentMfa before Azure or secret-key work"]
   API --> CR["check_request (pre-request)<br/>ended or downgraded session → 401"]
   CR --> RLS["RLS policies → private.has_permission & co.<br/>+ private.mfa_satisfied(org)"]
   RLS --> TRG["Triggers & RPCs<br/>private.require_recent_mfa (step-up)"]
@@ -71,9 +71,21 @@ flowchart TB
    ends the user's other `aal1` sessions.
 5. **Server code.** Server Actions that contact Azure or use the secret key check the
    assurance level first (`src/server/mfa.ts`: `hasAal2`, `hasRecentMfa`), so no Azure call is
-   made and no secret is stored without recent MFA. The Azure consent sign-in and callback
-   routes require `aal2`. Sign-in methods cannot be linked or unlinked at all: manual linking
-   is off (OD-06), because Supabase Auth has no assurance check on unlink.
+   made and no secret is stored without recent MFA.
+   - **Azure consent flow (R3a, A06-001):** confirmed with the database, not the token.
+     - Before any secret-key or Microsoft call, the start action and both routes ask
+       `public.current_session()` (user-scoped, so the pre-request check applies) whether the
+       session is live and stored as `aal2`.
+     - The consent transaction records the session that started it. Each service-role step
+       (`azure_consent_begin`, `_lookup`, `_verified`, `complete_consent_connection`) re-checks
+       that same session inside its own transaction, with the session row locked
+       (`private.lock_live_session`, error `CL002 session_ended`).
+     - A signed-out, over-age or downgraded session, or another session of the same user,
+       cannot continue the flow.
+   - **Demo reset (A06-003):** runs as the user (`public.reset_demo_workspace`), with live
+     session, ownership and demo status re-checked atomically. Demo seeding confirms the live
+     session before its secret-key writes. Sign-in methods cannot be linked or unlinked at all: manual linking
+     is off (OD-06), because Supabase Auth has no assurance check on unlink.
 6. **App.** `getLiveWorkspace`, `/onboarding` and `createOrganization` redirect to `/mfa`;
    login and the OAuth callback send users with a pending second step to `/mfa`; a
    `mfa_required` error from any query does the same; a `mfa_step_up_required` error opens the
@@ -90,8 +102,35 @@ flowchart TB
   `signOut({ scope: 'others' | 'global' })`. Revocation is immediate for data: `public.check_request()` refuses any token whose session row is gone
   (`401 session_ended`), the Storage avatar policies do the same, and the app sends the user
   to `/login?error=session_ended`.
-- **Lifetime:** sessions end after 7 days (time-box) or 12 hours without activity
-  (`[auth.sessions]`, Phase 6; hosted Pro plan).
+- **Lifetime:**
+  - With the paid settings (`[auth.sessions]`, Phase 6; hosted Pro plan), Supabase Auth ends a
+    session after 7 days (time-box) or after 12 hours without activity.
+  - On every plan, Free included, the database stops serving data to a session created more
+    than 7 days ago (OD-07). `private.session_max_age()` is used by the pre-request check,
+    the Storage policies and the privileged-path checks, and a unit test keeps it equal to the
+    time-box.
+  - Free limitations:
+    - Supabase Auth still refreshes such a session, but no data is served with it.
+    - There is no inactivity timeout. OD-07 covers only the maximum age, so an inactivity
+      limit on Free is not implemented.
+- **Email change (OD-13):**
+  - When the address changes, a trigger on `auth.users` records the time
+    (`private.session_cutoffs`). Every session created earlier is refused data at once (Data
+    API and Storage), on every plan.
+  - The callback that completes the change also calls Supabase Auth's
+    `signOut({ scope: "others" })`, which revokes the other sessions' refresh tokens. The
+    session from the confirmation link is new and keeps working.
+  - Nothing in the `auth` schema is modified.
+- **Refresh-token reuse (OD-08, A06-002):** the provider behavior observed locally does not
+  match the documentation, so do not rely on family-wide reuse detection.
+  - Supabase's documentation says that reusing a refresh token outside the two exceptions ends
+    the whole session.
+  - On the local Supabase Auth v2.197.0 stacks, reusing a non-parent ancestor after the 10 s
+    interval was refused (`refresh_token_already_used`), but the current descendant still
+    refreshed (A06-002, A and B).
+  - Hosted behavior is unverified and remains an owner check (EXT-A06-AUTHCFG).
+  - Compensating controls: sign out everywhere, per-session revocation, the database refusal
+    of ended sessions, and the maximum session age.
 - **Brute force:** 5 wrong authenticator codes in 15 minutes pause code entry for the account
   (HTTP 429, the session is kept); 10 wrong passwords pause password sign-in
   ([AUTH_HARDENING.md](./AUTH_HARDENING.md#rate-limiting-and-brute-force-protection)).
@@ -136,7 +175,7 @@ Supabase Auth's recovery codes (`recovery_code` factor) are marked **experimenta
 | Removing an authenticator needs only `aal2`, not a recent verification.                                                                                            | CloudLedger asks for a fresh code in the UI before removal, and Supabase Auth emails the user and logs `factor_unenrolled`. A stolen `aal2` session could remove a factor through the API directly.                                                                                                    |
 | No API to revoke one specific other session; only `others` or `global`.                                                                                            | Phase 6: `public.revoke_my_session` deletes one of the caller's own `auth.sessions` rows (security definer, ownership and `aal2` checked, current session refused); refresh tokens go with it and `check_request()` refuses its access token at once. Relies on the documented `auth.sessions` schema. |
 | No "new device sign-in" email.                                                                                                                                     | The Security activity list shows every sign-in with IP; authenticator and password changes are emailed.                                                                                                                                                                                                |
-| Session time-box and inactivity timeout are paid-plan settings (`[auth.sessions]`).                                                                                | Phase 6: enabled locally (7 days, 12 hours); production needs the Pro plan (see DEPLOYMENT_READINESS).                                                                                                                                                                                                 |
+| Session time-box and inactivity timeout are paid-plan settings (`[auth.sessions]`).                                                                                | Phase 6: enabled locally (7 days, 12 hours); production needs the Pro plan (see DEPLOYMENT_READINESS). R3a: the 7-day maximum age is also enforced by the database on Free (no data for older sessions); Free has no inactivity timeout.                                                               |
 | Recovery codes are experimental.                                                                                                                                   | Recovery uses a second authenticator and the operator runbook above.                                                                                                                                                                                                                                   |
 | `aal2` tokens remain cryptographically valid until expiry after a downgrade.                                                                                       | Refused by `jwt_session_active` (database and Storage). The Next.js proxy verifies tokens locally, so a page shell can render once before the redirect; no data is returned.                                                                                                                           |
 | Email-change callbacks and emailed-code confirmations create new `aal1` sessions.                                                                                  | The user is asked for the code again (`/mfa`).                                                                                                                                                                                                                                                         |

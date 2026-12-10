@@ -48,6 +48,26 @@ describe("email change", () => {
     expect(exchangeCodeForSession).toHaveBeenCalledExactlyOnceWith("abc");
   });
 
+  it("signs the other sessions out after the change, keeping this one (OD-13)", async () => {
+    await call(`next=${SETTINGS}&flow=email_change&code=abc`);
+    expect(signOut).toHaveBeenCalledExactlyOnceWith({ scope: "others" });
+  });
+
+  it("still reports the change when signing the others out fails (the database refuses them)", async () => {
+    signOut.mockRejectedValue(new Error("network"));
+    const { to } = await call(`next=${SETTINGS}&flow=email_change&code=abc`);
+    expect(to).toBe("/app/settings?tab=profile&notice=email_changed");
+  });
+
+  it("signs nothing out when the change is not complete", async () => {
+    await call(
+      `next=${SETTINGS}&flow=email_change&message=Confirmation+link+accepted.+Please+proceed`,
+    );
+    exchangeCodeForSession.mockResolvedValue({ error: { message: "verifier missing" } });
+    await call(`next=${SETTINGS}&flow=email_change&code=abc`);
+    expect(signOut).not.toHaveBeenCalled();
+  });
+
   it("explains that the other address must still confirm after the first link", async () => {
     const { to } = await call(
       `next=${SETTINGS}&flow=email_change&message=Confirmation+link+accepted.+Please+proceed`,

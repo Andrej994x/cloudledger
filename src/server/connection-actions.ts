@@ -19,6 +19,7 @@ import {
 } from "@/lib/validation/connections";
 import { checkAzureAccess } from "@/server/azure-access";
 import { recordConnectionCheck } from "@/server/connection-check";
+import { getLiveSession } from "@/server/live-session";
 import { hasRecentMfa, isStepUpError, STEP_UP_RESULT } from "@/server/mfa";
 import { CONSENT_COOKIE, consentCookieOptions, type ConsentState } from "@/server/azure-consent";
 import { pkcePair, randomToken, sha256Hex, signInUrl } from "@/server/azure-identity";
@@ -47,6 +48,11 @@ export type ConnectResult =
   | { ok: false; error: string; field?: string; stepUp?: true };
 
 type SimpleResult = { ok: true } | { ok: false; error: string; stepUp?: true };
+
+const SESSION_ENDED_RESULT = {
+  ok: false as const,
+  error: "Your session has ended. Sign in again; nothing was sent to Azure.",
+};
 
 async function authed(next: string) {
   const supabase = await createClient();
@@ -93,6 +99,8 @@ export async function connectServicePrincipal(
   const { supabase, user } = await authed("/app/connections/new");
   // Step-up first: nothing is sent to Azure without a recent authenticator code.
   if (!(await hasRecentMfa(supabase))) return STEP_UP_RESULT;
+  // And only for a session the database still considers live (A08-NV-3, IR-05).
+  if (!(await getLiveSession(supabase))) return SESSION_ENDED_RESULT;
   if (await rateLimited(supabase))
     return { ok: false, error: "Too many connection attempts. Try again in an hour." };
 
@@ -178,6 +186,7 @@ export async function replaceConnectionSecret(input: ReplaceSecretInput): Promis
   const v = parsed.data;
   const { supabase } = await authed("/app/connections");
   if (!(await hasRecentMfa(supabase))) return STEP_UP_RESULT;
+  if (!(await getLiveSession(supabase))) return SESSION_ENDED_RESULT;
   if (await rateLimited(supabase))
     return { ok: false, error: "Too many connection attempts. Try again in an hour." };
   const conn = await manageable(supabase, v.connectionId);
@@ -294,7 +303,13 @@ export async function startAzureConsent(
     return error?.code === "42501" || !error
       ? { ok: false, error: "Choose a client you can manage.", field: "clientId" }
       : { ok: false, error: insertError(error.code) };
-  // F-155: open the one-time server-side transaction (state and nonce stored as hashes).
+  // F-155: open the one-time server-side transaction (state and nonce stored as hashes), bound
+  // to this live aal2 session (A06-001): only it can continue the flow.
+  const live = await getLiveSession(supabase);
+  if (!live || live.aal !== "aal2") {
+    await supabase.from("cloud_connections").delete().eq("id", connectionId);
+    return STEP_UP_RESULT;
+  }
   const state = randomToken();
   const nonce = randomToken();
   const pkce = pkcePair();
@@ -303,6 +318,7 @@ export async function startAzureConsent(
     p_actor: user.id,
     p_state_hash: sha256Hex(state),
     p_nonce_hash: sha256Hex(nonce),
+    p_session_id: live.sessionId,
   });
   if (begun.error) {
     await supabase.from("cloud_connections").delete().eq("id", connectionId);

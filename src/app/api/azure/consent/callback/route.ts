@@ -4,7 +4,8 @@ import { appUrl } from "@/lib/env/public";
 import { serverEnv } from "@/lib/env/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient, getAuthenticatedUser } from "@/lib/supabase/server";
-import { hasAal2, mfaPath } from "@/server/mfa";
+import { getLiveSession } from "@/server/live-session";
+import { mfaPath } from "@/server/mfa";
 import { checkAzureAccess } from "@/server/azure-access";
 import { recordConnectionCheck } from "@/server/connection-check";
 import { CONSENT_COOKIE, parseConsentCookie, sameState } from "@/server/azure-consent";
@@ -32,14 +33,22 @@ export async function GET(request: NextRequest) {
   const supabase = await createClient();
   const user = await getAuthenticatedUser(supabase);
   if (!user || user.id !== saved.userId) return to("/login?next=/app/connections");
-  // The secret-key calls below act for this user: require the same aal2 session that RLS
-  // requires for the organization's data (the transaction is lost; the user starts again).
-  if (!(await hasAal2(supabase))) return to(mfaPath("/app/connections/new"));
+  // The secret-key calls below act for this user: confirm with the database that the session
+  // is still live and aal2 (A06-001; a token alone may outlive a sign-out). Every secret-key
+  // call below re-checks this session atomically, and only the session that started the
+  // transaction can continue it.
+  const live = await getLiveSession(supabase);
+  if (!live) return to("/login?next=/app/connections");
+  if (live.aal !== "aal2") return to(mfaPath("/app/connections/new"));
 
   const admin = createAdminClient();
   const stateHash = sha256Hex(saved.state);
   const { data: tx } = await admin
-    .rpc("azure_consent_lookup", { p_state_hash: stateHash, p_actor: user.id })
+    .rpc("azure_consent_lookup", {
+      p_state_hash: stateHash,
+      p_actor: user.id,
+      p_session_id: live.sessionId,
+    })
     .maybeSingle();
   if (!tx || tx.phase !== "consent" || !tx.tenant_id)
     return to("/app/connections/new?consent=invalid");
@@ -85,6 +94,7 @@ export async function GET(request: NextRequest) {
         : access.ok
           ? "Consent granted. Assign the CloudLedger application the Reader role on the subscriptions to monitor, then select Sync now."
           : access.message) as string,
+      p_session_id: live.sessionId,
     })
     .maybeSingle();
   if (error || !bound) {

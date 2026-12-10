@@ -133,6 +133,26 @@ export async function signInAal1(user: { email: string }): Promise<Db> {
  * TOTP authenticator and verifies it; `{ mfa: false }` keeps a password-only (aal1) session.
  * The user has accepted the current Terms unless `{ terms: false }`.
  */
+/** The Auth session id inside a client's current access token. */
+export async function sessionIdOf(client: Db): Promise<string> {
+  const { data } = await client.auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new Error("no session");
+  const claims = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString());
+  return claims.session_id as string;
+}
+
+const sessions = new Map<string, string>();
+/**
+ * The session a test user signed in with (`createTestUser`). The consent steps that run with the
+ * secret key are bound to the user's live session, as the routes pass it (A06-001).
+ */
+export function sessionOf(userId: string): string {
+  const id = sessions.get(userId);
+  if (!id) throw new Error(`no recorded session for ${userId}`);
+  return id;
+}
+
 export async function createTestUser(
   label: string,
   opts: { mfa?: boolean; terms?: boolean } = {},
@@ -159,6 +179,7 @@ export async function createTestUser(
     if (termsError) throw termsError;
   }
   const totp = opts.mfa === false ? null : await enrollTotp(client);
+  sessions.set(data.user.id, await sessionIdOf(client));
   return { id: data.user.id, email, client, totp };
 }
 
@@ -358,6 +379,7 @@ export async function consentTransaction(
   const begun = await db.rpc("azure_consent_begin", {
     p_connection_id: connectionId,
     p_actor: actor,
+    p_session_id: sessionOf(actor),
     p_state_hash: sha256(signInState),
     p_nonce_hash: sha256(nonce),
   });
@@ -367,6 +389,7 @@ export async function consentTransaction(
   const res = await db.rpc("azure_consent_verified", {
     p_state_hash: sha256(signInState),
     p_actor: actor,
+    p_session_id: sessionOf(actor),
     p_tenant_id: verified.tenantId,
     p_subject: verified.subject ?? randomUUID(),
     p_subscription_ids: verified.subscriptions,

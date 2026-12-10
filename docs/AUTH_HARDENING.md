@@ -175,7 +175,9 @@ injects a script and an `onerror` handler into a served page and asserts that ne
 **Cookies.** `@supabase/ssr` session cookies are `Path=/`, `SameSite=Lax` and `Secure` whenever
 `NEXT_PUBLIC_APP_URL` is HTTPS (`src/lib/supabase/cookies.ts`). They are not `HttpOnly` by the
 library's design (the browser client reads the session); CSP is the mitigation against
-script access. Access tokens expire after 1 hour; refresh tokens rotate (reuse interval 10 s).
+script access. Access tokens expire after 1 hour, and refresh tokens rotate (reuse interval 10 s).
+Do not rely on reuse detection ending the whole session: locally, reuse of an older token was
+refused but the current descendant kept working (A06-002, OD-08; see MFA_AND_SESSIONS.md).
 
 **CSRF.** Reviewed; no change needed. `SameSite=Lax` keeps the session cookie off cross-site
 POSTs; Next.js Server Actions compare `Origin` with the host; the one state-changing API route
@@ -188,7 +190,9 @@ forms from posting elsewhere. Supabase's own endpoints use bearer tokens, not co
 
 - **Time-box 7 days, inactivity 12 hours** (`[auth.sessions]`): Supabase Auth refuses to
   refresh older sessions, so a session ends at most one access-token lifetime (1 h) after
-  either limit. Hosted: Pro plan.
+  either limit. Hosted: Pro plan. On every plan the database also refuses data to sessions
+  older than 7 days (`private.session_max_age()`, OD-07). On Free, Auth still refreshes them.
+- **Email change** ends the data access of every earlier session (OD-13; MFA_AND_SESSIONS.md).
 - **Sign out one session** (Settings → Security → Sessions → "Sign out" on a row):
   `public.revoke_my_session(id)` deletes only a session of the caller's own (never the current
   one, which uses the normal sign-out), requires `aal2` where MFA applies, and records
@@ -219,14 +223,14 @@ before any hook runs. Alerting on these logs (log drains, Pro plan) is an operat
 
 ## Plan dependencies (hosted Supabase)
 
-| Feature                                                  | Free | Needed plan  | Without it                                                                     |
-| -------------------------------------------------------- | ---- | ------------ | ------------------------------------------------------------------------------ |
-| CAPTCHA (Turnstile)                                      | ✓    | —            | —                                                                              |
-| Auth rate limits, `max_frequency`, password requirements | ✓    | —            | —                                                                              |
-| Leaked password protection (HaveIBeenPwned)              | ✗    | Pro          | Password rules only                                                            |
-| Session time-box and inactivity timeout                  | ✗    | Pro          | Sessions last until sign-out; "Sign out" per session and everywhere still work |
-| Password and MFA Verification Attempt hooks              | ✗    | Team         | No per-account pause; CAPTCHA and per-IP limits still apply                    |
-| Log drains for alerting                                  | ✗    | Pro (add-on) | Logs viewable in the dashboard only                                            |
+| Feature                                                  | Free | Needed plan  | Without it                                                                                                                                                                    |
+| -------------------------------------------------------- | ---- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CAPTCHA (Turnstile)                                      | ✓    | —            | —                                                                                                                                                                             |
+| Auth rate limits, `max_frequency`, password requirements | ✓    | —            | —                                                                                                                                                                             |
+| Leaked password protection (HaveIBeenPwned)              | ✗    | Pro          | Password rules only                                                                                                                                                           |
+| Session time-box and inactivity timeout                  | ✗    | Pro          | The database refuses data to sessions older than 7 days (OD-07), but there is no inactivity timeout. Auth refresh continues. "Sign out" per session and everywhere still work |
+| Password and MFA Verification Attempt hooks              | ✗    | Team         | No per-account pause; CAPTCHA and per-IP limits still apply                                                                                                                   |
+| Log drains for alerting                                  | ✗    | Pro (add-on) | Logs viewable in the dashboard only                                                                                                                                           |
 
 Plans and prices change; check [supabase.com/pricing](https://supabase.com/pricing) before
 deciding. Everything is enabled in the local stack and CI.

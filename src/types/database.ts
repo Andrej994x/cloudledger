@@ -886,15 +886,15 @@ isOneToOne: false
 { Args: Record<PropertyKey, never>; Returns: Json
                            },
 "azure_consent_begin":
-{ Args: { "p_actor": string,"p_connection_id": string,"p_nonce_hash": string,"p_state_hash": string }; Returns: undefined
+{ Args: { "p_actor": string,"p_connection_id": string,"p_nonce_hash": string,"p_session_id": string,"p_state_hash": string }; Returns: undefined
                            },
 "azure_consent_lookup":
-{ Args: { "p_actor": string,"p_state_hash": string }; Returns: {
+{ Args: { "p_actor": string,"p_session_id": string,"p_state_hash": string }; Returns: {
               "connection_id": string,"nonce_hash": string,"phase": string,"tenant_id": string
             }[]
                            },
 "azure_consent_verified":
-{ Args: { "p_actor": string,"p_next_state_hash": string,"p_state_hash": string,"p_subject": string,"p_subscription_ids": (string)[],"p_tenant_id": string }; Returns: undefined
+{ Args: { "p_actor": string,"p_next_state_hash": string,"p_session_id": string,"p_state_hash": string,"p_subject": string,"p_subscription_ids": (string)[],"p_tenant_id": string }; Returns: undefined
                            },
 "can_create_connection":
 { Args: { "p_client": string }; Returns: boolean
@@ -947,7 +947,7 @@ isOneToOne: false
         isSetofReturn: true
       } },
 "complete_consent_connection":
-{ Args: { "p_actor": string,"p_state_hash": string,"p_status_message": string,"p_subscription_ids": (string)[] }; Returns: {
+{ Args: { "p_actor": string,"p_session_id": string,"p_state_hash": string,"p_status_message": string,"p_subscription_ids": (string)[] }; Returns: {
               "connection_id": string,"tenant_id": string
             }[]
                            },
@@ -970,6 +970,11 @@ isOneToOne: false
                            },
 "current_permissions":
 { Args: { "p_org": string }; Returns: (string)[]
+                           },
+"current_session":
+{ Args: Record<PropertyKey, never>; Returns: {
+              "aal": string,"session_id": string
+            }[]
                            },
 "delete_own_account":
 { Args: { "p_confirm_email": string }; Returns: undefined
@@ -1023,6 +1028,9 @@ isOneToOne: false
                            },
 "request_sync":
 { Args: { "p_connection_id": string,"p_kind"?: string }; Returns: string
+                           },
+"reset_demo_workspace":
+{ Args: { "p_org": string }; Returns: undefined
                            },
 "resource_cost_breakdown":
 { Args: { "p_client": string,"p_from": string,"p_org": string,"p_to": string }; Returns: {

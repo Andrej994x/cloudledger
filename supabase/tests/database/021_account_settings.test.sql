@@ -24,8 +24,8 @@ insert into auth.identities (provider_id, user_id, identity_data, provider) valu
   ('google-a6', '00000000-0000-4000-8000-0000000021a6', '{"sub":"google-a6"}', 'google');
 -- One Auth session per user (id ...21eN for user ...21aN): the avatar policies require the
 -- token's session to exist (migration 20261211000200, test 022).
-insert into auth.sessions (id, user_id, aal)
-  select replace(u.id::text, '-0000000021a', '-0000000021e')::uuid, u.id, 'aal2'
+insert into auth.sessions (id, user_id, aal, created_at)
+  select replace(u.id::text, '-0000000021a', '-0000000021e')::uuid, u.id, 'aal2', now() - interval '1 minute'
     from auth.users u where u.id::text like '00000000-0000-4000-8000-0000000021a_';
 insert into public.organizations (id, name) values
   ('00000000-0000-4000-8000-0000000021c1', 'Solo Org'),
