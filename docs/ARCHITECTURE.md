@@ -79,7 +79,7 @@ client bundle fails the build. An ESLint rule additionally forbids shared UI com
   and export that uses them says it is partial and a CSV is named `…-partial` (F-402).
 - **Writes**: either PostgREST under RLS (budgets, findings, recommendations, clients,
   projects, …) or a Server Action when the write needs server-only material (cloud
-  credentials, invitation emails, demo-workspace seeding). Server Actions re-check the user's
+  credentials, invitation emails, demo-workspace seeding, profile pictures). Server Actions re-check the user's
   permission through the database (`can_manage_connection`, `has_permission`) before using the
   admin client.
 - **Assurance level** (Phase 4): every request carries the session's `aal` and `amr` in the

@@ -25,7 +25,8 @@ Ground rules that every change must respect:
 2. **Tenant isolation is enforced in the database.** Every public table has RLS and explicit
    grants (`supabase/migrations`). Application code uses the user-scoped Supabase client;
    the secret-key client (`src/lib/supabase/admin.ts`) is reserved for the worker,
-   credential storage and demo seeding, and every call site re-validates scope.
+   credential storage, demo seeding and storing re-encoded profile pictures, and every call
+   site re-validates scope (see the call-site table in `docs/SECURITY.md`).
 3. **Credentials** are AES-256-GCM encrypted (`src/lib/encryption`) and stored only in
    `private.cloud_credentials`. Never log, return or persist plaintext secrets.
 4. **Demo isolation.** The public `/demo` runs entirely in the browser on deterministic

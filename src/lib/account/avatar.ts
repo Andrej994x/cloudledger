@@ -1,8 +1,10 @@
 /**
  * Profile pictures. Files live in the private `avatars` Storage bucket under the owner's
- * folder (`<user id>/avatar-<random>.<ext>`); Storage RLS lets each user read, add and remove
- * only their own folder, and `profiles.avatar_path` may only point into it (see migration
- * 20261211000100_account_settings.sql). Pictures are shown through short-lived signed URLs.
+ * folder (`<user id>/avatar-<random>.<ext>`); Storage RLS lets each user read and remove only
+ * their own folder, and `profiles.avatar_path` may only point into it (see migration
+ * 20261211000100_account_settings.sql). Only the server stores pictures, after validating and
+ * re-encoding them (R4, migration 20261217000100_avatar_server_uploads.sql). Pictures are shown
+ * through short-lived signed URLs.
  */
 
 export const AVATAR_BUCKET = "avatars";
@@ -19,6 +21,11 @@ export type AvatarType = keyof typeof AVATAR_TYPES;
 export const AVATAR_INPUT_MAX_BYTES = 5 * 1024 * 1024;
 /** Largest stored file; equals the bucket's `file_size_limit`. */
 export const AVATAR_MAX_BYTES = 2 * 1024 * 1024;
+/**
+ * Largest prepared picture the server accepts. The browser sends a 256-pixel image, far below
+ * this; the limit keeps the request under the Server Action body limit (1 MB).
+ */
+export const AVATAR_UPLOAD_MAX_BYTES = 768 * 1024;
 /** Stored pictures are square, this many pixels per side. */
 export const AVATAR_SIZE = 256;
 /** Lifetime of a signed URL for showing a picture. */

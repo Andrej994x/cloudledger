@@ -97,12 +97,11 @@ describe("tokens of ended sessions", () => {
     expect(rest.error?.code).toBe("session_ended");
     const rpc = await old.rpc("account_auth_methods");
     expect(rpc.error?.code).toBe("session_ended");
-    const upload = await old.storage
-      .from("avatars")
-      .upload(`${user.id}/avatar-${randomUUID().replaceAll("-", "")}.png`, PNG, {
-        contentType: "image/png",
-      });
-    expect(upload.error).not.toBeNull();
+    // A picture in the deleted user's folder (an orphan for the sweep) is not readable.
+    const path = `${user.id}/avatar-${randomUUID().replaceAll("-", "")}.png`;
+    await admin().storage.from("avatars").upload(path, PNG, { contentType: "image/png" });
+    expect((await old.storage.from("avatars").download(path)).data).toBeNull();
+    await admin().storage.from("avatars").remove([path]);
   });
 
   it("are refused after signing out everywhere, while other sessions keep working", async () => {

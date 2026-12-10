@@ -4,6 +4,7 @@ import type { Database } from "@/types/database";
 import { totpCode } from "../support/totp";
 import {
   addMember,
+  admin,
   createOrg,
   createTestUser,
   enrollTotp,
@@ -138,19 +139,18 @@ describe("every role needs aal2 for an organization with real data", () => {
     expect(byViewer.data).toEqual([]);
   });
 
-  it("profile pictures cannot be uploaded at aal1 (Storage policies)", async () => {
+  it("profile pictures cannot be read or deleted at aal1 (Storage policies)", async () => {
     const aal1 = await signInAal1(owner);
     const path = `${owner.id}/avatar-aal1test0.png`;
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    const denied = await aal1.storage
-      .from("avatars")
-      .upload(path, png, { contentType: "image/png" });
-    expect(denied.error).not.toBeNull();
-    const allowed = await owner.client.storage
-      .from("avatars")
-      .upload(path, png, { contentType: "image/png" });
-    expect(allowed.error).toBeNull();
-    await owner.client.storage.from("avatars").remove([path]);
+    // Stored by the server (R4: users have no upload permission at any level).
+    expect(
+      (await admin().storage.from("avatars").upload(path, png, { contentType: "image/png" })).error,
+    ).toBeNull();
+    expect((await aal1.storage.from("avatars").download(path)).data).toBeNull();
+    await aal1.storage.from("avatars").remove([path]);
+    expect((await owner.client.storage.from("avatars").download(path)).data).not.toBeNull();
+    expect((await owner.client.storage.from("avatars").remove([path])).error).toBeNull();
   });
 
   it("account-level data (sessions, activity, deletion check) needs aal2", async () => {

@@ -39,12 +39,12 @@ async function expectRefused(user: TestUser, token: string, label: string) {
   expect(rest.error?.code, `${label}: table`).toBe("session_ended");
   const rpc = await old.rpc("current_session");
   expect(rpc.error?.code, `${label}: rpc`).toBe("session_ended");
-  const upload = await old.storage
-    .from("avatars")
-    .upload(`${user.id}/avatar-${randomUUID().replaceAll("-", "")}.png`, PNG, {
-      contentType: "image/png",
-    });
-  expect(upload.error, `${label}: storage`).not.toBeNull();
+  // Storage: a picture in the user's own folder (stored by the server since R4) is not readable.
+  const path = `${user.id}/avatar-${randomUUID().replaceAll("-", "")}.png`;
+  await admin().storage.from("avatars").upload(path, PNG, { contentType: "image/png" });
+  const read = await old.storage.from("avatars").download(path);
+  expect(read.data, `${label}: storage`).toBeNull();
+  await admin().storage.from("avatars").remove([path]);
 }
 
 /** The refresh token fails, or the refreshed token is refused as well. */

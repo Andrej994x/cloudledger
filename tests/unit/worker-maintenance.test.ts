@@ -3,12 +3,19 @@ import { runMaintenance } from "@/lib/sync/worker";
 
 /**
  * F-22: maintenance steps are independent, and organizations that apply_retention could not
- * process are reported instead of silently ignored.
+ * process are reported instead of silently ignored. R4 (OD-10): orphaned profile pictures are
+ * removed on every run.
  */
 
 type Rpc = (name: string) => Promise<{ data: unknown; error: { message: string } | null }>;
+const storageRemove = vi.fn(async (_paths: string[]) => ({ data: [], error: null }));
 const fakeDb = (rpc: Rpc) =>
-  ({ rpc: vi.fn(rpc) }) as unknown as Parameters<typeof runMaintenance>[0];
+  ({
+    rpc: vi.fn(async (name: string) =>
+      name === "avatar_orphans" ? { data: [], error: null } : rpc(name),
+    ),
+    storage: { from: () => ({ remove: storageRemove }) },
+  }) as unknown as Parameters<typeof runMaintenance>[0];
 
 describe("runMaintenance", () => {
   it("reports organizations skipped by retention", async () => {
@@ -34,7 +41,12 @@ describe("runMaintenance", () => {
     await runMaintenance(db, log);
     expect(
       (db as unknown as { rpc: { mock: { calls: string[][] } } }).rpc.mock.calls.map((c) => c[0]),
-    ).toEqual(["recover_stale_sync_jobs", "enqueue_scheduled_syncs", "apply_retention"]);
+    ).toEqual([
+      "recover_stale_sync_jobs",
+      "enqueue_scheduled_syncs",
+      "apply_retention",
+      "avatar_orphans",
+    ]);
     expect(log).toHaveBeenCalledWith("enqueue_scheduled_syncs failed (unknown)");
     expect(log).toHaveBeenCalledTimes(1);
   });
@@ -51,5 +63,33 @@ describe("runMaintenance", () => {
     const text = log.mock.calls.flat().join(" ");
     expect(text).not.toContain("TEST_ONLY_CANARY");
     expect(text).toContain("apply_retention failed (XX000)");
+  });
+
+  it("removes orphaned profile pictures past the upload grace period (OD-10)", async () => {
+    const log = vi.fn();
+    let orphans = ["u/avatar-a.webp", "u/avatar-b.webp"];
+    storageRemove.mockImplementation(async (paths: string[]) => {
+      orphans = orphans.filter((p) => !paths.includes(p));
+      return { data: [], error: null };
+    });
+    const rpc = vi.fn(async (name: string, args?: unknown) =>
+      name === "avatar_orphans"
+        ? { data: orphans.map((n) => ({ name: n })), error: null }
+        : {
+            data: name === "apply_retention" ? { failed_organizations: [] } : 0,
+            error: null,
+            args,
+          },
+    );
+    await runMaintenance(
+      {
+        rpc,
+        storage: { from: () => ({ remove: storageRemove }) },
+      } as unknown as Parameters<typeof runMaintenance>[0],
+      log,
+    );
+    expect(rpc).toHaveBeenCalledWith("avatar_orphans", { p_grace_seconds: 900 });
+    expect(storageRemove).toHaveBeenCalledWith(["u/avatar-a.webp", "u/avatar-b.webp"]);
+    expect(log).toHaveBeenCalledWith("removed 2 orphaned profile picture(s)");
   });
 });

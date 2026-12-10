@@ -3,6 +3,7 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { AVATAR_BUCKET } from "@/lib/account/avatar";
+import { removeAllAvatars } from "@/lib/account/avatar-cleanup";
 import { isRecentlyAuthenticated } from "@/lib/account/reauth";
 import { createClient } from "@/lib/supabase/server";
 import { getMfaStatus, hasRecentMfa, isStepUpError, STEP_UP_RESULT } from "@/server/mfa";
@@ -69,13 +70,10 @@ export async function deleteAccount(confirmEmail: unknown): Promise<AccountActio
       error: `You are the only owner of ${blocking.map((o) => o.name).join(", ")}. Make another member an owner first.`,
     };
 
-  const avatars = supabase.storage.from(AVATAR_BUCKET);
-  const { data: files, error: listError } = await avatars.list(user.id, { limit: 100 });
-  if (listError) return { code: "failed", error: FAILED };
-  if (files.length > 0) {
-    const { error: removeError } = await avatars.remove(files.map((f) => `${user.id}/${f.name}`));
-    if (removeError) return { code: "failed", error: FAILED };
-  }
+  // Every picture is removed first, page by page (A04-002); the database refuses the
+  // deletion while any remains, so a failure here is reported and can simply be retried.
+  if (!(await removeAllAvatars(supabase.storage.from(AVATAR_BUCKET), user.id)))
+    return { code: "failed", error: FAILED };
 
   const { error } = await supabase.rpc("delete_own_account", { p_confirm_email: confirmEmail });
   if (error) {

@@ -72,7 +72,7 @@ describe("profile picture", () => {
     choose(file);
     await waitFor(() => expect(saveAvatar).toHaveBeenCalledOnce());
     expect(prepareAvatar).toHaveBeenCalledWith(file);
-    expect(saveAvatar.mock.calls[0]!.slice(1)).toEqual([USER, blob, null]);
+    expect(saveAvatar).toHaveBeenCalledWith(blob);
   });
 
   it("replaces an existing picture and shows why a file was refused", async () => {
@@ -91,7 +91,7 @@ describe("profile picture", () => {
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove picture" }));
     await waitFor(() => expect(removeAvatar).toHaveBeenCalledOnce());
-    expect(removeAvatar.mock.calls[0]!.slice(1)).toEqual([USER, PATH]);
+    expect(removeAvatar).toHaveBeenCalledWith();
   });
 
   it("shows the stored picture through a signed URL", async () => {

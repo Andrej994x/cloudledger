@@ -885,6 +885,11 @@ isOneToOne: false
 "apply_retention":
 { Args: Record<PropertyKey, never>; Returns: Json
                            },
+"avatar_orphans":
+{ Args: { "p_grace_seconds": number,"p_limit"?: number }; Returns: {
+              "name": string
+            }[]
+                           },
 "azure_consent_begin":
 { Args: { "p_actor": string,"p_connection_id": string,"p_nonce_hash": string,"p_session_id": string,"p_state_hash": string }; Returns: undefined
                            },
