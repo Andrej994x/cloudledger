@@ -90,8 +90,9 @@ do yet, so nothing is mistaken for a feature.
   It relies on Supabase Auth's automatic identity linking, and is covered only at the database
   level (pgTAP 019) and by the provider's documented behaviour. Everything else was verified
   end to end locally. See [GOOGLE_SIGN_IN.md](./GOOGLE_SIGN_IN.md#verification-status).
-- **Terms of Service and Privacy Policy are drafts** pending legal approval; consent is recorded
-  but existing users are not asked to re-accept a new version. See [LEGAL_REVIEW.md](./LEGAL_REVIEW.md).
+- **Terms of Service and Privacy Policy are drafts** pending legal approval. Acceptance of the
+  current version is recorded and required before product access, including for existing users
+  after a version change. See [LEGAL_REVIEW.md](./LEGAL_REVIEW.md).
 - Emailed one-time links can be consumed by link scanners that open them first
   ([EMAIL.md](./EMAIL.md#known-limitations)).
 - No external penetration test or certification.

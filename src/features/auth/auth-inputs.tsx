@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { callbackUrl } from "@/features/auth/oauth";
 import { googleLoginEnabled } from "@/lib/env/public";
-import { PRIVACY_PATH, TERMS_PATH, TERMS_VERSION } from "@/lib/legal";
+import { PRIVACY_PATH, TERMS_PATH } from "@/lib/legal";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 
@@ -128,8 +128,8 @@ export function GoogleButton({ next }: { next: string }) {
     const { error: e } = await createClient().auth.signInWithOAuth({
       provider: "google",
       options: {
-        // Continuing accepts the Terms (notice below); the callback records this version.
-        redirectTo: callbackUrl(next, "oauth", { terms: TERMS_VERSION }),
+        // Terms are accepted on /accept-terms after sign-in, never from this URL (OD-03).
+        redirectTo: callbackUrl(next, "oauth"),
         // Let people with several Google accounts choose; no offline access is requested.
         queryParams: { prompt: "select_account" },
       },
@@ -160,9 +160,9 @@ export function GoogleButton({ next }: { next: string }) {
         </p>
       )}
       <p className="text-center text-xs leading-relaxed text-muted-foreground">
-        By continuing with Google, you agree to the{" "}
+        New to CloudLedger? You will be asked to accept the{" "}
         <LegalLink href={TERMS_PATH}>Terms of Service</LegalLink> and{" "}
-        <LegalLink href={PRIVACY_PATH}>Privacy Policy</LegalLink>.
+        <LegalLink href={PRIVACY_PATH}>Privacy Policy</LegalLink> before you continue.
       </p>
     </>
   );

@@ -33,7 +33,7 @@ beforeEach(() => {
   getAuthenticatedUser.mockReset().mockResolvedValue({ id: "u1", email: "ana@example.com" });
   getAuthenticatorAssuranceLevel.mockReset();
   aal("aal1", "aal1");
-  // A recovery link's session: Supabase Auth records it as `otp`.
+  // A session from an emailed code or token-hash link (`otp`).
   amr("otp");
 });
 

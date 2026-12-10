@@ -11,6 +11,10 @@ insert into auth.users (id, email, encrypted_password, email_confirmed_at, raw_u
   ('00000000-0000-4000-8000-0000000024a1', 'harden-owner@example.test', 'x', now(), '{}'),
   ('00000000-0000-4000-8000-0000000024a2', 'harden-other@example.test', 'x', now(), '{}'),
   ('00000000-0000-4000-8000-0000000024a3', 'harden-mfa@example.test', 'x', now(), '{}');
+-- Synthetic users accepted the current Terms (R2: organization data and joining need it).
+insert into private.terms_acceptances (user_id, version, method)
+select id, private.current_terms_version(), 'terms_screen' from auth.users
+on conflict (user_id) do update set version = excluded.version;
 insert into auth.sessions (id, user_id, aal) values
   ('00000000-0000-4000-8000-0000000024e1', '00000000-0000-4000-8000-0000000024a1', 'aal1'),
   ('00000000-0000-4000-8000-0000000024e2', '00000000-0000-4000-8000-0000000024a1', 'aal1'),

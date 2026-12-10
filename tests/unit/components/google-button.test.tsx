@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * "Continue with Google": inactive (Soon) until the deployment enables it; when enabled it
  * starts Supabase's PKCE OAuth flow with a callback that keeps `next`, shows progress,
  * recovers from errors and from the Back button. Microsoft sign-in stays hidden. The callback
- * carries the Terms version shown in the "By continuing with Google" notice.
+ * carries no Terms version: Terms are accepted on /accept-terms after sign-in (OD-03).
  */
 const flags = { google: false };
 const signInWithOAuth = vi.fn();
@@ -63,8 +63,7 @@ describe("Google button — configured", () => {
     expect(signInWithOAuth).toHaveBeenCalledExactlyOnceWith({
       provider: "google",
       options: {
-        redirectTo:
-          "http://localhost:3000/auth/callback?next=%2Finvite%2Fabc&flow=oauth&terms=2026-12-09",
+        redirectTo: "http://localhost:3000/auth/callback?next=%2Finvite%2Fabc&flow=oauth",
         queryParams: { prompt: "select_account" },
       },
     });
@@ -116,13 +115,13 @@ describe("sign-in and sign-up pages", () => {
     render(<SignupForm />);
     fireEvent.click(googleButton());
     expect(signInWithOAuth.mock.calls[0]![0].options.redirectTo).toBe(
-      "http://localhost:3000/auth/callback?next=%2Finvite%2Fxyz&flow=oauth&terms=2026-12-09",
+      "http://localhost:3000/auth/callback?next=%2Finvite%2Fxyz&flow=oauth",
     );
   });
 
   it("shows the Terms notice with links next to an enabled Google button", () => {
     render(<GoogleButton next="/app" />);
-    expect(screen.getByText(/By continuing with Google, you agree to the/)).toBeInTheDocument();
+    expect(screen.getByText(/You will be asked to accept the/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Terms of Service/ })).toHaveAttribute(
       "href",
       "/terms",

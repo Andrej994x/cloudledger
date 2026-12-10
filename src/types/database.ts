@@ -867,7 +867,7 @@ isOneToOne: false
             }[]
                            },
 "accept_terms":
-{ Args: { "p_method": string,"p_version": string }; Returns: undefined
+{ Args: { "p_version": string }; Returns: undefined
                            },
 "account_auth_methods":
 { Args: Record<PropertyKey, never>; Returns: {
@@ -1062,6 +1062,11 @@ isOneToOne: false
                            },
 "sync_stage_rows":
 { Args: { "p_job_id": string,"p_kind": string,"p_rows": Json }; Returns: number
+                           },
+"terms_status":
+{ Args: Record<PropertyKey, never>; Returns: {
+              "accepted": boolean,"current_version": string
+            }[]
                            }
           }
           Enums: {

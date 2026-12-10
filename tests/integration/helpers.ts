@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createHash, randomUUID } from "node:crypto";
 import postgres from "postgres";
+import { TERMS_VERSION } from "@/lib/legal";
 import type { Database } from "@/types/database";
 import { captcha } from "../support/captcha";
 import { totpCode } from "../support/totp";
@@ -130,10 +131,11 @@ export async function signInAal1(user: { email: string }): Promise<Db> {
  * A confirmed user signed in with the password. Members of organizations with real data must
  * use two-step verification (migration 20261212000100), so by default the user also sets up a
  * TOTP authenticator and verifies it; `{ mfa: false }` keeps a password-only (aal1) session.
+ * The user has accepted the current Terms unless `{ terms: false }`.
  */
 export async function createTestUser(
   label: string,
-  opts: { mfa?: boolean } = {},
+  opts: { mfa?: boolean; terms?: boolean } = {},
 ): Promise<TestUser> {
   const email = `${label}-${randomUUID().slice(0, 8)}@cloudledger.test`;
   const { data, error } = await admin().auth.admin.createUser({
@@ -150,6 +152,12 @@ export async function createTestUser(
     options: captcha,
   });
   if (signInError) throw signInError;
+  // The synthetic user accepts the current Terms through the acceptance RPC, as on
+  // /accept-terms; `{ terms: false }` leaves a user who has not accepted them (OD-03).
+  if (opts.terms !== false) {
+    const { error: termsError } = await client.rpc("accept_terms", { p_version: TERMS_VERSION });
+    if (termsError) throw termsError;
+  }
   const totp = opts.mfa === false ? null : await enrollTotp(client);
   return { id: data.user.id, email, client, totp };
 }

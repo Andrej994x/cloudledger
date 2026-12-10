@@ -48,6 +48,10 @@ select ok(not has_function_privilege('anon', 'private.valid_org_settings(jsonb)'
 
 -- Behaviour that depends on the grants is unchanged.
 insert into auth.users (id, email) values ('00000000-0000-4000-8000-0000000018f1', 'pfg-owner@example.test');
+-- Synthetic users accepted the current Terms (R2: organization data and joining need it).
+insert into private.terms_acceptances (user_id, version, method)
+select id, private.current_terms_version(), 'terms_screen' from auth.users
+on conflict (user_id) do update set version = excluded.version;
 insert into public.organizations (id, name) values ('00000000-0000-4000-8000-0000000018a1', 'Private grants');
 insert into public.organization_members (organization_id, user_id, role)
   values ('00000000-0000-4000-8000-0000000018a1', '00000000-0000-4000-8000-0000000018f1', 'owner');

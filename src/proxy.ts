@@ -25,6 +25,7 @@ function needsSession(pathname: string): boolean {
     pathname === "/mfa" ||
     AUTH_PAGES.includes(pathname) ||
     pathname === "/reset-password" ||
+    pathname === "/accept-terms" ||
     pathname.startsWith("/auth/") ||
     pathname.startsWith("/invite/")
   );

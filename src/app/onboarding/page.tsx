@@ -5,6 +5,7 @@ import { AuthCard } from "@/components/layout/auth-card";
 import { OnboardingChoices } from "@/features/onboarding/onboarding-choices";
 import { isSessionEnded, SESSION_ENDED_PATH } from "@/lib/supabase/session-ended";
 import { getMfaStatus, mfaPath, needsMfa } from "@/server/mfa";
+import { requireTermsAccepted } from "@/server/terms";
 import { requireUser } from "@/server/workspace";
 
 export const metadata: Metadata = { title: "Get started", robots: { index: false } };
@@ -21,6 +22,8 @@ export default async function OnboardingPage() {
     throw e;
   }
   if (needsMfa(mfa)) redirect(mfaPath("/onboarding"));
+  // No organization can be created before the current Terms are accepted (OD-03).
+  await requireTermsAccepted(supabase, "/onboarding");
   const { data: memberships, error } = await supabase
     .from("organization_members")
     .select("organization_id, organizations!inner(is_demo)")

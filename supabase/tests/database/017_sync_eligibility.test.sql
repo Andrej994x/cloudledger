@@ -7,6 +7,10 @@ select plan(24);
 
 insert into auth.users (id, email) values
   ('00000000-0000-4000-8000-0000000017f1', 'se-owner@example.test');
+-- Synthetic users accepted the current Terms (R2: organization data and joining need it).
+insert into private.terms_acceptances (user_id, version, method)
+select id, private.current_terms_version(), 'terms_screen' from auth.users
+on conflict (user_id) do update set version = excluded.version;
 insert into public.organizations (id, name) values
   ('00000000-0000-4000-8000-0000000017a1', 'Sync eligibility');
 insert into public.organizations (id, name, is_demo) values
