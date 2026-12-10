@@ -78,16 +78,18 @@ select ok(not private.jwt_session_active(), 'a deleted user''s token is refused'
 select throws_ok($$ insert into storage.objects (bucket_id, name, owner_id)
   values ('avatars', '00000000-0000-4000-8000-0000000022a1/avatar-abcdefgh1234.webp',
           '00000000-0000-4000-8000-0000000022a1') $$, '42501', null,
-  'a deleted user cannot upload a picture with an old token');
+  'a deleted user cannot upload a picture with an old token (no user can since R4)');
 reset role;
 insert into auth.sessions (id, user_id, created_at) values
   ('00000000-0000-4000-8000-0000000022e4', '00000000-0000-4000-8000-0000000022a2', now() - interval '1 minute');
 set local role authenticated;
 select pg_temp.claims('00000000-0000-4000-8000-0000000022a2', '00000000-0000-4000-8000-0000000022e4');
-select lives_ok($$ insert into storage.objects (bucket_id, name, owner_id)
-  values ('avatars', '00000000-0000-4000-8000-0000000022a2/avatar-abcdefgh1234.webp',
-          '00000000-0000-4000-8000-0000000022a2') $$,
-  'an active session still uploads its own picture');
+reset role;
+insert into storage.objects (bucket_id, name, owner_id)
+  values ('avatars', '00000000-0000-4000-8000-0000000022a2/avatar-abcdefgh1234.webp', null);
+set local role authenticated;
+select pg_temp.claims('00000000-0000-4000-8000-0000000022a2', '00000000-0000-4000-8000-0000000022e4');
+select ok(private.jwt_session_active(), 'an active session passes the Storage check');
 select is((select count(*)::int from storage.objects where bucket_id = 'avatars'
             and name like '00000000-0000-4000-8000-0000000022a2/%'), 1,
   'and reads it back');

@@ -71,10 +71,10 @@ select is((select count(*)::int from pg_policies where schemaname = 'storage' an
 -- Storage RLS: own folder only ---------------------------------------------------------------
 set local role authenticated;
 select pg_temp.as_user('00000000-0000-4000-8000-0000000021a1');
-select lives_ok($$ insert into storage.objects (bucket_id, name, owner_id)
+select throws_ok($$ insert into storage.objects (bucket_id, name, owner_id)
   values ('avatars', '00000000-0000-4000-8000-0000000021a1/avatar-abcdefgh1234.webp',
           '00000000-0000-4000-8000-0000000021a1') $$,
-  'a user can upload a picture into their own folder');
+  '42501', null, 'users cannot upload pictures, not even into their own folder (R4: the server stores them)');
 select throws_ok($$ insert into storage.objects (bucket_id, name)
   values ('avatars', '00000000-0000-4000-8000-0000000021a2/avatar-abcdefgh1234.webp') $$,
   '42501', null, 'a user cannot upload into another user''s folder');
@@ -84,8 +84,13 @@ select throws_ok($$ insert into storage.objects (bucket_id, name)
 select throws_ok($$ insert into storage.objects (bucket_id, name)
   values ('avatars', '00000000-0000-4000-8000-0000000021a1/nested/avatar-abcdefgh1234.png') $$,
   '42501', null, 'nested folders are refused');
+reset role;
+insert into storage.objects (bucket_id, name, owner_id)
+  values ('avatars', '00000000-0000-4000-8000-0000000021a1/avatar-abcdefgh1234.webp', null);
+set local role authenticated;
+select pg_temp.as_user('00000000-0000-4000-8000-0000000021a1');
 select is((select count(*)::int from storage.objects where bucket_id = 'avatars'), 1,
-  'the owner sees their own picture');
+  'the owner sees their own picture (stored by the server)');
 reset role;
 insert into storage.objects (bucket_id, name, owner_id)
   values ('avatars', '00000000-0000-4000-8000-0000000021a3/avatar-zyxwvuts9876.png',

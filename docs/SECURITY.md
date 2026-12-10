@@ -112,14 +112,15 @@ first confirms that the database still considers the session live. A session tha
 (sign-out, deletion, an email change, the maximum age) cannot finish a privileged step it
 began earlier. The review covered every `createAdminClient()` call (2026-12-10):
 
-| Call site                                                | Session check                                                                                                                                        |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `connectServicePrincipal`, `replaceConnectionSecret`     | `getLiveSession` before any Azure contact; the credential is written by the user-scoped transactional RPC                                            |
-| `startAzureConsent`, consent sign-in and callback routes | `getLiveSession` (aal2); every service-role consent step calls `private.lock_live_session` with the session that started the transaction, row locked |
-| `recordConnectionCheck`                                  | runs only after a user-scoped write succeeded; the database re-checks that the actor may manage the connection                                       |
-| `provisionDemoWorkspace`                                 | `getLiveSession` before seeding; the target is re-validated as a demo organization owned by the caller                                               |
-| `resetDemoWorkspace`                                     | no secret key: `public.reset_demo_workspace` runs as the user and locks the live session                                                             |
-| `loadCredential`, `rotateCredentials`                    | worker and operator only; never reachable from a user request                                                                                        |
+| Call site                                                | Session check                                                                                                                                                                                                      |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `connectServicePrincipal`, `replaceConnectionSecret`     | `getLiveSession` before any Azure contact; the credential is written by the user-scoped transactional RPC                                                                                                          |
+| `startAzureConsent`, consent sign-in and callback routes | `getLiveSession` (aal2); every service-role consent step calls `private.lock_live_session` with the session that started the transaction, row locked                                                               |
+| `recordConnectionCheck`                                  | runs only after a user-scoped write succeeded; the database re-checks that the actor may manage the connection                                                                                                     |
+| `provisionDemoWorkspace`                                 | `getLiveSession` before seeding; the target is re-validated as a demo organization owned by the caller                                                                                                             |
+| `resetDemoWorkspace`                                     | no secret key: `public.reset_demo_workspace` runs as the user and locks the live session                                                                                                                           |
+| `uploadAvatar` (R4)                                      | `getLiveSession` first; the object goes only into the verified user's own folder after server-side re-encoding; the profile is then updated with the user's session, and the object is removed again if that fails |
+| `loadCredential`, `rotateCredentials`                    | worker and operator only; never reachable from a user request                                                                                                                                                      |
 
 Tests: `tests/unit/consent-routes.test.ts`, `tests/unit/credential-actions.test.ts`,
 `tests/integration/consent-binding.test.ts`, `tests/integration/session-termination-r3.test.ts`,

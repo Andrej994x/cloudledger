@@ -86,7 +86,10 @@ describe("sign-in methods (OD-06)", () => {
 
 describe("deleteAccount", () => {
   it("removes pictures, deletes the account, clears cookies and leaves", async () => {
-    list.mockResolvedValue({ data: [{ name: "avatar-0123456789.png" }], error: null });
+    list
+      .mockResolvedValueOnce({ data: [{ name: "avatar-0123456789.png" }], error: null })
+      .mockResolvedValue({ data: [], error: null });
+    remove.mockResolvedValue({ data: [{ name: "avatar-0123456789.png" }], error: null });
     await expect(deleteAccount(" Me@Example.com ")).rejects.toThrow(
       "redirect /login?notice=account_deleted",
     );

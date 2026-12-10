@@ -24,7 +24,8 @@ describe("profile pictures", () => {
     await addMember(org, b, "admin");
     const path = newAvatarPath(a.id, "image/png");
 
-    const up = await a.client.storage.from("avatars").upload(path, png(), {
+    // Only the server stores pictures (R4); it uses the service role.
+    const up = await admin().storage.from("avatars").upload(path, png(), {
       contentType: "image/png",
       upsert: false,
     });
@@ -46,37 +47,28 @@ describe("profile pictures", () => {
     expect((await a.client.storage.from("avatars").download(path)).data).not.toBeNull();
   });
 
-  it("cannot be written into another user's folder, overwritten, or be another type", async () => {
+  it("cannot be written by users at all, in any folder, nor overwritten (R4, A04-001)", async () => {
     const a = await createTestUser("avatar-c");
     const b = await createTestUser("avatar-d");
     const intoOther = await b.client.storage
       .from("avatars")
       .upload(newAvatarPath(a.id, "image/png"), png(), { contentType: "image/png" });
     expect(intoOther.error).not.toBeNull();
+    const intoOwn = await a.client.storage
+      .from("avatars")
+      .upload(newAvatarPath(a.id, "image/png"), png(), { contentType: "image/png" });
+    expect(intoOwn.error).not.toBeNull();
 
     const path = newAvatarPath(a.id, "image/png");
     expect(
-      (await a.client.storage.from("avatars").upload(path, png(), { contentType: "image/png" }))
+      (await admin().storage.from("avatars").upload(path, png(), { contentType: "image/png" }))
         .error,
     ).toBeNull();
     const overwrite = await a.client.storage
       .from("avatars")
       .upload(path, png(), { contentType: "image/png", upsert: true });
     expect(overwrite.error).not.toBeNull();
-
-    const html = await a.client.storage
-      .from("avatars")
-      .upload(newAvatarPath(a.id, "image/png"), new Blob(["<script>"], { type: "text/html" }), {
-        contentType: "text/html",
-      });
-    expect(html.error).not.toBeNull();
-
-    const tooBig = await a.client.storage
-      .from("avatars")
-      .upload(newAvatarPath(a.id, "image/png"), new Blob([new Uint8Array(2 * 1024 * 1024 + 1)]), {
-        contentType: "image/png",
-      });
-    expect(tooBig.error).not.toBeNull();
+    await admin().storage.from("avatars").remove([path]);
   });
 
   it("can only be referenced from the owner's own profile", async () => {
@@ -158,7 +150,7 @@ describe("account deletion", () => {
     const u = await createTestUser("delete-solo");
     const org = await createOrg(u, "Solo Delete Org");
     const path = newAvatarPath(u.id, "image/png");
-    await u.client.storage.from("avatars").upload(path, png(), { contentType: "image/png" });
+    await admin().storage.from("avatars").upload(path, png(), { contentType: "image/png" });
 
     // Pictures first (Storage API), then the account.
     const blocked = await u.client.rpc("delete_own_account", { p_confirm_email: u.email });

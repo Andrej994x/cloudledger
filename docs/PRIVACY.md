@@ -21,6 +21,7 @@ customers must publish their own policy.
 | Organization, membership, role       | Authorization                   | `organizations`, `organization_members`                          |
 | Invitations                          | Joining an organization         | Email and a SHA-256 of the token; 7-day expiry                   |
 | Audit events                         | Accountability                  | `audit_logs` — actor, action, target, time; secrets are stripped |
+| Profile picture (optional)           | Shown to its owner only         | Private Storage bucket `avatars`; re-encoded by the server       |
 
 Session cookies are strictly necessary authentication cookies (`@supabase/ssr`). The Azure
 consent flow sets one short-lived (15 minutes) `HttpOnly` cookie holding a random state value.
@@ -65,6 +66,19 @@ through it (foreign-key cascades). Deleting an organization deletes all of its d
 
 ## Data subject requests
 
-There is no self-service account deletion in V1.0. An operator can delete a user in Supabase
-Auth; memberships cascade, while audit log entries keep the actor's ID and display label for
-accountability.
+Users can delete their own account in Account settings (see [AUTH_FLOWS.md](./AUTH_FLOWS.md)).
+An operator can also delete a user in Supabase Auth. Memberships cascade. Audit log entries keep
+the actor's ID and display label for accountability.
+
+**When deletion is complete (OD-10).** The account, its sessions and identities, and the
+organizations where the user was the only member are deleted at once. Profile pictures are
+removed through the Storage API before that, and the database refuses the deletion while any
+remains. Users cannot store pictures themselves: only the server does, after confirming the live
+session, so no upload link can outlive the account. A picture the server was storing at the
+very moment of deletion is removed by the worker's sweep: every maintenance run deletes any
+picture no profile points at once it is 15 minutes old. Files are therefore gone at the latest
+one maintenance run after that grace period.
+
+**Picture contents (OD-11).** The server checks each picture's signature and decoder, decodes it
+with a pixel limit, crops it to 256 pixels and stores a fresh WebP. Metadata such as camera
+location and anything that is not image data are dropped.

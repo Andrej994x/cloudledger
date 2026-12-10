@@ -80,7 +80,11 @@ do yet, so nothing is mistaken for a feature.
   session younger than 24 hours set a first password or link an identity without a fresh
   sign-in (fixed in Supabase Auth, no hook); CloudLedger asks for a Google confirmation in the
   UI and relies on Supabase Auth's security notification emails as the server-side safeguard. Profile pictures are
-  visible only to their owner (other members see initials). Connecting Google and the Google
+  visible only to their owner (other members see initials). Pictures are served with the type
+  they were stored with; the local Storage service sends no `X-Content-Type-Options: nosniff`
+  header, and the hosted service's headers have not been checked. Pictures stored since R4 are
+  re-encoded WebP, so their type is always true. Pictures uploaded before R4 keep their
+  original bytes until the user replaces them. Connecting Google and the Google
   confirmation before deletion need a real Google account and are not covered by automated
   tests (the callback handling is unit-tested).
 - Microsoft sign-in (Supabase `azure` provider) is wired but has not been tested end to end.

@@ -4,6 +4,8 @@ import { AzureAuthError, clientSecretTokenProvider } from "@/lib/cloud/providers
 import { AzureReadClient, type AzureReader } from "@/lib/cloud/providers/azure/client";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { ArmTransport } from "@/lib/cloud/providers/azure/transport";
+import { AVATAR_BUCKET } from "@/lib/account/avatar";
+import { sweepOrphanAvatars } from "@/lib/account/avatar-cleanup";
 import { loadCredential } from "@/lib/encryption/vault";
 import { safeDbCode, safeErrorName } from "@/lib/errors/safe";
 import { serverEnv } from "@/lib/env/server";
@@ -318,6 +320,25 @@ export class WorkerDbError extends Error {
 }
 
 /** Periodic maintenance; each step is independent and failures are only logged. */
+/** Upload grace period: a picture younger than this may still be about to be referenced. */
+const AVATAR_ORPHAN_GRACE_SECONDS = 15 * 60;
+
+/** Removes picture objects no profile points at (OD-10); retried on every maintenance run. */
+async function sweepAvatars(db: Db, log: (m: string) => void) {
+  const bucket = db.storage.from(AVATAR_BUCKET);
+  const result = await sweepOrphanAvatars({
+    orphans: async () => {
+      const { data, error } = await db.rpc("avatar_orphans", {
+        p_grace_seconds: AVATAR_ORPHAN_GRACE_SECONDS,
+      });
+      return { data: data?.map((r) => r.name) ?? null, error };
+    },
+    remove: async (paths) => ({ error: (await bucket.remove(paths)).error }),
+  });
+  if (result.removed) log(`removed ${result.removed} orphaned profile picture(s)`);
+  if (result.failed) log("profile picture sweep incomplete; retrying on the next run");
+}
+
 export async function runMaintenance(db: Db, log: (m: string) => void = () => {}) {
   const recovered = await db.rpc("recover_stale_sync_jobs", { p_stale_seconds: 600 });
   if (recovered.error) log(`recover_stale_sync_jobs failed (${safeDbCode(recovered.error)})`);
@@ -335,4 +356,7 @@ export async function runMaintenance(db: Db, log: (m: string) => void = () => {}
     if (Array.isArray(failed) && failed.length > 0)
       log(`apply_retention skipped ${failed.length} organization(s): ${failed.join(", ")}`);
   }
+  await sweepAvatars(db, log).catch((e) =>
+    log(`profile picture sweep failed (${safeErrorName(e)})`),
+  );
 }

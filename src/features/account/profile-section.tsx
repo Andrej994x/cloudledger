@@ -24,7 +24,6 @@ import { FormError } from "@/features/auth/form-kit";
 import { AVATAR_TYPES } from "@/lib/account/avatar";
 import { useRepoMutation, useWorkspaceKey } from "@/lib/data/hooks";
 import { useWorkspace } from "@/lib/data/workspace-context";
-import { createClient } from "@/lib/supabase/client";
 import {
   profileFormSchema,
   type ProfileFormInput,
@@ -110,7 +109,7 @@ function AvatarEditor() {
     setBusy("upload");
     try {
       const image = await prepareAvatar(file);
-      await saveAvatar(createClient(), user.id, image, path);
+      await saveAvatar(image);
       await refresh();
       toast.success(path ? "Profile picture replaced" : "Profile picture added");
     } catch (e) {
@@ -129,7 +128,7 @@ function AvatarEditor() {
     setError(null);
     setBusy("remove");
     try {
-      await removeAvatar(createClient(), user.id, path);
+      await removeAvatar();
       await refresh();
       toast.success("Profile picture removed");
     } catch (e) {
