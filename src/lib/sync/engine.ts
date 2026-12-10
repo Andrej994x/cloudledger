@@ -2227,6 +2227,11 @@ class SyncRun {
         this.subscriptions.map((s) => s.external_id),
       );
       advisorReason = graph.reason;
+      // CB-16: what Advisor returned and what was set aside, so a count that differs from the
+      // portal can be reconciled from the job statistics.
+      this.stats.advisor_rows = graph.rows.length;
+      this.stats.advisor_inactive = 0;
+      this.stats.advisor_outside_subscriptions = 0;
       const resourceByKey = new Map(
         this.resources.map((r) => [this.provider.resourceKey(r.externalId), r]),
       );
@@ -2237,12 +2242,16 @@ class SyncRun {
           : undefined;
         const subExt = this.provider.subscriptionOf(a.externalId);
         const sub = subExt ? subs.get(subExt) : undefined;
-        if (!sub) continue;
+        if (!sub) {
+          this.stats.advisor_outside_subscriptions++;
+          continue;
+        }
         const concern = advisorConcern(a);
         const dedupeKey = recommendationKey(concern, r?.externalId ?? sub.external_id);
         // F-185: completed, postponed or dismissed in Advisor → not actionable; never created
         // or reopened from Advisor (security recommendations excepted, see advisorInactive).
         if (advisorInactive(a)) {
+          this.stats.advisor_inactive++;
           advisorInactiveKeys.set(dedupeKey, a.status!);
           evaluatedRules.add(`advisor.${a.category.toLowerCase()}`.slice(0, 120));
           continue;

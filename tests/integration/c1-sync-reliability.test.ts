@@ -15,6 +15,7 @@ import {
   storeFixtureCredential,
 } from "./helpers";
 import {
+  advice,
   currentSubscription,
   rg,
   ScriptedReader,
@@ -555,6 +556,34 @@ describe("C1: Azure synchronization reliability", () => {
           .in("id", [running.data!.id, queued.data!.id])
           .in("status", ["queued", "running"]);
       }
+    });
+  });
+
+  describe("Advisor reconciliation (CB-16)", () => {
+    it("records what Advisor returned and what was set aside", async () => {
+      const c = await connection();
+      c.reader.graph = [vm("vm-a")];
+      const inactive = advice(vm("vm-a"), "postponed");
+      c.reader.advisor = [
+        advice(vm("vm-a"), "open"),
+        { ...inactive, properties: { ...inactive.properties, recommendationStatus: "Postponed" } },
+        advice(vm("vm-a"), "second"),
+      ];
+      const { outcome } = await c.sync();
+      expect(outcome.stats).toMatchObject({
+        advisor_rows: 3,
+        advisor_inactive: 1,
+        advisor_outside_subscriptions: 0,
+      });
+      const titles = (
+        await db
+          .from("recommendations")
+          .select("title")
+          .eq("client_id", c.clientId)
+          .contains("sources", ["advisor"])
+      ).data!.map((r) => r.title);
+      // Two different problems on the same resource stay two recommendations.
+      expect(new Set(titles)).toEqual(new Set(["Advisor open", "Advisor second"]));
     });
   });
 
