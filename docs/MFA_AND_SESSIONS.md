@@ -95,7 +95,10 @@ flowchart TB
 
 - **List:** `public.my_sessions()` reads the caller's rows of `auth.sessions` (created, last
   refresh, assurance level, user agent, IP, `is_current` from the token's `session_id`), at
-  most 50. It needs `aal2` when MFA applies.
+  most 50, most recently active first. It needs `aal2` when MFA applies. Sessions past the
+  7-day maximum age are not listed (the database already refuses them, R7-NEW-4). Sessions
+  past Supabase Auth's inactivity timeout (paid plans) cannot be recognized in the database:
+  they stay listed, unusable, until they expire or are signed out.
 - **Revoke:** one specific session with the row's **Sign out** button
   (`public.revoke_my_session(id)`, Phase 6: own sessions only, never the current one, `aal2`
   where MFA applies, recorded as `session_revoked`), or Supabase Auth's

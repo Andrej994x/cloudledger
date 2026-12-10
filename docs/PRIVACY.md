@@ -74,10 +74,16 @@ An operator can also delete a user in Supabase Auth. What remains afterwards (R6
   reports the user generated, and Supabase Auth sessions, identities and authenticators.
 - **Kept, without the link to the account:** in organizations that remain, the audit log keeps
   each entry's actor label, which is the **email address** the user had when acting
-  (`audit_logs.actor_label`); `actor_id` is cleared. Entries written during the deletion itself
-  (references to the account being cleared) are labelled `deleted account` (R7). Records the user created or was assigned
-  (connections, clients, budgets, findings, recommendations, invitations and their histories)
-  stay with the organization, with the user reference cleared.
+  (`audit_logs.actor_label`); `actor_id` is cleared. Entries written by the deletion itself
+  (leaving each organization, clearing references to the account) are labelled
+  `deleted account`, with no actor (R7). Records the user created or was assigned
+  (connections, clients, budgets, governance policies, findings, recommendations, invitations
+  and their histories) stay with the organization, with the user reference cleared.
+- **Kept as an identifier only:** audit entries about the user as a member (for example
+  `member.created`, `member.deleted`) keep the former account id in `target_id` and
+  `metadata.user_id`, and `invitation.created` entries keep the invited email address in their
+  metadata. The id no longer resolves to any account; whether to strip it is an owner decision
+  (R7 review).
 - **Kept by Supabase Auth:** its own audit log (`auth.audit_log_entries`: sign-ins, sign-outs
   and account changes, with the email address and IP address) is not deleted with the account.
   Locally the entries stay; how long hosted Supabase keeps them depends on the provider and was
