@@ -22,6 +22,7 @@ import {
 import {
   useClientMap,
   useConnections,
+  useRefreshOnSyncFinished,
   useRepoMutation,
   useRepoQuery,
   useSubscriptions,
@@ -32,7 +33,12 @@ import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { formatDate, relativeTime } from "@/lib/domain/format";
 import { ConnectionManagement } from "./connection-management";
 import { CAPABILITIES, type Connection, type Subscription, type SyncJob } from "@/lib/domain/types";
-import { CAPABILITY_LABELS, CAPABILITY_STATE, CONNECTION_CHECK_NOTE } from "./capability-status";
+import {
+  CAPABILITY_COUNT_UNIT,
+  CAPABILITY_LABELS,
+  CAPABILITY_STATE,
+  CONNECTION_CHECK_NOTE,
+} from "./capability-status";
 
 const AUTH_LABEL: Record<Connection["authMethod"], string> = {
   service_principal: "Service principal",
@@ -55,6 +61,7 @@ export function ConnectionsPage() {
         q.state.data?.some((j) => j.status === "queued" || j.status === "running") ? 5_000 : false,
     },
   );
+  useRefreshOnSyncFinished(jobs.data);
   const [selected, setSelected] = useQueryParam("connection");
   const sync = useRepoMutation((r, id: string) => r.requestSync(id), {
     success: "Synchronization queued",
@@ -322,6 +329,8 @@ function ConnectionDetail({
   const subs = useSubscriptions(c.clientId);
   const mine = (subs.data ?? []).filter((s) => s.connectionId === c.id);
   const last = jobs.find((j) => ["succeeded", "partial", "failed"].includes(j.status));
+  // A capability's retry time is shown only while its automatic follow-up is still queued.
+  const retryQueued = jobs.some((j) => j.status === "queued" && j.trigger === "retry");
   return (
     <>
       <SheetHeader>
@@ -338,7 +347,20 @@ function ConnectionDetail({
           />
           <Detail label="Application (client) ID" value={c.applicationId ?? "—"} mono />
           <Detail label="Last validated" value={formatDate(c.lastValidatedAt, { time: true })} />
-          <Detail label="Last sync" value={formatDate(c.lastSyncAt, { time: true })} />
+          <Detail
+            label="Last sync finished"
+            value={
+              <>
+                {formatDate(c.lastSyncAt, { time: true })}
+                {last && <span className="text-muted-foreground"> · {last.status}</span>}
+              </>
+            }
+          />
+          <Detail
+            label="Last successful sync"
+            value={formatDate(c.lastSuccessfulSyncAt, { time: true })}
+            hint="Complete or partial; see each capability's last complete result"
+          />
           <Detail label="Connected" value={formatDate(c.createdAt)} />
         </dl>
         <section>
@@ -374,8 +396,13 @@ function ConnectionDetail({
                     {run && (
                       <p className="text-xs text-muted-foreground">
                         Last run: {run.status}
-                        {run.count != null && ` · ${run.count} items`}
-                        {run.message && ` · ${run.message}`}
+                        {run.count != null && ` · ${run.count} ${CAPABILITY_COUNT_UNIT[k]}`}
+                        {run.message && run.message !== cap?.message && ` · ${run.message}`}
+                      </p>
+                    )}
+                    {cap?.retryAt && cap.status !== "available" && retryQueued && (
+                      <p className="text-xs text-muted-foreground">
+                        Retried automatically at {formatDate(cap.retryAt, { time: true })}
                       </p>
                     )}
                   </div>
@@ -447,10 +474,22 @@ function SubscriptionToggle({ subscription: s }: { subscription: Subscription })
   );
 }
 
-function Detail({ label, value, mono }: { label: string; value: React.ReactNode; mono?: boolean }) {
+function Detail({
+  label,
+  value,
+  mono,
+  hint,
+}: {
+  label: string;
+  value: React.ReactNode;
+  mono?: boolean;
+  hint?: string;
+}) {
   return (
     <div className="min-w-0">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dt className="text-xs text-muted-foreground" title={hint}>
+        {label}
+      </dt>
       <dd className={mono ? "truncate font-mono text-xs" : "truncate"}>{value}</dd>
     </div>
   );

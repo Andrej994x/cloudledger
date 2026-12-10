@@ -26,6 +26,19 @@ export const CAPABILITY_LABELS: Record<Capability, string> = {
   service_health: "Service Health",
 };
 
+/** What a capability's run count counts (CB-15: Activity Log rows are events, not operations). */
+export const CAPABILITY_COUNT_UNIT: Record<Capability, string> = {
+  inventory: "resources",
+  costs: "cost rows",
+  metrics: "metric points stored",
+  advisor: "recommendations",
+  security: "rule evaluations",
+  defender: "unhealthy assessments",
+  activity: "Activity Log events (individual events, not grouped operations)",
+  resource_health: "health signals",
+  service_health: "Service Health events",
+};
+
 export const CAPABILITY_STATE: Record<CapabilityState, [string, LucideIcon, string]> = {
   available: ["Available", CheckCircle2, "text-success"],
   partial: ["Incomplete", CircleDashed, "text-warning"],

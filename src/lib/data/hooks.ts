@@ -7,9 +7,9 @@ import {
   type QueryKey,
   type UseQueryOptions,
 } from "@tanstack/react-query";
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { toast } from "sonner";
-import type { Client } from "@/lib/domain/types";
+import type { Client, SyncJob } from "@/lib/domain/types";
 import { StepUpCancelledError, withStepUp } from "@/lib/mfa/step-up";
 import type { EstateRepository } from "./repository";
 import { DemoActionUnavailableError } from "./repository";
@@ -102,6 +102,28 @@ export function useEnvironments() {
 
 export function useProjects(clientId?: string | null) {
   return useRepoQuery(["projects", clientId ?? null], (r) => r.listProjects(clientId));
+}
+
+/**
+ * Refreshes the workspace's queries when a polled synchronization job reaches a final state, so
+ * the connection's status, capabilities and sync times, and the data the job wrote, are never
+ * shown stale next to the finished job (CB-13). Only queries on screen refetch; the others are
+ * marked stale.
+ */
+export function useRefreshOnSyncFinished(jobs: readonly SyncJob[] | undefined) {
+  const qc = useQueryClient();
+  const ns = useWorkspaceKey();
+  const active = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!jobs) return;
+    const now = new Set(
+      jobs.filter((j) => j.status === "queued" || j.status === "running").map((j) => j.id),
+    );
+    const before = active.current;
+    active.current = now;
+    if (before && [...before].some((id) => !now.has(id)))
+      void qc.invalidateQueries({ queryKey: [...ns] });
+  }, [jobs, qc, ns]);
 }
 
 export function useConnections(clientId?: string | null) {
