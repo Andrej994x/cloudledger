@@ -14,6 +14,7 @@ import type { Database } from "@/types/database";
 import { totpCode } from "../support/totp";
 import { createTestUser, rawDb, TEST_PASSWORD } from "./helpers";
 import { captcha } from "../support/captcha";
+import { links, MAILPIT, type Mail, waitForMail } from "./mailpit";
 
 /**
  * Branded emails, delivered for real (Phase 5): every flow below runs against the local Supabase
@@ -22,7 +23,6 @@ import { captcha } from "../support/captcha";
  * expiry wording, and that the emailed links and codes still complete their flow.
  */
 
-const MAILPIT = process.env.MAILPIT_URL ?? "http://127.0.0.1:54324";
 const SUPABASE = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const APP = (process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000").replace(/\/+$/, "");
 const configToml = readFileSync(path.join(process.cwd(), "supabase", "config.toml"), "utf8");
@@ -42,50 +42,6 @@ function anonClient() {
   return createClient<Database>(SUPABASE, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-}
-
-interface Mail {
-  id: string;
-  subject: string;
-  from: { Name: string; Address: string };
-  to: string[];
-  html: string;
-  text: string;
-}
-
-/** The newest message for `to` with `subj`, waiting up to 15 s; `skip` ignores earlier ones. */
-async function waitForMail(to: string, subj: string, skip: string[] = []): Promise<Mail> {
-  for (let i = 0; i < 30; i++) {
-    const res = await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:"${to}"`)}`);
-    const body = (await res.json()) as { messages: { ID: string; Subject: string }[] };
-    const hit = body.messages.find((m) => m.Subject === subj && !skip.includes(m.ID));
-    if (hit) {
-      const full = (await (await fetch(`${MAILPIT}/api/v1/message/${hit.ID}`)).json()) as {
-        Subject: string;
-        From: { Name: string; Address: string };
-        To: { Address: string }[];
-        HTML: string;
-        Text: string;
-      };
-      return {
-        id: hit.ID,
-        subject: full.Subject,
-        from: full.From,
-        to: full.To.map((t) => t.Address),
-        html: full.HTML,
-        text: full.Text,
-      };
-    }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  throw new Error(`no "${subj}" email for ${to}`);
-}
-
-/** Every `href` in the message, HTML entities decoded. */
-function links(html: string): string[] {
-  return [...html.matchAll(/href="([^"]*)"/g)].map((m) =>
-    m[1]!.replaceAll("&amp;", "&").replaceAll("&#43;", "+"),
-  );
 }
 
 /** Branding and safety properties every delivered email has. */

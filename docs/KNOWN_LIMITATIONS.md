@@ -58,8 +58,11 @@ do yet, so nothing is mistaken for a feature.
 ## Security
 
 - **Authentication hardening (Phase 6, [AUTH_HARDENING.md](./AUTH_HARDENING.md)).** In
-  production, leaked-password protection and session time-box/inactivity need the Supabase Pro
-  plan and per-account password/code throttling (Auth Hooks) the Team plan; CAPTCHA needs a
+  production, leaked-password protection and the inactivity timeout need the Supabase Pro plan
+  (the 7-day session limit is enforced by the database on every plan, OD-07), and per-account
+  password/code throttling (Auth Hooks) needs the Team plan. A hook that errors blocks that
+  sign-in step for everyone; one that answers in the wrong shape silently turns the pause off
+  ([AUTH_HARDENING.md](./AUTH_HARDENING.md#when-a-hook-fails-r5-a07-nv-4)); CAPTCHA needs a
   Cloudflare Turnstile widget (free) configured in Supabase. Supabase Auth reveals an existing
   address when a second reset or resend request arrives within 60 s (`429`), and answers
   unknown addresses slightly faster at sign-in; CAPTCHA limits both. An attacker can keep one
@@ -76,23 +79,26 @@ do yet, so nothing is mistaken for a feature.
   [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md).
 - **Account settings limits.** A Google-only account that sets a password keeps Google as its
   only linked identity (Supabase Auth does not create an email identity for it), so Google
-  cannot be disconnected from that account; the password still works. Supabase Auth lets a
-  session younger than 24 hours set a first password or link an identity without a fresh
-  sign-in (fixed in Supabase Auth, no hook); CloudLedger asks for a Google confirmation in the
-  UI and relies on Supabase Auth's security notification emails as the server-side safeguard. Profile pictures are
+  cannot be disconnected from that account; the password still works. Manual linking is off
+  (OD-06): Google is added only by automatic same-email linking, which Supabase Auth does not
+  announce by email (R6-001); it appears in Security activity. Supabase Auth lets a session
+  younger than 24 hours set a first password through its API without a fresh sign-in; the app
+  asks for a server-verified confirmation first (an authenticator code or an emailed code,
+  OD-09), but a direct API call skips that step (recorded for an owner decision). Profile pictures are
   visible only to their owner (other members see initials). Pictures are served with the type
   they were stored with; the local Storage service sends no `X-Content-Type-Options: nosniff`
   header, and the hosted service's headers have not been checked. Pictures stored since R4 are
   re-encoded WebP, so their type is always true. Pictures uploaded before R4 keep their
-  original bytes until the user replaces them. Connecting Google and the Google
-  confirmation before deletion need a real Google account and are not covered by automated
-  tests (the callback handling is unit-tested).
+  original bytes until the user replaces them. Google sign-in itself needs a real Google
+  account and is not covered by automated tests (the callback handling is unit-tested; the
+  linking logic is exercised with a local mock provider, R6).
 - Microsoft sign-in (Supabase `azure` provider) is wired but has not been tested end to end.
 - **Google sign-in: account linking is pending manual verification before production.**
   Linking a Google sign-in to an existing, confirmed email/password account with the same email
   has not been exercised with a real Google account, because it needs a second Google test user.
-  It relies on Supabase Auth's automatic identity linking, and is covered only at the database
-  level (pgTAP 019) and by the provider's documented behaviour. Everything else was verified
+  It relies on Supabase Auth's automatic identity linking, which is exercised locally with a
+  mock OpenID Connect provider (R6: same user, memberships unchanged, no email sent) and at the
+  database level (pgTAP 019). Everything else was verified
   end to end locally. See [GOOGLE_SIGN_IN.md](./GOOGLE_SIGN_IN.md#verification-status).
 - **Terms of Service and Privacy Policy are drafts** pending legal approval. Acceptance of the
   current version is recorded and required before product access, including for existing users
@@ -103,8 +109,10 @@ do yet, so nothing is mistaken for a feature.
 
 ## Quality
 
-- Accessibility is reviewed manually (keyboard, labels, contrast, reduced motion); there is
-  no automated axe scan in CI.
+- Accessibility: CI runs an automated axe scan (`tests/e2e/accessibility.spec.ts`, part of
+  `pnpm test:e2e`) on 21 public pages in both themes and 19 signed-in pages. Automated rules do
+  not prove conformance; keyboard-only and screen-reader passes are manual
+  ([MANUAL_TESTING.md](./MANUAL_TESTING.md#8-accessibility)).
 - No load or performance test suite.
 - Visual QA was done at 1440, 1280, 768 and 390 px in Chromium; other browsers were not
   systematically tested.

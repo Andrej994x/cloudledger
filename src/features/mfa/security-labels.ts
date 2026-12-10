@@ -46,6 +46,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   verification_attempted: "Authenticator code entered",
   factor_unenrolled: "Authenticator removed",
   factor_deleted: "Authenticator removed",
+  identity_linked: "Sign-in method added",
   identity_unlinked: "Sign-in method removed",
   user_deleted: "Account deleted",
   // CloudLedger's own security events (private.security_events).

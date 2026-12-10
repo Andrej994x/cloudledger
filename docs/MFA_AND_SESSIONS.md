@@ -136,12 +136,15 @@ flowchart TB
   ([AUTH_HARDENING.md](./AUTH_HARDENING.md#rate-limiting-and-brute-force-protection)).
 - **Security activity:** `public.my_security_activity()` returns the caller's own Supabase Auth
   audit events (sign-ins, sign-outs, password and email changes, authenticator setup,
-  verification attempts and removal, identity unlinking) and, since Phase 6, wrong passwords and
+  verification attempts and removal, sign-in methods added (R6) or removed) and, since Phase 6, wrong passwords and
   codes, pauses and signed-out sessions (`private.security_events`) for 90 days. IP addresses are shown;
   tokens and factor secrets are never part of these events.
 - **Notifications:** Supabase Auth emails the account holder when an authenticator is added or
   removed (`[auth.email.notification.mfa_factor_enrolled|unenrolled]`), in addition to the
-  Phase 3 notifications (password, email, identity linked/unlinked).
+  Phase 3 notifications (password, email). The sign-in-method emails are configured but not
+  sent in practice: Supabase Auth sends them only for manual linking, which is off (OD-06), so
+  a method added by automatic linking appears only in Security activity (R6-001,
+  [EMAIL.md](./EMAIL.md#known-limitations)).
 - **Audit:** organization changes made after step-up are recorded by the existing audit
   triggers; authentication events are in Supabase Auth's audit log (shown above).
 

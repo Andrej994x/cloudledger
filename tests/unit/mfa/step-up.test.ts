@@ -179,5 +179,7 @@ describe("MFA display helpers", () => {
     expect(activityLabel("unknown_action")).toBe("Account activity");
     // A07-002: rate-limit events have their own label.
     expect(activityLabel("rate_limited")).toMatch(/repeated too often/);
+    // R6-001: automatic identity linking is shown (Supabase Auth sends no email for it).
+    expect(activityLabel("identity_linked")).toBe("Sign-in method added");
   });
 });
