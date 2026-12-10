@@ -264,18 +264,21 @@ describe("database rate limits under concurrency", () => {
     const owner = await createTestUser("rl-invite");
     const org = await createOrg(owner, "Invitation Limit Org");
     const insert = (i: number) =>
-      owner.client.from("organization_invitations").insert({
-        organization_id: org,
-        email: `invitee-${i}-${randomUUID().slice(0, 6)}@cloudledger.test`,
-        role: "viewer",
-        token_hash: createHash("sha256").update(`TEST_ONLY_${randomUUID()}`).digest("hex"),
-        invited_by: owner.id,
-      });
+      owner.client
+        .from("organization_invitations")
+        .insert({
+          organization_id: org,
+          email: `invitee-${i}-${randomUUID().slice(0, 6)}@cloudledger.test`,
+          role: "viewer",
+          token_hash: createHash("sha256").update(`TEST_ONLY_${randomUUID()}`).digest("hex"),
+          invited_by: owner.id,
+        })
+        .select("id");
     const results = await Promise.all(Array.from({ length: 34 }, (_, i) => insert(i)));
-    expect(results.filter((r) => r.error === null)).toHaveLength(30);
-    const refused = results.filter((r) => r.error !== null);
-    expect(refused).toHaveLength(4);
-    expect(refused.every((r) => r.error?.code === "54000")).toBe(true);
+    // R5 (A07-001): a refusal stores no row (so its security event is kept) instead of raising.
+    expect(results.every((r) => r.error === null)).toBe(true);
+    expect(results.filter((r) => r.data?.length === 1)).toHaveLength(30);
+    expect(results.filter((r) => r.data?.length === 0)).toHaveLength(4);
   });
 });
 

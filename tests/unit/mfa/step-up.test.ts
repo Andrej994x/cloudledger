@@ -177,5 +177,7 @@ describe("MFA display helpers", () => {
     expect(describeUserAgent(null)).toBe("Unknown device");
     expect(activityLabel("factor_unenrolled")).toBe("Authenticator removed");
     expect(activityLabel("unknown_action")).toBe("Account activity");
+    // A07-002: rate-limit events have their own label.
+    expect(activityLabel("rate_limited")).toMatch(/repeated too often/);
   });
 });

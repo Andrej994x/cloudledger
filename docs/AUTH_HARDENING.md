@@ -27,7 +27,7 @@ and [HTTP Headers](https://cheatsheetseries.owasp.org/cheatsheets/HTTP_Headers_C
 | Threat                                   | Control                                                                                                                                                                                                                                                        | Enforced by                                                                     |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | Scripted sign-up, sign-in, reset, resend | Cloudflare Turnstile token required on every request                                                                                                                                                                                                           | Supabase Auth (`[auth.captcha]`), verified with Cloudflare on the server        |
-| Credential stuffing, password spraying   | CAPTCHA per attempt + Supabase Auth per-IP limit (30 sign-ins / 5 min) + per-account pause after 10 wrong passwords in 15 min                                                                                                                                  | Supabase Auth + Password Verification Attempt hook (Postgres)                   |
+| Credential stuffing, password spraying   | CAPTCHA per attempt + per-account pause after 10 wrong passwords in 15 min (paid plans) + Supabase Auth per-IP limits where the hosted service applies them (see "Measured provider limits")                                                                   | Supabase Auth + Password Verification Attempt hook (Postgres)                   |
 | Brute force of authenticator codes       | Per-account pause after 5 wrong codes in 15 min (429, session kept) + Supabase Auth's per-IP MFA limit                                                                                                                                                         | MFA Verification Attempt hook (Postgres) + Supabase Auth                        |
 | Email bombing (resend, reset)            | CAPTCHA + one email per address per 60 s (`max_frequency`) + hourly `email_sent` limit                                                                                                                                                                         | Supabase Auth                                                                   |
 | Invitation spam                          | 30 invitations per inviter per hour and 100 per organization per hour, on every insert path                                                                                                                                                                    | Postgres trigger on `organization_invitations`                                  |
@@ -60,11 +60,25 @@ MFA challenge/verify and every call that already needs a signed-in session (`/us
 reauthentication). Google sign-in is protected by Google. A token is single-use and valid for
 300 s, so the forms request a new one after every attempt.
 
+What bounds abuse of the endpoints without CAPTCHA (A07-NV-2, reviewed in R5). These are the
+current design; they are recorded for the owner, not accepted risks:
+
+| Endpoint                                 | What bounds abuse                                                                                                                                        |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /verify` (emailed links and codes) | The code or token must come from an email to the address; `token_verifications` per IP; codes expire                                                     |
+| `POST /reauthenticate`, `PUT /user`      | A valid session is required; `aal2` where an authenticator exists; one email per address per 60 s                                                        |
+| `GET /authorize` (Google), PKCE exchange | Google authenticates the person; the PKCE verifier exists only in the browser that started the flow                                                      |
+| MFA challenge and verify                 | A password session is required; per-account pause after 5 wrong codes (hook, paid plans only; on Free only the per-IP limit applies, see OD-12/A05-NV-5) |
+
 **Browser side.** `src/features/auth/captcha.tsx` (`useCaptcha`) loads Cloudflare's script
 once, renders the widget in `interaction-only` mode (invisible unless Cloudflare wants a
 click), keeps the submit button disabled until a token exists ("Running a quick security
 check…"), resets the widget after each request, and shows a clear error if the check cannot
-load. It is used on sign-in, sign-up, forgot password, the verification-email resend button
+load. A check never waits forever (R5, A07-NV-2): if the script has not loaded after 15 s, or
+the widget has produced no token after 30 s without asking for an interaction, or Cloudflare
+reports an error, the form shows the error with a "Try the security check again" button that
+loads and renders the check afresh. Once Cloudflare asks for an interaction there is no time
+limit. It is used on sign-in, sign-up, forgot password, the verification-email resend button
 and the password confirmation before account deletion. Without
 `NEXT_PUBLIC_TURNSTILE_SITE_KEY` the widget is skipped; the server still refuses the request,
 so a missing site key is a visible configuration error, never a bypass.
@@ -78,19 +92,42 @@ refuses every token (verified locally: even the dummy token is answered `400 cap
 
 ## Rate limiting and brute-force protection
 
+### Measured provider limits (R5, A07-003)
+
+The repository used to state that password sign-in is limited to 30 per IP per 5 minutes
+(`sign_in_sign_ups`). That is not what the local stack does, and Supabase's current reference
+lists password grants under the token endpoint limit instead (150 per 5 minutes, token bucket).
+What was measured, on the disposable Free-configuration stack B on 2026-12-10:
+
+- **Version and configuration:** Supabase Auth (GoTrue) v2.197.0 from the Supabase CLI. The
+  CLI turns `sign_in_sign_ups = 30` into `GOTRUE_RATE_LIMIT_OTP=30`; `token_refresh = 150` into
+  `GOTRUE_RATE_LIMIT_TOKEN_REFRESH=150`. No rate-limit header is configured.
+- **Result:** 383 wrong-password grants from one client within about 15 seconds were all
+  answered `400 invalid_credentials`, none `429`. The same held with a constant
+  `X-Forwarded-For`, `X-Real-IP` or `CF-Connecting-IP` header.
+- **Conclusion:** on the local stack no per-IP limit applies to password sign-in. Each attempt
+  still needs a CAPTCHA token. On paid plans the per-account pause applies as well. On Free,
+  the CAPTCHA is the only bound measured here.
+- **Hosted service:** not measured. Contacting it is outside this remediation. Whether and how
+  the hosted limit applies (rate, burst, scope) must be checked on the deployed project before
+  real data is connected (EXT-A07-HOSTED).
+
+Evidence: `docs/audit/authentication/remediation/r5-impl/runs/password-grant-limit-b.log`
+(local, excluded from Git).
+
 Every limit below is held in Supabase Auth or in Postgres, so it applies across any number of
 app instances, browsers and IP addresses. None of them is an in-memory counter.
 
-| Flow                            | Limits                                                                                                                                                               |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Sign-in (password)              | CAPTCHA per request; `sign_in_sign_ups = 30` per IP per 5 min (Supabase Auth); **per account: 10 wrong passwords in 15 min pause password sign-in for that account** |
-| Registration                    | CAPTCHA per request; `sign_in_sign_ups` per IP; `email_sent` per hour (hosted)                                                                                       |
-| Password recovery, email resend | CAPTCHA per request; one email per address per 60 s (`max_frequency`); `email_sent` per hour (hosted)                                                                |
-| MFA verification                | **Per account: 5 wrong codes in 15 min pause code entry (429)**; Supabase Auth's own per-IP MFA limit (fixed, not configurable)                                      |
-| Emailed links and codes         | `token_verifications = 30` per IP per 5 min                                                                                                                          |
-| Organization invitations        | **30 per inviter per hour, 100 per organization per hour**, for the API route and direct Data API inserts alike (trigger)                                            |
-| Invitation acceptance           | 20 per user per hour, failed attempts included (`accept_invitation`, unchanged)                                                                                      |
-| Credential validation           | 15 per user per hour (`check_rate_limit`, unchanged)                                                                                                                 |
+| Flow                            | Limits                                                                                                                                                                                       |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sign-in (password)              | CAPTCHA per request; **per account: 10 wrong passwords in 15 min pause password sign-in for that account** (hook, paid plans); per-IP limits of the hosted service (not measured, see below) |
+| Registration                    | CAPTCHA per request; `sign_in_sign_ups` per IP; `email_sent` per hour (hosted)                                                                                                               |
+| Password recovery, email resend | CAPTCHA per request; one email per address per 60 s (`max_frequency`); `email_sent` per hour (hosted)                                                                                        |
+| MFA verification                | **Per account: 5 wrong codes in 15 min pause code entry (429)**; Supabase Auth's own per-IP MFA limit (fixed, not configurable)                                                              |
+| Emailed links and codes         | `token_verifications = 30` per IP per 5 min                                                                                                                                                  |
+| Organization invitations        | **30 per inviter per hour, 100 per organization per hour**, for the API route and direct Data API inserts alike (trigger)                                                                    |
+| Invitation acceptance           | 20 per user per hour, failed attempts included (`accept_invitation`, unchanged)                                                                                                              |
+| Credential validation           | 15 per user per hour (`check_rate_limit`, unchanged)                                                                                                                                         |
 
 **Per-account throttling (Auth Hooks).** Supabase Auth calls two Postgres functions in
 `supabase/migrations/20261213000100_auth_hardening.sql`:
@@ -118,6 +155,24 @@ paused by sending 10 wrong passwords every 15 minutes (each needing a solved CAP
 owner can still reset the password or use Google; OWASP prefers such a temporary, per-account
 pause over permanent lockout. The pause does not reveal that the account exists (identical
 answers).
+
+### When a hook fails (R5, A07-NV-4)
+
+Observed on the disposable stack A (Supabase Auth v2.197.0, both hooks on) on 2026-12-10, by
+temporarily replacing each hook function and restoring the saved definition afterwards:
+
+| Hook result                       | Password hook                                                     | MFA hook                                                |
+| --------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------- |
+| Raises an error                   | Every password sign-in fails with 500, correct passwords included | Every code entry fails with 500, correct codes included |
+| Returns an unexpected JSON object | Treated as "continue": no pause, sign-in works                    | Treated as "continue": no pause, codes work             |
+| Returns null                      | Treated as "continue"                                             | Treated as "continue"                                   |
+
+So a hook that errors locks everyone out of that sign-in step: it fails closed, which is an
+availability risk. A hook that answers in the wrong shape silently turns the per-account pause
+off: it fails open. The hook functions are covered by pgTAP (`024_auth_hardening`) and by
+integration tests on stack A, which fail in both cases. Operators should alert on 500
+responses from `/token` and `/factors/*/verify` (Supabase Auth logs). Evidence:
+`docs/audit/authentication/remediation/r5-impl/runs/hookfail-a.log` (local).
 
 ## Account enumeration
 
@@ -206,12 +261,22 @@ forms from posting elsewhere. Supabase's own endpoints use bearer tokens, not co
 `private.security_events` (not exposed to the Data API, no client grants) records, per
 account: `password_failed`, `password_throttled`, `mfa_failed`, `mfa_throttled`,
 `rate_limited` (first refused request per window, with the action name and limit) and
-`session_revoked`. It stores no passwords, codes, tokens, IP addresses or email addresses —
+`session_revoked`.
+
+Invitation refusals (R5, A07-001) are kept even though the invitation is refused. The limit
+trigger refuses an invitation over the limit by storing no row instead of raising an error,
+because an error would roll the event back with the refused insert. The refused attempt is not
+counted, so the limits stay exact under concurrency. A caller RLS refuses anyway (no
+`members.manage`, or an `invited_by` other than themselves) gets RLS's error and touches no
+counter. The invitation route answers 429 when no row was stored; a direct Data API insert over
+the limit returns no row. It stores no passwords, codes, tokens, IP addresses or email addresses —
 only the user id, time, kind and a small detail object (≤ 512 bytes; for example the factor
 type). Rows are deleted after 90 days by `apply_retention()`.
 
-The account holder sees these events with their Supabase Auth audit events in **Settings →
-Security → Security activity** (`public.my_security_activity`). Operators query the table
+The account holder sees these events, `rate_limited` included (R5, A07-002), with their
+Supabase Auth audit events in **Settings → Security → Security activity**
+(`public.my_security_activity`). The function returns only the time and the kind of the
+caller's own events, never the detail object. Operators query the table
 with the secret key or SQL.
 
 What Supabase Auth records itself (container logs locally, **Logs → Auth** in the dashboard):
@@ -229,7 +294,7 @@ before any hook runs. Alerting on these logs (log drains, Pro plan) is an operat
 | Auth rate limits, `max_frequency`, password requirements | ✓    | —            | —                                                                                                                                                                             |
 | Leaked password protection (HaveIBeenPwned)              | ✗    | Pro          | Password rules only                                                                                                                                                           |
 | Session time-box and inactivity timeout                  | ✗    | Pro          | The database refuses data to sessions older than 7 days (OD-07), but there is no inactivity timeout. Auth refresh continues. "Sign out" per session and everywhere still work |
-| Password and MFA Verification Attempt hooks              | ✗    | Team         | No per-account pause; CAPTCHA and per-IP limits still apply                                                                                                                   |
+| Password and MFA Verification Attempt hooks              | ✗    | Team         | No per-account pause; CAPTCHA still applies; per-IP limits only as the hosted service applies them (not measured; none on the local stack, see "Measured provider limits")    |
 | Log drains for alerting                                  | ✗    | Pro (add-on) | Logs viewable in the dashboard only                                                                                                                                           |
 
 Plans and prices change; check [supabase.com/pricing](https://supabase.com/pricing) before
@@ -252,8 +317,10 @@ Verified on a disposable local stack configured like Free (both hooks disabled, 
 | End-to-end  | 104 of 105 pass; the failure is the test that expects the paused-code message                                                                                |
 | Still works | CAPTCHA refusal on every endpoint, sign-in and MFA, `check_rate_limit` and invitation limits under concurrency, per-session sign-out, CSP, security activity |
 
-What a Free project loses: the per-account pause (sign-in is then limited by CAPTCHA and Supabase
-Auth's per-IP limits only, and repeated wrong codes by Supabase Auth's own MFA limit), the
+What a Free project loses: the per-account pause (sign-in is then limited by CAPTCHA and by
+whatever per-IP limit the hosted Supabase Auth applies, which was not measured; the local stack
+applies none to password sign-in, see "Measured provider limits". Repeated wrong codes are then
+limited by Supabase Auth's own MFA limit), the
 `password_failed`/`mfa_failed`/`*_throttled` security events, leaked-password checks and the
 7-day/12-hour session limits. CI keeps every feature on, so those 7 tests run there.
 
@@ -273,7 +340,7 @@ Auth's per-IP limits only, and repeated wrong codes by Supabase Auth's own MFA l
 
 | Suite                                                                                           | What it proves                                                                                                                                                                                                                                                                                                                         |
 | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `supabase/tests/database/024_auth_hardening.test.sql`                                           | Hook grants (only `supabase_auth_admin`), thresholds, clearing, sliding window, one `rate_limited` event per window, invitation trigger (31st refused with `54000`), `revoke_my_session` (own only, not current, refresh tokens removed, `aal2` required, anonymous refused), activity, retention                                      |
+| `supabase/tests/database/024_auth_hardening.test.sql`                                           | Hook grants (only `supabase_auth_admin`), thresholds, clearing, sliding window, one `rate_limited` event per window, invitation trigger (31st stores no row, 30 kept, one `rate_limited` event; R5), `revoke_my_session` (own only, not current, refresh tokens removed, `aal2` required, anonymous refused), activity, retention      |
 | `tests/integration/auth-hardening.test.ts`                                                      | Real Supabase Auth: CAPTCHA refused on each endpoint by direct API call; password pause, byte-identical enumeration check, reset and recovery; MFA pause with 429 and kept sessions; exact counting under concurrent attempts from independent clients; `check_rate_limit` and invitation limits under concurrency; per-session revoke |
 | `tests/unit/security-headers.test.ts`                                                           | CSP builder, nonce format, proxy headers per route, `next.config.ts` headers                                                                                                                                                                                                                                                           |
 | `tests/unit/components/captcha.test.tsx`, `auth-forms`, `account-settings`, `security-settings` | Widget lifecycle, token passed to every protected call, reset after each attempt, `captcha_failed` message, per-session sign-out UI                                                                                                                                                                                                    |
