@@ -386,3 +386,28 @@ describe("demo provisioning never reports a clean failure it cannot verify (F-25
     });
   });
 });
+
+describe("Azure-contacting actions with an ended session (A08-NV-3)", () => {
+  it("connect contacts neither Azure nor the database writes once the session has ended", async () => {
+    const { connectServicePrincipal } = await import("@/server/connection-actions");
+    scriptUserRpc({ check_rate_limit: ok(true), can_create_connection: ok(true) });
+    liveSession.mockResolvedValueOnce(null);
+    const res = await connectServicePrincipal(spInput);
+    expect(res).toMatchObject({ ok: false, error: expect.stringMatching(/session has ended/) });
+    expect(checkAzureAccess).not.toHaveBeenCalled();
+    expect(userRpc.mock.calls.map((c) => c[0])).not.toContain(
+      "create_service_principal_connection",
+    );
+    expect(createAdminClient).not.toHaveBeenCalled();
+  });
+
+  it("secret replacement does not contact Azure once the session has ended", async () => {
+    const { replaceConnectionSecret } = await import("@/server/connection-actions");
+    scriptUserRpc({ check_rate_limit: ok(true), can_manage_connection: ok(true) });
+    liveSession.mockResolvedValueOnce(null);
+    const res = await replaceConnectionSecret({ connectionId: CONN, clientSecret: "TEST_ONLY_x" });
+    expect(res).toMatchObject({ ok: false, error: expect.stringMatching(/session has ended/) });
+    expect(checkAzureAccess).not.toHaveBeenCalled();
+    expect(userRpc.mock.calls.map((c) => c[0])).not.toContain("replace_connection_credential");
+  });
+});
