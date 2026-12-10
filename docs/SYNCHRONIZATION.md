@@ -244,6 +244,10 @@ recorded against its capability and the next stage still runs.
     recommendations are exempt (Microsoft supports only the Active state for them), a
     missing or undocumented state is treated as active and shown as "not reported", and a
     dismissal made in CloudLedger is never overridden.
+    Each run records how many Advisor rows were read (`advisor_rows`), set aside as inactive
+    (`advisor_inactive`) or outside the monitored subscriptions
+    (`advisor_outside_subscriptions`) in the job statistics, so a count that differs from the
+    portal can be reconciled (C1, CB-16).
     Lifecycle history of findings and recommendations is written by database triggers in the
     same statement as each status change (N-02); the worker only supplies the note.
 11. **Budgets and anomalies** — budget utilization and forecasts are re-evaluated, threshold
