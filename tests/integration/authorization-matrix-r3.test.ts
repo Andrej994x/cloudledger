@@ -1,8 +1,16 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { generateDemoDataset } from "@/lib/demo";
 import { buildDemoSeedRows, insertDemoSeed } from "@/lib/demo/seed";
-import { addMember, admin, createOrg, createTestUser, rawDb, type TestUser } from "./helpers";
+import {
+  addMember,
+  admin,
+  createOrg,
+  createTestUser,
+  rawDb,
+  sessionOf,
+  type TestUser,
+} from "./helpers";
 
 /**
  * R3b (A08-001 / A08-NV-1/2/4, A04-NV-1): table-driven tenant isolation with real user JWTs.
@@ -16,6 +24,10 @@ import { addMember, admin, createOrg, createTestUser, rawDb, type TestUser } fro
  *   - INSERT of a copy of a B row into B         → refused
  *   - INSERT of a copy into A that still references B's rows (cross-tenant foreign keys)
  *                                                 → refused
+ * Every client-callable function that takes a tenant-scoped argument is called by every role
+ * of A with B's identifiers. A member of another organization must learn no more than an
+ * outsider, and B's data must stay byte-identical. Restricted members of B see only their
+ * assigned client, in tables and functions alike.
  * The MFA dimension (aal1 per role) belongs to the provider-stopped A05 scope (OD-02) and is
  * deliberately not exercised here.
  */
@@ -48,6 +60,13 @@ let orgA: string;
 let orgB: string;
 let ownerB: TestUser;
 const members = {} as Record<(typeof ROLES)[number], TestUser>;
+/** A signed-in user (aal2, Terms accepted) with no organization at all. */
+let outsider: TestUser;
+/** Restricted members of B, assigned to `target` only. */
+const restricted: TestUser[] = [];
+/** B's entities: the busiest client (assigned to the restricted members) and another one. */
+let target: { client: string; connection: string; subscription: string; resource: string };
+let other: { client: string; connection: string; subscription: string; resource: string };
 
 async function catalog(): Promise<TableInfo[]> {
   const rows = await db<
@@ -92,7 +111,7 @@ async function catalog(): Promise<TableInfo[]> {
 }
 
 async function rowsOf(table: string, org: string): Promise<Row[]> {
-  return db.unsafe(`select * from public."${table}" where organization_id = $1 limit 3`, [org]);
+  return db.unsafe(`select * from public."${table}" where organization_id = $1 limit 50`, [org]);
 }
 
 /**
@@ -158,6 +177,31 @@ beforeAll(async () => {
     await addMember(orgA, members[role], role);
   }
   tables = await catalog();
+
+  const entities = await db<
+    { client: string; connection: string; subscription: string; resource: string }[]
+  >`
+    select c.client_id as client, s.connection_id as connection, s.id as subscription,
+           c.resource_id as resource
+      from public.cost_records c
+      join public.cloud_subscriptions s on s.id = c.subscription_id
+     where c.organization_id = ${orgB} and c.resource_id is not null
+     group by 1, 2, 3, 4
+     order by count(*) desc`;
+  target = entities[0]!;
+  other = entities.find((e) => e.client !== target.client)!;
+  // Demo-seeded connections are synthetic, which no one can manage; make the two used here real
+  // (no credential is stored) so the connection functions have something to refuse.
+  await db`update public.cloud_connections
+              set is_synthetic = false, auth_method = 'service_principal',
+                  application_id = ${randomUUID()}
+            where id in (${target.connection}, ${other.connection})`;
+  for (const role of ["viewer", "cloud_engineer"] as const) {
+    const user = await createTestUser(`matrix-restricted-${role}`);
+    await addMember(orgB, user, role, "restricted", [target.client]);
+    restricted.push(user);
+  }
+  outsider = await createTestUser("matrix-outsider");
 }, 180_000);
 
 afterAll(() => db.end());
@@ -206,10 +250,15 @@ describe("catalog-driven tenant isolation (R3b)", () => {
           if (!ins.error) failures.push(`${label}: INSERT into B succeeded`);
           else if (ins.error.code !== "42501")
             failures.push(`${label}: INSERT into B refused for another reason (${ins.error.code})`);
-          if (t.fks.some((f) => before[0]![f] != null)) {
+          // A row that references B in every foreign key, so that the copy into A cannot
+          // collide with A's own rows (for example its organization-wide policy).
+          const crossRow =
+            before.find((r) => t.fks.length && t.fks.every((f) => r[f] != null)) ??
+            before.find((r) => t.fks.some((f) => r[f] != null));
+          if (crossRow) {
             const cross = await c
               .from(t.name as never)
-              .insert(copyOf(before[0], t, orgA, members[role].id) as never);
+              .insert(copyOf(crossRow, t, orgA, members[role].id) as never);
             if (!cross.error) failures.push(`${label}: INSERT into A referencing B succeeded`);
             else crossCodes.add(`${t.name}:${cross.error.code}`);
           }
@@ -250,6 +299,7 @@ describe("catalog-driven tenant isolation (R3b)", () => {
         .eq("organization_id", orgB)
         .limit(1);
       if (visible.error) failures.push(`${t.name}: ${visible.error.code}`);
+      else if (!(visible.data as Row[]).length) failures.push(`${t.name}: no rows visible`);
     }
     expect(failures).toEqual([]);
   });
@@ -259,5 +309,204 @@ describe("catalog-driven tenant isolation (R3b)", () => {
       const { data } = await members[role].client.from("profiles").select("id").eq("id", ownerB.id);
       expect(data ?? [], role).toEqual([]);
     }
+  });
+});
+
+/** Arguments that name another tenant's data; a function taking one is called with B's. */
+const TENANT_ARGS = [
+  "p_org",
+  "p_client",
+  "p_connection_id",
+  "p_resource",
+  "p_subscription",
+  "p_session_id",
+  "p_assignments",
+];
+
+/** Client-callable functions without a tenant-scoped argument, and why. */
+const NO_TENANT_TARGET: Record<string, string> = {
+  accept_invitation: "token-bound (invitation tests)",
+  accept_terms: "caller only",
+  account_auth_methods: "caller only",
+  account_deletion_check: "caller only",
+  check_rate_limit: "caller only",
+  check_request: "pre-request hook",
+  create_organization: "creates the caller's own organization",
+  current_session: "caller only",
+  delete_own_account: "caller only",
+  mfa_status: "caller only",
+  my_security_activity: "caller only",
+  my_sessions: "caller only",
+  terms_status: "caller only",
+};
+
+interface Fn {
+  name: string;
+  args: string[];
+  readOnly: boolean;
+}
+
+async function callableFunctions(): Promise<Fn[]> {
+  const rows = await db<{ name: string; args: string[] | null; volatile: string }[]>`
+    select p.proname as name, p.proargnames[1:p.pronargs] as args, p.provolatile::text as volatile
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public' and p.prokind = 'f' and p.prorettype <> 'trigger'::regtype
+       and has_function_privilege('authenticated', p.oid, 'execute')
+     order by 1`;
+  return rows.map((r) => ({ name: r.name, args: r.args ?? [], readOnly: r.volatile !== "v" }));
+}
+
+type Entities = typeof target;
+
+function argValue(name: string, e: Entities): unknown {
+  const values: Record<string, unknown> = {
+    p_org: orgB,
+    p_client: e.client,
+    p_connection_id: e.connection,
+    p_resource: e.resource,
+    p_subscription: e.subscription,
+    p_session_id: sessionOf(ownerB.id),
+    p_assignments: [{ id: e.resource, project_id: null, environment_id: null }],
+    p_project: null,
+    p_environment: null,
+    p_provider: null,
+    p_from: "2000-01-01",
+    p_to: "2100-01-01",
+    p_group: "day",
+    p_since: "2000-01-01T00:00:00Z",
+    p_kind: "full",
+    p_id: randomUUID(),
+    p_display_name: "Matrix",
+    p_application_id: randomUUID(),
+    p_tenant_id: randomUUID(),
+    p_key_version: 1,
+    p_iv: "TEST_ONLY_x",
+    p_auth_tag: "TEST_ONLY_x",
+    p_ciphertext: "TEST_ONLY_x",
+    p_expires_at: null,
+    p_subscription_count: 0,
+  };
+  if (!(name in values)) throw new Error(`no matrix value for argument ${name}`);
+  return values[name];
+}
+
+async function call(user: TestUser, fn: Fn, e: Entities) {
+  const args = Object.fromEntries(fn.args.map((a) => [a, argValue(a, e)]));
+  const res = await user.client.rpc(fn.name as never, args as never);
+  return { error: res.error?.code ?? null, data: res.error ? null : (res.data ?? null) };
+}
+
+/** Byte-level fingerprint of every row organization B owns, plus the B owner's session. */
+async function fingerprintB(): Promise<string> {
+  const parts: string[] = [];
+  for (const t of tables.filter((x) => x.orgColumn)) {
+    const [{ h }] = await db.unsafe<{ h: string | null }[]>(
+      `select md5(string_agg(t::text, ',' order by t::text)) as h
+         from public."${t.name}" t where organization_id = $1`,
+      [orgB],
+    );
+    parts.push(`${t.name}:${h}`);
+  }
+  const [{ n }] = await db<{ n: number }[]>`
+    select count(*)::int as n from auth.sessions where id = ${sessionOf(ownerB.id)}`;
+  parts.push(`session:${n}`);
+  return parts.join("|");
+}
+
+describe("catalog-driven function matrix (R3b)", () => {
+  let fns: Fn[] = [];
+  beforeAll(async () => {
+    fns = (await callableFunctions()).filter((f) => f.args.some((a) => TENANT_ARGS.includes(a)));
+  });
+
+  it("classifies every client-callable function", async () => {
+    const unclassified = (await callableFunctions())
+      .filter((f) => !f.args.some((a) => TENANT_ARGS.includes(a)))
+      .map((f) => f.name)
+      .filter((n) => !(n in NO_TENANT_TARGET));
+    expect(unclassified, "functions to classify in NO_TENANT_TARGET or TENANT_ARGS").toEqual([]);
+    expect(fns.length).toBeGreaterThan(15);
+  });
+
+  it("B's owner gets data from every read function an outsider does not (positive control)", async () => {
+    const vacuous: string[] = [];
+    for (const fn of fns.filter((f) => f.readOnly)) {
+      const mine = await call(ownerB, fn, target);
+      const theirs = await call(outsider, fn, target);
+      if (mine.error || JSON.stringify(mine.data) === JSON.stringify(theirs.data))
+        vacuous.push(`${fn.name}: ${mine.error ?? "same result as an outsider"}`);
+    }
+    expect(vacuous).toEqual([]);
+  });
+
+  it("no role of A learns more than an outsider or changes anything through a function", async () => {
+    const before = await fingerprintB();
+    const failures: string[] = [];
+    for (const fn of fns) {
+      const baseline = await call(outsider, fn, target);
+      for (const role of ROLES) {
+        const res = await call(members[role], fn, target);
+        if (res.error) continue;
+        if (baseline.error)
+          failures.push(`${fn.name} × ${role}: succeeded where an outsider is refused`);
+        else if (JSON.stringify(res.data) !== JSON.stringify(baseline.data))
+          failures.push(`${fn.name} × ${role}: ${JSON.stringify(res.data).slice(0, 120)}`);
+      }
+    }
+    expect(failures).toEqual([]);
+    expect(await fingerprintB()).toBe(before);
+  }, 300_000);
+
+  it("restricted members of B learn nothing about an unassigned client through a function", async () => {
+    const clientScoped = [
+      "p_client",
+      "p_connection_id",
+      "p_resource",
+      "p_subscription",
+      "p_assignments",
+    ];
+    const before = await fingerprintB();
+    const failures: string[] = [];
+    for (const fn of fns.filter((f) => f.args.some((a) => clientScoped.includes(a)))) {
+      const baseline = await call(outsider, fn, other);
+      for (const user of restricted) {
+        const res = await call(user, fn, other);
+        if (res.error) continue;
+        if (baseline.error) failures.push(`${fn.name}: succeeded where an outsider is refused`);
+        else if (JSON.stringify(res.data) !== JSON.stringify(baseline.data))
+          failures.push(`${fn.name}: ${JSON.stringify(res.data).slice(0, 120)}`);
+      }
+    }
+    expect(failures).toEqual([]);
+    expect(await fingerprintB()).toBe(before);
+  }, 300_000);
+});
+
+describe("restricted client access across every table (R3b)", () => {
+  it("restricted members of B see only rows of their assigned client", async () => {
+    const failures: string[] = [];
+    let assignedRows = 0;
+    const withClient = await db<{ name: string }[]>`
+      select c.table_name as name from information_schema.columns c
+       where c.table_schema = 'public' and c.column_name = 'client_id'
+         and has_table_privilege('authenticated', format('%I.%I', c.table_schema, c.table_name), 'select')`;
+    for (const { name } of withClient) {
+      for (const user of restricted) {
+        const { data, error } = await user.client
+          .from(name as never)
+          .select("client_id")
+          .eq("organization_id", orgB);
+        if (error) {
+          failures.push(`${name}: ${error.code}`);
+          continue;
+        }
+        for (const row of data as { client_id: string | null }[]) {
+          if (row.client_id === target.client) assignedRows++;
+          else if (row.client_id !== null) failures.push(`${name}: row of client ${row.client_id}`);
+        }
+      }
+    }
+    expect(failures).toEqual([]);
+    expect(assignedRows).toBeGreaterThan(0);
   });
 });
