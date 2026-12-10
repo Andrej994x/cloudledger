@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * Account Server Functions: the order of checks before an irreversible deletion and the
- * guard that keeps a way to sign in when Google is disconnected. Supabase is scripted; the
+ * Account Server Functions: the order of checks before an irreversible deletion, and that
+ * no unlink path remains (manual linking is off, OD-06). Supabase is scripted; the
  * database rules themselves are covered by supabase/tests/database/021_account_settings.
  */
 
@@ -39,7 +39,8 @@ vi.mock("next/navigation", () => ({
   },
 }));
 
-const { deleteAccount, unlinkGoogle } = await import("@/server/account");
+const account = await import("@/server/account");
+const { deleteAccount } = account;
 
 const google = { identity_id: "g1", provider: "google", id: "g", user_id: USER };
 const email = {
@@ -76,68 +77,10 @@ beforeEach(() => {
   cookieDelete.mockReset();
 });
 
-describe("unlinkGoogle", () => {
-  it("unlinks when a password keeps the account reachable", async () => {
-    expect(await unlinkGoogle()).toEqual({});
-    expect(unlinkIdentity).toHaveBeenCalledExactlyOnceWith(google);
-  });
-
-  it("refuses without a usable password", async () => {
-    maybeSingle.mockResolvedValue({
-      data: { has_password: false, email_confirmed: true },
-      error: null,
-    });
-    expect((await unlinkGoogle()).error).toMatch(/Set a password first/);
-    maybeSingle.mockResolvedValue({
-      data: { has_password: true, email_confirmed: false },
-      error: null,
-    });
-    expect((await unlinkGoogle()).error).toMatch(/Set a password first/);
-    expect(unlinkIdentity).not.toHaveBeenCalled();
-  });
-
-  it("refuses to remove the only identity", async () => {
-    getUser.mockResolvedValue({
-      data: { user: { id: USER, email: "me@example.com", identities: [google] } },
-    });
-    expect((await unlinkGoogle()).error).toMatch(/only identity/);
-    expect(unlinkIdentity).not.toHaveBeenCalled();
-  });
-
-  it("refuses when the email sign-in is for another address than the account", async () => {
-    // Supabase Auth would then replace the account email with another identity's email.
-    for (const identity_data of [{ email: "old@example.com" }, {}]) {
-      getUser.mockResolvedValue({
-        data: {
-          user: {
-            id: USER,
-            email: "me@example.com",
-            identities: [{ ...email, identity_data }, google],
-          },
-        },
-      });
-      expect((await unlinkGoogle()).error).toMatch(/does not match your account email/);
-    }
-    expect(unlinkIdentity).not.toHaveBeenCalled();
-  });
-
-  it("maps Supabase Auth refusals", async () => {
-    unlinkIdentity.mockResolvedValue({ error: { code: "single_identity_not_deletable" } });
-    expect((await unlinkGoogle()).error).toMatch(/only identity/);
-  });
-
-  it("requires a session", async () => {
-    getUser.mockResolvedValue({ data: { user: null } });
-    await expect(unlinkGoogle()).rejects.toThrow(/redirect \/login/);
-  });
-
-  it("requires a verified (aal2) session when two-step verification applies", async () => {
-    mfaStatus.mockResolvedValue({
-      data: { aal: "aal1", mfa_required: true, has_verified_factor: true, real_memberships: 1 },
-      error: null,
-    });
-    expect((await unlinkGoogle()).error).toMatch(/authenticator/);
-    expect(unlinkIdentity).not.toHaveBeenCalled();
+describe("sign-in methods (OD-06)", () => {
+  it("offers no Server Function that unlinks an identity", () => {
+    expect(Object.keys(account)).not.toContain("unlinkGoogle");
+    expect(Object.keys(account).filter((k) => /link/i.test(k))).toEqual([]);
   });
 });
 
@@ -159,6 +102,23 @@ describe("deleteAccount", () => {
     expect(await deleteAccount("other@example.com")).toMatchObject({ code: "confirm" });
     expect(await deleteAccount(42)).toMatchObject({ code: "confirm" });
     expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("does not accept a recent Google sign-in as confirmation (OD-09)", async () => {
+    getClaims.mockResolvedValue({
+      data: { claims: { sub: USER, amr: [{ method: "oauth", timestamp: now() - 30 }] } },
+    });
+    expect(await deleteAccount("me@example.com")).toMatchObject({ code: "reauth" });
+    expect(rpc).not.toHaveBeenCalledWith("delete_own_account", expect.anything());
+  });
+
+  it("accepts a recent emailed-code sign-in as confirmation (OD-09)", async () => {
+    getClaims.mockResolvedValue({
+      data: { claims: { sub: USER, amr: [{ method: "otp", timestamp: now() - 30 }] } },
+    });
+    await expect(deleteAccount("me@example.com")).rejects.toThrow(
+      "redirect /login?notice=account_deleted",
+    );
   });
 
   it("needs a sign-in within 10 minutes", async () => {

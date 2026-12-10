@@ -13,8 +13,8 @@ import { renderEmailHtml, type EmailContent, type Encoder } from "./layout";
  * by `tests/integration/auth-emails.test.ts`). Only the variables in `ALLOWED_ACTIONS` may appear;
  * links are `{{ .ConfirmationURL }}` exactly as Supabase Auth builds it (token, type and
  * the validated `redirect_to`) or fixed paths on `{{ .SiteURL }}`. No template uses
- * `{{ .Data }}` (user metadata), `{{ .Token }}` outside the reauthentication code, or
- * `{{ .TokenHash }}`.
+ * `{{ .Data }}` (user metadata), `{{ .Token }}` outside the reauthentication and sign-in codes,
+ * or `{{ .TokenHash }}`.
  */
 
 export interface AuthEmailSettings {
@@ -280,23 +280,34 @@ export const AUTH_TEMPLATES: readonly AuthTemplate[] = [
     name: "magic_link",
     kind: "template",
     file: "magic_link.html",
-    subject: "Your CloudLedger sign-in link",
-    event: "Email sign-in link (not offered by the app; branded in case an operator sends one)",
+    subject: "Your CloudLedger sign-in code",
+    event:
+      "Sign-in code (and link) emailed on request: confirms account deletion or a first password for an account without a password",
     content: (s) => ({
-      title: "Your sign-in link",
-      preheader: "Use this link to sign in to CloudLedger.",
+      title: "Your sign-in code",
+      preheader: "Your CloudLedger sign-in code is inside.",
       blocks: [
-        { type: "paragraph", text: "Use this link to sign in to CloudLedger as {{ .Email }}." },
-        { type: "button", label: "Sign in", url: "{{ .ConfirmationURL }}" },
         {
           type: "paragraph",
-          text: `This link works once and expires in ${describeDuration(s.otpExpirySeconds)}. If your account uses an authenticator app, you will still need a code from it.`,
+          text: "Enter this code in CloudLedger to confirm it's you ({{ .Email }}). CloudLedger asks for it before sensitive changes, such as deleting your account.",
         },
-        { type: "linkFallback", url: "{{ .ConfirmationURL }}" },
-        { type: "paragraph", text: ignoreIfNotRequested("request a sign-in link") },
+        { type: "code", label: "Sign-in code", code: "{{ .Token }}" },
+        {
+          type: "paragraph",
+          text: `The code works once and expires in ${describeDuration(s.otpExpirySeconds)}. Never share it: CloudLedger will never ask you for it by phone, chat or email. If your account uses an authenticator app, you will still need a code from it.`,
+        },
+        {
+          type: "notice",
+          title: "Didn't request this code?",
+          lines: [
+            "Do not share the code. Without it nobody can sign in with this email.",
+            "If you keep receiving codes you did not ask for, reset your password and review your sessions under Settings → Security.",
+          ],
+          link: { label: "Reset your password", url: RESET_URL },
+        },
       ],
       footer: footer(
-        "You received this email because a sign-in link was requested for this address.",
+        "You received this email because a sign-in code was requested for this address.",
       ),
     }),
   },

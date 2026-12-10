@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { emailSchema, passwordSchema } from "@/lib/validation/auth";
-import { PASSWORD_MAX_LENGTH } from "@/lib/validation/password";
+import { PASSWORD_MAX_BYTES } from "@/lib/validation/password";
 
 /**
  * Account settings forms. Supabase Auth enforces the same rules again (password policy,
@@ -26,7 +26,7 @@ export const changePasswordSchema = z
     currentPassword: z
       .string()
       .min(1, "Enter your current password")
-      .max(PASSWORD_MAX_LENGTH * 4),
+      .max(PASSWORD_MAX_BYTES * 4),
     password: passwordSchema,
     confirm,
   })
@@ -59,7 +59,7 @@ export function deleteAccountSchema(email: string) {
       .refine((v) => v.toLowerCase() === email.trim().toLowerCase(), {
         message: "This does not match your email address",
       }),
-    password: z.string().max(PASSWORD_MAX_LENGTH * 4),
+    password: z.string().max(PASSWORD_MAX_BYTES * 4),
   });
 }
 export type DeleteAccountValues = z.infer<ReturnType<typeof deleteAccountSchema>>;

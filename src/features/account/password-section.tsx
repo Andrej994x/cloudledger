@@ -1,7 +1,6 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Loader2 } from "lucide-react";
 import { useState } from "react";
 import { useForm, useWatch, type UseFormReturn } from "react-hook-form";
 import { toast } from "sonner";
@@ -9,7 +8,7 @@ import { describedBy, FormField } from "@/components/shared/form-field";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { GoogleIcon, PasswordInput } from "@/features/auth/auth-inputs";
+import { PasswordInput } from "@/features/auth/auth-inputs";
 import {
   FormError,
   FormNotice,
@@ -20,8 +19,8 @@ import {
 } from "@/features/auth/form-kit";
 import { retryAfterSeconds } from "@/features/auth/oauth";
 import { NewPasswordFields } from "@/features/auth/password-fields";
-import { isRecentlyAuthenticated } from "@/lib/account/reauth";
-import { googleLoginEnabled } from "@/lib/env/public";
+import { isRecentSignInAt, REAUTH_WINDOW_SECONDS } from "@/lib/account/reauth";
+import { hasRecentSecondFactor, requestStepUp } from "@/lib/mfa/step-up";
 import { createClient } from "@/lib/supabase/client";
 import {
   changePasswordSchema,
@@ -30,15 +29,14 @@ import {
   type ChangePasswordValues,
   type SetPasswordValues,
 } from "@/lib/validation/account";
-import { SETTINGS_PATH } from "./email-section";
-import { startGoogleReauth } from "./google-reauth";
+import { EmailCodeConfirm } from "./email-code-confirm";
 import { useRefreshAccount, type AccountInfo } from "./use-account";
 
 /**
  * Password change and first password. Supabase Auth verifies the current password
  * (`require_current_password`) and asks for an emailed code when the session is older than
  * 24 hours (`secure_password_change`). An account without a password (Google only)
- * confirms with Google before choosing one.
+ * confirms it is the user before choosing one (see SetPasswordForm).
  */
 export function PasswordSection({ account }: { account: AccountInfo }) {
   return (
@@ -280,9 +278,15 @@ function ChangePasswordForm({ email }: { email: string }) {
 }
 
 /**
- * First password for an account that signs in with Google only. Google-linked accounts
- * confirm their identity with a fresh Google sign-in first; Supabase Auth additionally asks
- * for an emailed code whenever the session is older than 24 hours.
+ * First password for an account that signs in with Google only (OD-09). The form first asks
+ * for a confirmation that proves the user, not merely a recent Google sign-in: with
+ * two-step verification an authenticator code verified within 10 minutes, otherwise a code
+ * emailed to the account address (a new `otp` sign-in). What Supabase Auth itself enforces
+ * for any client is narrower: a valid session, an authenticator-verified (aal2) session when
+ * an authenticator is set up, and an emailed code when the session is older than 24 hours
+ * (`secure_password_change`). It cannot require a fresh confirmation from a younger session
+ * that calls the Auth API directly; docs/AUTH_FLOWS.md records this provider limitation and
+ * the password-changed notification email is the safeguard.
  */
 function SetPasswordForm({ account }: { account: AccountInfo }) {
   const refresh = useRefreshAccount();
@@ -292,7 +296,6 @@ function SetPasswordForm({ account }: { account: AccountInfo }) {
   const [code, setCode] = useState("");
   const [codeError, setCodeError] = useState<string | null>(null);
   const [once, pending] = useSingleFlight();
-  const [reauthOnce, redirecting] = useSingleFlight();
   const form = useForm<SetPasswordValues>({
     resolver: zodResolver(setPasswordSchema),
     mode: "onTouched",
@@ -300,13 +303,7 @@ function SetPasswordForm({ account }: { account: AccountInfo }) {
   });
   const err = form.formState.errors;
   const [password, confirm] = useWatch({ control: form.control, name: ["password", "confirm"] });
-  const viaGoogle = googleLoginEnabled() && account.identities.some((i) => i.provider === "google");
-  const confirmed = isRecentlyAuthenticated([{ timestamp: account.lastSignInAt ?? undefined }]);
-
-  const confirmWithGoogle = reauthOnce(async () => {
-    setError(null);
-    setError(await startGoogleReauth(account.id, SETTINGS_PATH));
-  });
+  const confirmed = account.mfaRequired || isRecentSignInAt(account.lastSignInAt);
 
   const onSubmit = once(async (v: SetPasswordValues) => {
     setError(null);
@@ -321,7 +318,16 @@ function SetPasswordForm({ account }: { account: AccountInfo }) {
       nonce = parsed.data;
     }
     try {
-      const { error: e } = await createClient().auth.updateUser({
+      const db = createClient();
+      if (account.mfaRequired) {
+        // A recent authenticator code confirms it is the user; Supabase Auth requires aal2.
+        const { data } = await db.auth.getClaims();
+        if (!hasRecentSecondFactor(data?.claims) && !(await requestStepUp())) {
+          setError("Confirm with a code from your authenticator app to set a password.");
+          return;
+        }
+      }
+      const { error: e } = await db.auth.updateUser({
         password: v.password,
         ...(nonce ? { nonce } : {}),
       });
@@ -345,26 +351,17 @@ function SetPasswordForm({ account }: { account: AccountInfo }) {
     }
   });
 
-  if (viaGoogle && !confirmed)
+  if (!confirmed)
     return (
-      <div className="grid max-w-md gap-3">
-        <FormError message={error} />
-        <p className="text-sm text-muted-foreground">
-          First, confirm it is you by signing in with Google again. You come back here to choose
-          your password.
-        </p>
-        <div>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => void confirmWithGoogle()}
-            disabled={redirecting}
-            aria-busy={redirecting || undefined}
-          >
-            {redirecting ? <Loader2 aria-hidden className="animate-spin" /> : <GoogleIcon />}
-            {redirecting ? "Redirecting…" : "Confirm with Google"}
-          </Button>
-        </div>
+      <div className="max-w-md">
+        <EmailCodeConfirm
+          email={email}
+          intro={`First, confirm it is you with a code we email to ${email}. You then have ${REAUTH_WINDOW_SECONDS / 60} minutes to choose your password.`}
+          onConfirmed={async () => {
+            setError(null);
+            await refresh();
+          }}
+        />
       </div>
     );
 

@@ -129,12 +129,12 @@ describe("password and sign-in methods", () => {
     expect((await anon().rpc("account_auth_methods")).error).not.toBeNull();
   });
 
-  it("never unlinks the only identity", async () => {
+  it("never unlinks the only identity (manual linking is off, OD-06)", async () => {
     const u = await createTestUser("single-identity");
     const { data } = await u.client.auth.getUserIdentities();
     const email = data!.identities.find((i) => i.provider === "email")!;
     const res = await u.client.auth.unlinkIdentity(email);
-    expect(res.error?.code).toBe("single_identity_not_deletable");
+    expect(res.error?.code).toBe("manual_linking_disabled");
   });
 
   it("starts a secure email change without changing the address yet", async () => {

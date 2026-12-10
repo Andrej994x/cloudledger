@@ -7,8 +7,9 @@ import type { AccountInfo } from "@/features/account/use-account";
 /**
  * Account settings forms against scripted Supabase Auth and Server Functions: email change
  * with double confirmation, password change (current password, reauthentication code) and
- * first password for Google accounts, Google linking and the unlink guard, and account
- * deletion (last-owner block, password reauthentication, typed confirmation).
+ * first password for Google accounts (confirmed by an emailed code, OD-09), read-only sign-in
+ * methods (OD-06), and account deletion (last-owner block, password or emailed-code
+ * confirmation, typed confirmation).
  */
 const auth = {
   updateUser: vi.fn(),
@@ -16,9 +17,12 @@ const auth = {
   linkIdentity: vi.fn(),
   signInWithPassword: vi.fn(),
   signInWithOAuth: vi.fn(),
+  signInWithOtp: vi.fn(),
+  verifyOtp: vi.fn(),
+  getClaims: vi.fn(),
 };
 const rpc = vi.fn();
-const actions = { unlinkGoogle: vi.fn(), deleteAccount: vi.fn() };
+const actions = { deleteAccount: vi.fn() };
 const router = { replace: vi.fn() };
 const search = { value: "" };
 const env = { google: true };
@@ -207,15 +211,62 @@ describe("password change", () => {
 describe("first password for a Google account", () => {
   const recent = () => Math.floor(Date.now() / 1000) - 30;
 
-  it("confirms with Google before offering a password", async () => {
-    auth.signInWithOAuth.mockResolvedValue({ data: {}, error: null });
+  it("confirms with an emailed code, not Google, before offering a password (OD-09)", async () => {
+    auth.signInWithOtp.mockResolvedValue({ data: {}, error: null });
+    auth.verifyOtp.mockResolvedValue({ data: {}, error: null });
+    // A recent Google sign-in does not count: lastSignInAt only reflects password/otp.
     wrap(<PasswordSection account={account({ hasPassword: false, identities: [google] })} />);
     expect(screen.getByRole("heading", { name: "Set a password" })).toBeInTheDocument();
     expect(screen.queryByLabelText("New password")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm with Google" }));
-    await waitFor(() => expect(auth.signInWithOAuth).toHaveBeenCalledOnce());
-    expect(auth.signInWithOAuth.mock.calls[0]![0].options.redirectTo).toBe(
-      "http://localhost:3000/auth/callback?next=%2Fapp%2Fsettings%3Ftab%3Dprofile&flow=reauth",
+    expect(screen.queryByRole("button", { name: /Google/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    await waitFor(() =>
+      expect(auth.signInWithOtp).toHaveBeenCalledExactlyOnceWith({
+        email: "me@example.com",
+        options: { shouldCreateUser: false, captchaToken: "TEST_ONLY_captcha_token" },
+      }),
+    );
+    expect(captchaReset).toHaveBeenCalled();
+    type("Sign-in code", "12345");
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(await screen.findByText("Enter the 6-digit code from the email")).toBeInTheDocument();
+    auth.verifyOtp.mockResolvedValueOnce({ data: {}, error: { code: "otp_expired", status: 403 } });
+    type("Sign-in code", "111111");
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(await screen.findByText(/invalid or has expired/)).toBeInTheDocument();
+    type("Sign-in code", "654321");
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() =>
+      expect(auth.verifyOtp).toHaveBeenLastCalledWith({
+        email: "me@example.com",
+        token: "654321",
+        type: "email",
+      }),
+    );
+    expect(auth.signInWithOAuth).not.toHaveBeenCalled();
+  });
+
+  it("with two-step verification, a recent authenticator code confirms the first password", async () => {
+    auth.getClaims.mockResolvedValue({
+      data: {
+        claims: {
+          aal: "aal2",
+          amr: [{ method: "totp", timestamp: Math.floor(Date.now() / 1000) - 30 }],
+        },
+      },
+    });
+    auth.updateUser.mockResolvedValue({ data: {}, error: null });
+    wrap(
+      <PasswordSection
+        account={account({ hasPassword: false, identities: [google], mfaRequired: true })}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Email me a code" })).not.toBeInTheDocument();
+    type("New password", TEST_NEW);
+    type("Confirm password", TEST_NEW);
+    fireEvent.click(screen.getByRole("button", { name: "Set password" }));
+    await waitFor(() =>
+      expect(auth.updateUser).toHaveBeenCalledExactlyOnceWith({ password: TEST_NEW }),
     );
   });
 
@@ -267,51 +318,22 @@ describe("first password for a Google account", () => {
   });
 });
 
-describe("sign-in methods", () => {
-  it("links Google through Supabase Auth back to this page", async () => {
-    auth.linkIdentity.mockResolvedValue({ data: {}, error: null });
-    wrap(<ConnectedAccounts account={account()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Connect Google" }));
-    await waitFor(() =>
-      expect(auth.linkIdentity).toHaveBeenCalledExactlyOnceWith({
-        provider: "google",
-        options: {
-          redirectTo:
-            "http://localhost:3000/auth/callback?next=%2Fapp%2Fsettings%3Ftab%3Dprofile&flow=link",
-          queryParams: { prompt: "select_account" },
-        },
-      }),
-    );
-  });
-
-  it("does not offer linking when Google is not configured", () => {
-    env.google = false;
-    wrap(<ConnectedAccounts account={account()} />);
-    expect(screen.queryByRole("button", { name: "Connect Google" })).not.toBeInTheDocument();
-    expect(screen.getByText("Not available on this server")).toBeInTheDocument();
-  });
-
-  it("disconnects Google after confirmation when a password is set", async () => {
-    actions.unlinkGoogle.mockResolvedValue({});
+describe("sign-in methods (read-only, OD-06)", () => {
+  it("shows the connected methods and offers no link or unlink action", () => {
     wrap(
       <ConnectedAccounts account={account({ identities: [account().identities[0]!, google] })} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
-    const dialog = await screen.findByRole("alertdialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect Google" }));
-    await waitFor(() => expect(actions.unlinkGoogle).toHaveBeenCalledOnce());
+    expect(screen.getByText("me@gmail.com")).toBeInTheDocument();
+    expect(screen.getAllByText("Connected").length).toBeGreaterThan(0);
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(auth.linkIdentity).not.toHaveBeenCalled();
   });
 
-  it("never offers removing the last way to sign in", () => {
-    wrap(<ConnectedAccounts account={account({ hasPassword: false, identities: [google] })} />);
-    const button = screen.getByRole("button", { name: "Disconnect" });
-    expect(button).toHaveAttribute("aria-disabled", "true");
-    expect(button).toHaveAccessibleDescription(/Set a password first/);
-    fireEvent.click(button);
-    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
-    expect(actions.unlinkGoogle).not.toHaveBeenCalled();
-    // The email identity is never removable.
-    expect(screen.getAllByRole("button")).toHaveLength(1);
+  it("shows Google as not connected without offering to connect it", () => {
+    wrap(<ConnectedAccounts account={account()} />);
+    expect(screen.getByText("Not connected")).toBeInTheDocument();
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(screen.getByText(/cannot be connected or removed here/)).toBeInTheDocument();
   });
 });
 
@@ -384,28 +406,23 @@ describe("account deletion", () => {
     expect(actions.deleteAccount).not.toHaveBeenCalled();
   });
 
-  it("asks a Google-only user to confirm with Google when the sign-in is not recent", async () => {
+  it("asks a Google-only user for an emailed code, not Google, when not recently confirmed", async () => {
     search.value = "tab=profile&confirm=delete";
     rpc.mockResolvedValue({ data: [], error: null });
-    auth.signInWithOAuth.mockResolvedValue({ data: {}, error: null });
-    const cookie = vi.spyOn(document, "cookie", "set");
+    auth.signInWithOtp.mockResolvedValue({ data: {}, error: null });
     wrap(<DeleteAccountSection account={account({ hasPassword: false, identities: [google] })} />);
     const dialog = await screen.findByRole("dialog");
     const submit = await within(dialog).findByRole("button", { name: /Delete my account/ });
     expect(submit).toBeDisabled();
-    fireEvent.click(within(dialog).getByRole("button", { name: /Confirm with Google/ }));
-    await waitFor(() => expect(auth.signInWithOAuth).toHaveBeenCalledOnce());
-    expect(auth.signInWithOAuth.mock.calls[0]![0].options.redirectTo).toBe(
-      "http://localhost:3000/auth/callback?next=%2Fapp%2Fsettings%3Ftab%3Dprofile%26confirm%3Ddelete&flow=reauth",
-    );
-    // Names the account that started it, scoped to the callback, short-lived.
-    expect(cookie).toHaveBeenCalledWith(
-      "cl_reauth_uid=00000000-0000-4000-8000-0000000000a1; path=/auth/callback; max-age=900; samesite=lax",
-    );
-    cookie.mockRestore();
+    expect(within(dialog).queryByRole("button", { name: /Google/ })).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Email me a code" }));
+    await waitFor(() => expect(auth.signInWithOtp).toHaveBeenCalledOnce());
+    expect(await within(dialog).findByLabelText("Sign-in code")).toBeInTheDocument();
+    expect(submit).toBeDisabled();
+    expect(auth.signInWithOAuth).not.toHaveBeenCalled();
   });
 
-  it("lets a Google-only user delete right after confirming", async () => {
+  it("lets a Google-only user delete right after an emailed-code confirmation", async () => {
     search.value = "tab=profile&confirm=delete";
     rpc.mockResolvedValue({ data: [], error: null });
     actions.deleteAccount.mockResolvedValue({});
@@ -419,7 +436,7 @@ describe("account deletion", () => {
       />,
     );
     const dialog = await screen.findByRole("dialog");
-    expect(await within(dialog).findByText(/Identity confirmed with Google/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/Confirmed with the emailed code/)).toBeInTheDocument();
     type(/Type me@example.com to confirm/, "me@example.com");
     fireEvent.click(within(dialog).getByRole("button", { name: /Delete my account/ }));
     await waitFor(() => expect(actions.deleteAccount).toHaveBeenCalledOnce());

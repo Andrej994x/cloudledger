@@ -11,8 +11,9 @@ import { captcha } from "../support/captcha";
  * - An access token stays signed until it expires, but once its session has ended (account
  *   deleted, or signed out) the Data API and the avatar Storage policies refuse it
  *   (`supabase/migrations/20261211000200_session_checks.sql`).
- * - Disconnecting Google keeps the account email (Supabase Auth's documented unlink rules), and
- *   the only identity can never be removed.
+ * - Manual identity linking is off (OD-06, A02-001): Supabase Auth refuses every unlink and
+ *   manual link with 404 `manual_linking_disabled`, whatever the session's assurance level,
+ *   so no direct API call can remove a sign-in method.
  * - Supabase Auth's security notifications reach the account holder after password, email and
  *   sign-in method changes (`[auth.email.notification.*]` in supabase/config.toml).
  *
@@ -122,19 +123,53 @@ describe("tokens of ended sessions", () => {
   });
 });
 
-describe("disconnecting Google", () => {
-  it("keeps the account email and the password sign-in", async () => {
-    const user = await createTestUser("unlink-keeps");
+describe("identity linking is disabled at the provider (OD-06, A02-001)", () => {
+  async function withGoogle(user: TestUser) {
     await addGoogleIdentity(user);
     await user.client.auth.refreshSession();
     const { data } = await user.client.auth.getUserIdentities();
-    const google = data!.identities.find((i) => i.provider === "google")!;
+    expect(data!.identities.map((i) => i.provider).sort()).toEqual(["email", "google"]);
+    return data!.identities;
+  }
 
-    expect((await user.client.auth.unlinkIdentity(google)).error).toBeNull();
-    expect(await accountEmails(user.id)).toEqual({
-      auth_email: user.email,
-      profile_email: user.email,
+  for (const mfa of [false, true])
+    it(`refuses a direct unlink of either identity at ${mfa ? "aal2" : "aal1"}`, async () => {
+      const user = await createTestUser(`unlink-${mfa ? "aal2" : "aal1"}`, { mfa });
+      const identities = await withGoogle(user);
+      const { data: claims } = await user.client.auth.getClaims();
+      expect(claims!.claims.aal).toBe(mfa ? "aal2" : "aal1");
+      for (const identity of identities) {
+        const { error } = await user.client.auth.unlinkIdentity(identity);
+        expect(error?.status).toBe(404);
+        expect(error?.code).toBe("manual_linking_disabled");
+      }
+      const { data } = await user.client.auth.getUserIdentities();
+      expect(data!.identities).toHaveLength(2);
+      expect(await accountEmails(user.id)).toEqual({
+        auth_email: user.email,
+        profile_email: user.email,
+      });
     });
+
+  it("refuses a direct unlink of an only identity, as before", async () => {
+    const user = await createTestUser("unlink-only", { mfa: false });
+    const { data } = await user.client.auth.getUserIdentities();
+    const { error } = await user.client.auth.unlinkIdentity(data!.identities[0]!);
+    expect(error?.code).toBe("manual_linking_disabled");
+  });
+
+  it("refuses a manual link", async () => {
+    const user = await createTestUser("link-refused", { mfa: false });
+    const { error } = await user.client.auth.linkIdentity({
+      provider: "google",
+      options: { skipBrowserRedirect: true },
+    });
+    expect(error?.code).toBe("manual_linking_disabled");
+  });
+
+  it("keeps the password sign-in of an account with a Google identity", async () => {
+    const user = await createTestUser("google-kept", { mfa: false });
+    await withGoogle(user);
     const again = createClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
@@ -146,49 +181,6 @@ describe("disconnecting Google", () => {
       options: captcha,
     });
     expect(signIn.error).toBeNull();
-  });
-
-  it("keeps a changed email address too", async () => {
-    const user = await createTestUser("unlink-changed");
-    const newEmail = `unlink-new-${randomUUID().slice(0, 8)}@cloudledger.test`;
-    expect((await user.client.auth.updateUser({ email: newEmail })).error).toBeNull();
-    const sql = rawDb();
-    try {
-      // Both confirmation links (double_confirm_changes), as the user would open them.
-      const [tokens] = await sql`
-        select email_change_token_current as current, email_change_token_new as next
-          from auth.users where id = ${user.id}`;
-      for (const token_hash of [tokens!.current, tokens!.next])
-        expect(
-          (await user.client.auth.verifyOtp({ type: "email_change", token_hash })).error,
-        ).toBeNull();
-    } finally {
-      await sql.end();
-    }
-    expect((await accountEmails(user.id))!.auth_email).toBe(newEmail);
-
-    await addGoogleIdentity(user);
-    await user.client.auth.refreshSession();
-    const { data } = await user.client.auth.getUserIdentities();
-    const google = data!.identities.find((i) => i.provider === "google")!;
-    expect((await user.client.auth.unlinkIdentity(google)).error).toBeNull();
-    expect(await accountEmails(user.id)).toEqual({ auth_email: newEmail, profile_email: newEmail });
-  });
-
-  it("never removes a Google identity that is the only one, even with a password", async () => {
-    const user = await createTestUser("unlink-only");
-    await addGoogleIdentity(user);
-    const sql = rawDb();
-    try {
-      await sql`delete from auth.identities where user_id = ${user.id} and provider = 'email'`;
-    } finally {
-      await sql.end();
-    }
-    await user.client.auth.refreshSession();
-    const { data } = await user.client.auth.getUserIdentities();
-    expect(data!.identities.map((i) => i.provider)).toEqual(["google"]);
-    const { error } = await user.client.auth.unlinkIdentity(data!.identities[0]!);
-    expect(error?.code).toBe("single_identity_not_deletable");
   });
 });
 
@@ -221,17 +213,6 @@ describe("security notifications", () => {
     expect(await mailSubjects(user.email, "Your CloudLedger password was changed")).toContain(
       "Your CloudLedger password was changed",
     );
-  });
-
-  it("tell the account holder when a sign-in method is removed", async () => {
-    const user = await createTestUser("notify-unlink");
-    await addGoogleIdentity(user);
-    await user.client.auth.refreshSession();
-    const { data } = await user.client.auth.getUserIdentities();
-    const google = data!.identities.find((i) => i.provider === "google")!;
-    expect((await user.client.auth.unlinkIdentity(google)).error).toBeNull();
-    const subject = "A sign-in method was removed from your CloudLedger account";
-    expect(await mailSubjects(user.email, subject)).toContain(subject);
   });
 
   it("tell the old address when the email address changes", async () => {

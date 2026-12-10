@@ -5,6 +5,7 @@ import { ThemeProvider } from "next-themes";
 import { useState, type ReactNode } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { PasswordPolicyNotice } from "@/features/auth/password-policy-notice";
 import { StepUpDialog } from "@/features/mfa/step-up-dialog";
 import { isMfaRequired, isStepUpRequired, mfaUrl } from "@/lib/mfa/step-up";
 import { isSessionEnded, SESSION_ENDED_PATH } from "@/lib/supabase/session-ended";
@@ -52,6 +53,7 @@ export function Providers({ children, nonce }: { children: ReactNode; nonce?: st
         <TooltipProvider delayDuration={300}>
           {children}
           <StepUpDialog />
+          <PasswordPolicyNotice />
           <Toaster />
         </TooltipProvider>
       </QueryClientProvider>

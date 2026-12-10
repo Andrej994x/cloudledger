@@ -29,6 +29,7 @@ import {
   useSingleFlight,
 } from "@/features/auth/form-kit";
 import { NewPasswordFields } from "@/features/auth/password-fields";
+import { markPasswordPolicyUpgrade } from "@/features/auth/password-policy-notice";
 import { microsoftLoginEnabled } from "@/lib/env/public";
 import { PRIVACY_PATH, TERMS_PATH, TERMS_VERSION } from "@/lib/legal";
 import { safeNext } from "@/lib/safe-next";
@@ -140,7 +141,10 @@ export function LoginForm() {
     setUnverified(null);
     try {
       const db = createClient();
-      const { error: e } = await db.auth.signInWithPassword({ ...v, options: captcha.options });
+      const { data: signedIn, error: e } = await db.auth.signInWithPassword({
+        ...v,
+        options: captcha.options,
+      });
       captcha.reset();
       if (e) {
         if (e.code === "email_not_confirmed") setUnverified(v.email);
@@ -156,6 +160,8 @@ export function LoginForm() {
           );
         return;
       }
+      // A password set under the earlier policy still signs in; ask for a new one (OD-04).
+      if (signedIn?.weakPassword) markPasswordPolicyUpgrade();
       // Second step for accounts with an authenticator (accounts that must set one up are
       // sent there by the app layout); this keeps the page the user was going to.
       const { data: aal } = await db.auth.mfa.getAuthenticatorAssuranceLevel();
@@ -599,6 +605,7 @@ export function ResetPasswordForm({ email }: { email: string }) {
             e.status === 401 ||
             e.status === 403 ||
             e.code === "session_not_found" ||
+            e.code === "current_password_required" ||
             e.code === "reauthentication_needed" ? (
             <>
               Your reset session has expired.{" "}

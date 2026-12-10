@@ -11,8 +11,9 @@ import { ACTIVE_ORG_COOKIE } from "@/server/workspace";
 /**
  * Server Functions for Account settings. Each one re-verifies the caller with Supabase Auth
  * (Server Functions are reachable by direct POST). The database enforces the same rules
- * again: `delete_own_account` checks recent sign-in, the typed email and last-owner status,
- * and Supabase Auth refuses to unlink a user's only identity.
+ * again: `delete_own_account` checks a recent confirming sign-in (password or emailed code,
+ * or a recent authenticator code with MFA), the typed email and last-owner status.
+ * Sign-in methods cannot be linked or unlinked (manual linking is off, OD-06).
  */
 
 export type AccountActionResult = {
@@ -26,68 +27,9 @@ export type AccountActionResult = {
 const FAILED = "Something went wrong. Nothing was deleted. Try again.";
 
 /**
- * Disconnects Google from the signed-in account. Refused unless a password is set on a
- * confirmed email address, so the account keeps a way to sign in (and to recover access).
- */
-export async function unlinkGoogle(): Promise<AccountActionResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect("/login?next=/app/settings%3Ftab%3Dprofile");
-  // Supabase Auth itself does not check the assurance level on unlink; with two-step
-  // verification, CloudLedger requires a verified (aal2) session for it.
-  const mfa = await getMfaStatus(supabase).catch(() => null);
-  if (!mfa) return { error: "Your sign-in methods could not be checked. Try again." };
-  if (mfa.required && mfa.aal !== "aal2")
-    return { error: "Verify with your authenticator app first, then try again." };
-
-  const { data: methods, error } = await supabase.rpc("account_auth_methods").maybeSingle();
-  if (error || !methods) return { error: "Your sign-in methods could not be checked. Try again." };
-  if (!methods.has_password || !methods.email_confirmed)
-    return {
-      error:
-        "Set a password first, so you can still sign in with your email after disconnecting Google.",
-    };
-  const identities = user.identities ?? [];
-  const google = identities.find((i) => i.provider === "google");
-  if (!google) return { error: "Google is not connected to this account." };
-  // Supabase Auth refuses to remove the only identity, and after an unlink it keeps the
-  // account email only while another identity has that email (otherwise it promotes another
-  // identity's email). Require the email identity for the account's own address, so the
-  // password sign-in that remains is the one the user knows.
-  const accountEmail = user.email?.toLowerCase();
-  const emailIdentity = identities.find((i) => i.provider === "email");
-  if (!emailIdentity)
-    return {
-      error:
-        "Google is the only identity linked to this account, so it cannot be disconnected. You can keep using your password as well.",
-    };
-  const identityEmail = emailIdentity.identity_data?.email;
-  if (
-    !accountEmail ||
-    typeof identityEmail !== "string" ||
-    identityEmail.toLowerCase() !== accountEmail
-  )
-    return {
-      error:
-        "Your email sign-in does not match your account email, so Google cannot be disconnected safely. Contact support.",
-    };
-
-  const { error: unlinkError } = await supabase.auth.unlinkIdentity(google);
-  if (unlinkError) {
-    if (unlinkError.code === "single_identity_not_deletable")
-      return { error: "Google is the only identity linked to this account." };
-    if (unlinkError.code === "manual_linking_disabled")
-      return { error: "Disconnecting accounts is not enabled on this server." };
-    return { error: "Google could not be disconnected. Try again." };
-  }
-  return {};
-}
-
-/**
- * Permanently deletes the signed-in account. Requires a sign-in within the last 10 minutes
- * (the dialog asks for the password, or a Google confirmation), the account email typed as
+ * Permanently deletes the signed-in account. Requires a password or emailed-code sign-in
+ * within the last 10 minutes (a Google sign-in does not count, OD-09), or with MFA a recent
+ * authenticator code; the account email typed as
  * confirmation, and no organization where the user is the last owner while others remain.
  * Profile pictures are removed through the Storage API first (Storage forbids deleting its
  * rows with SQL); then `delete_own_account` deletes organizations the user is the only

@@ -29,10 +29,10 @@ describe("Google provider configuration", () => {
     expect(config).not.toMatch(/^\[auth\.external\.azure\]/m);
   });
 
-  it("enables manual identity linking for Account settings > Sign-in methods", () => {
-    // Needed by linkIdentity / unlinkIdentity; Supabase Auth still refuses to unlink a
-    // user's only identity, and the app also requires a password before unlinking Google.
-    expect(section("auth")).toMatch(/^enable_manual_linking = true$/m);
+  it("disables manual identity linking, so no client can link or unlink (OD-06)", () => {
+    // With it off, Supabase Auth answers linkIdentity and unlinkIdentity with 404
+    // manual_linking_disabled; automatic linking of a same-email Google sign-in still works.
+    expect(section("auth")).toMatch(/^enable_manual_linking = false$/m);
   });
 
   it("only allows redirects back to this app", () => {

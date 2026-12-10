@@ -19,18 +19,17 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { GoogleIcon, PasswordInput } from "@/features/auth/auth-inputs";
+import { PasswordInput } from "@/features/auth/auth-inputs";
 import { CAPTCHA_FAILED, useCaptcha } from "@/features/auth/captcha";
 import { FormError, OFFLINE, TOO_MANY, useSingleFlight } from "@/features/auth/form-kit";
-import { isRecentlyAuthenticated, REAUTH_WINDOW_SECONDS } from "@/lib/account/reauth";
+import { isRecentSignInAt, REAUTH_WINDOW_SECONDS } from "@/lib/account/reauth";
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { withStepUp } from "@/lib/mfa/step-up";
 import { createClient } from "@/lib/supabase/client";
 import { deleteAccountSchema, type DeleteAccountValues } from "@/lib/validation/account";
 import { deleteAccount } from "@/server/account";
-import { SETTINGS_PATH } from "./email-section";
-import { startGoogleReauth } from "./google-reauth";
-import type { AccountInfo } from "./use-account";
+import { EmailCodeConfirm } from "./email-code-confirm";
+import { useRefreshAccount, type AccountInfo } from "./use-account";
 
 /** Danger zone: permanent deletion of the signed-in account. */
 export function DeleteAccountSection({ account }: { account: AccountInfo }) {
@@ -140,6 +139,7 @@ function DeleteForm({
   account: AccountInfo;
   soleOrganizations: OwnedOrganization[];
 }) {
+  const refresh = useRefreshAccount();
   const [error, setError] = useState<string | null>(null);
   const [needsReauth, setNeedsReauth] = useState(false);
   const [once, pending] = useSingleFlight();
@@ -149,9 +149,10 @@ function DeleteForm({
   // password sign-in here would replace the verified session with an unverified one.
   const useAuthenticator = account.mfaRequired;
   const usePassword = account.hasPassword && !useAuthenticator;
-  const hasGoogle = !useAuthenticator && account.identities.some((i) => i.provider === "google");
-  const fresh =
-    !needsReauth && isRecentlyAuthenticated([{ timestamp: account.lastSignInAt ?? undefined }]);
+  // Without a password (Google only), a code emailed to the account address confirms it: a
+  // recent Google sign-in does not (OD-09; the database enforces it, private.recent_sign_in).
+  const useEmailCode = !useAuthenticator && !usePassword;
+  const fresh = !needsReauth && isRecentSignInAt(account.lastSignInAt);
   const form = useForm<DeleteAccountValues>({
     resolver: zodResolver(deleteAccountSchema(account.email)),
     mode: "onTouched",
@@ -189,11 +190,6 @@ function DeleteForm({
     }
   });
 
-  const confirmWithGoogle = async () => {
-    setError(null);
-    setError(await startGoogleReauth(account.id, `${SETTINGS_PATH}&confirm=delete`));
-  };
-
   const sole = soleOrganizations.filter((o) => !o.blocking);
   const minutes = REAUTH_WINDOW_SECONDS / 60;
 
@@ -229,22 +225,21 @@ function DeleteForm({
             {...form.register("password")}
           />
         </FormField>
-      ) : hasGoogle ? (
+      ) : useEmailCode ? (
         fresh ? (
           <p role="status" className="flex items-center gap-2 text-sm text-success">
-            <CheckCircle2 aria-hidden className="size-4" /> Identity confirmed with Google.
+            <CheckCircle2 aria-hidden className="size-4" /> Confirmed with the emailed code.
           </p>
         ) : (
-          <div className="grid gap-2">
-            <p className="text-sm text-muted-foreground">
-              Confirm it is you with Google first (required within {minutes} minutes of deleting).
-            </p>
-            <div>
-              <Button type="button" variant="outline" onClick={() => void confirmWithGoogle()}>
-                <GoogleIcon /> Confirm with Google
-              </Button>
-            </div>
-          </div>
+          <EmailCodeConfirm
+            email={account.email}
+            intro={`Your account has no password, so confirm it is you with a code we email to ${account.email}. The confirmation lasts ${minutes} minutes.`}
+            onConfirmed={async () => {
+              setNeedsReauth(false);
+              setError(null);
+              await refresh();
+            }}
+          />
         )
       ) : null}
 

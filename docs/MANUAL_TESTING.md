@@ -56,21 +56,19 @@ Legend: ☐ to do · ✅ passed · ❌ failed (link an issue)
   with the right one → success; sign in with the new password. Requirements, strength meter
   and match status update live.
 - ☐ Forgot-password reset still works (recovery is exempt from the current-password check).
-- ☐ Google-only account (Google enabled): **Set a password** → **Confirm with Google** → back
-  on the page → set a password → sign in with email and password.
-- ☐ **Connect Google** on an email account → Google → "Google is connected". **Disconnect** →
-  confirmation → removed. Without a password, Disconnect is disabled with the reason.
-  Connecting a Google account that belongs to another user → "already connected to another
-  CloudLedger account".
+- ☐ Google-only account (Google enabled): **Set a password** → **Email me a code** → enter the
+  code from Mailpit → set a password → sign in with email and password. A wrong or expired code
+  is explained; no "Confirm with Google" button exists (OD-09).
+- ☐ **Sign-in methods** is read-only: no Connect or Disconnect buttons (OD-06).
 - ☐ Delete account as the only owner of an organization with other members → the dialog lists
   it and links to Members & access; no delete button.
 - ☐ Delete account as a sole member: wrong password → error; right password + typed email →
   `/login` "Your account was deleted"; signing in again fails; the organization is gone.
-- ☐ Google-only deletion: **Confirm with Google** → back in the dialog with "Identity
-  confirmed" → typed email → deleted. Choosing a different Google account signs it out.
+- ☐ Google-only deletion: **Email me a code** → code → "Confirmed with the emailed code" →
+  typed email → deleted. A Google sign-in a minute earlier does not enable the delete button.
 - ☐ Security notifications in Mailpit: "Your CloudLedger password was changed" after a password
   change or a first password; "…email address was changed" at the old address; "A sign-in
-  method was added/removed…" after connecting/disconnecting Google.
+  method was added…" after Google is linked automatically by a same-email Google sign-in.
 - ☐ Ended session: sign in in two browsers, delete the account (or **Sign out** with global
   scope) in one; in the other, reload or navigate → `/login` "Your session has ended".
 - ☐ Keyboard only and 390 px width, light and dark: every control reachable, dialogs trap
@@ -78,12 +76,11 @@ Legend: ☐ to do · ✅ passed · ❌ failed (link an issue)
 
 Google flows that need a real Google account (not automated):
 
-- ☐ Connect Google on an email/password account; the identity appears with its email.
-- ☐ Connect a Google account that is already linked to another CloudLedger user → refused.
-- ☐ Disconnect Google → the account email is unchanged; password sign-in still works.
-- ☐ Google-only account: **Confirm with Google** → set a first password → sign in with it.
-- ☐ Google-only account deletion through **Confirm with Google**; a different Google account
-  returned from the confirmation signs that session out.
+- ☐ Sign in with Google using the verified email of an existing email/password account: Google
+  appears under Sign-in methods (automatic linking), and the authenticator is still required
+  for MFA accounts.
+- ☐ Google-only account: set a first password after the emailed code; sign in with it.
+- ☐ Google-only account deletion with the emailed code.
 
 ## 4. Organizations, clients and members
 

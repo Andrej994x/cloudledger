@@ -89,7 +89,13 @@ describe("sign-up", () => {
     expect(within(requirements).getAllByText("(not yet)")).toHaveLength(4);
 
     type(/^Password$/, "tulip7vase");
-    expect(within(requirements).getByText(/At least 10 characters/)).toHaveTextContent("(done)");
+    expect(within(requirements).getByText(/At least 16 bytes/)).toHaveTextContent("(not yet)");
+    type(/^Password$/, "tulip7vase-orbit");
+    expect(within(requirements).getByText(/At least 16 bytes/)).toHaveTextContent("(done)");
+    // Bytes, not characters: 9 characters, 7 of them 2-byte letters, are 16 bytes.
+    type(/^Password$/, "t7ééééééé");
+    expect(within(requirements).getByText(/At least 16 bytes/)).toHaveTextContent("(done)");
+    type(/^Password$/, "tulip7vase");
     expect(within(requirements).getByText(/An uppercase letter/)).toHaveTextContent("(not yet)");
     expect(screen.getByText(/Strength:/)).toHaveTextContent("Weak");
 
@@ -266,6 +272,25 @@ describe("sign-in", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/mfa?next=%2Fapp%2Fcosts"));
     expect(router.replace).not.toHaveBeenCalledWith("/app/costs");
+  });
+
+  it("keeps a password set under the earlier policy working and flags it for a change (OD-04)", async () => {
+    window.sessionStorage.clear();
+    search.value = "next=%2Fapp%2Fcosts";
+    auth.signInWithPassword.mockResolvedValue({
+      data: { weakPassword: { reasons: ["length"], message: "weak" } },
+      error: null,
+    });
+    mfa.getAuthenticatorAssuranceLevel.mockResolvedValue({
+      data: { currentLevel: "aal1", nextLevel: "aal1" },
+      error: null,
+    });
+    render(<LoginForm />);
+    type("Email address", "ana@example.com");
+    type("Password", "whatever");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/app/costs"));
+    expect(window.sessionStorage.getItem("cl_password_policy_upgrade")).toBe("1");
   });
 
   it("confirms a verified email and explains invalid links", () => {

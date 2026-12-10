@@ -181,10 +181,16 @@ enable_signup = true
 # Allow/disallow anonymous sign-ins to your project.
 enable_anonymous_sign_ins = false
 # Allow/disallow testing manual linking of accounts
-# On for Account settings > Sign-in methods (connecting Google to a signed-in account).
-enable_manual_linking = true
+# Off (OD-06): with it off, Supabase Auth answers both manual linking (`linkIdentity`) and
+# unlinking (`unlinkIdentity`) with 404 `manual_linking_disabled` for every client, so no
+# session can remove a sign-in method. Automatic linking of a Google sign-in to an existing
+# account with the same verified email is not affected. Hosted: Authentication → Sign In /
+# Providers → "Allow manual linking" off.
+enable_manual_linking = false
 # Passwords shorter than this value will be rejected as weak. Minimum 6, recommended 8 or more.
-minimum_password_length = 10
+# Supabase Auth counts UTF-8 bytes, not characters (OD-04): CloudLedger's policy is 16–72 bytes,
+# mirrored by src/lib/validation/password.ts. Hosted: Authentication → Providers → Email.
+minimum_password_length = 16
 # Passwords that do not meet the following requirements will be rejected as weak. Supported values
 # are: `letters_digits`, `lower_upper_letters_digits`, `lower_upper_letters_digits_symbols`
 password_requirements = "lower_upper_letters_digits"
@@ -283,7 +289,7 @@ subject = "You have been invited to CloudLedger"
 content_path = "./supabase/templates/invite.html"
 
 [auth.email.template.magic_link]
-subject = "Your CloudLedger sign-in link"
+subject = "Your CloudLedger sign-in code"
 content_path = "./supabase/templates/magic_link.html"
 
 # Security notifications: Supabase Auth emails the account holder after these changes, so a
@@ -326,7 +332,11 @@ content_path = "./supabase/templates/mfa_factor_unenrolled_notification.html"
 # To block new signups only, set enable_signup = false under [auth] instead.
 enabled = false
 # If enabled, users need to confirm their phone number before signing in.
-enable_confirmations = false
+# On although phone sign-in is disabled (OD-05): Supabase Auth treats either provider's
+# "autoconfirm" as a reason to answer a repeated email signup with 422 `user_already_exists`;
+# with both confirmations on it answers 200 without revealing the account. Hosted:
+# Authentication → Providers → Phone → "Confirm phone" on (phone provider stays disabled).
+enable_confirmations = true
 # Template for sending OTP to users
 template = "Your code is {{ .Code }}"
 # Controls the minimum amount of time that must pass before sending another sms otp.

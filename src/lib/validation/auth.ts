@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/validation/password";
+import { PASSWORD_MAX_BYTES, PASSWORD_MIN_BYTES, utf8Length } from "@/lib/validation/password";
 
 const email = z
   .string()
@@ -13,14 +13,17 @@ const email = z
 export const emailSchema = email;
 
 /**
- * Mirrors the Supabase Auth policy in supabase/config.toml (length 10, mixed case, digit);
+ * The Supabase Auth policy in supabase/config.toml: 16–72 UTF-8 bytes, an ASCII lowercase
+ * letter, uppercase letter and digit. Lengths are bytes, exactly as Supabase Auth counts them;
  * see src/lib/validation/password.ts and tests/unit/password-policy.test.ts.
  */
 export const passwordSchema = z
   .string()
-  .min(PASSWORD_MIN_LENGTH, `Use at least ${PASSWORD_MIN_LENGTH} characters`)
-  .refine((p) => new TextEncoder().encode(p).length <= PASSWORD_MAX_LENGTH, {
-    message: `Use at most ${PASSWORD_MAX_LENGTH} characters`,
+  .refine((p) => utf8Length(p) >= PASSWORD_MIN_BYTES, {
+    message: `Use at least ${PASSWORD_MIN_BYTES} bytes (accented letters and other scripts count as 2–4)`,
+  })
+  .refine((p) => utf8Length(p) <= PASSWORD_MAX_BYTES, {
+    message: `Use at most ${PASSWORD_MAX_BYTES} bytes (accented letters and other scripts count as 2–4)`,
   })
   .regex(/[a-z]/, "Include a lowercase letter")
   .regex(/[A-Z]/, "Include an uppercase letter")
@@ -37,7 +40,7 @@ export const loginSchema = z.object({
   password: z
     .string()
     .min(1, "Enter your password")
-    .max(PASSWORD_MAX_LENGTH * 4),
+    .max(PASSWORD_MAX_BYTES * 4),
 });
 export type LoginValues = z.infer<typeof loginSchema>;
 
