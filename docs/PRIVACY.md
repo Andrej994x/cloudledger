@@ -67,8 +67,20 @@ through it (foreign-key cascades). Deleting an organization deletes all of its d
 ## Data subject requests
 
 Users can delete their own account in Account settings (see [AUTH_FLOWS.md](./AUTH_FLOWS.md)).
-An operator can also delete a user in Supabase Auth. Memberships cascade. Audit log entries keep
-the actor's ID and display label for accountability.
+An operator can also delete a user in Supabase Auth. What remains afterwards (R6, A04-003):
+
+- **Deleted with the account:** profile, memberships, saved views, notifications and their
+  email queue, notification settings, Terms acceptances, security events, consent transactions,
+  reports the user generated, and Supabase Auth sessions, identities and authenticators.
+- **Kept, without the link to the account:** in organizations that remain, the audit log keeps
+  each entry's actor label, which is the **email address** the user had when acting
+  (`audit_logs.actor_label`); `actor_id` is cleared. Records the user created or was assigned
+  (connections, clients, budgets, findings, recommendations, invitations and their histories)
+  stay with the organization, with the user reference cleared.
+- **Kept by Supabase Auth:** its own audit log (`auth.audit_log_entries`: sign-ins, sign-outs
+  and account changes, with the email address and IP address) is not deleted with the account.
+  Locally the entries stay; how long hosted Supabase keeps them depends on the provider and was
+  not verified. The app shows these events to the account holder for 90 days only.
 
 **When deletion is complete (OD-10).** The account, its sessions and identities, and the
 organizations where the user was the only member are deleted at once. Profile pictures are

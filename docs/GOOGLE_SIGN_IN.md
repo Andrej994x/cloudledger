@@ -71,8 +71,11 @@ Testing mode, 2026-12-08):
 **Pending manual verification before production:** linking a Google sign-in to an
 _existing, confirmed email/password account_ with the same email. It needs a second Google
 test user and has not been exercised with a real Google account. It relies on Supabase
-Auth's automatic identity linking and is covered only by pgTAP 019 and the provider's
-documented behaviour. To verify:
+Auth's automatic identity linking. Locally (R6) the same linking is exercised end to end with
+a mock OpenID Connect provider standing in for Google (`tests/integration/email-matrix-r6.test.ts`,
+disposable stack): the same user gains the identity, memberships and roles are unchanged, the
+event appears in Security activity, and **no email is sent** (R6-001). Google itself is still
+unverified (EXT-A02). To verify:
 
 1. Create and confirm an email/password account.
 2. Sign in with Google using the same address.

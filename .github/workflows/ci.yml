@@ -89,7 +89,8 @@ jobs:
           echo "NEXT_PUBLIC_TURNSTILE_SITE_KEY=1x00000000000000000000AA" >> .env.local
           echo "CREDENTIAL_ENCRYPTION_KEYS=1:$(openssl rand -base64 32)" >> .env.local
           echo "CREDENTIAL_ENCRYPTION_KEY_VERSION=1" >> .env.local
-          echo "EMAIL_TRANSPORT=console" >> .env.local
+          # App emails go to the stack's Mailpit, so E2E reads them like the Auth emails (R6).
+          echo "EMAIL_TRANSPORT=mailpit" >> .env.local
           echo "MAILPIT_URL=http://127.0.0.1:54324" >> .env.local
           wc -l .env.local
       - name: Database, RLS and integration tests
