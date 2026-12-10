@@ -74,7 +74,8 @@ An operator can also delete a user in Supabase Auth. What remains afterwards (R6
   reports the user generated, and Supabase Auth sessions, identities and authenticators.
 - **Kept, without the link to the account:** in organizations that remain, the audit log keeps
   each entry's actor label, which is the **email address** the user had when acting
-  (`audit_logs.actor_label`); `actor_id` is cleared. Records the user created or was assigned
+  (`audit_logs.actor_label`); `actor_id` is cleared. Entries written during the deletion itself
+  (references to the account being cleared) are labelled `deleted account` (R7). Records the user created or was assigned
   (connections, clients, budgets, findings, recommendations, invitations and their histories)
   stay with the organization, with the user reference cleared.
 - **Kept by Supabase Auth:** its own audit log (`auth.audit_log_entries`: sign-ins, sign-outs
