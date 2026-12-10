@@ -94,7 +94,7 @@ export function ErrorState({
 
 export function LoadingBlock({ rows = 4, className }: { rows?: number; className?: string }) {
   return (
-    <div className={cn("space-y-2", className)} aria-busy="true" aria-label="Loading">
+    <div role="status" className={cn("space-y-2", className)} aria-busy="true" aria-label="Loading">
       {Array.from({ length: rows }, (_, i) => (
         <Skeleton key={i} className="h-9 w-full" />
       ))}
