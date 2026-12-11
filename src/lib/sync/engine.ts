@@ -10,8 +10,10 @@ import {
   type CloudProvider,
   type HealthSignal,
   type IncompleteReason,
+  type MetricErrorCode,
   type MetricQuery,
   type MetricSeries,
+  safeMetricErrorCode,
   type NormalizedResource,
   type RelationshipRef,
   type ServiceHealthType,
@@ -186,11 +188,24 @@ export function metricWindows(now: Date, days: number): MetricWindow[] {
 
 interface MetricOutcome {
   resource: Resource;
-  status: "collected" | "no_data" | "partial" | "failed";
+  status: "collected" | "no_data" | "rejected" | "partial" | "deferred" | "failed";
   points: number;
   failure: unknown;
-  metricErrors: { metric: string; code: string }[];
+  metricErrors: { metric: string; code: MetricErrorCode }[];
+  /** Metrics for which Azure returned points but none could be used (CX-C1-03). */
+  rejectedMetrics: string[];
 }
+
+/** Plain words for each metric error code (CB-70); the codes themselves are allowlisted. */
+const METRIC_ERROR_TEXT: Record<MetricErrorCode, string> = {
+  ProviderError: "Azure reported an error",
+  NotReturned: "not returned",
+  InvalidRequest: "rejected as not valid",
+  IntervalAdjusted: "returned in another time grain",
+};
+
+/** Share of a run's metric reads given to resources deferred by a temporary failure. */
+const METRIC_RETRY_SHARE = 0.5;
 
 /** A short, safe class of a failed read for messages and job events (CB-11, CB-70). */
 function errorClass(e: unknown): string {
@@ -203,6 +218,20 @@ function errorClass(e: unknown): string {
   }
   if (e instanceof IncompleteResultError) return "incomplete response";
   return "unexpected error";
+}
+
+/**
+ * The failure to report for several failed reads: the temporary one with the longest wait
+ * Azure asked for, so a follow-up never runs before any of those waits (CX-C1-05).
+ */
+function longestWait(failed: readonly { failure: unknown }[]): ProviderReadError {
+  const errors = failed
+    .map((o) => o.failure)
+    .filter((e): e is ProviderReadError => e instanceof ProviderReadError);
+  const transient = errors.filter((e) => e.transient);
+  const pool = transient.length ? transient : errors;
+  if (pool.length === 0) throw failed[0]?.failure;
+  return pool.reduce((a, b) => ((b.retryAfterMs ?? -1) > (a.retryAfterMs ?? -1) ? b : a));
 }
 
 /** At most three names, then a count of the rest. */
@@ -445,6 +474,21 @@ class SyncRun {
       Record<Capability, CapabilityStatus>
     >;
     const lastCompleteAt = previous[cap]?.lastCompleteAt;
+    // Azure asked to wait before this capability is read again (Retry-After). No job reads it
+    // earlier, a manual one included; its last result and data are kept, and a follow-up is
+    // planned for the end of the wait (CX-C1-05). Real time: the wait is wall-clock time.
+    const waitUntil = previous[cap]?.waitUntil;
+    const waitMs = waitUntil ? Date.parse(waitUntil) - Date.now() : 0;
+    if (waitMs > 0) {
+      const message = `Not read in this run: Azure asked CloudLedger to wait until ${waitUntil}`;
+      this.transient.set(cap, waitMs);
+      this.results[cap] = { status: "skipped", message };
+      await this.log("info", `${cap}: ${message}`);
+      return;
+    }
+    // The wait Azure asked for after a temporary failure in this run, as an absolute time.
+    const waitFrom = (retryAfterMs: number | null) =>
+      retryAfterMs !== null ? { waitUntil: new Date(Date.now() + retryAfterMs).toISOString() } : {};
     try {
       const out = await fn();
       const result: StageResult | null =
@@ -457,6 +501,7 @@ class SyncRun {
           message: result.partial,
           checkedAt,
           ...(lastCompleteAt ? { lastCompleteAt } : {}),
+          ...(result.transient ? waitFrom(result.transient.retryAfterMs) : {}),
         };
         await this.log("warn", `${cap}: ${result.partial}`);
         return;
@@ -477,13 +522,15 @@ class SyncRun {
       this.assertLease();
       const message = describe(e);
       const status = e instanceof ProviderReadError ? e.capabilityStatus : "error";
-      if (e instanceof ProviderReadError && e.transient) this.transient.set(cap, e.retryAfterMs);
+      const transient = e instanceof ProviderReadError && e.transient;
+      if (transient) this.transient.set(cap, e.retryAfterMs);
       this.results[cap] = { status: "failed", message };
       this.capabilities[cap] = {
         status,
         message,
         checkedAt,
         ...(lastCompleteAt ? { lastCompleteAt } : {}),
+        ...(transient ? waitFrom(e.retryAfterMs) : {}),
       };
       await this.log(status === "error" ? "error" : "warn", `${cap}: ${message}`);
     }
@@ -492,7 +539,9 @@ class SyncRun {
   private async complete(): Promise<SyncOutcome> {
     this.assertLease();
     const failed = Object.values(this.results).filter((r) => r.status === "failed");
-    const incomplete = Object.entries(this.results).filter(([, r]) => r.status === "partial");
+    const incomplete = Object.entries(this.results).filter(
+      ([, r]) => r.status === "partial" || r.status === "skipped",
+    );
     const inventoryFailed = this.results.inventory?.status === "failed";
     const status: SyncOutcome["status"] =
       failed.length === 0 && incomplete.length === 0
@@ -1782,17 +1831,24 @@ class SyncRun {
    * (a bucket still in progress), or repeats a bucket already read, is not stored. Empty series
    * mean Azure has no data, never zero.
    *
-   * Outcome per resource (CB-71): `metrics_collected_at` changes only when points were stored;
-   * every attempt sets `metrics_status`, and `metrics_attempted_at` (the rotation order) unless
-   * the failure was temporary, so a throttled resource is read first next time. Resources that
-   * failed or returned errors for some metrics are named in the result and recorded with their
-   * error class in the job events (CB-11).
+   * Outcome per resource (CB-71, CX-C1-03): `metrics_collected_at` changes only when points
+   * were stored. `metrics_status` tells a genuinely empty answer (`no_data`) apart from points
+   * Azure returned that could not be used (`rejected`), a temporary failure such as throttling
+   * (`deferred`), any other failure (`failed`) and a mix (`partial`). Only `no_data` is evidence
+   * of a monitoring gap.
+   *
+   * Rotation (CX-C1-02): every attempt sets `metrics_attempted_at`, so every resource gets its
+   * turn. Deferred resources are read first, but they take at most half of a run's reads, so
+   * resources that stay throttled cannot hold back the others.
+   *
+   * Resources that failed, were rejected or returned errors for some metrics are named in the
+   * result and recorded with allowlisted codes and error classes in the job events (CB-11).
    */
   private async syncMetrics(): Promise<number | StageResult> {
     const eligible = this.resources.filter(
       (r) => this.provider.metricSpecs(r.providerType).length > 0,
     );
-    const lastAttempted = new Map<string, string | null>();
+    const coverage = new Map<string, { attempted: string | null; status: string | null }>();
     for (const part of chunk(
       eligible.map((r) => r.id),
       200,
@@ -1800,18 +1856,30 @@ class SyncRun {
       const rows = must(
         await this.db
           .from("resources")
-          .select("id, metrics_attempted_at")
+          .select("id, metrics_attempted_at, metrics_status")
           .eq("organization_id", this.job.organization_id)
           .eq("connection_id", this.connection.id)
           .in("id", part),
         "Loading metric coverage failed",
       );
-      for (const row of rows) lastAttempted.set(row.id, row.metrics_attempted_at);
+      for (const row of rows)
+        coverage.set(row.id, { attempted: row.metrics_attempted_at, status: row.metrics_status });
     }
-    const order = (id: string) => lastAttempted.get(id) ?? "";
-    const candidates = [...eligible]
-      .sort((x, y) => order(x.id).localeCompare(order(y.id)) || x.id.localeCompare(y.id))
-      .slice(0, MAX_METRIC_RESOURCES);
+    const order = (r: Resource) => coverage.get(r.id)?.attempted ?? "";
+    const oldestFirst = (x: Resource, y: Resource) =>
+      order(x).localeCompare(order(y)) || x.id.localeCompare(y.id);
+    const deferred = eligible
+      .filter((r) => coverage.get(r.id)?.status === "deferred")
+      .sort(oldestFirst)
+      .slice(0, Math.floor(MAX_METRIC_RESOURCES * METRIC_RETRY_SHARE));
+    const retryFirst = new Set(deferred.map((r) => r.id));
+    const candidates = [
+      ...deferred,
+      ...eligible
+        .filter((r) => !retryFirst.has(r.id))
+        .sort(oldestFirst)
+        .slice(0, MAX_METRIC_RESOURCES - deferred.length),
+    ];
     const windows = metricWindows(this.now, METRIC_DAYS);
     const attemptedAt = this.now.toISOString();
     let points = 0;
@@ -1823,7 +1891,10 @@ class SyncRun {
       this.assertLease();
       const specs = this.provider.metricSpecs(r.providerType);
       const rows = new Map<string, TablesInsert<"metric_records">>();
-      const metricErrors = new Map<string, string>();
+      const metricErrors = new Map<string, MetricErrorCode>();
+      // Per metric: points Azure returned with a value, and how many of them were usable.
+      const returned = new Map<string, number>();
+      const accepted = new Map<string, number>();
       // Names Azure rejected for this resource are not asked again in the next window.
       const rejected = new Set<string>();
       let failure: unknown = null;
@@ -1841,9 +1912,10 @@ class SyncRun {
             for (const spec of group) {
               const one = series.get(spec.providerName);
               if (!one || one.errorCode) {
-                metricErrors.set(spec.metric, one?.errorCode ?? "NotReturned");
+                metricErrors.set(spec.metric, safeMetricErrorCode(one?.errorCode ?? "NotReturned"));
                 continue;
               }
+              returned.set(spec.metric, (returned.get(spec.metric) ?? 0) + one.points.length);
               for (const p of one.points) {
                 const ms = Date.parse(p.timeStamp);
                 // F-510: a bucket must start on its interval boundary (UTC).
@@ -1862,6 +1934,7 @@ class SyncRun {
                   duplicates++;
                   continue;
                 }
+                accepted.set(spec.metric, (accepted.get(spec.metric) ?? 0) + 1);
                 rows.set(key, {
                   ...this.scope,
                   resource_id: r.id,
@@ -1889,32 +1962,50 @@ class SyncRun {
           );
       const stored = failure ? 0 : rows.size;
       points += stored;
+      // A metric answered in another grain, or whose returned points were all unusable, is
+      // "rejected": Azure did return something, so it is not evidence of "no data".
+      const rejectedMetrics = specs
+        .map((s) => s.metric)
+        .filter(
+          (metric) =>
+            metricErrors.get(metric) === "IntervalAdjusted" ||
+            ((returned.get(metric) ?? 0) > 0 && (accepted.get(metric) ?? 0) === 0),
+        );
+      for (const metric of rejectedMetrics) metricErrors.delete(metric);
       const erroredAll = specs.every((s) => metricErrors.has(s.metric));
+      const transient = failure instanceof ProviderReadError && failure.transient;
       const status: MetricOutcome["status"] = failure
-        ? "failed"
-        : metricErrors.size === 0
+        ? transient
+          ? "deferred"
+          : "failed"
+        : metricErrors.size === 0 && rejectedMetrics.length === 0
           ? stored > 0
             ? "collected"
             : "no_data"
-          : erroredAll && stored === 0
-            ? "failed"
-            : "partial";
+          : stored > 0
+            ? "partial"
+            : metricErrors.size === 0
+              ? "rejected"
+              : erroredAll
+                ? "failed"
+                : "partial";
       outcomes.push({
         resource: r,
         status,
         points: stored,
         failure,
         metricErrors: [...metricErrors].map(([metric, code]) => ({ metric, code })),
+        rejectedMetrics,
       });
     }
 
-    // Persist each resource's outcome; grouped by identical update.
+    // Persist each resource's outcome; grouped by identical update. Every attempt moves the
+    // resource back in the rotation, deferred ones included (CX-C1-02).
     const groups = new Map<string, { update: TablesUpdate<"resources">; ids: string[] }>();
     for (const o of outcomes) {
-      const transient = o.failure instanceof ProviderReadError && o.failure.transient;
       const update: TablesUpdate<"resources"> = {
         metrics_status: o.status,
-        ...(transient ? {} : { metrics_attempted_at: attemptedAt }),
+        metrics_attempted_at: attemptedAt,
         ...(o.points > 0 ? { metrics_collected_at: attemptedAt } : {}),
       };
       const key = JSON.stringify(update);
@@ -1936,10 +2027,20 @@ class SyncRun {
 
     const failed = outcomes.filter((o) => o.failure);
     const withMetricErrors = outcomes.filter((o) => !o.failure && o.metricErrors.length > 0);
-    for (const o of [...failed, ...withMetricErrors].slice(0, 50))
+    const withRejected = outcomes.filter((o) => !o.failure && o.rejectedMetrics.length > 0);
+    const metricText = (o: MetricOutcome) =>
+      [
+        ...o.metricErrors.map((e) => `${e.metric} (${METRIC_ERROR_TEXT[e.code]})`),
+        ...o.rejectedMetrics.map((metric) => `${metric} (points not usable)`),
+      ].join(", ");
+    // Per-resource diagnostics go to the job's events only, not to the worker's console log.
+    // They carry internal ids, the resource's own name and type (already stored as inventory)
+    // and allowlisted codes and classes; never provider response text (F-240, CX-C1-01).
+    const diagnosed = [...new Set([...failed, ...withMetricErrors, ...withRejected])];
+    for (const o of diagnosed.slice(0, 50))
       await this.log(
         o.failure ? "warn" : "info",
-        `metrics: ${o.resource.name}: ${o.failure ? describe(o.failure) : `Azure returned an error for ${o.metricErrors.map((e) => `${e.metric} (${e.code})`).join(", ")}`}`,
+        `metrics: ${o.resource.name}: ${o.failure ? describe(o.failure) : `some metrics could not be used: ${metricText(o)}`}`,
         {
           capability: "metrics",
           resource_id: o.resource.id,
@@ -1951,14 +2052,18 @@ class SyncRun {
           ...(o.metricErrors.length
             ? { metric_errors: o.metricErrors.map((e) => ({ metric: e.metric, code: e.code })) }
             : {}),
+          ...(o.rejectedMetrics.length ? { rejected_metrics: o.rejectedMetrics } : {}),
         },
+        false,
       );
-    if (candidates.length > 0 && failed.length === candidates.length) throw failed[0]!.failure;
+    if (candidates.length > 0 && failed.length === candidates.length) throw longestWait(failed);
 
     this.stats.metric_points = points;
     this.stats.metric_resources = outcomes.filter((o) => o.points > 0).length;
     this.stats.metric_attempted = outcomes.length;
     this.stats.metric_no_data = outcomes.filter((o) => o.status === "no_data").length;
+    this.stats.metric_rejected = outcomes.filter((o) => o.status === "rejected").length;
+    this.stats.metric_deferred = outcomes.filter((o) => o.status === "deferred").length;
     this.stats.metric_failed = failed.length;
     this.stats.metric_eligible = eligible.length;
     const notes: string[] = [];
@@ -1970,9 +2075,10 @@ class SyncRun {
       notes.push(
         `metrics could not be read for ${failed.length} resource(s): ${nameList(failed.map((o) => `${o.resource.name} (${errorClass(o.failure)})`))}`,
       );
-    if (withMetricErrors.length > 0)
+    const partly = [...new Set([...withMetricErrors, ...withRejected])];
+    if (partly.length > 0)
       notes.push(
-        `Azure returned an error for some metrics of ${withMetricErrors.length} resource(s): ${nameList(withMetricErrors.map((o) => `${o.resource.name} (${o.metricErrors.map((e) => `${e.metric}: ${e.code}`).join(", ")})`))}`,
+        `some metrics could not be used for ${partly.length} resource(s): ${nameList(partly.map((o) => `${o.resource.name}: ${metricText(o)}`))}`,
       );
     if (misaligned > 0)
       notes.push(
@@ -1980,16 +2086,18 @@ class SyncRun {
       );
     if (duplicates > 0)
       notes.push(`${duplicates} repeated metric point(s) for the same bucket were ignored`);
-    // Points outside the requested complete buckets are expected at the window edges and are
-    // reported in the statistics only.
+    // Points outside the requested complete buckets are counted. They make a metric "rejected"
+    // when none of its points was usable; otherwise they are reported in the statistics only.
     this.stats.metric_points_outside_window = outside;
-    const transient = failed.find(
+    const transientFailures = failed.filter(
       (o) => o.failure instanceof ProviderReadError && o.failure.transient,
-    )?.failure as ProviderReadError | undefined;
+    );
     return {
       count: points,
       partial: notes.length ? notes.join("; ").replace(/^./, (c) => c.toUpperCase()) : undefined,
-      ...(transient ? { transient: { retryAfterMs: transient.retryAfterMs } } : {}),
+      ...(transientFailures.length
+        ? { transient: { retryAfterMs: longestWait(transientFailures).retryAfterMs } }
+        : {}),
     };
   }
 
@@ -2011,15 +2119,24 @@ class SyncRun {
     const ask = names.filter((n) => !rejected.has(n));
     if (ask.length === 0) return out;
     try {
-      for (const [k, v] of await this.provider.readMetrics(externalId, ask, query)) out.set(k, v);
+      for (const [k, v] of await this.provider.readMetrics(externalId, ask, query))
+        out.set(k, {
+          points: v.points,
+          errorCode: v.errorCode && safeMetricErrorCode(v.errorCode),
+        });
       return out;
     } catch (e) {
       if (!(e instanceof ProviderReadError) || !e.invalidRequest || ask.length < 2) throw e;
     }
     for (const n of ask) {
       try {
-        const one = await this.provider.readMetrics(externalId, [n], query);
-        out.set(n, one.get(n) ?? { points: [], errorCode: "NotReturned" });
+        const one = (await this.provider.readMetrics(externalId, [n], query)).get(n);
+        out.set(
+          n,
+          one
+            ? { points: one.points, errorCode: one.errorCode && safeMetricErrorCode(one.errorCode) }
+            : { points: [], errorCode: "NotReturned" },
+        );
       } catch (e) {
         if (!(e instanceof ProviderReadError) || !e.invalidRequest) throw e;
         rejected.add(n);
@@ -2616,11 +2733,11 @@ class SyncRun {
 
   /**
    * Records a job event. `data` is structured diagnostics (CB-11): only identifiers, names
-   * and allowlisted error classes the engine built itself, never provider response text or
-   * secrets (F-240).
+   * and allowlisted codes and error classes the engine built itself, never provider response
+   * text or secrets (F-240). `forward: false` keeps the event out of the worker's console log.
    */
-  private async log(level: Level, message: string, data?: Record<string, Json>) {
-    this.deps.onLog?.(level, message);
+  private async log(level: Level, message: string, data?: Record<string, Json>, forward = true) {
+    if (forward) this.deps.onLog?.(level, message);
     await this.db.from("sync_job_events").insert({
       organization_id: this.job.organization_id,
       job_id: this.job.id,

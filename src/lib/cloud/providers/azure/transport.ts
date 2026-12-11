@@ -81,8 +81,8 @@ export function azureErrorMessage(status: number, code: string | null): string {
   if (status === 204) return "Azure reported that no data is available for this scope";
   if (status === 0)
     return code === "Timeout"
-      ? "Azure did not respond in time; the read is retried automatically"
-      : "Azure could not be reached (network error); the read is retried automatically";
+      ? "Azure did not respond in time, also after CloudLedger retried"
+      : "Azure could not be reached (network error), also after CloudLedger retried";
   const ref = `HTTP ${status}${code && code !== "Other" ? `, ${code}` : ""}`;
   if (status === 401)
     return `Azure did not accept the connection's credential (${ref}). Check that the client secret or certificate is valid and not expired.`;
@@ -92,10 +92,13 @@ export function azureErrorMessage(status: number, code: string | null): string {
     return `Azure reports that this scope or feature does not exist or is not available (${ref})`;
   if (status === 400)
     return `Azure rejected the request as not valid for this scope or resource (${ref})`;
-  if (status === 429 || status === 529)
-    return `Azure is limiting requests (throttling, ${ref}). CloudLedger waited and retried; the read is retried automatically later.`;
-  if (status === 408 || status >= 500)
-    return `Azure had a temporary service problem (${ref}); the read is retried automatically later`;
+  // Only the statuses in RETRYABLE are retried by this transport; the text says so only then.
+  if (status === 429)
+    return `Azure is limiting requests (throttling, ${ref}). CloudLedger waited and retried, but the limit persisted`;
+  if (status === 529) return `Azure is limiting requests (throttling, ${ref})`;
+  if (RETRYABLE.has(status))
+    return `Azure had a temporary service problem (${ref}) that persisted after CloudLedger retried`;
+  if (status >= 500) return `Azure had a service problem (${ref})`;
   return `Azure returned an error (${ref})`;
 }
 
@@ -286,7 +289,7 @@ export class AzureThrottledError extends AzureApiError {
     override readonly retryAfterMs: number,
   ) {
     super(status, "TooManyRequests");
-    this.message = `Azure is limiting requests (throttling) and asked CloudLedger to wait ${waitText(retryAfterMs)}; this read was postponed and is retried automatically`;
+    this.message = `Azure is limiting requests (throttling) and asked CloudLedger to wait ${waitText(retryAfterMs)}; this read was postponed`;
     this.name = "AzureThrottledError";
   }
 }

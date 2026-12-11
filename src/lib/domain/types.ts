@@ -99,10 +99,11 @@ export interface CapabilityStatus {
   /** When this capability last completed with a complete result. */
   lastCompleteAt?: string;
   /**
-   * When an automatic follow-up read of this capability is queued, after a temporary failure
-   * such as Azure throttling (CB-12). A later result for the capability replaces it.
+   * Azure asked CloudLedger to wait (Retry-After) until this time before reading this
+   * capability again (CX-C1-05). Until then no job reads it; the next read of the capability
+   * replaces it. Whether an automatic retry is queued is shown from the queued jobs themselves.
    */
-  retryAt?: string;
+  waitUntil?: string;
   /**
    * `connection_check`: recorded by the read-only check when the connection was made (G-02),
    * before any synchronization; a synchronization replaces it. Absent for sync results.
@@ -449,6 +450,8 @@ export interface SyncJob {
   stats: Record<string, number>;
   errorSummary: string | null;
   createdAt: string;
+  /** Earliest time a queued job may run (for an automatic retry: Azure's wait included). */
+  runAfter: string;
   startedAt: string | null;
   finishedAt: string | null;
 }

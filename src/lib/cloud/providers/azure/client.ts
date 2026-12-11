@@ -398,17 +398,17 @@ export class AzureReadClient implements AzureReader {
     // Azure adjusts the grain only when asked to (AutoAdjustTimegrain, default false: "Metrics -
     // List"). A response in another grain would be stored as the wrong bucket size, so none of
     // its points are used (CB-10).
-    if (typeof res.interval === "string" && res.interval !== opts.interval) {
+    if (typeof res.interval === "string" && !sameDuration(res.interval, opts.interval)) {
       for (const name of metricNames) out.set(name, { points: [], errorCode: "IntervalAdjusted" });
       return out;
     }
     for (const m of res.value) {
       const name = m.name?.value;
       if (!name) continue;
-      // Per-metric failure inside an HTTP 200 answer (documented `errorCode`, F-186).
-      const code = typeof m.errorCode === "string" ? m.errorCode : null;
-      if (code && code !== "Success") {
-        out.set(name, { points: [], errorCode: code.slice(0, 64) });
+      // Per-metric failure inside an HTTP 200 answer (documented `errorCode`, F-186). Azure's
+      // code is provider text and is not kept: only that the metric failed (CX-C1-01).
+      if (m.errorCode !== undefined && m.errorCode !== null && m.errorCode !== "Success") {
+        out.set(name, { points: [], errorCode: "ProviderError" });
         continue;
       }
       const points: MetricSeriesPoint[] = [];
@@ -425,6 +425,27 @@ export class AzureReadClient implements AzureReader {
       if (!out.has(name)) out.set(name, { points: [], errorCode: "NotReturned" });
     return out;
   }
+}
+
+/**
+ * Whether two ISO 8601 durations of days, hours, minutes and seconds are equal, so an
+ * equivalent spelling such as PT60M for PT1H is not taken for a changed grain (C1-08). A
+ * duration that cannot be parsed is not equal.
+ */
+export function sameDuration(a: string, b: string): boolean {
+  const seconds = (d: string): number | null => {
+    const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(d);
+    if (!m || d === "P" || d.endsWith("T")) return null;
+    const [, days, hours, minutes, secs] = m;
+    return (
+      Number(days ?? 0) * 86_400 +
+      Number(hours ?? 0) * 3_600 +
+      Number(minutes ?? 0) * 60 +
+      Number(secs ?? 0)
+    );
+  };
+  const x = seconds(a);
+  return x !== null && x === seconds(b);
 }
 
 /** Parses Cost Management column/row tables by column name (column order is not fixed). */

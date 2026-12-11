@@ -129,6 +129,8 @@ describe("C1: Azure synchronization reliability", () => {
     const connectionId = conn.data.id;
     setSubscription(randomUUID());
     const reader = new MetricScript();
+    // What the engine would pass to the worker's console log.
+    const logs: string[] = [];
     const sync = async (kind = "full", extra: Record<string, unknown> = {}) => {
       const job = await db
         .from("sync_jobs")
@@ -149,6 +151,7 @@ describe("C1: Azure synchronization reliability", () => {
         db,
         provider: new AzureProvider(reader),
         now: () => now,
+        onLog: (_level, message) => logs.push(message),
       });
       await db.from("sync_jobs").update({ status: outcome.status }).eq("id", job.data.id);
       return { outcome, jobId: job.data.id };
@@ -174,9 +177,9 @@ describe("C1: Azure synchronization reliability", () => {
       (await db.from("cloud_connections").select("capabilities").eq("id", connectionId).single())
         .data!.capabilities as Record<
         string,
-        { status: string; message?: string; retryAt?: string }
+        { status: string; message?: string; waitUntil?: string; lastCompleteAt?: string }
       >;
-    return { clientId, connectionId, reader, sync, resource, events, capabilities };
+    return { clientId, connectionId, reader, logs, sync, resource, events, capabilities };
   }
 
   describe("metrics (CB-10, CB-71, CB-11)", () => {
@@ -291,7 +294,7 @@ describe("C1: Azure synchronization reliability", () => {
       const { outcome, jobId } = await c.sync();
       expect(outcome.capabilityResults.metrics?.status).toBe("partial");
       expect(outcome.capabilityResults.metrics?.message).toMatch(
-        /some metrics of 1 resource\(s\): sql1\/db1 \(dtu_percent: InvalidRequest\)/,
+        /some metrics could not be used for 1 resource\(s\): sql1\/db1: dtu_percent \(rejected as not valid\)/i,
       );
       const r = await c.resource(sqlDb());
       expect(r.metrics_status).toBe("partial");
@@ -363,7 +366,7 @@ describe("C1: Azure synchronization reliability", () => {
   });
 
   describe("transient failures (CB-12)", () => {
-    it("a throttled resource is reported for follow-up and stays first in the rotation", async () => {
+    it("a throttled resource is deferred, reported for follow-up and still moves in the rotation (CX-C1-02)", async () => {
       const c = await connection();
       c.reader.graph = [vm("vm-throttled"), vm("vm-ok")];
       c.reader.answer = (id, names, opts) =>
@@ -377,8 +380,11 @@ describe("C1: Azure synchronization reliability", () => {
       );
       expect(outcome.followUp).toEqual({ capabilities: ["metrics"], retryAfterMs: 600_000 });
       const r = await c.resource(vm("vm-throttled"));
-      expect(r.metrics_status).toBe("failed");
-      expect(r.metrics_attempted_at).toBeNull();
+      expect(r.metrics_status).toBe("deferred");
+      expect(r.metrics_attempted_at).not.toBeNull();
+      // Azure's wait is recorded as a time on the capability (CX-C1-05).
+      const waitUntil = (await c.capabilities()).metrics!.waitUntil!;
+      expect(Date.parse(waitUntil) - Date.now()).toBeGreaterThan(590_000);
     });
 
     it("a throttled cost read fails the capability with a plain message and asks for follow-up", async () => {
@@ -439,20 +445,46 @@ describe("C1: Azure synchronization reliability", () => {
         // 15 minutes for the first follow-up (longer than the 400 s Azure asked for).
         expect(Date.parse(f.run_after) - started).toBeGreaterThanOrEqual(900_000 - 5_000);
         expect(Date.parse(f.run_after) - started).toBeLessThan(900_000 + 60_000);
-        expect(Date.parse((await c.capabilities()).costs!.retryAt!)).toBe(Date.parse(f.run_after));
-        // Asking again queues nothing more: one queued job per connection and kind.
-        const again = await db.rpc("schedule_sync_follow_up", {
-          p_job_id: job.data!.id,
-          p_capabilities: ["costs"],
+        // The intent was recorded with the result and marked as acted on (CX-C1-04).
+        const parent = (
+          await db
+            .from("sync_jobs")
+            .select("follow_up_capabilities, follow_up_wait_seconds, follow_up_state")
+            .eq("id", job.data!.id)
+            .single()
+        ).data!;
+        expect(parent).toEqual({
+          follow_up_capabilities: ["costs"],
+          follow_up_wait_seconds: 400,
+          follow_up_state: "scheduled",
         });
+        // Asking again queues nothing more: the intent was acted on once.
+        const again = await db.rpc("schedule_sync_follow_up", { p_job_id: job.data!.id });
         expect(again.data).toBe(0);
         // The chain is bounded: a third follow-up's failure queues no fourth.
-        await db.from("sync_jobs").update({ status: "partial", follow_up_depth: 3 }).eq("id", f.id);
-        const deep = await db.rpc("schedule_sync_follow_up", {
-          p_job_id: f.id,
-          p_capabilities: ["costs"],
-        });
+        await db
+          .from("sync_jobs")
+          .update({
+            status: "partial",
+            finished_at: new Date().toISOString(),
+            follow_up_depth: 3,
+            follow_up_capabilities: ["costs"],
+            follow_up_state: "pending",
+          })
+          .eq("id", f.id);
+        const deep = await db.rpc("schedule_sync_follow_up", { p_job_id: f.id });
         expect(deep.data).toBe(0);
+        const deepRow = (
+          await db
+            .from("sync_jobs")
+            .select("follow_up_state, follow_up_note")
+            .eq("id", f.id)
+            .single()
+        ).data!;
+        expect(deepRow).toEqual({
+          follow_up_state: "not_scheduled",
+          follow_up_note: "depth_limit",
+        });
       } finally {
         await db
           .from("sync_jobs")
@@ -466,9 +498,10 @@ describe("C1: Azure synchronization reliability", () => {
       const user = await createTestUser("c1-follow-up-caller");
       const { error } = await user.client.rpc("schedule_sync_follow_up", {
         p_job_id: randomUUID(),
-        p_capabilities: ["costs"],
       });
       expect(error).not.toBeNull();
+      const pending = await user.client.rpc("schedule_pending_sync_follow_ups", { p_limit: 1 });
+      expect(pending.error).not.toBeNull();
     });
 
     it("a follow-up superseded by a later successful read makes no Azure request", async () => {
@@ -493,6 +526,274 @@ describe("C1: Azure synchronization reliability", () => {
       expect(outcome.status).toBe("succeeded");
       expect(outcome.errorSummary).toMatch(/Nothing to retry/);
       expect(c.reader.requestCount).toBe(0);
+    });
+  });
+
+  /** A finished job of `c` with a follow-up intent, as the worker records it (CX-C1-04). */
+  async function finishedWithIntent(
+    c: { clientId: string; connectionId: string },
+    intent: { capabilities: string[]; waitSeconds?: number; depth?: number; finishedAt?: Date },
+  ) {
+    const row = await db
+      .from("sync_jobs")
+      .insert({
+        organization_id: orgId,
+        client_id: c.clientId,
+        connection_id: c.connectionId,
+        kind: "full",
+        trigger: "manual",
+        status: "partial",
+        finished_at: (intent.finishedAt ?? new Date()).toISOString(),
+        follow_up_depth: intent.depth ?? 0,
+        follow_up_capabilities: intent.capabilities,
+        follow_up_wait_seconds: intent.waitSeconds ?? null,
+        follow_up_state: "pending",
+      })
+      .select("id, finished_at")
+      .single();
+    if (row.error) throw row.error;
+    return row.data;
+  }
+  const jobRow = async (id: string) =>
+    (await db.from("sync_jobs").select("follow_up_state, follow_up_note").eq("id", id).single())
+      .data!;
+  const followUpsOf = async (id: string) =>
+    (
+      await db
+        .from("sync_jobs")
+        .select("id, kind, status, run_after, follow_up_depth")
+        .eq("follow_up_of", id)
+    ).data!;
+  const cancelQueued = (connectionId: string) =>
+    db
+      .from("sync_jobs")
+      .update({ status: "cancelled" })
+      .eq("connection_id", connectionId)
+      .in("status", ["queued", "running"]);
+  async function eligibleConnection() {
+    const c = await connection("active");
+    await storeFixtureCredential(orgId, c.connectionId);
+    return c;
+  }
+
+  describe("independent review remediation (CX-C1-01 to CX-C1-06)", () => {
+    it("provider error text never reaches events, messages or the worker log (CX-C1-01)", async () => {
+      const c = await connection();
+      c.reader.graph = [vm("vm-a")];
+      const canary = "TEST_ONLY_CANARY Bearer eyJhbGciOi.secret";
+      c.reader.answer = (id, names, opts) =>
+        new Map(
+          names.map((n, i) => [
+            n,
+            i === 0
+              ? { points: [], errorCode: canary as MetricSeries["errorCode"] }
+              : { points: buckets(opts), errorCode: null },
+          ]),
+        );
+      const { outcome, jobId } = await c.sync();
+      const everything = JSON.stringify([
+        outcome,
+        await c.events(jobId),
+        await c.capabilities(),
+        c.logs,
+      ]);
+      expect(everything).not.toContain("TEST_ONLY_CANARY");
+      expect(everything).not.toContain("eyJhbGciOi");
+      const ev = (await c.events(jobId)).find((e) => e.message.startsWith("metrics: vm-a"));
+      expect(ev?.data).toMatchObject({
+        metric_errors: expect.arrayContaining([expect.objectContaining({ code: "ProviderError" })]),
+      });
+      // Per-resource diagnostics stay in the job's events, out of the worker's console log.
+      expect(c.logs.some((m) => m.startsWith("metrics: vm-a"))).toBe(false);
+    });
+
+    it("resources that stay unavailable cannot hold back the others (CX-C1-02)", async () => {
+      const c = await connection();
+      const names = Array.from({ length: 205 }, (_, i) => `vm-${String(i).padStart(3, "0")}`);
+      c.reader.graph = names.map((n) => vm(n));
+      // A temporary failure without a provider wait, every time, for every resource.
+      c.reader.answer = () => new AzureApiError(503, null);
+      await c.sync();
+      const first = new Set(c.reader.queries.map((q) => q.id.toLowerCase()));
+      expect(first.size).toBe(200);
+      c.reader.queries = [];
+      await c.sync();
+      const second = new Set(c.reader.queries.map((q) => q.id.toLowerCase()));
+      expect(second.size).toBe(200);
+      // The five resources left out of the first run are read in the second.
+      for (const r of c.reader.graph)
+        if (!first.has(r.id.toLowerCase())) expect(second.has(r.id.toLowerCase())).toBe(true);
+      const { count } = await db
+        .from("resources")
+        .select("id", { count: "exact", head: true })
+        .eq("connection_id", c.connectionId)
+        .is("metrics_attempted_at", null);
+      expect(count).toBe(0);
+      const { count: deferred } = await db
+        .from("resources")
+        .select("id", { count: "exact", head: true })
+        .eq("connection_id", c.connectionId)
+        .eq("metrics_status", "deferred");
+      expect(deferred).toBe(205);
+    });
+
+    it("points Azure returned that could not be used are 'rejected', never 'no data' (CX-C1-03)", async () => {
+      const c = await connection();
+      c.reader.graph = [vm("vm-misaligned"), vm("vm-outside")];
+      c.reader.answer = (id, names, opts) => {
+        const size = opts.interval === "P1D" ? DAY : HOUR;
+        const at = id.toLowerCase().endsWith("vm-misaligned")
+          ? Date.parse(opts.from) + 60_000 // not on a bucket boundary
+          : Date.parse(opts.from) - size; // a whole bucket before the window
+        return new Map(
+          names.map((n) => [
+            n,
+            { points: [{ timeStamp: new Date(at).toISOString(), value: 1 }], errorCode: null },
+          ]),
+        );
+      };
+      const { outcome } = await c.sync();
+      expect(outcome.capabilityResults.metrics?.status).toBe("partial");
+      expect(outcome.capabilityResults.metrics?.message).toMatch(/points not usable/);
+      for (const name of ["vm-misaligned", "vm-outside"]) {
+        const r = await c.resource(vm(name));
+        expect(r.metrics_status).toBe("rejected");
+        expect(r.metrics_collected_at).toBeNull();
+      }
+      const { count } = await db
+        .from("recommendations")
+        .select("id", { count: "exact", head: true })
+        .eq("client_id", c.clientId)
+        .eq("rule_id", "operational.no_monitoring_data");
+      expect(count).toBe(0);
+    });
+
+    it("a follow-up a worker recorded but could not queue is queued by maintenance (CX-C1-04)", async () => {
+      const c = await eligibleConnection();
+      const job = await finishedWithIntent(c, { capabilities: ["costs"] });
+      try {
+        expect(await followUpsOf(job.id)).toHaveLength(0);
+        const res = await db.rpc("schedule_pending_sync_follow_ups", { p_limit: 1000 });
+        expect(res.error).toBeNull();
+        const queued = await followUpsOf(job.id);
+        expect(queued).toMatchObject([{ kind: "costs", status: "queued", follow_up_depth: 1 }]);
+        expect(await jobRow(job.id)).toEqual({
+          follow_up_state: "scheduled",
+          follow_up_note: null,
+        });
+        // Acting again changes nothing.
+        await db.rpc("schedule_pending_sync_follow_ups", { p_limit: 1000 });
+        expect(await followUpsOf(job.id)).toHaveLength(1);
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+
+    it("an intent older than a day is not acted on (CX-C1-04)", async () => {
+      const c = await eligibleConnection();
+      const job = await finishedWithIntent(c, {
+        capabilities: ["costs"],
+        finishedAt: new Date(Date.now() - 25 * HOUR),
+      });
+      await db.rpc("schedule_sync_follow_up", { p_job_id: job.id });
+      expect(await followUpsOf(job.id)).toHaveLength(0);
+      expect(await jobRow(job.id)).toEqual({
+        follow_up_state: "not_scheduled",
+        follow_up_note: "expired",
+      });
+    });
+
+    it("a follow-up never runs before the wait Azure asked for (CX-C1-05)", async () => {
+      const c = await eligibleConnection();
+      try {
+        // Longer than the policy delay: the provider's wait wins.
+        const long = await finishedWithIntent(c, { capabilities: ["costs"], waitSeconds: 7_200 });
+        await db.rpc("schedule_sync_follow_up", { p_job_id: long.id });
+        const [f] = await followUpsOf(long.id);
+        expect(Date.parse(f!.run_after) - Date.parse(long.finished_at!)).toBe(7_200_000);
+        // A later intent with a longer wait moves the queued automatic retry, never earlier.
+        const later = await finishedWithIntent(c, { capabilities: ["costs"], waitSeconds: 10_800 });
+        await db.rpc("schedule_sync_follow_up", { p_job_id: later.id });
+        expect(await followUpsOf(later.id)).toHaveLength(0);
+        const moved = (await db.from("sync_jobs").select("run_after").eq("id", f!.id).single())
+          .data!;
+        expect(Date.parse(moved.run_after) - Date.parse(later.finished_at!)).toBe(10_800_000);
+        // A shorter wait leaves it where it is.
+        const shorter = await finishedWithIntent(c, { capabilities: ["costs"], waitSeconds: 60 });
+        await db.rpc("schedule_sync_follow_up", { p_job_id: shorter.id });
+        const kept = (await db.from("sync_jobs").select("run_after").eq("id", f!.id).single())
+          .data!;
+        expect(kept.run_after).toBe(moved.run_after);
+        // A wait longer than a day queues nothing: the next scheduled run handles it.
+        await cancelQueued(c.connectionId);
+        const tooLong = await finishedWithIntent(c, {
+          capabilities: ["costs"],
+          waitSeconds: 90_000,
+        });
+        await db.rpc("schedule_sync_follow_up", { p_job_id: tooLong.id });
+        expect(await followUpsOf(tooLong.id)).toHaveLength(0);
+        expect(await jobRow(tooLong.id)).toEqual({
+          follow_up_state: "not_scheduled",
+          follow_up_note: "wait_too_long",
+        });
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+
+    it("reports the longest wait among throttled metric resources (CX-C1-05)", async () => {
+      const c = await connection();
+      c.reader.graph = [vm("vm-x"), vm("vm-y"), vm("vm-ok")];
+      // The first throttled resource read asks for 20 minutes, the second for 120, whatever
+      // their order: the shorter wait comes first, so "the first failure" would be wrong.
+      let throttled = 0;
+      c.reader.answer = (id, names, opts) =>
+        id.toLowerCase().endsWith("vm-ok")
+          ? full(id, names, opts)
+          : new AzureThrottledError(429, (throttled++ === 0 ? 20 : 120) * 60_000);
+      const { outcome } = await c.sync();
+      expect(outcome.followUp).toEqual({ capabilities: ["metrics"], retryAfterMs: 120 * 60_000 });
+    });
+
+    it("no job reads a capability before Azure's wait is over, a manual one included (CX-C1-05)", async () => {
+      const c = await connection();
+      c.reader.graph = [vm("vm-a")];
+      c.reader.costs = new AzureThrottledError(429, 400_000);
+      await c.sync();
+      const waitUntil = (await c.capabilities()).costs!.waitUntil!;
+      expect(Date.parse(waitUntil)).toBeGreaterThan(Date.now() + 390_000);
+      c.reader.costs = new Error("must not be read before the wait is over");
+      const { outcome } = await c.sync();
+      expect(outcome.capabilityResults.costs).toMatchObject({ status: "skipped" });
+      expect(outcome.capabilityResults.costs?.message).toMatch(/asked CloudLedger to wait until/);
+      expect(outcome.status).toBe("partial");
+      expect(outcome.followUp?.capabilities).toContain("costs");
+      expect(outcome.followUp!.retryAfterMs!).toBeGreaterThan(380_000);
+      // The capability's last result and its wait are kept.
+      expect((await c.capabilities()).costs!.waitUntil).toBe(waitUntil);
+    });
+
+    it("an Advisor failure gets no automatic retry, and none is claimed (CX-C1-06)", async () => {
+      const c = await eligibleConnection();
+      const job = await finishedWithIntent(c, { capabilities: ["advisor"] });
+      expect(await db.rpc("schedule_sync_follow_up", { p_job_id: job.id })).toMatchObject({
+        data: 0,
+      });
+      expect(await followUpsOf(job.id)).toHaveLength(0);
+      expect(await jobRow(job.id)).toEqual({
+        follow_up_state: "not_scheduled",
+        follow_up_note: "no_narrow_kind",
+      });
+      const mixed = await finishedWithIntent(c, { capabilities: ["advisor", "costs"] });
+      try {
+        await db.rpc("schedule_sync_follow_up", { p_job_id: mixed.id });
+        expect(await jobRow(mixed.id)).toEqual({
+          follow_up_state: "scheduled",
+          follow_up_note: "partly_no_narrow_kind",
+        });
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
     });
   });
 
@@ -555,6 +856,65 @@ describe("C1: Azure synchronization reliability", () => {
           .update({ status: "cancelled" })
           .in("id", [running.data!.id, queued.data!.id])
           .in("status", ["queued", "running"]);
+      }
+    });
+
+    it("of two claims racing for one connection's jobs, exactly one wins (C1-04)", async () => {
+      const c = await connection("active");
+      const insert = (kind: string) =>
+        db
+          .from("sync_jobs")
+          .insert({
+            organization_id: orgId,
+            client_id: c.clientId,
+            connection_id: c.connectionId,
+            kind,
+            trigger: "manual",
+            status: "queued",
+            priority: 0,
+            run_after: "1999-01-01T00:00:00Z",
+          })
+          .select("id")
+          .single();
+      const a = (await insert("full")).data!.id;
+      const b = (await insert("costs")).data!.id;
+      const ours = new Set([a, b]);
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      let firstClaimed!: () => void;
+      const claimedFirst = new Promise<void>((r) => (firstClaimed = r));
+      try {
+        // The first claim stays uncommitted while the second one runs.
+        const first = sql.begin(async (tx) => {
+          const rows = await tx`select id from public.claim_sync_job('c1-race-1')`;
+          firstClaimed();
+          await gate;
+          return rows.map((r) => r.id as string);
+        });
+        await claimedFirst;
+        const second = sql.begin(async (tx) =>
+          (await tx`select id from public.claim_sync_job('c1-race-2')`).map((r) => r.id as string),
+        );
+        // Give the second claim time to reach the index and wait on the first.
+        await new Promise((r) => setTimeout(r, 500));
+        release();
+        const [won, lost] = await Promise.all([first, second]);
+        expect(won).toHaveLength(1);
+        expect(ours.has(won[0]!)).toBe(true);
+        // The losing claim found nothing of this connection (it returned no job, or
+        // another connection's job).
+        expect(lost.filter((id) => ours.has(id))).toEqual([]);
+        const running = (
+          await db
+            .from("sync_jobs")
+            .select("id")
+            .eq("connection_id", c.connectionId)
+            .eq("status", "running")
+        ).data!;
+        expect(running.map((r) => r.id)).toEqual(won);
+      } finally {
+        release();
+        await cancelQueued(c.connectionId);
       }
     });
   });

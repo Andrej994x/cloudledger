@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { AzureReadClient } from "@/lib/cloud/providers/azure/client";
+import { safeMetricErrorCode } from "@/lib/cloud/contract";
+import { AzureReadClient, sameDuration } from "@/lib/cloud/providers/azure/client";
 import {
   ArmTransport,
   AzureApiError,
@@ -97,6 +98,50 @@ describe("metric response grain (CB-10)", () => {
   });
 });
 
+describe("equivalent grain spellings (C1-08)", () => {
+  it("treats equal durations as the same grain and anything unparsable as different", () => {
+    expect(sameDuration("PT1H", "PT1H")).toBe(true);
+    expect(sameDuration("PT60M", "PT1H")).toBe(true);
+    expect(sameDuration("PT24H", "P1D")).toBe(true);
+    expect(sameDuration("P1DT0H", "P1D")).toBe(true);
+    expect(sameDuration("PT30M", "PT1H")).toBe(false);
+    expect(sameDuration("P1M", "P1D")).toBe(false);
+    expect(sameDuration("P", "P1D")).toBe(false);
+    expect(sameDuration("PT", "PT1H")).toBe(false);
+  });
+
+  it("keeps the points of a response whose grain is spelled differently", async () => {
+    const { c } = client(() =>
+      json({
+        interval: "PT24H",
+        value: [
+          {
+            name: { value: "Percentage CPU" },
+            timeseries: [{ data: [{ timeStamp: "2026-12-01T00:00:00Z", average: 5 }] }],
+          },
+        ],
+      }),
+    );
+    const res = await c.metrics(`/subscriptions/${SUB}/x`, ["Percentage CPU"], {
+      from: "2026-12-01T00:00:00Z",
+      to: "2026-12-03T00:00:00Z",
+      interval: "P1D",
+      aggregation: "Average",
+    });
+    expect(res.get("Percentage CPU")?.points).toHaveLength(1);
+  });
+});
+
+describe("metric error codes are allowlisted (CX-C1-01)", () => {
+  it("maps anything unknown, including provider text, to ProviderError", () => {
+    expect(safeMetricErrorCode("NotReturned")).toBe("NotReturned");
+    expect(safeMetricErrorCode("IntervalAdjusted")).toBe("IntervalAdjusted");
+    expect(safeMetricErrorCode("InvalidSamplingType")).toBe("ProviderError");
+    expect(safeMetricErrorCode("Bearer eyJ.TEST_ONLY_CANARY")).toBe("ProviderError");
+    expect(safeMetricErrorCode(42)).toBe("ProviderError");
+  });
+});
+
 describe("transient failures and plain messages (CB-12, CB-70)", () => {
   it.each([
     [429, true, false],
@@ -141,6 +186,16 @@ describe("transient failures and plain messages (CB-12, CB-70)", () => {
       expect(text).toContain(`HTTP ${status}`);
     }
     expect(azureErrorMessage(429, "Other")).toMatch(/limiting requests \(throttling/);
+    // No message promises an automatic retry: whether one is queued is decided later and
+    // shown from the queued job itself (CX-C1-06).
+    for (const status of [0, 408, 429, 500, 501, 503, 529])
+      expect(azureErrorMessage(status, null)).not.toMatch(/automatic|later/i);
+    // "Retried" is said only for statuses the transport actually retries.
+    expect(azureErrorMessage(429, null)).toMatch(/waited and retried/);
+    expect(azureErrorMessage(503, null)).toMatch(/after CloudLedger retried/);
+    expect(azureErrorMessage(529, null)).not.toMatch(/retried/);
+    expect(azureErrorMessage(501, null)).not.toMatch(/retried|temporary/);
+    expect(new AzureThrottledError(429, 600_000).message).not.toMatch(/automatic/);
     expect(azureErrorMessage(403, "AuthorizationFailed")).toMatch(
       /not allowed to read this \(HTTP 403, AuthorizationFailed\)\. Grant the read-only role/,
     );

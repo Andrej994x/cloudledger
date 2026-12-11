@@ -398,7 +398,12 @@ describe("read completeness", () => {
             errorCode: "Success",
             timeseries: [{ data: [{ timeStamp: "2026-12-01T00:00:00Z", average: 1 }] }],
           },
-          { name: { value: "Disk Read Bytes" }, errorCode: "InvalidSamplingType", timeseries: [] },
+          {
+            name: { value: "Disk Read Bytes" },
+            // Provider text, here with a canary, is never passed on (CX-C1-01).
+            errorCode: "InvalidSamplingType TEST_ONLY_CANARY Bearer abc",
+            timeseries: [],
+          },
         ],
       }),
     );
@@ -408,7 +413,8 @@ describe("read completeness", () => {
       { from: "a", to: "b", interval: "P1D", aggregation: "Average" },
     );
     expect(res.get("Percentage CPU")?.errorCode).toBeNull();
-    expect(res.get("Disk Read Bytes")).toEqual({ points: [], errorCode: "InvalidSamplingType" });
+    expect(res.get("Disk Read Bytes")).toEqual({ points: [], errorCode: "ProviderError" });
+    expect(JSON.stringify([...res])).not.toContain("TEST_ONLY_CANARY");
     expect(res.get("Network In Total")).toEqual({ points: [], errorCode: "NotReturned" });
   });
 

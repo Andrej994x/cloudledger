@@ -203,7 +203,9 @@ export class ScriptedReader implements AzureReader {
       out.set(
         n,
         this.metricError && i === 0
-          ? { points: [], errorCode: this.metricError }
+          ? // Deliberately any string, as a misbehaving adapter could pass on: the engine must
+            // reduce it to an allowlisted code (CX-C1-01).
+            { points: [], errorCode: this.metricError as MetricSeries["errorCode"] }
           : {
               points:
                 opts.interval === "P1D"

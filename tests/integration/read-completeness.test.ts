@@ -307,7 +307,11 @@ describe("B2-W1: provider read completeness", () => {
       c.reader.metricError = "InvalidSamplingType";
       const outcome = await c.sync();
       expect(outcome.capabilityResults.metrics?.status).toBe("partial");
-      expect(outcome.capabilityResults.metrics?.message).toMatch(/error for some metrics/);
+      expect(outcome.capabilityResults.metrics?.message).toMatch(
+        /some metrics could not be used.*Azure reported an error/i,
+      );
+      // Provider text never reaches the message (CX-C1-01).
+      expect(outcome.capabilityResults.metrics?.message).not.toMatch(/InvalidSamplingType/);
     });
   });
 
