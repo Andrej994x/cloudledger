@@ -863,6 +863,8 @@ describe("C1: Azure synchronization reliability", () => {
       followUp?: string[];
       status?: "succeeded" | "partial" | "failed";
       startedAt?: string;
+      /** Other columns, for example the follow-up chain of an automatic retry. */
+      extra?: Record<string, unknown>;
     } = {},
   ) {
     const row = await db
@@ -879,6 +881,7 @@ describe("C1: Azure synchronization reliability", () => {
           Object.entries(o.results ?? {}).map(([k, v]) => [k, { status: v }]),
         ),
         ...(o.followUp ? { follow_up_capabilities: o.followUp, follow_up_state: "pending" } : {}),
+        ...o.extra,
       })
       .select("id")
       .single();
@@ -1097,6 +1100,249 @@ describe("C1: Azure synchronization reliability", () => {
     });
   });
 
+  describe("obligations held by later jobs (CX-C1-R3-01)", () => {
+    const retriesOf = async (id: string) =>
+      (
+        await db
+          .from("sync_jobs")
+          .select("id, kind, status, follow_up_depth, retry_capabilities")
+          .eq("follow_up_of", id)
+          .order("created_at")
+      ).data!;
+    const due = (id: string) =>
+      db.from("sync_jobs").update({ follow_up_check_after: null }).eq("id", id);
+    /** The last retry of another chain: depth 3, failing costs temporarily again. */
+    async function exhaustedRetryOfAnotherChain(c: { clientId: string; connectionId: string }) {
+      const root = await finishedWithIntent(c, {
+        capabilities: ["costs"],
+        depth: 2,
+        finishedAt: new Date(Date.now() - 2 * HOUR),
+      });
+      await db.from("sync_jobs").update({ follow_up_state: "scheduled" }).eq("id", root.id);
+      return finalJob(c, "costs", {
+        results: { costs: "failed" },
+        followUp: ["costs"],
+        extra: {
+          trigger: "retry",
+          follow_up_of: root.id,
+          follow_up_depth: 3,
+          retry_capabilities: ["costs"],
+        },
+      });
+    }
+
+    for (const order of ["successor first", "parent first"] as const)
+      it(`another chain's refused successor never settles an obligation that can still act (${order})`, async () => {
+        const c = await eligibleConnection();
+        try {
+          const parent = await finishedWithIntent(c, { capabilities: ["costs"] });
+          const successor = await exhaustedRetryOfAnotherChain(c);
+          if (order === "parent first") {
+            // Held by the successor while its obligation is open: the parent waits.
+            expect((await evaluate(parent.id)).data).toBe(0);
+            expect((await intentRow(parent.id)).follow_up_state).toBe("scheduled");
+          }
+          // The successor's own follow-up is refused: its chain is three deep.
+          expect((await evaluate(successor)).data).toBe(0);
+          expect(await intentRow(successor)).toEqual(
+            expect.objectContaining({
+              follow_up_state: "not_scheduled",
+              follow_up_note: "depth_limit",
+            }),
+          );
+          // The parent has its own bounds left and acts: one retry of its own chain.
+          await due(parent.id);
+          expect((await evaluate(parent.id)).data).toBe(1);
+          expect(await retriesOf(parent.id)).toEqual([
+            expect.objectContaining({
+              kind: "costs",
+              status: "queued",
+              follow_up_depth: 1,
+              retry_capabilities: ["costs"],
+            }),
+          ]);
+          expect((await intentRow(parent.id)).follow_up_rounds).toBe(1);
+        } finally {
+          await cancelQueued(c.connectionId);
+        }
+      });
+
+    it("an obligation ends with its own chain: depth and rounds bound the retries, never multiplied", async () => {
+      const c = await eligibleConnection();
+      try {
+        const parent = await finishedWithIntent(c, { capabilities: ["costs"], depth: 2 });
+        expect((await evaluate(parent.id)).data).toBe(1);
+        const [retry] = await retriesOf(parent.id);
+        expect(retry).toEqual(expect.objectContaining({ follow_up_depth: 3 }));
+        // The retry runs and fails costs temporarily again; its own follow-up would be depth 4.
+        await db
+          .from("sync_jobs")
+          .update({ status: "running", started_at: new Date().toISOString() })
+          .eq("id", retry!.id);
+        await db
+          .from("sync_jobs")
+          .update({
+            status: "partial",
+            capability_results: { costs: { status: "failed" } },
+            follow_up_capabilities: ["costs"],
+            follow_up_state: "pending",
+          })
+          .eq("id", retry!.id);
+        // Parent first: held by its own retry's open obligation, it waits.
+        await due(parent.id);
+        expect((await evaluate(parent.id)).data).toBe(0);
+        expect((await intentRow(parent.id)).follow_up_state).toBe("scheduled");
+        expect((await evaluate(retry!.id)).data).toBe(0);
+        expect((await intentRow(retry!.id)).follow_up_note).toBe("depth_limit");
+        // Its own chain ended: the parent ends too and queues nothing more.
+        await due(parent.id);
+        expect((await evaluate(parent.id)).data).toBe(0);
+        expect(await intentRow(parent.id)).toEqual(
+          expect.objectContaining({
+            follow_up_state: "not_scheduled",
+            follow_up_note: "chain_ended",
+            follow_up_rounds: 1,
+          }),
+        );
+        expect(await retriesOf(parent.id)).toHaveLength(1);
+        // Maintenance changes nothing afterwards.
+        await db.rpc("schedule_pending_sync_follow_ups", { p_limit: 1000 });
+        const active = await db
+          .from("sync_jobs")
+          .select("id")
+          .eq("connection_id", c.connectionId)
+          .in("status", ["queued", "running"]);
+        expect(active.data).toEqual([]);
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+
+    it("parallel evaluations and maintenance runs of one connection never deadlock or duplicate", async () => {
+      const c = await eligibleConnection();
+      try {
+        const jobs = [];
+        for (const caps of [
+          ["costs"],
+          ["metrics"],
+          ["defender"],
+          ["security"],
+          ["costs", "activity"],
+        ])
+          jobs.push((await finishedWithIntent(c, { capabilities: caps })).id);
+        const results = await Promise.all([
+          ...jobs.flatMap((id) => [evaluate(id), evaluate(id)]),
+          db.rpc("schedule_pending_sync_follow_ups", { p_limit: 1000 }),
+          db.rpc("schedule_pending_sync_follow_ups", { p_limit: 1000 }),
+        ]);
+        expect(results.map((r) => r.error)).toEqual(results.map(() => null));
+        const active = await db
+          .from("sync_jobs")
+          .select("kind, retry_capabilities")
+          .eq("connection_id", c.connectionId)
+          .in("status", ["queued", "running"])
+          .order("kind");
+        expect(active.data).toEqual([
+          { kind: "activity", retry_capabilities: ["activity"] },
+          { kind: "costs", retry_capabilities: ["costs"] },
+          { kind: "metrics", retry_capabilities: ["metrics"] },
+          { kind: "security", retry_capabilities: ["defender", "security"] },
+        ]);
+        const states = await db.from("sync_jobs").select("follow_up_state").in("id", jobs);
+        expect(states.data!.every((r) => r.follow_up_state === "scheduled")).toBe(true);
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+
+    it("one lock order: a transaction evaluating several jobs of a connection, as maintenance does, never deadlocks with another evaluation", async () => {
+      const c = await eligibleConnection();
+      try {
+        const first = (await finishedWithIntent(c, { capabilities: ["costs"] })).id;
+        const second = (await finishedWithIntent(c, { capabilities: ["metrics"] })).id;
+        let concurrent: Promise<unknown> | undefined;
+        await sql.begin(async (tx) => {
+          await tx`select public.schedule_sync_follow_up(${first})`;
+          // Another session evaluates the second job while this transaction holds the first.
+          concurrent = sql`select public.schedule_sync_follow_up(${second})`.then(
+            () => null,
+            (e: { code?: string }) => e.code ?? "error",
+          );
+          await new Promise((r) => setTimeout(r, 500));
+          // This transaction now evaluates the second job too. With the job locked before the
+          // connection, each would wait for the other (SQLSTATE 40P01).
+          await tx`select public.schedule_sync_follow_up(${second})`;
+        });
+        expect(await concurrent).toBeNull();
+        expect((await intentRow(first)).follow_up_state).toBe("scheduled");
+        expect((await intentRow(second)).follow_up_state).toBe("scheduled");
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+
+    it("a chain that keeps failing queues at most three retries for one failure, whatever the order", async () => {
+      const c = await eligibleConnection();
+      try {
+        const root = await finishedWithIntent(c, { capabilities: ["costs"] });
+        const all = [root.id];
+        // Each retry fails costs temporarily; maintenance evaluates everything after each step,
+        // until nothing is queued and no obligation is open (an ended chain settles its
+        // parents one maintenance run per level).
+        for (let pass = 0; pass < 12; pass++) {
+          for (const id of all) await due(id);
+          await db.rpc("schedule_pending_sync_follow_ups", { p_limit: 1000 });
+          const queued = await db
+            .from("sync_jobs")
+            .select("id")
+            .eq("connection_id", c.connectionId)
+            .eq("status", "queued");
+          const open = await db
+            .from("sync_jobs")
+            .select("id")
+            .in("id", all)
+            .in("follow_up_state", ["pending", "scheduled"]);
+          if (!queued.data!.length && !open.data!.length) break;
+          for (const { id } of queued.data!) {
+            await db
+              .from("sync_jobs")
+              .update({ status: "running", started_at: new Date().toISOString() })
+              .eq("id", id);
+            await db
+              .from("sync_jobs")
+              .update({
+                status: "partial",
+                capability_results: { costs: { status: "failed" } },
+                follow_up_capabilities: ["costs"],
+                follow_up_state: "pending",
+              })
+              .eq("id", id);
+            all.push(id);
+          }
+        }
+        const retries = await db
+          .from("sync_jobs")
+          .select("id, follow_up_depth, follow_up_state, follow_up_note")
+          .eq("connection_id", c.connectionId)
+          .eq("trigger", "retry");
+        expect(retries.data!.map((r) => r.follow_up_depth).sort()).toEqual([1, 2, 3]);
+        const states = await db
+          .from("sync_jobs")
+          .select("follow_up_depth, follow_up_state, follow_up_note")
+          .in("id", all)
+          .order("follow_up_depth");
+        expect(states.data).toEqual([
+          { follow_up_depth: 0, follow_up_state: "not_scheduled", follow_up_note: "chain_ended" },
+          { follow_up_depth: 1, follow_up_state: "not_scheduled", follow_up_note: "chain_ended" },
+          { follow_up_depth: 2, follow_up_state: "not_scheduled", follow_up_note: "chain_ended" },
+          { follow_up_depth: 3, follow_up_state: "not_scheduled", follow_up_note: "depth_limit" },
+        ]);
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+  });
+
   describe("retry obligations and synchronization state (CX-C1-R2-01, -R2-03, -R2-04)", () => {
     const retriesOf = async (id: string) =>
       (
@@ -1147,7 +1393,7 @@ describe("C1: Azure synchronization reliability", () => {
       }
     });
 
-    it("a later job that fails the capability again takes the obligation over in its own final update (CX-C1-R2-01)", async () => {
+    it("a later temporary failure holds the obligation; it settles only on a definitive read (CX-C1-R2-01, -R3-01)", async () => {
       const c = await eligibleConnection();
       try {
         const parent = await finishedWithIntent(c, { capabilities: ["costs", "metrics"] });
@@ -1156,13 +1402,27 @@ describe("C1: Azure synchronization reliability", () => {
           results: { costs: "failed", metrics: "succeeded" },
           followUp: ["costs"],
         });
+        // The later job holds costs: the parent waits, it is not settled.
         expect((await evaluate(parent.id)).data).toBe(0);
-        expect((await intentRow(parent.id)).follow_up_state).toBe("covered");
-        // The obligation lives on in the later job and is acted on there.
+        expect((await intentRow(parent.id)).follow_up_state).toBe("scheduled");
+        // The later job acts on its own obligation.
         expect((await evaluate(later)).data).toBe(1);
-        expect(await retriesOf(later)).toEqual([
+        const [retry] = await retriesOf(later);
+        expect(retry).toEqual(
           expect.objectContaining({ kind: "costs", retry_capabilities: ["costs"] }),
-        ]);
+        );
+        expect((await evaluate(parent.id)).data).toBe(0);
+        expect((await intentRow(parent.id)).follow_up_state).toBe("scheduled");
+        // The temporary failure does not make the queued retry superfluous either.
+        expect((await db.rpc("sync_retry_superseded", { p_job_id: retry!.id })).data).toBe(false);
+        // A definitive read settles both obligations; a permanent failure is definitive too.
+        await cancelQueued(c.connectionId);
+        await finalJob(c, "costs", { results: { costs: "failed" }, status: "partial" });
+        for (const id of [parent.id, later]) {
+          await db.from("sync_jobs").update({ follow_up_check_after: null }).eq("id", id);
+          expect((await evaluate(id)).data).toBe(0);
+          expect((await intentRow(id)).follow_up_state).toBe("covered");
+        }
         // A skip without an obligation, or a result for another capability, discharges nothing.
         const second = await finishedWithIntent(c, { capabilities: ["metrics"] });
         await finalJob(c, "metrics", { results: { metrics: "skipped" } });
