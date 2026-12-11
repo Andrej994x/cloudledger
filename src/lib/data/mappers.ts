@@ -343,6 +343,7 @@ export function toSyncJob(r: Row<"sync_jobs">): SyncJob {
     stats: obj(r.stats) as SyncJob["stats"],
     errorSummary: r.error_summary,
     createdAt: r.created_at,
+    runAfter: r.run_after,
     startedAt: r.started_at,
     finishedAt: r.finished_at,
   };

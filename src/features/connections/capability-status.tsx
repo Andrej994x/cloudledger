@@ -12,6 +12,7 @@ import {
   type Capability,
   type CapabilityState,
   type CapabilityStatus,
+  type SyncKind,
 } from "@/lib/domain/types";
 
 export const CAPABILITY_LABELS: Record<Capability, string> = {
@@ -24,6 +25,34 @@ export const CAPABILITY_LABELS: Record<Capability, string> = {
   activity: "Activity Log",
   resource_health: "Resource Health",
   service_health: "Service Health",
+};
+
+/**
+ * The narrower job kind an automatic follow-up uses to read a capability again (CB-12); the
+ * same mapping as `private.capability_sync_kind` in the database. Advisor has none: it is read
+ * again by the next full synchronization.
+ */
+export const FOLLOW_UP_KIND: Record<Capability, SyncKind | null> = {
+  inventory: "inventory",
+  resource_health: "inventory",
+  service_health: "inventory",
+  security: "security",
+  defender: "security",
+  costs: "costs",
+  metrics: "metrics",
+  activity: "activity",
+  advisor: null,
+};
+
+/** Short names of synchronization job kinds. */
+export const SYNC_KIND_LABEL: Record<SyncKind, string> = {
+  full: "full sync",
+  inventory: "inventory sync",
+  costs: "cost sync",
+  security: "security sync",
+  metrics: "metrics sync",
+  activity: "Activity Log sync",
+  validate: "connection check",
 };
 
 /** What a capability's run count counts (CB-15: Activity Log rows are events, not operations). */

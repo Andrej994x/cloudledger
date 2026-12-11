@@ -109,20 +109,43 @@ export function useProjects(clientId?: string | null) {
  * the connection's status, capabilities and sync times, and the data the job wrote, are never
  * shown stale next to the finished job (CB-13). Only queries on screen refetch; the others are
  * marked stale.
+ *
+ * A refresh happens when a job seen as queued or running is seen with a final status, or when
+ * a job appears that already finished after the latest finish seen so far (it started and
+ * finished between two polls). A job that merely drops out of the polled list is not taken
+ * for finished, and a change of workspace starts over without a refresh (CX-C1-10).
  */
 export function useRefreshOnSyncFinished(jobs: readonly SyncJob[] | undefined) {
   const qc = useQueryClient();
   const ns = useWorkspaceKey();
-  const active = useRef<Set<string> | null>(null);
+  const seen = useRef<{
+    scope: string;
+    status: Map<string, SyncJob["status"]>;
+    latestFinish: string;
+  } | null>(null);
   useEffect(() => {
     if (!jobs) return;
-    const now = new Set(
-      jobs.filter((j) => j.status === "queued" || j.status === "running").map((j) => j.id),
-    );
-    const before = active.current;
-    active.current = now;
-    if (before && [...before].some((id) => !now.has(id)))
-      void qc.invalidateQueries({ queryKey: [...ns] });
+    const scope = JSON.stringify(ns);
+    const before = seen.current?.scope === scope ? seen.current : null;
+    const active = (s: SyncJob["status"] | undefined) => s === "queued" || s === "running";
+    let latestFinish = before?.latestFinish ?? "";
+    let finishedNow = false;
+    for (const j of jobs) {
+      if (active(j.status) || !j.finishedAt) continue;
+      const previous = before?.status.get(j.id);
+      if (
+        before &&
+        (active(previous) || (previous === undefined && j.finishedAt > before.latestFinish))
+      )
+        finishedNow = true;
+      if (j.finishedAt > latestFinish) latestFinish = j.finishedAt;
+    }
+    seen.current = {
+      scope,
+      status: new Map(jobs.map((j) => [j.id, j.status])),
+      latestFinish,
+    };
+    if (finishedNow) void qc.invalidateQueries({ queryKey: [...ns] });
   }, [jobs, qc, ns]);
 }
 

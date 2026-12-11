@@ -38,6 +38,8 @@ import {
   CAPABILITY_LABELS,
   CAPABILITY_STATE,
   CONNECTION_CHECK_NOTE,
+  FOLLOW_UP_KIND,
+  SYNC_KIND_LABEL,
 } from "./capability-status";
 
 const AUTH_LABEL: Record<Connection["authMethod"], string> = {
@@ -328,9 +330,21 @@ function ConnectionDetail({
 }) {
   const subs = useSubscriptions(c.clientId);
   const mine = (subs.data ?? []).filter((s) => s.connectionId === c.id);
-  const last = jobs.find((j) => ["succeeded", "partial", "failed"].includes(j.status));
-  // A capability's retry time is shown only while its automatic follow-up is still queued.
-  const retryQueued = jobs.some((j) => j.status === "queued" && j.trigger === "retry");
+  // Everything below is read from the jobs themselves, so a time, an outcome and a kind shown
+  // together always belong to the same job (C1-11, CX-C1-06).
+  const finished = jobs
+    .filter((j) => j.finishedAt && ["succeeded", "partial", "failed"].includes(j.status))
+    .sort((a, b) => b.finishedAt!.localeCompare(a.finishedAt!));
+  const last = finished[0];
+  // A capability's last run is the most recent finished job that read it.
+  const lastRun = (k: (typeof CAPABILITIES)[number]) =>
+    finished.find((j) => j.capabilityResults[k])?.capabilityResults[k];
+  // An automatic retry is shown only while a follow-up job of the kind that reads the
+  // capability is actually queued.
+  const queuedRetry = (k: (typeof CAPABILITIES)[number]) =>
+    jobs.find(
+      (j) => j.status === "queued" && j.trigger === "retry" && j.kind === FOLLOW_UP_KIND[k],
+    );
   return (
     <>
       <SheetHeader>
@@ -350,10 +364,17 @@ function ConnectionDetail({
           <Detail
             label="Last sync finished"
             value={
-              <>
-                {formatDate(c.lastSyncAt, { time: true })}
-                {last && <span className="text-muted-foreground"> · {last.status}</span>}
-              </>
+              last ? (
+                <>
+                  {formatDate(last.finishedAt, { time: true })}
+                  <span className="text-muted-foreground">
+                    {" "}
+                    · {SYNC_KIND_LABEL[last.kind]} · {last.status}
+                  </span>
+                </>
+              ) : (
+                formatDate(c.lastSyncAt, { time: true })
+              )
             }
           />
           <Detail
@@ -369,7 +390,8 @@ function ConnectionDetail({
             {CAPABILITIES.map((k) => {
               const cap = c.capabilities[k];
               const [label, Icon, color] = CAPABILITY_STATE[cap?.status ?? "unknown"];
-              const run = last?.capabilityResults[k];
+              const run = lastRun(k);
+              const retry = cap?.status !== "available" ? queuedRetry(k) : undefined;
               return (
                 <li key={k} className="flex items-start gap-2">
                   <Icon aria-hidden className={`mt-0.5 size-4 shrink-0 ${color}`} />
@@ -400,9 +422,10 @@ function ConnectionDetail({
                         {run.message && run.message !== cap?.message && ` · ${run.message}`}
                       </p>
                     )}
-                    {cap?.retryAt && cap.status !== "available" && retryQueued && (
+                    {retry && (
                       <p className="text-xs text-muted-foreground">
-                        Retried automatically at {formatDate(cap.retryAt, { time: true })}
+                        Automatic retry queued, not before{" "}
+                        {formatDate(retry.runAfter, { time: true })}
                       </p>
                     )}
                   </div>
