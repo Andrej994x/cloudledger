@@ -271,8 +271,9 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
   // Capabilities that failed for a temporary reason (throttling, timeouts) get a narrower,
   // delayed follow-up job instead of waiting for the next scheduled run (CB-12). The obligation
   // is written in the same fenced update as the result, so it cannot be lost if this worker stops
-  // before the follow-up is queued (CX-C1-04), and a job that took over another job's obligation
-  // holds it durably from the moment its result counts (CX-C1-R2-01).
+  // before the follow-up is queued (CX-C1-04). An earlier obligation for a capability this job
+  // failed temporarily again waits while this one is open and acts itself if this one ends
+  // outside its own chain (CX-C1-R2-01, CX-C1-R3-01).
   const followUp = !retry && outcome.followUp?.capabilities.length ? outcome.followUp : null;
   const update = retry
     ? {

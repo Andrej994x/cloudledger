@@ -1,7 +1,8 @@
 -- pgTAP: C1 retry obligations (CX-C1-R2-01, -R2-04) and per-connection sync state (-R2-03).
 -- A job's finish time and finish order come from the database; an obligation is discharged only
--- by a later finalized job that recorded a result or took the obligation over; the new
--- functions and tables are reachable only by the roles that need them.
+-- by a later finalized job that recorded a definitive result (CX-C1-R3-01: a temporary failure
+-- or a skip it holds in its own obligation is not one); the new functions and tables are
+-- reachable only by the roles that need them.
 begin;
 create extension if not exists pgtap with schema extensions;
 select plan(17);
@@ -60,7 +61,8 @@ select is(pg_temp.discharged('costs'), false, 'a skip without taking the obligat
 select is(pg_temp.discharged('metrics'), true, 'a definitive result counts');
 select pg_temp.job('00000000-0000-4000-8000-00000000c316', 'partial', now(),
                    '{"defender": {"status": "skipped"}}', array['defender']);
-select is(pg_temp.discharged('defender'), true, 'a job that took the obligation over in its final update counts');
+select is(pg_temp.discharged('defender'), false,
+          'a job holding the capability in its own obligation does not discharge (CX-C1-R3-01)');
 
 -- 3. Who may call what.
 select is(has_function_privilege('authenticated', 'public.sync_retry_superseded(uuid)', 'execute'),

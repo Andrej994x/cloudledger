@@ -460,10 +460,10 @@ class SyncRun {
 
   /**
    * Whether this automatic retry (CB-12) has nothing left to do. The database decides, with the
-   * same rule that settles retry obligations: every capability the retry was queued for was
-   * attempted by a later job that has finalized, recording a result or taking the obligation
-   * over. A connection check, a cancelled job or a job still running never counts
-   * (CX-C1-R2-04). If the question cannot be answered, the retry runs.
+   * same rule that settles retry obligations: every capability the retry was queued for got a
+   * definitive result from a later job that has finalized. A connection check, a cancelled job,
+   * a job still running or a later temporary failure never counts (CX-C1-R2-04, CX-C1-R3-01).
+   * If the question cannot be answered, the retry runs.
    */
   private async supersededFollowUp(): Promise<boolean> {
     if (this.job.trigger !== "retry" || !this.job.follow_up_of) return false;
