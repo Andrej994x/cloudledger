@@ -32,11 +32,15 @@ do yet, so nothing is mistaken for a feature.
   timestamp (Microsoft documents 3–20 minutes as typical) is not read by the next run's
   overlap.
 - Automatic follow-up of throttled or temporarily failing capabilities is bounded (three
-  follow-ups; 15/30/60 minutes or Azure's longer wait; nothing when Azure asks for more than
-  24 hours or when the intent is older than 24 hours). Advisor has no narrower job and waits
+  follow-ups per chain and three retry rounds per intent; 15/30/60 minutes or Azure's longer
+  wait; nothing when Azure asks for more than 24 hours, no new retry more than 24 hours after
+  the job, and an open intent expires after 48 hours). Advisor has no narrower job and waits
   for the next scheduled full sync. While Azure's wait lasts, a capability is not read by any
-  job, a manual sync included. A pending intent left by a stopped worker is queued by the next
-  worker maintenance run, so a follow-up exists only while a worker runs.
+  job, a manual sync included. Intents are acted on and re-checked by worker maintenance
+  (every 5 minutes, at most 100 per run), so follow-ups exist only while a worker runs.
+- Whether a capability was read after a job is judged by its `checkedAt` against the job's
+  `finished_at`, times written by possibly different worker hosts: their clocks must agree
+  (`pnpm check-clock`) within seconds.
 - Metric resources that stay throttled are retried first but take at most half of a run's
   200 reads; with many such resources, each is retried less often than every run.
 - Azure's per-metric `errorCode` is reduced to "Azure reported an error" (`ProviderError`):

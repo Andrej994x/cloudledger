@@ -187,6 +187,14 @@ sequenceDiagram
   or returned. `src/lib/errors/safe.ts` reduces them to the HTTP status, an allowlisted Azure
   error code, a SQLSTATE/PostgREST code or an exception class name; jobs and connections are
   correlated by id.
+- **Worker console log (C1, CX-C1-R-03):** the sync engine forwards only lines built from fixed
+  words, capability names, statuses, error classes and engine-made times; resource,
+  subscription and tenant names and all message text stay in the tenant's job events (RLS).
+- **CI failure artifact (C1, CX-C1-R-02):** `scripts/ci/service-log-digest.mjs` copies no log
+  text. Each error, warning or HTTP 5xx event of the CI stack's Auth, database and REST
+  services is rebuilt from allowlisted fields (time, level, status, method, path shape from
+  known API words and table or function names, SQLSTATE, a fixed message class, request id);
+  kept 3 days.
 - **Session refresh (O-02):** the proxy copies rotated session cookies and Supabase's cache
   headers onto every response it builds itself, including redirects.
 - **Revocation:** _Revoke credential_ deletes the ciphertext and disables the connection;
