@@ -95,6 +95,9 @@ jobs:
           wc -l .env.local
       - name: Database, RLS and integration tests
         run: pnpm test:integration
+        env:
+          # The CI stack is ephemeral; integration tests refuse any other database (C1-17).
+          CLOUDLEDGER_DISPOSABLE_DB: "1"
       - name: Build application
         run: pnpm build
       - name: Install Playwright browser
@@ -108,17 +111,19 @@ jobs:
           path: playwright-report
           retention-days: 7
       # C1-CI-01: an Auth-side HTTP 500 during test setup could not be diagnosed because the
-      # ephemeral stack's service logs were lost with the runner. On failure only, keep the
-      # error, warning and HTTP 5xx lines of the Auth, database and REST services, with every
-      # token, key, password, one-time code and email address removed (CX-C1-09; the filter is
-      # tested in tests/unit/ci-log-redaction.test.ts). Kept for 3 days.
-      - name: Collect redacted Supabase error logs
+      # ephemeral stack's service logs were lost with the runner. On failure only, keep a digest
+      # of the error, warning and HTTP 5xx events of the Auth, database and REST services. The
+      # digest copies no log text: each event is rebuilt from allowlisted fields (time, level,
+      # status, method, path shape, SQLSTATE, a fixed message class, request id), so no secret
+      # can reach it however it was written (CX-C1-09, CX-C1-R-02; the format is tested in
+      # tests/unit/ci-log-digest.test.ts). Kept for 3 days.
+      - name: Collect Supabase error digest
         if: failure()
         run: |
           mkdir -p supabase-logs
           for s in auth db rest; do
             c="supabase_${s}_cloudledger"
-            docker logs --timestamps "$c" 2>&1 | node scripts/ci/redact-service-log.mjs > "supabase-logs/$s.log" || true
+            docker logs --timestamps "$c" 2>&1 | node scripts/ci/service-log-digest.mjs "$s" > "supabase-logs/$s.log" || true
           done
           wc -l supabase-logs/*.log
       - uses: actions/upload-artifact@v4
