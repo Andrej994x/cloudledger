@@ -18,27 +18,75 @@
 // Settings (environment): TEST_STACK_DIR (folder), TEST_STACK_PROJECT (project id, default
 // cloudledger-test), TEST_STACK_PORT_OFFSET (added to the default 543xx ports and the inspector
 // port, default 3000: API 57321, database 57322, Mailpit 57324).
+//
+// Safety (scripts/lib/disposable-stack.mjs): the folder must be empty when the stack is created
+// and then carries an ownership marker; it can never be the repository, a folder containing it
+// or another folder inside it. The project id must differ from the developer stack's, and the
+// running stack must answer on its own ports before its database is reset, labelled or tested.
 
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import {
+  MARKER_FILE,
+  StackSafetyError,
+  TOKEN_PATTERN,
+  checkEndpoints,
+  checkOwnership,
+  checkProject,
+  checkStackDir,
+  labelDatabase,
+} from "./lib/disposable-stack.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
-const DIR = resolve(ROOT, process.env.TEST_STACK_DIR ?? ".test-stack");
 const PROJECT = process.env.TEST_STACK_PROJECT ?? "cloudledger-test";
 const OFFSET = Number(process.env.TEST_STACK_PORT_OFFSET ?? 3000);
-const ENV_FILE = join(DIR, ".env.test");
 const WINDOWS = process.platform === "win32";
-
-if (!/^[a-z0-9][a-z0-9-]{2,40}$/.test(PROJECT) || PROJECT === "cloudledger")
-  fail("TEST_STACK_PROJECT must be a project id other than the developer stack's (cloudledger).");
-if (!Number.isInteger(OFFSET) || OFFSET <= 0 || OFFSET > 9000)
-  fail("TEST_STACK_PORT_OFFSET must be a whole number between 1 and 9000.");
 
 function fail(message) {
   console.error(`test-stack: ${message}`);
   process.exit(1);
+}
+
+// Identify the target before anything is written (CX-C1-R2-05).
+let DIR;
+try {
+  if (!Number.isInteger(OFFSET) || OFFSET <= 0 || OFFSET > 9000)
+    throw new StackSafetyError("TEST_STACK_PORT_OFFSET must be a whole number between 1 and 9000.");
+  checkProject({
+    project: PROJECT,
+    rootConfig: readFileSync(join(ROOT, "supabase", "config.toml"), "utf8"),
+  });
+  DIR = checkStackDir({
+    root: ROOT,
+    dir: resolve(ROOT, process.env.TEST_STACK_DIR ?? ".test-stack"),
+  });
+} catch (e) {
+  fail(e instanceof StackSafetyError ? e.message : String(e));
+}
+const ENV_FILE = join(DIR, ".env.test");
+
+/** Every command except a first "up" requires the folder's ownership marker. */
+function owned(creating = false) {
+  try {
+    if (checkOwnership({ dir: DIR, project: PROJECT, creating }) === "new") {
+      mkdirSync(DIR, { recursive: true });
+      writeFileSync(
+        join(DIR, MARKER_FILE),
+        JSON.stringify({ project: PROJECT, purpose: "disposable integration-test stack" }) + "\n",
+      );
+    }
+    const stackConfig = join(DIR, "supabase", "config.toml");
+    if (existsSync(stackConfig))
+      checkProject({
+        project: PROJECT,
+        rootConfig: readFileSync(join(ROOT, "supabase", "config.toml"), "utf8"),
+        stackConfig: readFileSync(stackConfig, "utf8"),
+      });
+  } catch (e) {
+    fail(e instanceof StackSafetyError ? e.message : String(e));
+  }
 }
 
 function run(cmd, args, opts = {}) {
@@ -67,7 +115,15 @@ function syncProject() {
     .replace(/\b(port\s*=\s*)(54[0-9]{3})\b/g, (_, k, p) => `${k}${Number(p) + OFFSET}`)
     .replace(/:(54[0-9]{3})\b/g, (_, p) => `:${Number(p) + OFFSET}`)
     .replace(/\b(inspector_port\s*=\s*)(\d+)\b/, (_, k, p) => `${k}${Number(p) + OFFSET}`);
-  if (!config.includes(`project_id = "${PROJECT}"`)) fail("could not set the project id");
+  try {
+    checkProject({
+      project: PROJECT,
+      rootConfig: readFileSync(join(from, "config.toml"), "utf8"),
+      stackConfig: config,
+    });
+  } catch (e) {
+    fail(e instanceof StackSafetyError ? e.message : String(e));
+  }
   writeFileSync(join(to, "config.toml"), config);
 }
 
@@ -99,11 +155,31 @@ function writeEnv() {
     /^(NEXT_PUBLIC_SUPABASE_URL|NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY|SUPABASE_SECRET_KEY|SUPABASE_DB_URL)=/;
   const lines = r.stdout.split(/\r?\n/).filter((l) => wanted.test(l));
   if (lines.length !== 4) fail("supabase status did not report the stack's URL and keys");
+  const value = (name) =>
+    lines
+      .find((l) => l.startsWith(`${name}=`))
+      .slice(name.length + 1)
+      .replace(/^"(.*)"$/, "$1");
+  try {
+    checkEndpoints({
+      apiUrl: value("NEXT_PUBLIC_SUPABASE_URL"),
+      dbUrl: value("SUPABASE_DB_URL"),
+      offset: OFFSET,
+    });
+  } catch (e) {
+    fail(e instanceof StackSafetyError ? e.message : String(e));
+  }
   // Keep this stack's own encryption key across restarts (stored credentials stay readable).
   const previous = existsSync(ENV_FILE) ? readFileSync(ENV_FILE, "utf8") : "";
   const key =
     /^CREDENTIAL_ENCRYPTION_KEYS=(.+)$/m.exec(previous)?.[1] ??
     `1:${randomBytes(32).toString("base64")}`;
+  // This stack's disposable-database token: the database is labelled with it below and the
+  // integration tests run only against a database carrying the token they were given.
+  const previousToken = /^CLOUDLEDGER_DISPOSABLE_DB=(.+)$/m.exec(previous)?.[1];
+  const token = TOKEN_PATTERN.test(previousToken ?? "")
+    ? previousToken
+    : randomBytes(24).toString("hex");
   const env = [
     ...lines,
     "NEXT_PUBLIC_APP_URL=http://localhost:3000",
@@ -113,10 +189,20 @@ function writeEnv() {
     "CREDENTIAL_ENCRYPTION_KEY_VERSION=1",
     "EMAIL_TRANSPORT=mailpit",
     `MAILPIT_URL=http://127.0.0.1:${54324 + OFFSET}`,
-    // Integration tests refuse any database not declared disposable (tests/integration/setup.ts).
-    "CLOUDLEDGER_DISPOSABLE_DB=1",
+    // Integration tests refuse any database not labelled with this token
+    // (tests/integration/disposable-guard.ts).
+    `CLOUDLEDGER_DISPOSABLE_DB=${token}`,
   ];
   writeFileSync(ENV_FILE, env.join("\n") + "\n", { mode: 0o600 });
+  return { dbUrl: value("SUPABASE_DB_URL"), token };
+}
+
+/** Identifies the running stack, then labels its database disposable. */
+async function identifyAndLabel() {
+  const { dbUrl, token } = writeEnv();
+  await labelDatabase(dbUrl, token).catch((e) =>
+    fail(`labelling the test database failed (${e instanceof Error ? e.name : "error"})`),
+  );
 }
 
 function readEnv() {
@@ -133,15 +219,17 @@ function readEnv() {
 const [command, ...rest] = process.argv.slice(2);
 switch (command) {
   case "up":
-    mkdirSync(DIR, { recursive: true });
+    owned(true);
     syncProject();
     supabase(["start"]);
-    writeEnv();
+    await identifyAndLabel();
     process.stdout.write(`test-stack: ${PROJECT} is running; settings in ${ENV_FILE}\n`);
     break;
   case "run": {
     if (rest.length === 0) fail("usage: node scripts/test-stack.mjs run <command...>");
+    owned();
     syncProject();
+    await identifyAndLabel();
     supabase(["migration", "up", "--local"]);
     // The stack's variables win over .env.local, which process.loadEnvFile never overrides.
     const r = run(rest[0], rest.slice(1), {
@@ -151,10 +239,15 @@ switch (command) {
     process.exit(r.status ?? 1);
   }
   case "reset":
+    owned();
     syncProject();
+    // Identified before the reset; labelled again after it (a reset recreates the database).
+    writeEnv();
     supabase(["db", "reset", "--local"]);
+    await identifyAndLabel();
     break;
   case "down":
+    owned();
     supabase(["stop"]);
     break;
   default:

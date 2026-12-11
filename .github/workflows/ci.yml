@@ -93,11 +93,11 @@ jobs:
           echo "EMAIL_TRANSPORT=mailpit" >> .env.local
           echo "MAILPIT_URL=http://127.0.0.1:54324" >> .env.local
           wc -l .env.local
+      - name: Label the ephemeral database disposable
+        # Integration tests run only against a database carrying the token they hold (C1-17).
+        run: node scripts/ci/label-disposable-db.mjs
       - name: Database, RLS and integration tests
         run: pnpm test:integration
-        env:
-          # The CI stack is ephemeral; integration tests refuse any other database (C1-17).
-          CLOUDLEDGER_DISPOSABLE_DB: "1"
       - name: Build application
         run: pnpm build
       - name: Install Playwright browser
