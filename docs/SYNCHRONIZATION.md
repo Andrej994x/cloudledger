@@ -67,17 +67,35 @@ stateDiagram-v2
   secret, tenant not found, consent missing — are not retried.
 - **Capability follow-up (C1, CB-12).** When a finished `partial` or `failed` job has
   capabilities that failed, or are incomplete, for a **temporary** reason (HTTP 429, 529,
-  408, 5xx or no response, after the transport's own retries), the worker calls
-  `schedule_sync_follow_up`, which queues one narrower job per affected kind (`costs`,
-  `metrics`, `activity`, `security` or `inventory`; Advisor is read only by a `full` job and
-  waits for the next scheduled run) with `trigger = 'retry'`, `follow_up_of` and
-  `follow_up_depth`. The delay is 15, 30 and 60 minutes for the first three follow-ups, or
-  the longer delay Azure asked for (at most 6 hours); a chain stops after three follow-ups,
-  and nothing is queued for a disabled, synthetic or ineligible connection or when a job of
-  that kind is already queued or running. The capability records `retryAt`, shown in the
-  connection details as "Retried automatically at …" while the follow-up is queued. A
+  408, 5xx or no response, after the transport's own retries), the worker records the
+  **intent** (`follow_up_capabilities`, `follow_up_wait_seconds` = the longest wait Azure
+  asked for, `follow_up_state = 'pending'`) in the same fenced update that records the
+  result, then calls `schedule_sync_follow_up(job)`. If the worker stops in between or the
+  call fails, worker maintenance (`schedule_pending_sync_follow_ups`) acts on the pending
+  intent later; an intent older than 24 hours is not acted on. The function queues one
+  narrower job per affected kind (`costs`, `metrics`, `activity`, `security` or `inventory`)
+  with `trigger = 'retry'`, `follow_up_of` and `follow_up_depth`, and records the outcome on
+  the job (`follow_up_state` `scheduled` or `not_scheduled`, with `follow_up_note`):
+  - the follow-up runs 15, 30 or 60 minutes after the job finished, or after **Azure's longer
+    wait**, never earlier; a wait over 24 hours queues nothing (`wait_too_long`);
+  - a chain stops after three follow-ups (`depth_limit`);
+  - nothing is queued for a disabled, synthetic or ineligible connection
+    (`connection_not_eligible`);
+  - Advisor has no narrower job and waits for the next full sync (`no_narrow_kind`, or
+    `partly_no_narrow_kind` when other capabilities were queued);
+  - when a job of that kind is already queued or running, nothing is added; an already
+    queued automatic retry that would run before Azure's wait is moved later.
+
+  The connection details show "Automatic retry queued, not before …" from the queued
+  follow-up job itself, only while it is queued; no error message promises a retry. A
   follow-up whose capabilities were all read successfully after it was queued (for example
   by a manual sync) finishes at once without any Azure request.
+
+- **Azure's wait across jobs (C1, CX-C1-05).** A temporary failure that came with a
+  `Retry-After` records `waitUntil` on the capability. Until then **no job reads that
+  capability**, a manual one included: it is reported as `skipped` ("Not read in this run:
+  Azure asked CloudLedger to wait until …"), its last result and data are kept, the job is
+  `partial`, and a follow-up is planned for the end of the wait.
 - **Throttling within a request (F-151).** The transport reads `Retry-After` (seconds or
   HTTP date) and the Cost Management headers
   `x-ms-ratelimit-microsoft.costmanagement-{qpu,entity,tenant}-retry-after` and
@@ -85,7 +103,7 @@ stateDiagram-v2
   and never retries earlier (Microsoft: a request sent before the delay expires is not
   processed). A delay longer than 5 minutes is not waited out in place: the read fails with
   "Azure is limiting requests (throttling) and asked CloudLedger to wait N minutes; this read
-  was postponed …", the capability reports it, and a follow-up is queued (above).
+  was postponed", the capability reports it, and a follow-up is planned (above).
 - **Error messages (C1, CB-70).** Provider failures are shown as a plain sentence with a next
   step, built only from the HTTP status and an allowlisted Azure error code (F-240), for
   example "The connection's identity is not allowed to read this (HTTP 403,
@@ -192,8 +210,10 @@ recorded against its capability and the next stage still runs.
    replaced atomically (F-02, F-03, F-156). Some subscriptions failing makes the capability
    partial (F-503); per-subscription coverage drives backfill after recovery (F-504).
 8. **Metrics** — Azure Monitor metrics for at most 200 resources per run, **oldest attempt
-   first** (`resources.metrics_attempted_at`), so every resource is covered over successive
-   runs.
+   first** (`resources.metrics_attempted_at`, set on every attempt), so every resource is
+   covered over successive runs. Resources whose last read failed for a temporary reason
+   (`deferred`) are read first, but take at most half of a run's reads, so resources that
+   stay throttled cannot hold back the others (C1, CX-C1-02).
    - **Windows (C1, CB-10).** Only complete UTC buckets are requested: daily points for the
      14 complete UTC days before today (`timespan` from 00:00 UTC 14 days ago to 00:00 UTC
      today) and hourly points for the 48 complete hours before the current hour. Because the
@@ -203,19 +223,25 @@ recorded against its capability and the next stage still runs.
      ends by the window end (the bucket still in progress is never stored), and is the first
      point for its bucket; misaligned and repeated points make the capability partial. Points
      outside the window are counted in the job statistics (`metric_points_outside_window`).
-     A response in another grain than requested (`interval`) is not used (Azure adjusts the
-     grain only when asked to). Writes are upserts by (resource, metric, grain, bucket), so a
+     A response in another grain than requested (`interval`, compared as a duration, so
+     `PT60M` equals `PT1H`) is not used (Azure adjusts the grain only when asked to). Writes are upserts by (resource, metric, grain, bucket), so a
      repeated sync stores nothing twice.
-   - **Outcome per resource (C1, CB-71).** `metrics_status` records the last attempt:
-     `collected` (points stored), `no_data` (Azure answered with empty series), `partial`
-     (some metrics failed) or `failed`. `metrics_collected_at` changes only when points were
-     stored. `metrics_attempted_at` is set on every attempt except a temporary failure, so a
-     throttled resource is read first next time.
-   - **Diagnostics (C1, CB-11).** A resource whose read failed, or for which Azure returned an
-     error for some metrics, is named in the capability message with its error class
+   - **Outcome per resource (C1, CB-71, CX-C1-03).** `metrics_status` records the last
+     attempt: `collected` (usable points stored), `no_data` (Azure answered with empty
+     series), `rejected` (Azure returned points, or a response in another grain, but none
+     could be used), `partial` (some metrics stored, others failed or were rejected),
+     `deferred` (temporary failure such as throttling) or `failed` (any other failure, such
+     as missing permission). `metrics_collected_at` changes only when points were stored.
+     Only `no_data` counts as evidence for the "workloads without monitoring data"
+     recommendation (CB-46).
+   - **Diagnostics (C1, CB-11, CX-C1-01).** A resource whose read failed, or for which some
+     metrics could not be used, is named in the capability message with its error class
      (`missing permission`, `temporary error or throttling`, `request rejected as not valid`,
      `not available`, …) and recorded as a job event whose `data` holds the resource id, name,
-     type, outcome, error class and per-metric error codes — never response text or secrets.
+     type, outcome, error class, per-metric codes and rejected metrics. Per-metric codes come
+     from a fixed allowlist (`ProviderError`, `NotReturned`, `InvalidRequest`,
+     `IntervalAdjusted`): Azure's own per-metric `errorCode` text is never kept. These
+     per-resource events are not written to the worker's console log.
      When Azure rejects a combined request as not valid (HTTP 400), each metric is read on its
      own so the others are still collected, and the rejected metric is reported per metric.
    - Coverage ("200 of 350 resources") and Azure's per-metric `errorCode` answers (HTTP 200
@@ -268,10 +294,13 @@ recorded against its capability and the next stage still runs.
 Each capability is recorded as `available`, `partial` (ran, but the result is known to be
 incomplete), `missing_permission`, `unsupported`, `error` or `unknown`, with a message,
 `checkedAt` (this run), `lastCompleteAt` (when it last completed with a complete result) and,
-while an automatic follow-up is queued, `retryAt`. The connections page refreshes the
-connection, its capabilities and the workspace data as soon as a polled job finishes (C1,
-CB-13), and labels each capability's count (Activity Log: individual events, not grouped
-operations).
+after a temporary failure with a provider wait, `waitUntil`. The connections page shows the
+last finished job's time, kind and outcome together, each capability's result from the last
+job that read it, and a queued automatic retry from the queued job (C1-11, CX-C1-06). It
+refreshes the connection, its capabilities and the workspace data when a polled job is seen
+going from queued or running to a final state, or a job appears that finished after the
+latest finish seen (C1, CB-13, CX-C1-10), and labels each capability's count (Activity Log:
+individual events, not grouped operations).
 **Pagination** (`ArmTransport.pages`) ends normally only when Azure returns no `nextLink`; a
 repeated link, a malformed page or the page bound raises `IncompleteResultError` (F-150,
 F-256). An incomplete subscription list fails discovery rather than silently skipping

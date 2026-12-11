@@ -32,8 +32,15 @@ do yet, so nothing is mistaken for a feature.
   timestamp (Microsoft documents 3–20 minutes as typical) is not read by the next run's
   overlap.
 - Automatic follow-up of throttled or temporarily failing capabilities is bounded (three
-  follow-ups, 15/30/60 minutes or the longer delay Azure asked for, at most 6 hours). Advisor
-  has no narrower job and waits for the next scheduled full sync.
+  follow-ups; 15/30/60 minutes or Azure's longer wait; nothing when Azure asks for more than
+  24 hours or when the intent is older than 24 hours). Advisor has no narrower job and waits
+  for the next scheduled full sync. While Azure's wait lasts, a capability is not read by any
+  job, a manual sync included. A pending intent left by a stopped worker is queued by the next
+  worker maintenance run, so a follow-up exists only while a worker runs.
+- Metric resources that stay throttled are retried first but take at most half of a run's
+  200 reads; with many such resources, each is retried less often than every run.
+- Azure's per-metric `errorCode` is reduced to "Azure reported an error" (`ProviderError`):
+  the exact Azure code is not kept, so it is not shown for diagnosis.
 - Defender for Cloud and Advisor data appear only when the tenant produces them (for example,
   Defender plans enabled).
 - Resource relationships are derived from configuration (verified) and naming/placement
