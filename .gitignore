@@ -6,6 +6,8 @@
 # testing
 /coverage
 /test-results/
+# disposable integration-test stack (scripts/test-stack.mjs)
+/.test-stack/
 /playwright-report/
 /blob-report/
 /visual-review/

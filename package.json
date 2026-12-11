@@ -20,6 +20,8 @@
     "test:watch": "vitest --project unit --project ui",
     "test:coverage": "vitest run --project unit --project ui --coverage",
     "test:integration": "vitest run --project integration",
+    "test:integration:isolated": "node scripts/test-stack.mjs run pnpm test:integration",
+    "test:stack": "node scripts/test-stack.mjs",
     "test:e2e": "playwright test",
     "test:all": "pnpm test && pnpm test:integration && pnpm test:e2e",
     "db:start": "supabase start",
