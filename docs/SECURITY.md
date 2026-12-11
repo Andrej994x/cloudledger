@@ -200,14 +200,23 @@ sequenceDiagram
   an hour of the digest. Request ids and every other identifier are dropped. The residual
   information is which approved values occurred, when, and how many lines were kept and
   dropped. Kept 3 days.
-- **Integration-test isolation (C1-17, CX-C1-R2-05):** integration tests run only against a
-  database labelled disposable with the random token the test run holds
+- **Integration-test isolation (C1-17, CX-C1-R2-05, CX-C1-R3-02):** integration tests run
+  only against a database labelled disposable with the random token the test run holds
   (`tests/integration/disposable-guard.ts`); the label is written only by
-  `scripts/test-stack.mjs` on its own stack and by CI on its ephemeral stack, and the REST API
-  must belong to that database. `scripts/test-stack.mjs` refuses the repository, any folder
-  containing it or inside it (except `.test-stack`), links to them, a non-empty folder it did
-  not create (ownership marker), the developer stack's project id and a running stack on other
-  ports, before it copies, resets or labels anything.
+  `scripts/test-stack.mjs` on its own stack and by CI on its ephemeral stack. The REST API the
+  tests call must serve that same database: a random value the labelled database holds (one
+  row, written through the database connection) must come back through the API
+  (`tests/integration/setup.ts`); ports are checked as well but are not the proof.
+  `scripts/test-stack.mjs` refuses the repository, any folder containing it or inside it
+  (except `.test-stack`), links to them, a non-empty folder it did not create (ownership
+  marker), a stack folder that contains any symbolic link or junction, and the developer
+  stack's project id. Every path it writes, replaces or removes is checked immediately before
+  use (inside the folder, no part of it and nothing below it a link). `run` and `reset`
+  identify the running stack (`supabase status` for that folder, on the offset local ports)
+  before anything is copied into the folder or the database is reset or labelled; `up` starts
+  a stack in a folder it has just checked and identifies it before labelling. These checks
+  prevent mistakes and redirection on a developer machine; they are not a defence against a
+  hostile local user changing the folder while the script runs.
 - **Synchronization state (C1, CX-C1-R2-03):** `connection_sync_states` runs with the caller's
   rights (row-level security) and is not callable anonymously; `sync_retry_superseded` and the
   obligation helpers are for the worker only; `finish_seq` is numbered per organization, so it

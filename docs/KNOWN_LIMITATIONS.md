@@ -43,8 +43,11 @@ do yet, so nothing is mistaken for a feature.
   capability; a worker whose clock is far off (`pnpm check-clock`) can read a capability a
   little early or late, but never settles or loses an obligation.
 - A job whose worker stops is retried by stale-job recovery up to `max_attempts`; what it had
-  observed before stopping is not an obligation. Obligations it had taken over from earlier
-  jobs stay open and are acted on again.
+  observed before stopping is not an obligation. Earlier obligations that waited for it stay
+  open and are acted on again.
+- When a retry chain ends (for example at depth 3), its earlier obligations settle one
+  maintenance run (5 minutes) per level, so their state may show `scheduled` for up to about
+  15 minutes after nothing more will be queued.
 - Metric resources that stay throttled are retried first but take at most half of a run's
   200 reads; with many such resources, each is retried less often than every run.
 - Azure's per-metric `errorCode` is reduced to "Azure reported an error" (`ProviderError`):

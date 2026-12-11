@@ -73,31 +73,48 @@ stateDiagram-v2
   result, then calls `schedule_sync_follow_up(job)`. If the worker stops in between or the
   call fails, worker maintenance (`schedule_pending_sync_follow_ups`) acts on the pending
   obligation later. An obligation is settled by **later finalized jobs only**, never by the
-  mere existence of a job (CX-C1-R-01) and never by anything a job publishes while it still
-  runs (CX-C1-R2-01). One database rule (`private.sync_capability_discharged`) decides, for
-  the scheduler and for the engine alike:
-  - **covered**: a job of the connection that **started after the obligated job finished**
-    has reached a final state (`succeeded`, `partial` or `failed`) and, in that final update,
-    either recorded a result for the capability other than `skipped`, or took the obligation
-    over (the capability is in its own `follow_up_capabilities`, because it failed for a
-    temporary reason again). A connection check, a cancelled job, a retry that stopped as
-    superseded and a job recovered after its worker stopped record no result and settle
-    nothing. The capability status on the connection (written while a job runs) is not used;
-  - **waiting**: not settled yet, but a queued or running job will attempt it (a narrower job
-    of its kind or a full sync; an automatic retry only for its `retry_capabilities`). The
-    obligation stays `scheduled` and worker maintenance re-checks it once that job can have
-    run and finalized (`follow_up_check_after`). If that job never records a result for it,
-    the capability is uncovered again;
-  - **uncovered**: neither read nor waited for. One narrower job per affected kind (`costs`,
-    `metrics`, `activity`, `security` or `inventory`) is queued with `trigger = 'retry'`,
+  mere existence of a job (CX-C1-R-01), never by anything a job publishes while it still
+  runs (CX-C1-R2-01), and it becomes final only on facts that can no longer change
+  (CX-C1-R3-01). One set of database rules (`private.sync_capability_discharged`,
+  `private.sync_capability_successor`, `private.sync_capability_awaited`) decides, for the
+  scheduler and for the engine alike, per capability:
+  - **covered** (final): a job of the connection that **started after the obligated job
+    finished** has reached a final state (`succeeded`, `partial` or `failed`) and recorded a
+    **definitive** result for the capability: present, not `skipped`, and not a temporary
+    failure (the capability is not in that job's own `follow_up_capabilities`). A permanent
+    failure (for example a missing permission) is definitive: retrying would not help. A
+    connection check, a cancelled job, a retry that stopped as superseded and a job recovered
+    after its worker stopped record no result and settle nothing. The capability status on
+    the connection (written while a job runs) is not used;
+  - **held by a later job** (waiting): such a later finalized job failed the capability for a
+    temporary reason again (or skipped it during Azure's wait) and holds it in its own
+    obligation, which is still open (`pending` or `scheduled`). One retry chain then serves
+    both; the earlier obligation waits and is re-checked;
+  - **waiting**: a queued or running job will attempt it (a narrower job of its kind or a
+    full sync; an automatic retry only for its `retry_capabilities`). The obligation stays
+    `scheduled` and worker maintenance re-checks it once that job can have run and finalized
+    (`follow_up_check_after`);
+  - **ended with its own chain** (final): no later job holds it any more, and a job of this
+    obligation's **own** follow-up chain (`follow_up_of`) held it and its obligation ended.
+    The chain's bounds are this obligation's bounds, so nothing more is queued
+    (`not_scheduled`, `chain_ended`). A later job of **another** chain that ended (for
+    example refused at depth 3) never ends this obligation;
+  - **uncovered**: otherwise. One narrower job per affected kind (`costs`, `metrics`,
+    `activity`, `security` or `inventory`) is queued with `trigger = 'retry'`,
     `follow_up_of`, `follow_up_depth` and `retry_capabilities` (the capabilities it exists
-    for).
+    for), within this obligation's own bounds.
+
+  Evaluations lock the connection, then the job, in that order everywhere, so maintenance
+  (several jobs of a connection in one transaction) and the worker's own evaluation never
+  wait for each other in a cycle. When a chain ends, its earlier obligations settle one
+  maintenance run per level (at most three).
 
   Bounds and outcomes (`follow_up_state` `pending`, `scheduled`, `covered` or `not_scheduled`,
   with `follow_up_note`):
   - a retry runs 15, 30 or 60 minutes after the job finished, after **Azure's longer wait**,
     and after the wait the capability currently records, never earlier; a wait over 24 hours
-    queues nothing (`wait_too_long`);
+    queues nothing (`wait_too_long`), whether Azure reported it to this job or a later job
+    recorded it on the capability;
   - a chain stops after three follow-ups (`depth_limit`); one intent queues retries at most
     three times (`rounds_exhausted`); no retry is queued more than 24 hours after the job, and
     an intent still open after 48 hours expires (`expired`);
@@ -113,17 +130,23 @@ stateDiagram-v2
   "Automatic retry queued, not before …" only next to the capabilities in the queued retry's
   `retry_capabilities`, only while it is queued; no error message promises a retry. Before any
   Azure request, an automatic retry asks the database (`sync_retry_superseded`, the same rule)
-  whether every capability it was queued for has been settled by a later finalized job since
-  it was queued (and since any still-open obligation that needs it finished); only then it
-  finishes at once without any Azure request. A connection check never supersedes a retry
-  (CX-C1-R2-04). If the question cannot be answered, the retry runs.
+  whether every capability it was queued for got a definitive result from a later finalized
+  job since it was queued (and since any still-open obligation that needs it finished); only
+  then it finishes at once without any Azure request. A connection check, or a later job that
+  failed the capability temporarily, never supersedes a retry (CX-C1-R2-04, CX-C1-R3-01). If
+  the question cannot be answered, the retry runs.
 
-- **One clock (C1, CX-C1-R2-01).** Every lifecycle comparison uses database time: a job's
-  `started_at` comes from `claim_sync_job`, and its `finished_at` and `finish_seq` (the
-  organization's finish order) are set by the trigger `sync_jobs_finalized` when the job
-  reaches a final state, whatever time a worker reports. Worker clocks only affect timing (a
-  job's own attempt back-off, Azure's wait recorded on a capability), never which obligation
-  is settled.
+- **One clock (C1, CX-C1-R2-01).** Lifecycle comparisons use database time: a job's
+  `started_at` comes from `claim_sync_job`, and when a queued or running job is updated to a
+  final state, the trigger `sync_jobs_finalized` sets its `finished_at` (the database's
+  transaction time) and `finish_seq` (the organization's finish order), whatever time a worker
+  reports. A job **inserted** already final (demo seeding, test fixtures; the application and
+  the worker never do this) keeps the finish time it was given and gets the next number.
+  Worker clocks only affect timing (a job's own attempt back-off, Azure's wait recorded on a
+  capability, which decides when a capability is read again), never which obligation is
+  settled. A job re-queued for another attempt keeps its first `started_at`, so its later
+  read conservatively does not count for an obligation that finished between its attempts
+  (at most one extra retry).
 
 - **Azure's wait across jobs (C1, CX-C1-05).** A temporary failure that came with a
   `Retry-After` records `waitUntil` on the capability. Until then **no job reads that
