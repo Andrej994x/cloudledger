@@ -2,18 +2,21 @@ import { describe, expect, it } from "vitest";
 import {
   digestLog,
   EVENT_LABELS,
+  HTTP_STATUSES,
   LEVELS,
   METHODS,
   normalizePath,
   parseLine,
   pathVocabulary,
+  SQLSTATES,
   // @ts-expect-error -- plain ES module script without type declarations
 } from "../../scripts/ci/service-log-digest.mjs";
 
 /**
- * CX-C1-09, CX-C1-R-02: the CI failure artifact is a digest rebuilt from allowlisted fields, so
- * no free text of a service log, however a secret is written, can reach it. Canary values carry
- * the TEST_ONLY_ marker the secret scanner allows (.gitleaks.toml).
+ * CX-C1-09, CX-C1-R-02, CX-C1-R2-02: the CI failure artifact is a digest whose every value is
+ * chosen from a finite approved list, so nothing of a service log, free text or a value that
+ * merely has the right format, can reach it. Canary values carry the TEST_ONLY_ marker the
+ * secret scanner allows (.gitleaks.toml).
  */
 const CANARIES = {
   jwt: "eyJhbGciOiJIUzI1NiJ9.TEST_ONLY_jwt_payload_canary.TEST_ONLY_jwt_signature",
@@ -30,17 +33,16 @@ const CANARIES = {
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const words = [...(pathVocabulary() as Set<string>)].map(esc).join("|");
-/** The only shape a digest line may have; every value is a fixed word or a checked format. */
+/** The only shape a digest line may have: every value is one of an approved list. */
 const GRAMMAR = new RegExp(
-  "^(?:\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d{1,9})?Z )?" +
+  "^(?:\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ )?" +
     "service=(?:auth|db|rest) " +
     `level=(?:${LEVELS.join("|")})` +
-    "(?: status=\\d{3})?" +
+    `(?: status=(?:${(HTTP_STATUSES as number[]).join("|")}))?` +
     `(?: method=(?:${METHODS.join("|")}))?` +
     `(?: path=/(?:(?:${words}|:uuid|:n|:x)(?:/(?:${words}|:uuid|:n|:x))*)?)?` +
-    "(?: sqlstate=[0-9A-Z]{5})?" +
-    `(?: event="(?:${(EVENT_LABELS as string[]).map(esc).join("|")})")?` +
-    "(?: request_id=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$",
+    `(?: sqlstate=(?:${(SQLSTATES as string[]).join("|")}|other))?` +
+    `(?: event="(?:${(EVENT_LABELS as string[]).map(esc).join("|")})")?$`,
 );
 const COUNT_LINE = /^service=(?:auth|db|rest) kept=\d+ dropped=\d+$/;
 
@@ -52,6 +54,8 @@ function assertGrammar(out: string) {
 }
 
 const T = "2026-12-11T10:00:00.250000000Z";
+/** The moment the digest is made (a CI job digests its own recent logs). */
+const NOW = Date.parse("2026-12-11T10:05:00Z");
 
 describe("CI service log digest (CX-C1-09, CX-C1-R-02)", () => {
   it("keeps only error, warning and HTTP 5xx events", () => {
@@ -78,19 +82,21 @@ describe("CI service log digest (CX-C1-09, CX-C1-R-02)", () => {
       `${T} 172.18.0.1 - - [11/Dec/2026:10:00:00 +0000] "GET /rest/v1/clients?apikey=${CANARIES.secretKey}&name=eq.${CANARIES.prose} HTTP/1.1" 500 - "" "node"`,
     ].join("\n");
     for (const service of ["auth", "db", "rest"]) {
-      const out = digestLog(service, lines);
+      const out = digestLog(service, lines, 2000, NOW);
       for (const value of Object.values(CANARIES)) expect(out).not.toContain(value);
       assertGrammar(out);
     }
   });
 
-  it("keeps what is needed to diagnose: time, level, status, method, path shape, SQLSTATE, class and request id", () => {
+  it("keeps what is needed to diagnose: time, level, status, method, path shape, SQLSTATE and class", () => {
     const out = digestLog(
       "auth",
       `${T} {"level":"error","status":500,"method":"POST","path":"/auth/v1/factors/9b2f6c1e-1d2a-4c3b-9e8f-0a1b2c3d4e5f/verify?x=1","msg":"500: Database error saving new user","error":"failed: ERROR: duplicate key value violates unique constraint (SQLSTATE 23505)","request_id":"8f14e45f-ceea-467a-a866-051f7d3a0b5e"}`,
+      2000,
+      NOW,
     );
     expect(out.split("\n")[0]).toBe(
-      `${T} service=auth level=error status=500 method=POST path=/auth/v1/factors/:uuid/verify sqlstate=23505 event="unique violation" request_id=8f14e45f-ceea-467a-a866-051f7d3a0b5e`,
+      `2026-12-11T10:00:00Z service=auth level=error status=500 method=POST path=/auth/v1/factors/:uuid/verify sqlstate=23505 event="unique violation"`,
     );
     expect(out).toContain("service=auth kept=1 dropped=0");
   });
@@ -107,6 +113,70 @@ describe("CI service log digest (CX-C1-09, CX-C1-R-02)", () => {
     const out = digestLog("db", text, 3).trim().split("\n");
     expect(out).toHaveLength(4);
     expect(out.at(-1)).toBe("service=db kept=3 dropped=7");
+  });
+
+  it("copies no value that merely has the right format: identifiers, codes, statuses, times (CX-C1-R2-02)", () => {
+    const uuidSecret = "0badc0de-5ec2-4e7a-9d1e-5ec2e7000001";
+    const lines = [
+      // A UUID-shaped secret as request id and in the path.
+      `${T} {"level":"error","status":500,"msg":"x","request_id":"${uuidSecret}","path":"/auth/v1/factors/${uuidSecret}"}`,
+      // A secret after SQLSTATE: a word, a valid-looking unknown code, a known code as prefix.
+      `${T} 2026-12-11 10:00:00 UTC [1] ERROR:  failed SQLSTATE SECRETVALUE`,
+      `${T} 2026-12-11 10:00:00 UTC [1] ERROR:  failed (SQLSTATE 4A9Z1)`,
+      `${T} 2026-12-11 10:00:00 UTC [1] ERROR:  failed SQLSTATE 23505X9QZ`,
+      `${T} 2026-12-11 10:00:00 UTC [1] ERROR:  failed xSQLSTATE 23505`,
+      // A three-digit secret as status.
+      `${T} {"level":"error","status":777,"msg":"x"}`,
+      `${T} x - - [d] "GET /rest/v1/clients HTTP/1.1" 599 - "" ""`,
+      // A time chosen by log content (no Docker prefix), and a Docker time far from now.
+      `1999-01-02T03:04:05Z {"level":"error","msg":"x"}`,
+      `2031-07-08T09:10:11.123Z {"level":"error","msg":"x"}`,
+    ].join("\n");
+    const out = digestLog("db", lines, 2000, NOW);
+    assertGrammar(out);
+    for (const value of [
+      uuidSecret,
+      "SECRE",
+      "4A9Z1",
+      "23505X",
+      "777",
+      "599",
+      "1999-01-02",
+      "2031-07-08",
+    ])
+      expect(out).not.toContain(value);
+    expect(out.match(/sqlstate=other/g)).toHaveLength(3);
+    // Known codes only at a token boundary: "xSQLSTATE 23505" is not one.
+    expect(out).not.toContain("sqlstate=23505");
+  });
+
+  it("produces only approved values for format-valid random secrets in every position (CX-C1-R2-02)", () => {
+    let seed = 7;
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+    const pick = (chars: string, n: number) =>
+      Array.from({ length: n }, () => chars[Math.floor(rnd() * chars.length)]).join("");
+    const hex = "0123456789abcdef";
+    const secrets: string[] = [];
+    const lines: string[] = [];
+    for (let i = 0; i < 300; i++) {
+      let code = pick("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ", 5);
+      while ((SQLSTATES as string[]).includes(code))
+        code = pick("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ", 5);
+      let status = 100 + Math.floor(rnd() * 900);
+      while ((HTTP_STATUSES as number[]).includes(status)) status = 100 + Math.floor(rnd() * 900);
+      const uuid = `${pick(hex, 8)}-${pick(hex, 4)}-4${pick(hex, 3)}-a${pick(hex, 3)}-${pick(hex, 12)}`;
+      secrets.push(code, uuid);
+      lines.push(
+        `${T} {"level":"error","status":${status},"msg":"SQLSTATE ${code}","request_id":"${uuid}","path":"/auth/v1/${uuid}/${code}"}`,
+        `${T} 2026-12-11 10:00:00 UTC [1] ERROR:  e (SQLSTATE ${code}) for ${uuid}`,
+        `${T} x - - [d] "POST /rest/v1/${code}/${uuid} HTTP/1.1" ${status} - "${uuid}" "${code}"`,
+      );
+    }
+    for (const service of ["auth", "db", "rest"]) {
+      const out = digestLog(service, lines.join("\n"), 2000, NOW);
+      assertGrammar(out);
+      for (const v of secrets) expect(out).not.toContain(v);
+    }
   });
 
   it("produces only grammatical lines for random secrets in every position", () => {
@@ -136,7 +206,7 @@ describe("CI service log digest (CX-C1-09, CX-C1-R-02)", () => {
       );
     }
     for (const service of ["auth", "db", "rest"]) {
-      const out = digestLog(service, lines.join("\n"));
+      const out = digestLog(service, lines.join("\n"), 2000, NOW);
       assertGrammar(out);
       for (const s of secrets) expect(out).not.toContain(s);
     }

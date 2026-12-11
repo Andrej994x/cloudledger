@@ -2,24 +2,25 @@
 // Builds the CI failure digest of a local Supabase service log (C1-CI-01, CX-C1-09, CX-C1-R-02).
 //
 // Pattern redaction cannot prove that free text is free of secrets: a password written in prose
-// survives any list of patterns. So nothing from the log is copied as text. Each kept event is
-// rebuilt from allowlisted fields whose values are either fixed words of this script or checked
-// against a strict format:
+// survives any list of patterns. And a field copied because it "looks like" a format can still
+// carry a secret of that format (CX-C1-R2-02). So nothing from the log is copied at all, as text
+// or as a formatted value. Each kept event is rebuilt only from values chosen from finite lists
+// approved in this script:
 //
-//   time        docker timestamp (ISO 8601, UTC)
-//   service     auth | db | rest (given on the command line)
-//   level       error | fatal | panic | warning
-//   status      three digits
-//   method      an HTTP method
-//   path        each segment a known API word or a table, view or function name of this
-//               repository's migrations; anything else becomes :uuid, :n or :x; no query string
-//   sqlstate    five characters [0-9A-Z]
-//   event       a fixed label from MESSAGE_CLASSES, or "other" (message withheld)
-//   request_id  a UUID
+//   time      the Docker daemon's timestamp of the line, to the second, and only if it lies in
+//             the hour around the digest (log content cannot set it: Docker adds it)
+//   service   auth | db | rest (given on the command line)
+//   level     LEVELS
+//   status    HTTP_STATUSES (standard codes)
+//   method    METHODS
+//   path      each segment one of the API words or a table, view or function name of this
+//             repository's migrations; any other segment becomes :uuid, :n or :x
+//   sqlstate  a code from SQLSTATES, or "other"
+//   event     a label from MESSAGE_CLASSES, or "other"
 //
-// Kept: events of level error, fatal, panic or warning, and responses with status 5xx. Dropped:
-// every other line, and all message text, details, statements, headers, query strings and
-// addresses. The last line counts the kept and dropped lines.
+// Never output: message text, details, statements, hints, headers, query strings, addresses,
+// request ids and any other identifier. Kept: events of level error, fatal, panic or warning,
+// and responses with status 5xx. The last line counts the kept and dropped lines.
 //
 // Usage: docker logs --timestamps <container> 2>&1 | node scripts/ci/service-log-digest.mjs <service>
 
@@ -29,6 +30,72 @@ import { join } from "node:path";
 export const SERVICES = ["auth", "db", "rest"];
 export const LEVELS = ["error", "fatal", "panic", "warning"];
 export const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+export const HTTP_STATUSES = [
+  100, 101, 200, 201, 202, 204, 206, 301, 302, 303, 304, 307, 308, 400, 401, 402, 403, 404, 405,
+  406, 408, 409, 410, 411, 412, 413, 414, 415, 416, 422, 423, 425, 426, 428, 429, 431, 451, 500,
+  501, 502, 503, 504, 505, 507, 508, 511,
+];
+/** PostgreSQL error codes worth telling apart (postgresql.org/docs/current/errcodes-appendix). */
+export const SQLSTATES = [
+  "08000",
+  "08003",
+  "08006",
+  "0A000",
+  "21000",
+  "22001",
+  "22003",
+  "22007",
+  "22008",
+  "22012",
+  "22023",
+  "22P02",
+  "23502",
+  "23503",
+  "23505",
+  "23514",
+  "23P01",
+  "25001",
+  "25P02",
+  "25006",
+  "28000",
+  "28P01",
+  "2BP01",
+  "3D000",
+  "3F000",
+  "40001",
+  "40P01",
+  "42501",
+  "42601",
+  "42703",
+  "42704",
+  "42710",
+  "42723",
+  "42804",
+  "42809",
+  "42830",
+  "42883",
+  "42P01",
+  "42P07",
+  "42P10",
+  "53100",
+  "53200",
+  "53300",
+  "54000",
+  "55000",
+  "55006",
+  "55P03",
+  "57014",
+  "57P01",
+  "57P03",
+  "58000",
+  "P0001",
+  "P0002",
+  "P0003",
+  "P0004",
+  "XX000",
+  "XX001",
+  "XX002",
+];
 
 /**
  * Fixed labels for messages (case-insensitive patterns); the first match wins. The message
@@ -144,7 +211,15 @@ export function pathVocabulary(migrationsDir = "supabase/migrations") {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const DOCKER_TIME = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z)\s/;
+const DOCKER_TIME = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d{1,9})?Z\s/;
+const TIME_WINDOW_MS = 3_600_000;
+
+/** Docker's timestamp to the second, only if it lies within an hour of `now`. */
+function dockerTime(raw, now) {
+  const t = Date.parse(`${raw}Z`);
+  if (!Number.isFinite(t) || Math.abs(t - now) > TIME_WINDOW_MS) return null;
+  return new Date(t).toISOString().slice(0, 19) + "Z";
+}
 
 export function normalizePath(raw) {
   if (typeof raw !== "string" || !raw.startsWith("/")) return null;
@@ -177,17 +252,16 @@ function normalizeLevel(raw) {
 }
 
 /** The event fields of one log line, or null when the line is not kept. */
-export function parseLine(line) {
+export function parseLine(line, now = Date.now()) {
   let rest = line;
   const t = DOCKER_TIME.exec(rest);
-  const time = t ? t[1] : null;
+  const time = t ? dockerTime(t[1], now) : null;
   if (t) rest = rest.slice(t[0].length);
   rest = rest.trim();
   let level = null;
   let status = null;
   let method = null;
   let path = null;
-  let requestId = null;
   let text = "";
 
   if (rest.startsWith("{")) {
@@ -201,11 +275,9 @@ export function parseLine(line) {
     if (!j || typeof j !== "object") return null;
     level = normalizeLevel(j.level ?? j.severity);
     const s = Number(j.status ?? j.status_code);
-    if (Number.isInteger(s) && s >= 100 && s <= 599) status = s;
+    if (HTTP_STATUSES.includes(s)) status = s;
     if (METHODS.includes(String(j.method).toUpperCase())) method = String(j.method).toUpperCase();
     path = normalizePath(j.path ?? j.uri ?? j.url);
-    const rid = j.request_id ?? j.requestId ?? j.req_id;
-    if (typeof rid === "string" && UUID.test(rid)) requestId = rid.toLowerCase();
     text = [j.msg, j.message, j.error, j.err].filter((x) => typeof x === "string").join(" ");
   } else {
     // Postgres: "... ERROR:  message"; PostgREST access lines: "... "GET /path HTTP/1.1" 500 ...".
@@ -218,23 +290,26 @@ export function parseLine(line) {
     if (req) {
       if (METHODS.includes(req[1])) method = req[1];
       path = normalizePath(req[2]);
-      status = Number(req[3]);
+      if (HTTP_STATUSES.includes(Number(req[3]))) status = Number(req[3]);
     }
     const kv = /\blevel=(\w+)/.exec(rest);
     if (!level && kv) level = normalizeLevel(kv[1]);
     if (!pg && kv) text = rest;
   }
   if (!level && !(status && status >= 500)) return null;
-  const code = /\bSQLSTATE\s*[:=]?\s*\(?([0-9A-Z]{5})\)?/i.exec(text);
+  const code = /(?<![0-9A-Za-z])SQLSTATE\s*[:=]?\s*\(?([0-9A-Za-z]+)/.exec(text);
   return {
     time,
     level: level ?? "error",
     status,
     method,
     path,
-    sqlstate: code ? code[1].toUpperCase() : null,
+    sqlstate: code
+      ? SQLSTATES.includes(code[1].toUpperCase())
+        ? code[1].toUpperCase()
+        : "other"
+      : null,
     event: classify(text),
-    requestId,
   };
 }
 
@@ -248,19 +323,18 @@ export function formatEvent(service, e) {
     e.path ? `path=${e.path}` : null,
     e.sqlstate ? `sqlstate=${e.sqlstate}` : null,
     e.event ? `event="${e.event}"` : null,
-    e.requestId ? `request_id=${e.requestId}` : null,
   ]
     .filter(Boolean)
     .join(" ");
 }
 
 /** The digest of a whole log: at most `maxLines` events (the last ones) and a count line. */
-export function digestLog(service, text, maxLines = 2000) {
+export function digestLog(service, text, maxLines = 2000, now = Date.now()) {
   if (!SERVICES.includes(service)) throw new Error("unknown service");
   const lines = text.split(/\r?\n/).filter((l) => l.trim());
   const events = [];
   for (const line of lines) {
-    const e = parseLine(line);
+    const e = parseLine(line, now);
     if (e) events.push(formatEvent(service, e));
   }
   const shown = events.slice(-maxLines);
