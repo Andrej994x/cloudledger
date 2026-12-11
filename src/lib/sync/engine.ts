@@ -217,6 +217,7 @@ function errorClass(e: unknown): string {
     return "provider error";
   }
   if (e instanceof IncompleteResultError) return "incomplete response";
+  if (e instanceof Error && e.name === "AzureAuthError") return "authentication failed";
   return "unexpected error";
 }
 
@@ -386,6 +387,7 @@ class SyncRun {
       await this.log(
         "info",
         "Nothing to retry: a later synchronization already read these capabilities successfully",
+        { console: "retry superseded by a later read; nothing to do" },
       );
       return {
         status: "succeeded",
@@ -403,7 +405,9 @@ class SyncRun {
       if (isFenceError(e)) throw e;
       this.assertLease();
       const message = describe(e);
-      await this.log("error", `Could not list subscriptions: ${message}`);
+      await this.log("error", `Could not list subscriptions: ${message}`, {
+        console: `subscriptions: failed (${errorClass(e)})`,
+      });
       await this.finishConnection("error", message);
       return this.fail(message);
     }
@@ -443,7 +447,9 @@ class SyncRun {
       await this.progress(94, "budgets");
       await this.evaluateBudgetsAndAnomalies().catch((e) => {
         if (isFenceError(e)) throw e;
-        return this.log("warn", `Budget evaluation failed: ${describe(e)}`);
+        return this.log("warn", `Budget evaluation failed: ${describe(e)}`, {
+          console: `budgets: evaluation failed (${errorClass(e)})`,
+        });
       });
     }
     if (caps.includes("inventory") && this.results.inventory?.status === "failed") {
@@ -462,7 +468,12 @@ class SyncRun {
     const current = (this.connection.capabilities ?? {}) as Partial<
       Record<Capability, CapabilityStatus>
     >;
-    return caps.every((cap) => {
+    // The capabilities this retry exists for (CX-C1-R-04); older retries: all of its kind.
+    const needed = this.job.retry_capabilities?.length
+      ? caps.filter((c) => this.job.retry_capabilities!.includes(c))
+      : caps;
+    if (needed.length === 0) return false;
+    return needed.every((cap) => {
       const c = current[cap];
       return c?.status === "available" && !!c.checkedAt && Date.parse(c.checkedAt) > queuedAt;
     });
@@ -483,7 +494,9 @@ class SyncRun {
       const message = `Not read in this run: Azure asked CloudLedger to wait until ${waitUntil}`;
       this.transient.set(cap, waitMs);
       this.results[cap] = { status: "skipped", message };
-      await this.log("info", `${cap}: ${message}`);
+      await this.log("info", `${cap}: ${message}`, {
+        console: `${cap}: skipped, provider wait until ${new Date(Date.now() + waitMs).toISOString()}`,
+      });
       return;
     }
     // The wait Azure asked for after a temporary failure in this run, as an absolute time.
@@ -503,7 +516,9 @@ class SyncRun {
           ...(lastCompleteAt ? { lastCompleteAt } : {}),
           ...(result.transient ? waitFrom(result.transient.retryAfterMs) : {}),
         };
-        await this.log("warn", `${cap}: ${result.partial}`);
+        await this.log("warn", `${cap}: ${result.partial}`, {
+          console: `${cap}: partial${result.transient ? " (temporary)" : ""}`,
+        });
         return;
       }
       this.results[cap] = {
@@ -532,7 +547,9 @@ class SyncRun {
         ...(lastCompleteAt ? { lastCompleteAt } : {}),
         ...(transient ? waitFrom(e.retryAfterMs) : {}),
       };
-      await this.log(status === "error" ? "error" : "warn", `${cap}: ${message}`);
+      await this.log(status === "error" ? "error" : "warn", `${cap}: ${message}`, {
+        console: `${cap}: ${status} (${errorClass(e)})`,
+      });
     }
   }
 
@@ -580,7 +597,7 @@ class SyncRun {
         "connections.view",
         "/connections",
       );
-    await this.log("info", `Sync finished: ${status}`);
+    await this.log("info", `Sync finished: ${status}`, { console: `finished: ${status}` });
     const waits = [...this.transient.values()].filter((v): v is number => v !== null);
     return {
       status,
@@ -694,6 +711,7 @@ class SyncRun {
       await this.log(
         "warn",
         "The service principal can sign in but has no access to any subscription. Assign the Reader role.",
+        { console: "subscriptions: none visible to the service principal" },
       );
   }
 
@@ -1733,7 +1751,9 @@ class SyncRun {
       } catch (e) {
         if (isFenceError(e)) throw e;
         failed.push({ name: sub.display_name, error: e });
-        await this.log("warn", `Costs for ${sub.display_name}: ${describe(e)}`);
+        await this.log("warn", `Costs for ${sub.display_name}: ${describe(e)}`, {
+          console: `costs: one subscription failed (${errorClass(e)})`,
+        });
         continue;
       }
       const merged = new Map<string, TablesInsert<"cost_records">>();
@@ -2042,19 +2062,20 @@ class SyncRun {
         o.failure ? "warn" : "info",
         `metrics: ${o.resource.name}: ${o.failure ? describe(o.failure) : `some metrics could not be used: ${metricText(o)}`}`,
         {
-          capability: "metrics",
-          resource_id: o.resource.id,
-          resource_name: o.resource.name,
-          resource_type: o.resource.providerType,
-          outcome: o.status,
-          points: o.points,
-          ...(o.failure ? { error_class: errorClass(o.failure) } : {}),
-          ...(o.metricErrors.length
-            ? { metric_errors: o.metricErrors.map((e) => ({ metric: e.metric, code: e.code })) }
-            : {}),
-          ...(o.rejectedMetrics.length ? { rejected_metrics: o.rejectedMetrics } : {}),
+          data: {
+            capability: "metrics",
+            resource_id: o.resource.id,
+            resource_name: o.resource.name,
+            resource_type: o.resource.providerType,
+            outcome: o.status,
+            points: o.points,
+            ...(o.failure ? { error_class: errorClass(o.failure) } : {}),
+            ...(o.metricErrors.length
+              ? { metric_errors: o.metricErrors.map((e) => ({ metric: e.metric, code: e.code })) }
+              : {}),
+            ...(o.rejectedMetrics.length ? { rejected_metrics: o.rejectedMetrics } : {}),
+          },
         },
-        false,
       );
     if (candidates.length > 0 && failed.length === candidates.length) throw longestWait(failed);
 
@@ -2732,12 +2753,22 @@ class SyncRun {
   }
 
   /**
-   * Records a job event. `data` is structured diagnostics (CB-11): only identifiers, names
-   * and allowlisted codes and error classes the engine built itself, never provider response
-   * text or secrets (F-240). `forward: false` keeps the event out of the worker's console log.
+   * Records a job event. The event's `message` and `data` are the tenant's own diagnostics,
+   * stored under the job's RLS: `data` holds only identifiers, names and allowlisted codes and
+   * error classes the engine built itself, never provider response text or secrets (F-240).
+   *
+   * The worker's console log is a different audience (operators, log storage outside tenant
+   * isolation). It receives only `console`, a line built from fixed text, capability names,
+   * statuses, error classes and engine-made times: never a resource, subscription or tenant
+   * name, nor any message text (CX-C1-R-03). Without `console` nothing is forwarded.
    */
-  private async log(level: Level, message: string, data?: Record<string, Json>, forward = true) {
-    if (forward) this.deps.onLog?.(level, message);
+  private async log(
+    level: Level,
+    message: string,
+    opts: { data?: Record<string, Json>; console?: string } = {},
+  ) {
+    const { data } = opts;
+    if (opts.console !== undefined) this.deps.onLog?.(level, opts.console);
     await this.db.from("sync_job_events").insert({
       organization_id: this.job.organization_id,
       job_id: this.job.id,

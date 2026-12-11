@@ -5,7 +5,9 @@ import type { MetricSeries } from "@/lib/cloud/providers/azure/client";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { AzureApiError, AzureThrottledError } from "@/lib/cloud/providers/azure/transport";
 import { metricWindows, runSyncJob } from "@/lib/sync/engine";
+import { LiveRepository } from "@/lib/data/live-repository";
 import { processNextJob } from "@/lib/sync/worker";
+import type { Json } from "@/types/database";
 import {
   admin,
   createOrg,
@@ -794,6 +796,318 @@ describe("C1: Azure synchronization reliability", () => {
       } finally {
         await cancelQueued(c.connectionId);
       }
+    });
+  });
+
+  /** Sets one capability of the connection, as a sync or a connection check would. */
+  async function setCapability(connectionId: string, cap: string, value: Record<string, unknown>) {
+    const row = (
+      await db.from("cloud_connections").select("capabilities").eq("id", connectionId).single()
+    ).data!;
+    await db
+      .from("cloud_connections")
+      .update({
+        capabilities: {
+          ...(row.capabilities as Record<string, unknown>),
+          [cap]: value,
+        } as NonNullable<Json>,
+      })
+      .eq("id", connectionId);
+  }
+  /** Another job of the connection, as a scheduler, a user or another intent would queue it. */
+  async function otherJob(
+    c: { clientId: string; connectionId: string },
+    kind: string,
+    extra: Record<string, unknown> = {},
+  ) {
+    const row = await db
+      .from("sync_jobs")
+      .insert({
+        organization_id: orgId,
+        client_id: c.clientId,
+        connection_id: c.connectionId,
+        kind,
+        trigger: "manual",
+        status: "queued",
+        ...extra,
+      })
+      .select("id")
+      .single();
+    if (row.error) throw row.error;
+    return row.data.id;
+  }
+  const intentRow = async (id: string) =>
+    (
+      await db
+        .from("sync_jobs")
+        .select("follow_up_state, follow_up_note, follow_up_rounds")
+        .eq("id", id)
+        .single()
+    ).data!;
+  const evaluate = (id: string) => db.rpc("schedule_sync_follow_up", { p_job_id: id });
+
+  describe("re-verification remediation (CX-C1-R-01 to CX-C1-R-04)", () => {
+    it("an intent waiting on another job is queued again when that job never reads the capability (CX-C1-R-01)", async () => {
+      const c = await eligibleConnection();
+      try {
+        // A costs job was already queued when the intent was recorded: the intent waits for it.
+        const other = await otherJob(c, "costs");
+        const parent = await finishedWithIntent(c, { capabilities: ["costs"] });
+        expect((await evaluate(parent.id)).data).toBe(0);
+        expect(await intentRow(parent.id)).toEqual({
+          follow_up_state: "scheduled",
+          follow_up_note: null,
+          follow_up_rounds: 0,
+        });
+        expect(await followUpsOf(parent.id)).toHaveLength(0);
+        // It starts, then fails before reaching the costs stage (subscription discovery).
+        await db
+          .from("sync_jobs")
+          .update({ status: "running", started_at: new Date().toISOString() })
+          .eq("id", other);
+        expect((await evaluate(parent.id)).data).toBe(0);
+        expect((await intentRow(parent.id)).follow_up_state).toBe("scheduled");
+        await db
+          .from("sync_jobs")
+          .update({ status: "failed", finished_at: new Date().toISOString() })
+          .eq("id", other);
+        // The capability was never read: a retry is queued for it.
+        expect((await evaluate(parent.id)).data).toBe(1);
+        const [retry] = (
+          await db
+            .from("sync_jobs")
+            .select("kind, trigger, status, retry_capabilities")
+            .eq("follow_up_of", parent.id)
+        ).data!;
+        expect(retry).toEqual({
+          kind: "costs",
+          trigger: "retry",
+          status: "queued",
+          retry_capabilities: ["costs"],
+        });
+        expect(await intentRow(parent.id)).toMatchObject({
+          follow_up_state: "scheduled",
+          follow_up_rounds: 1,
+        });
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+
+    it("a cancelled job does not count as a read, and a later read settles the intent (CX-C1-R-01)", async () => {
+      const c = await eligibleConnection();
+      try {
+        const other = await otherJob(c, "full", { trigger: "scheduled" });
+        const parent = await finishedWithIntent(c, { capabilities: ["costs", "metrics"] });
+        await evaluate(parent.id);
+        expect((await intentRow(parent.id)).follow_up_state).toBe("scheduled");
+        // Cancelled (credential revoked, say): nothing was read, two retries are queued.
+        await db
+          .from("sync_jobs")
+          .update({ status: "cancelled", finished_at: new Date().toISOString() })
+          .eq("id", other);
+        expect((await evaluate(parent.id)).data).toBe(2);
+        // A synchronization reads both capabilities after the intent's job finished.
+        await cancelQueued(c.connectionId);
+        const later = new Date(Date.parse(parent.finished_at!) + 60_000).toISOString();
+        await setCapability(c.connectionId, "costs", { status: "available", checkedAt: later });
+        await setCapability(c.connectionId, "metrics", { status: "partial", checkedAt: later });
+        expect((await evaluate(parent.id)).data).toBe(0);
+        expect(await intentRow(parent.id)).toMatchObject({ follow_up_state: "covered" });
+        // Settled: evaluating again does nothing.
+        expect((await evaluate(parent.id)).data).toBe(0);
+        expect(await followUpsOf(parent.id)).toHaveLength(2);
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+
+    it("a connection check is not a read, and retries are bounded to three rounds (CX-C1-R-01)", async () => {
+      const c = await eligibleConnection();
+      try {
+        const parent = await finishedWithIntent(c, { capabilities: ["costs"] });
+        const later = new Date(Date.parse(parent.finished_at!) + 60_000).toISOString();
+        await setCapability(c.connectionId, "costs", {
+          status: "available",
+          checkedAt: later,
+          source: "connection_check",
+        });
+        for (let round = 1; round <= 3; round++) {
+          expect((await evaluate(parent.id)).data).toBe(1);
+          expect((await intentRow(parent.id)).follow_up_rounds).toBe(round);
+          // Each retry fails before reading the capability.
+          await db
+            .from("sync_jobs")
+            .update({ status: "failed", finished_at: new Date().toISOString() })
+            .eq("follow_up_of", parent.id)
+            .eq("status", "queued");
+        }
+        expect((await evaluate(parent.id)).data).toBe(0);
+        expect(await intentRow(parent.id)).toEqual({
+          follow_up_state: "not_scheduled",
+          follow_up_note: "rounds_exhausted",
+          follow_up_rounds: 3,
+        });
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+
+    it("a queued retry runs no earlier than the capability's recorded wait, and records what it is for (CX-C1-R-01, -R-04)", async () => {
+      const c = await eligibleConnection();
+      try {
+        const wait = new Date(Date.now() + 3 * HOUR).toISOString();
+        await setCapability(c.connectionId, "defender", { status: "error", waitUntil: wait });
+        const first = await finishedWithIntent(c, { capabilities: ["defender"] });
+        await evaluate(first.id);
+        const [retry] = await followUpsOf(first.id);
+        expect(Date.parse(retry!.run_after)).toBe(Date.parse(wait));
+        // A second intent for the other capability of the same kind joins the queued retry.
+        const second = await finishedWithIntent(c, { capabilities: ["security"] });
+        expect((await evaluate(second.id)).data).toBe(0);
+        const row = (
+          await db.from("sync_jobs").select("retry_capabilities").eq("id", retry!.id).single()
+        ).data!;
+        expect(row.retry_capabilities).toEqual(["defender", "security"]);
+        // A malformed wait in the capability is ignored, never an error.
+        await setCapability(c.connectionId, "costs", { status: "error", waitUntil: "not a time" });
+        const third = await finishedWithIntent(c, { capabilities: ["costs"] });
+        const res = await evaluate(third.id);
+        expect(res.error).toBeNull();
+        expect(res.data).toBe(1);
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+
+    it("maintenance re-checks open intents when due and settles them (CX-C1-R-01)", async () => {
+      const c = await eligibleConnection();
+      try {
+        const other = await otherJob(c, "costs");
+        const parent = await finishedWithIntent(c, { capabilities: ["costs"] });
+        await db.rpc("schedule_pending_sync_follow_ups", { p_limit: 1000 });
+        expect((await intentRow(parent.id)).follow_up_state).toBe("scheduled");
+        await db
+          .from("sync_jobs")
+          .update({ status: "failed", finished_at: new Date().toISOString() })
+          .eq("id", other);
+        // Not due yet: nothing happens.
+        await db.rpc("schedule_pending_sync_follow_ups", { p_limit: 1000 });
+        expect(await followUpsOf(parent.id)).toHaveLength(0);
+        // Due: the uncovered capability gets its retry.
+        await db
+          .from("sync_jobs")
+          .update({ follow_up_check_after: new Date(Date.now() - 1000).toISOString() })
+          .eq("id", parent.id);
+        await db.rpc("schedule_pending_sync_follow_ups", { p_limit: 1000 });
+        expect(await followUpsOf(parent.id)).toHaveLength(1);
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+
+    it("the worker's console log never carries a resource or subscription name (CX-C1-R-03)", async () => {
+      const c = await connection();
+      const resName = "TEST_ONLY_resource_canary";
+      const subName = "TEST_ONLY_subscription_canary";
+      const sub = currentSubscription();
+      c.reader.listSubscriptions = async () => [
+        {
+          subscriptionId: sub,
+          displayName: subName,
+          state: "Enabled",
+          offerType: null,
+          tenantId: TENANT,
+        },
+      ];
+      c.reader.graph = [vm(resName), vm(`${resName}_2`)];
+      // Partial metrics (one metric rejected, one resource throttled) and a failed cost read:
+      // every summary that names resources or subscriptions in the job's messages.
+      c.reader.answer = (id, names, opts) =>
+        id.toLowerCase().endsWith("_2")
+          ? new AzureThrottledError(429, 60_000)
+          : new Map(
+              names.map((n, i) => [
+                n,
+                i === 0
+                  ? { points: [], errorCode: "InvalidRequest" as MetricSeries["errorCode"] }
+                  : { points: buckets(opts), errorCode: null },
+              ]),
+            );
+      c.reader.costs = new AzureApiError(403, null);
+      const { outcome, jobId } = await c.sync();
+      // The tenant's own diagnostics still name them, under the job's RLS.
+      const stored = JSON.stringify([outcome, await c.events(jobId)]);
+      expect(stored).toContain(resName);
+      // The console never does, and carries only fixed words, capabilities and statuses.
+      expect(c.logs.length).toBeGreaterThan(0);
+      const consoleText = c.logs.join("\n");
+      expect(consoleText).not.toContain("TEST_ONLY");
+      expect(consoleText).not.toContain(sub);
+      for (const line of c.logs)
+        expect(line).toMatch(/^[a-z_]+: [a-z0-9 ():.,_-]+$|^finished: [a-z]+$/i);
+    });
+
+    it("the job list includes queued, running and recently finished jobs of any age (CX-C1-R-04)", async () => {
+      const owner = await createTestUser("c1-job-list");
+      const org = await createOrg(owner, "C1 Job List Org");
+      const client = (
+        await db
+          .from("clients")
+          .insert({ organization_id: org, name: "Jobs" })
+          .select("id")
+          .single()
+      ).data!;
+      const conn = (
+        await db
+          .from("cloud_connections")
+          .insert({
+            organization_id: org,
+            client_id: client.id,
+            provider: "azure",
+            display_name: "Jobs",
+            auth_method: "service_principal",
+            application_id: randomUUID(),
+            status: "active",
+          })
+          .select("id")
+          .single()
+      ).data!;
+      // An old automatic retry still queued, then 205 newer finished jobs of other kinds.
+      const [old] = await sql`
+        insert into public.sync_jobs (organization_id, client_id, connection_id, kind, trigger,
+          status, created_at, retry_capabilities)
+        values (${org}, ${client.id}, ${conn.id}, 'costs', 'retry', 'queued',
+                now() - interval '2 days', array['costs'])
+        returning id`;
+      await sql`
+        insert into public.sync_jobs (organization_id, client_id, connection_id, kind, trigger,
+          status, created_at, started_at, finished_at)
+        select ${org}, ${client.id}, ${conn.id}, 'metrics', 'scheduled', 'succeeded',
+               now() - interval '1 day' + g * interval '1 minute',
+               now() - interval '1 day' + g * interval '1 minute',
+               now() - interval '1 day' + g * interval '1 minute' + interval '10 seconds'
+          from generate_series(1, 205) g`;
+      const repo = new LiveRepository(owner.client, org, owner.id);
+      const limited = await repo.listSyncJobs({ clientId: client.id, limit: 200 });
+      expect(limited.some((j) => j.id === old!.id)).toBe(false);
+      const withActive = await repo.listSyncJobs({
+        clientId: client.id,
+        limit: 200,
+        includeActive: true,
+      });
+      const seen = withActive.find((j) => j.id === old!.id);
+      expect(seen).toMatchObject({ status: "queued", retryCapabilities: ["costs"] });
+      // When it finishes it is still seen, as a recently finished job.
+      await sql`update public.sync_jobs set status = 'succeeded', started_at = now(),
+                  finished_at = now() where id = ${old!.id}`;
+      const after = await repo.listSyncJobs({
+        clientId: client.id,
+        limit: 200,
+        includeActive: true,
+      });
+      expect(after.find((j) => j.id === old!.id)?.status).toBe("succeeded");
+      await db.from("organizations").delete().eq("id", org);
     });
   });
 
