@@ -16,11 +16,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   MARKER_FILE,
   checkEndpoints,
+  checkNoLinks,
   checkOwnership,
   checkProject,
   checkStackDir,
+  checkWriteTarget,
 } from "../../scripts/lib/disposable-stack.mjs";
-import { disposableDatabaseProblem } from "../integration/disposable-guard";
+import { apiPairingProblem, disposableDatabaseProblem } from "../integration/disposable-guard";
 
 // Disposable fixtures only: every folder below lives in a fresh temporary directory (CX-C1-R2-05).
 let tmp: string;
@@ -34,7 +36,17 @@ beforeAll(() => {
   mkdirSync(join(repo, "docs", "audit", "tmp"), { recursive: true });
   writeFileSync(join(repo, "supabase", "config.toml"), ROOT_CONFIG);
   writeFileSync(join(repo, "supabase", "migrations", "0001_init.sql"), "select 1;\n");
+  mkdirSync(join(repo, "tests"), { recursive: true });
+  writeFileSync(join(repo, "tests", "keep.test.ts"), "// kept\n");
 });
+
+/** A folder that passed the ownership check, with its marker. */
+const ownedStack = (name: string, project = "cloudledger-test") => {
+  const dir = join(tmp, name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, MARKER_FILE), JSON.stringify({ project }));
+  return dir;
+};
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 describe("test stack folder (CX-C1-R2-05)", () => {
@@ -136,6 +148,50 @@ describe("test stack folder (CX-C1-R2-05)", () => {
   });
 });
 
+describe("links inside an owned test stack folder (CX-C1-R3-02)", () => {
+  it("accepts a plain folder and paths that do not exist yet", () => {
+    const stack = ownedStack("plain");
+    mkdirSync(join(stack, "supabase", "migrations"), { recursive: true });
+    expect(() => checkNoLinks({ dir: stack })).not.toThrow();
+    for (const target of [
+      "supabase/migrations",
+      "supabase/tests",
+      "supabase/config.toml",
+      ".env.test",
+    ])
+      expect(() => checkWriteTarget({ dir: stack, target: join(stack, target) })).not.toThrow();
+  });
+
+  it("refuses a child junction to the repository, at any depth, and targets outside", () => {
+    const top = ownedStack("child-junction");
+    symlinkSync(repo, join(top, "supabase"), "junction");
+    expect(() => checkNoLinks({ dir: top })).toThrow(/is a link/);
+    expect(() => checkWriteTarget({ dir: top, target: join(top, "supabase", "tests") })).toThrow(
+      /is a link/,
+    );
+
+    const deep = ownedStack("deep-junction");
+    mkdirSync(join(deep, "supabase"));
+    symlinkSync(
+      join(repo, "supabase", "migrations"),
+      join(deep, "supabase", "migrations"),
+      "junction",
+    );
+    expect(() => checkNoLinks({ dir: deep })).toThrow(/is a link/);
+    expect(() =>
+      checkWriteTarget({ dir: deep, target: join(deep, "supabase", "migrations") }),
+    ).toThrow(/is a link/);
+    // A target whose own parts are real but which contains a link below it.
+    expect(() => checkWriteTarget({ dir: deep, target: join(deep, "supabase") })).toThrow(
+      /is a link/,
+    );
+
+    const plain = ownedStack("outside");
+    for (const target of [join(plain, ".."), join(plain, "..", "repo", "tests"), repo, plain])
+      expect(() => checkWriteTarget({ dir: plain, target })).toThrow(/outside the test stack/);
+  });
+});
+
 describe("test-stack.mjs on disposable copies of a repository (CX-C1-R2-05)", () => {
   const script = (fake: string) => join(fake, "scripts", "test-stack.mjs");
   const copyScripts = (fake: string) => {
@@ -198,6 +254,40 @@ describe("test-stack.mjs on disposable copies of a repository (CX-C1-R2-05)", ()
     );
     expect(existsSync(join(tmp, "new"))).toBe(false);
   });
+
+  it("refuses an owned folder with a link inside before changing a file (CX-C1-R3-02)", () => {
+    copyScripts(repo);
+    const snapshot = (dir: string) =>
+      readdirSync(dir, { recursive: true }).map(String).sort().join("|");
+    const before = snapshot(repo);
+    const toRepo = ownedStack("script-junction-root");
+    symlinkSync(repo, join(toRepo, "supabase"), "junction");
+    const toSupabase = ownedStack("script-junction-supabase");
+    symlinkSync(join(repo, "supabase"), join(toSupabase, "supabase"), "junction");
+    for (const dir of [toRepo, toSupabase])
+      for (const args of [["reset"], ["up"], ["run", "node", "-e", "0"], ["down"]]) {
+        const r = runScript(repo, args, { TEST_STACK_DIR: dir });
+        expect(r.status, `${args.join(" ")} ${dir}`).toBe(1);
+        expect(r.stderr).toMatch(/is a link/);
+      }
+    expect(snapshot(repo)).toBe(before);
+    expect(readFileSync(join(repo, "tests", "keep.test.ts"), "utf8")).toBe("// kept\n");
+    expect(readFileSync(join(repo, "supabase", "migrations", "0001_init.sql"), "utf8")).toBe(
+      "select 1;\n",
+    );
+  });
+
+  it("identifies the running stack before copying anything into its folder (CX-C1-R3-02)", () => {
+    copyScripts(repo);
+    // An owned, clean folder whose stack is not running: reset and run stop at identification.
+    for (const args of [["reset"], ["run", "node", "-e", "0"]]) {
+      const stack = ownedStack(`not-running-${args[0]}`);
+      const r = runScript(repo, args, { TEST_STACK_DIR: stack });
+      expect(r.status, args.join(" ")).toBe(1);
+      expect(r.stderr).toMatch(/supabase status failed|did not report/);
+      expect(readdirSync(stack)).toEqual([MARKER_FILE]);
+    }
+  });
 });
 
 describe("integration-test database guard (C1-17, CX-C1-R2-05)", () => {
@@ -233,5 +323,14 @@ describe("integration-test database guard (C1-17, CX-C1-R2-05)", () => {
       /different stacks/,
     );
     expect(disposableDatabaseProblem({ ...ok, apiUrl: "https://x.supabase.co" })).toMatch(/local/);
+  });
+
+  it("requires the API to return the value the labelled database holds (CX-C1-R3-02)", () => {
+    const value = "Disposable check 0123456789abcdef";
+    expect(apiPairingProblem(value, value)).toBeNull();
+    expect(apiPairingProblem(value, undefined)).toMatch(/does not serve/);
+    expect(apiPairingProblem(value, "Disposable check fedcba9876543210")).toMatch(/does not serve/);
+    expect(apiPairingProblem(undefined, undefined)).toMatch(/no pairing value/);
+    expect(apiPairingProblem("Acme", "Acme")).toMatch(/no pairing value/);
   });
 });

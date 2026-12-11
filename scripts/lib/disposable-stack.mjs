@@ -8,14 +8,21 @@
 //   `.test-stack`; symbolic links and junctions are resolved first. A folder becomes a test
 //   stack only when it is empty at creation; it then carries an ownership marker naming its
 //   project id, and every later command requires that marker.
+// - Contents (CX-C1-R3-02): nothing inside the stack folder may be a symbolic link or junction,
+//   and every path the script writes, replaces or removes is checked immediately before use:
+//   it lies inside the folder, and each of its parts is the real directory or file it names,
+//   so no part can redirect a write elsewhere (for example a `supabase` junction pointing at
+//   the repository).
 // - Project: the project id differs from the repository's own (the developer stack), and the
 //   copied configuration names exactly the marker's project.
-// - Database: the running stack's API and database ports are the offset ones, on the local
-//   machine. The database is labelled disposable with a random token that the tests must hold
-//   (tests/integration/disposable-guard.ts); the developer database never carries it.
+// - Running stack: identified (`supabase status` for this folder; API and database on the
+//   offset local ports) before anything is copied into the folder or its database is reset.
+//   The database is labelled disposable with a random token that the tests must hold, and the
+//   tests check that the REST API serves that same database (tests/integration/setup.ts); the
+//   developer database never carries the label.
 
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, join, parse, resolve, sep } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 
 export const MARKER_FILE = ".cloudledger-test-stack.json";
 export const DISPOSABLE_LABEL = "cloudledger-disposable:";
@@ -82,6 +89,57 @@ export function checkOwnership({ dir, project, creating }) {
   if (existsSync(dir) && readdirSync(dir).length > 0)
     refuse(`${dir} already holds files and is not a test stack; use an empty folder.`);
   return "new";
+}
+
+const lstatOrNull = (path) => {
+  try {
+    return lstatSync(path);
+  } catch (e) {
+    if (e && e.code === "ENOENT") return null;
+    throw e;
+  }
+};
+
+/** Nothing inside `dir` (at any depth) is a symbolic link or junction. */
+export function checkNoLinks({ dir, platform = process.platform }) {
+  const base = canonicalPath(dir, platform);
+  const walk = (path) => {
+    for (const name of readdirSync(path)) {
+      const child = join(path, name);
+      const st = lstatOrNull(child);
+      if (!st) continue;
+      const expected = join(
+        canonicalPath(path, platform),
+        platform === "win32" ? name.toLowerCase() : name,
+      );
+      if (st.isSymbolicLink() || canonicalPath(child, platform) !== expected)
+        refuse(`${child} is a link; a test stack folder may not contain links.`);
+      if (st.isDirectory()) walk(child);
+    }
+  };
+  if (existsSync(base)) walk(dir);
+}
+
+/**
+ * `target` may be written, replaced or removed: it lies inside the stack folder `dir`, no part
+ * of it is a link, and nothing below it is a link. Call immediately before the operation.
+ */
+export function checkWriteTarget({ dir, target, platform = process.platform }) {
+  const rel = relative(resolve(dir), resolve(target));
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel))
+    refuse(`${target} is outside the test stack folder.`);
+  const base = canonicalPath(dir, platform);
+  let current = resolve(dir);
+  let expected = base;
+  for (const part of rel.split(sep)) {
+    current = join(current, part);
+    expected = join(expected, platform === "win32" ? part.toLowerCase() : part);
+    const st = lstatOrNull(current);
+    if (!st) return;
+    if (st.isSymbolicLink() || canonicalPath(current, platform) !== expected)
+      refuse(`${current} is a link; the test stack writes only to its own folder.`);
+  }
+  if (lstatSync(current).isDirectory()) checkNoLinks({ dir: current, platform });
 }
 
 const projectIdOf = (configText) => /^project_id\s*=\s*"([^"]*)"\s*$/m.exec(configText)?.[1];

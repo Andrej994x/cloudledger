@@ -21,8 +21,10 @@
 //
 // Safety (scripts/lib/disposable-stack.mjs): the folder must be empty when the stack is created
 // and then carries an ownership marker; it can never be the repository, a folder containing it
-// or another folder inside it. The project id must differ from the developer stack's, and the
-// running stack must answer on its own ports before its database is reset, labelled or tested.
+// or another folder inside it, and it may contain no links. Every path written or removed is
+// checked immediately before use. The project id must differ from the developer stack's, and
+// the running stack is identified on its own ports before anything is copied into the folder
+// or its database is reset, labelled or tested.
 
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -35,7 +37,9 @@ import {
   checkEndpoints,
   checkOwnership,
   checkProject,
+  checkNoLinks,
   checkStackDir,
+  checkWriteTarget,
   labelDatabase,
 } from "./lib/disposable-stack.mjs";
 
@@ -67,16 +71,29 @@ try {
 }
 const ENV_FILE = join(DIR, ".env.test");
 
+/** Every write, replacement or removal inside the stack folder goes through this check. */
+function writable(target) {
+  try {
+    checkWriteTarget({ dir: DIR, target });
+  } catch (e) {
+    fail(e instanceof StackSafetyError ? e.message : String(e));
+  }
+  return target;
+}
+
 /** Every command except a first "up" requires the folder's ownership marker. */
 function owned(creating = false) {
   try {
     if (checkOwnership({ dir: DIR, project: PROJECT, creating }) === "new") {
       mkdirSync(DIR, { recursive: true });
+      checkWriteTarget({ dir: DIR, target: join(DIR, MARKER_FILE) });
       writeFileSync(
         join(DIR, MARKER_FILE),
         JSON.stringify({ project: PROJECT, purpose: "disposable integration-test stack" }) + "\n",
       );
     }
+    // No part of the folder may redirect elsewhere (CX-C1-R3-02).
+    checkNoLinks({ dir: DIR });
     const stackConfig = join(DIR, "supabase", "config.toml");
     if (existsSync(stackConfig))
       checkProject({
@@ -103,13 +120,14 @@ function supabase(args, opts = {}) {
 function syncProject() {
   const from = join(ROOT, "supabase");
   const to = join(DIR, "supabase");
-  mkdirSync(to, { recursive: true });
+  mkdirSync(writable(to), { recursive: true });
   for (const part of ["migrations", "tests", "templates"]) {
     if (!existsSync(join(from, part))) continue;
-    rmSync(join(to, part), { recursive: true, force: true });
-    cpSync(join(from, part), join(to, part), { recursive: true });
+    rmSync(writable(join(to, part)), { recursive: true, force: true });
+    cpSync(join(from, part), writable(join(to, part)), { recursive: true });
   }
-  if (existsSync(join(from, "seed.sql"))) cpSync(join(from, "seed.sql"), join(to, "seed.sql"));
+  if (existsSync(join(from, "seed.sql")))
+    cpSync(join(from, "seed.sql"), writable(join(to, "seed.sql")));
   const config = readFileSync(join(from, "config.toml"), "utf8")
     .replace(/^project_id\s*=\s*".*"$/m, `project_id = "${PROJECT}"`)
     .replace(/\b(port\s*=\s*)(54[0-9]{3})\b/g, (_, k, p) => `${k}${Number(p) + OFFSET}`)
@@ -124,7 +142,7 @@ function syncProject() {
   } catch (e) {
     fail(e instanceof StackSafetyError ? e.message : String(e));
   }
-  writeFileSync(join(to, "config.toml"), config);
+  writeFileSync(writable(join(to, "config.toml")), config);
 }
 
 /** The variables the app and the tests read, for this stack. */
@@ -193,13 +211,12 @@ function writeEnv() {
     // (tests/integration/disposable-guard.ts).
     `CLOUDLEDGER_DISPOSABLE_DB=${token}`,
   ];
-  writeFileSync(ENV_FILE, env.join("\n") + "\n", { mode: 0o600 });
+  writeFileSync(writable(ENV_FILE), env.join("\n") + "\n", { mode: 0o600 });
   return { dbUrl: value("SUPABASE_DB_URL"), token };
 }
 
-/** Identifies the running stack, then labels its database disposable. */
-async function identifyAndLabel() {
-  const { dbUrl, token } = writeEnv();
+/** Labels the identified stack's database disposable. */
+async function label({ dbUrl, token }) {
   await labelDatabase(dbUrl, token).catch((e) =>
     fail(`labelling the test database failed (${e instanceof Error ? e.name : "error"})`),
   );
@@ -219,17 +236,20 @@ function readEnv() {
 const [command, ...rest] = process.argv.slice(2);
 switch (command) {
   case "up":
+    // Nothing runs yet: the folder is checked, filled and started, then identified.
     owned(true);
     syncProject();
     supabase(["start"]);
-    await identifyAndLabel();
+    await label(writeEnv());
     process.stdout.write(`test-stack: ${PROJECT} is running; settings in ${ENV_FILE}\n`);
     break;
   case "run": {
     if (rest.length === 0) fail("usage: node scripts/test-stack.mjs run <command...>");
     owned();
+    // Identify the running stack before anything is copied or applied.
+    const stack = writeEnv();
     syncProject();
-    await identifyAndLabel();
+    await label(stack);
     supabase(["migration", "up", "--local"]);
     // The stack's variables win over .env.local, which process.loadEnvFile never overrides.
     const r = run(rest[0], rest.slice(1), {
@@ -240,11 +260,12 @@ switch (command) {
   }
   case "reset":
     owned();
-    syncProject();
-    // Identified before the reset; labelled again after it (a reset recreates the database).
+    // Identified before anything is copied or reset; labelled again after the reset, which
+    // recreates the database.
     writeEnv();
+    syncProject();
     supabase(["db", "reset", "--local"]);
-    await identifyAndLabel();
+    await label(writeEnv());
     break;
   case "down":
     owned();
