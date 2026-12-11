@@ -64,6 +64,18 @@ export type ReadErrorStatus = "available" | "missing_permission" | "unsupported"
  */
 export class ProviderReadError extends Error {
   readonly capabilityStatus: ReadErrorStatus = "error";
+  /**
+   * The failure may go away on its own (throttling, timeout, a provider-side 5xx) after the
+   * adapter's own retries were used up, so a later attempt is worthwhile (CB-12).
+   */
+  readonly transient: boolean = false;
+  /** How long the provider asked to wait before the next attempt, when it said so (CB-12). */
+  readonly retryAfterMs: number | null = null;
+  /**
+   * The provider rejected the request itself as invalid (Azure: HTTP 400), for example one
+   * unsupported name in a combined metric request, so narrower requests may succeed (CB-11).
+   */
+  readonly invalidRequest: boolean = false;
 }
 
 export interface ReadResult<T> {
@@ -118,6 +130,8 @@ export interface ActivityEvent {
   caller: string | null;
   level: string | null;
   category: string | null;
+  /** Shared by the events of one operation (Activity Log schema); null when absent. */
+  correlationId: string | null;
   resourceId: string | null;
   eventTimestamp: string;
 }
@@ -128,13 +142,36 @@ export interface MetricSeriesPoint {
 }
 
 /**
- * One requested metric. `errorCode` is Azure's per-metric error (Azure can answer HTTP 200
- * with an error for a single metric, F-186); `"NotReturned"` when the metric was missing from
- * the response. Empty `points` with no error means Azure has no data for the window.
+ * Why one requested metric has no usable series. A fixed set of codes the adapter assigns
+ * itself: provider response text, including Azure's own per-metric `errorCode`, never reaches
+ * diagnostics, messages or logs (F-240, CX-C1-01).
+ *
+ * - `ProviderError`: Azure answered HTTP 200 with an error for this metric (F-186).
+ * - `NotReturned`: the metric was missing from the response.
+ * - `InvalidRequest`: Azure rejected the request for this metric as not valid (HTTP 400).
+ * - `IntervalAdjusted`: Azure answered in a different time grain than requested.
+ */
+export const METRIC_ERROR_CODES = [
+  "ProviderError",
+  "NotReturned",
+  "InvalidRequest",
+  "IntervalAdjusted",
+] as const;
+export type MetricErrorCode = (typeof METRIC_ERROR_CODES)[number];
+
+/** Maps any value to a known metric error code; anything unknown is `ProviderError`. */
+export function safeMetricErrorCode(code: unknown): MetricErrorCode {
+  return (METRIC_ERROR_CODES as readonly unknown[]).includes(code)
+    ? (code as MetricErrorCode)
+    : "ProviderError";
+}
+
+/**
+ * One requested metric. Empty `points` with no error means Azure has no data for the window.
  */
 export interface MetricSeries {
   points: MetricSeriesPoint[];
-  errorCode: string | null;
+  errorCode: MetricErrorCode | null;
 }
 
 // ------------------------------------------------------------------------------------------

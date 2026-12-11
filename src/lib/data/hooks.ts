@@ -7,9 +7,9 @@ import {
   type QueryKey,
   type UseQueryOptions,
 } from "@tanstack/react-query";
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { toast } from "sonner";
-import type { Client } from "@/lib/domain/types";
+import type { Client, SyncStateOverview } from "@/lib/domain/types";
 import { StepUpCancelledError, withStepUp } from "@/lib/mfa/step-up";
 import type { EstateRepository } from "./repository";
 import { DemoActionUnavailableError } from "./repository";
@@ -102,6 +102,34 @@ export function useEnvironments() {
 
 export function useProjects(clientId?: string | null) {
   return useRepoQuery(["projects", clientId ?? null], (r) => r.listProjects(clientId));
+}
+
+/**
+ * Refreshes the workspace's queries when a synchronization job in scope reaches a final state,
+ * so the connection's status, capabilities and sync times, and the data the job wrote, are never
+ * shown stale next to the finished job (CB-13).
+ *
+ * Driven by the polled synchronization state (connection_sync_states): its `cursor` is the
+ * organization's finish sequence, which every job reaching a final state advances, so a change
+ * is noticed however many jobs finished between two looks and whatever their age or finish
+ * time (CX-C1-R2-03). A queued or running job that is no longer active also refreshes. A
+ * change of workspace starts over without a refresh (CX-C1-10).
+ */
+export function useRefreshOnSyncFinished(states: SyncStateOverview | undefined) {
+  const qc = useQueryClient();
+  const ns = useWorkspaceKey();
+  const seen = useRef<{ scope: string; cursor: number; active: Set<string> } | null>(null);
+  useEffect(() => {
+    if (!states) return;
+    const scope = JSON.stringify(ns);
+    const before = seen.current?.scope === scope ? seen.current : null;
+    const active = new Set(states.connections.flatMap((c) => c.active.map((j) => j.id)));
+    const changed =
+      !!before &&
+      (states.cursor !== before.cursor || [...before.active].some((id) => !active.has(id)));
+    seen.current = { scope, cursor: states.cursor, active };
+    if (changed) void qc.invalidateQueries({ queryKey: [...ns] });
+  }, [states, qc, ns]);
 }
 
 export function useConnections(clientId?: string | null) {

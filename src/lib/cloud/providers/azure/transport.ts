@@ -52,25 +52,59 @@ export class AzureApiError extends ProviderReadError {
   readonly code: string | null;
   /** How this failure should be reported for a capability (derived from the raw code). */
   override readonly capabilityStatus: CapabilityStatus;
+  override readonly transient: boolean;
+  override readonly invalidRequest: boolean;
 
   constructor(
     readonly status: number,
     rawCode: string | null,
   ) {
     const code = safeAzureCode(rawCode);
-    super(
-      status === 204
-        ? "Azure reported that no data is available for this scope"
-        : status === 0
-          ? code === "Timeout"
-            ? "Azure did not respond in time"
-            : "Azure could not be reached"
-          : `Azure returned HTTP ${status}${code ? ` (${code})` : ""}`,
-    );
+    super(azureErrorMessage(status, code));
     this.name = "AzureApiError";
     this.code = code;
     this.capabilityStatus = classify(status, typeof rawCode === "string" ? rawCode : "");
+    // No response, or a status the transport retries in place (CB-12). 529 is also treated
+    // as temporary: it was reported for Azure Monitor metrics throttling during C1 research,
+    // but the source page was not re-confirmed, so nothing else depends on it.
+    this.transient = status === 0 || RETRYABLE.has(status) || status === 529;
+    this.invalidRequest = status === 400;
   }
+}
+
+/**
+ * A plain message and next step for each failure class (CB-70). Built only from the status and
+ * the allowlisted code, never from response text (F-240). An unrecognized code ("Other") is
+ * left out because it tells the reader nothing.
+ */
+export function azureErrorMessage(status: number, code: string | null): string {
+  if (status === 204) return "Azure reported that no data is available for this scope";
+  if (status === 0)
+    return code === "Timeout"
+      ? "Azure did not respond in time, also after CloudLedger retried"
+      : "Azure could not be reached (network error), also after CloudLedger retried";
+  const ref = `HTTP ${status}${code && code !== "Other" ? `, ${code}` : ""}`;
+  if (status === 401)
+    return `Azure did not accept the connection's credential (${ref}). Check that the client secret or certificate is valid and not expired.`;
+  if (status === 403)
+    return `The connection's identity is not allowed to read this (${ref}). Grant the read-only role listed in the Azure connection guide.`;
+  if (status === 404)
+    return `Azure reports that this scope or feature does not exist or is not available (${ref})`;
+  if (status === 400)
+    return `Azure rejected the request as not valid for this scope or resource (${ref})`;
+  // Only the statuses in RETRYABLE are retried by this transport; the text says so only then.
+  if (status === 429)
+    return `Azure is limiting requests (throttling, ${ref}). CloudLedger waited and retried, but the limit persisted`;
+  if (status === 529) return `Azure is limiting requests (throttling, ${ref})`;
+  if (RETRYABLE.has(status))
+    return `Azure had a temporary service problem (${ref}) that persisted after CloudLedger retried`;
+  if (status >= 500) return `Azure had a service problem (${ref})`;
+  return `Azure returned an error (${ref})`;
+}
+
+function waitText(ms: number): string {
+  const s = Math.ceil(ms / 1000);
+  return s < 120 ? `${s} seconds` : `${Math.ceil(s / 60)} minutes`;
 }
 
 function classify(status: number, rawCode: string): CapabilityStatus {
@@ -252,10 +286,10 @@ export function retryAfter(res: Pick<Response, "headers">, now = Date.now()): nu
 export class AzureThrottledError extends AzureApiError {
   constructor(
     status: number,
-    readonly retryAfterMs: number,
+    override readonly retryAfterMs: number,
   ) {
     super(status, "TooManyRequests");
-    this.message = `Azure asked to wait ${Math.ceil(retryAfterMs / 1000)} seconds before retrying; the read was deferred to the next run`;
+    this.message = `Azure is limiting requests (throttling) and asked CloudLedger to wait ${waitText(retryAfterMs)}; this read was postponed`;
     this.name = "AzureThrottledError";
   }
 }

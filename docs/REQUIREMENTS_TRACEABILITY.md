@@ -24,13 +24,13 @@ findings. Fixes made during remediation are "awaiting independent verification" 
 independent review confirms them; defects not yet fixed are marked "open". Per-finding evidence
 is in [REMEDIATION_PROGRESS.md](./remediation/REMEDIATION_PROGRESS.md). Test locations:
 
-| Suite                   | Location                             | Command                 |
-| ----------------------- | ------------------------------------ | ----------------------- |
-| Unit (node)             | `tests/unit/**/*.test.ts`            | `pnpm test`             |
-| Component (jsdom)       | `tests/unit/**/*.test.tsx`           | `pnpm test`             |
-| Database (pgTAP)        | `supabase/tests/database/*.test.sql` | `supabase test db`      |
-| Integration (live DB)   | `tests/integration/*.test.ts`        | `pnpm test:integration` |
-| End-to-end (Playwright) | `tests/e2e/*.spec.ts`                | `pnpm test:e2e`         |
+| Suite                   | Location                             | Command                          |
+| ----------------------- | ------------------------------------ | -------------------------------- |
+| Unit (node)             | `tests/unit/**/*.test.ts`            | `pnpm test`                      |
+| Component (jsdom)       | `tests/unit/**/*.test.tsx`           | `pnpm test`                      |
+| Database (pgTAP)        | `supabase/tests/database/*.test.sql` | `supabase test db`               |
+| Integration (live DB)   | `tests/integration/*.test.ts`        | `pnpm test:integration:isolated` |
+| End-to-end (Playwright) | `tests/e2e/*.spec.ts`                | `pnpm test:e2e`                  |
 
 Abbreviations used below: `rls` = `tests/integration/rls.test.ts`, `perm-int` =
 `tests/integration/permissions.test.ts`, `demo-ws` = `tests/integration/demo-workspace.test.ts`,

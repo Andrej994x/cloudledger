@@ -17,8 +17,41 @@ do yet, so nothing is mistaken for a feature.
   identity federation).
 - Inventory reads at most 50,000 resources per connection per sync; if Azure returns more,
   the sync records truncation and does **not** infer deletions.
-- Metrics are collected for at most 200 resources per sync (14 days daily, 48 hours hourly).
-- Activity log: administrative (management-plane) events only.
+- Metrics are collected for at most 200 resources per sync (the 14 complete UTC days before
+  today, daily, and the 48 complete hours before the current hour, hourly). Today's day and
+  the current hour are not stored until they are complete. Microsoft does not document how
+  Azure Monitor aligns buckets to the requested start; CloudLedger requests aligned windows
+  and rejects any point that does not start on its boundary (F-510, C1).
+- A metric that a resource does not support (for example one DTU metric on a vCore database)
+  can make Azure reject the combined request; CloudLedger then reads each metric on its own,
+  which costs a few extra requests for that resource.
+- Activity log: management-plane events of every category Azure returns for the subscription
+  (Administrative, Policy, Recommendation, …). CloudLedger counts individual events; the Azure
+  portal groups the events of one operation, so its counts are lower. Events stored before C1
+  have no correlation id. An event that becomes visible more than one hour after its
+  timestamp (Microsoft documents 3–20 minutes as typical) is not read by the next run's
+  overlap.
+- Automatic follow-up of throttled or temporarily failing capabilities is bounded (three
+  follow-ups per chain and three retry rounds per intent; 15/30/60 minutes or Azure's longer
+  wait; nothing when Azure asks for more than 24 hours, no new retry more than 24 hours after
+  the job, and an open intent expires after 48 hours). Advisor has no narrower job and waits
+  for the next scheduled full sync. While Azure's wait lasts, a capability is not read by any
+  job, a manual sync included. Intents are acted on and re-checked by worker maintenance
+  (every 5 minutes, at most 100 per run), so follow-ups exist only while a worker runs.
+- Retry obligations are settled by database time and finalized job results only. Worker
+  clocks still set a job's own attempt back-off and the end of Azure's wait recorded on a
+  capability; a worker whose clock is far off (`pnpm check-clock`) can read a capability a
+  little early or late, but never settles or loses an obligation.
+- A job whose worker stops is retried by stale-job recovery up to `max_attempts`; what it had
+  observed before stopping is not an obligation. Earlier obligations that waited for it stay
+  open and are acted on again.
+- When a retry chain ends (for example at depth 3), its earlier obligations settle one
+  maintenance run (5 minutes) per level, so their state may show `scheduled` for up to about
+  15 minutes after nothing more will be queued.
+- Metric resources that stay throttled are retried first but take at most half of a run's
+  200 reads; with many such resources, each is retried less often than every run.
+- Azure's per-metric `errorCode` is reduced to "Azure reported an error" (`ProviderError`):
+  the exact Azure code is not kept, so it is not shown for diagnosis.
 - Defender for Cloud and Advisor data appear only when the tenant produces them (for example,
   Defender plans enabled).
 - Resource relationships are derived from configuration (verified) and naming/placement

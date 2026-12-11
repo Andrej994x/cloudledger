@@ -147,6 +147,7 @@ class FakeReader implements AzureReader {
           caller: "engineer@example.test",
           level: "Informational",
           category: "Administrative",
+          correlationId: "corr-1",
           resourceId: this.docs[0]!.id,
           eventTimestamp: new Date().toISOString(),
         },

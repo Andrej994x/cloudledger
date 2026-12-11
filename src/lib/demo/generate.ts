@@ -1791,6 +1791,8 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
               },
         errorSummary: error,
         createdAt: new Date(started - 60_000).toISOString(),
+        runAfter: new Date(started - 60_000).toISOString(),
+        retryCapabilities: null,
         startedAt: new Date(started).toISOString(),
         finishedAt: new Date(started + minutes * 60_000).toISOString(),
       };

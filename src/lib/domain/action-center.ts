@@ -7,7 +7,7 @@ import type {
   Recommendation,
   Resource,
   Severity,
-  SyncJob,
+  ConnectionSyncState,
 } from "./types";
 
 /**
@@ -54,7 +54,8 @@ export interface ActionInputs {
   recommendations: readonly Recommendation[];
   budgets: readonly { budget: Budget; status: BudgetStatus }[];
   connections: readonly Connection[];
-  syncJobs: readonly SyncJob[];
+  /** Per-connection synchronization state (exact per connection, CX-C1-R2-03). */
+  syncStates: readonly ConnectionSyncState[];
   healthEvents: readonly HealthEvent[];
   resources: ReadonlyMap<string, Pick<Resource, "name" | "clientId">>;
   staleAfterHours: number;
@@ -141,13 +142,9 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
     });
   }
 
-  const latestJobByConnection = new Map<string, SyncJob>();
-  for (const j of input.syncJobs) {
-    const prev = latestJobByConnection.get(j.connectionId);
-    if (!prev || j.createdAt > prev.createdAt) latestJobByConnection.set(j.connectionId, j);
-  }
+  const lastFinished = new Map(input.syncStates.map((s) => [s.connectionId, s.lastFinished]));
   for (const c of input.connections) {
-    const job = latestJobByConnection.get(c.id);
+    const job = lastFinished.get(c.id);
     if (job && (job.status === "failed" || job.status === "partial")) {
       items.push({
         id: `sync:${job.id}`,
@@ -161,11 +158,9 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         clientId: c.clientId,
         resourceId: null,
         href: `/connections/${c.id}`,
-        detectedAt: job.finishedAt ?? job.createdAt,
+        detectedAt: job.finishedAt,
         score: Math.round(
-          WEIGHT[job.status === "failed" ? "high" : "medium"] *
-            1.25 *
-            urgency(job.finishedAt ?? job.createdAt, now),
+          WEIGHT[job.status === "failed" ? "high" : "medium"] * 1.25 * urgency(job.finishedAt, now),
         ),
       });
     }

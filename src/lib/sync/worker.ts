@@ -268,6 +268,13 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
   }
 
   const now = new Date();
+  // Capabilities that failed for a temporary reason (throttling, timeouts) get a narrower,
+  // delayed follow-up job instead of waiting for the next scheduled run (CB-12). The obligation
+  // is written in the same fenced update as the result, so it cannot be lost if this worker stops
+  // before the follow-up is queued (CX-C1-04). An earlier obligation for a capability this job
+  // failed temporarily again waits while this one is open and acts itself if this one ends
+  // outside its own chain (CX-C1-R2-01, CX-C1-R3-01).
+  const followUp = !retry && outcome.followUp?.capabilities.length ? outcome.followUp : null;
   const update = retry
     ? {
         status: "queued",
@@ -280,8 +287,9 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
         stage: "retry scheduled",
       }
     : {
+        // finished_at and finish_seq are set by the database as the job becomes final, so
+        // lifecycle comparisons use one clock (sync_jobs_finalized trigger).
         status: outcome.status,
-        finished_at: now.toISOString(),
         progress: 100,
         stage: "finished",
         locked_by: null,
@@ -289,6 +297,14 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
         capability_results: outcome.capabilityResults as Json as NonNullable<Json>,
         stats: outcome.stats as NonNullable<Json>,
         error_summary: outcome.errorSummary?.slice(0, 2000) ?? null,
+        ...(followUp
+          ? {
+              follow_up_capabilities: followUp.capabilities,
+              follow_up_wait_seconds:
+                followUp.retryAfterMs !== null ? Math.ceil(followUp.retryAfterMs / 1000) : null,
+              follow_up_state: "pending",
+            }
+          : {}),
       };
   const { data: finished, error: finishError } = await jobDb
     .from("sync_jobs")
@@ -308,6 +324,19 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
     throw new WorkerDbError(
       `Recording the job result failed (database error ${safeDbCode(finishError)})`,
     );
+  // Queue the follow-up now. The database bounds the chain and the delay and records the
+  // outcome on the job; the job is no longer running, so the call carries no lease. If this
+  // fails, worker maintenance queues the pending intent later.
+  if (followUp) {
+    const { data: queued, error: followUpError } = await db.rpc("schedule_sync_follow_up", {
+      p_job_id: job.id,
+    });
+    if (followUpError)
+      log(
+        `job ${job.id}: queuing the follow-up failed (database error ${safeDbCode(followUpError)}); maintenance retries it`,
+      );
+    else if (queued) log(`job ${job.id}: ${queued} follow-up job(s) queued`);
+  }
   return { jobId: job.id, outcome, recorded: true };
 }
 
@@ -346,6 +375,11 @@ export async function runMaintenance(db: Db, log: (m: string) => void = () => {}
   const enqueued = await db.rpc("enqueue_scheduled_syncs");
   if (enqueued.error) log(`enqueue_scheduled_syncs failed (${safeDbCode(enqueued.error)})`);
   else if (enqueued.data) log(`enqueued ${enqueued.data} scheduled sync(s)`);
+  // Follow-ups a worker recorded but could not queue (it stopped, or the call failed) (CX-C1-04).
+  const followUps = await db.rpc("schedule_pending_sync_follow_ups", { p_limit: 100 });
+  if (followUps.error)
+    log(`schedule_pending_sync_follow_ups failed (${safeDbCode(followUps.error)})`);
+  else if (followUps.data) log(`queued ${followUps.data} pending follow-up job(s)`);
   const retention = await db.rpc("apply_retention");
   if (retention.error) log(`apply_retention failed (${safeDbCode(retention.error)})`);
   else {

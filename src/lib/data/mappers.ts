@@ -3,7 +3,11 @@ import type {
   AuditEntry,
   Budget,
   BudgetAlert,
+  ActiveSyncJob,
   Capability,
+  CapabilityRun,
+  CapabilityRunResult,
+  ConnectionSyncState,
   CapabilityStatus,
   Change,
   ClassificationRule,
@@ -28,8 +32,10 @@ import type {
   Resource,
   Subscription,
   SyncJob,
+  SyncStateOverview,
 } from "@/lib/domain/types";
-import type { Database, Tables } from "@/types/database";
+import { CAPABILITIES } from "@/lib/domain/types";
+import type { Database, Json, Tables } from "@/types/database";
 
 /** Database row → domain model mappers. Narrowing casts mirror the SQL check constraints. */
 
@@ -343,8 +349,90 @@ export function toSyncJob(r: Row<"sync_jobs">): SyncJob {
     stats: obj(r.stats) as SyncJob["stats"],
     errorSummary: r.error_summary,
     createdAt: r.created_at,
+    runAfter: r.run_after,
+    retryCapabilities: r.retry_capabilities ? r.retry_capabilities.filter(isCapability) : null,
     startedAt: r.started_at,
     finishedAt: r.finished_at,
+  };
+}
+
+const isCapability = (c: unknown): c is Capability =>
+  typeof c === "string" && (CAPABILITIES as readonly string[]).includes(c);
+const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
+function toCapabilityRun(v: unknown): CapabilityRun | undefined {
+  const r = v as { job_id?: unknown; finished_at?: unknown; result?: unknown } | null;
+  const result = r?.result as CapabilityRunResult | undefined;
+  if (!str(r?.job_id) || !str(r?.finished_at) || typeof result?.status !== "string")
+    return undefined;
+  return { jobId: r!.job_id as string, finishedAt: r!.finished_at as string, result };
+}
+
+/** The database's per-connection synchronization state (connection_sync_states). */
+export function toSyncStateOverview(v: Json): SyncStateOverview {
+  const root = (v ?? {}) as { cursor?: unknown; connections?: unknown };
+  const connections = Array.isArray(root.connections) ? root.connections : [];
+  return {
+    cursor: typeof root.cursor === "number" ? root.cursor : 0,
+    connections: connections.map((raw) => {
+      const c = raw as {
+        connection_id: string;
+        active?: Record<string, unknown>[];
+        last_finished?: Record<string, unknown> | null;
+        last_posture?: Record<string, unknown> | null;
+        capabilities?: Record<string, Record<string, unknown>> | null;
+      };
+      const capabilities: ConnectionSyncState["capabilities"] = {};
+      for (const [k, s] of Object.entries(c.capabilities ?? {})) {
+        if (!isCapability(k) || !s) continue;
+        const retry = s.retry as { job_id?: unknown; run_after?: unknown } | undefined;
+        capabilities[k] = {
+          lastRead: toCapabilityRun(s.last_read),
+          skipped: toCapabilityRun(s.skipped),
+          retry:
+            str(retry?.job_id) && str(retry?.run_after)
+              ? { jobId: retry!.job_id as string, runAfter: retry!.run_after as string }
+              : undefined,
+        };
+      }
+      const last = c.last_finished;
+      const posture = c.last_posture;
+      return {
+        connectionId: c.connection_id,
+        active: (c.active ?? []).map((j) => ({
+          id: j.id as string,
+          kind: j.kind as ActiveSyncJob["kind"],
+          trigger: j.trigger as ActiveSyncJob["trigger"],
+          status: j.status as ActiveSyncJob["status"],
+          runAfter: j.run_after as string,
+          stage: str(j.stage),
+          progress: typeof j.progress === "number" ? j.progress : 0,
+          retryCapabilities: Array.isArray(j.retry_capabilities)
+            ? j.retry_capabilities.filter(isCapability)
+            : null,
+        })),
+        lastFinished:
+          last && str(last.id) && str(last.finished_at)
+            ? {
+                id: last.id as string,
+                kind: last.kind as SyncJob["kind"],
+                status: last.status as SyncJob["status"],
+                finishedAt: last.finished_at as string,
+                errorSummary: str(last.error_summary),
+              }
+            : null,
+        lastPosture:
+          posture && str(posture.job_id) && str(posture.client_id) && str(posture.finished_at)
+            ? {
+                jobId: posture.job_id as string,
+                clientId: posture.client_id as string,
+                finishedAt: posture.finished_at as string,
+                stats: obj(posture.stats as Json) as Record<string, number>,
+              }
+            : null,
+        capabilities,
+      };
+    }),
   };
 }
 

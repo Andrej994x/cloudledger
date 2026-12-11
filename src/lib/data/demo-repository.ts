@@ -12,6 +12,7 @@ import type {
   SavedView,
   SavedViewPage,
   Resource,
+  SyncStateOverview,
 } from "@/lib/domain/types";
 import type { DemoDataset } from "@/lib/demo";
 import {
@@ -33,6 +34,7 @@ import {
   type ResourceQuery,
   type SyncJobQuery,
 } from "./repository";
+import { syncStatesOf } from "./sync-states";
 
 /**
  * Browser-local, read-mostly repository for the public demo.
@@ -616,6 +618,14 @@ export class DemoRepository implements EstateRepository {
       )
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, q.limit ?? 50);
+  }
+
+  /** The same rules as connection_sync_states, over the in-memory jobs. */
+  async getSyncStates(clientId?: string | null): Promise<SyncStateOverview> {
+    return syncStatesOf(
+      this.data.connections.filter((c) => !clientId || c.clientId === clientId).map((c) => c.id),
+      this.data.syncJobs,
+    );
   }
 
   async requestSync(): Promise<string> {

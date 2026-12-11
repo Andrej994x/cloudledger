@@ -99,6 +99,12 @@ export interface CapabilityStatus {
   /** When this capability last completed with a complete result. */
   lastCompleteAt?: string;
   /**
+   * Azure asked CloudLedger to wait (Retry-After) until this time before reading this
+   * capability again (CX-C1-05). Until then no job reads it; the next read of the capability
+   * replaces it. Whether an automatic retry is queued is shown from the queued jobs themselves.
+   */
+  waitUntil?: string;
+  /**
    * `connection_check`: recorded by the read-only check when the connection was made (G-02),
    * before any synchronization; a synchronization replaces it. Absent for sync results.
    */
@@ -444,8 +450,84 @@ export interface SyncJob {
   stats: Record<string, number>;
   errorSummary: string | null;
   createdAt: string;
+  /** Earliest time a queued job may run (for an automatic retry: Azure's wait included). */
+  runAfter: string;
+  /**
+   * For an automatic retry (trigger "retry"): the capabilities it was queued to read again.
+   * Null for other jobs and for retries queued before this was recorded (CX-C1-R-04).
+   */
+  retryCapabilities: Capability[] | null;
   startedAt: string | null;
   finishedAt: string | null;
+}
+
+/** A capability's result in one job. */
+export type CapabilityRunResult = NonNullable<SyncJob["capabilityResults"][Capability]>;
+
+/** A queued or running job of a connection (at most one per kind). */
+export interface ActiveSyncJob {
+  id: string;
+  kind: SyncKind;
+  trigger: SyncJob["trigger"];
+  status: "queued" | "running";
+  runAfter: string;
+  stage: string | null;
+  progress: number;
+  retryCapabilities: Capability[] | null;
+}
+
+/** A capability's result in a finished job, with the job it belongs to. */
+export interface CapabilityRun {
+  jobId: string;
+  finishedAt: string;
+  result: CapabilityRunResult;
+}
+
+/**
+ * What one connection's synchronization looks like now, computed per connection by the
+ * database (connection_sync_states) without global row limits (CX-C1-R2-03).
+ */
+export interface ConnectionSyncState {
+  connectionId: string;
+  /** Every queued or running job of the connection. */
+  active: ActiveSyncJob[];
+  /** The most recently finished job (succeeded, partial or failed). */
+  lastFinished: {
+    id: string;
+    kind: SyncKind;
+    status: SyncStatus;
+    finishedAt: string;
+    errorSummary: string | null;
+  } | null;
+  /** The most recently finished job that recorded security posture totals. */
+  lastPosture: {
+    jobId: string;
+    clientId: string;
+    finishedAt: string;
+    stats: Record<string, number>;
+  } | null;
+  capabilities: Partial<
+    Record<
+      Capability,
+      {
+        /** The latest finished job that read the capability; a skip is never a read. */
+        lastRead?: CapabilityRun;
+        /** Set when the latest finished job that held the capability skipped it. */
+        skipped?: CapabilityRun;
+        /** The automatic retry queued for this capability. */
+        retry?: { jobId: string; runAfter: string };
+      }
+    >
+  >;
+}
+
+export interface SyncStateOverview {
+  /**
+   * Changes whenever a job in scope reaches a final state (the organization's finish sequence),
+   * so a refresh is never missed, however many jobs finish between two looks.
+   */
+  cursor: number;
+  connections: ConnectionSyncState[];
 }
 
 export interface GovernancePolicy {

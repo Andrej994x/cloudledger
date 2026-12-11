@@ -59,9 +59,14 @@ by `supabase_auth_admin`, password and code throttling (thresholds, sliding wind
 one `rate_limited` event per window, the invitation trigger, `revoke_my_session` (own sessions
 only, never the current one, `aal2`) and retention of security events.
 
-### Integration (`pnpm test:integration`)
+### Integration (`pnpm test:integration:isolated`)
 
-Requires `pnpm db:start` and `.env.local`. Users are created through the local admin API; all
+Runs on a separate, disposable local stack: `pnpm test:stack up` once (an empty folder,
+`.test-stack/` by default; its own project id, ports and data volume), then
+`pnpm test:integration:isolated`. The tests write users, organizations and jobs, so they refuse
+any database not labelled disposable with the run's token, the developer database included
+(C1-17, CX-C1-R2-05; `scripts/test-stack.mjs`, `tests/integration/disposable-guard.ts`). CI
+labels its ephemeral stack the same way. Users are created through the local admin API; all
 authorization assertions use those users' own JWTs, never the admin client. Engine suites run
 the real sync engine against the local database through `AzureProvider` with a fake reader fed
 from ARM fixtures (no network).

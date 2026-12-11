@@ -680,15 +680,23 @@ export class LiveRepository implements EstateRepository {
 
   // ------------------------------------------------------------------ synchronization
   async listSyncJobs(q: SyncJobQuery) {
-    let query = this.db
-      .from("sync_jobs")
-      .select("*")
-      .eq("organization_id", this.orgId)
-      .order("created_at", { ascending: false })
-      .limit(q.limit ?? 50);
+    let query = this.db.from("sync_jobs").select("*").eq("organization_id", this.orgId);
     if (q.clientId) query = query.eq("client_id", q.clientId);
     if (q.connectionId) query = query.eq("connection_id", q.connectionId);
-    return check(await query).map(m.toSyncJob);
+    return check(await query.order("created_at", { ascending: false }).limit(q.limit ?? 50)).map(
+      m.toSyncJob,
+    );
+  }
+
+  async getSyncStates(clientId?: string | null) {
+    return m.toSyncStateOverview(
+      check(
+        await this.db.rpc("connection_sync_states", {
+          p_org: this.orgId,
+          ...(clientId ? { p_client: clientId } : {}),
+        }),
+      ),
+    );
   }
 
   async requestSync(connectionId: string) {

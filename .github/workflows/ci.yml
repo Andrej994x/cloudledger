@@ -93,6 +93,9 @@ jobs:
           echo "EMAIL_TRANSPORT=mailpit" >> .env.local
           echo "MAILPIT_URL=http://127.0.0.1:54324" >> .env.local
           wc -l .env.local
+      - name: Label the ephemeral database disposable
+        # Integration tests run only against a database carrying the token they hold (C1-17).
+        run: node scripts/ci/label-disposable-db.mjs
       - name: Database, RLS and integration tests
         run: pnpm test:integration
       - name: Build application
@@ -107,6 +110,28 @@ jobs:
           name: playwright-report
           path: playwright-report
           retention-days: 7
+      # C1-CI-01: an Auth-side HTTP 500 during test setup could not be diagnosed because the
+      # ephemeral stack's service logs were lost with the runner. On failure only, keep a digest
+      # of the error, warning and HTTP 5xx events of the Auth, database and REST services. The
+      # digest copies no log text: each event is rebuilt from allowlisted fields (time, level,
+      # status, method, path shape, SQLSTATE, a fixed message class, request id), so no secret
+      # can reach it however it was written (CX-C1-09, CX-C1-R-02; the format is tested in
+      # tests/unit/ci-log-digest.test.ts). Kept for 3 days.
+      - name: Collect Supabase error digest
+        if: failure()
+        run: |
+          mkdir -p supabase-logs
+          for s in auth db rest; do
+            c="supabase_${s}_cloudledger"
+            docker logs --timestamps "$c" 2>&1 | node scripts/ci/service-log-digest.mjs "$s" > "supabase-logs/$s.log" || true
+          done
+          wc -l supabase-logs/*.log
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: supabase-error-logs
+          path: supabase-logs
+          retention-days: 3
 
   security:
     name: Secret and dependency scanning

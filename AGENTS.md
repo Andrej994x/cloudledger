@@ -34,5 +34,8 @@ Ground rules that every change must respect:
 5. **Never fabricate data.** Missing provider data is shown as unavailable, never as zero.
    Amounts in different currencies are never summed.
 
-Commands: `pnpm check` (format, lint, types, unit tests), `pnpm test:integration` (requires
-`pnpm db:start`), `pnpm test:e2e`, `pnpm build`.
+Commands: `pnpm check` (format, lint, types, unit tests), `pnpm test:integration:isolated`
+(integration tests on a separate disposable stack, `pnpm test:stack up` first; plain
+`pnpm test:integration` refuses any database not labelled disposable with the run's token),
+`pnpm test:e2e`,
+`pnpm build`.

@@ -503,14 +503,14 @@ isOneToOne: false
                   ]
                 },"provider_activity_events": {
                   Row: {
-                    "caller": string | null,"category": string | null,"client_id": string,"connection_id": string,"event_time": string,"external_event_id": string,"id": string,"ingested_at": string,"level": string | null,"operation_name": string,"organization_id": string,"resource_external_id": string | null,"resource_id": string | null,"status": string | null,"subscription_id": string
+                    "caller": string | null,"category": string | null,"client_id": string,"connection_id": string,"correlation_id": string | null,"event_time": string,"external_event_id": string,"id": string,"ingested_at": string,"level": string | null,"operation_name": string,"organization_id": string,"resource_external_id": string | null,"resource_id": string | null,"status": string | null,"subscription_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "caller"?: string | null,"category"?: string | null,"client_id": string,"connection_id": string,"event_time": string,"external_event_id": string,"id"?: string,"ingested_at"?: string,"level"?: string | null,"operation_name": string,"organization_id": string,"resource_external_id"?: string | null,"resource_id"?: string | null,"status"?: string | null,"subscription_id": string
+                    "caller"?: string | null,"category"?: string | null,"client_id": string,"connection_id": string,"correlation_id"?: string | null,"event_time": string,"external_event_id": string,"id"?: string,"ingested_at"?: string,"level"?: string | null,"operation_name": string,"organization_id": string,"resource_external_id"?: string | null,"resource_id"?: string | null,"status"?: string | null,"subscription_id": string
                   }
                   Update: {
-                    "caller"?: string | null,"category"?: string | null,"client_id"?: string,"connection_id"?: string,"event_time"?: string,"external_event_id"?: string,"id"?: string,"ingested_at"?: string,"level"?: string | null,"operation_name"?: string,"organization_id"?: string,"resource_external_id"?: string | null,"resource_id"?: string | null,"status"?: string | null,"subscription_id"?: string
+                    "caller"?: string | null,"category"?: string | null,"client_id"?: string,"connection_id"?: string,"correlation_id"?: string | null,"event_time"?: string,"external_event_id"?: string,"id"?: string,"ingested_at"?: string,"level"?: string | null,"operation_name"?: string,"organization_id"?: string,"resource_external_id"?: string | null,"resource_id"?: string | null,"status"?: string | null,"subscription_id"?: string
                   }
                   Relationships: [
                     {
@@ -683,14 +683,14 @@ isOneToOne: false
                   ]
                 },"resources": {
                   Row: {
-                    "category": string,"client_id": string,"config_hash": string | null,"connection_id": string,"created_at": string,"deleted_at": string | null,"environment_id": string | null,"environment_source": string,"external_id": string,"external_id_key": string | null,"first_seen_at": string,"health_checked_at": string | null,"health_state": string,"id": string,"kind": string | null,"last_seen_at": string,"last_synced_at": string,"metrics_collected_at": string | null,"missing_since": string | null,"name": string,"organization_id": string,"project_id": string | null,"project_source": string,"properties": NonNullable<Json>,"provider": string,"provider_type": string,"region": string | null,"resource_group": string | null,"sku": string | null,"status": string | null,"subscription_id": string,"tags": NonNullable<Json>,"updated_at": string
+                    "category": string,"client_id": string,"config_hash": string | null,"connection_id": string,"created_at": string,"deleted_at": string | null,"environment_id": string | null,"environment_source": string,"external_id": string,"external_id_key": string | null,"first_seen_at": string,"health_checked_at": string | null,"health_state": string,"id": string,"kind": string | null,"last_seen_at": string,"last_synced_at": string,"metrics_attempted_at": string | null,"metrics_collected_at": string | null,"metrics_status": string | null,"missing_since": string | null,"name": string,"organization_id": string,"project_id": string | null,"project_source": string,"properties": NonNullable<Json>,"provider": string,"provider_type": string,"region": string | null,"resource_group": string | null,"sku": string | null,"status": string | null,"subscription_id": string,"tags": NonNullable<Json>,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "category": string,"client_id": string,"config_hash"?: string | null,"connection_id": string,"created_at"?: string,"deleted_at"?: string | null,"environment_id"?: string | null,"environment_source"?: string,"external_id": string,"external_id_key"?: never,"first_seen_at"?: string,"health_checked_at"?: string | null,"health_state"?: string,"id"?: string,"kind"?: string | null,"last_seen_at"?: string,"last_synced_at"?: string,"metrics_collected_at"?: string | null,"missing_since"?: string | null,"name": string,"organization_id": string,"project_id"?: string | null,"project_source"?: string,"properties"?: NonNullable<Json>,"provider": string,"provider_type": string,"region"?: string | null,"resource_group"?: string | null,"sku"?: string | null,"status"?: string | null,"subscription_id": string,"tags"?: NonNullable<Json>,"updated_at"?: string
+                    "category": string,"client_id": string,"config_hash"?: string | null,"connection_id": string,"created_at"?: string,"deleted_at"?: string | null,"environment_id"?: string | null,"environment_source"?: string,"external_id": string,"external_id_key"?: never,"first_seen_at"?: string,"health_checked_at"?: string | null,"health_state"?: string,"id"?: string,"kind"?: string | null,"last_seen_at"?: string,"last_synced_at"?: string,"metrics_attempted_at"?: string | null,"metrics_collected_at"?: string | null,"metrics_status"?: string | null,"missing_since"?: string | null,"name": string,"organization_id": string,"project_id"?: string | null,"project_source"?: string,"properties"?: NonNullable<Json>,"provider": string,"provider_type": string,"region"?: string | null,"resource_group"?: string | null,"sku"?: string | null,"status"?: string | null,"subscription_id": string,"tags"?: NonNullable<Json>,"updated_at"?: string
                   }
                   Update: {
-                    "category"?: string,"client_id"?: string,"config_hash"?: string | null,"connection_id"?: string,"created_at"?: string,"deleted_at"?: string | null,"environment_id"?: string | null,"environment_source"?: string,"external_id"?: string,"external_id_key"?: never,"first_seen_at"?: string,"health_checked_at"?: string | null,"health_state"?: string,"id"?: string,"kind"?: string | null,"last_seen_at"?: string,"last_synced_at"?: string,"metrics_collected_at"?: string | null,"missing_since"?: string | null,"name"?: string,"organization_id"?: string,"project_id"?: string | null,"project_source"?: string,"properties"?: NonNullable<Json>,"provider"?: string,"provider_type"?: string,"region"?: string | null,"resource_group"?: string | null,"sku"?: string | null,"status"?: string | null,"subscription_id"?: string,"tags"?: NonNullable<Json>,"updated_at"?: string
+                    "category"?: string,"client_id"?: string,"config_hash"?: string | null,"connection_id"?: string,"created_at"?: string,"deleted_at"?: string | null,"environment_id"?: string | null,"environment_source"?: string,"external_id"?: string,"external_id_key"?: never,"first_seen_at"?: string,"health_checked_at"?: string | null,"health_state"?: string,"id"?: string,"kind"?: string | null,"last_seen_at"?: string,"last_synced_at"?: string,"metrics_attempted_at"?: string | null,"metrics_collected_at"?: string | null,"metrics_status"?: string | null,"missing_since"?: string | null,"name"?: string,"organization_id"?: string,"project_id"?: string | null,"project_source"?: string,"properties"?: NonNullable<Json>,"provider"?: string,"provider_type"?: string,"region"?: string | null,"resource_group"?: string | null,"sku"?: string | null,"status"?: string | null,"subscription_id"?: string,"tags"?: NonNullable<Json>,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -831,14 +831,14 @@ isOneToOne: false
                   ]
                 },"sync_jobs": {
                   Row: {
-                    "attempts": number,"capability_results": NonNullable<Json>,"claim_generation": number,"client_id": string,"connection_id": string,"created_at": string,"error_summary": string | null,"finished_at": string | null,"heartbeat_at": string | null,"id": string,"kind": string,"locked_at": string | null,"locked_by": string | null,"max_attempts": number,"organization_id": string,"priority": number,"progress": number,"requested_by": string | null,"run_after": string,"stage": string | null,"started_at": string | null,"stats": NonNullable<Json>,"status": string,"trigger": string
+                    "attempts": number,"capability_results": NonNullable<Json>,"claim_generation": number,"client_id": string,"connection_id": string,"created_at": string,"error_summary": string | null,"finish_seq": number | null,"finished_at": string | null,"follow_up_capabilities": (string)[] | null,"follow_up_check_after": string | null,"follow_up_depth": number,"follow_up_note": string | null,"follow_up_of": string | null,"follow_up_rounds": number,"follow_up_state": string | null,"follow_up_wait_seconds": number | null,"heartbeat_at": string | null,"id": string,"kind": string,"locked_at": string | null,"locked_by": string | null,"max_attempts": number,"organization_id": string,"priority": number,"progress": number,"requested_by": string | null,"retry_capabilities": (string)[] | null,"run_after": string,"stage": string | null,"started_at": string | null,"stats": NonNullable<Json>,"status": string,"trigger": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "attempts"?: number,"capability_results"?: NonNullable<Json>,"claim_generation"?: number,"client_id": string,"connection_id": string,"created_at"?: string,"error_summary"?: string | null,"finished_at"?: string | null,"heartbeat_at"?: string | null,"id"?: string,"kind": string,"locked_at"?: string | null,"locked_by"?: string | null,"max_attempts"?: number,"organization_id": string,"priority"?: number,"progress"?: number,"requested_by"?: string | null,"run_after"?: string,"stage"?: string | null,"started_at"?: string | null,"stats"?: NonNullable<Json>,"status"?: string,"trigger": string
+                    "attempts"?: number,"capability_results"?: NonNullable<Json>,"claim_generation"?: number,"client_id": string,"connection_id": string,"created_at"?: string,"error_summary"?: string | null,"finish_seq"?: number | null,"finished_at"?: string | null,"follow_up_capabilities"?: (string)[] | null,"follow_up_check_after"?: string | null,"follow_up_depth"?: number,"follow_up_note"?: string | null,"follow_up_of"?: string | null,"follow_up_rounds"?: number,"follow_up_state"?: string | null,"follow_up_wait_seconds"?: number | null,"heartbeat_at"?: string | null,"id"?: string,"kind": string,"locked_at"?: string | null,"locked_by"?: string | null,"max_attempts"?: number,"organization_id": string,"priority"?: number,"progress"?: number,"requested_by"?: string | null,"retry_capabilities"?: (string)[] | null,"run_after"?: string,"stage"?: string | null,"started_at"?: string | null,"stats"?: NonNullable<Json>,"status"?: string,"trigger": string
                   }
                   Update: {
-                    "attempts"?: number,"capability_results"?: NonNullable<Json>,"claim_generation"?: number,"client_id"?: string,"connection_id"?: string,"created_at"?: string,"error_summary"?: string | null,"finished_at"?: string | null,"heartbeat_at"?: string | null,"id"?: string,"kind"?: string,"locked_at"?: string | null,"locked_by"?: string | null,"max_attempts"?: number,"organization_id"?: string,"priority"?: number,"progress"?: number,"requested_by"?: string | null,"run_after"?: string,"stage"?: string | null,"started_at"?: string | null,"stats"?: NonNullable<Json>,"status"?: string,"trigger"?: string
+                    "attempts"?: number,"capability_results"?: NonNullable<Json>,"claim_generation"?: number,"client_id"?: string,"connection_id"?: string,"created_at"?: string,"error_summary"?: string | null,"finish_seq"?: number | null,"finished_at"?: string | null,"follow_up_capabilities"?: (string)[] | null,"follow_up_check_after"?: string | null,"follow_up_depth"?: number,"follow_up_note"?: string | null,"follow_up_of"?: string | null,"follow_up_rounds"?: number,"follow_up_state"?: string | null,"follow_up_wait_seconds"?: number | null,"heartbeat_at"?: string | null,"id"?: string,"kind"?: string,"locked_at"?: string | null,"locked_by"?: string | null,"max_attempts"?: number,"organization_id"?: string,"priority"?: number,"progress"?: number,"requested_by"?: string | null,"retry_capabilities"?: (string)[] | null,"run_after"?: string,"stage"?: string | null,"started_at"?: string | null,"stats"?: NonNullable<Json>,"status"?: string,"trigger"?: string
                   }
                   Relationships: [
                     {
@@ -847,6 +847,12 @@ isOneToOne: false
 isOneToOne: false
       referencedRelation: "cloud_connections"
       referencedColumns: ["client_id","id"]
+    },{
+      foreignKeyName: "sync_jobs_follow_up_of_fkey"
+      columns: ["follow_up_of"]
+isOneToOne: false
+      referencedRelation: "sync_jobs"
+      referencedColumns: ["id"]
     },{
       foreignKeyName: "sync_jobs_organization_id_client_id_fkey"
       columns: ["organization_id","client_id"]
@@ -927,7 +933,16 @@ isOneToOne: false
 "connection_id": string,
 "created_at": string,
 "error_summary": string | null,
+"finish_seq": number | null,
 "finished_at": string | null,
+"follow_up_capabilities": (string)[] | null,
+"follow_up_check_after": string | null,
+"follow_up_depth": number,
+"follow_up_note": string | null,
+"follow_up_of": string | null,
+"follow_up_rounds": number,
+"follow_up_state": string | null,
+"follow_up_wait_seconds": number | null,
 "heartbeat_at": string | null,
 "id": string,
 "kind": string,
@@ -938,6 +953,7 @@ isOneToOne: false
 "priority": number,
 "progress": number,
 "requested_by": string | null,
+"retry_capabilities": (string)[] | null,
 "run_after": string,
 "stage": string | null,
 "started_at": string | null,
@@ -958,6 +974,9 @@ isOneToOne: false
                            },
 "complete_notification_email":
 { Args: { "p_error"?: string,"p_id": string,"p_ok": boolean }; Returns: undefined
+                           },
+"connection_sync_states":
+{ Args: { "p_client"?: string,"p_org": string }; Returns: Json
                            },
 "cost_summary":
 { Args: { "p_client"?: string,"p_environment"?: string,"p_from": string,"p_group": string,"p_org": string,"p_project"?: string,"p_provider"?: string,"p_subscription"?: string,"p_to": string }; Returns: {
@@ -1056,6 +1075,12 @@ isOneToOne: false
 "rotate_connection_credential":
 { Args: { "p_auth_tag": string,"p_ciphertext": string,"p_connection_id": string,"p_expected_revision": number,"p_iv": string,"p_key_version": number }; Returns: boolean
                            },
+"schedule_pending_sync_follow_ups":
+{ Args: { "p_limit"?: number }; Returns: number
+                           },
+"schedule_sync_follow_up":
+{ Args: { "p_job_id": string }; Returns: number
+                           },
 "seed_demo_workspace":
 { Args: { "p_org": string,"p_owner": string,"p_seed": Json }; Returns: undefined
                            },
@@ -1069,6 +1094,9 @@ isOneToOne: false
 { Args: { "p_deleted": (string)[],"p_job_id": string,"p_missing": (string)[],"p_now": string }; Returns: {
               "changes": number,"deleted": number,"missing": number,"resources": number
             }[]
+                           },
+"sync_retry_superseded":
+{ Args: { "p_job_id": string }; Returns: boolean
                            },
 "sync_stage_reset":
 { Args: { "p_job_id": string }; Returns: undefined

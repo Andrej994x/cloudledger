@@ -40,6 +40,7 @@ import type {
   Severity,
   Subscription,
   SyncJob,
+  SyncStateOverview,
 } from "@/lib/domain/types";
 import type { Permission, Role } from "@/lib/permissions";
 
@@ -174,6 +175,7 @@ export interface HealthEventQuery {
 export interface SyncJobQuery {
   clientId?: string | null;
   connectionId?: string | null;
+  /** Newest jobs by creation time. */
   limit?: number;
 }
 
@@ -287,6 +289,8 @@ export interface EstateRepository {
 
   // synchronization
   listSyncJobs(query: SyncJobQuery): Promise<SyncJob[]>;
+  /** Per-connection synchronization state, exact for every connection in scope. */
+  getSyncStates(clientId?: string | null): Promise<SyncStateOverview>;
   requestSync(connectionId: string): Promise<string>;
   /** Includes or excludes a subscription from synchronization (`connections.manage`). */
   setSubscriptionSelected(subscriptionId: string, selected: boolean): Promise<void>;
