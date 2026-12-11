@@ -4,16 +4,17 @@ import { keepLine, redactLine, redactLog } from "../../scripts/ci/redact-service
 
 /**
  * CX-C1-09: the CI failure artifact keeps only error lines of the local Supabase services, and
- * nothing credential-like. Canary values below must never survive.
+ * nothing credential-like. Canary values below must never survive. They carry the TEST_ONLY_
+ * marker the secret scanner allows (.gitleaks.toml) and keep the shape of what they stand for.
  */
 const CANARIES = {
-  jwt: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0LWNhbmFyeSJ9.c2lnbmF0dXJlLWNhbmFyeQ",
+  jwt: "eyJhbGciOiJIUzI1NiJ9.TEST_ONLY_jwt_payload_canary.TEST_ONLY_jwt_signature",
   secretKey: "sb_secret_TESTCANARYabcdefghijklmnop",
   publishable: "sb_publishable_TESTCANARYabcdefghijkl",
   password: "Canary-Pa55word!",
   email: "canary.user+1@cloudledger.test",
   totp: "123456",
-  longToken: "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5",
+  longToken: "TEST_ONLY_QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2",
   dbPassword: "canarydbpass",
 };
 

@@ -12,6 +12,11 @@ regexes = [
   '''ci-build-placeholder''',
   # Deterministic, publicly documented test vectors used by unit tests only.
   '''TEST_ONLY_[A-Za-z0-9_]+''',
+  # Two synthetic canaries committed without the TEST_ONLY_ marker in
+  # tests/unit/ci-log-redaction.test.ts (commit 4d188f0, C1); the scan covers full history.
+  # Exact values only; the test now uses TEST_ONLY_ canaries.
+  '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiJ0ZXN0LWNhbmFyeSJ9\.c2lnbmF0dXJlLWNhbmFyeQ$''',
+  '''^QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5$''',
 ]
 paths = [
   '''pnpm-lock\.yaml''',
