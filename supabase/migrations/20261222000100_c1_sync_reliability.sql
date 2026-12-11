@@ -8,7 +8,7 @@
 -- 3. Bounded automatic follow-up of capabilities that failed for a transient reason, such as
 --    Azure throttling (CB-12): `follow_up_of` / `follow_up_depth` and
 --    `schedule_sync_follow_up`.
--- 4. At most one running job per connection (C1-07): jobs of different kinds for the same
+-- 4. At most one running job per connection (C1-04): jobs of different kinds for the same
 --    connection no longer run side by side.
 
 -- ---------------------------------------------------------------------------------------
@@ -26,16 +26,15 @@ comment on column public.resources.metrics_attempted_at is
 comment on column public.resources.metrics_status is
   'Outcome of the last metric collection attempt: collected (points stored), no_data (Azure returned no usable points), partial (some metrics failed), failed (the read failed). Null: never attempted.';
 
--- Existing markers were written whether or not any point was stored (CB-71). They are moved
--- to the attempt column; a collection time is kept only where points exist.
+-- Existing markers were written on every attempt that did not throw, whether or not any point
+-- was stored (CB-71), so they only prove an attempt. They move to the attempt column. The
+-- collection time and outcome cannot be derived from the old marker (`metric_records` keeps no
+-- write time, and an old point does not show that the LAST attempt stored one), so both are
+-- cleared and become known again at the next collection (CX-C1-07).
 update public.resources r
    set metrics_attempted_at = r.metrics_collected_at,
-       metrics_collected_at = case
-         when exists (select 1 from public.metric_records m where m.resource_id = r.id)
-           then r.metrics_collected_at end,
-       metrics_status = case
-         when exists (select 1 from public.metric_records m where m.resource_id = r.id)
-           then 'collected' end
+       metrics_collected_at = null,
+       metrics_status = null
  where r.metrics_collected_at is not null;
 
 drop index if exists public.resources_metrics_rotation_idx;
@@ -172,32 +171,34 @@ grant execute on function public.schedule_sync_follow_up(uuid, text[], integer) 
 -- connection's capability status from what they had read at start. A claim now skips
 -- connections with a running job, and the unique index makes that a hard guarantee: a claim
 -- that loses the race finds nothing and the worker polls again.
+--
+-- Before C1 two jobs of different kinds could already be running for one connection, and the
+-- index below cannot be built over such rows (CX-C1-08). For each such connection the job that
+-- started first keeps running; the others go back to the queue as `recover_stale_sync_jobs`
+-- re-queues a job: the lease of the worker still holding one then no longer matches a running
+-- job, so its later writes fail with PT409 and nothing it read is recorded, and the job runs
+-- again after a short delay (its next claim gets a new generation). The claim of the lost run
+-- is not counted as an attempt. Rows that are not running are not touched.
+with ranked as (
+  select id,
+         row_number() over (partition by connection_id
+                            order by coalesce(started_at, locked_at, created_at), id) as n
+    from public.sync_jobs
+   where status = 'running'
+)
+update public.sync_jobs j
+   set status = 'queued',
+       run_after = now() + interval '5 minutes',
+       locked_by = null,
+       locked_at = null,
+       attempts = greatest(j.attempts - 1, 0),
+       stage = 'requeued',
+       error_summary = coalesce(j.error_summary,
+         'Another job of this connection was running; this one was queued again (C1 upgrade)')
+  from ranked
+ where j.id = ranked.id and ranked.n > 1;
+
 create unique index sync_jobs_one_running_per_connection_uidx
   on public.sync_jobs (connection_id) where status = 'running';
 
-create or replace function public.claim_sync_job(p_worker text)
-returns setof public.sync_jobs
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  return query
-  update public.sync_jobs j
-     set status = 'running', locked_by = p_worker, locked_at = now(), heartbeat_at = now(),
-         started_at = coalesce(j.started_at, now()), attempts = j.attempts + 1, progress = 0,
-         stage = 'starting', claim_generation = j.claim_generation + 1
-   where j.id = (
-     select q.id from public.sync_jobs q
-      where q.status = 'queued' and q.run_after <= now()
-        and not exists (select 1 from public.sync_jobs r
-                         where r.connection_id = q.connection_id and r.status = 'running')
-      order by q.priority, q.run_after
-      for update skip locked
-      limit 1)
-  returning j.*;
-exception
-  when unique_violation then
-    return;
-end;
-$$;
+-- `claim_sync_job` skips connections with a running job: see 20261222000200.
