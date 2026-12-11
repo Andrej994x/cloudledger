@@ -25,7 +25,7 @@ import {
   type CombinedPosture,
   type PostureSnapshot,
 } from "@/lib/domain/security-rules";
-import type { Budget, CostRow, SyncJob } from "@/lib/domain/types";
+import type { Budget, CostRow } from "@/lib/domain/types";
 
 /** Composite read models shared by the dashboard, Action Center and client pages. */
 
@@ -153,18 +153,6 @@ export function useBudgetStatuses(clientId: string | null) {
   });
 }
 
-/** Latest completed sync per connection. */
-export function latestJobs(jobs: readonly SyncJob[]): Map<string, SyncJob> {
-  const out = new Map<string, SyncJob>();
-  for (const j of jobs) {
-    if (!["succeeded", "partial", "failed"].includes(j.status)) continue;
-    const prev = out.get(j.connectionId);
-    if (!prev || (j.finishedAt ?? j.createdAt) > (prev.finishedAt ?? prev.createdAt))
-      out.set(j.connectionId, j);
-  }
-  return out;
-}
-
 export interface PostureView extends CombinedPosture {
   /** Oldest evaluation used, so the UI can say "as of". */
   asOf: string | null;
@@ -174,8 +162,8 @@ export interface PostureView extends CombinedPosture {
 
 export function usePosture(clientId: string | null) {
   return useRepoQuery(["posture", clientId], async (r) => {
-    const [jobs, connections, accepted] = await Promise.all([
-      r.listSyncJobs({ clientId, limit: 500 }),
+    const [states, connections, accepted] = await Promise.all([
+      r.getSyncStates(clientId),
       r.listConnections(clientId),
       r.listFindings({
         clientId,
@@ -186,17 +174,16 @@ export function usePosture(clientId: string | null) {
     const snapshots: PostureSnapshot[] = [];
     let asOf: string | null = null;
     let missing = 0;
+    // The latest posture totals of each connection, exact per connection (CX-C1-R2-03).
+    const latest = new Map(states.connections.map((s) => [s.connectionId, s.lastPosture]));
     for (const c of connections) {
-      const evaluated = jobs
-        .filter((j) => j.connectionId === c.id && hasPostureStats(j.stats))
-        .sort((a, b) => (b.finishedAt ?? "").localeCompare(a.finishedAt ?? ""))[0];
-      if (!evaluated) {
+      const evaluated = latest.get(c.id);
+      if (!evaluated || !hasPostureStats(evaluated.stats)) {
         missing++;
         continue;
       }
       snapshots.push({ clientId: evaluated.clientId, stats: evaluated.stats });
-      if (evaluated.finishedAt && (!asOf || evaluated.finishedAt < asOf))
-        asOf = evaluated.finishedAt;
+      if (!asOf || evaluated.finishedAt < asOf) asOf = evaluated.finishedAt;
     }
     return {
       ...combinePosture(snapshots, accepted),
@@ -219,11 +206,11 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
   const { organization } = useWorkspace();
   const budgets = useBudgetStatuses(clientId);
   const base = useRepoQuery(["actions", clientId], async (r) => {
-    const [findings, recommendations, connections, syncJobs, healthEvents] = await Promise.all([
+    const [findings, recommendations, connections, syncStates, healthEvents] = await Promise.all([
       r.listFindings({ clientId, statuses: [...ACTIVE_FINDING_STATUSES] }),
       r.listRecommendations({ clientId, statuses: [...ACTIVE_RECOMMENDATION_STATUSES] }),
       r.listConnections(clientId),
-      r.listSyncJobs({ clientId, limit: 200 }),
+      r.getSyncStates(clientId),
       r.listHealthEvents({ clientId, activeOnly: true }),
     ]);
     const ids = [
@@ -236,7 +223,14 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
     const resources = ids.length
       ? (await r.listResources({ ids, pageSize: 500, includeDeleted: true })).rows
       : [];
-    return { findings, recommendations, connections, syncJobs, healthEvents, resources };
+    return {
+      findings,
+      recommendations,
+      connections,
+      syncStates: syncStates.connections,
+      healthEvents,
+      resources,
+    };
   });
 
   const items = useMemo<ActionItem[] | undefined>(() => {
@@ -256,9 +250,9 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
       connections: keep
         ? base.data.connections.filter((c) => keep.connection(c.id))
         : base.data.connections,
-      syncJobs: keep
-        ? base.data.syncJobs.filter((j) => keep.connection(j.connectionId))
-        : base.data.syncJobs,
+      syncStates: keep
+        ? base.data.syncStates.filter((s) => keep.connection(s.connectionId))
+        : base.data.syncStates,
       healthEvents: keep ? base.data.healthEvents.filter(keep.matches) : base.data.healthEvents,
       resources: new Map(base.data.resources.map((r) => [r.id, r])),
       staleAfterHours: organization.settings.stale_after_hours,

@@ -40,6 +40,7 @@ import type {
   Severity,
   Subscription,
   SyncJob,
+  SyncStateOverview,
 } from "@/lib/domain/types";
 import type { Permission, Role } from "@/lib/permissions";
 
@@ -176,16 +177,7 @@ export interface SyncJobQuery {
   connectionId?: string | null;
   /** Newest jobs by creation time. */
   limit?: number;
-  /**
-   * Also return every queued or running job and the most recently finished ones, however old
-   * they are, so a job that was queued long ago is seen while it waits and when it finishes
-   * (CX-C1-R-04). The result may then hold more than `limit` jobs.
-   */
-  includeActive?: boolean;
 }
-
-/** How many recently finished jobs `includeActive` adds. */
-export const RECENTLY_FINISHED_JOBS = 50;
 
 export interface AuditQuery {
   clientId?: string | null;
@@ -297,6 +289,8 @@ export interface EstateRepository {
 
   // synchronization
   listSyncJobs(query: SyncJobQuery): Promise<SyncJob[]>;
+  /** Per-connection synchronization state, exact for every connection in scope. */
+  getSyncStates(clientId?: string | null): Promise<SyncStateOverview>;
   requestSync(connectionId: string): Promise<string>;
   /** Includes or excludes a subscription from synchronization (`connections.manage`). */
   setSubscriptionSelected(subscriptionId: string, selected: boolean): Promise<void>;

@@ -44,7 +44,6 @@ import {
 import { SEVERITIES, type HealthState } from "@/lib/domain/types";
 import {
   ACTIVE_FINDING_STATUSES,
-  latestJobs,
   useActionItems,
   useBudgetStatuses,
   useCostOverview,
@@ -649,10 +648,12 @@ function ConnectionsCard({ scope }: { scope: ScopeFilter }) {
       (c) => !scope.scope.subscriptionId || c.id === scope.subscriptionConnection,
     ),
   };
-  const jobs = useRepoQuery(["sync-jobs", clientId], (r) =>
-    r.listSyncJobs({ clientId, limit: 100 }),
+  // Each connection's last finished job, exact per connection (CX-C1-R2-03).
+  const states = useRepoQuery(["sync-states", clientId], (r) => r.getSyncStates(clientId));
+  const latest = useMemo(
+    () => new Map((states.data?.connections ?? []).map((s) => [s.connectionId, s.lastFinished])),
+    [states.data],
   );
-  const latest = useMemo(() => latestJobs(jobs.data ?? []), [jobs.data]);
   return (
     <Card>
       <CardHeader>

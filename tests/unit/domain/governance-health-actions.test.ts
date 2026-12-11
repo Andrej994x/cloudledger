@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { syncStatesOf } from "@/lib/data/sync-states";
+import type { SyncJob } from "@/lib/domain/types";
 import { buildActionItems } from "@/lib/domain/action-center";
 import { evaluateBudget } from "@/lib/domain/budgets";
 import { effectivePolicy, summarizeGovernance } from "@/lib/domain/governance";
@@ -113,7 +115,7 @@ describe("action center", () => {
     recommendations: [],
     budgets: [],
     connections: [],
-    syncJobs: [],
+    syncStates: [],
     healthEvents: [],
     resources: new Map(),
     staleAfterHours: 48,
@@ -141,37 +143,76 @@ describe("action center", () => {
     for (const i of items) expect(i.href.startsWith("/")).toBe(true);
   });
 
+  const failedJob: SyncJob = {
+    id: "j1",
+    clientId: "client-1",
+    connectionId: "conn-1",
+    kind: "full",
+    trigger: "scheduled",
+    status: "failed",
+    attempts: 3,
+    progress: 0,
+    stage: null,
+    capabilityResults: {},
+    stats: {},
+    errorSummary: "AuthorizationFailed",
+    createdAt: "2026-12-04T01:00:00Z",
+    runAfter: "2026-12-04T01:00:00Z",
+    retryCapabilities: null,
+    startedAt: null,
+    finishedAt: "2026-12-04T01:05:00Z",
+  };
+
   it("includes exceeded budgets, failed syncs and expiring credentials", () => {
     const b = budget({ id: "b1", name: "Prod" });
     const items = buildActionItems({
       ...base,
       budgets: [{ budget: b, status: evaluateBudget(b, 1200, 1500) }],
       connections: [connection({ credentialExpiresAt: "2026-12-08T00:00:00Z" })],
-      syncJobs: [
-        {
-          id: "j1",
-          clientId: "client-1",
-          connectionId: "conn-1",
-          kind: "full",
-          trigger: "scheduled",
-          status: "failed",
-          attempts: 3,
-          progress: 0,
-          stage: null,
-          capabilityResults: {},
-          stats: {},
-          errorSummary: "AuthorizationFailed",
-          createdAt: "2026-12-04T01:00:00Z",
-          runAfter: "2026-12-04T01:00:00Z",
-          retryCapabilities: null,
-          startedAt: null,
-          finishedAt: "2026-12-04T01:05:00Z",
-        },
-      ],
+      syncStates: syncStatesOf(["conn-1"], [failedJob]).connections,
     });
     const kinds = items.map((i) => i.kind).sort();
     expect(kinds).toEqual(["budget", "credential", "sync"]);
     expect(items.find((i) => i.kind === "budget")!.title).toContain("exceeded (120%)");
     expect(items.find((i) => i.kind === "credential")!.severity).toBe("high");
+  });
+
+  it("judges a connection by its last finished job, never by a newer queued job (CX-C1-R2-03)", () => {
+    const queuedRetry: SyncJob = {
+      ...failedJob,
+      id: "j2",
+      trigger: "retry",
+      status: "queued",
+      createdAt: "2026-12-04T02:00:00Z",
+      finishedAt: null,
+    };
+    const conn = [connection({})];
+    const pending = buildActionItems({
+      ...base,
+      connections: conn,
+      syncStates: syncStatesOf(["conn-1"], [failedJob, queuedRetry]).connections,
+    });
+    expect(pending.filter((i) => i.kind === "sync")).toHaveLength(1);
+    expect(pending.find((i) => i.kind === "sync")!.why).toBe("AuthorizationFailed");
+    const recovered = buildActionItems({
+      ...base,
+      connections: conn,
+      syncStates: syncStatesOf(
+        ["conn-1"],
+        [failedJob, { ...queuedRetry, status: "succeeded", finishedAt: "2026-12-04T02:10:00Z" }],
+      ).connections,
+    });
+    expect(recovered.filter((i) => i.kind === "sync")).toHaveLength(0);
+    const partial = buildActionItems({
+      ...base,
+      connections: conn,
+      syncStates: syncStatesOf(
+        ["conn-1"],
+        [failedJob, { ...queuedRetry, status: "partial", finishedAt: "2026-12-04T02:10:00Z" }],
+      ).connections,
+    });
+    expect(partial.filter((i) => i.kind === "sync").map((i) => [i.title, i.severity])).toEqual([
+      ["Partial synchronization for Client One Azure", "medium"],
+    ]);
   });
 });

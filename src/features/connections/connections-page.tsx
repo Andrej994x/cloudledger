@@ -32,7 +32,13 @@ import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { formatDate, relativeTime } from "@/lib/domain/format";
 import { ConnectionManagement } from "./connection-management";
-import { CAPABILITIES, type Connection, type Subscription, type SyncJob } from "@/lib/domain/types";
+import {
+  CAPABILITIES,
+  type Connection,
+  type ConnectionSyncState,
+  type Subscription,
+  type SyncJob,
+} from "@/lib/domain/types";
 import {
   CAPABILITY_COUNT_UNIT,
   CAPABILITY_LABELS,
@@ -40,7 +46,7 @@ import {
   CONNECTION_CHECK_NOTE,
   SYNC_KIND_LABEL,
 } from "./capability-status";
-import { connectionJobState } from "./job-state";
+import { activeJobOf, syncStateOf } from "./job-state";
 
 const AUTH_LABEL: Record<Connection["authMethod"], string> = {
   service_principal: "Service principal",
@@ -55,23 +61,23 @@ export function ConnectionsPage() {
   const href = useHref();
   const clients = useClientMap();
   const connections = useConnections(clientId);
-  const jobs = useRepoQuery(
-    ["sync-jobs", clientId],
-    (r) => r.listSyncJobs({ clientId, limit: 200, includeActive: true }),
-    {
-      // Fast while a job is queued or running; otherwise still once a minute, so a scheduled or
-      // automatic job that starts and finishes between two looks is noticed (CX-C1-R-04).
-      refetchInterval: (q) =>
-        q.state.data?.some((j) => j.status === "queued" || j.status === "running") ? 5_000 : 60_000,
-    },
+  // Exact per-connection state from the database, polled fast while a job is queued or running
+  // and otherwise once a minute, so a scheduled or automatic job that starts and finishes
+  // between two looks is noticed (CX-C1-R-04, CX-C1-R2-03). The history list below is a
+  // display of the newest jobs only; nothing on this page is derived from it.
+  const states = useRepoQuery(["sync-states", clientId], (r) => r.getSyncStates(clientId), {
+    refetchInterval: (q) =>
+      q.state.data?.connections.some((c) => c.active.length > 0) ? 5_000 : 60_000,
+  });
+  const jobs = useRepoQuery(["sync-jobs", clientId], (r) =>
+    r.listSyncJobs({ clientId, limit: 200 }),
   );
-  useRefreshOnSyncFinished(jobs.data);
+  useRefreshOnSyncFinished(states.data);
   const [selected, setSelected] = useQueryParam("connection");
   const sync = useRepoMutation((r, id: string) => r.requestSync(id), {
     success: "Synchronization queued",
-    invalidate: ["sync-jobs", "connections"],
+    invalidate: ["sync-jobs", "sync-states", "connections"],
   });
-  const latestJob = (id: string) => jobs.data?.find((j) => j.connectionId === id);
   const current = connections.data?.find((c) => c.id === selected) ?? null;
 
   return (
@@ -124,8 +130,8 @@ export function ConnectionsPage() {
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           {connections.data.map((c) => {
-            const job = latestJob(c.id);
-            const active = job && (job.status === "queued" || job.status === "running");
+            const job = activeJobOf(syncStateOf(states.data, c.id));
+            const active = !!job;
             const caps = CAPABILITIES.map((k) => c.capabilities[k]?.status ?? "unknown");
             const ok = caps.filter((s) => s === "available").length;
             const incomplete = caps.filter((s) => s === "partial").length;
@@ -178,7 +184,7 @@ export function ConnectionsPage() {
                     </dd>
                   </div>
                 </dl>
-                {active && (
+                {job && (
                   <div className="mt-4">
                     <p className="mb-1 text-xs text-muted-foreground">
                       {job.status === "queued"
@@ -231,7 +237,7 @@ export function ConnectionsPage() {
           {current && (
             <ConnectionDetail
               connection={current}
-              jobs={(jobs.data ?? []).filter((j) => j.connectionId === current.id)}
+              state={syncStateOf(states.data, current.id)}
               manageable={mode === "live" && can("connections.manage") && !current.isSynthetic}
               onRemoved={() => setSelected(null)}
             />
@@ -321,18 +327,18 @@ function JobsTable({
 
 function ConnectionDetail({
   connection: c,
-  jobs,
+  state,
   manageable,
   onRemoved,
 }: {
   connection: Connection;
-  jobs: SyncJob[];
+  state: ConnectionSyncState;
   manageable: boolean;
   onRemoved: () => void;
 }) {
   const subs = useSubscriptions(c.clientId);
   const mine = (subs.data ?? []).filter((s) => s.connectionId === c.id);
-  const { last, lastRead, skippedLast, queuedRetry } = connectionJobState(jobs);
+  const last = state.lastFinished;
   return (
     <>
       <SheetHeader>
@@ -378,9 +384,9 @@ function ConnectionDetail({
             {CAPABILITIES.map((k) => {
               const cap = c.capabilities[k];
               const [label, Icon, color] = CAPABILITY_STATE[cap?.status ?? "unknown"];
-              const run = lastRead(k);
-              const skipped = skippedLast(k);
-              const retry = cap?.status !== "available" ? queuedRetry(k) : undefined;
+              const run = state.capabilities[k]?.lastRead?.result;
+              const skipped = state.capabilities[k]?.skipped?.result;
+              const retry = cap?.status !== "available" ? state.capabilities[k]?.retry : undefined;
               return (
                 <li key={k} className="flex items-start gap-2">
                   <Icon aria-hidden className={`mt-0.5 size-4 shrink-0 ${color}`} />

@@ -461,6 +461,75 @@ export interface SyncJob {
   finishedAt: string | null;
 }
 
+/** A capability's result in one job. */
+export type CapabilityRunResult = NonNullable<SyncJob["capabilityResults"][Capability]>;
+
+/** A queued or running job of a connection (at most one per kind). */
+export interface ActiveSyncJob {
+  id: string;
+  kind: SyncKind;
+  trigger: SyncJob["trigger"];
+  status: "queued" | "running";
+  runAfter: string;
+  stage: string | null;
+  progress: number;
+  retryCapabilities: Capability[] | null;
+}
+
+/** A capability's result in a finished job, with the job it belongs to. */
+export interface CapabilityRun {
+  jobId: string;
+  finishedAt: string;
+  result: CapabilityRunResult;
+}
+
+/**
+ * What one connection's synchronization looks like now, computed per connection by the
+ * database (connection_sync_states) without global row limits (CX-C1-R2-03).
+ */
+export interface ConnectionSyncState {
+  connectionId: string;
+  /** Every queued or running job of the connection. */
+  active: ActiveSyncJob[];
+  /** The most recently finished job (succeeded, partial or failed). */
+  lastFinished: {
+    id: string;
+    kind: SyncKind;
+    status: SyncStatus;
+    finishedAt: string;
+    errorSummary: string | null;
+  } | null;
+  /** The most recently finished job that recorded security posture totals. */
+  lastPosture: {
+    jobId: string;
+    clientId: string;
+    finishedAt: string;
+    stats: Record<string, number>;
+  } | null;
+  capabilities: Partial<
+    Record<
+      Capability,
+      {
+        /** The latest finished job that read the capability; a skip is never a read. */
+        lastRead?: CapabilityRun;
+        /** Set when the latest finished job that held the capability skipped it. */
+        skipped?: CapabilityRun;
+        /** The automatic retry queued for this capability. */
+        retry?: { jobId: string; runAfter: string };
+      }
+    >
+  >;
+}
+
+export interface SyncStateOverview {
+  /**
+   * Changes whenever a job in scope reaches a final state (the organization's finish sequence),
+   * so a refresh is never missed, however many jobs finish between two looks.
+   */
+  cursor: number;
+  connections: ConnectionSyncState[];
+}
+
 export interface GovernancePolicy {
   id: string;
   clientId: string | null;
