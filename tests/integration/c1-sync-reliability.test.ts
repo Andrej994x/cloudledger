@@ -10,6 +10,7 @@ import { processNextJob } from "@/lib/sync/worker";
 import type { Json } from "@/types/database";
 import {
   admin,
+  anon,
   createOrg,
   createTestUser,
   leaseClient,
@@ -144,6 +145,7 @@ describe("C1: Azure synchronization reliability", () => {
           trigger: "manual",
           status: "running",
           attempts: 1,
+          started_at: new Date().toISOString(),
           ...extra,
         })
         .select("*")
@@ -155,7 +157,20 @@ describe("C1: Azure synchronization reliability", () => {
         now: () => now,
         onLog: (_level, message) => logs.push(message),
       });
-      await db.from("sync_jobs").update({ status: outcome.status }).eq("id", job.data.id);
+      // As the worker records it: result and any retry obligation in one update.
+      await db
+        .from("sync_jobs")
+        .update({
+          status: outcome.status,
+          capability_results: outcome.capabilityResults as Json as NonNullable<Json>,
+          ...(outcome.followUp
+            ? {
+                follow_up_capabilities: outcome.followUp.capabilities,
+                follow_up_state: "pending",
+              }
+            : {}),
+        })
+        .eq("id", job.data.id);
       return { outcome, jobId: job.data.id };
     };
     const resource = async (d: ArmResource) =>
@@ -836,6 +851,40 @@ describe("C1: Azure synchronization reliability", () => {
     if (row.error) throw row.error;
     return row.data.id;
   }
+  /**
+   * A job of the connection that already reached a final state, as the worker records it: its
+   * per-capability results and, for temporary failures, its own obligation, in one row.
+   */
+  async function finalJob(
+    c: { clientId: string; connectionId: string },
+    kind: string,
+    o: {
+      results?: Record<string, "succeeded" | "partial" | "failed" | "skipped">;
+      followUp?: string[];
+      status?: "succeeded" | "partial" | "failed";
+      startedAt?: string;
+    } = {},
+  ) {
+    const row = await db
+      .from("sync_jobs")
+      .insert({
+        organization_id: orgId,
+        client_id: c.clientId,
+        connection_id: c.connectionId,
+        kind,
+        trigger: "scheduled",
+        status: o.status ?? (o.followUp ? "partial" : "succeeded"),
+        started_at: o.startedAt ?? new Date().toISOString(),
+        capability_results: Object.fromEntries(
+          Object.entries(o.results ?? {}).map(([k, v]) => [k, { status: v }]),
+        ),
+        ...(o.followUp ? { follow_up_capabilities: o.followUp, follow_up_state: "pending" } : {}),
+      })
+      .select("id")
+      .single();
+    if (row.error) throw row.error;
+    return row.data.id;
+  }
   const intentRow = async (id: string) =>
     (
       await db
@@ -907,11 +956,10 @@ describe("C1: Azure synchronization reliability", () => {
           .update({ status: "cancelled", finished_at: new Date().toISOString() })
           .eq("id", other);
         expect((await evaluate(parent.id)).data).toBe(2);
-        // A synchronization reads both capabilities after the intent's job finished.
+        // A synchronization reads both capabilities after the intent's job finished, and
+        // finalizes: a complete and a definitive partial result.
         await cancelQueued(c.connectionId);
-        const later = new Date(Date.parse(parent.finished_at!) + 60_000).toISOString();
-        await setCapability(c.connectionId, "costs", { status: "available", checkedAt: later });
-        await setCapability(c.connectionId, "metrics", { status: "partial", checkedAt: later });
+        await finalJob(c, "full", { results: { costs: "succeeded", metrics: "partial" } });
         expect((await evaluate(parent.id)).data).toBe(0);
         expect(await intentRow(parent.id)).toMatchObject({ follow_up_state: "covered" });
         // Settled: evaluating again does nothing.
@@ -1047,10 +1095,272 @@ describe("C1: Azure synchronization reliability", () => {
       for (const line of c.logs)
         expect(line).toMatch(/^[a-z_]+: [a-z0-9 ():.,_-]+$|^finished: [a-z]+$/i);
     });
+  });
 
-    it("the job list includes queued, running and recently finished jobs of any age (CX-C1-R-04)", async () => {
-      const owner = await createTestUser("c1-job-list");
-      const org = await createOrg(owner, "C1 Job List Org");
+  describe("retry obligations and synchronization state (CX-C1-R2-01, -R2-03, -R2-04)", () => {
+    const retriesOf = async (id: string) =>
+      (
+        await db
+          .from("sync_jobs")
+          .select("id, kind, status, retry_capabilities")
+          .eq("follow_up_of", id)
+          .order("created_at")
+      ).data!;
+
+    it("what a running job publishes never discharges an obligation; an interrupted job leaves it open (CX-C1-R2-01)", async () => {
+      const c = await eligibleConnection();
+      try {
+        const parent = await finishedWithIntent(c, { capabilities: ["costs"] });
+        // A later job runs and publishes a fresh costs status on the connection, then its worker
+        // stops before the final update.
+        const other = await otherJob(c, "full", {
+          status: "running",
+          started_at: new Date().toISOString(),
+          attempts: 3,
+          max_attempts: 3,
+          heartbeat_at: new Date(Date.now() - 2 * HOUR).toISOString(),
+          locked_at: new Date(Date.now() - 2 * HOUR).toISOString(),
+        });
+        await setCapability(c.connectionId, "costs", {
+          status: "partial",
+          checkedAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+        expect((await evaluate(parent.id)).data).toBe(0);
+        expect((await intentRow(parent.id)).follow_up_state).toBe("scheduled");
+        // Stale-job recovery fails it (no attempts left); it recorded no result.
+        await db.rpc("recover_stale_sync_jobs", { p_stale_seconds: 600 });
+        const recovered = (
+          await db.from("sync_jobs").select("status, capability_results").eq("id", other).single()
+        ).data!;
+        expect(recovered).toEqual({ status: "failed", capability_results: {} });
+        // The obligation is still open and gets its retry.
+        expect((await evaluate(parent.id)).data).toBe(1);
+        expect(await retriesOf(parent.id)).toEqual([
+          expect.objectContaining({
+            kind: "costs",
+            status: "queued",
+            retry_capabilities: ["costs"],
+          }),
+        ]);
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+
+    it("a later job that fails the capability again takes the obligation over in its own final update (CX-C1-R2-01)", async () => {
+      const c = await eligibleConnection();
+      try {
+        const parent = await finishedWithIntent(c, { capabilities: ["costs", "metrics"] });
+        // Finalized with costs failing temporarily again (its own obligation) and metrics read.
+        const later = await finalJob(c, "full", {
+          results: { costs: "failed", metrics: "succeeded" },
+          followUp: ["costs"],
+        });
+        expect((await evaluate(parent.id)).data).toBe(0);
+        expect((await intentRow(parent.id)).follow_up_state).toBe("covered");
+        // The obligation lives on in the later job and is acted on there.
+        expect((await evaluate(later)).data).toBe(1);
+        expect(await retriesOf(later)).toEqual([
+          expect.objectContaining({ kind: "costs", retry_capabilities: ["costs"] }),
+        ]);
+        // A skip without an obligation, or a result for another capability, discharges nothing.
+        const second = await finishedWithIntent(c, { capabilities: ["metrics"] });
+        await finalJob(c, "metrics", { results: { metrics: "skipped" } });
+        await finalJob(c, "full", { results: { costs: "succeeded" } });
+        expect((await evaluate(second.id)).data).toBe(1);
+        expect((await intentRow(second.id)).follow_up_state).toBe("scheduled");
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+
+    it("only jobs that started after the obligated job finished count, in database time (CX-C1-R2-01)", async () => {
+      const c = await eligibleConnection();
+      try {
+        // A worker with a clock an hour fast reports its finish time; the database's is kept.
+        const running = await otherJob(c, "full", {
+          status: "running",
+          started_at: new Date().toISOString(),
+        });
+        await db
+          .from("sync_jobs")
+          .update({
+            status: "partial",
+            finished_at: new Date(Date.now() + HOUR).toISOString(),
+            follow_up_capabilities: ["costs"],
+            follow_up_state: "pending",
+          })
+          .eq("id", running);
+        const [stamp] = await sql`select finished_at, finish_seq, now() as db_now
+                                   from public.sync_jobs where id = ${running}`;
+        expect(Math.abs(stamp!.finished_at.getTime() - stamp!.db_now.getTime())).toBeLessThan(
+          5_000,
+        );
+        expect(Number(stamp!.finish_seq)).toBeGreaterThan(0);
+        // A read that started before it finished does not discharge it; one after does.
+        await finalJob(c, "costs", {
+          results: { costs: "succeeded" },
+          startedAt: new Date(Date.now() - HOUR).toISOString(),
+        });
+        expect((await evaluate(running)).data).toBe(1);
+        await cancelQueued(c.connectionId);
+        await finalJob(c, "costs", { results: { costs: "succeeded" } });
+        await db.from("sync_jobs").update({ follow_up_check_after: null }).eq("id", running);
+        expect((await evaluate(running)).data).toBe(0);
+        expect((await intentRow(running)).follow_up_state).toBe("covered");
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+
+    it("racing evaluations and two obligations of one kind queue exactly one retry (CX-C1-R2-01)", async () => {
+      const c = await eligibleConnection();
+      try {
+        const a = await finishedWithIntent(c, { capabilities: ["defender"] });
+        const b = await finishedWithIntent(c, { capabilities: ["security"] });
+        const results = await Promise.all([
+          evaluate(a.id),
+          evaluate(a.id),
+          evaluate(b.id),
+          db.rpc("schedule_pending_sync_follow_ups", { p_limit: 1000 }),
+          evaluate(b.id),
+        ]);
+        for (const r of results) expect(r.error).toBeNull();
+        const queued = (
+          await db
+            .from("sync_jobs")
+            .select("kind, retry_capabilities")
+            .eq("connection_id", c.connectionId)
+            .eq("status", "queued")
+        ).data!;
+        expect(queued).toEqual([
+          { kind: "security", retry_capabilities: ["defender", "security"] },
+        ]);
+        expect((await intentRow(a.id)).follow_up_rounds).toBe(1);
+        expect((await intentRow(b.id)).follow_up_rounds).toBe(1);
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+
+    it("a connection check never supersedes a retry; only a finalized read does (CX-C1-R2-04)", async () => {
+      const c = await eligibleConnection();
+      c.reader.graph = [vm("vm-a")];
+      try {
+        const parent = await finishedWithIntent(c, { capabilities: ["costs"] });
+        await evaluate(parent.id);
+        const [retry] = await retriesOf(parent.id);
+        const superseded = async () =>
+          (await db.rpc("sync_retry_superseded", { p_job_id: retry!.id })).data;
+        // The connection check marks costs available, after the retry was queued.
+        await setCapability(c.connectionId, "costs", {
+          status: "available",
+          checkedAt: new Date(Date.now() + 60_000).toISOString(),
+          source: "connection_check",
+        });
+        expect(await superseded()).toBe(false);
+        // A full synchronization that is still running does not count either, whatever its
+        // row already holds.
+        const running = await otherJob(c, "full", {
+          status: "running",
+          started_at: new Date().toISOString(),
+          capability_results: { costs: { status: "succeeded" } },
+        });
+        expect(await superseded()).toBe(false);
+        await db.from("sync_jobs").update({ status: "cancelled" }).eq("id", running);
+        expect(await superseded()).toBe(false);
+        // A finalized read does; the engine then makes no Azure request.
+        await finalJob(c, "full", { results: { costs: "succeeded" } });
+        expect(await superseded()).toBe(true);
+        // The engine runs that retry (here as a copy queued at the same time) and makes no
+        // Azure request.
+        const queuedAt = (
+          await db.from("sync_jobs").select("created_at").eq("id", retry!.id).single()
+        ).data!.created_at;
+        await cancelQueued(c.connectionId);
+        c.reader.requestCount = 0;
+        const { outcome } = await c.sync("costs", {
+          trigger: "retry",
+          follow_up_of: parent.id,
+          follow_up_depth: 1,
+          retry_capabilities: ["costs"],
+          created_at: queuedAt,
+        });
+        expect(outcome.errorSummary).toMatch(/Nothing to retry/);
+        expect(c.reader.requestCount).toBe(0);
+        // Without that read the engine reads Azure, connection check or not.
+        const lone = await finishedWithIntent(c, { capabilities: ["costs"] });
+        c.reader.requestCount = 0;
+        const again = await c.sync("costs", {
+          trigger: "retry",
+          follow_up_of: lone.id,
+          follow_up_depth: 1,
+          retry_capabilities: ["costs"],
+        });
+        expect(again.outcome.errorSummary ?? "").not.toMatch(/Nothing to retry/);
+        expect(c.reader.requestCount).toBeGreaterThan(0);
+        expect(
+          (await db.rpc("sync_retry_superseded", { p_job_id: lone.id })).data,
+          "only automatic retries can be superseded",
+        ).toBe(false);
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+
+    it("through the worker: an obligation is settled by the job that read the capability once it finalized (CX-C1-R2-01)", async () => {
+      const c = await eligibleConnection();
+      c.reader.graph = [vm("vm-a")];
+      const run = async () => {
+        await db
+          .from("sync_jobs")
+          .insert({
+            organization_id: orgId,
+            client_id: c.clientId,
+            connection_id: c.connectionId,
+            kind: "full",
+            trigger: "manual",
+            status: "queued",
+            priority: 0,
+            run_after: "2000-01-01T00:00:00Z",
+          })
+          .select("id")
+          .single();
+        return processNextJob({
+          db,
+          leaseClient,
+          workerId: "c1-r2-worker",
+          readerFactory: async () => c.reader,
+        });
+      };
+      try {
+        c.reader.costs = new AzureThrottledError(429, 60_000);
+        const first = await run();
+        expect(first?.outcome.status).toBe("partial");
+        // Its retry is queued; once Azure's wait is over a manual full synchronization reads
+        // costs completely first.
+        await cancelQueued(c.connectionId);
+        await setCapability(c.connectionId, "costs", { status: "partial" });
+        c.reader.costs = [];
+        const second = await run();
+        expect(second?.recorded).toBe(true);
+        const [row] = await sql`select started_at, finished_at, finish_seq, capability_results
+                                 from public.sync_jobs where id = ${second!.jobId}`;
+        expect(row!.capability_results.costs.status).toBe("succeeded");
+        expect(row!.started_at).not.toBeNull();
+        await db.from("sync_jobs").update({ follow_up_check_after: null }).eq("id", first!.jobId);
+        expect((await evaluate(first!.jobId)).data).toBe(0);
+        expect((await intentRow(first!.jobId)).follow_up_state).toBe("covered");
+      } finally {
+        await cancelQueued(c.connectionId);
+      }
+    });
+
+    it("the connections page state is exact per connection, at any number of jobs, and scoped (CX-C1-R2-03)", async () => {
+      const owner = await createTestUser("c1-sync-state");
+      const org = await createOrg(owner, "C1 Sync State Org");
+      const stranger = await createTestUser("c1-sync-state-other");
+      await createOrg(stranger, "C1 Sync State Other Org");
       const client = (
         await db
           .from("clients")
@@ -1073,41 +1383,56 @@ describe("C1: Azure synchronization reliability", () => {
           .select("id")
           .single()
       ).data!;
-      // An old automatic retry still queued, then 205 newer finished jobs of other kinds.
-      const [old] = await sql`
-        insert into public.sync_jobs (organization_id, client_id, connection_id, kind, trigger,
-          status, created_at, retry_capabilities)
-        values (${org}, ${client.id}, ${conn.id}, 'costs', 'retry', 'queued',
-                now() - interval '2 days', array['costs'])
-        returning id`;
-      await sql`
-        insert into public.sync_jobs (organization_id, client_id, connection_id, kind, trigger,
-          status, created_at, started_at, finished_at)
-        select ${org}, ${client.id}, ${conn.id}, 'metrics', 'scheduled', 'succeeded',
-               now() - interval '1 day' + g * interval '1 minute',
-               now() - interval '1 day' + g * interval '1 minute',
-               now() - interval '1 day' + g * interval '1 minute' + interval '10 seconds'
-          from generate_series(1, 205) g`;
-      const repo = new LiveRepository(owner.client, org, owner.id);
-      const limited = await repo.listSyncJobs({ clientId: client.id, limit: 200 });
-      expect(limited.some((j) => j.id === old!.id)).toBe(false);
-      const withActive = await repo.listSyncJobs({
-        clientId: client.id,
-        limit: 200,
-        includeActive: true,
-      });
-      const seen = withActive.find((j) => j.id === old!.id);
-      expect(seen).toMatchObject({ status: "queued", retryCapabilities: ["costs"] });
-      // When it finishes it is still seen, as a recently finished job.
-      await sql`update public.sync_jobs set status = 'succeeded', started_at = now(),
-                  finished_at = now() where id = ${old!.id}`;
-      const after = await repo.listSyncJobs({
-        clientId: client.id,
-        limit: 200,
-        includeActive: true,
-      });
-      expect(after.find((j) => j.id === old!.id)?.status).toBe("succeeded");
-      await db.from("organizations").delete().eq("id", org);
+      try {
+        // An old automatic retry still queued for costs, then 605 newer finished jobs, the
+        // latest of which skipped costs during Azure's wait.
+        const [old] = await sql`
+          insert into public.sync_jobs (organization_id, client_id, connection_id, kind, trigger,
+            status, created_at, retry_capabilities)
+          values (${org}, ${client.id}, ${conn.id}, 'costs', 'retry', 'queued',
+                  now() - interval '2 days', array['costs'])
+          returning id`;
+        await sql`
+          insert into public.sync_jobs (organization_id, client_id, connection_id, kind, trigger,
+            status, created_at, started_at, finished_at, capability_results)
+          select ${org}, ${client.id}, ${conn.id}, 'full', 'scheduled', 'succeeded',
+                 now() - interval '1 day' + g * interval '1 minute',
+                 now() - interval '1 day' + g * interval '1 minute',
+                 now() - interval '1 day' + g * interval '1 minute' + interval '10 seconds',
+                 case when g = 605 then '{"costs": {"status": "skipped"}}'::jsonb
+                      else jsonb_build_object('costs', jsonb_build_object('status', 'succeeded',
+                                                                          'count', g)) end
+            from generate_series(1, 605) g`;
+        const repo = new LiveRepository(owner.client, org, owner.id);
+        const before = await repo.getSyncStates(client.id);
+        const s = before.connections.find((x) => x.connectionId === conn.id)!;
+        expect(s.active.map((j) => j.id)).toEqual([old!.id]);
+        expect(s.capabilities.costs?.retry?.jobId).toBe(old!.id);
+        expect(s.capabilities.costs?.lastRead?.result).toEqual({ status: "succeeded", count: 604 });
+        expect(s.capabilities.costs?.skipped?.result.status).toBe("skipped");
+        expect(s.capabilities.metrics?.retry).toBeUndefined();
+        // When the old retry finishes, the cursor moves and it is the last finished job.
+        await sql`update public.sync_jobs set status = 'succeeded', started_at = now(),
+                    capability_results = '{"costs": {"status": "succeeded", "count": 1}}'
+                  where id = ${old!.id}`;
+        const after = await repo.getSyncStates(client.id);
+        expect(after.cursor).toBeGreaterThan(before.cursor);
+        const t = after.connections.find((x) => x.connectionId === conn.id)!;
+        expect(t.active).toEqual([]);
+        expect(t.lastFinished?.id).toBe(old!.id);
+        expect(t.capabilities.costs?.lastRead?.jobId).toBe(old!.id);
+        expect(t.capabilities.costs?.skipped).toBeUndefined();
+        // Another organization's member sees nothing of it, whatever they ask for.
+        const foreign = await stranger.client.rpc("connection_sync_states", {
+          p_org: org,
+        });
+        expect(foreign.error).toBeNull();
+        expect(foreign.data).toEqual({ cursor: 0, connections: [] });
+        const anonymous = await anon().rpc("connection_sync_states", { p_org: org });
+        expect(anonymous.error).not.toBeNull();
+      } finally {
+        await db.from("organizations").delete().eq("id", org);
+      }
     });
   });
 
