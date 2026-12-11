@@ -163,6 +163,7 @@ describe("action center", () => {
           errorSummary: "AuthorizationFailed",
           createdAt: "2026-12-04T01:00:00Z",
           runAfter: "2026-12-04T01:00:00Z",
+          retryCapabilities: null,
           startedAt: null,
           finishedAt: "2026-12-04T01:05:00Z",
         },

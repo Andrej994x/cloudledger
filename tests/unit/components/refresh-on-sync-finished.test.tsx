@@ -67,6 +67,18 @@ describe("useRefreshOnSyncFinished", () => {
     expect(invalidate).not.toHaveBeenCalled();
   });
 
+  it("refreshes for an unseen job that finished at the same time as the latest seen (CX-C1-R-04)", () => {
+    const { invalidate, hook } = setup();
+    hook.rerender({ jobs: [job("succeeded", "a", "2026-12-11T10:00:00Z")] });
+    hook.rerender({
+      jobs: [
+        job("succeeded", "a", "2026-12-11T10:00:00Z"),
+        job("partial", "b", "2026-12-11T10:00:00Z"),
+      ],
+    });
+    expect(invalidate).toHaveBeenCalledTimes(1);
+  });
+
   it("refreshes for a job that started and finished between two polls", () => {
     const { invalidate, hook } = setup();
     hook.rerender({ jobs: [job("succeeded", "a", "2026-12-11T10:00:00Z")] });

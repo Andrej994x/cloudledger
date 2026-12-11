@@ -32,6 +32,7 @@ import {
   type RecommendationUpdate,
   type ResourceQuery,
   type SyncJobQuery,
+  RECENTLY_FINISHED_JOBS,
 } from "./repository";
 
 /**
@@ -608,14 +609,22 @@ export class DemoRepository implements EstateRepository {
 
   // ------------------------------------------------------------------ synchronization
   async listSyncJobs(q: SyncJobQuery) {
-    return this.data.syncJobs
+    const scoped = this.data.syncJobs
       .filter(
         (j) =>
           (!q.clientId || j.clientId === q.clientId) &&
           (!q.connectionId || j.connectionId === q.connectionId),
       )
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, q.limit ?? 50);
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const newest = scoped.slice(0, q.limit ?? 50);
+    if (!q.includeActive) return newest;
+    const finished = scoped
+      .filter((j) => j.finishedAt)
+      .sort((a, b) => b.finishedAt!.localeCompare(a.finishedAt!))
+      .slice(0, RECENTLY_FINISHED_JOBS);
+    const active = scoped.filter((j) => j.status === "queued" || j.status === "running");
+    const ids = new Set([...newest, ...active, ...finished].map((j) => j.id));
+    return scoped.filter((j) => ids.has(j.id));
   }
 
   async requestSync(): Promise<string> {

@@ -29,6 +29,7 @@ import type {
   Subscription,
   SyncJob,
 } from "@/lib/domain/types";
+import { CAPABILITIES } from "@/lib/domain/types";
 import type { Database, Tables } from "@/types/database";
 
 /** Database row → domain model mappers. Narrowing casts mirror the SQL check constraints. */
@@ -344,6 +345,11 @@ export function toSyncJob(r: Row<"sync_jobs">): SyncJob {
     errorSummary: r.error_summary,
     createdAt: r.created_at,
     runAfter: r.run_after,
+    retryCapabilities: r.retry_capabilities
+      ? r.retry_capabilities.filter((c): c is Capability =>
+          (CAPABILITIES as readonly string[]).includes(c),
+        )
+      : null,
     startedAt: r.started_at,
     finishedAt: r.finished_at,
   };

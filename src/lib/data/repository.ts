@@ -174,8 +174,18 @@ export interface HealthEventQuery {
 export interface SyncJobQuery {
   clientId?: string | null;
   connectionId?: string | null;
+  /** Newest jobs by creation time. */
   limit?: number;
+  /**
+   * Also return every queued or running job and the most recently finished ones, however old
+   * they are, so a job that was queued long ago is seen while it waits and when it finishes
+   * (CX-C1-R-04). The result may then hold more than `limit` jobs.
+   */
+  includeActive?: boolean;
 }
+
+/** How many recently finished jobs `includeActive` adds. */
+export const RECENTLY_FINISHED_JOBS = 50;
 
 export interface AuditQuery {
   clientId?: string | null;

@@ -452,6 +452,11 @@ export interface SyncJob {
   createdAt: string;
   /** Earliest time a queued job may run (for an automatic retry: Azure's wait included). */
   runAfter: string;
+  /**
+   * For an automatic retry (trigger "retry"): the capabilities it was queued to read again.
+   * Null for other jobs and for retries queued before this was recorded (CX-C1-R-04).
+   */
+  retryCapabilities: Capability[] | null;
   startedAt: string | null;
   finishedAt: string | null;
 }

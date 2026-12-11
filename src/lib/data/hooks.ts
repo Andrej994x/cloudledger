@@ -111,9 +111,11 @@ export function useProjects(clientId?: string | null) {
  * marked stale.
  *
  * A refresh happens when a job seen as queued or running is seen with a final status, or when
- * a job appears that already finished after the latest finish seen so far (it started and
- * finished between two polls). A job that merely drops out of the polled list is not taken
- * for finished, and a change of workspace starts over without a refresh (CX-C1-10).
+ * a job not seen before appears that finished no earlier than the latest finish seen so far (it
+ * started and finished between two polls; an equal time counts, CX-C1-R-04). A job that merely
+ * drops out of the polled list is not taken for finished, and a change of workspace starts over
+ * without a refresh (CX-C1-10). The list must include queued, running and recently finished
+ * jobs whatever their age (`includeActive`) and be polled also while nothing runs.
  */
 export function useRefreshOnSyncFinished(jobs: readonly SyncJob[] | undefined) {
   const qc = useQueryClient();
@@ -135,7 +137,7 @@ export function useRefreshOnSyncFinished(jobs: readonly SyncJob[] | undefined) {
       const previous = before?.status.get(j.id);
       if (
         before &&
-        (active(previous) || (previous === undefined && j.finishedAt > before.latestFinish))
+        (active(previous) || (previous === undefined && j.finishedAt >= before.latestFinish))
       )
         finishedNow = true;
       if (j.finishedAt > latestFinish) latestFinish = j.finishedAt;

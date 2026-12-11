@@ -44,6 +44,7 @@ import {
   type ResourceQuery,
   type ResourceSortField,
   type SyncJobQuery,
+  RECENTLY_FINISHED_JOBS,
 } from "./repository";
 
 /**
@@ -680,15 +681,32 @@ export class LiveRepository implements EstateRepository {
 
   // ------------------------------------------------------------------ synchronization
   async listSyncJobs(q: SyncJobQuery) {
-    let query = this.db
-      .from("sync_jobs")
-      .select("*")
-      .eq("organization_id", this.orgId)
+    const scoped = () => {
+      let query = this.db.from("sync_jobs").select("*").eq("organization_id", this.orgId);
+      if (q.clientId) query = query.eq("client_id", q.clientId);
+      if (q.connectionId) query = query.eq("connection_id", q.connectionId);
+      return query;
+    };
+    const newest = scoped()
       .order("created_at", { ascending: false })
       .limit(q.limit ?? 50);
-    if (q.clientId) query = query.eq("client_id", q.clientId);
-    if (q.connectionId) query = query.eq("connection_id", q.connectionId);
-    return check(await query).map(m.toSyncJob);
+    if (!q.includeActive) return check(await newest).map(m.toSyncJob);
+    const [a, b, c] = await Promise.all([
+      newest,
+      scoped()
+        .in("status", ["queued", "running"])
+        .order("created_at", { ascending: false })
+        .limit(500),
+      scoped()
+        .not("finished_at", "is", null)
+        .order("finished_at", { ascending: false })
+        .limit(RECENTLY_FINISHED_JOBS),
+    ]);
+    const byId = new Map<string, Database["public"]["Tables"]["sync_jobs"]["Row"]>();
+    for (const r of [...check(a), ...check(b), ...check(c)]) byId.set(r.id, r);
+    return [...byId.values()]
+      .sort((x, y) => y.created_at.localeCompare(x.created_at))
+      .map(m.toSyncJob);
   }
 
   async requestSync(connectionId: string) {

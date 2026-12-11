@@ -38,9 +38,9 @@ import {
   CAPABILITY_LABELS,
   CAPABILITY_STATE,
   CONNECTION_CHECK_NOTE,
-  FOLLOW_UP_KIND,
   SYNC_KIND_LABEL,
 } from "./capability-status";
+import { connectionJobState } from "./job-state";
 
 const AUTH_LABEL: Record<Connection["authMethod"], string> = {
   service_principal: "Service principal",
@@ -57,10 +57,12 @@ export function ConnectionsPage() {
   const connections = useConnections(clientId);
   const jobs = useRepoQuery(
     ["sync-jobs", clientId],
-    (r) => r.listSyncJobs({ clientId, limit: 200 }),
+    (r) => r.listSyncJobs({ clientId, limit: 200, includeActive: true }),
     {
+      // Fast while a job is queued or running; otherwise still once a minute, so a scheduled or
+      // automatic job that starts and finishes between two looks is noticed (CX-C1-R-04).
       refetchInterval: (q) =>
-        q.state.data?.some((j) => j.status === "queued" || j.status === "running") ? 5_000 : false,
+        q.state.data?.some((j) => j.status === "queued" || j.status === "running") ? 5_000 : 60_000,
     },
   );
   useRefreshOnSyncFinished(jobs.data);
@@ -330,21 +332,7 @@ function ConnectionDetail({
 }) {
   const subs = useSubscriptions(c.clientId);
   const mine = (subs.data ?? []).filter((s) => s.connectionId === c.id);
-  // Everything below is read from the jobs themselves, so a time, an outcome and a kind shown
-  // together always belong to the same job (C1-11, CX-C1-06).
-  const finished = jobs
-    .filter((j) => j.finishedAt && ["succeeded", "partial", "failed"].includes(j.status))
-    .sort((a, b) => b.finishedAt!.localeCompare(a.finishedAt!));
-  const last = finished[0];
-  // A capability's last run is the most recent finished job that read it.
-  const lastRun = (k: (typeof CAPABILITIES)[number]) =>
-    finished.find((j) => j.capabilityResults[k])?.capabilityResults[k];
-  // An automatic retry is shown only while a follow-up job of the kind that reads the
-  // capability is actually queued.
-  const queuedRetry = (k: (typeof CAPABILITIES)[number]) =>
-    jobs.find(
-      (j) => j.status === "queued" && j.trigger === "retry" && j.kind === FOLLOW_UP_KIND[k],
-    );
+  const { last, lastRead, skippedLast, queuedRetry } = connectionJobState(jobs);
   return (
     <>
       <SheetHeader>
@@ -390,7 +378,8 @@ function ConnectionDetail({
             {CAPABILITIES.map((k) => {
               const cap = c.capabilities[k];
               const [label, Icon, color] = CAPABILITY_STATE[cap?.status ?? "unknown"];
-              const run = lastRun(k);
+              const run = lastRead(k);
+              const skipped = skippedLast(k);
               const retry = cap?.status !== "available" ? queuedRetry(k) : undefined;
               return (
                 <li key={k} className="flex items-start gap-2">
@@ -417,9 +406,14 @@ function ConnectionDetail({
                       )}
                     {run && (
                       <p className="text-xs text-muted-foreground">
-                        Last run: {run.status}
+                        Last read: {run.status}
                         {run.count != null && ` · ${run.count} ${CAPABILITY_COUNT_UNIT[k]}`}
                         {run.message && run.message !== cap?.message && ` · ${run.message}`}
+                      </p>
+                    )}
+                    {skipped && (
+                      <p className="text-xs text-muted-foreground">
+                        Not read in the latest run{skipped.message ? ` · ${skipped.message}` : ""}
                       </p>
                     )}
                     {retry && (
