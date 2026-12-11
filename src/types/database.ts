@@ -831,14 +831,14 @@ isOneToOne: false
                   ]
                 },"sync_jobs": {
                   Row: {
-                    "attempts": number,"capability_results": NonNullable<Json>,"claim_generation": number,"client_id": string,"connection_id": string,"created_at": string,"error_summary": string | null,"finished_at": string | null,"follow_up_capabilities": (string)[] | null,"follow_up_check_after": string | null,"follow_up_depth": number,"follow_up_note": string | null,"follow_up_of": string | null,"follow_up_rounds": number,"follow_up_state": string | null,"follow_up_wait_seconds": number | null,"heartbeat_at": string | null,"id": string,"kind": string,"locked_at": string | null,"locked_by": string | null,"max_attempts": number,"organization_id": string,"priority": number,"progress": number,"requested_by": string | null,"retry_capabilities": (string)[] | null,"run_after": string,"stage": string | null,"started_at": string | null,"stats": NonNullable<Json>,"status": string,"trigger": string
+                    "attempts": number,"capability_results": NonNullable<Json>,"claim_generation": number,"client_id": string,"connection_id": string,"created_at": string,"error_summary": string | null,"finish_seq": number | null,"finished_at": string | null,"follow_up_capabilities": (string)[] | null,"follow_up_check_after": string | null,"follow_up_depth": number,"follow_up_note": string | null,"follow_up_of": string | null,"follow_up_rounds": number,"follow_up_state": string | null,"follow_up_wait_seconds": number | null,"heartbeat_at": string | null,"id": string,"kind": string,"locked_at": string | null,"locked_by": string | null,"max_attempts": number,"organization_id": string,"priority": number,"progress": number,"requested_by": string | null,"retry_capabilities": (string)[] | null,"run_after": string,"stage": string | null,"started_at": string | null,"stats": NonNullable<Json>,"status": string,"trigger": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "attempts"?: number,"capability_results"?: NonNullable<Json>,"claim_generation"?: number,"client_id": string,"connection_id": string,"created_at"?: string,"error_summary"?: string | null,"finished_at"?: string | null,"follow_up_capabilities"?: (string)[] | null,"follow_up_check_after"?: string | null,"follow_up_depth"?: number,"follow_up_note"?: string | null,"follow_up_of"?: string | null,"follow_up_rounds"?: number,"follow_up_state"?: string | null,"follow_up_wait_seconds"?: number | null,"heartbeat_at"?: string | null,"id"?: string,"kind": string,"locked_at"?: string | null,"locked_by"?: string | null,"max_attempts"?: number,"organization_id": string,"priority"?: number,"progress"?: number,"requested_by"?: string | null,"retry_capabilities"?: (string)[] | null,"run_after"?: string,"stage"?: string | null,"started_at"?: string | null,"stats"?: NonNullable<Json>,"status"?: string,"trigger": string
+                    "attempts"?: number,"capability_results"?: NonNullable<Json>,"claim_generation"?: number,"client_id": string,"connection_id": string,"created_at"?: string,"error_summary"?: string | null,"finish_seq"?: number | null,"finished_at"?: string | null,"follow_up_capabilities"?: (string)[] | null,"follow_up_check_after"?: string | null,"follow_up_depth"?: number,"follow_up_note"?: string | null,"follow_up_of"?: string | null,"follow_up_rounds"?: number,"follow_up_state"?: string | null,"follow_up_wait_seconds"?: number | null,"heartbeat_at"?: string | null,"id"?: string,"kind": string,"locked_at"?: string | null,"locked_by"?: string | null,"max_attempts"?: number,"organization_id": string,"priority"?: number,"progress"?: number,"requested_by"?: string | null,"retry_capabilities"?: (string)[] | null,"run_after"?: string,"stage"?: string | null,"started_at"?: string | null,"stats"?: NonNullable<Json>,"status"?: string,"trigger": string
                   }
                   Update: {
-                    "attempts"?: number,"capability_results"?: NonNullable<Json>,"claim_generation"?: number,"client_id"?: string,"connection_id"?: string,"created_at"?: string,"error_summary"?: string | null,"finished_at"?: string | null,"follow_up_capabilities"?: (string)[] | null,"follow_up_check_after"?: string | null,"follow_up_depth"?: number,"follow_up_note"?: string | null,"follow_up_of"?: string | null,"follow_up_rounds"?: number,"follow_up_state"?: string | null,"follow_up_wait_seconds"?: number | null,"heartbeat_at"?: string | null,"id"?: string,"kind"?: string,"locked_at"?: string | null,"locked_by"?: string | null,"max_attempts"?: number,"organization_id"?: string,"priority"?: number,"progress"?: number,"requested_by"?: string | null,"retry_capabilities"?: (string)[] | null,"run_after"?: string,"stage"?: string | null,"started_at"?: string | null,"stats"?: NonNullable<Json>,"status"?: string,"trigger"?: string
+                    "attempts"?: number,"capability_results"?: NonNullable<Json>,"claim_generation"?: number,"client_id"?: string,"connection_id"?: string,"created_at"?: string,"error_summary"?: string | null,"finish_seq"?: number | null,"finished_at"?: string | null,"follow_up_capabilities"?: (string)[] | null,"follow_up_check_after"?: string | null,"follow_up_depth"?: number,"follow_up_note"?: string | null,"follow_up_of"?: string | null,"follow_up_rounds"?: number,"follow_up_state"?: string | null,"follow_up_wait_seconds"?: number | null,"heartbeat_at"?: string | null,"id"?: string,"kind"?: string,"locked_at"?: string | null,"locked_by"?: string | null,"max_attempts"?: number,"organization_id"?: string,"priority"?: number,"progress"?: number,"requested_by"?: string | null,"retry_capabilities"?: (string)[] | null,"run_after"?: string,"stage"?: string | null,"started_at"?: string | null,"stats"?: NonNullable<Json>,"status"?: string,"trigger"?: string
                   }
                   Relationships: [
                     {
@@ -933,6 +933,7 @@ isOneToOne: false
 "connection_id": string,
 "created_at": string,
 "error_summary": string | null,
+"finish_seq": number | null,
 "finished_at": string | null,
 "follow_up_capabilities": (string)[] | null,
 "follow_up_check_after": string | null,
@@ -973,6 +974,9 @@ isOneToOne: false
                            },
 "complete_notification_email":
 { Args: { "p_error"?: string,"p_id": string,"p_ok": boolean }; Returns: undefined
+                           },
+"connection_sync_states":
+{ Args: { "p_client"?: string,"p_org": string }; Returns: Json
                            },
 "cost_summary":
 { Args: { "p_client"?: string,"p_environment"?: string,"p_from": string,"p_group": string,"p_org": string,"p_project"?: string,"p_provider"?: string,"p_subscription"?: string,"p_to": string }; Returns: {
@@ -1090,6 +1094,9 @@ isOneToOne: false
 { Args: { "p_deleted": (string)[],"p_job_id": string,"p_missing": (string)[],"p_now": string }; Returns: {
               "changes": number,"deleted": number,"missing": number,"resources": number
             }[]
+                           },
+"sync_retry_superseded":
+{ Args: { "p_job_id": string }; Returns: boolean
                            },
 "sync_stage_reset":
 { Args: { "p_job_id": string }; Returns: undefined

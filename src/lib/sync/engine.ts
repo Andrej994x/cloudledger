@@ -381,12 +381,11 @@ class SyncRun {
       if (isFenceError(e)) throw e;
       return this.fail(describe(e));
     }
-    const caps = KIND_CAPABILITIES[this.job.kind] ?? [];
     // Checked before any Azure request, so a superseded follow-up costs none.
-    if (this.supersededFollowUp(caps)) {
+    if (await this.supersededFollowUp()) {
       await this.log(
         "info",
-        "Nothing to retry: a later synchronization already read these capabilities successfully",
+        "Nothing to retry: a later synchronization already read these capabilities",
         { console: "retry superseded by a later read; nothing to do" },
       );
       return {
@@ -413,6 +412,7 @@ class SyncRun {
     }
     if (this.job.kind === "validate") return this.complete();
 
+    const caps = KIND_CAPABILITIES[this.job.kind] ?? [];
     const stages: [Capability, number, () => Promise<number | void | StageResult>][] = [
       ["inventory", 15, () => this.syncInventory()],
       ["resource_health", 35, () => this.syncHealth()],
@@ -459,24 +459,22 @@ class SyncRun {
   }
 
   /**
-   * A follow-up job (CB-12) whose capabilities were all read successfully after it was queued,
-   * for example by a manual or scheduled full synchronization, has nothing left to do.
+   * Whether this automatic retry (CB-12) has nothing left to do. The database decides, with the
+   * same rule that settles retry obligations: every capability the retry was queued for was
+   * attempted by a later job that has finalized, recording a result or taking the obligation
+   * over. A connection check, a cancelled job or a job still running never counts
+   * (CX-C1-R2-04). If the question cannot be answered, the retry runs.
    */
-  private supersededFollowUp(caps: readonly Capability[]): boolean {
-    if (!this.job.follow_up_of || caps.length === 0) return false;
-    const queuedAt = Date.parse(this.job.created_at);
-    const current = (this.connection.capabilities ?? {}) as Partial<
-      Record<Capability, CapabilityStatus>
-    >;
-    // The capabilities this retry exists for (CX-C1-R-04); older retries: all of its kind.
-    const needed = this.job.retry_capabilities?.length
-      ? caps.filter((c) => this.job.retry_capabilities!.includes(c))
-      : caps;
-    if (needed.length === 0) return false;
-    return needed.every((cap) => {
-      const c = current[cap];
-      return c?.status === "available" && !!c.checkedAt && Date.parse(c.checkedAt) > queuedAt;
-    });
+  private async supersededFollowUp(): Promise<boolean> {
+    if (this.job.trigger !== "retry" || !this.job.follow_up_of) return false;
+    const { data, error } = await this.db.rpc("sync_retry_superseded", { p_job_id: this.job.id });
+    if (error) {
+      await this.log("warn", "Could not check whether this retry is still needed; running it", {
+        console: "retry: supersession check failed; running it",
+      });
+      return false;
+    }
+    return data === true;
   }
 
   private async stage(cap: Capability, fn: () => Promise<number | void | StageResult>) {

@@ -269,9 +269,10 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
 
   const now = new Date();
   // Capabilities that failed for a temporary reason (throttling, timeouts) get a narrower,
-  // delayed follow-up job instead of waiting for the next scheduled run (CB-12). The intent is
-  // written in the same fenced update as the result, so it cannot be lost if this worker stops
-  // before the follow-up is queued (CX-C1-04).
+  // delayed follow-up job instead of waiting for the next scheduled run (CB-12). The obligation
+  // is written in the same fenced update as the result, so it cannot be lost if this worker stops
+  // before the follow-up is queued (CX-C1-04), and a job that took over another job's obligation
+  // holds it durably from the moment its result counts (CX-C1-R2-01).
   const followUp = !retry && outcome.followUp?.capabilities.length ? outcome.followUp : null;
   const update = retry
     ? {
@@ -285,8 +286,9 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
         stage: "retry scheduled",
       }
     : {
+        // finished_at and finish_seq are set by the database as the job becomes final, so
+        // lifecycle comparisons use one clock (sync_jobs_finalized trigger).
         status: outcome.status,
-        finished_at: now.toISOString(),
         progress: 100,
         stage: "finished",
         locked_by: null,
