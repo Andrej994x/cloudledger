@@ -190,11 +190,28 @@ sequenceDiagram
 - **Worker console log (C1, CX-C1-R-03):** the sync engine forwards only lines built from fixed
   words, capability names, statuses, error classes and engine-made times; resource,
   subscription and tenant names and all message text stay in the tenant's job events (RLS).
-- **CI failure artifact (C1, CX-C1-R-02):** `scripts/ci/service-log-digest.mjs` copies no log
-  text. Each error, warning or HTTP 5xx event of the CI stack's Auth, database and REST
-  services is rebuilt from allowlisted fields (time, level, status, method, path shape from
-  known API words and table or function names, SQLSTATE, a fixed message class, request id);
-  kept 3 days.
+- **CI failure artifact (C1, CX-C1-R-02, CX-C1-R2-02):** `scripts/ci/service-log-digest.mjs`
+  copies nothing from the log, neither text nor values that merely have the right format.
+  Each error, warning or HTTP 5xx event of the CI stack's Auth, database and REST services is
+  rebuilt from values chosen from finite lists approved in the script: level, a standard HTTP
+  status, method, a path made of API words and the migrations' table, view and function names
+  (other segments become `:uuid`, `:n` or `:x`), a known SQLSTATE (else `other`) and a fixed
+  message class (else `other`), plus Docker's own timestamp to the second when it lies within
+  an hour of the digest. Request ids and every other identifier are dropped. The residual
+  information is which approved values occurred, when, and how many lines were kept and
+  dropped. Kept 3 days.
+- **Integration-test isolation (C1-17, CX-C1-R2-05):** integration tests run only against a
+  database labelled disposable with the random token the test run holds
+  (`tests/integration/disposable-guard.ts`); the label is written only by
+  `scripts/test-stack.mjs` on its own stack and by CI on its ephemeral stack, and the REST API
+  must belong to that database. `scripts/test-stack.mjs` refuses the repository, any folder
+  containing it or inside it (except `.test-stack`), links to them, a non-empty folder it did
+  not create (ownership marker), the developer stack's project id and a running stack on other
+  ports, before it copies, resets or labels anything.
+- **Synchronization state (C1, CX-C1-R2-03):** `connection_sync_states` runs with the caller's
+  rights (row-level security) and is not callable anonymously; `sync_retry_superseded` and the
+  obligation helpers are for the worker only; `finish_seq` is numbered per organization, so it
+  reveals nothing about other tenants' activity.
 - **Session refresh (O-02):** the proxy copies rotated session cookies and Supabase's cache
   headers onto every response it builds itself, including redirects.
 - **Revocation:** _Revoke credential_ deletes the ciphertext and disables the connection;
@@ -354,7 +371,8 @@ Fixes made during the V1.0 work and covered by regression tests:
 - Invitation token hashes were selectable by administrators → column-level grants
   (`20261204000500_invitation_token_privacy.sql`).
 - Integration tests could, in principle, run against a hosted project → the helpers now refuse
-  non-local Supabase URLs.
+  non-local Supabase URLs. They also ran against the developer database by default (C1-17) →
+  they now require a database labelled disposable with the run's token (CX-C1-R2-05).
 - Changing monitored subscriptions was not audited → a database trigger records
   `connection.subscriptions_selected` for every member change
   (`20261204000800_subscription_selection_audit.sql`, `tests/integration/connections.test.ts`).

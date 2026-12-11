@@ -36,5 +36,6 @@ Ground rules that every change must respect:
 
 Commands: `pnpm check` (format, lint, types, unit tests), `pnpm test:integration:isolated`
 (integration tests on a separate disposable stack, `pnpm test:stack up` first; plain
-`pnpm test:integration` refuses a database not declared disposable), `pnpm test:e2e`,
+`pnpm test:integration` refuses any database not labelled disposable with the run's token),
+`pnpm test:e2e`,
 `pnpm build`.

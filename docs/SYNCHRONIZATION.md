@@ -68,20 +68,26 @@ stateDiagram-v2
 - **Capability follow-up (C1, CB-12).** When a finished `partial` or `failed` job has
   capabilities that failed, or are incomplete, for a **temporary** reason (HTTP 429, 529,
   408, 5xx or no response, after the transport's own retries), the worker records the
-  **intent** (`follow_up_capabilities`, `follow_up_wait_seconds` = the longest wait Azure
+  **obligation** (`follow_up_capabilities`, `follow_up_wait_seconds` = the longest wait Azure
   asked for, `follow_up_state = 'pending'`) in the same fenced update that records the
   result, then calls `schedule_sync_follow_up(job)`. If the worker stops in between or the
   call fails, worker maintenance (`schedule_pending_sync_follow_ups`) acts on the pending
-  intent later. The intent is settled by **what happened to each capability**, never by the
-  mere existence of a job (CX-C1-R-01):
-  - **covered**: a synchronization read the capability after the job finished (its
-    `checkedAt`; a connection check is not a read). Any further retry belongs to that read's
-    own job, which records its own intent if it failed again;
-  - **waiting**: not read yet, but a queued or running job that reads it exists (a narrower
-    job of its kind or a full sync). The intent stays `scheduled` and worker maintenance
-    re-checks it once that job can have run (`follow_up_check_after`). If that job fails
-    before reaching the capability, is cancelled or skips it, the capability is uncovered
-    again;
+  obligation later. An obligation is settled by **later finalized jobs only**, never by the
+  mere existence of a job (CX-C1-R-01) and never by anything a job publishes while it still
+  runs (CX-C1-R2-01). One database rule (`private.sync_capability_discharged`) decides, for
+  the scheduler and for the engine alike:
+  - **covered**: a job of the connection that **started after the obligated job finished**
+    has reached a final state (`succeeded`, `partial` or `failed`) and, in that final update,
+    either recorded a result for the capability other than `skipped`, or took the obligation
+    over (the capability is in its own `follow_up_capabilities`, because it failed for a
+    temporary reason again). A connection check, a cancelled job, a retry that stopped as
+    superseded and a job recovered after its worker stopped record no result and settle
+    nothing. The capability status on the connection (written while a job runs) is not used;
+  - **waiting**: not settled yet, but a queued or running job will attempt it (a narrower job
+    of its kind or a full sync; an automatic retry only for its `retry_capabilities`). The
+    obligation stays `scheduled` and worker maintenance re-checks it once that job can have
+    run and finalized (`follow_up_check_after`). If that job never records a result for it,
+    the capability is uncovered again;
   - **uncovered**: neither read nor waited for. One narrower job per affected kind (`costs`,
     `metrics`, `activity`, `security` or `inventory`) is queued with `trigger = 'retry'`,
     `follow_up_of`, `follow_up_depth` and `retry_capabilities` (the capabilities it exists
@@ -105,9 +111,19 @@ stateDiagram-v2
   Maintenance evaluates at most 100 due intents per run, oldest first; one that cannot be
   evaluated is postponed by an hour without stopping the others. The connection details show
   "Automatic retry queued, not before …" only next to the capabilities in the queued retry's
-  `retry_capabilities`, only while it is queued; no error message promises a retry. A retry
-  whose capabilities were all read successfully after it was queued (for example by a manual
-  sync) finishes at once without any Azure request.
+  `retry_capabilities`, only while it is queued; no error message promises a retry. Before any
+  Azure request, an automatic retry asks the database (`sync_retry_superseded`, the same rule)
+  whether every capability it was queued for has been settled by a later finalized job since
+  it was queued (and since any still-open obligation that needs it finished); only then it
+  finishes at once without any Azure request. A connection check never supersedes a retry
+  (CX-C1-R2-04). If the question cannot be answered, the retry runs.
+
+- **One clock (C1, CX-C1-R2-01).** Every lifecycle comparison uses database time: a job's
+  `started_at` comes from `claim_sync_job`, and its `finished_at` and `finish_seq` (the
+  organization's finish order) are set by the trigger `sync_jobs_finalized` when the job
+  reaches a final state, whatever time a worker reports. Worker clocks only affect timing (a
+  job's own attempt back-off, Azure's wait recorded on a capability), never which obligation
+  is settled.
 
 - **Azure's wait across jobs (C1, CX-C1-05).** A temporary failure that came with a
   `Retry-After` records `waitUntil` on the capability. Until then **no job reads that
@@ -322,13 +338,19 @@ after a temporary failure with a provider wait, `waitUntil`. The connections pag
 last finished job's time, kind and outcome together, each capability's last read from the
 last job that actually read it (a run that skipped it during Azure's wait is shown as "Not
 read in the latest run", never as its last read), and a queued automatic retry only next to
-the capabilities it was queued for (C1-11, CX-C1-06, CX-C1-R-04). The page lists the newest
-200 jobs plus every queued or running job and the 50 most recently finished, whatever their
-age, and polls every 5 seconds while a job is queued or running and every minute otherwise.
-It refreshes the connection, its capabilities and the workspace data when a polled job is
-seen going from queued or running to a final state, or a job not seen before appears that
-finished no earlier than the latest finish seen (C1, CB-13, CX-C1-10, CX-C1-R-04), and
-labels each capability's count (Activity Log: individual events, not grouped operations).
+the capabilities it was queued for (C1-11, CX-C1-06, CX-C1-R-04). All of this comes from
+`connection_sync_states(organization, client)`, computed **per connection** in the database
+with the caller's row-level security and no global row limits: every queued or running job
+(at most one per kind), the last finished job, the last job with security posture totals, and
+per capability its last read, whether the latest job that held it skipped it, and the retry
+queued for it (CX-C1-R2-03). The dashboard's connection card, the action center's sync items
+and the posture view use the same state, never a capped list of the newest jobs. The page
+polls it every 5 seconds while a job is queued or running and every minute otherwise, and
+refreshes the connection, its capabilities and the workspace data when its `cursor` (the
+organization's finish order, advanced by every job that reaches a final state) changes or an
+active job is no longer active, however many jobs finished between two looks (C1, CB-13,
+CX-C1-10, CX-C1-R2-03). The history table below it shows the newest 200 jobs for reading only.
+It labels each capability's count (Activity Log: individual events, not grouped operations).
 **Pagination** (`ArmTransport.pages`) ends normally only when Azure returns no `nextLink`; a
 repeated link, a malformed page or the page bound raises `IncompleteResultError` (F-150,
 F-256). An incomplete subscription list fails discovery rather than silently skipping

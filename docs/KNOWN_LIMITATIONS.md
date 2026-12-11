@@ -38,9 +38,13 @@ do yet, so nothing is mistaken for a feature.
   for the next scheduled full sync. While Azure's wait lasts, a capability is not read by any
   job, a manual sync included. Intents are acted on and re-checked by worker maintenance
   (every 5 minutes, at most 100 per run), so follow-ups exist only while a worker runs.
-- Whether a capability was read after a job is judged by its `checkedAt` against the job's
-  `finished_at`, times written by possibly different worker hosts: their clocks must agree
-  (`pnpm check-clock`) within seconds.
+- Retry obligations are settled by database time and finalized job results only. Worker
+  clocks still set a job's own attempt back-off and the end of Azure's wait recorded on a
+  capability; a worker whose clock is far off (`pnpm check-clock`) can read a capability a
+  little early or late, but never settles or loses an obligation.
+- A job whose worker stops is retried by stale-job recovery up to `max_attempts`; what it had
+  observed before stopping is not an obligation. Obligations it had taken over from earlier
+  jobs stay open and are acted on again.
 - Metric resources that stay throttled are retried first but take at most half of a run's
   200 reads; with many such resources, each is retried less often than every run.
 - Azure's per-metric `errorCode` is reduced to "Azure reported an error" (`ProviderError`):

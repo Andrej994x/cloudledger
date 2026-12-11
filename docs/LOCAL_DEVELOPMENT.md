@@ -91,7 +91,7 @@ synthetic and are never queued. See [SYNCHRONIZATION.md](./SYNCHRONIZATION.md) a
 | Command                           | Purpose                                                                                                            |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `pnpm check`                      | Format check, lint, typecheck, unit and component tests                                                            |
-| `pnpm test:integration`           | Database, RLS and sync-engine tests against the local stack                                                        |
+| `pnpm test:integration:isolated`  | Database, RLS and sync-engine tests on a separate disposable stack (`pnpm test:stack up` first)                    |
 | `pnpm build` then `pnpm test:e2e` | Production build and Playwright end-to-end tests                                                                   |
 | `pnpm screenshots`                | Regenerates `public/screenshots` from the public demo (after a build)                                              |
 | `pnpm db:reset`                   | Recreates the **local** database from migrations                                                                   |
