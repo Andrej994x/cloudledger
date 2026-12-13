@@ -147,12 +147,15 @@ describe("B4: security evidence through the worker", () => {
       .eq("name", "vm-bare")
       .single();
     expect(backup.resource_id).toBe(bare!.id);
-    // Every evidence read was a configuration GET of an inventoried resource.
+    // Every evidence read was a configuration GET of an inventoried resource, including each
+    // VM's own document for its network interfaces (CX-R2-01; these VMs list none).
     expect(c.reader.configCalls.sort()).toEqual(
       [
         `${server.id}/firewallRules`,
         `${server.id}/auditingSettings/default`,
         `${app.id}/config/web`,
+        bareVm.id,
+        protectedVm.id,
       ]
         .map((x) => x.toLowerCase())
         .sort(),
