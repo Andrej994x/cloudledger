@@ -24,7 +24,7 @@ classes are defined in the [integrity contract](./DATA_INTEGRITY_CONTRACT.md) (I
 | P-04 | ARM resource groups and `…/resources` listings                                             | 2021-04-01         | Reader                                                                   | Inventory (deletion confirmation only)          |
 | P-05 | Resource Graph `healthresources` (`microsoft.resourcehealth/availabilitystatuses`)         | 2022-10-01         | Reader                                                                   | Resource Health                                 |
 | P-06 | Resource Graph `servicehealthresources` (`Microsoft.ResourceHealth/events`)                | 2022-10-01         | Reader                                                                   | Service Health                                  |
-| P-07 | Resource Graph `securityresources` (`microsoft.security/assessments`, status Unhealthy)    | 2022-10-01         | Reader                                                                   | Defender                                        |
+| P-07 | Resource Graph `securityresources` (`microsoft.security/assessments`, Unhealthy; Healthy)  | 2022-10-01         | Reader                                                                   | Defender                                        |
 | P-08 | Resource Graph `advisorresources` (`microsoft.advisor/recommendations`)                    | 2022-10-01         | Reader                                                                   | Advisor                                         |
 | P-09 | Resource Graph `recoveryservicesresources` (Azure VM protected items)                      | 2022-10-01         | Reader                                                                   | Security evidence (`vm.no_backup`)              |
 | P-10 | Cost Management Query (POST), two queries per subscription                                 | 2023-11-01         | Reader or Cost Management Reader (Reader sufficiency not live-validated) | Costs                                           |
@@ -51,7 +51,7 @@ on it without documentation, and it stays NOT VERIFIED until EV-P or EV-R eviden
 | P-04 | `ResourceGroupNotFound`; listing                                                                                                                                       | —                                                                                                       | ARM unreachable or 403 → partial, no deletion                                                                                        | EV-S                            | Not recorded  |
 | P-05 | Covers virtual machines; "Unknown" after about 10 minutes without a signal                                                                                             | —                                                                                                       | No signal → "unknown", never "healthy"                                                                                               | EV-S, EV-N                      | 2026-12-11    |
 | P-06 | Event types and states; emerging issues are not in Resource Graph                                                                                                      | —                                                                                                       | Unreadable start time → partial; resolve only from a complete result                                                                 | EV-S                            | 2026-12-11    |
-| P-07 | Reader may view recommendations                                                                                                                                        | `status.code` values and freshness: **NOT VERIFIED**                                                    | Resolve by absence only from a complete result                                                                                       | EV-S, EV-N                      | 2026-12-11    |
+| P-07 | Reader may view recommendations                                                                                                                                        | Status codes documented (2026-12-13); freshness: **NOT VERIFIED**                                       | Resolve only on Healthy or confirmed deletion (F-12)                                                                                 | EV-S, EV-N                      | 2026-12-11    |
 | P-08 | Statuses New, InProgress, Completed, Postponed, Dismissed; Resource Graph availability                                                                                 | Why one portal item was not returned (CB-16)                                                            | Inactive states honoured                                                                                                             | EV-S, EV-N                      | 2026-12-11    |
 | P-09 | Backup item shape (Microsoft sample)                                                                                                                                   | —                                                                                                       | Incomplete → `vm.no_backup` unknown                                                                                                  | EV-S                            | 2026-12-07    |
 | P-10 | HTTP 204; `nextLink`; at most two group-bys; 429 with retry-after; latency 8–24 hours (EA/MCA) and up to 72 hours (pay-as-you-go); rerating until day 5 or the invoice | 204 meaning per endpoint; precision (sources say 8 or 15 decimals); quota header values                 | 204 → "unknown: no content returned"; a failed read keeps existing data; page cap 200                                                | EV-S, EV-N                      | 2026-12-11    |
@@ -71,7 +71,7 @@ Dates for P-09, P-13 and P-14 are the security rule catalog's verification date
 | ------------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | P-03, P-04         | Every module; changes; governance; map; finding resolution                          | Resource Graph can lag ARM and silently omits what the caller may not read            |
 | P-05, P-06         | Monitoring, Action Center, resource-health notifications                            | Resource Health documented for VMs only; emerging Service Health issues not available |
-| P-07               | Security, Action Center, security notifications                                     | Status codes not verified; Defender alerts and Secure Score not read                  |
+| P-07               | Security, Action Center, security notifications                                     | Defender alerts and Secure Score not read; absence never resolves                     |
 | P-08               | Recommendations, Action Center, savings                                             | One known count difference (CB-16)                                                    |
 | P-09, P-13 to P-15 | Security rules (evidence is evaluated, not stored)                                  | At most 600 evidence reads per run; a skipped read gives unknown                      |
 | P-10               | Costs, budgets, forecasts, anomalies, savings, reports, governance, notifications   | Provider latency and rerating; storage precision `numeric(18,6)`                      |
@@ -98,8 +98,27 @@ Dates for P-09, P-13 and P-14 are the security rule catalog's verification date
 | Security rules       | Per rule, in [SECURITY_RULES.md](./SECURITY_RULES.md) (generated from the rule definitions)                                                                                                                                                                                                                                                                                   |
 | Recommendation basis | Per rule, in `src/lib/domain/recommendation-basis.ts`                                                                                                                                                                                                                                                                                                                         |
 
-P-01, P-02 and P-04 have no reference recorded yet. Adding them is part of the next quarterly
-review.
+P-01, P-02 and P-04 have no reference recorded in the table yet. Adding them is part of the
+next quarterly review.
+
+**R1 references (C1, 2026-12-13).** Read for the C1 remediation round R1 (CBD-22):
+
+- [Assessments – List](https://learn.microsoft.com/en-us/rest/api/defenderforcloud/assessments/list)
+  (P-07): `AssessmentStatusCode` is Healthy, Unhealthy or NotApplicable; NotApplicable is
+  documented as an assessment that did not happen. Only Healthy resolves a finding.
+- [Subscriptions – List](https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/list)
+  (P-02): `SubscriptionState` is Enabled, Warned, PastDue, Disabled or Deleted. The page does
+  not state why a subscription stops being listed, so CloudLedger names no cause for it.
+- [Resource Graph overview](https://learn.microsoft.com/en-us/azure/governance/resource-graph/overview)
+  (P-03, P-07, P-08): results are limited to what the caller may read, without an indication
+  that they may be partial, and are indexed with a short latency. Absence from a result is
+  therefore not evidence of deletion or resolution.
+- [Advisor overview](https://learn.microsoft.com/en-us/azure/advisor/advisor-overview) (P-08):
+  Advisor can take up to a day to recognize an action; the page does not state what happens to
+  a recommendation once its issue is fixed. Advisor absence never retires a recommendation.
+- [Reactivate a disabled subscription](https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/subscription-disabled)
+  (P-02): the page does not describe read access to a Disabled subscription. CloudLedger does
+  not read one and keeps its stored data (C1-14); live behaviour is a C1-B.1 question.
 
 ## 5. Documentation and rule lifecycle
 

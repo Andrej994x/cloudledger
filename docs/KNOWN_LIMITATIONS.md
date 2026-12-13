@@ -54,6 +54,21 @@ do yet, so nothing is mistaken for a feature.
   the exact Azure code is not kept, so it is not shown for diagnosis.
 - Defender for Cloud and Advisor data appear only when the tenant produces them (for example,
   Defender plans enabled).
+- **Absence is never evidence (F-12, CBD-22).** Azure Resource Graph returns only what the
+  connection may read, without marking a result as partial. A Defender finding therefore
+  resolves only when Defender reports the same assessment Healthy or Azure Resource Manager
+  confirms the resource's deletion; NotApplicable does not resolve it. A finding or Advisor
+  recommendation that is no longer returned is kept and marked "not returned since"; Advisor
+  absence never retires a recommendation, so a fixed Advisor item stays until it is dismissed.
+  Subscription-level resources and child resources whose parent is still listed are never
+  deleted on absence; they stay marked "not returned by Azure".
+- **Selected subscriptions that are not read (C1-14).** A selected subscription that Azure
+  reports Disabled, or no longer lists, is not read; its stored data is kept unchanged, and
+  every capability of that synchronization is partial, so its freshness does not advance.
+- **Freshness (C1-13, C1-16).** Freshness is evaluated per capability at read time against the
+  organization's `stale_after_hours`, from the last complete result. A capability that never
+  completed is "not yet collected". The C1 surfaces are the connections pages, the dashboard
+  connection tile and the Action Center; other pages adopt it in their own phases.
 - Resource relationships are derived from configuration (verified) and naming/placement
   (inferred, labelled); network flow data is not used.
 
