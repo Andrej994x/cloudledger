@@ -26,7 +26,9 @@ function fakeDb(claim: { data: unknown; error: { code?: string } | null }) {
   const db = {
     rpc: vi.fn(async (name: string, args: unknown) => {
       calls.push([name, args]);
-      return name === "claim_notification_emails" ? claim : { data: null, error: null };
+      return name === "claim_notification_emails" || name === "claim_notification_emails_scoped"
+        ? claim
+        : { data: null, error: null };
     }),
   };
   return { db: db as never, calls };
@@ -103,5 +105,26 @@ describe("notification email delivery (G-03)", () => {
       error: "42501",
     });
     expect(sent).toEqual([]);
+  });
+
+  it("in the development-only scoped worker, claims only the scoped connection's emails (C1)", async () => {
+    const { db, calls } = fakeDb({ data: [row()], error: null });
+    const { transport, sent } = recording();
+    await deliverNotificationEmails(db, transport, {
+      appUrl: "http://localhost:3000",
+      scopeConnectionId: "c0ffee00-0000-4000-8000-000000000001",
+    });
+    expect(calls[0]).toEqual([
+      "claim_notification_emails_scoped",
+      { p_connection_id: "c0ffee00-0000-4000-8000-000000000001", p_limit: 25 },
+    ]);
+    expect(calls.map((c) => c[0])).not.toContain("claim_notification_emails");
+    expect(sent).toHaveLength(1);
+  });
+
+  it("without a scope, claims from the whole outbox exactly as before", async () => {
+    const { db, calls } = fakeDb({ data: [], error: null });
+    await deliverNotificationEmails(db, recording().transport, { appUrl: "http://x" });
+    expect(calls).toEqual([["claim_notification_emails", { p_limit: 25 }]]);
   });
 });

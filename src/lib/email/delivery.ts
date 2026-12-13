@@ -24,9 +24,21 @@ export interface DeliveryResult {
 export async function deliverNotificationEmails(
   db: Db,
   transport: EmailTransport,
-  opts: { appUrl: string; limit?: number },
+  opts: {
+    appUrl: string;
+    limit?: number;
+    /** Development-only scoped worker: deliver only this connection's organization's emails. */
+    scopeConnectionId?: string;
+  },
 ): Promise<DeliveryResult> {
-  const claimed = await db.rpc("claim_notification_emails", { p_limit: opts.limit ?? 25 });
+  const limit = opts.limit ?? 25;
+  const claimed =
+    opts.scopeConnectionId === undefined
+      ? await db.rpc("claim_notification_emails", { p_limit: limit })
+      : await db.rpc("claim_notification_emails_scoped", {
+          p_connection_id: opts.scopeConnectionId,
+          p_limit: limit,
+        });
   if (claimed.error) return { sent: 0, failed: 0, error: claimed.error.code ?? "unknown" };
   let sent = 0;
   let failed = 0;

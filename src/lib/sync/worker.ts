@@ -86,6 +86,11 @@ export interface WorkerOptions {
   readerFactory?: ReaderFactory;
   heartbeatMs?: number;
   log?: (message: string) => void;
+  /**
+   * Development-only scoped mode (`./scoped-worker`): claim only this connection's jobs.
+   * Absent in normal operation, where any queued job may be claimed.
+   */
+  scopeConnectionId?: string;
 }
 
 export interface JobRunResult {
@@ -180,10 +185,18 @@ function startHeartbeat(
 export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult | null> {
   const { db, workerId } = opts;
   const log = opts.log ?? (() => {});
-  const { data, error } = await db.rpc("claim_sync_job", { p_worker: workerId });
+  const scope = opts.scopeConnectionId;
+  const { data, error } =
+    scope === undefined
+      ? await db.rpc("claim_sync_job", { p_worker: workerId })
+      : await db.rpc("claim_sync_job_scoped", { p_worker: workerId, p_connection_id: scope });
   if (error) throw new WorkerDbError(`Claiming a job failed (database error ${safeDbCode(error)})`);
   const job = (data ?? [])[0] as Job | undefined;
   if (!job) return null;
+  // The database already filters by the scope; a job of another connection here would be a
+  // defect, so it is neither run nor finished (stale recovery returns it to the queue).
+  if (scope !== undefined && job.connection_id !== scope)
+    throw new WorkerDbError(`job ${job.id}: claimed outside the worker's scope; not run`);
 
   const fence = new AbortController();
   const jobDb = opts.leaseClient(`${job.id}:${job.claim_generation}`, fencedFetch(fence));

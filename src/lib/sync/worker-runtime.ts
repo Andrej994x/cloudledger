@@ -49,22 +49,124 @@ export function workerRuntimeConfig(
   };
 }
 
-/** Parses `--once` and `--max-seconds N` (or `--max-seconds=N`). */
-export function parseWorkerArgs(argv: readonly string[]): {
+export interface WorkerArgs {
   once: boolean;
   maxSeconds: number | null;
-} {
+  /** Development-only scoped mode: the one connection this worker may work on. */
+  scopeConnectionId: string | null;
+  /** Scoped mode only: check the configuration and the scope, report, and exit. */
+  preflight: boolean;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Parses `--once`, `--max-seconds N` (or `--max-seconds=N`), and the development-only
+ * `--scope-connection <uuid>` (or `=<uuid>`) and `--preflight`. Anything else is refused: a
+ * mistyped scope flag must stop the worker, never start it unscoped.
+ */
+export function parseWorkerArgs(argv: readonly string[]): WorkerArgs {
   let maxSeconds: number | null = null;
-  argv.forEach((arg, i) => {
-    let value: string | undefined;
-    if (arg.startsWith("--max-seconds=")) value = arg.slice("--max-seconds=".length);
-    else if (arg === "--max-seconds") value = argv[i + 1] ?? "";
-    else return;
-    const n = value.trim() === "" ? NaN : Number(value);
-    if (!Number.isInteger(n) || n < 1) throw new Error("--max-seconds must be a positive integer");
-    maxSeconds = n;
-  });
-  return { once: argv.includes("--once"), maxSeconds };
+  let scopeConnectionId: string | null = null;
+  let once = false;
+  let preflight = false;
+  let scopeSeen = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "--") continue;
+    if (arg === "--once") {
+      once = true;
+      continue;
+    }
+    if (arg === "--preflight") {
+      preflight = true;
+      continue;
+    }
+    let flag: "max" | "scope";
+    let value: string;
+    if (arg.startsWith("--max-seconds=")) {
+      flag = "max";
+      value = arg.slice("--max-seconds=".length);
+    } else if (arg === "--max-seconds") {
+      flag = "max";
+      value = argv[++i] ?? "";
+    } else if (arg.startsWith("--scope-connection=")) {
+      flag = "scope";
+      value = arg.slice("--scope-connection=".length);
+    } else if (arg === "--scope-connection") {
+      flag = "scope";
+      value = argv[++i] ?? "";
+    } else {
+      throw new Error(`Unknown worker argument "${arg.slice(0, 40)}"`);
+    }
+    if (flag === "max") {
+      const n = value.trim() === "" ? NaN : Number(value);
+      if (!Number.isInteger(n) || n < 1)
+        throw new Error("--max-seconds must be a positive integer");
+      maxSeconds = n;
+      continue;
+    }
+    if (scopeSeen) throw new Error("--scope-connection may be given only once");
+    scopeSeen = true;
+    if (!UUID.test(value.trim()))
+      throw new Error("--scope-connection must be the connection's id (a UUID)");
+    scopeConnectionId = value.trim().toLowerCase();
+  }
+  if (preflight && scopeConnectionId === null)
+    throw new Error("--preflight is only available with --scope-connection");
+  return { once, maxSeconds, scopeConnectionId, preflight };
+}
+
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+function loopbackHost(value: string | undefined, name: string): string {
+  let url: URL;
+  try {
+    url = new URL(value ?? "");
+  } catch {
+    throw new Error(`${name} must be set to a local URL in scoped mode`);
+  }
+  if (!["http:", "https:"].includes(url.protocol) || !LOOPBACK.has(url.hostname))
+    throw new Error(
+      `${name} must point at this machine (127.0.0.1, localhost or [::1]) in scoped mode`,
+    );
+  return url.host;
+}
+
+export interface ScopedWorkerEnvironment {
+  /** Host and port of the local Supabase API. */
+  supabase: string;
+  /** Email transport, and the local Mailpit host when that transport is used. */
+  email: { transport: "file" | "console" | "mailpit" | "none"; mailpit: string | null };
+}
+
+/**
+ * The development-only scoped mode refuses to start anywhere but a developer machine: not with
+ * NODE_ENV=production, not against a Supabase API or application URL that is not local, and not
+ * with an email transport that could deliver beyond this machine. Every transport bundled today
+ * is local (docs/EMAIL.md); an unknown one, such as a production provider added later, is
+ * refused rather than trusted.
+ */
+export function scopedWorkerEnvironment(
+  env: Record<string, string | undefined> = process.env,
+): ScopedWorkerEnvironment {
+  if (env.NODE_ENV === "production")
+    throw new Error("Scoped mode is development-only and refuses to run with NODE_ENV=production");
+  const supabase = loopbackHost(env.NEXT_PUBLIC_SUPABASE_URL, "NEXT_PUBLIC_SUPABASE_URL");
+  if (env.NEXT_PUBLIC_APP_URL) loopbackHost(env.NEXT_PUBLIC_APP_URL, "NEXT_PUBLIC_APP_URL");
+  const transport = env.EMAIL_TRANSPORT || "console";
+  if (!["file", "console", "mailpit", "none"].includes(transport))
+    throw new Error(
+      "Scoped mode allows only the local email transports (file, console, mailpit, none)",
+    );
+  const mailpit =
+    transport === "mailpit"
+      ? loopbackHost(env.MAILPIT_URL || "http://127.0.0.1:54324", "MAILPIT_URL")
+      : null;
+  return {
+    supabase,
+    email: { transport: transport as ScopedWorkerEnvironment["email"]["transport"], mailpit },
+  };
 }
 
 export type HealthReason =

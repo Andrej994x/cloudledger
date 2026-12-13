@@ -924,8 +924,56 @@ isOneToOne: false
               "attempts": number,"body": string,"category": string,"id": string,"link_path": string,"organization_name": string,"recipient": string,"severity": string,"title": string
             }[]
                            },
+"claim_notification_emails_scoped":
+{ Args: { "p_connection_id": string,"p_limit"?: number }; Returns: {
+              "attempts": number,"body": string,"category": string,"id": string,"link_path": string,"organization_name": string,"recipient": string,"severity": string,"title": string
+            }[]
+                           },
 "claim_sync_job":
 { Args: { "p_worker": string }; Returns: {
+              "attempts": number,
+"capability_results": NonNullable<Json>,
+"claim_generation": number,
+"client_id": string,
+"connection_id": string,
+"created_at": string,
+"error_summary": string | null,
+"finish_seq": number | null,
+"finished_at": string | null,
+"follow_up_capabilities": (string)[] | null,
+"follow_up_check_after": string | null,
+"follow_up_depth": number,
+"follow_up_note": string | null,
+"follow_up_of": string | null,
+"follow_up_rounds": number,
+"follow_up_state": string | null,
+"follow_up_wait_seconds": number | null,
+"heartbeat_at": string | null,
+"id": string,
+"kind": string,
+"locked_at": string | null,
+"locked_by": string | null,
+"max_attempts": number,
+"organization_id": string,
+"priority": number,
+"progress": number,
+"requested_by": string | null,
+"retry_capabilities": (string)[] | null,
+"run_after": string,
+"stage": string | null,
+"started_at": string | null,
+"stats": NonNullable<Json>,
+"status": string,
+"trigger": string
+            }[]
+                          SetofOptions: {
+        from: "*"
+        to: "sync_jobs"
+        isOneToOne: false
+        isSetofReturn: true
+      } },
+"claim_sync_job_scoped":
+{ Args: { "p_connection_id": string,"p_worker": string }; Returns: {
               "attempts": number,
 "capability_results": NonNullable<Json>,
 "claim_generation": number,
@@ -1047,6 +1095,9 @@ isOneToOne: false
 "recover_stale_sync_jobs":
 { Args: { "p_stale_seconds"?: number }; Returns: number
                            },
+"recover_stale_sync_jobs_scoped":
+{ Args: { "p_connection_id": string,"p_stale_seconds"?: number }; Returns: number
+                           },
 "replace_connection_credential":
 { Args: { "p_auth_tag": string,"p_ciphertext": string,"p_connection_id": string,"p_expires_at"?: string,"p_iv": string,"p_key_version": number }; Returns: undefined
                            },
@@ -1077,6 +1128,9 @@ isOneToOne: false
                            },
 "schedule_pending_sync_follow_ups":
 { Args: { "p_limit"?: number }; Returns: number
+                           },
+"schedule_pending_sync_follow_ups_scoped":
+{ Args: { "p_connection_id": string,"p_limit"?: number }; Returns: number
                            },
 "schedule_sync_follow_up":
 { Args: { "p_job_id": string }; Returns: number
