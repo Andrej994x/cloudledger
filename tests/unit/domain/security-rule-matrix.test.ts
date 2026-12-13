@@ -1137,6 +1137,112 @@ describe("VM public IP evidence (F-101)", () => {
     expect(outcome(vm([{ id: nicId }]), [nic([config({ publicIPAddress: { name: "x" } })])])).toBe(
       "unknown",
     ));
+  // CX-R1-02: a proven association is never downgraded to unknown by other unreadable evidence,
+  // whatever order the documents come in.
+  describe("proven association wins over unreadable evidence (CX-R1-02)", () => {
+    const bound = (name = "pip-bound") =>
+      returnedPip(name, { ipConfiguration: { id: `${nicId}/ipConfigurations/ipconfig1` } });
+    const malformedBinding = returnedPip("pip-odd", { ipConfiguration: { name: "x" } });
+    it("NIC-side association with a malformed public IP binding fails", () => {
+      for (const order of [
+        [nic([config({ publicIPAddress: { id: `${pipId}-bound` } })]), malformedBinding],
+        [malformedBinding, nic([config({ publicIPAddress: { id: `${pipId}-bound` } })])],
+      ])
+        expect(outcome(vm([{ id: nicId }]), order)).toBe("fail");
+    });
+    it("IP-side association with a malformed binding on another IP fails, in either order", () => {
+      expect(outcome(vm([{ id: nicId }]), [nic([config({})]), bound(), malformedBinding])).toBe(
+        "fail",
+      );
+      expect(outcome(vm([{ id: nicId }]), [nic([config({})]), malformedBinding, bound()])).toBe(
+        "fail",
+      );
+    });
+    it("an association on one NIC fails although another NIC is missing or unreadable", () => {
+      const nic2 = `${nicId}-2`;
+      expect(
+        outcome(vm([{ id: nic2 }, { id: nicId }]), [
+          nic([config({ publicIPAddress: { id: `${pipId}-bound` } })]),
+        ]),
+      ).toBe("fail");
+      const unreadable = resource({
+        providerType: T.nic,
+        externalId: nic2,
+        name: "nic2",
+        properties: { ipConfigurations: [{ name: "c" }] },
+      });
+      expect(
+        outcome(vm([{ id: nic2 }, { id: nicId }]), [
+          unreadable,
+          nic([config({ publicIPAddress: { id: `${pipId}-bound` } })]),
+        ]),
+      ).toBe("fail");
+    });
+    it("an association in a later IP configuration fails after an unreadable one", () =>
+      expect(
+        outcome(vm([{ id: nicId }]), [
+          nic([{ name: "c0" }, config({ publicIPAddress: { id: `${pipId}-bound` } })]),
+        ]),
+      ).toBe("fail"));
+  });
+
+  // CX-R1-01: a document Azure did not return in this run is not current evidence.
+  describe("not-returned documents (CX-R1-01)", () => {
+    const since = "2026-12-12T00:00:00Z";
+    const notReturned = (r: Resource): Resource => ({ ...r, missingSince: since });
+    const evaluate = (v: Resource, returned: Resource[], kept: Resource[]) =>
+      evaluateResources([v, ...returned], [], kept).find(
+        (x) => x.rule.id === "vm.public_ip_exposure" && x.resource.id === v.id,
+      )!.outcome;
+
+    it("a not-returned public IP leaves a NIC without association unknown, not pass", () => {
+      const o = evaluate(
+        vm([{ id: nicId }]),
+        [nic([config({})])],
+        [notReturned(returnedPip("gone"))],
+      );
+      expect(o.result).toBe("unknown");
+      expect(o.evidence).toMatchObject({ notReturned: "publicIpAddress", publicIp: "gone", since });
+    });
+    it("a not-returned NIC leaves the VM unknown, even if its stored document shows nothing bound", () => {
+      const o = evaluate(vm([{ id: nicId }]), [], [notReturned(nic([config({})]))]);
+      expect(o).toMatchObject({
+        result: "unknown",
+        evidence: { notReturned: "network interface" },
+      });
+    });
+    it("a not-returned NIC's stale association is not a current failure either", () =>
+      expect(
+        evaluate(
+          vm([{ id: nicId }]),
+          [returnedPip("bound")],
+          [notReturned(nic([config({ publicIPAddress: { id: `${pipId}-bound` } })]))],
+        ).result,
+      ).toBe("unknown"));
+    it("a current association still fails when a not-returned public IP exists", () =>
+      expect(
+        evaluate(
+          vm([{ id: nicId }]),
+          [nic([config({ publicIPAddress: { id: `${pipId}-bound` } })]), returnedPip("bound")],
+          [notReturned(returnedPip("gone"))],
+        ).result,
+      ).toBe("fail"));
+    it("documented omission on returned documents still passes (CBD-17d)", () =>
+      expect(
+        evaluate(vm([{ id: nicId }]), [nic([config({})]), returnedPip("free")], []).result,
+      ).toBe("pass"));
+    it("a resource that was not returned is never evaluated itself", () => {
+      const keptVm = notReturned(vm([{ id: nicId }]));
+      expect(
+        evaluateResources([keptVm, nic([config({})])], []).some((e) => e.resource.id === keptVm.id),
+      ).toBe(false);
+      expect(
+        evaluateResources([nic([config({})])], [], [keptVm]).some(
+          (e) => e.resource.id === keptVm.id,
+        ),
+      ).toBe(false);
+    });
+  });
 });
 
 describe("unknown never changes a finding", () => {

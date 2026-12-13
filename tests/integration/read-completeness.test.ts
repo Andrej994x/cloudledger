@@ -496,6 +496,104 @@ describe("B2-W1: provider read completeness", () => {
     });
   });
 
+  // CX-R1-01 (CBD-23): a document Azure did not return in this run is not evidence for a pass.
+  describe("security evaluation of resources not returned (CX-R1-01)", () => {
+    const network = (nicProps: Record<string, unknown>) => {
+      const base = `${rg("rg-app")}/providers/Microsoft.Network`;
+      const nicId = `${base}/networkInterfaces/nic-a`;
+      const pipId = `${base}/publicIPAddresses/pip-a`;
+      const machine: ArmResource = {
+        ...vm("a"),
+        properties: {
+          provisioningState: "Succeeded",
+          networkProfile: { networkInterfaces: [{ id: nicId }] },
+        },
+      };
+      const nic: ArmResource = {
+        ...vm("x"),
+        id: nicId,
+        name: "nic-a",
+        type: "Microsoft.Network/networkInterfaces",
+        properties: {
+          ipConfigurations: [
+            {
+              name: "ipconfig1",
+              properties: { privateIPAllocationMethod: "Dynamic", ...nicProps },
+            },
+          ],
+        },
+      };
+      const pip: ArmResource = {
+        ...vm("x"),
+        id: pipId,
+        name: "pip-a",
+        type: "Microsoft.Network/publicIPAddresses",
+        properties: {
+          publicIPAllocationMethod: "Static",
+          provisioningState: "Succeeded",
+          ipConfiguration: { id: `${nicId}/ipConfigurations/ipconfig1` },
+        },
+      };
+      return { machine, nic, pip, pipId };
+    };
+    const vmFinding = async (c: Awaited<ReturnType<typeof connection>>) =>
+      (
+        await c.db
+          .from("security_findings")
+          .select("status, rule_id")
+          .eq("client_id", c.clientId)
+          .eq("rule_id", "vm.public_ip_exposure")
+      ).data!;
+
+    it("an open exposure finding is not resolved when the public IP and the association vanish", async () => {
+      const c = await connection();
+      const bound = network({});
+      bound.nic.properties = {
+        ipConfigurations: [
+          {
+            name: "ipconfig1",
+            properties: {
+              privateIPAllocationMethod: "Dynamic",
+              publicIPAddress: { id: bound.pipId },
+            },
+          },
+        ],
+      };
+      c.reader.graph = [bound.machine, bound.nic, bound.pip];
+      await c.sync();
+      expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
+
+      // Permission filtering or index lag: the IP is not returned and the NIC shows no
+      // association. ARM still lists the IP, so it is kept as not returned.
+      const omitted = network({});
+      c.reader.graph = [omitted.machine, omitted.nic];
+      c.reader.arm.set("rg-app", [omitted.machine, omitted.nic, omitted.pip]);
+      await c.sync();
+      expect((await c.resource(omitted.pip)).missing_since).not.toBeNull();
+      expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
+
+      // A security-only run evaluates stored data: the kept IP is still not evidence.
+      await c.sync("security");
+      expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
+
+      // ARM confirms the deletion: the documents agree again and the check passes.
+      c.reader.arm.set("rg-app", [omitted.machine, omitted.nic]);
+      await c.sync();
+      expect(await vmFinding(c)).toEqual([
+        { status: "resolved", rule_id: "vm.public_ip_exposure" },
+      ]);
+    });
+
+    it("documented omission on returned documents still creates no finding and passes", async () => {
+      const c = await connection();
+      const free = network({});
+      free.pip.properties = { publicIPAllocationMethod: "Static", provisioningState: "Succeeded" };
+      c.reader.graph = [free.machine, free.nic, free.pip];
+      await c.sync();
+      expect(await vmFinding(c)).toEqual([]);
+    });
+  });
+
   describe("costs (F-02)", () => {
     it("keeps existing cost history when the result is malformed or incomplete", async () => {
       const c = await connection();

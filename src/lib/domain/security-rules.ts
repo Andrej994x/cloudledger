@@ -1075,7 +1075,7 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     sources: [SRC.nicRest, SRC.vmNetwork],
     verifiedOn: VERIFIED,
     evidence:
-      "The VM's networkProfile.networkInterfaces and, for each, the inventoried NIC's ipConfigurations[].properties.publicIPAddress.id. Fails on any association, from the NIC side or from an inventoried public IP address whose properties.ipConfiguration.id points at one of the VM's NICs. Passes only when every NIC is inventoried, each IP configuration is readable (recognized privateIPAllocationMethod) without an association, and no inventoried public IP address points back at the NICs (F-101, CX-VREM-R-02). An absent publicIPAddress is read as no public IP bound: Azure omits the property when none is bound (Network Interfaces – Get, response examples), and both documents must agree (owner decision CBD-17d on CX-VREM-R2-03). Azure returns no separate completeness marker, so none is required. A NIC missing from inventory, an unreadable IP configuration or an unreadable public IP binding is unknown.",
+      "The VM's networkProfile.networkInterfaces and, for each, the inventoried NIC's ipConfigurations[].properties.publicIPAddress.id. Fails on any association, from the NIC side or from an inventoried public IP address whose properties.ipConfiguration.id points at one of the VM's NICs. Passes only when every NIC is inventoried, each IP configuration is readable (recognized privateIPAllocationMethod) without an association, and no inventoried public IP address points back at the NICs (F-101, CX-VREM-R-02). An absent publicIPAddress is read as no public IP bound: Azure omits the property when none is bound (Network Interfaces – Get, response examples), and both documents must agree (owner decision CBD-17d on CX-VREM-R2-03). Azure returns no separate completeness marker, so none is required. A NIC missing from inventory, an unreadable IP configuration or an unreadable public IP binding is unknown. A NIC or public IP address that Azure did not return in this run (kept as \"not returned since\") is not current evidence: it leaves the check unknown, because Resource Graph omits what the caller may not read without marking the result partial (CX-R1-01). A proven association fails even when other documents are unreadable (CX-R1-02).",
     applicability: "Every virtual machine.",
     exceptions: "Intentionally internet-facing VMs protected by network security groups.",
     severityRationale:
@@ -1089,16 +1089,35 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
         new Map([...ctx.resourcesById.values()].map((x) => [x.externalId.toLowerCase(), x]));
       const publicIps: string[] = [];
       const nicIds: string[] = [];
+      // CX-R1-02: every document is read before deciding. A proven association fails whatever
+      // else is unreadable; only without one does missing evidence leave the check unknown, and
+      // only with no missing evidence does it pass.
+      let unsure: RuleOutcome | null = null;
+      const missing = (evidence: Record<string, unknown>) => {
+        unsure ??= { result: "unknown", evidence };
+      };
       for (const ref of refs) {
         const id = getPath(ref, "id");
-        if (typeof id !== "string") return unknownFor(r, "networkProfile.networkInterfaces", ref);
-        const nic = byExternal.get(id.toLowerCase());
-        if (!nic || nic.deletedAt)
-          return { result: "unknown", evidence: { missing: "network interface", nic: id } };
+        if (typeof id !== "string") {
+          unsure ??= unknownFor(r, "networkProfile.networkInterfaces", ref);
+          continue;
+        }
         nicIds.push(id.toLowerCase());
+        const nic = byExternal.get(id.toLowerCase());
+        if (!nic || nic.deletedAt) {
+          missing({ missing: "network interface", nic: id });
+          continue;
+        }
+        // CX-R1-01: a NIC Azure did not return in this run is stored evidence, not current.
+        if (nic.missingSince) {
+          missing({ notReturned: "network interface", nic: nic.name, since: nic.missingSince });
+          continue;
+        }
         const configs = getPath(nic.properties, "ipConfigurations");
-        if (!Array.isArray(configs) || configs.length === 0)
-          return { result: "unknown", evidence: { missing: "ipConfigurations", nic: nic.name } };
+        if (!Array.isArray(configs) || configs.length === 0) {
+          missing({ missing: "ipConfigurations", nic: nic.name });
+          continue;
+        }
         for (const c of configs) {
           const props = getPath(c, "properties");
           // A returned IP configuration has a recognized private address allocation; anything
@@ -1106,16 +1125,17 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
           if (
             !isObject(props) ||
             !oneOf(getPath(props, "privateIPAllocationMethod"), ["Static", "Dynamic"] as const)
-          )
-            return { result: "unknown", evidence: { missing: "ipConfiguration", nic: nic.name } };
+          ) {
+            missing({ missing: "ipConfiguration", nic: nic.name });
+            continue;
+          }
           const pip = getPath(props, "publicIPAddress");
           if (pip === undefined || pip === null) continue;
           const pipId = getPath(pip, "id");
-          if (typeof pipId !== "string")
-            return {
-              result: "unknown",
-              evidence: { unrecognized: "publicIPAddress", nic: nic.name },
-            };
+          if (typeof pipId !== "string") {
+            missing({ unrecognized: "publicIPAddress", nic: nic.name });
+            continue;
+          }
           publicIps.push(byExternal.get(pipId.toLowerCase())?.name ?? pipId.split("/").pop()!);
         }
       }
@@ -1123,10 +1143,16 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
       // configuration it is bound to. A NIC document that omits the association is not proof on
       // its own, so a pass needs both documents to agree; a public IP that points at one of the
       // VM's NICs is an association even if the NIC document omits it.
-      let unreadableIp: string | null = null;
       for (const x of ctx.resourcesById.values()) {
         if (x.deletedAt || x.providerType.toLowerCase() !== "microsoft.network/publicipaddresses")
           continue;
+        // CX-R1-01: a public IP address Azure did not return in this run (permission filtering,
+        // index lag) has no current document, so it could be bound to this VM without either
+        // side showing it. That is insufficient evidence for a pass, not proof of exposure.
+        if (x.missingSince) {
+          missing({ notReturned: "publicIpAddress", publicIp: x.name, since: x.missingSince });
+          continue;
+        }
         const binding = getPath(x.properties, "ipConfiguration");
         if (binding === undefined || binding === null) {
           // CX-VREM-F-03: Azure omits the association of an unassociated address, so a missing
@@ -1138,15 +1164,14 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
               "Static",
               "Dynamic",
             ] as const) !== null && typeof getPath(x.properties, "provisioningState") === "string";
-          if (!returned) unreadableIp ??= x.name;
+          if (!returned) missing({ missing: "publicIpProperties", publicIp: x.name });
           continue;
         }
         const boundTo = getPath(binding, "id");
-        if (typeof boundTo !== "string")
-          return {
-            result: "unknown",
-            evidence: { unrecognized: "ipConfiguration", publicIp: x.name },
-          };
+        if (typeof boundTo !== "string") {
+          missing({ unrecognized: "ipConfiguration", publicIp: x.name });
+          continue;
+        }
         const target = boundTo.toLowerCase();
         if (
           nicIds.some((n) => target.startsWith(`${n}/ipconfigurations/`)) &&
@@ -1155,12 +1180,7 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
           publicIps.push(x.name);
       }
       if (publicIps.length) return { result: "fail", evidence: { publicIps } };
-      // A proven exposure fails above; without one, an unreadable address leaves it unknown.
-      if (unreadableIp)
-        return {
-          result: "unknown",
-          evidence: { missing: "publicIpProperties", publicIp: unreadableIp },
-        };
+      if (unsure) return unsure;
       return { result: "pass", evidence: { networkInterfaces: refs.length } };
     },
   },
@@ -1321,18 +1341,28 @@ export interface Evaluation {
   outcome: RuleOutcome;
 }
 
+/**
+ * Evaluates every rule on the resources Azure returned. `notReturned` are stored resources of the
+ * read subscriptions that Azure did not return in this run (kept, `missingSince` set): they are
+ * never evaluated, since their stored document is not current evidence and their findings stay
+ * as they are, but rules that look up related resources see them as not returned (CX-R1-01).
+ * A resource passed in with `missingSince` set is treated the same way.
+ */
 export function evaluateResources(
   resources: readonly Resource[],
   relationships: readonly Relationship[],
+  notReturned: readonly Resource[] = [],
 ): Evaluation[] {
+  const returned = new Set(resources.map((r) => r.id));
+  const all = [...resources, ...notReturned.filter((n) => !returned.has(n.id))];
   const ctx: RuleContext = {
     relationships,
-    resourcesById: new Map(resources.map((r) => [r.id, r])),
-    resourcesByExternalId: new Map(resources.map((r) => [r.externalId.toLowerCase(), r])),
+    resourcesById: new Map(all.map((r) => [r.id, r])),
+    resourcesByExternalId: new Map(all.map((r) => [r.externalId.toLowerCase(), r])),
   };
   const out: Evaluation[] = [];
   for (const resource of resources) {
-    if (resource.deletedAt) continue;
+    if (resource.deletedAt || resource.missingSince) continue;
     const type = resource.providerType.toLowerCase();
     for (const rule of SECURITY_RULES) {
       if (!rule.appliesTo.includes(type)) continue;

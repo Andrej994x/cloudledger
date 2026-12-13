@@ -340,6 +340,12 @@ class SyncRun {
   private subscriptions: Tables<"cloud_subscriptions">[] = [];
   /** Active resources of this connection after inventory (domain model). */
   private resources: Resource[] = [];
+  /**
+   * Stored, undeleted resources of the read subscriptions that Azure did not return in this
+   * run's inventory (complete or not), with `missingSince` set. Not current evidence: never
+   * evaluated, but visible to rules that look up related resources (CX-R1-01).
+   */
+  private notReturned: Resource[] = [];
   private relationships: Relationship[] = [];
   private inventoryComplete = false;
   /** Why the run did not read every selected subscription (C1-14); null when it did. */
@@ -1036,6 +1042,20 @@ class SyncRun {
     await this.commitInventory(upserts, changes, gone, firstMissing, nowIso);
     this.stats.changes = changes.length;
 
+    // CX-R1-01: what Azure did not return is kept, and security rules must know it was not
+    // returned, whether or not the inventory was complete.
+    const read = new Set(this.subscriptions.map((s) => s.id));
+    const goneIds = new Set(gone.map((r) => r.id));
+    this.notReturned = existingRows
+      .filter(
+        (r) =>
+          !r.deleted_at &&
+          !goneIds.has(r.id) &&
+          read.has(r.subscription_id) &&
+          !seenKeys.has(r.external_id_key ?? r.external_id.toLowerCase()),
+      )
+      .map((r) => m.toResource({ ...r, missing_since: r.missing_since ?? nowIso }));
+
     this.resources = upserts.map((r) =>
       m.toResource({
         ...r,
@@ -1483,15 +1503,22 @@ class SyncRun {
     // Evidence Resource Graph does not return (SQL firewall rules and auditing, App Service
     // configuration, diagnostic settings, VM backup items) is read first; a failed read makes
     // the affected checks unknown and the stage partial (F-15).
+    // A stored resource Azure no longer returns is not evaluated (CX-R1-01), so its evidence is
+    // not requested either.
     const evidence = await this.provider.collectSecurityEvidence(
-      this.resources,
+      this.resources.filter((r) => !r.missingSince),
       this.subscriptions.map((s) => s.external_id),
       { check: () => this.assertLease() },
     );
     this.stats.security_evidence_reads = evidence.reads;
 
     // CloudLedger configuration rules need a complete inventory to resolve anything.
-    this.evaluations = evaluateResources(evidence.resources, this.relationships);
+    // Not returned: this run's inventory (full runs) or the stored "not returned since" marker
+    // (runs that evaluate stored resources).
+    this.evaluations = evaluateResources(evidence.resources, this.relationships, [
+      ...this.notReturned,
+      ...this.resources.filter((r) => r.missingSince),
+    ]);
     // The evaluation instant matches the last observation stamped on each failing finding
     // below, which lets an acceptance be credited to this snapshot only (F-102).
     Object.assign(this.stats, postureStats(this.evaluations, nowIso));
