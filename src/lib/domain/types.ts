@@ -245,12 +245,7 @@ export interface Resource {
 
 /** `resources.metrics_status`, written by the sync for every metric read (CB-10, CB-46). */
 export type MetricsCollectionStatus =
-  | "collected"
-  | "no_data"
-  | "rejected"
-  | "partial"
-  | "deferred"
-  | "failed";
+  "collected" | "no_data" | "rejected" | "partial" | "deferred" | "failed";
 
 export interface Relationship {
   id: string;
