@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { resolveWorkerScope, runScopedMaintenance } from "@/lib/sync/scoped-worker";
+import {
+  refusalError,
+  resolveWorkerScope,
+  runScopedMaintenance,
+  WorkerScopeError,
+} from "@/lib/sync/scoped-worker";
 import { processNextJob, runMaintenance, WorkerDbError } from "@/lib/sync/worker";
 
 /**
@@ -179,5 +184,19 @@ describe("resolving the scope", () => {
     await expect(
       resolveWorkerScope(tableDb(rows, { code: "57014", message: "secret detail" }), SCOPE),
     ).rejects.toThrow(/^The scope could not be checked \(database error 57014\)$/);
+  });
+});
+
+describe("refusalError (F-240, CX-VREM-F-04)", () => {
+  it("keeps an operator message from WorkerScopeError", () => {
+    const e = new WorkerScopeError("The scoped connection does not exist");
+    expect(refusalError(e)).toBe(e);
+  });
+  it("reduces any other error, such as an unexpected preflight failure, to its type", () => {
+    const canary = "TEST_ONLY_CANARY sb_secret_abc https://user:pw@db.example.invalid";
+    const out = refusalError(new TypeError(canary));
+    expect(out.message).toBe("TypeError");
+    expect(out.message).not.toContain("TEST_ONLY_CANARY");
+    expect(refusalError(canary).message).not.toContain("TEST_ONLY_CANARY");
   });
 });

@@ -36,11 +36,11 @@ import { deliverNotificationEmails } from "@/lib/email/delivery";
 import { appUrl } from "@/lib/env/public";
 import { safeErrorName } from "@/lib/errors/safe";
 import {
+  refusalError,
   resolveWorkerScope,
   runScopedMaintenance,
   scopedPreflight,
   type WorkerScope,
-  WorkerScopeError,
 } from "@/lib/sync/scoped-worker";
 import { processNextJob, runMaintenance, WorkerDbError } from "@/lib/sync/worker";
 import {
@@ -92,7 +92,7 @@ async function main() {
     try {
       scope = await resolveWorkerScope(db, scopeConnectionId);
     } catch (e) {
-      refuse(e instanceof WorkerScopeError ? e : new Error(safeErrorName(e)));
+      refuse(refusalError(e));
     }
     log(
       `SCOPED MODE (development only): connection "${scope.connectionName}" ` +
@@ -101,7 +101,7 @@ async function main() {
         "no scheduled syncs, retention or global clean-up",
     );
     if (preflight) {
-      const report = await scopedPreflight(db, scope).catch((e) => refuse(e));
+      const report = await scopedPreflight(db, scope).catch((e) => refuse(refusalError(e)));
       log(`preflight: ${report.scopedJobs.length} queued or running job(s) of this connection`);
       for (const j of report.scopedJobs)
         log(`preflight:   ${j.status} ${j.kind} (${j.trigger}), run after ${j.runAfter}`);

@@ -1094,6 +1094,45 @@ describe("VM public IP evidence (F-101)", () => {
     });
     expect(outcome(vm([{ id: nicId }]), [nic([config({})]), odd])).toBe("unknown");
   });
+  // CX-VREM-F-03: an address whose own property set was not returned may be bound to this VM.
+  const returnedPip = (name: string, extra: Record<string, unknown> = {}) =>
+    resource({
+      providerType: T.pip,
+      externalId: `${pipId}-${name}`,
+      name,
+      properties: { publicIPAllocationMethod: "Static", provisioningState: "Succeeded", ...extra },
+    });
+  it("is unknown, not pass, when a public IP's properties were not returned (CX-VREM-F-03)", () => {
+    const r = run("vm.public_ip_exposure", vm([{ id: nicId }]), [nic([config({})]), pip]);
+    expect(r.result).toBe("unknown");
+    expect(r.evidence).toMatchObject({ missing: "publicIpProperties", publicIp: "pip1" });
+  });
+  it("is unknown when a public IP has an allocation method but no provisioning state (CX-VREM-F-03)", () => {
+    const partial = resource({
+      providerType: T.pip,
+      externalId: pipId,
+      name: "pip-partial",
+      properties: { publicIPAllocationMethod: "Dynamic" },
+    });
+    expect(outcome(vm([{ id: nicId }]), [nic([config({})]), partial])).toBe("unknown");
+  });
+  it("is unknown when a public IP's allocation method is unrecognized (CX-VREM-F-03)", () =>
+    expect(
+      outcome(vm([{ id: nicId }]), [
+        nic([config({})]),
+        returnedPip("odd", { publicIPAllocationMethod: "Other" }),
+      ]),
+    ).toBe("unknown"));
+  it("passes when every unassociated public IP's own properties were returned (CX-VREM-F-03)", () =>
+    expect(outcome(vm([{ id: nicId }]), [nic([config({})]), returnedPip("free")])).toBe("pass"));
+  it("still fails on a proven association when another public IP is unreadable (CX-VREM-F-03)", () =>
+    expect(
+      outcome(vm([{ id: nicId }]), [
+        nic([config({ publicIPAddress: { id: `${pipId}-bound` } })]),
+        returnedPip("bound"),
+        pip,
+      ]),
+    ).toBe("fail"));
   it("is unknown for a malformed public IP reference", () =>
     expect(outcome(vm([{ id: nicId }]), [nic([config({ publicIPAddress: { name: "x" } })])])).toBe(
       "unknown",

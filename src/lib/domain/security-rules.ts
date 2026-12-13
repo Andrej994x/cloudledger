@@ -1123,11 +1123,24 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
       // configuration it is bound to. A NIC document that omits the association is not proof on
       // its own, so a pass needs both documents to agree; a public IP that points at one of the
       // VM's NICs is an association even if the NIC document omits it.
+      let unreadableIp: string | null = null;
       for (const x of ctx.resourcesById.values()) {
         if (x.deletedAt || x.providerType.toLowerCase() !== "microsoft.network/publicipaddresses")
           continue;
         const binding = getPath(x.properties, "ipConfiguration");
-        if (binding === undefined || binding === null) continue;
+        if (binding === undefined || binding === null) {
+          // CX-VREM-F-03: Azure omits the association of an unassociated address, so a missing
+          // association means "not bound" only when the address's own property set was returned
+          // (a recognized allocation method and a provisioning state, as cost.unused_public_ip
+          // requires). An address without them could be bound to this VM: unknown, not pass.
+          const returned =
+            oneOf(getPath(x.properties, "publicIPAllocationMethod"), [
+              "Static",
+              "Dynamic",
+            ] as const) !== null && typeof getPath(x.properties, "provisioningState") === "string";
+          if (!returned) unreadableIp ??= x.name;
+          continue;
+        }
         const boundTo = getPath(binding, "id");
         if (typeof boundTo !== "string")
           return {
@@ -1141,9 +1154,14 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
         )
           publicIps.push(x.name);
       }
-      return publicIps.length
-        ? { result: "fail", evidence: { publicIps } }
-        : { result: "pass", evidence: { networkInterfaces: refs.length } };
+      if (publicIps.length) return { result: "fail", evidence: { publicIps } };
+      // A proven exposure fails above; without one, an unreadable address leaves it unknown.
+      if (unreadableIp)
+        return {
+          result: "unknown",
+          evidence: { missing: "publicIpProperties", publicIp: unreadableIp },
+        };
+      return { result: "pass", evidence: { networkInterfaces: refs.length } };
     },
   },
   {

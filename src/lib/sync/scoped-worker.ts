@@ -1,6 +1,6 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { safeDbCode } from "@/lib/errors/safe";
+import { safeDbCode, safeErrorName } from "@/lib/errors/safe";
 import type { Database } from "@/types/database";
 
 /**
@@ -19,6 +19,15 @@ export class WorkerScopeError extends Error {
     super(message);
     this.name = "WorkerScopeError";
   }
+}
+
+/**
+ * What a scoped refusal may print (F-240, CX-VREM-F-04): a `WorkerScopeError` carries a message
+ * written for the operator; any other error is reduced to its type name, because its message
+ * may echo a URL, key or response body.
+ */
+export function refusalError(e: unknown): Error {
+  return e instanceof WorkerScopeError ? e : new Error(safeErrorName(e));
 }
 
 export interface WorkerScope {
