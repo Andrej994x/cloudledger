@@ -182,7 +182,7 @@ describe("Action Center connection freshness (C1-13)", () => {
       kind: "connection",
       severity: "high",
       title: "Data from Stale is stale",
-      href: "/connections/s",
+      href: "/connections?connection=s",
       detectedAt: hoursAgo(52),
     });
     expect(fresh[0]!.why).toMatch(

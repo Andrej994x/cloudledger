@@ -167,7 +167,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
           "Open the connection, review the last synchronization and its errors, and synchronize once the cause is fixed.",
         clientId: c.clientId,
         resourceId: null,
-        href: `/connections/${c.id}`,
+        href: `/connections?connection=${c.id}`,
         detectedAt: becameStale,
         score: Math.round(WEIGHT.high * 1.25 * urgency(becameStale, now)),
       });
@@ -185,7 +185,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         nextStep: "Open the connection diagnostics and retry after fixing the reported problem.",
         clientId: c.clientId,
         resourceId: null,
-        href: `/connections/${c.id}`,
+        href: `/connections?connection=${c.id}`,
         detectedAt: job.finishedAt,
         score: Math.round(
           WEIGHT[job.status === "failed" ? "high" : "medium"] * 1.25 * urgency(job.finishedAt, now),
@@ -209,7 +209,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
             "Create a new client secret in Microsoft Entra ID and replace it in CloudLedger.",
           clientId: c.clientId,
           resourceId: null,
-          href: `/connections/${c.id}`,
+          href: `/connections?connection=${c.id}`,
           detectedAt: input.now.toISOString(),
           score: WEIGHT[severity],
         });
