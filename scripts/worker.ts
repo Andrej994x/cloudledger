@@ -20,7 +20,10 @@
  *                                     # syncs, retention or global clean-up (WORKER_OPERATIONS.md)
  *
  * Scoped mode refuses to start with NODE_ENV=production, a non-local Supabase API, application
- * or Mailpit URL, an unknown email transport, or a missing, unknown or synthetic connection.
+ * or Mailpit URL, a Mailpit that relays or cannot be confirmed not to, an unknown email
+ * transport, or a missing, unknown or synthetic connection, or one that shares its client or
+ * organization with another connection. Invalid or unknown arguments, and every refusal, exit
+ * with code 2.
  *
  * Requires NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
  * SUPABASE_SECRET_KEY and CREDENTIAL_ENCRYPTION_KEYS (see .env.example).
@@ -28,7 +31,7 @@
 import { hostname } from "node:os";
 import type { Server } from "node:http";
 import { createAdminClient, createSyncLeaseClient } from "@/lib/supabase/admin";
-import { emailTransport } from "@/lib/email";
+import { assertMailpitLocalOnly, configuredMailpitUrl, emailTransport } from "@/lib/email";
 import { deliverNotificationEmails } from "@/lib/email/delivery";
 import { appUrl } from "@/lib/env/public";
 import { safeErrorName } from "@/lib/errors/safe";
@@ -82,7 +85,17 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
     wakeUp?.();
   });
 
+/**
+ * Scoped mode with Mailpit: Mailpit must be on this machine and relay nothing, checked before
+ * the start (no database call before it) and before every delivery (CX-C1-SW-02).
+ */
+const scopedMailpit = () =>
+  scopedEnv?.email.transport === "mailpit"
+    ? assertMailpitLocalOnly(configuredMailpitUrl())
+    : Promise.resolve();
+
 async function main() {
+  if (scopeConnectionId !== null) await scopedMailpit().catch((e) => refuse(e));
   const db = createAdminClient();
   let scope: WorkerScope | null = null;
   if (scopeConnectionId !== null) {
@@ -95,7 +108,7 @@ async function main() {
       `SCOPED MODE (development only): connection "${scope.connectionName}" ` +
         `(status ${scope.connectionStatus}) in "${scope.organizationName}"; ` +
         `Supabase ${scopedEnv!.supabase}; email ${scopedEnv!.email.transport}` +
-        `${scopedEnv!.email.mailpit ? ` at ${scopedEnv!.email.mailpit}` : ""}; ` +
+        `${scopedEnv!.email.mailpit ? ` at ${scopedEnv!.email.mailpit} (relay off)` : ""}; ` +
         "no scheduled syncs, retention or global clean-up",
     );
     if (preflight) {
@@ -133,6 +146,17 @@ async function main() {
           };
         }),
       deliverEmails: async () => {
+        if (scope) {
+          // Emails stay queued (not marked failed) while Mailpit cannot be confirmed local-only.
+          const blocked = await scopedMailpit().then(
+            () => null,
+            (e: unknown) => (e instanceof Error ? e.message : "check failed"),
+          );
+          if (blocked) {
+            log(`email delivery skipped: ${blocked}`);
+            return;
+          }
+        }
         const r = await deliverNotificationEmails(db, emailTransport(), {
           appUrl: appUrl(),
           ...(scope ? { scopeConnectionId: scope.connectionId } : {}),
