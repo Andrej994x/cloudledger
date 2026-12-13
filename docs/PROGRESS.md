@@ -19,7 +19,8 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 - **Core business phases (2026-12-13):** development now follows the phases C0–C10 in
   [DEVELOPMENT_FRAMEWORK.md](./DEVELOPMENT_FRAMEWORK.md). C0 is closed. C1 (Azure integration
   and synchronization) is in progress on draft PR #54: local functional acceptance (C1-A) is
-  being planned; live Azure acceptance (C1-B) is blocked. Production readiness is tracked in the
+  accepted as completed testing with documented findings; the completion plan is approved and
+  its remediation round R1 is in progress; live Azure acceptance (C1-B) is blocked. Production readiness is tracked in the
   [release-readiness register](./DEPLOYMENT_READINESS.md#release-readiness-register).
 - **Merged:** schema, RLS and grants (#1); domain engines, demo dataset, repositories (#2);
   application shell and all feature pages for `/demo` and `/app`, auth, onboarding, settings

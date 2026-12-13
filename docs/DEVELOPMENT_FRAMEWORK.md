@@ -103,7 +103,7 @@ Nothing in Should-have or V2 is implemented without owner approval.
 | Phase | Name                                        | Depends on                     | Live Azure                                                                             | Status (2026-12-13)                                                                   |
 | ----- | ------------------------------------------- | ------------------------------ | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | C0    | Consolidation and environment stabilization | —                              | No                                                                                     | Closed (CBD-11)                                                                       |
-| C1    | Azure integration and synchronization       | C0                             | C1-B only                                                                              | In progress: draft PR #54, head `8df7c5b`, CI green. C1-A ready to plan; C1-B blocked |
+| C1    | Azure integration and synchronization       | C0                             | C1-B only                                                                              | In progress, draft PR #54. C1-A accepted (CBD-21), R1 approved (CBD-22). C1-B blocked |
 | C2    | Inventory and infrastructure intelligence   | C1                             | Little                                                                                 | Not started                                                                           |
 | C3    | FinOps and cost intelligence                | C1                             | Little (fixtures preferred)                                                            | Not started                                                                           |
 | C4    | Security and recommendations intelligence   | C1                             | Little                                                                                 | Not started                                                                           |
@@ -206,6 +206,14 @@ folders; identifiers here match them.
 | **C9**  | Architecture and code-quality findings raised in the walkthrough                                                                                                                                                                                                                                                                                                                                   |
 | **C10** | Release-readiness register items without another owner: B5 (hosting, worker deployment, production email), deployment checklist, legal drafts, load testing (F-530)                                                                                                                                                                                                                                |
 
+C1 completion plan additions (CBD-21, CBD-22): **C1** also owns C1-13 (time-based staleness,
+resolved before C1-B and merge), C1-14 (Disabled or excluded subscription read as complete),
+C1-15 (metrics collection scope, per-resource collection state and the Metrics-tab reason) and
+C1-16 (the capability freshness contract). **C5** owns the remaining monitoring presentation
+(C1A-05 beyond the Metrics-tab reason). **C6** owns consistent freshness presentation on every
+downstream surface, consuming the C1 freshness state, and C1-A findings C1A-14 and C1A-16 to
+C1A-21.
+
 Items that gate production but need work in more than one phase are tracked on the
 [release-readiness register](./DEPLOYMENT_READINESS.md#release-readiness-register): OD-02,
 V-EXT-1, V-EXT-2 / F-155, multi-worker fencing (F-253, F-501, F-290) and F-401.
@@ -237,11 +245,19 @@ Not scheduled; each item needs an owner decision.
 
 ## 9. Current open owner decisions
 
-| Decision                                                                   | Needed before  |
-| -------------------------------------------------------------------------- | -------------- |
-| Scheduling of the approved F-03 minimal correction and the F-12 correction | C1-B, C1 merge |
-| An active subscription and per-run authorization for C1-B                  | C1-B           |
-| Whether independent verification applies to C9 and C10 as whole phases     | C9 entry       |
+| Decision                                                               | Needed before |
+| ---------------------------------------------------------------------- | ------------- |
+| An active lab subscription, its roles and budget, for C1-B.2 (OD-7)    | C1-B.2        |
+| Per-run authorization for each C1-B run (C1-B.1, C1-B.2)               | Each C1-B run |
+| Whether independent verification applies to C9 and C10 as whole phases | C9 entry      |
+
+Decided on 2026-12-13 (CBD-21, CBD-22): C1-A accepted as completed local functional
+acceptance with documented findings. The C1 completion plan and its bounded remediation round
+R1 are approved. One configurable organization-level freshness threshold is evaluated
+independently for each capability and is the authoritative user-facing freshness semantics.
+C1-13 is resolved before C1-B and merge. The Disabled-subscription scenario C1-B.1 is accepted
+in principle as an exception to the active-subscription prerequisite, for that scenario only;
+it authorizes no live run. Active-subscription acceptance (C1-B.2) stays mandatory.
 
 Decided on 2026-12-13 (CBD-19): C1-B remains a mandatory live acceptance requirement for
 C1 completion; C1 owns capability-specific freshness contracts and C6 owns their consistent

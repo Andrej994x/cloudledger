@@ -182,7 +182,16 @@ Before a module is accepted (see [DEVELOPMENT_FRAMEWORK.md](./DEVELOPMENT_FRAMEW
 
 | Item                                                                                                                                                       | Owner                                                                                                      |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Freshness thresholds ("stale after") are placeholders: 26 hours per sync, 72 hours for costs. They must be derived from sync cadence plus provider latency | C1 owns the capability-specific freshness contracts; C6 owns consistent cross-module presentation (CBD-19) |
+| Freshness thresholds: the former placeholders (26 hours per sync, 72 hours for costs) are replaced by the freshness contract below (C1-13, C1-16, CBD-22). | C1 owns the capability-specific freshness contracts; C6 owns consistent cross-module presentation (CBD-19) |
 | HTTP 204 classification per endpoint                                                                                                                       | C1 (contract), C3 (costs)                                                                                  |
 | Cost precision: Microsoft sources disagree (8 or 15 decimals); storage keeps 6                                                                             | C3                                                                                                         |
 | Rule versions: rules record sources and a verification date but no version number                                                                          | C4 (see provider contract register §4)                                                                     |
+
+**Freshness contract (C1, approved CBD-22).** Freshness is evaluated per capability at read
+time, from the time of that capability's last complete result, against the organization's
+configurable `stale_after_hours`. It does not depend on a running worker or sync. A capability
+that never completed is "not yet collected", never stale and never zero. Partial or failed
+attempts do not refresh freshness. A subscription that was not read (for example Disabled)
+makes the capability partial, and its stored data ages normally. Provider data latency sets
+the coverage end ("data through"), which is completeness, not freshness. C1 owns the state
+calculation; C6 owns its presentation on every downstream surface.
