@@ -51,8 +51,8 @@ const MATRIX: Record<string, Case[]> = {
   "storage.public_blob_access": [
     ["true", account({ allowBlobPublicAccess: true }), "fail"],
     ["false", account({ allowBlobPublicAccess: false }), "pass"],
-    ["not set on a complete document (Microsoft: not disallowed)", account({}), "fail"],
-    ["null on a complete document", account({ allowBlobPublicAccess: null }), "fail"],
+    ["not set, other account properties present (CX-VREM4-02)", account({}), "unknown"],
+    ["null, other account properties present", account({ allowBlobPublicAccess: null }), "unknown"],
     ["missing on an incomplete document", res(T.storage, {}), "unknown"],
     ["null on an incomplete document", res(T.storage, { allowBlobPublicAccess: null }), "unknown"],
     ["string", account({ allowBlobPublicAccess: "false" }), "unknown"],
@@ -69,7 +69,8 @@ const MATRIX: Record<string, Case[]> = {
     ["TLS1_1", account({ minimumTlsVersion: "TLS1_1" }), "fail"],
     ["TLS1_2", account({ minimumTlsVersion: "TLS1_2" }), "pass"],
     ["TLS1_3", account({ minimumTlsVersion: "TLS1_3" }), "pass"],
-    ["not set (Microsoft: permits TLS 1.0+)", account({}), "fail"],
+    ["not set, other account properties present (CX-VREM4-02)", account({}), "unknown"],
+    ["null, other account properties present", account({ minimumTlsVersion: null }), "unknown"],
     ["missing on an incomplete document", res(T.storage, {}), "unknown"],
     ["unrecognized", account({ minimumTlsVersion: "TLS9" }), "unknown"],
   ],
@@ -193,11 +194,11 @@ const MATRIX: Record<string, Case[]> = {
     ["true", vault({ enablePurgeProtection: true }), "pass"],
     ["false", vault({ enablePurgeProtection: false }), "fail"],
     [
-      "not set on a complete vault (false is never stored)",
+      "not set, other vault properties present (CX-VREM4-02)",
       vault({ enableSoftDelete: true }),
-      "fail",
+      "unknown",
     ],
-    ["null on a complete vault", vault({ enablePurgeProtection: null }), "fail"],
+    ["null, other vault properties present", vault({ enablePurgeProtection: null }), "unknown"],
     [
       "missing on an incomplete document (F-05)",
       res(T.vault, { enableSoftDelete: true }),
@@ -227,9 +228,14 @@ const MATRIX: Record<string, Case[]> = {
       "pass",
     ],
     [
-      "not set (documented default enabled) + Allow",
+      "access not returned + Allow (CX-VREM4-02)",
       vault({ networkAcls: { defaultAction: "Allow" } }),
-      "fail",
+      "unknown",
+    ],
+    [
+      "access not returned + Deny (restricted either way)",
+      vault({ networkAcls: { defaultAction: "Deny" } }),
+      "pass",
     ],
     ["no network ACLs", vault({ publicNetworkAccess: "Enabled" }), "unknown"],
     [
@@ -329,6 +335,101 @@ const MATRIX: Record<string, Case[]> = {
           protocol: "Udp",
         }),
         nsgRule("allow", 200, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "3389" }),
+      ]),
+      "fail",
+    ],
+    [
+      "deny for one destination does not shadow an allow to another (CX-VREM4-01)",
+      nsg([
+        nsgRule("deny-one-host", 100, "Deny", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "22",
+          destinationAddressPrefix: "10.0.0.4",
+        }),
+        nsgRule("allow-other-host", 200, "Allow", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "22",
+          destinationAddressPrefix: "10.0.0.5",
+        }),
+      ]),
+      "unknown",
+    ],
+    [
+      "deny for some destinations (plural) is not a full deny",
+      nsg([
+        nsgRule("deny-hosts", 100, "Deny", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "22",
+          destinationAddressPrefix: undefined,
+          destinationAddressPrefixes: ["10.0.0.4", "10.0.0.6"],
+        }),
+        nsgRule("allow", 200, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "22" }),
+      ]),
+      "unknown",
+    ],
+    [
+      "deny for some source ports does not shadow the allow (CX-VREM4-01)",
+      nsg([
+        nsgRule("deny-sport", 100, "Deny", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "22",
+          sourcePortRange: "1024-2048",
+        }),
+        nsgRule("allow", 200, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "22" }),
+      ]),
+      "unknown",
+    ],
+    [
+      "deny without a destination is not a full deny",
+      nsg([
+        nsgRule("deny", 100, "Deny", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "22",
+          destinationAddressPrefix: undefined,
+        }),
+        nsgRule("allow", 200, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "22" }),
+      ]),
+      "unknown",
+    ],
+    [
+      "deny for every destination and source port (0-65535) blocks",
+      nsg([
+        nsgRule("deny", 100, "Deny", {
+          sourceAddressPrefix: "Internet",
+          destinationPortRange: "22",
+          sourcePortRange: "0-65535",
+        }),
+        nsgRule("allow", 200, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "22" }),
+      ]),
+      "pass",
+    ],
+    [
+      "a narrow deny without a later allow passes",
+      nsg([
+        nsgRule("deny-one-host", 100, "Deny", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "22",
+          destinationAddressPrefix: "10.0.0.4",
+        }),
+      ]),
+      "pass",
+    ],
+    [
+      "an exposed port fails even when another port is undetermined",
+      nsg([
+        nsgRule("deny-one-host", 100, "Deny", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "22",
+          destinationAddressPrefix: "10.0.0.4",
+        }),
+        nsgRule("allow-ssh", 200, "Allow", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "22",
+        }),
+        nsgRule("allow-rdp", 300, "Allow", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "3389",
+        }),
       ]),
       "fail",
     ],
@@ -529,6 +630,31 @@ const MATRIX: Record<string, Case[]> = {
     ],
     ["vault with no setting", diag(T.vault, []), "fail"],
     [
+      "vault with AuditEvent whose enabled flag is null (CX-VREM4-03)",
+      diag(T.vault, [setting([{ category: "AuditEvent", enabled: null }])]),
+      "unknown",
+    ],
+    [
+      "vault with allLogs whose enabled flag is malformed",
+      diag(T.vault, [setting([{ categoryGroup: "allLogs", enabled: "true" }])]),
+      "unknown",
+    ],
+    [
+      "an unrelated category with an unreadable flag does not block a fail",
+      diag(T.vault, [setting([{ category: "SomethingElse", enabled: null }])]),
+      "fail",
+    ],
+    [
+      "an enabled AuditEvent passes despite another unreadable flag",
+      diag(T.vault, [
+        setting([
+          { category: "AzurePolicyEvaluationDetails", enabled: null },
+          { category: "AuditEvent", enabled: true },
+        ]),
+      ]),
+      "pass",
+    ],
+    [
       "vault with an unverified category group",
       diag(T.vault, [setting([{ categoryGroup: "audit", enabled: true }])]),
       "unknown",
@@ -585,6 +711,7 @@ function nsgRule(
       priority,
       protocol: "Tcp",
       sourcePortRange: "*",
+      destinationAddressPrefix: "*",
       ...p,
     },
   };
@@ -614,7 +741,8 @@ describe("security rule matrix", () => {
 
   it("never states a value it did not read", () => {
     const vaultOut = run("keyvault.purge_protection", vault({}));
-    expect(vaultOut.evidence).toMatchObject({ enablePurgeProtection: "not set" });
+    expect(vaultOut.result).toBe("unknown");
+    expect(vaultOut.evidence).toEqual({ missing: "enablePurgeProtection" });
     const aks = run(
       "aks.public_api_server",
       res(T.aks, { apiServerAccessProfile: { authorizedIPRanges: [] } }),

@@ -118,7 +118,7 @@ requests before the rules run (see `src/lib/cloud/providers/azure/security-evide
 - **Resource types:** `microsoft.keyvault/vaults`
 - **Checks:** Public network access is enabled and the vault firewall's default action is Allow.
 - **Risk:** The vault endpoint accepts requests from any network. Access still requires authorization, but network restrictions provide defense in depth for high-value secrets.
-- **Evidence and verdicts:** publicNetworkAccess (enabled, disabled; default enabled per the REST reference when not set on a complete vault document) and networkAcls.defaultAction (Allow, Deny). Disabled passes; enabled with Allow fails, with Deny passes. Missing networkAcls or unrecognized values are unknown.
+- **Evidence and verdicts:** publicNetworkAccess (enabled, disabled) and networkAcls.defaultAction (Allow, Deny). Disabled passes; enabled with Allow fails; Deny passes whatever the access setting. Access not returned with Allow is unknown (the REST default is not inferred from an omission, CX-VREM4-02). Missing networkAcls or unrecognized values are unknown.
 - **Applicability:** Every key vault.
 - **Exceptions:** Trusted Microsoft services can bypass the firewall when bypass is AzureServices; vaults that must be reachable from the internet.
 - **Remediation:** In the vault's Networking settings allow access from selected networks only, or disable public access and use a private endpoint.
@@ -131,7 +131,7 @@ requests before the rules run (see `src/lib/cloud/providers/azure/security-evide
 - **Resource types:** `microsoft.keyvault/vaults`
 - **Checks:** Purge protection is not enabled on the vault.
 - **Risk:** Deleted keys, secrets and certificates can be purged permanently during the soft-delete retention period, by mistake or by an attacker.
-- **Evidence and verdicts:** enablePurgeProtection. true passes. Azure never stores false (the property does not accept false), so a vault without purge protection returns no value: absent or null fails only when the vault document is complete (tenantId and vaultUri present); false fails; anything else is unknown (F-05).
+- **Evidence and verdicts:** enablePurgeProtection. true passes; false fails. Absent or null is unknown: Azure does not accept false for this property, so a vault without purge protection may return no value, but an omission cannot be told apart from an incomplete document (F-05, CX-VREM4-02). Anything else is unknown.
 - **Applicability:** Every key vault (soft delete is a prerequisite).
 - **Exceptions:** Vaults whose contents must be purgeable before the retention period ends (for example short-lived test vaults).
 - **Remediation:** Enable purge protection in the vault's Properties after checking retention needs: it cannot be disabled afterwards.
@@ -145,7 +145,7 @@ requests before the rules run (see `src/lib/cloud/providers/azure/security-evide
 - **Resource types:** `microsoft.keyvault/vaults`, `microsoft.sql/servers`, `microsoft.network/networksecuritygroups`
 - **Checks:** Key vaults: no diagnostic setting sends AuditEvent logs to a destination. Network security groups: no diagnostic setting sends the group's event or rule-counter logs. SQL servers: server-level auditing is disabled.
 - **Risk:** Security investigations lack the resource's audit trail.
-- **Evidence and verdicts:** Key Vault / NSG: the resource's diagnostic settings (GET {resource}/providers/Microsoft.Insights/diagnosticSettings, collected per resource): an enabled log category of the type (AuditEvent; NetworkSecurityGroupEvent or NetworkSecurityGroupRuleCounter) or allLogs with a destination passes; none fails; another category group is unknown. SQL: auditingSettings/default state Enabled passes, Disabled fails. Uncollected evidence is unknown.
+- **Evidence and verdicts:** Key Vault / NSG: the resource's diagnostic settings (GET {resource}/providers/Microsoft.Insights/diagnosticSettings, collected per resource): an enabled log category of the type (AuditEvent; NetworkSecurityGroupEvent or NetworkSecurityGroupRuleCounter) or allLogs with a destination passes; none fails; another category group, or a relevant entry whose enabled flag is not a boolean, is unknown (CX-VREM4-03). SQL: auditingSettings/default state Enabled passes, Disabled fails. Uncollected evidence is unknown.
 - **Applicability:** Key vaults, network security groups and SQL logical servers (server-level auditing covers all databases).
 - **Exceptions:** Database-level auditing instead of server-level auditing; logs collected by another tool.
 - **Remediation:** Key Vault / NSG: create a diagnostic setting that sends the audit categories (or allLogs) to Log Analytics, a storage account or an event hub. SQL: enable server-level auditing in the server's Auditing settings.
@@ -162,7 +162,7 @@ requests before the rules run (see `src/lib/cloud/providers/azure/security-evide
 - **Resource types:** `microsoft.network/networksecuritygroups`
 - **Checks:** Processing this group's inbound rules in priority order, the first rule matching internet traffic to SSH (22), RDP (3389) or WinRM (5985/5986) over TCP allows it.
 - **Risk:** Internet-exposed management ports are continuously scanned and brute-forced; RDP exposure in particular is a leading ransomware entry point.
-- **Evidence and verdicts:** securityRules (access, direction, priority, protocol, sourceAddressPrefix and sourceAddressPrefixes, destinationPortRange and destinationPortRanges). Rules are processed by priority and processing stops at the first match (Microsoft). A source of *, Internet, 0.0.0.0/0 or ::/0 is internet-wide; a deny from such a source before the allow blocks it. Malformed or missing rule fields are unknown. This is the configuration of this group only: the other group on the subnet or NIC and routing also decide reachability.
+- **Evidence and verdicts:** securityRules (access, direction, priority, protocol, sourceAddressPrefix(es), sourcePortRange(s), destinationAddressPrefix(es), destinationPortRange(s)). Rules are processed by priority and processing stops at the first rule that matches the traffic's five-tuple (Microsoft). A source of *, Internet, 0.0.0.0/0 or ::/0 is internet-wide; a deny from such a source before the allow blocks it only when it also matches every destination (destinationAddressPrefix *) and every source port (sourcePortRange *). A narrower deny before an internet-wide allow gives unknown. Malformed or missing rule fields are unknown. This is the configuration of this group only: the other group on the subnet or NIC and routing also decide reachability.
 - **Applicability:** Every network security group. The default rules never allow internet traffic.
 - **Exceptions:** Non-default management ports; sources narrower than the whole internet are not flagged.
 - **Remediation:** Remove the rule and use Azure Bastion, just-in-time VM access or a VPN; otherwise restrict the source to known IP ranges.
@@ -232,7 +232,7 @@ requests before the rules run (see `src/lib/cloud/providers/azure/security-evide
 - **Resource types:** `microsoft.storage/storageaccounts`
 - **Checks:** The account's minimum TLS version setting is TLS 1.0 or 1.1, or is not set.
 - **Risk:** The setting does not require TLS 1.2, which Microsoft recommends; older TLS versions have known weaknesses.
-- **Evidence and verdicts:** minimumTlsVersion. TLS1_0 or TLS1_1 fails; TLS1_2 or TLS1_3 passes. Not set fails only on a complete account document: Microsoft documents that an unset value permits TLS 1.0 or greater, and the built-in policy treats it as non-compliant. Other values are unknown.
+- **Evidence and verdicts:** minimumTlsVersion. TLS1_0 or TLS1_1 fails; TLS1_2 or TLS1_3 passes. Not set (null or absent) is unknown: Microsoft documents that an unset value permits TLS 1.0 or greater, but an omission in the returned document is not proof that the value is unset (CX-VREM4-02). Other values are unknown.
 - **Applicability:** Every storage account.
 - **Exceptions:** Legacy clients that cannot use TLS 1.2 (migrate them before changing the setting).
 - **Remediation:** Set 'Minimum TLS version' to Version 1.2 in the storage account's Configuration settings after confirming that clients support it.
@@ -260,7 +260,7 @@ requests before the rules run (see `src/lib/cloud/providers/azure/security-evide
 - **Resource types:** `microsoft.storage/storageaccounts`
 - **Checks:** The storage account does not disallow anonymous (public) read access: containers in it can be configured for anonymous access.
 - **Risk:** A container set to anonymous access exposes its blobs to anyone on the internet without authentication. This setting allows it; it does not prove a container is public.
-- **Evidence and verdicts:** allowBlobPublicAccess. true fails, false passes. Not set (null or absent) fails only when the account document is complete (primaryEndpoints present): Microsoft's remediation script treats an unset value as not disallowing anonymous access and the built-in policy treats it as non-compliant. Any other value is unknown.
+- **Evidence and verdicts:** allowBlobPublicAccess. true fails, false passes. Not set (null or absent) is unknown: Microsoft treats an unset value as not disallowing anonymous access, but the presence of other account properties does not prove the provider document was complete, so an omission is not read as unset (CX-VREM4-02). Any other value is unknown.
 - **Applicability:** Every Azure Resource Manager storage account.
 - **Exceptions:** Accounts that intentionally serve anonymous content (for example public static assets) — accept the finding as risk with a justification.
 - **Remediation:** Set 'Allow Blob anonymous access' to Disabled in the storage account's Configuration settings unless anonymous access is an explicit requirement. Check first that no application relies on anonymous access.

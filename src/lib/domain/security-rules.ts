@@ -115,16 +115,6 @@ function booleanRule(path: string, failWhen: boolean) {
 const isObject = (v: unknown): v is Record<string, unknown> =>
   v != null && typeof v === "object" && !Array.isArray(v);
 
-/**
- * Whether the resource's configuration document is the complete provider document: a
- * property Azure always returns for the type is present. Only then can an absent setting
- * mean "not set" — and only where Microsoft documents what "not set" means.
- */
-function completeDocument(r: Resource, marker: string): boolean {
-  const v = p(r, marker);
-  return v !== undefined && v !== null;
-}
-
 // --- IPv4 helpers -------------------------------------------------------------------------
 
 function ipv4(v: unknown): number | null {
@@ -173,6 +163,26 @@ interface NsgRule {
   internetWide: boolean;
   sources: string[];
   ports: string[];
+  /**
+   * Whether the rule matches every destination and every source port (CX-VREM4-01). Azure
+   * matches the five-tuple and stops only on matching traffic, so a deny that names a
+   * destination or source port blocks only part of the traffic a later allow can still match.
+   */
+  allTraffic: boolean;
+}
+
+/** Destinations that stand for every address. */
+const ANY_DESTINATION = new Set(["*", "any", "0.0.0.0/0", "::/0"]);
+const ANY_SOURCE_PORT = new Set(["*", "0-65535"]);
+
+/** The singular and plural forms of a rule field, or null when the plural form is malformed. */
+function stringList(single: unknown, plural: unknown): string[] | null {
+  if (plural !== undefined && plural !== null && !Array.isArray(plural)) return null;
+  const values = [
+    ...(typeof single === "string" && single !== "" ? [single] : []),
+    ...((Array.isArray(plural) ? plural : []) as unknown[]),
+  ];
+  return values.every((v) => typeof v === "string") ? (values as string[]) : null;
 }
 
 /** One security rule, or null when a field needed to place it in the order is malformed. */
@@ -203,8 +213,19 @@ function nsgRule(raw: unknown): NsgRule | null {
   ];
   if (ports.length === 0 || ports.some((x) => typeof x !== "string" || !PORT_RANGE.test(x)))
     return null;
+  const destinations = stringList(
+    field("destinationAddressPrefix"),
+    field("destinationAddressPrefixes"),
+  );
+  const sourcePorts = stringList(field("sourcePortRange"), field("sourcePortRanges"));
+  // Missing or malformed destination or source-port fields: the rule may match only part of
+  // the traffic, which never proves that it shadows a later rule.
+  const allTraffic =
+    (destinations ?? []).some((d) => ANY_DESTINATION.has(d.trim().toLowerCase())) &&
+    (sourcePorts ?? []).some((x) => ANY_SOURCE_PORT.has(x.trim()));
   const name = getPath(raw, "name");
   return {
+    allTraffic,
     name: typeof name === "string" ? name : "(unnamed)",
     access,
     direction,
@@ -239,6 +260,8 @@ function diagnosticsOutcome(r: Resource): RuleOutcome {
   const settings = p(r, "_cloudledger.diagnosticSettings");
   if (!Array.isArray(settings)) return unknownFor(r, "_cloudledger.diagnosticSettings", settings);
   let unrecognizedGroup: string | null = null;
+  // A relevant log entry whose `enabled` flag is not a boolean (CX-VREM4-03).
+  let unreadableFlag: unknown = undefined;
   for (const s of settings) {
     const logs = getPath(s, "logs");
     const destination = getPath(s, "destination");
@@ -246,9 +269,18 @@ function diagnosticsOutcome(r: Resource): RuleOutcome {
       return unknownFor(r, "_cloudledger.diagnosticSettings", s);
     if (!destination) continue;
     for (const l of logs) {
-      if (getPath(l, "enabled") !== true) continue;
+      const enabled = getPath(l, "enabled");
       const category = getPath(l, "category");
       const group = getPath(l, "categoryGroup");
+      if (typeof enabled !== "boolean") {
+        const relevant =
+          typeof group === "string" ||
+          typeof category !== "string" ||
+          wanted.some((w) => w.toLowerCase() === category.toLowerCase());
+        if (relevant && unreadableFlag === undefined) unreadableFlag = l ?? null;
+        continue;
+      }
+      if (!enabled) continue;
       if (
         typeof category === "string" &&
         wanted.some((w) => w.toLowerCase() === category.toLowerCase())
@@ -259,6 +291,9 @@ function diagnosticsOutcome(r: Resource): RuleOutcome {
       if (typeof group === "string") unrecognizedGroup = group;
     }
   }
+  // A relevant entry whose enabled flag could not be read: not judged.
+  if (unreadableFlag !== undefined)
+    return unknownFor(r, "_cloudledger.diagnosticSettings", unreadableFlag);
   // A category group whose contents CloudLedger has not verified for this type: not judged.
   if (unrecognizedGroup) return unknownFor(r, "_cloudledger.diagnosticSettings", unrecognizedGroup);
   return {
@@ -489,7 +524,7 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     sources: [SRC.storageAnonymous, SRC.storagePolicyAnonymous],
     verifiedOn: VERIFIED,
     evidence:
-      "allowBlobPublicAccess. true fails, false passes. Not set (null or absent) fails only when the account document is complete (primaryEndpoints present): Microsoft's remediation script treats an unset value as not disallowing anonymous access and the built-in policy treats it as non-compliant. Any other value is unknown.",
+      "allowBlobPublicAccess. true fails, false passes. Not set (null or absent) is unknown: Microsoft treats an unset value as not disallowing anonymous access, but the presence of other account properties does not prove the provider document was complete, so an omission is not read as unset (CX-VREM4-02). Any other value is unknown.",
     applicability: "Every Azure Resource Manager storage account.",
     exceptions:
       "Accounts that intentionally serve anonymous content (for example public static assets) — accept the finding as risk with a justification.",
@@ -499,14 +534,6 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
       const v = p(r, "allowBlobPublicAccess");
       if (v === true) return { result: "fail", evidence: { allowBlobPublicAccess: true } };
       if (v === false) return { result: "pass", evidence: { allowBlobPublicAccess: false } };
-      if ((v === undefined || v === null) && completeDocument(r, "primaryEndpoints"))
-        return {
-          result: "fail",
-          evidence: {
-            allowBlobPublicAccess: "not set",
-            note: "An unset value does not disallow anonymous access (Microsoft).",
-          },
-        };
       return unknownFor(r, "allowBlobPublicAccess", v);
     },
   },
@@ -542,7 +569,7 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     sources: [SRC.storageTls, SRC.storagePolicyTls],
     verifiedOn: VERIFIED,
     evidence:
-      "minimumTlsVersion. TLS1_0 or TLS1_1 fails; TLS1_2 or TLS1_3 passes. Not set fails only on a complete account document: Microsoft documents that an unset value permits TLS 1.0 or greater, and the built-in policy treats it as non-compliant. Other values are unknown.",
+      "minimumTlsVersion. TLS1_0 or TLS1_1 fails; TLS1_2 or TLS1_3 passes. Not set (null or absent) is unknown: Microsoft documents that an unset value permits TLS 1.0 or greater, but an omission in the returned document is not proof that the value is unset (CX-VREM4-02). Other values are unknown.",
     applicability: "Every storage account.",
     exceptions:
       "Legacy clients that cannot use TLS 1.2 (migrate them before changing the setting).",
@@ -554,14 +581,6 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
       if (tls === "TLS1_0" || tls === "TLS1_1")
         return { result: "fail", evidence: { minimumTlsVersion: tls } };
       if (tls) return { result: "pass", evidence: { minimumTlsVersion: tls } };
-      if ((v === undefined || v === null) && completeDocument(r, "primaryEndpoints"))
-        return {
-          result: "fail",
-          evidence: {
-            minimumTlsVersion: "not set",
-            note: "When it isn't set, the account permits TLS 1.0 or greater (Microsoft).",
-          },
-        };
       return unknownFor(r, "minimumTlsVersion", v);
     },
   },
@@ -816,7 +835,7 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     sources: [SRC.kvRest, SRC.kvPolicy],
     verifiedOn: VERIFIED,
     evidence:
-      "enablePurgeProtection. true passes. Azure never stores false (the property does not accept false), so a vault without purge protection returns no value: absent or null fails only when the vault document is complete (tenantId and vaultUri present); false fails; anything else is unknown (F-05).",
+      "enablePurgeProtection. true passes; false fails. Absent or null is unknown: Azure does not accept false for this property, so a vault without purge protection may return no value, but an omission cannot be told apart from an incomplete document (F-05, CX-VREM4-02). Anything else is unknown.",
     applicability: "Every key vault (soft delete is a prerequisite).",
     exceptions:
       "Vaults whose contents must be purgeable before the retention period ends (for example short-lived test vaults).",
@@ -826,18 +845,6 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
       const v = p(r, "enablePurgeProtection");
       if (v === true) return { result: "pass", evidence: { enablePurgeProtection: true } };
       if (v === false) return { result: "fail", evidence: { enablePurgeProtection: false } };
-      if (
-        (v === undefined || v === null) &&
-        completeDocument(r, "tenantId") &&
-        completeDocument(r, "vaultUri")
-      )
-        return {
-          result: "fail",
-          evidence: {
-            enablePurgeProtection: "not set",
-            note: "Azure returns no value unless purge protection is enabled (it does not accept false).",
-          },
-        };
       return unknownFor(r, "enablePurgeProtection", v);
     },
   },
@@ -854,31 +861,29 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     sources: [SRC.kvRest],
     verifiedOn: VERIFIED,
     evidence:
-      "publicNetworkAccess (enabled, disabled; default enabled per the REST reference when not set on a complete vault document) and networkAcls.defaultAction (Allow, Deny). Disabled passes; enabled with Allow fails, with Deny passes. Missing networkAcls or unrecognized values are unknown.",
+      "publicNetworkAccess (enabled, disabled) and networkAcls.defaultAction (Allow, Deny). Disabled passes; enabled with Allow fails; Deny passes whatever the access setting. Access not returned with Allow is unknown (the REST default is not inferred from an omission, CX-VREM4-02). Missing networkAcls or unrecognized values are unknown.",
     applicability: "Every key vault.",
     exceptions:
       "Trusted Microsoft services can bypass the firewall when bypass is AzureServices; vaults that must be reachable from the internet.",
     severityRationale: "Medium: secrets are high value; authorization still applies.",
     evaluate: (r) => {
       const accessValue = p(r, "publicNetworkAccess");
-      let access = oneOf(accessValue, ["Enabled", "Disabled"] as const);
-      if (
-        !access &&
-        (accessValue === undefined || accessValue === null) &&
-        completeDocument(r, "vaultUri")
-      )
-        access = "Enabled";
+      const access = oneOf(accessValue, ["Enabled", "Disabled"] as const);
       if (access === "Disabled")
         return { result: "pass", evidence: { publicNetworkAccess: access } };
-      if (!access) return unknownFor(r, "publicNetworkAccess", accessValue);
+      const notReturned = accessValue === undefined || accessValue === null;
+      if (!access && !notReturned) return unknownFor(r, "publicNetworkAccess", accessValue);
       const defValue = p(r, "networkAcls.defaultAction");
       const def = oneOf(defValue, ["Allow", "Deny"] as const);
       if (!def) return unknownFor(r, "networkAcls.defaultAction", defValue);
-      const evidence = {
-        publicNetworkAccess: accessValue ?? "not set (default enabled)",
-        defaultAction: def,
-      };
-      return def === "Allow" ? { result: "fail", evidence } : { result: "pass", evidence };
+      // Deny restricts the vault whether public access is enabled or disabled.
+      if (def === "Deny")
+        return {
+          result: "pass",
+          evidence: { publicNetworkAccess: access ?? "not returned", defaultAction: def },
+        };
+      if (!access) return unknownFor(r, "publicNetworkAccess", accessValue);
+      return { result: "fail", evidence: { publicNetworkAccess: access, defaultAction: def } };
     },
   },
   {
@@ -894,7 +899,7 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     sources: [SRC.nsgOverview, SRC.nsgRest],
     verifiedOn: VERIFIED,
     evidence:
-      "securityRules (access, direction, priority, protocol, sourceAddressPrefix and sourceAddressPrefixes, destinationPortRange and destinationPortRanges). Rules are processed by priority and processing stops at the first match (Microsoft). A source of *, Internet, 0.0.0.0/0 or ::/0 is internet-wide; a deny from such a source before the allow blocks it. Malformed or missing rule fields are unknown. This is the configuration of this group only: the other group on the subnet or NIC and routing also decide reachability.",
+      "securityRules (access, direction, priority, protocol, sourceAddressPrefix(es), sourcePortRange(s), destinationAddressPrefix(es), destinationPortRange(s)). Rules are processed by priority and processing stops at the first rule that matches the traffic's five-tuple (Microsoft). A source of *, Internet, 0.0.0.0/0 or ::/0 is internet-wide; a deny from such a source before the allow blocks it only when it also matches every destination (destinationAddressPrefix *) and every source port (sourcePortRange *). A narrower deny before an internet-wide allow gives unknown. Malformed or missing rule fields are unknown. This is the configuration of this group only: the other group on the subnet or NIC and routing also decide reachability.",
     applicability: "Every network security group. The default rules never allow internet traffic.",
     exceptions:
       "Non-default management ports; sources narrower than the whole internet are not flagged.",
@@ -910,19 +915,39 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
         .filter((x) => x.direction === "Inbound" && (x.protocol === "*" || x.protocol === "Tcp"))
         .sort((a, b) => a.priority - b.priority);
       const exposed: string[] = [];
+      const undetermined: string[] = [];
       for (const [port, service] of MGMT_PORTS) {
+        // A deny that matches only some destinations or source ports (CX-VREM4-01).
+        let partialDeny: NsgRule | null = null;
         for (const rule of inbound) {
           if (!rule.internetWide || !rule.ports.some((rg) => portIncludes(rg, port))) continue;
-          if (rule.access === "Allow")
-            exposed.push(
-              `${service} (${port}) via ${rule.name} (priority ${rule.priority}, source ${rule.sources.join(", ")})`,
+          if (rule.access === "Deny") {
+            if (rule.allTraffic) break;
+            partialDeny ??= rule;
+            continue;
+          }
+          const allow = `${service} (${port}) via ${rule.name} (priority ${rule.priority}, source ${rule.sources.join(", ")})`;
+          // Whether the earlier, narrower deny covers all of this allow's traffic is not
+          // established: unknown, never a pass.
+          if (partialDeny)
+            undetermined.push(
+              `${allow}, after ${partialDeny.name} (priority ${partialDeny.priority}), which denies only some destinations or source ports`,
             );
+          else exposed.push(allow);
           break;
         }
       }
-      return exposed.length
-        ? { result: "fail", evidence: { exposed } }
-        : { result: "pass", evidence: { inboundRules: inbound.length } };
+      if (exposed.length) return { result: "fail", evidence: { exposed } };
+      if (undetermined.length)
+        return {
+          result: "unknown",
+          evidence: {
+            undetermined,
+            reason:
+              "An earlier deny rule matches only part of the traffic; whether it blocks the later allow is not established.",
+          },
+        };
+      return { result: "pass", evidence: { inboundRules: inbound.length } };
     },
   },
   {
@@ -1118,7 +1143,7 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     ],
     verifiedOn: VERIFIED,
     evidence:
-      "Key Vault / NSG: the resource's diagnostic settings (GET {resource}/providers/Microsoft.Insights/diagnosticSettings, collected per resource): an enabled log category of the type (AuditEvent; NetworkSecurityGroupEvent or NetworkSecurityGroupRuleCounter) or allLogs with a destination passes; none fails; another category group is unknown. SQL: auditingSettings/default state Enabled passes, Disabled fails. Uncollected evidence is unknown.",
+      "Key Vault / NSG: the resource's diagnostic settings (GET {resource}/providers/Microsoft.Insights/diagnosticSettings, collected per resource): an enabled log category of the type (AuditEvent; NetworkSecurityGroupEvent or NetworkSecurityGroupRuleCounter) or allLogs with a destination passes; none fails; another category group, or a relevant entry whose enabled flag is not a boolean, is unknown (CX-VREM4-03). SQL: auditingSettings/default state Enabled passes, Disabled fails. Uncollected evidence is unknown.",
     applicability:
       "Key vaults, network security groups and SQL logical servers (server-level auditing covers all databases).",
     exceptions:

@@ -225,4 +225,45 @@ describe("B4: security evidence through the worker", () => {
         .sort(),
     ).toEqual(["app.min_tls", "monitoring.no_diagnostics"]);
   });
+
+  it("treats a diagnostic log whose enabled flag is not a boolean as unknown (CX-VREM4-03)", async () => {
+    const c = await connection();
+    const kv = vault("kv3");
+    c.reader.graph = [kv];
+    const diagnostics = (enabled: unknown) =>
+      c.reader.config.set(
+        `${kv.id}/providers/Microsoft.Insights/diagnosticSettings`.toLowerCase(),
+        [
+          {
+            name: "to-law",
+            properties: {
+              workspaceId:
+                "/subscriptions/x/resourceGroups/y/providers/Microsoft.OperationalInsights/workspaces/law",
+              logs: [{ category: "AuditEvent", ...(enabled === undefined ? {} : { enabled }) }],
+            },
+          },
+        ],
+      );
+    const diagnosticFindings = async () =>
+      (await c.findings())
+        .filter((f) => f.rule_id === "monitoring.no_diagnostics")
+        .map((f) => f.status);
+
+    // Unreadable flag on the first sync: no finding is created.
+    diagnostics(null);
+    await c.sync();
+    expect(await diagnosticFindings()).toEqual([]);
+
+    // Explicitly disabled: the finding opens.
+    diagnostics(false);
+    await c.sync();
+    expect(await diagnosticFindings()).toEqual(["open"]);
+
+    // Omitted or malformed again: the open finding is neither resolved nor duplicated.
+    for (const value of [undefined, "true"]) {
+      diagnostics(value);
+      await c.sync();
+      expect(await diagnosticFindings()).toEqual(["open"]);
+    }
+  });
 });

@@ -111,7 +111,8 @@ function diagnostics(items: unknown[]) {
                 category: isObject(l) && typeof l.category === "string" ? l.category : null,
                 categoryGroup:
                   isObject(l) && typeof l.categoryGroup === "string" ? l.categoryGroup : null,
-                enabled: isObject(l) && l.enabled === true,
+                // Only a boolean is evidence; anything else stays null, never false (CX-VREM4-03).
+                enabled: isObject(l) && typeof l.enabled === "boolean" ? l.enabled : null,
               }))
             : null,
     };
