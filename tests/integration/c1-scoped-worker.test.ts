@@ -37,13 +37,21 @@ describe("C1: development-only scoped worker", () => {
     orgB = await createOrg(ownerB, "Scoped Worker Org B");
   }, 120_000);
   afterAll(async () => {
+    // Leaves no active job behind: other suites claim from the global queue.
+    await db
+      .from("sync_jobs")
+      .update({ status: "cancelled" })
+      .in("organization_id", [...orgs])
+      .in("status", ["queued", "running"]);
     await sql.end();
   });
+  const orgs = new Set<string>();
 
   async function connection(
     orgId: string,
     opts: { status?: "pending" | "active"; credential?: boolean; synthetic?: boolean } = {},
   ) {
+    orgs.add(orgId);
     const client = await db
       .from("clients")
       .insert({ organization_id: orgId, name: `Client ${randomUUID().slice(0, 6)}` })
@@ -71,6 +79,10 @@ describe("C1: development-only scoped worker", () => {
     return { orgId, clientId: client.data.id, connectionId: conn.data.id };
   }
   type Conn = Awaited<ReturnType<typeof connection>>;
+  /** A connection alone in a new organization of its own, as scoped mode requires (SW-01). */
+  async function soleConnection(opts: Parameters<typeof connection>[1] = {}) {
+    return connection(await createOrg(ownerA, `Scoped Sole ${randomUUID().slice(0, 6)}`), opts);
+  }
 
   async function job(c: Conn, fields: Record<string, unknown> = {}) {
     const row = await db
@@ -101,7 +113,7 @@ describe("C1: development-only scoped worker", () => {
       .in("status", ["queued", "running"]);
 
   it("claims only the scoped connection's jobs, even when another job comes first", async () => {
-    const a = await connection(orgA);
+    const a = await soleConnection();
     const b = await connection(orgB);
     // B's job would be claimed first by the global queue: higher priority, older.
     const other = await job(b, { priority: 0, run_after: "1999-01-01T00:00:00Z" });
@@ -156,8 +168,59 @@ describe("C1: development-only scoped worker", () => {
     await finish(b.connectionId);
   });
 
+  it("refuses a connection that shares its client or organization (CX-C1-SW-01)", async () => {
+    // Two connections in one organization, in different clients ...
+    const first = await connection(orgA);
+    const second = await connection(orgA);
+    // ... and two connections in one client of another organization.
+    const shared = await soleConnection();
+    const sameClient = await db
+      .from("cloud_connections")
+      .insert({
+        organization_id: shared.orgId,
+        client_id: shared.clientId,
+        provider: "azure",
+        display_name: `Scoped ${randomUUID().slice(0, 6)}`,
+        auth_method: "service_principal",
+        external_tenant_id: TENANT,
+        application_id: randomUUID(),
+        status: "active",
+      })
+      .select("id")
+      .single();
+    if (sameClient.error) throw sameClient.error;
+    const queued = await job(first);
+    for (const id of [first.connectionId, second.connectionId, shared.connectionId]) {
+      const calls = [
+        db.rpc("claim_sync_job_scoped", { p_worker: "scoped-test", p_connection_id: id }),
+        db.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: id }),
+        db.rpc("schedule_pending_sync_follow_ups_scoped", { p_connection_id: id }),
+        db.rpc("claim_notification_emails_scoped", { p_connection_id: id }),
+      ];
+      for (const r of await Promise.all(calls)) {
+        expect(r.error?.code).toBe("55000");
+        expect(r.data).toBeNull();
+      }
+      await expect(resolveWorkerScope(db, id)).rejects.toThrow(
+        /only connection in its client and organization/,
+      );
+    }
+    expect(await jobById(queued.id)).toMatchObject({ status: "queued", attempts: 0 });
+    // A connection alone in its organization is accepted.
+    const alone = await soleConnection();
+    const ok = await db.rpc("claim_sync_job_scoped", {
+      p_worker: "scoped-test",
+      p_connection_id: alone.connectionId,
+    });
+    expect(ok.error).toBeNull();
+    await expect(resolveWorkerScope(db, alone.connectionId)).resolves.toMatchObject({
+      connectionId: alone.connectionId,
+    });
+    await finish(first.connectionId);
+  });
+
   it("is reserved to the worker: client roles cannot call the scoped functions", async () => {
-    const a = await connection(orgA);
+    const a = await soleConnection();
     const id = a.connectionId;
     const calls = [
       ownerA.client.rpc("claim_sync_job_scoped", { p_worker: "evil", p_connection_id: id }),
@@ -172,7 +235,7 @@ describe("C1: development-only scoped worker", () => {
   });
 
   it("recovers only the scoped connection's stale jobs", async () => {
-    const a = await connection(orgA);
+    const a = await soleConnection();
     const b = await connection(orgB);
     const old = new Date(Date.now() - 3_600_000).toISOString();
     const stale = { status: "running", attempts: 1, locked_at: old, heartbeat_at: old };
@@ -188,7 +251,7 @@ describe("C1: development-only scoped worker", () => {
   });
 
   it("revisits only the scoped connection's retry obligations", async () => {
-    const a = await connection(orgA);
+    const a = await soleConnection();
     const b = await connection(orgB);
     const intent = {
       kind: "full",
@@ -217,7 +280,7 @@ describe("C1: development-only scoped worker", () => {
   });
 
   it("runs and retries the scoped connection end to end, leaving everything else alone", async () => {
-    const a = await connection(orgA, { status: "pending" });
+    const a = await soleConnection({ status: "pending" });
     // B would be synchronized by the global scheduler: eligible, never synchronized.
     const b = await connection(orgB);
     // C would be marked failed by the global scheduler: no stored credential.
@@ -279,9 +342,9 @@ describe("C1: development-only scoped worker", () => {
   }, 60_000);
 
   it("delivers only the scoped organization's emails, without the global outbox clean-up", async () => {
-    const a = await connection(orgA);
+    const a = await soleConnection();
     for (const [u, org] of [
-      [ownerA, orgA],
+      [ownerA, a.orgId],
       [ownerB, orgB],
     ] as const) {
       const { error } = await u.client.from("notification_preferences").upsert({
@@ -311,7 +374,7 @@ describe("C1: development-only scoped worker", () => {
         returning id`;
       return r!.id;
     };
-    const own = await row(orgA, ownerA.id);
+    const own = await row(a.orgId, ownerA.id);
     const otherDue = await row(orgB, ownerB.id);
     // The global claim would expire this one (unsent, older than 7 days) ...
     const otherOld = await row(orgB, ownerB.id, {

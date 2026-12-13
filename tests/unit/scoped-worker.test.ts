@@ -97,11 +97,15 @@ describe("claiming in scoped mode", () => {
 });
 
 describe("resolving the scope", () => {
-  function tableDb(rows: Record<string, unknown>) {
+  function tableDb(rows: Record<string, unknown>, siblings: unknown[] = []) {
     const query = (table: string) => {
       const q = {
         select: () => q,
         eq: () => q,
+        neq: () => q,
+        or: () => q,
+        // The check for other connections in the same client or organization.
+        limit: async () => ({ data: siblings, error: null }),
         maybeSingle: async () => ({ data: rows[table] ?? null, error: null }),
       };
       return q;
@@ -116,6 +120,7 @@ describe("resolving the scope", () => {
     is_synthetic: false,
     auth_method: "service_principal",
     organization_id: OTHER,
+    client_id: "c11e0000-0000-4000-8000-000000000003",
   };
 
   it("describes the scoped connection", async () => {
@@ -148,5 +153,14 @@ describe("resolving the scope", () => {
     await expect(resolveWorkerScope(tableDb({ cloud_connections: conn }), SCOPE)).rejects.toThrow(
       /organization could not be read/,
     );
+  });
+
+  it("refuses a connection that shares its client or organization (CX-C1-SW-01)", async () => {
+    await expect(
+      resolveWorkerScope(
+        tableDb({ cloud_connections: conn, organizations: { name: "Org" } }, [{ id: OTHER }]),
+        SCOPE,
+      ),
+    ).rejects.toThrow(/only connection in its client and organization/);
   });
 });
