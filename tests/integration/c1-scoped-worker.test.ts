@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
+import type postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AzureThrottledError } from "@/lib/cloud/providers/azure/transport";
-import type { EmailMessage, EmailTransport } from "@/lib/email";
-import { deliverNotificationEmails } from "@/lib/email/delivery";
 import { resolveWorkerScope, runScopedMaintenance } from "@/lib/sync/scoped-worker";
 import { processNextJob } from "@/lib/sync/worker";
 import {
@@ -17,10 +16,13 @@ import {
 import { ScriptedReader, setSubscription, TENANT, vm } from "./scripted-reader";
 
 /**
- * The development-only scoped worker (C1 manual acceptance, migration 20261222000600): with
- * `--scope-connection` the worker claims, recovers, retries and emails for one connection only,
- * runs none of the global housekeeping, and refuses a missing, unknown or synthetic scope.
- * Azure is a scripted reader; nothing here contacts a provider.
+ * The development-only scoped worker (C1 manual acceptance, migrations 20261222000600-800):
+ * with `--scope-connection` the worker claims, recovers and retries for one connection only,
+ * runs none of the global housekeeping, sends no email, and refuses a missing, unknown or
+ * synthetic scope, a connection that is not alone in its client and organization, and an
+ * organization whose data may come from another connection. While a scoped job runs, no
+ * connection can join its organization. Azure is a scripted reader; nothing here contacts a
+ * provider.
  */
 describe("C1: development-only scoped worker", () => {
   const db = admin();
@@ -79,9 +81,18 @@ describe("C1: development-only scoped worker", () => {
     return { orgId, clientId: client.data.id, connectionId: conn.data.id };
   }
   type Conn = Awaited<ReturnType<typeof connection>>;
+  /**
+   * A new organization, created directly: the user-facing creation is rate-limited per user,
+   * and this file needs more organizations than that limit allows.
+   */
+  async function newOrg(name: string) {
+    const [row] = await sql<{ id: string }[]>`
+      insert into public.organizations (name) values (${name}) returning id`;
+    return row!.id;
+  }
   /** A connection alone in a new organization of its own, as scoped mode requires (SW-01). */
   async function soleConnection(opts: Parameters<typeof connection>[1] = {}) {
-    return connection(await createOrg(ownerA, `Scoped Sole ${randomUUID().slice(0, 6)}`), opts);
+    return connection(await newOrg(`Scoped Sole ${randomUUID().slice(0, 6)}`), opts);
   }
 
   async function job(c: Conn, fields: Record<string, unknown> = {}) {
@@ -154,7 +165,7 @@ describe("C1: development-only scoped worker", () => {
         db.rpc("claim_sync_job_scoped", { p_worker: "scoped-test", p_connection_id: p }),
         db.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: p }),
         db.rpc("schedule_pending_sync_follow_ups_scoped", { p_connection_id: p }),
-        db.rpc("claim_notification_emails_scoped", { p_connection_id: p }),
+        db.rpc("check_worker_scope", { p_connection_id: p }),
       ];
       for (const r of await Promise.all(calls)) {
         expect(r.error?.code).toBe(code);
@@ -195,7 +206,7 @@ describe("C1: development-only scoped worker", () => {
         db.rpc("claim_sync_job_scoped", { p_worker: "scoped-test", p_connection_id: id }),
         db.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: id }),
         db.rpc("schedule_pending_sync_follow_ups_scoped", { p_connection_id: id }),
-        db.rpc("claim_notification_emails_scoped", { p_connection_id: id }),
+        db.rpc("check_worker_scope", { p_connection_id: id }),
       ];
       for (const r of await Promise.all(calls)) {
         expect(r.error?.code).toBe("55000");
@@ -226,7 +237,7 @@ describe("C1: development-only scoped worker", () => {
       ownerA.client.rpc("claim_sync_job_scoped", { p_worker: "evil", p_connection_id: id }),
       ownerA.client.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: id }),
       ownerA.client.rpc("schedule_pending_sync_follow_ups_scoped", { p_connection_id: id }),
-      ownerA.client.rpc("claim_notification_emails_scoped", { p_connection_id: id }),
+      ownerA.client.rpc("check_worker_scope", { p_connection_id: id }),
     ];
     for (const r of await Promise.all(calls)) {
       expect(r.error?.code).toBe("42501");
@@ -341,73 +352,99 @@ describe("C1: development-only scoped worker", () => {
     await finish(b.connectionId);
   }, 60_000);
 
-  it("delivers only the scoped organization's emails, without the global outbox clean-up", async () => {
+  /** Inserts a connection into an organization through the direct database connection. */
+  const insertConnection = (q: postgres.Sql | postgres.ReservedSql, c: Conn) =>
+    q`insert into public.cloud_connections ${q({
+      organization_id: c.orgId,
+      client_id: c.clientId,
+      provider: "azure",
+      display_name: `Scoped ${randomUUID().slice(0, 6)}`,
+      auth_method: "service_principal",
+      external_tenant_id: TENANT,
+      application_id: randomUUID(),
+      status: "active",
+    })}`;
+
+  it("keeps the organization closed to new connections while a scoped job runs (CX-C1-SW-R1-01)", async () => {
     const a = await soleConnection();
-    for (const [u, org] of [
-      [ownerA, a.orgId],
-      [ownerB, orgB],
-    ] as const) {
-      const { error } = await u.client.from("notification_preferences").upsert({
-        user_id: u.id,
-        organization_id: org,
-        category: "security_finding",
-        in_app: true,
-        email: true,
-      });
-      if (error) throw error;
+    await job(a);
+    const claimed = await db.rpc("claim_sync_job_scoped", {
+      p_worker: "scoped-test",
+      p_connection_id: a.connectionId,
+    });
+    expect(claimed.error).toBeNull();
+    expect(claimed.data).toMatchObject([{ connection_id: a.connectionId, scoped: true }]);
+    await expect(insertConnection(sql, a)).rejects.toMatchObject({ code: "55000" });
+    // Other organizations, and an organization whose running job is not scoped, are open.
+    await connection(orgB);
+    const d = await soleConnection();
+    await job(d, { status: "running", attempts: 1 });
+    await insertConnection(sql, d);
+    // Once the scoped job has ended a connection can join; the scope is then refused.
+    await finish(a.connectionId);
+    await insertConnection(sql, a);
+    const check = await db.rpc("check_worker_scope", { p_connection_id: a.connectionId });
+    expect(check.error?.code).toBe("55000");
+    await finish(d.connectionId);
+  });
+
+  it("serializes a scoped claim and a concurrent new connection (CX-C1-SW-R1-01)", async () => {
+    const first = await sql.reserve();
+    const second = await sql.reserve();
+    try {
+      // Claim first: the insert waits for the claim, then sees the running scoped job.
+      const a = await soleConnection();
+      await job(a);
+      await first`begin`;
+      await first`select id from public.claim_sync_job_scoped('scoped-test', ${a.connectionId})`;
+      await second`set lock_timeout = '500ms'`;
+      await expect(insertConnection(second, a)).rejects.toMatchObject({ code: "55P03" });
+      await first`commit`;
+      await expect(insertConnection(second, a)).rejects.toMatchObject({ code: "55000" });
+      await finish(a.connectionId);
+
+      // Insert first: the claim waits for the insert, then sees the other connection.
+      const b = await soleConnection();
+      const queued = await job(b);
+      await second`begin`;
+      await insertConnection(second, b);
+      await first`set lock_timeout = '500ms'`;
+      await expect(
+        first`select id from public.claim_sync_job_scoped('scoped-test', ${b.connectionId})`,
+      ).rejects.toMatchObject({ code: "55P03" });
+      await second`commit`;
+      await expect(
+        first`select id from public.claim_sync_job_scoped('scoped-test', ${b.connectionId})`,
+      ).rejects.toMatchObject({ code: "55000" });
+      expect(await jobById(queued.id)).toMatchObject({ status: "queued", attempts: 0 });
+      await finish(b.connectionId);
+    } finally {
+      await first`reset lock_timeout`.catch(() => {});
+      await second`reset lock_timeout`.catch(() => {});
+      first.release();
+      second.release();
     }
-    const row = async (org: string, user: string, extra: Record<string, unknown> = {}) => {
-      const [r] = await sql<{ id: string }[]>`
-        insert into private.notification_email_outbox
-          ${sql({
-            organization_id: org,
-            user_id: user,
-            category: "security_finding",
-            severity: "high",
-            title: "Scoped test",
-            body: "Scoped test",
-            link_path: "/security",
-            dedupe_key: `scoped:${randomUUID()}`,
-            permission: "security.view",
-            ...extra,
-          })}
-        returning id`;
-      return r!.id;
-    };
-    const own = await row(a.orgId, ownerA.id);
-    const otherDue = await row(orgB, ownerB.id);
-    // The global claim would expire this one (unsent, older than 7 days) ...
-    const otherOld = await row(orgB, ownerB.id, {
-      created_at: new Date(Date.now() - 8 * 86_400_000),
-    });
-    // ... and delete this one (finished more than 30 days ago).
-    const otherSent = await row(orgB, ownerB.id, {
-      created_at: new Date(Date.now() - 41 * 86_400_000),
-      sent_at: new Date(Date.now() - 40 * 86_400_000),
-    });
+  });
 
-    const sent: EmailMessage[] = [];
-    const transport: EmailTransport = { name: "test", send: async (m) => void sent.push(m) };
-    const r = await deliverNotificationEmails(db, transport, {
-      appUrl: "http://localhost:3000",
-      scopeConnectionId: a.connectionId,
-    });
-    expect(r.error).toBeUndefined();
-    expect(sent.map((m) => m.to)).toEqual([ownerA.email]);
-
-    const state = async (id: string) =>
-      (
-        await sql<{ sent: boolean; failed: boolean; claimed: boolean }[]>`
-          select sent_at is not null as sent, failed_at is not null as failed,
-                 claimed_until is not null as claimed
-            from private.notification_email_outbox where id = ${id}`
-      )[0];
-    expect(await state(own)).toEqual({ sent: true, failed: false, claimed: false });
-    for (const id of [otherDue, otherOld])
-      expect(await state(id)).toEqual({ sent: false, failed: false, claimed: false });
-    expect(await state(otherSent)).toEqual({ sent: true, failed: false, claimed: false });
-    // Leave nothing deliverable behind for other tests.
-    await sql`update private.notification_email_outbox set failed_at = now(), last_error = 'expired'
-               where id in (${otherDue}, ${otherOld})`;
+  it("refuses an organization whose data may come from an earlier connection (CX-C1-SW-R1-02)", async () => {
+    const org = await newOrg(`Scoped History ${randomUUID().slice(0, 6)}`);
+    const earlier = await connection(org);
+    await sql`delete from public.cloud_connections where id = ${earlier.connectionId}`;
+    const now = await connection(org);
+    const queued = await job(now);
+    for (const r of await Promise.all([
+      db.rpc("check_worker_scope", { p_connection_id: now.connectionId }),
+      db.rpc("claim_sync_job_scoped", {
+        p_worker: "scoped-test",
+        p_connection_id: now.connectionId,
+      }),
+    ])) {
+      expect(r.error?.code).toBe("55000");
+      expect(r.error?.message).toMatch(/cannot be attributed to the scoped connection alone/);
+    }
+    await expect(resolveWorkerScope(db, now.connectionId)).rejects.toThrow(
+      /cannot be attributed to the scoped connection alone/,
+    );
+    expect(await jobById(queued.id)).toMatchObject({ status: "queued", attempts: 0 });
   });
 });

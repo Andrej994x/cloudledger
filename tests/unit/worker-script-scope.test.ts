@@ -23,6 +23,8 @@ const lab2 = {
 const requests: { method: string; path: string }[] = [];
 /** Rows the recorder returns for GET requests per table; empty unless a test sets them. */
 let tables: Record<string, unknown[]> = {};
+/** The database's refusal of the scope in `check_worker_scope`, if any (SW-01, R1-02). */
+let scopeRefusal: string | null = null;
 let server: Server;
 let supabase: string;
 
@@ -30,6 +32,11 @@ beforeAll(async () => {
   server = createServer((req, res) => {
     requests.push({ method: req.method ?? "", path: (req.url ?? "").split("?")[0]! });
     res.setHeader("content-type", "application/json");
+    if (req.url === "/rest/v1/rpc/check_worker_scope" && scopeRefusal) {
+      res.statusCode = 400;
+      res.end(JSON.stringify({ code: "55000", message: scopeRefusal, details: null, hint: null }));
+      return;
+    }
     const rows = tables[(req.url ?? "").split("?")[0]!.replace("/rest/v1/", "")] ?? [];
     res.setHeader("content-range", `0-${Math.max(rows.length - 1, 0)}/${rows.length}`);
     // Reads return the configured rows; scoped claims find nothing, counters return 0.
@@ -110,21 +117,50 @@ describe("scripts/worker.ts in scoped mode", () => {
     expect(requests).toEqual([{ method: "GET", path: "/rest/v1/cloud_connections" }]);
   }, 60_000);
 
-  it("a scoped --once run calls only the scoped queue, maintenance and email functions", async () => {
+  it.each([
+    "scoped worker: the scoped connection must be the only connection in its client and organization",
+    "scoped worker: the organization's data cannot be attributed to the scoped connection alone",
+  ])(
+    "refuses when the database check refuses (%s), before claiming",
+    async (reason) => {
+      requests.length = 0;
+      tables = { cloud_connections: [lab2], organizations: [{ name: "C1 Acceptance Testing" }] };
+      scopeRefusal = reason;
+      const { code, out } = await worker(["--scope-connection", SCOPE], {});
+      expect(out).toContain(`refused to start: ${reason.replace("scoped worker: ", "")}`);
+      expect(code).toBe(2);
+      expect(requests).toEqual([
+        { method: "GET", path: "/rest/v1/cloud_connections" },
+        { method: "POST", path: "/rest/v1/rpc/check_worker_scope" },
+      ]);
+      scopeRefusal = null;
+      tables = {};
+    },
+    60_000,
+  );
+
+  it("a scoped --once run calls only the scoped queue and maintenance functions, and sends no email", async () => {
     requests.length = 0;
     tables = { cloud_connections: [lab2], organizations: [{ name: "C1 Acceptance Testing" }] };
-    const { code, out } = await worker(["--scope-connection", SCOPE, "--once"], {});
+    // Mailpit is configured (the recorder would answer): scoped mode must still not use it.
+    const { code, out } = await worker(["--scope-connection", SCOPE, "--once"], {
+      EMAIL_TRANSPORT: "mailpit",
+      MAILPIT_URL: supabase,
+    });
     expect(out).toContain("SCOPED MODE (development only)");
+    expect(out).toContain("email delivery off (queued emails stay in the outbox)");
     expect(code).toBe(0);
     const rpcs = requests.filter((r) => r.path.startsWith("/rest/v1/rpc/")).map((r) => r.path);
     expect([...new Set(rpcs)].sort()).toEqual([
-      "/rest/v1/rpc/claim_notification_emails_scoped",
+      "/rest/v1/rpc/check_worker_scope",
       "/rest/v1/rpc/claim_sync_job_scoped",
       "/rest/v1/rpc/recover_stale_sync_jobs_scoped",
       "/rest/v1/rpc/schedule_pending_sync_follow_ups_scoped",
     ]);
-    // Nothing global: no scheduled syncs, retention, picture sweep or storage access.
+    // Nothing global: no scheduled syncs, retention, picture sweep or storage access, and no
+    // email: no outbox claim and no request to Mailpit (CX-C1-SW-R1-03).
     expect(requests.some((r) => r.path.startsWith("/storage/"))).toBe(false);
+    expect(requests.some((r) => r.path.startsWith("/api/"))).toBe(false);
     tables = {};
   }, 60_000);
 
@@ -165,8 +201,10 @@ describe("scripts/worker.ts in scoped mode", () => {
     expect(out).toContain("preflight:   queued full (initial)");
     expect(out).toContain("preflight: nothing was claimed, run or changed");
     expect(code).toBe(0);
-    expect(requests.every((r) => r.method === "GET" || r.method === "HEAD")).toBe(true);
-    expect(requests.some((r) => r.path.startsWith("/rest/v1/rpc/"))).toBe(false);
+    // Reads, and the read-only scope check; nothing is claimed or run.
+    expect(
+      requests.filter((r) => r.method !== "GET" && r.method !== "HEAD").map((r) => r.path),
+    ).toEqual(["/rest/v1/rpc/check_worker_scope"]);
     tables = {};
   }, 60_000);
 });

@@ -1,10 +1,12 @@
 -- pgTAP: the development-only scoped worker (C1 manual acceptance). Its functions are for the
 -- worker only, refuse a missing, unknown or synthetic scope, and never fall back to the global
 -- queue: with the scoped connection idle, another connection's due job is left alone. A
--- connection that shares its client or organization with another is refused (CX-C1-SW-01).
+-- connection that shares its client or organization with another is refused (CX-C1-SW-01), and
+-- so is one whose organization had another connection (R1-02). While a scoped job runs, no
+-- connection joins its organization (R1-01). There is no scoped email function (R1-03).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(20);
+select plan(24);
 
 -- The scoped connection, alone in its organization; another organization's connection.
 insert into public.organizations (id, name)
@@ -31,7 +33,7 @@ select is(has_function_privilege(r, f, 'execute'), false, format('%s cannot exec
        unnest(array['public.claim_sync_job_scoped(text,uuid)',
                     'public.recover_stale_sync_jobs_scoped(uuid,integer)',
                     'public.schedule_pending_sync_follow_ups_scoped(uuid,integer)',
-                    'public.claim_notification_emails_scoped(uuid,integer)']) f;
+                    'public.check_worker_scope(uuid)']) f;
 -- 9.
 select ok(has_function_privilege('service_role', 'public.claim_sync_job_scoped(text,uuid)', 'execute'),
           'the worker (service role) can claim scoped');
@@ -49,8 +51,8 @@ select throws_ok($$ select public.recover_stale_sync_jobs_scoped(null) $$, '2200
 -- 14-15.
 select throws_ok($$ select public.schedule_pending_sync_follow_ups_scoped(null) $$, '22004', null,
                  'the retry reconciler refuses a missing scope');
-select throws_ok($$ select * from public.claim_notification_emails_scoped(null) $$, '22004', null,
-                 'email delivery refuses a missing scope');
+select throws_ok($$ select public.check_worker_scope(null) $$, '22004', null,
+                 'the startup check refuses a missing scope');
 
 -- 16-17. Never a fallback to the global queue.
 select is((select count(*)::int from public.claim_sync_job_scoped('w', '00000000-0000-4000-8000-00000000c503')),
@@ -71,8 +73,43 @@ select throws_ok($$ select public.recover_stale_sync_jobs_scoped('00000000-0000-
 insert into public.cloud_connections (id, organization_id, client_id, provider, display_name, auth_method, status)
 values ('00000000-0000-4000-8000-00000000c506', '00000000-0000-4000-8000-00000000c501',
         '00000000-0000-4000-8000-00000000c502', 'azure', 'Same client', 'service_principal', 'active');
-select throws_ok($$ select * from public.claim_notification_emails_scoped('00000000-0000-4000-8000-00000000c503') $$,
+select throws_ok($$ select public.check_worker_scope('00000000-0000-4000-8000-00000000c503') $$,
                  '55000', null, 'a connection sharing its client is refused');
+
+-- 21. No scoped email (CX-C1-SW-R1-03).
+select hasnt_function('public', 'claim_notification_emails_scoped', array['uuid', 'integer'],
+                      'the scoped worker has no email function');
+
+-- 22-23. No connection joins while a scoped job runs (CX-C1-SW-R1-01).
+insert into public.organizations (id, name) values ('00000000-0000-4000-8000-00000000c531', 'Running Org');
+insert into public.clients (id, organization_id, name)
+values ('00000000-0000-4000-8000-00000000c532', '00000000-0000-4000-8000-00000000c531', 'Running Client');
+insert into public.cloud_connections (id, organization_id, client_id, provider, display_name, auth_method, status)
+values ('00000000-0000-4000-8000-00000000c533', '00000000-0000-4000-8000-00000000c531',
+        '00000000-0000-4000-8000-00000000c532', 'azure', 'Running connection', 'service_principal', 'active');
+insert into public.sync_jobs (organization_id, client_id, connection_id, kind, trigger, status, run_after)
+values ('00000000-0000-4000-8000-00000000c531', '00000000-0000-4000-8000-00000000c532',
+        '00000000-0000-4000-8000-00000000c533', 'full', 'manual', 'queued', '2000-01-01');
+select is((select scoped from public.claim_sync_job_scoped('w', '00000000-0000-4000-8000-00000000c533')),
+          true, 'a scoped claim marks its job');
+select throws_ok($$ insert into public.cloud_connections (organization_id, client_id, provider, display_name, auth_method, status)
+                   values ('00000000-0000-4000-8000-00000000c531', '00000000-0000-4000-8000-00000000c532',
+                           'azure', 'Joining', 'service_principal', 'active') $$,
+                 '55000', null, 'no connection joins an organization while a scoped job runs there');
+
+-- 24. Only an organization whose connection history is this connection alone (CX-C1-SW-R1-02).
+insert into public.organizations (id, name) values ('00000000-0000-4000-8000-00000000c541', 'History Org');
+insert into public.clients (id, organization_id, name)
+values ('00000000-0000-4000-8000-00000000c542', '00000000-0000-4000-8000-00000000c541', 'History Client');
+insert into public.cloud_connections (id, organization_id, client_id, provider, display_name, auth_method, status)
+values ('00000000-0000-4000-8000-00000000c543', '00000000-0000-4000-8000-00000000c541',
+        '00000000-0000-4000-8000-00000000c542', 'azure', 'Earlier connection', 'service_principal', 'active');
+delete from public.cloud_connections where id = '00000000-0000-4000-8000-00000000c543';
+insert into public.cloud_connections (id, organization_id, client_id, provider, display_name, auth_method, status)
+values ('00000000-0000-4000-8000-00000000c544', '00000000-0000-4000-8000-00000000c541',
+        '00000000-0000-4000-8000-00000000c542', 'azure', 'Current connection', 'service_principal', 'active');
+select throws_ok($$ select public.check_worker_scope('00000000-0000-4000-8000-00000000c544') $$,
+                 '55000', null, 'an organization that had another connection is refused');
 
 select * from finish();
 rollback;

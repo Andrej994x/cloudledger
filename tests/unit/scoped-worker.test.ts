@@ -97,20 +97,23 @@ describe("claiming in scoped mode", () => {
 });
 
 describe("resolving the scope", () => {
-  function tableDb(rows: Record<string, unknown>, siblings: unknown[] = []) {
+  /** `check` is the database's answer to `check_worker_scope` (null: the scope is accepted). */
+  function tableDb(
+    rows: Record<string, unknown>,
+    check: { code: string; message: string } | null = null,
+  ) {
     const query = (table: string) => {
       const q = {
         select: () => q,
         eq: () => q,
-        neq: () => q,
-        or: () => q,
-        // The check for other connections in the same client or organization.
-        limit: async () => ({ data: siblings, error: null }),
         maybeSingle: async () => ({ data: rows[table] ?? null, error: null }),
       };
       return q;
     };
-    return { from: vi.fn(query) } as never;
+    return {
+      from: vi.fn(query),
+      rpc: vi.fn(async () => ({ data: null, error: check })),
+    } as never;
   }
   const conn = {
     id: SCOPE,
@@ -120,7 +123,6 @@ describe("resolving the scope", () => {
     is_synthetic: false,
     auth_method: "service_principal",
     organization_id: OTHER,
-    client_id: "c11e0000-0000-4000-8000-000000000003",
   };
 
   it("describes the scoped connection", async () => {
@@ -155,12 +157,27 @@ describe("resolving the scope", () => {
     );
   });
 
-  it("refuses a connection that shares its client or organization (CX-C1-SW-01)", async () => {
+  it("asks the database for the remaining rules and refuses with its reason (SW-01, R1-02)", async () => {
+    const rows = { cloud_connections: conn, organizations: { name: "Org" } };
+    const ok = tableDb(rows);
+    await resolveWorkerScope(ok, SCOPE);
+    expect((ok as unknown as { rpc: ReturnType<typeof vi.fn> }).rpc).toHaveBeenCalledWith(
+      "check_worker_scope",
+      { p_connection_id: SCOPE },
+    );
+    for (const reason of [
+      "the scoped connection must be the only connection in its client and organization",
+      "the organization's data cannot be attributed to the scoped connection alone",
+    ])
+      await expect(
+        resolveWorkerScope(
+          tableDb(rows, { code: "55000", message: `scoped worker: ${reason}` }),
+          SCOPE,
+        ),
+      ).rejects.toThrow(reason);
+    // Any other database error refuses with its code only.
     await expect(
-      resolveWorkerScope(
-        tableDb({ cloud_connections: conn, organizations: { name: "Org" } }, [{ id: OTHER }]),
-        SCOPE,
-      ),
-    ).rejects.toThrow(/only connection in its client and organization/);
+      resolveWorkerScope(tableDb(rows, { code: "57014", message: "secret detail" }), SCOPE),
+    ).rejects.toThrow(/^The scope could not be checked \(database error 57014\)$/);
   });
 });
