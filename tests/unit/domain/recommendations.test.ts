@@ -179,8 +179,30 @@ describe("cost recommendations", () => {
       {}, // nothing returned: unknown
       { ipConfiguration: null }, // no evidence the property set was returned
       { publicIPAllocationMethod: "Static" },
+      { publicIPAllocationMethod: "Sometimes", provisioningState: "Succeeded" }, // unrecognized
     ])
       expect(evaluateRecommendations(inputs({ resources: [pip(props)] }))).toEqual([]);
+  });
+
+  it("does not call a public IP unassociated when a NIC lists it (CX-VREM-R-02)", () => {
+    const address = resource({
+      providerType: "microsoft.network/publicipaddresses",
+      properties: { publicIPAllocationMethod: "Static", provisioningState: "Succeeded" },
+    });
+    const nic = resource({ providerType: "microsoft.network/networkinterfaces" });
+    const relationships = [
+      {
+        id: "rel",
+        clientId: address.clientId,
+        sourceId: address.id,
+        targetId: nic.id,
+        type: "attached_to",
+        evidence: "ipConfigurations.publicIPAddress",
+      },
+    ] as unknown as RecommendationInputs["relationships"];
+    expect(evaluateRecommendations(inputs({ resources: [address, nic], relationships }))).toEqual(
+      [],
+    );
   });
 
   it("flags VMs that are stopped but still allocated", () => {

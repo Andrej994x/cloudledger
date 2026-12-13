@@ -13,14 +13,13 @@ export function RecommendationBasisSection({
   rec: { ruleId: string; sources: readonly string[] };
 }) {
   const bases = recommendationBasis(rec);
-  if (bases.length === 0) return null;
   return (
     <section aria-labelledby="recommendation-basis-heading">
       <h3 id="recommendation-basis-heading" className="text-sm font-semibold">
         Basis for this recommendation
       </h3>
-      {bases.map((b) => (
-        <div key={b.kind} className="mt-1 space-y-1 text-sm">
+      {bases.map((b, i) => (
+        <div key={`${b.kind}-${i}`} className="mt-1 space-y-1 text-sm">
           <p>{b.statement}</p>
           {b.sources.length > 0 && (
             <ul className="space-y-1">

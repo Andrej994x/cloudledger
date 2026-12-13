@@ -68,6 +68,28 @@ describe("savingsSummary (F-06)", () => {
     expect(s.overlapping).toBe(2);
   });
 
+  it("never adds a resource without a recorded subscription to a subscription estimate (CX-VREM-R-04)", () => {
+    for (const recs of [
+      [rec("vm1", 90, "EUR", null), rec(null, 300, "EUR", "sub-a")],
+      [rec(null, 300, "EUR", "sub-a"), rec("vm1", 90, "EUR", null)],
+    ]) {
+      const s = savingsSummary(recs);
+      expect(s.totals).toEqual({ EUR: 300 });
+      expect(s.overlapping).toBe(1);
+    }
+    // Unplaced resources are different resources from each other: they add up, and together
+    // they are one alternative to the subscriptions.
+    const s = savingsSummary([
+      rec("vm1", 200, "EUR", null),
+      rec("vm2", 150, "EUR", null),
+      rec(null, 300, "EUR", "sub-a"),
+    ]);
+    expect(s.totals).toEqual({ EUR: 350 });
+    expect(s.overlapping).toBe(1);
+    // Alone, an unplaced estimate counts.
+    expect(savingsSummary([rec("vm1", 90, "EUR", null)]).totals).toEqual({ EUR: 90 });
+  });
+
   it("is empty without estimates and adds no note", () => {
     expect(savingsSummary([rec("vm1", null)])).toEqual({ totals: {}, overlapping: 0 });
     expect(overlapNote(0)).toBeNull();

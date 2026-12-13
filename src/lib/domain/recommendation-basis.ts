@@ -10,7 +10,8 @@ export interface BasisSource {
   url: string;
 }
 
-export type BasisKind = "microsoft_guidance" | "organization_policy" | "provider" | "cloudledger";
+export type BasisKind =
+  "microsoft_guidance" | "organization_policy" | "provider" | "cloudledger" | "unrecorded";
 
 export interface RecommendationBasis {
   kind: BasisKind;
@@ -52,7 +53,8 @@ const RULES: Record<string, RecommendationBasis> = {
       },
     ],
     verifiedOn: VERIFIED,
-    differences: null,
+    differences:
+      "Microsoft's guidance concerns static addresses. CloudLedger also lists dynamic addresses, which may not be billed while unassociated; its estimate is only what was actually billed to the address. CloudLedger calls an address unassociated only when neither the address nor any inventoried network interface records an association.",
   },
   "cost.stopped_not_deallocated": {
     kind: "microsoft_guidance",
@@ -69,7 +71,8 @@ const RULES: Record<string, RecommendationBasis> = {
   },
   "cost.underutilized_vm": {
     kind: "microsoft_guidance",
-    statement: "Azure Advisor recommends resizing or shutting down underutilized virtual machines.",
+    statement:
+      "Azure Advisor recommends shutting down underutilized virtual machines (judged on CPU and outbound network; memory is not used) or resizing them (judged on CPU, memory and outbound network), over a configurable look-back period.",
     sources: [
       {
         title: "Resize or shut down underutilized VMs — Azure Advisor",
@@ -78,7 +81,7 @@ const RULES: Record<string, RecommendationBasis> = {
     ],
     verifiedOn: VERIFIED,
     differences:
-      "Advisor uses CPU, memory and outbound network over a configurable look-back period; CloudLedger uses daily CPU only, so its result is an indication for review, not Advisor's recommendation.",
+      "CloudLedger uses daily CPU only (95th percentile below 10% and average below 5% over at least seven days of history), not memory or network, and suggests resizing only. Its result is an indication for review, not Advisor's recommendation, and it claims no savings amount.",
   },
   "cost.oversized_plan": {
     kind: "microsoft_guidance",
@@ -87,7 +90,7 @@ const RULES: Record<string, RecommendationBasis> = {
     sources: [ADVISOR_COST],
     verifiedOn: VERIFIED,
     differences:
-      "Advisor publishes no numeric threshold; CloudLedger's CPU threshold is its own. Low usage can be intentional (for example reserved headroom).",
+      "Advisor publishes no numeric threshold. CloudLedger flags Standard, Premium and Isolated plans whose daily CPU 95th percentile is below 15% over at least seven days; the threshold is its own and memory is not evaluated. Low usage can be intentional (for example reserved headroom).",
   },
   "operational.no_monitoring_data": {
     kind: "cloudledger",
@@ -130,6 +133,17 @@ const ADVISOR: RecommendationBasis = {
   differences: null,
 };
 
+/** Shown when no basis is recorded, so an item never appears without one. */
+function unrecorded(source: string): RecommendationBasis {
+  return {
+    kind: "unrecorded",
+    statement: `No basis is recorded for this recommendation (source: ${source}). Treat it as unverified.`,
+    sources: [],
+    verifiedOn: null,
+    differences: null,
+  };
+}
+
 /** The basis of a CloudLedger rule, or undefined for an unknown rule. */
 export function ruleBasis(ruleId: string): RecommendationBasis | undefined {
   if (ruleId.startsWith("governance.")) return POLICY;
@@ -144,12 +158,16 @@ export function recommendationBasis(rec: {
   ruleId: string;
   sources: readonly string[];
 }): RecommendationBasis[] {
-  const sources = rec.sources.length ? rec.sources : ["cloudledger"];
-  const out: RecommendationBasis[] = [];
-  if (sources.includes("cloudledger")) {
-    const own = ruleBasis(rec.ruleId);
-    if (own) out.push(own);
-  }
-  if (sources.includes("advisor")) out.push(ADVISOR);
-  return out;
+  // Every source gets a basis, the CloudLedger rule first; one without a recorded basis says
+  // so (never silently omitted).
+  const sources = [...new Set(rec.sources.length ? rec.sources : ["cloudledger"])].sort(
+    (a, b) => Number(b === "cloudledger") - Number(a === "cloudledger"),
+  );
+  return sources.map((s) =>
+    s === "advisor"
+      ? ADVISOR
+      : s === "cloudledger"
+        ? (ruleBasis(rec.ruleId) ?? unrecorded(s))
+        : unrecorded(s),
+  );
 }

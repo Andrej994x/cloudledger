@@ -177,7 +177,10 @@ gives an amount it can explain (B3-W2):
   - a subscription-wide estimate (for example a reservation) may cover the same usage as the
     resource estimates under it, so the larger of the two — the subscription estimate or the
     sum below it — counts; a client-wide estimate is weighed against its subscriptions the
-    same way.
+    same way;
+  - a resource estimate whose subscription is not recorded may belong to any of the client's
+    subscriptions, so those estimates together are weighed against the subscriptions as one
+    alternative, never added to them (CX-VREM-R-04).
 
   The total is therefore conservative. The number of estimates left out is shown, and
   currencies are never combined.

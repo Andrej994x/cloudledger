@@ -285,12 +285,16 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
       // absence is only taken as "unassociated" when the address's own property set was
       // returned (allocation method and provisioning state present); otherwise it is unknown
       // and nothing is recommended.
+      // A network interface that lists this address as its public IP is an association even
+      // when the address's own document omits it (CX-VREM-R-02: both documents must agree).
       const associated =
         getPath(r.properties, "ipConfiguration") != null ||
-        getPath(r.properties, "natGateway") != null;
+        getPath(r.properties, "natGateway") != null ||
+        attachedTargets.has(r.id);
       const propertiesReturned =
-        getPath(r.properties, "publicIPAllocationMethod") != null &&
-        getPath(r.properties, "provisioningState") != null;
+        ["static", "dynamic"].includes(
+          String(getPath(r.properties, "publicIPAllocationMethod") ?? "").toLowerCase(),
+        ) && typeof getPath(r.properties, "provisioningState") === "string";
       if (!associated && propertiesReturned) {
         const e = estimate(costs, "address");
         drafts.push({
@@ -780,8 +784,11 @@ export function staleRecommendationIds(
  * resizing one VM cannot both be saved), so the largest counts. An estimate for a whole
  * subscription (for example a reservation) may cover the same usage as the resource estimates
  * under it, so the larger of the two — the subscription estimate or the sum below it — counts;
- * a client-level estimate is weighed the same way against its subscriptions. The result is a
- * conservative total: alternatives are never summed. `overlapping` counts the estimates left
+ * a client-level estimate is weighed the same way against its subscriptions. A resource
+ * estimate whose subscription is not recorded may belong to any of the client's subscriptions,
+ * so those estimates together are weighed against the subscriptions as one alternative
+ * (CX-VREM-R-04). The result is a conservative total: estimates that may overlap are never
+ * summed. `overlapping` counts the estimates left
  * out; currencies are never combined.
  */
 export function savingsSummary(
@@ -805,7 +812,8 @@ export function savingsSummary(
     if (!entry) roots.set(rootKey, (entry = { currency: r.savingsCurrency, root: scope() }));
     let node = entry.root;
     const path = [
-      r.subscriptionId ? `s:${r.subscriptionId}` : null,
+      // A resource without a recorded subscription is "unplaced" (CX-VREM-R-04).
+      r.subscriptionId ? `s:${r.subscriptionId}` : r.resourceId ? "u:" : null,
       r.resourceId ? `r:${r.resourceId}` : null,
     ];
     for (const key of path) {
@@ -820,11 +828,18 @@ export function savingsSummary(
   const value = (s: Scope): { amount: number; counted: number } => {
     let amount = 0;
     let counted = 0;
-    for (const c of s.children.values()) {
+    let unplaced: { amount: number; counted: number } | null = null;
+    for (const [key, c] of s.children) {
       const v = value(c);
+      if (key === "u:") {
+        unplaced = v;
+        continue;
+      }
       amount += v.amount;
       counted += v.counted;
     }
+    // Unplaced resource estimates may overlap any subscription: the larger alternative counts.
+    if (unplaced && (counted === 0 || unplaced.amount > amount)) ({ amount, counted } = unplaced);
     if (s.own != null && (counted === 0 || s.own >= amount)) return { amount: s.own, counted: 1 };
     return { amount, counted };
   };

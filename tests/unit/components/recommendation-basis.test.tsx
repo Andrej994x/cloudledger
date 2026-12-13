@@ -42,6 +42,23 @@ describe("recommendation basis", () => {
     ).toEqual(["provider"]);
   });
 
+  it("never shows an item without a basis: unknown rules and sources are marked unrecorded", () => {
+    expect(
+      recommendationBasis({ ruleId: "cost.future_rule", sources: ["cloudledger"] }).map(
+        (b) => b.kind,
+      ),
+    ).toEqual(["unrecorded"]);
+    expect(
+      recommendationBasis({ ruleId: "x", sources: ["someprovider"] }).map((b) => b.statement),
+    ).toEqual([expect.stringMatching(/No basis is recorded .*someprovider.*unverified/)]);
+  });
+
+  it("separates Advisor's shutdown and resize signals (CX-VREM-R-03)", () => {
+    const text = ruleBasis("cost.underutilized_vm")!.statement;
+    expect(text).toMatch(/shutting down .*CPU and outbound network; memory is not used/);
+    expect(text).toMatch(/resizing .*CPU, memory and outbound network/);
+  });
+
   it("renders the sources, the verification date and how CloudLedger differs", () => {
     render(<RecommendationBasisSection rec={{ ruleId: "cost.underutilized_vm", sources: [] }} />);
     expect(
