@@ -735,7 +735,15 @@ class SyncRun {
         `${excluded.slice(0, 5).map(why).join("; ")}${excluded.length > 5 ? "; …" : ""}. ` +
         "Stored data is kept unchanged";
     }
-    this.capabilities.inventory ??= { status: "unknown" };
+    // Only a connection whose inventory was never recorded starts as "unknown". A run that does
+    // not read inventory keeps the last inventory record: it carries the time of the latest
+    // inventory read, which decides what stored evidence is current (CX-R2-02), and the
+    // inventory's last complete time (freshness).
+    if (
+      !(this.connection.capabilities as Partial<Record<Capability, CapabilityStatus>> | null)
+        ?.inventory
+    )
+      this.capabilities.inventory ??= { status: "unknown" };
     await this.db
       .from("cloud_connections")
       .update({ last_validated_at: this.now.toISOString() })
@@ -792,7 +800,27 @@ class SyncRun {
             .range(from, to),
         )
       : [];
-    this.resources = rows.map((r) => m.toResource(r));
+    // CX-R2-02: stored documents are history. One is current evidence only if the connection's
+    // most recent inventory read returned it (`last_seen_at` is stamped with that read's time,
+    // complete or not). One that read did not return, because it was incomplete, failed or
+    // Azure omitted it, is treated as not returned since that read: never evaluated, its
+    // evidence not requested. Nothing stored changes, and nothing is deleted, resolved or passed.
+    const previous = (this.connection.capabilities ?? {}) as Partial<
+      Record<Capability, CapabilityStatus>
+    >;
+    const inventory = this.capabilities.inventory ?? previous.inventory;
+    const lastRead =
+      inventory?.source === "connection_check" || !inventory?.checkedAt
+        ? null
+        : Date.parse(inventory.checkedAt);
+    this.resources = rows.map((r) => {
+      const x = m.toResource(r);
+      const seen = Date.parse(x.lastSeenAt);
+      if (x.missingSince || lastRead === null || Number.isNaN(lastRead)) return x;
+      if (Number.isNaN(seen) || seen < lastRead)
+        return { ...x, missingSince: new Date(lastRead).toISOString() };
+      return x;
+    });
     await this.loadRelationships();
   }
 
