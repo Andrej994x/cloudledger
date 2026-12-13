@@ -97,14 +97,15 @@ export const RG_QUERIES = {
 | where tostring(properties.status.code) =~ 'Unhealthy'
 | project id, name, properties`,
   /**
-   * Defender for Cloud assessments that no longer fail (F-12, CBD-22): the documented status
-   * codes Healthy and NotApplicable (AssessmentStatusCode, Assessments REST API). Only the id
-   * and the code are projected; this is the affirmative evidence that resolves a finding.
+   * Defender for Cloud assessments reported healthy (F-12, CBD-22). AssessmentStatusCode
+   * (Assessments REST API) documents Healthy ("The resource is healthy"), Unhealthy and
+   * NotApplicable ("Assessment for this resource did not happen"); only Healthy is evidence that
+   * an issue was fixed. Only the id and the code are projected.
    */
   defenderClosed: `securityresources
 | where type =~ 'microsoft.security/assessments'
 | extend code = tostring(properties.status.code)
-| where code =~ 'Healthy' or code =~ 'NotApplicable'
+| where code =~ 'Healthy'
 | project id, code`,
   /** Azure VM backup items (Azure Backup: "Query your backups using Azure Resource Graph"). */
   backupItems: `recoveryservicesresources

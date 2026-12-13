@@ -716,7 +716,7 @@ class SyncRun {
     else if (excluded.length > 0) {
       const why = (s: Tables<"cloud_subscriptions">) =>
         !seen.has(s.external_id.toLowerCase())
-          ? `"${s.display_name}" was not returned by Azure (access removed, moved or deleted)`
+          ? `"${s.display_name}" was not returned by Azure's subscription list (for example access removed, moved or deleted)`
           : `"${s.display_name}" is Disabled in Azure`;
       this.scopeNote =
         `${excluded.length} of ${selected.length} selected subscriptions not read: ` +
@@ -1711,13 +1711,14 @@ class SyncRun {
     // F-12 (CX-VREM2-02, CBD-22): Resource Graph silently omits what the caller may not read,
     // so absence from the Unhealthy result never resolves a finding, however complete the read.
     // A finding resolves only on affirmative evidence: Defender reports the same assessment
-    // Healthy or NotApplicable, or Azure Resource Manager confirmed the resource's deletion.
+    // Healthy, or Azure Resource Manager confirmed the resource's deletion. NotApplicable
+    // ("assessment did not happen") is not evidence of a fix.
     // Otherwise it stays as it is, marked "not returned since".
     const active = existing.filter(
       (f) => !seen.has(f.dedupe_key) && ["open", "acknowledged", "in_progress"].includes(f.status),
     );
     let closedNote: string | undefined;
-    const closedByKey = new Map<string, "Healthy" | "NotApplicable">();
+    const closedByKey = new Map<string, "Healthy">();
     if (active.length > 0) {
       try {
         const closed = await this.provider.readClosedSecurityAssessments(
@@ -1749,9 +1750,7 @@ class SyncRun {
           to_status: "resolved",
           note: gone
             ? "The resource was deleted (confirmed by Azure Resource Manager)."
-            : status === "Healthy"
-              ? "Defender for Cloud reports this assessment as healthy."
-              : "Defender for Cloud reports this assessment as not applicable.",
+            : "Defender for Cloud reports this assessment as healthy.",
         });
       } else if (
         graph.complete &&

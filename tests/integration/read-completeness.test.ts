@@ -331,7 +331,7 @@ describe("B2-W1: provider read completeness", () => {
       expect(again!.evidence).not.toHaveProperty("notReturnedSince");
     });
 
-    it("resolves on NotApplicable, ignores unknown status codes, and keeps findings when the status read fails", async () => {
+    it("resolves only on Healthy: NotApplicable and unknown codes keep the finding; a failed status read keeps it", async () => {
       const c = await connection();
       c.reader.graph = [vm("a")];
       c.reader.defender = [assessment(vm("a"), "n1"), assessment(vm("a"), "n2")];
@@ -350,7 +350,8 @@ describe("B2-W1: provider read completeness", () => {
       ];
       await c.sync();
       const after = await defenderFindings(c);
-      expect(after.find((f) => f.external_id!.endsWith("/n1"))!.status).toBe("resolved");
+      // NotApplicable: Microsoft documents it as "Assessment for this resource did not happen".
+      expect(after.find((f) => f.external_id!.endsWith("/n1"))!.status).toBe("open");
       expect(after.find((f) => f.external_id!.endsWith("/n2"))!.status).toBe("open");
     });
 

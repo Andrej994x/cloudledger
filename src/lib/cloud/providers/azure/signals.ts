@@ -169,9 +169,10 @@ export function parseDefenderRow(row: {
 }
 
 /**
- * Resource Graph `securityresources` assessment that no longer fails (F-12): `code` is the
- * assessment's `properties.status.code`, Healthy or NotApplicable (Microsoft Defender for Cloud
- * Assessments REST API, AssessmentStatusCode). Any other value is ignored, never a resolution.
+ * Resource Graph `securityresources` assessment reported healthy (F-12): `code` is the
+ * assessment's `properties.status.code` (Microsoft Defender for Cloud Assessments REST API,
+ * AssessmentStatusCode). Any other value, NotApplicable included ("did not happen"), is
+ * ignored: never a resolution.
  */
 export function parseDefenderClosedRow(row: {
   id?: unknown;
@@ -179,9 +180,7 @@ export function parseDefenderClosedRow(row: {
 }): DefenderClosedSignal | null {
   if (typeof row.id !== "string" || typeof row.code !== "string") return null;
   const code = row.code.toLowerCase();
-  if (code === "healthy") return { externalId: row.id, status: "Healthy" };
-  if (code === "notapplicable") return { externalId: row.id, status: "NotApplicable" };
-  return null;
+  return code === "healthy" ? { externalId: row.id, status: "Healthy" } : null;
 }
 
 /**
