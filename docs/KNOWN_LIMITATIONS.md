@@ -61,14 +61,26 @@ do yet, so nothing is mistaken for a feature.
   recommendation that is no longer returned is kept and marked "not returned since"; Advisor
   absence never retires a recommendation, so a fixed Advisor item stays until it is dismissed.
   Subscription-level resources and child resources whose parent is still listed are never
-  deleted on absence; they stay marked "not returned by Azure".
+  deleted on absence; they stay marked "not returned by Azure". Absence is reconciled only for
+  items of subscriptions read in that run: Defender findings, Advisor items and Service Health
+  events of a subscription that was not read are left as they are (CX-R1-03, CX-R1-04).
+- **Resources not returned in a run are not security evidence (CX-R1-01).** CloudLedger's
+  configuration checks never evaluate a stored resource that Azure did not return in that run;
+  its findings stay as they are. The VM public IP check is unknown, not passed, while any
+  public IP address or network interface of the connection's read subscriptions is kept as not
+  returned, since either could hide an association. A public IP address that Azure never
+  returned at all cannot be detected; the check then relies on the NIC document as returned.
 - **Selected subscriptions that are not read (C1-14).** A selected subscription that Azure
   reports Disabled, or no longer lists, is not read; its stored data is kept unchanged, and
-  every capability of that synchronization is partial, so its freshness does not advance.
+  every capability of that synchronization is partial, so its freshness does not advance. A
+  capability waiting for a provider-requested delay is recorded partial with both reasons
+  (CX-R1-05).
 - **Freshness (C1-13, C1-16).** Freshness is evaluated per capability at read time against the
-  organization's `stale_after_hours`, from the last complete result. A capability that never
-  completed is "not yet collected". The C1 surfaces are the connections pages, the dashboard
-  connection tile and the Action Center; other pages adopt it in their own phases.
+  organization's `stale_after_hours`, from the last complete result, and open pages re-evaluate
+  it every minute. A capability without any status is "never checked"; one that was checked but
+  never completed is "not yet collected"; unsupported ones are excluded (CX-R1-06, CX-R1-07).
+  The C1 surfaces are the connections pages, the dashboard connection tile and the Action
+  Center; other pages adopt it in their own phases.
 - Resource relationships are derived from configuration (verified) and naming/placement
   (inferred, labelled); network flow data is not used.
 

@@ -189,8 +189,10 @@ Before a module is accepted (see [DEVELOPMENT_FRAMEWORK.md](./DEVELOPMENT_FRAMEW
 
 **Freshness contract (C1, approved CBD-22).** Freshness is evaluated per capability at read
 time, from the time of that capability's last complete result, against the organization's
-configurable `stale_after_hours`. It does not depend on a running worker or sync. A capability
-that never completed is "not yet collected", never stale and never zero. Partial or failed
+configurable `stale_after_hours`, at the time of evaluation. It does not depend on a running
+worker or sync. A capability that was never checked, or checked but never completed, is shown as
+such ("never checked", "not yet collected"), never stale and never zero; an unsupported one is
+not applicable. Partial or failed
 attempts do not refresh freshness. A subscription that was not read (for example Disabled)
 makes the capability partial, and its stored data ages normally. Provider data latency sets
 the coverage end ("data through"), which is completeness, not freshness. C1 owns the state
