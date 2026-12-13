@@ -214,21 +214,24 @@ corepack pnpm worker --scope-connection <connection id>               # work on 
 - **Jobs:** it claims only that connection's queued jobs (`claim_sync_job_scoped`). Another connection's job is never a fallback.
 - **Retries:** the retry lifecycle is unchanged. A finished job records its follow-up intent and queues its own retries (`schedule_sync_follow_up`). Maintenance runs only that connection's stale-job recovery and retry reconciler (`recover_stale_sync_jobs_scoped`, `schedule_pending_sync_follow_ups_scoped`).
 - **Housekeeping:** none of the global steps run: no scheduled syncs, no marking of other connections as failed, no retention, no profile-picture sweep, no outbox clean-up.
-- **Email:** it delivers only queued emails of that connection's organization (`claim_notification_emails_scoped`), through the configured local transport.
+- **Email:** it delivers only queued emails of that connection's organization (`claim_notification_emails_scoped`), through the configured local transport. With Mailpit, every delivery is preceded by a check that Mailpit still reports its relay as off (`GET /api/v1/webui`, `MessageRelay.Enabled` exactly `false`). If that cannot be confirmed, delivery is skipped and the emails stay queued. The Mailpit send itself refuses redirects in every mode.
+- **Sole connection:** a scoped job runs the normal engine, which also writes records of the connection's client and organization, not only of the connection (it retires client-wide recommendations and raises organization-wide budget alerts). Scoped mode therefore accepts only a connection that is **the only connection in its client and organization**. That whole organization holds nothing but this connection's data and its members' own settings, and a scoped run can change any of it.
 
 **When it refuses to start** (exit code 2, before any job is claimed):
 
-| Condition                                                                                          | Database calls made first        |
-| -------------------------------------------------------------------------------------------------- | -------------------------------- |
-| A missing, repeated or malformed scope                                                             | None                             |
-| `--preflight` without a scope                                                                      | None                             |
-| Any unknown argument, so a mistyped flag never starts an unscoped worker                           | None                             |
-| `NODE_ENV=production`                                                                              | None                             |
-| A Supabase API URL, application URL or Mailpit URL that is not `127.0.0.1`, `localhost` or `[::1]` | None                             |
-| An email transport other than the bundled local ones (`file`, `console`, `mailpit`, `none`)        | None                             |
-| A connection that does not exist, is synthetic or is not Azure                                     | The read of that connection only |
+| Condition                                                                                          | Database calls made first         |
+| -------------------------------------------------------------------------------------------------- | --------------------------------- |
+| A missing, repeated or malformed scope                                                             | None                              |
+| `--preflight` without a scope                                                                      | None                              |
+| Any unknown argument, so a mistyped flag never starts an unscoped worker                           | None                              |
+| `NODE_ENV=production`                                                                              | None                              |
+| A Supabase API URL, application URL or Mailpit URL that is not `127.0.0.1`, `localhost` or `[::1]` | None                              |
+| An email transport other than the bundled local ones (`file`, `console`, `mailpit`, `none`)        | None                              |
+| Mailpit selected, and its relay is on, cannot be read, or it redirects                             | None (one request to Mailpit)     |
+| A connection that does not exist, is synthetic or is not Azure                                     | The read of that connection only  |
+| A connection that shares its client or organization with another connection                        | The reads of the connections only |
 
-The database functions refuse a missing, unknown or synthetic scope as well, and only the service role may call them.
+The database functions refuse a missing, unknown or synthetic scope, and a connection that is not alone in its client and organization, as well. Only the service role may call them.
 
 **Preflight** reads the connection, its queued and running jobs and the number of other connections' active jobs. It writes nothing.
 
@@ -236,7 +239,13 @@ The database functions refuse a missing, unknown or synthetic scope as well, and
 
 - The scope is an operator choice on a developer machine. It does not restrict what the database would allow a privileged caller to do.
 - The production guard rests on the process environment (`NODE_ENV`, local URLs). Production deployments use a hosted Supabase URL, which is refused.
-- Normal operation (no `--scope-connection`) is unchanged. The only difference is that unknown arguments now stop the worker instead of being ignored.
+- **Mailpit's relay** is checked through Mailpit's own report. A local service that pretends to be Mailpit is not detected.
+- **Normal operation** (no `--scope-connection`) behaves as before, with these differences in how bad arguments are handled:
+  - an unknown argument now stops the worker instead of being ignored;
+  - every invalid or unknown argument exits with code **2** and a one-line `refused to start` message. Before, an invalid `--max-seconds` raised an uncaught error, which printed a stack trace and exited with code 1;
+  - a flag value is now read only right after its flag: `--max-seconds 60` still works, and a lone `--` is ignored.
+
+  The documented invocations (`--once`, `--max-seconds N`, and the image entrypoint without arguments) are unaffected. A supervisor that tells exit code 1 from 2 for invalid configuration sees 2 now.
 
 ## Verification status
 
