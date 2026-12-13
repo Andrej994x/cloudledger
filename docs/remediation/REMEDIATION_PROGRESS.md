@@ -193,3 +193,28 @@ The first independent verification of B1–B4 ran on `31e4ffc` (four Codex sessi
 - **No credential entry in that run:** F-401.
 - **Owner-run:** F-155 / V-EXT-2.
 - **Not claimed:** a full 20-rule source re-review (F-08).
+
+## V-REM follow-up passes (2026-12-13)
+
+**Second targeted pass** (`fb5f552`, `c7f78f4`, `831bda4`):
+
+- NSG coverage per address family (CX-VREM-R-01);
+- missing diagnostic destination or logs give unknown, and VM public IP needs the NIC and public-IP documents to agree (CX-VREM-R-02);
+- recommendation basis texts and an explicit "unrecorded" basis (CX-VREM-R-03);
+- savings without a recorded subscription never added to subscription estimates (CX-VREM-R-04);
+- worker script output test with synthetic secrets (F-240);
+- E2E guard against non-disposable stacks and foreign builds.
+
+Independent re-verification: NO. Residual findings were CX-VREM-R2-01 to R2-04.
+
+**Bounded final pass** (owner decision: bounded scope, phased roadmap restored):
+
+| Item | Resolution |
+|---|---|
+| CX-VREM-R2-01b | NSG values that are not a documented form (Any/`*`, IP or CIDR, service tag name) give unknown, never pass |
+| CX-VREM-R2-01c | An internet-wide allow with unreadable destination or source-port fields gives unknown, not a definite fail |
+| CX-VREM-R2-02 | An enabled diagnostic log entry with neither category nor group gives unknown; covered through the finding lifecycle |
+| CX-VREM-R2-03 | Owner decision: Azure's documented omission of association properties is read as "not bound" when the documents were returned and agree. The basis is stated in the rule and in `KNOWN_LIMITATIONS.md` |
+| F-240 | The real `scripts/worker.ts` is run with synthetic secrets on the disposable stack: refusals, preflight, `--once` startup, maintenance and stop, a job result and crash (offline, on an undecryptable synthetic credential), and a top-level failure. Queue-error messages are fixed text plus a database code |
+| CX-VREM-R2-01a | Existing rule scope kept; broader public-source evaluation is a C4 review item |
+| CX-VREM-R2-01d, CX-VREM-R2-04 | Recorded as limitations in `KNOWN_LIMITATIONS.md` |
