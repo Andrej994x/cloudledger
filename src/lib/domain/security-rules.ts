@@ -149,8 +149,6 @@ const MGMT_PORTS: readonly [number, string][] = [
   [5986, "WinRM"],
 ];
 
-/** Sources that stand for every internet address. */
-const INTERNET_WIDE = new Set(["*", "internet", "0.0.0.0/0", "::/0", "any"]);
 const NSG_PROTOCOLS = ["*", "Tcp", "Udp", "Icmp", "Esp", "Ah"] as const;
 const PORT_RANGE = /^(\*|\d{1,5}(-\d{1,5})?)$/;
 
@@ -160,20 +158,65 @@ interface NsgRule {
   direction: "Inbound" | "Outbound";
   priority: number;
   protocol: (typeof NSG_PROTOCOLS)[number];
-  internetWide: boolean;
   sources: string[];
   ports: string[];
-  /**
-   * Whether the rule matches every destination and every source port (CX-VREM4-01). Azure
-   * matches the five-tuple and stops only on matching traffic, so a deny that names a
-   * destination or source port blocks only part of the traffic a later allow can still match.
-   */
-  allTraffic: boolean;
+  /** How the rule's sources cover internet traffic of each address family. */
+  source: Record<Family, Cover>;
+  /** How the rule's destinations cover each address family. */
+  destination: Record<Family, Cover>;
+  /** Whether the rule matches every source port. */
+  allSourcePorts: boolean;
 }
 
-/** Destinations that stand for every address. */
-const ANY_DESTINATION = new Set(["*", "any", "0.0.0.0/0", "::/0"]);
+/**
+ * Azure matches the five-tuple (source, source port, destination, destination port,
+ * protocol) and stops at the first rule that matches the traffic (Microsoft, NSG overview).
+ * Coverage is judged per address family (CX-VREM-R-01): `all` of the family, `some` of it,
+ * `none`, or `maybe` all of it where Microsoft does not document it (the Internet service tag
+ * for IPv6). Other service tags, application security groups and specific prefixes are
+ * `some`. Only `all` proves that a deny blocks a later allow or that an allow exposes a port.
+ */
+type Family = "IPv4" | "IPv6";
+type Cover = "all" | "maybe" | "some" | "none";
+const FAMILIES: readonly Family[] = ["IPv4", "IPv6"];
 const ANY_SOURCE_PORT = new Set(["*", "0-65535"]);
+const RANK: Record<Cover, number> = { none: 0, some: 1, maybe: 2, all: 3 };
+
+function prefixCover(value: string, family: Family, role: "source" | "destination"): Cover {
+  const v = value.trim().toLowerCase();
+  if (v === "*" || v === "any") return "all";
+  if (v === "0.0.0.0/0") return family === "IPv4" ? "all" : "none";
+  if (v === "::/0") return family === "IPv6" ? "all" : "none";
+  // "The IP address space that's outside the virtual network and reachable by the public
+  // internet" (service tags overview); its IPv6 coverage is not documented.
+  if (v === "internet")
+    return role === "destination" ? "some" : family === "IPv4" ? "all" : "maybe";
+  if (v.includes(":")) return family === "IPv6" ? "some" : "none";
+  if (/^\d/.test(v)) return family === "IPv4" ? "some" : "none";
+  return "some";
+}
+
+/** The widest coverage of a list of prefixes (plus application security groups) per family. */
+function cover(
+  values: readonly string[] | null,
+  asgs: unknown,
+  role: "source" | "destination",
+): Record<Family, Cover> {
+  const out = { IPv4: "none", IPv6: "none" } as Record<Family, Cover>;
+  for (const f of FAMILIES) {
+    // Missing or malformed prefixes may match some traffic of either family.
+    if (values === null || (values.length === 0 && !(Array.isArray(asgs) && asgs.length))) {
+      out[f] = "some";
+      continue;
+    }
+    for (const v of values) {
+      const c = prefixCover(v, f, role);
+      if (RANK[c] > RANK[out[f]]) out[f] = c;
+    }
+    if (Array.isArray(asgs) && asgs.length > 0 && out[f] === "none") out[f] = "some";
+  }
+  return out;
+}
 
 /** The singular and plural forms of a rule field, or null when the plural form is malformed. */
 function stringList(single: unknown, plural: unknown): string[] | null {
@@ -218,22 +261,19 @@ function nsgRule(raw: unknown): NsgRule | null {
     field("destinationAddressPrefixes"),
   );
   const sourcePorts = stringList(field("sourcePortRange"), field("sourcePortRanges"));
-  // Missing or malformed destination or source-port fields: the rule may match only part of
-  // the traffic, which never proves that it shadows a later rule.
-  const allTraffic =
-    (destinations ?? []).some((d) => ANY_DESTINATION.has(d.trim().toLowerCase())) &&
-    (sourcePorts ?? []).some((x) => ANY_SOURCE_PORT.has(x.trim()));
   const name = getPath(raw, "name");
   return {
-    allTraffic,
     name: typeof name === "string" ? name : "(unnamed)",
     access,
     direction,
     priority,
     protocol,
-    internetWide: (sources as string[]).some((s) => INTERNET_WIDE.has(s.trim().toLowerCase())),
     sources: sources as string[],
     ports: ports as string[],
+    source: cover(sources as string[], asgs, "source"),
+    destination: cover(destinations, field("destinationApplicationSecurityGroups"), "destination"),
+    // Missing or malformed source ports may match only some of them.
+    allSourcePorts: (sourcePorts ?? []).some((x) => ANY_SOURCE_PORT.has(x.trim())),
   };
 }
 
@@ -262,12 +302,16 @@ function diagnosticsOutcome(r: Resource): RuleOutcome {
   let unrecognizedGroup: string | null = null;
   // A relevant log entry whose `enabled` flag is not a boolean (CX-VREM4-03).
   let unreadableFlag: unknown = undefined;
+  // A setting whose destination or log list could not be read (CX-VREM-R-02).
+  let incomplete: unknown = undefined;
   for (const s of settings) {
     const logs = getPath(s, "logs");
     const destination = getPath(s, "destination");
-    if (!Array.isArray(logs) || typeof destination !== "boolean")
-      return unknownFor(r, "_cloudledger.diagnosticSettings", s);
-    if (!destination) continue;
+    // Another setting may still prove compliance; this one can never prove non-compliance.
+    if (!Array.isArray(logs) || destination !== true) {
+      if (incomplete === undefined) incomplete = s ?? null;
+      continue;
+    }
     for (const l of logs) {
       const enabled = getPath(l, "enabled");
       const category = getPath(l, "category");
@@ -291,7 +335,8 @@ function diagnosticsOutcome(r: Resource): RuleOutcome {
       if (typeof group === "string") unrecognizedGroup = group;
     }
   }
-  // A relevant entry whose enabled flag could not be read: not judged.
+  // A setting or relevant entry that could not be read: not judged.
+  if (incomplete !== undefined) return unknownFor(r, "_cloudledger.diagnosticSettings", incomplete);
   if (unreadableFlag !== undefined)
     return unknownFor(r, "_cloudledger.diagnosticSettings", unreadableFlag);
   // A category group whose contents CloudLedger has not verified for this type: not judged.
@@ -899,7 +944,7 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     sources: [SRC.nsgOverview, SRC.nsgRest],
     verifiedOn: VERIFIED,
     evidence:
-      "securityRules (access, direction, priority, protocol, sourceAddressPrefix(es), sourcePortRange(s), destinationAddressPrefix(es), destinationPortRange(s)). Rules are processed by priority and processing stops at the first rule that matches the traffic's five-tuple (Microsoft). A source of *, Internet, 0.0.0.0/0 or ::/0 is internet-wide; a deny from such a source before the allow blocks it only when it also matches every destination (destinationAddressPrefix *) and every source port (sourcePortRange *). A narrower deny before an internet-wide allow gives unknown. Malformed or missing rule fields are unknown. This is the configuration of this group only: the other group on the subnet or NIC and routing also decide reachability.",
+      "securityRules (access, direction, priority, protocol, sourceAddressPrefix(es), sourcePortRange(s), destinationAddressPrefix(es), destinationPortRange(s)). Rules are processed by priority and processing stops at the first rule that matches the traffic's five-tuple (Microsoft). Each address family is judged separately (CX-VREM-R-01): * and Any cover IPv4 and IPv6, 0.0.0.0/0 only IPv4, ::/0 only IPv6, and the Internet service tag IPv4 (its IPv6 coverage is not documented, so for IPv6 it neither proves exposure nor blocks: unknown). An allow from the whole internet of a family fails. A deny before it blocks it only when it covers that family's whole internet, every destination and every source port; a deny from the whole internet that names destinations or source ports gives unknown. A deny from narrower sources leaves the rest of the internet to later rules (several narrower denies that together cover the internet are still reported, never passed). Malformed or missing rule fields are unknown. This is the configuration of this group only: the other group on the subnet or NIC and routing also decide reachability.",
     applicability: "Every network security group. The default rules never allow internet traffic.",
     exceptions:
       "Non-default management ports; sources narrower than the whole internet are not flagged.",
@@ -917,24 +962,41 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
       const exposed: string[] = [];
       const undetermined: string[] = [];
       for (const [port, service] of MGMT_PORTS) {
-        // A deny that matches only some destinations or source ports (CX-VREM4-01).
-        let partialDeny: NsgRule | null = null;
-        for (const rule of inbound) {
-          if (!rule.internetWide || !rule.ports.some((rg) => portIncludes(rg, port))) continue;
-          if (rule.access === "Deny") {
-            if (rule.allTraffic) break;
-            partialDeny ??= rule;
-            continue;
+        for (const family of FAMILIES) {
+          // A deny that matches internet traffic of this family, but not provably all of it.
+          let partialDeny: NsgRule | null = null;
+          for (const rule of inbound) {
+            if (!rule.ports.some((rg) => portIncludes(rg, port))) continue;
+            const src = rule.source[family];
+            const dst = rule.destination[family];
+            if (src === "none" || dst === "none") continue; // cannot match this family
+            if (rule.access === "Deny") {
+              if (src === "all" && dst === "all" && rule.allSourcePorts) break; // blocked
+              // A deny from only some sources leaves the rest of the internet to later rules;
+              // a deny that may cover all of it (undocumented coverage, or naming
+              // destinations or source ports) may or may not cover a later allow.
+              if (src !== "some") partialDeny ??= rule;
+              continue;
+            }
+            if (src === "maybe") {
+              // An allow whose coverage of this family is undocumented proves no exposure.
+              undetermined.push(
+                `${service} (${port}, ${family}) via ${rule.name} (priority ${rule.priority}): whether source ${rule.sources.join(", ")} includes ${family} addresses is not documented`,
+              );
+              break;
+            }
+            // Allows from sources narrower than the whole internet are not flagged.
+            if (src !== "all") continue;
+            const allow = `${service} (${port}, ${family}) via ${rule.name} (priority ${rule.priority}, source ${rule.sources.join(", ")})`;
+            // Whether the earlier, partial deny covers all of this allow's traffic is not
+            // established: unknown, never a pass.
+            if (partialDeny)
+              undetermined.push(
+                `${allow}, after ${partialDeny.name} (priority ${partialDeny.priority}), which denies only part of that traffic`,
+              );
+            else exposed.push(allow);
+            break;
           }
-          const allow = `${service} (${port}) via ${rule.name} (priority ${rule.priority}, source ${rule.sources.join(", ")})`;
-          // Whether the earlier, narrower deny covers all of this allow's traffic is not
-          // established: unknown, never a pass.
-          if (partialDeny)
-            undetermined.push(
-              `${allow}, after ${partialDeny.name} (priority ${partialDeny.priority}), which denies only some destinations or source ports`,
-            );
-          else exposed.push(allow);
-          break;
         }
       }
       if (exposed.length) return { result: "fail", evidence: { exposed } };
@@ -963,7 +1025,7 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     sources: [SRC.nicRest, SRC.vmNetwork],
     verifiedOn: VERIFIED,
     evidence:
-      "The VM's networkProfile.networkInterfaces and, for each, the inventoried NIC's ipConfigurations[].properties.publicIPAddress.id. Fails on any association; passes only when every NIC is inventoried and each IP configuration is complete without one (F-101). A NIC missing from inventory or an incomplete IP configuration is unknown.",
+      "The VM's networkProfile.networkInterfaces and, for each, the inventoried NIC's ipConfigurations[].properties.publicIPAddress.id. Fails on any association, from the NIC side or from an inventoried public IP address whose properties.ipConfiguration.id points at one of the VM's NICs. Passes only when every NIC is inventoried, each IP configuration is readable (recognized privateIPAllocationMethod) without an association, and no inventoried public IP address points back at the NICs (F-101, CX-VREM-R-02): an omission in one document is not proof on its own. A NIC missing from inventory, an unreadable IP configuration or an unreadable public IP binding is unknown.",
     applicability: "Every virtual machine.",
     exceptions: "Intentionally internet-facing VMs protected by network security groups.",
     severityRationale:
@@ -976,19 +1038,25 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
         ctx.resourcesByExternalId ??
         new Map([...ctx.resourcesById.values()].map((x) => [x.externalId.toLowerCase(), x]));
       const publicIps: string[] = [];
+      const nicIds: string[] = [];
       for (const ref of refs) {
         const id = getPath(ref, "id");
         if (typeof id !== "string") return unknownFor(r, "networkProfile.networkInterfaces", ref);
         const nic = byExternal.get(id.toLowerCase());
         if (!nic || nic.deletedAt)
           return { result: "unknown", evidence: { missing: "network interface", nic: id } };
+        nicIds.push(id.toLowerCase());
         const configs = getPath(nic.properties, "ipConfigurations");
         if (!Array.isArray(configs) || configs.length === 0)
           return { result: "unknown", evidence: { missing: "ipConfigurations", nic: nic.name } };
         for (const c of configs) {
           const props = getPath(c, "properties");
-          // A complete IP configuration always has its private address allocation.
-          if (!isObject(props) || getPath(props, "privateIPAllocationMethod") === undefined)
+          // A returned IP configuration has a recognized private address allocation; anything
+          // else (missing, null, unrecognized) is an unreadable configuration (CX-VREM-R-02).
+          if (
+            !isObject(props) ||
+            !oneOf(getPath(props, "privateIPAllocationMethod"), ["Static", "Dynamic"] as const)
+          )
             return { result: "unknown", evidence: { missing: "ipConfiguration", nic: nic.name } };
           const pip = getPath(props, "publicIPAddress");
           if (pip === undefined || pip === null) continue;
@@ -1000,6 +1068,28 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
             };
           publicIps.push(byExternal.get(pipId.toLowerCase())?.name ?? pipId.split("/").pop()!);
         }
+      }
+      // The other side of the association (CX-VREM-R-02): a public IP address records the IP
+      // configuration it is bound to. A NIC document that omits the association is not proof on
+      // its own, so a pass needs both documents to agree; a public IP that points at one of the
+      // VM's NICs is an association even if the NIC document omits it.
+      for (const x of ctx.resourcesById.values()) {
+        if (x.deletedAt || x.providerType.toLowerCase() !== "microsoft.network/publicipaddresses")
+          continue;
+        const binding = getPath(x.properties, "ipConfiguration");
+        if (binding === undefined || binding === null) continue;
+        const boundTo = getPath(binding, "id");
+        if (typeof boundTo !== "string")
+          return {
+            result: "unknown",
+            evidence: { unrecognized: "ipConfiguration", publicIp: x.name },
+          };
+        const target = boundTo.toLowerCase();
+        if (
+          nicIds.some((n) => target.startsWith(`${n}/ipconfigurations/`)) &&
+          !publicIps.includes(x.name)
+        )
+          publicIps.push(x.name);
       }
       return publicIps.length
         ? { result: "fail", evidence: { publicIps } }
@@ -1143,7 +1233,7 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     ],
     verifiedOn: VERIFIED,
     evidence:
-      "Key Vault / NSG: the resource's diagnostic settings (GET {resource}/providers/Microsoft.Insights/diagnosticSettings, collected per resource): an enabled log category of the type (AuditEvent; NetworkSecurityGroupEvent or NetworkSecurityGroupRuleCounter) or allLogs with a destination passes; none fails; another category group, or a relevant entry whose enabled flag is not a boolean, is unknown (CX-VREM4-03). SQL: auditingSettings/default state Enabled passes, Disabled fails. Uncollected evidence is unknown.",
+      "Key Vault / NSG: the resource's diagnostic settings (GET {resource}/providers/Microsoft.Insights/diagnosticSettings, collected per resource): an enabled log category of the type (AuditEvent; NetworkSecurityGroupEvent or NetworkSecurityGroupRuleCounter) or allLogs with a destination passes. Fails only when every setting has a destination resource ID and a log list and none enables such a category; a setting without a readable destination or log list (CX-VREM-R-02), another category group, or a relevant entry whose enabled flag is not a boolean (CX-VREM4-03) is unknown. SQL: auditingSettings/default state Enabled passes, Disabled fails. Uncollected evidence is unknown.",
     applicability:
       "Key vaults, network security groups and SQL logical servers (server-level auditing covers all databases).",
     exceptions:

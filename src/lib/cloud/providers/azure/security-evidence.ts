@@ -92,20 +92,24 @@ function diagnostics(items: unknown[]) {
     const logs = props?.logs;
     return {
       name: isObject(item) && typeof item.name === "string" ? item.name : null,
-      destination: props
-        ? [
-            "workspaceId",
-            "storageAccountId",
-            "eventHubAuthorizationRuleId",
-            "marketplacePartnerId",
-          ].some((k) => typeof props[k] === "string" && props[k] !== "")
-        : null,
-      // No `logs` means no log category is configured; anything but an array is malformed.
+      // A destination resource ID proves where the logs go. Its absence is not read as "no
+      // destination": Microsoft does not document an empty setting, so an incomplete document
+      // stays unknown (CX-VREM-R-02).
+      destination:
+        props &&
+        [
+          "workspaceId",
+          "storageAccountId",
+          "eventHubAuthorizationRuleId",
+          "marketplacePartnerId",
+        ].some((k) => typeof props[k] === "string" && props[k] !== "")
+          ? true
+          : null,
+      // Only a returned array lists the configured log categories (possibly none); a missing
+      // or malformed `logs` is unknown, never "no logs" (CX-VREM-R-02).
       logs:
         logs === undefined || logs === null
-          ? props
-            ? []
-            : null
+          ? null
           : Array.isArray(logs)
             ? logs.map((l) => ({
                 category: isObject(l) && typeof l.category === "string" ? l.category : null,

@@ -355,7 +355,7 @@ const MATRIX: Record<string, Case[]> = {
       "unknown",
     ],
     [
-      "deny for some destinations (plural) is not a full deny",
+      "IPv4-only destination deny leaves IPv6 traffic exposed (CX-VREM-R-01)",
       nsg([
         nsgRule("deny-hosts", 100, "Deny", {
           sourceAddressPrefix: "*",
@@ -365,7 +365,7 @@ const MATRIX: Record<string, Case[]> = {
         }),
         nsgRule("allow", 200, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "22" }),
       ]),
-      "unknown",
+      "fail",
     ],
     [
       "deny for some source ports does not shadow the allow (CX-VREM4-01)",
@@ -395,13 +395,125 @@ const MATRIX: Record<string, Case[]> = {
       "deny for every destination and source port (0-65535) blocks",
       nsg([
         nsgRule("deny", 100, "Deny", {
-          sourceAddressPrefix: "Internet",
+          sourceAddressPrefix: "*",
           destinationPortRange: "22",
           sourcePortRange: "0-65535",
         }),
         nsgRule("allow", 200, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "22" }),
       ]),
       "pass",
+    ],
+    [
+      "IPv4-only deny does not block an IPv6 allow (CX-VREM-R-01)",
+      nsg([
+        nsgRule("deny-v4", 100, "Deny", {
+          sourceAddressPrefix: "0.0.0.0/0",
+          destinationPortRange: "22",
+        }),
+        nsgRule("allow-v6", 200, "Allow", {
+          sourceAddressPrefix: "::/0",
+          destinationPortRange: "22",
+        }),
+      ]),
+      "fail",
+    ],
+    [
+      "IPv6-only deny does not block an IPv4 allow",
+      nsg([
+        nsgRule("deny-v6", 100, "Deny", {
+          sourceAddressPrefix: "::/0",
+          destinationPortRange: "22",
+        }),
+        nsgRule("allow-v4", 200, "Allow", {
+          sourceAddressPrefix: "0.0.0.0/0",
+          destinationPortRange: "22",
+        }),
+      ]),
+      "fail",
+    ],
+    [
+      "IPv4-only destination deny does not block an IPv6 allow",
+      nsg([
+        nsgRule("deny-v4-dst", 100, "Deny", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "22",
+          destinationAddressPrefix: "0.0.0.0/0",
+        }),
+        nsgRule("allow-v6", 200, "Allow", {
+          sourceAddressPrefix: "::/0",
+          destinationPortRange: "22",
+        }),
+      ]),
+      "fail",
+    ],
+    [
+      "a deny for both families blocks allows for both",
+      nsg([
+        nsgRule("deny-v4", 100, "Deny", {
+          sourceAddressPrefix: "0.0.0.0/0",
+          destinationPortRange: "22",
+        }),
+        nsgRule("deny-v6", 110, "Deny", {
+          sourceAddressPrefix: "::/0",
+          destinationPortRange: "22",
+        }),
+        nsgRule("allow", 200, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "22" }),
+      ]),
+      "pass",
+    ],
+    [
+      "an Internet-tag deny is not proven to block IPv6 (coverage undocumented)",
+      nsg([
+        nsgRule("deny-internet", 100, "Deny", {
+          sourceAddressPrefix: "Internet",
+          destinationPortRange: "22",
+        }),
+        nsgRule("allow-v6", 200, "Allow", {
+          sourceAddressPrefix: "::/0",
+          destinationPortRange: "22",
+        }),
+      ]),
+      "unknown",
+    ],
+    [
+      "an Internet-tag deny blocks an IPv4 allow",
+      nsg([
+        nsgRule("deny-internet", 100, "Deny", {
+          sourceAddressPrefix: "Internet",
+          destinationPortRange: "22",
+        }),
+        nsgRule("allow-v4", 200, "Allow", {
+          sourceAddressPrefix: "0.0.0.0/0",
+          destinationPortRange: "22",
+        }),
+      ]),
+      "pass",
+    ],
+    [
+      "a deny to an application security group is not a full deny",
+      nsg([
+        nsgRule("deny-asg", 100, "Deny", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "22",
+          destinationAddressPrefix: undefined,
+          destinationApplicationSecurityGroups: [{ id: "asg" }],
+        }),
+        nsgRule("allow", 200, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "22" }),
+      ]),
+      "unknown",
+    ],
+    [
+      "a deny with a malformed source-port list is not a full deny",
+      nsg([
+        nsgRule("deny", 100, "Deny", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "22",
+          sourcePortRange: undefined,
+          sourcePortRanges: "1-2",
+        }),
+        nsgRule("allow", 200, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "22" }),
+      ]),
+      "unknown",
     ],
     [
       "a narrow deny without a later allow passes",
@@ -624,9 +736,35 @@ const MATRIX: Record<string, Case[]> = {
       "fail",
     ],
     [
-      "vault with no destination",
-      diag(T.vault, [setting([{ category: "AuditEvent", enabled: true }], false)]),
-      "fail",
+      "vault with no readable destination (CX-VREM-R-02)",
+      diag(T.vault, [setting([{ category: "AuditEvent", enabled: true }], null)]),
+      "unknown",
+    ],
+    [
+      "no readable destination and an unreadable flag (CX-VREM-R-02)",
+      diag(T.vault, [setting([{ category: "AuditEvent", enabled: null }], null)]),
+      "unknown",
+    ],
+    [
+      "logs not returned (CX-VREM-R-02)",
+      diag(T.vault, [{ name: "to-workspace", destination: true, logs: null }]),
+      "unknown",
+    ],
+    [
+      "an unreadable setting next to a complete non-compliant one",
+      diag(T.vault, [
+        { name: "partial", destination: null, logs: null },
+        setting([{ category: "AuditEvent", enabled: false }]),
+      ]),
+      "unknown",
+    ],
+    [
+      "an unreadable setting next to a compliant one",
+      diag(T.vault, [
+        { name: "partial", destination: null, logs: null },
+        setting([{ category: "AuditEvent", enabled: true }]),
+      ]),
+      "pass",
     ],
     ["vault with no setting", diag(T.vault, []), "fail"],
     [
@@ -719,7 +857,7 @@ function nsgRule(
 function vmWith(evidence: Record<string, unknown>) {
   return res(T.vm, { _cloudledger: evidence });
 }
-function setting(logs: Record<string, unknown>[], destination = true) {
+function setting(logs: Record<string, unknown>[], destination: boolean | null = true) {
   return { name: "to-workspace", destination, logs };
 }
 function diag(type: string, settings: unknown[]) {
@@ -809,6 +947,41 @@ describe("VM public IP evidence (F-101)", () => {
   it("is unknown without the VM's network profile", () => {
     expect(outcome(vm(undefined), [nic([config({})])])).toBe("unknown");
     expect(outcome(vm([]), [nic([config({})])])).toBe("unknown");
+  });
+  it("is unknown when the allocation method is null or unrecognized (CX-VREM-R-02)", () => {
+    expect(outcome(vm([{ id: nicId }]), [nic([config({ privateIPAllocationMethod: null })])])).toBe(
+      "unknown",
+    );
+    expect(outcome(vm([{ id: nicId }]), [nic([config({ privateIPAllocationMethod: "x" })])])).toBe(
+      "unknown",
+    );
+  });
+  it("fails when a public IP points at the NIC although the NIC omits it (CX-VREM-R-02)", () => {
+    const bound = resource({
+      providerType: T.pip,
+      externalId: pipId,
+      name: "pip-bound",
+      properties: { ipConfiguration: { id: `${nicId}/ipConfigurations/ipconfig1` } },
+    });
+    expect(outcome(vm([{ id: nicId }]), [nic([config({})]), bound])).toBe("fail");
+  });
+  it("passes when a public IP points at another NIC", () => {
+    const other = resource({
+      providerType: T.pip,
+      externalId: pipId,
+      name: "pip-other",
+      properties: { ipConfiguration: { id: `${nicId}-2/ipConfigurations/ipconfig1` } },
+    });
+    expect(outcome(vm([{ id: nicId }]), [nic([config({})]), other])).toBe("pass");
+  });
+  it("is unknown when a public IP binding is unreadable", () => {
+    const odd = resource({
+      providerType: T.pip,
+      externalId: pipId,
+      name: "pip-odd",
+      properties: { ipConfiguration: { name: "x" } },
+    });
+    expect(outcome(vm([{ id: nicId }]), [nic([config({})]), odd])).toBe("unknown");
   });
   it("is unknown for a malformed public IP reference", () =>
     expect(outcome(vm([{ id: nicId }]), [nic([config({ publicIPAddress: { name: "x" } })])])).toBe(
