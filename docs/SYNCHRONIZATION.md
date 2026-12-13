@@ -386,6 +386,7 @@ subscriptions. The UI shows unavailable capabilities as
 pnpm worker                              # continuous: polls every 5 s, maintenance every 5 min
 pnpm worker --once                       # process the queue until empty, then exit
 pnpm worker --once --max-seconds 840     # bounded run for a scheduler
+pnpm worker --scope-connection <id>      # development only: one connection, no global housekeeping
 ```
 
 `--max-seconds` stops claiming new jobs after the budget; the current job always finishes.

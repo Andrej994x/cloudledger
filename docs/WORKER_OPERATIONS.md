@@ -199,10 +199,53 @@ Jobs fail with a credential error after a key change.
 3. Failures are recorded as short codes (`send_failed`). The provider's own logs hold the
    detail.
 
+## Development-only scoped mode
+
+For manual acceptance on a developer machine whose database also holds other connections (for
+example test residue), the worker can be limited to **one connection**:
+
+```powershell
+corepack pnpm worker --scope-connection <connection id> --preflight   # check and report, then exit
+corepack pnpm worker --scope-connection <connection id>               # work on that connection only
+```
+
+**What it does in scoped mode:**
+
+- **Jobs:** it claims only that connection's queued jobs (`claim_sync_job_scoped`). Another connection's job is never a fallback.
+- **Retries:** the retry lifecycle is unchanged. A finished job records its follow-up intent and queues its own retries (`schedule_sync_follow_up`). Maintenance runs only that connection's stale-job recovery and retry reconciler (`recover_stale_sync_jobs_scoped`, `schedule_pending_sync_follow_ups_scoped`).
+- **Housekeeping:** none of the global steps run: no scheduled syncs, no marking of other connections as failed, no retention, no profile-picture sweep, no outbox clean-up.
+- **Email:** it delivers only queued emails of that connection's organization (`claim_notification_emails_scoped`), through the configured local transport.
+
+**When it refuses to start** (exit code 2, before any job is claimed):
+
+| Condition                                                                                          | Database calls made first        |
+| -------------------------------------------------------------------------------------------------- | -------------------------------- |
+| A missing, repeated or malformed scope                                                             | None                             |
+| `--preflight` without a scope                                                                      | None                             |
+| Any unknown argument, so a mistyped flag never starts an unscoped worker                           | None                             |
+| `NODE_ENV=production`                                                                              | None                             |
+| A Supabase API URL, application URL or Mailpit URL that is not `127.0.0.1`, `localhost` or `[::1]` | None                             |
+| An email transport other than the bundled local ones (`file`, `console`, `mailpit`, `none`)        | None                             |
+| A connection that does not exist, is synthetic or is not Azure                                     | The read of that connection only |
+
+The database functions refuse a missing, unknown or synthetic scope as well, and only the service role may call them.
+
+**Preflight** reads the connection, its queued and running jobs and the number of other connections' active jobs. It writes nothing.
+
+**What scoped mode does not cover:**
+
+- The scope is an operator choice on a developer machine. It does not restrict what the database would allow a privileged caller to do.
+- The production guard rests on the process environment (`NODE_ENV`, local URLs). Production deployments use a hosted Supabase URL, which is refused.
+- Normal operation (no `--scope-connection`) is unchanged. The only difference is that unknown arguments now stop the worker instead of being ignored.
+
 ## Verification status
 
 What is covered:
 
+- Scoped mode:
+  - `tests/unit/worker-runtime.test.ts`, `tests/unit/scoped-worker.test.ts` and `tests/unit/worker-script-scope.test.ts`: the real script against a local request recorder, refusing before any database call, and preflight making reads only;
+  - `tests/integration/c1-scoped-worker.test.ts`;
+  - `supabase/tests/database/032_c1_scoped_worker.test.sql`.
 - `tests/unit/worker-runtime.test.ts`: argument parsing, configuration defaults, every health
   state, the HTTP endpoint (status codes, method check, no tenant fields), the drain-once mode,
   the time budget, stop-signal handling and queue-failure reporting.
