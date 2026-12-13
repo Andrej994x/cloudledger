@@ -64,12 +64,17 @@ do yet, so nothing is mistaken for a feature.
   deleted on absence; they stay marked "not returned by Azure". Absence is reconciled only for
   items of subscriptions read in that run: Defender findings, Advisor items and Service Health
   events of a subscription that was not read are left as they are (CX-R1-03, CX-R1-04).
-- **Resources not returned in a run are not security evidence (CX-R1-01).** CloudLedger's
-  configuration checks never evaluate a stored resource that Azure did not return in that run;
-  its findings stay as they are. The VM public IP check is unknown, not passed, while any
-  public IP address or network interface of the connection's read subscriptions is kept as not
-  returned, since either could hide an association. A public IP address that Azure never
-  returned at all cannot be detected; the check then relies on the NIC document as returned.
+- **Resources not returned in a run are not security evidence (CX-R1-01, CX-R2-02).**
+  CloudLedger's configuration checks never evaluate a stored resource that Azure did not return
+  in that run; its findings stay as they are. A run that evaluates stored resources (for example
+  security only) treats a resource the latest inventory read did not return, complete or not,
+  the same way; the stored document is kept as history.
+- **VM public IP check (CX-R2-01).** It passes only on the VM's and each listed network
+  interface's current Azure Resource Manager documents, read in that run; Resource Graph, which
+  is not strongly consistent, can prove an association but never its absence. The reads are
+  separate requests, not one snapshot: a public IP address that Resource Graph shows bound while
+  the NIC does not is reported unknown. At most 200 such reads per run (within the 600 evidence
+  reads); VMs beyond that are unknown for the run.
 - **Selected subscriptions that are not read (C1-14).** A selected subscription that Azure
   reports Disabled, or no longer lists, is not read; its stored data is kept unchanged, and
   every capability of that synchronization is partial, so its freshness does not advance. A

@@ -186,7 +186,9 @@ gets appropriate targeted re-verification of the C8 conclusions it touches (CBD-
 **C10 — Hosting, CI/CD and release.** Production hosting and worker deployment, production
 email, secrets management, deployment pipeline, mandatory provider documentation review
 before release, and every release-readiness gate closed or accepted in writing. Any change
-introduced in C10 gets appropriate targeted re-verification (CBD-19).
+introduced in C10 gets appropriate targeted re-verification (CBD-19). Mandatory C10 acceptance
+gates carried from C1 (CBD-24): synchronization-state queries verified at production scale, and
+row-level security validated on the deployed database (CX-C1-R-04 residuals).
 
 ## 6. Finding ownership
 
