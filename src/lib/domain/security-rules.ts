@@ -438,17 +438,28 @@ interface FirewallRule {
   endIpAddress: string;
 }
 
-/** The server's firewall rules as collected, or an unknown outcome. */
-function sqlFirewall(r: Resource): FirewallRule[] | RuleOutcome {
+/**
+ * The server's readable firewall rules and, if any rule could not be read, an unknown outcome
+ * naming it; or only an unknown outcome when the list itself was not collected. Firewall rules
+ * only allow (no priority, no deny), so a readable rule's exposure stands whatever another rule
+ * says; an unreadable rule only prevents a pass (CX-R2-03).
+ */
+function sqlFirewall(
+  r: Resource,
+): { rules: FirewallRule[]; unreadable: RuleOutcome | null } | RuleOutcome {
   const rules = p(r, "_cloudledger.sqlFirewall.rules");
   if (!Array.isArray(rules)) return unknownFor(r, "_cloudledger.sqlFirewall", rules);
   const out: FirewallRule[] = [];
+  let unreadable: RuleOutcome | null = null;
   for (const fr of rules) {
     const startIpAddress = getPath(fr, "startIpAddress");
     const endIpAddress = getPath(fr, "endIpAddress");
     const start = ipv4(startIpAddress);
     const end = ipv4(endIpAddress);
-    if (start === null || end === null) return unknownFor(r, "_cloudledger.sqlFirewall", fr);
+    if (start === null || end === null) {
+      unreadable ??= unknownFor(r, "_cloudledger.sqlFirewall", fr);
+      continue;
+    }
     const name = getPath(fr, "name");
     out.push({
       name: typeof name === "string" ? name : "(unnamed)",
@@ -458,7 +469,7 @@ function sqlFirewall(r: Resource): FirewallRule[] | RuleOutcome {
       endIpAddress: endIpAddress as string,
     });
   }
-  return out;
+  return { rules: out, unreadable };
 }
 
 // --- Sources ---------------------------------------------------------------------------------
@@ -559,6 +570,14 @@ const SRC = {
   nicRest: {
     title: "Network Interfaces – Get (REST)",
     url: "https://learn.microsoft.com/en-us/rest/api/virtualnetwork/network-interfaces/get",
+  },
+  vmRest: {
+    title: "Virtual Machines – Get (REST)",
+    url: "https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/get",
+  },
+  argOverview: {
+    title: "Azure Resource Graph overview",
+    url: "https://learn.microsoft.com/en-us/azure/governance/resource-graph/overview",
   },
   vmNetwork: {
     title: "Run a Windows VM on Azure (reference architecture: network)",
@@ -731,7 +750,7 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     sources: [SRC.sqlFirewall, SRC.sqlFirewallRest, SRC.sqlConnectivity],
     verifiedOn: VERIFIED,
     evidence:
-      "publicNetworkAccess and the server's firewall rules, read from the firewallRules child collection (properties.startIpAddress / endIpAddress, all pages). Disabled passes (public connections are denied). A rule from ≤ 1.0.0.0 to ≥ 223.255.255.255 fails. Uncollected rules, malformed addresses or SecuredByPerimeter are unknown.",
+      "publicNetworkAccess and the server's firewall rules, read from the firewallRules child collection (properties.startIpAddress / endIpAddress, all pages). Disabled passes (public connections are denied). A rule from ≤ 1.0.0.0 to ≥ 223.255.255.255 fails, whatever other rules say (rules only allow; CX-R2-03). Uncollected rules, or without such a rule a malformed address or SecuredByPerimeter, are unknown.",
     applicability: "Azure SQL Database logical servers.",
     exceptions: "None documented; database-level firewall rules are not evaluated.",
     severityRationale:
@@ -739,17 +758,18 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     evaluate: (r) => {
       const gate = sqlAccess(r);
       if (gate) return gate;
-      const rules = sqlFirewall(r);
-      if (!Array.isArray(rules)) return rules;
+      const firewall = sqlFirewall(r);
+      if (!("rules" in firewall)) return firewall;
+      const { rules, unreadable } = firewall;
       const open = rules.filter((fr) => fr.start <= IP_1_0_0_0 && fr.end >= IP_223_255_255_255);
-      return open.length
-        ? {
-            result: "fail",
-            evidence: {
-              rules: open.map((fr) => `${fr.name} (${fr.startIpAddress}–${fr.endIpAddress})`),
-            },
-          }
-        : { result: "pass", evidence: { ruleCount: rules.length } };
+      if (open.length)
+        return {
+          result: "fail",
+          evidence: {
+            rules: open.map((fr) => `${fr.name} (${fr.startIpAddress}–${fr.endIpAddress})`),
+          },
+        };
+      return unreadable ?? { result: "pass", evidence: { ruleCount: rules.length } };
     },
   },
   {
@@ -765,7 +785,7 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     sources: [SRC.sqlFirewall, SRC.sqlFirewallRest],
     verifiedOn: VERIFIED,
     evidence:
-      "publicNetworkAccess and the firewallRules child collection. Disabled passes; a rule with start and end 0.0.0.0 fails. Uncollected or malformed rules are unknown.",
+      "publicNetworkAccess and the firewallRules child collection. Disabled passes; a rule with start and end 0.0.0.0 fails, whatever other rules say (rules only allow; CX-R2-03). Uncollected rules, or without such a rule a malformed one, are unknown.",
     applicability: "Azure SQL Database logical servers.",
     exceptions:
       "Azure services without virtual network or private endpoint support that must connect to the server.",
@@ -774,12 +794,12 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     evaluate: (r) => {
       const gate = sqlAccess(r);
       if (gate) return gate;
-      const rules = sqlFirewall(r);
-      if (!Array.isArray(rules)) return rules;
+      const firewall = sqlFirewall(r);
+      if (!("rules" in firewall)) return firewall;
+      const { rules, unreadable } = firewall;
       const azure = rules.find((fr) => fr.start === 0 && fr.end === 0);
-      return azure
-        ? { result: "fail", evidence: { rule: azure.name } }
-        : { result: "pass", evidence: { ruleCount: rules.length } };
+      if (azure) return { result: "fail", evidence: { rule: azure.name } };
+      return unreadable ?? { result: "pass", evidence: { ruleCount: rules.length } };
     },
   },
   {
@@ -1072,38 +1092,98 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     risk: "Direct exposure increases the attack surface. This can be intentional; review it together with the network security groups on the NIC and subnet.",
     remediation:
       "Front the workload with a load balancer, application gateway or Bastion where possible and remove the direct public IP.",
-    sources: [SRC.nicRest, SRC.vmNetwork],
+    sources: [SRC.nicRest, SRC.vmRest, SRC.argOverview, SRC.vmNetwork],
     verifiedOn: VERIFIED,
     evidence:
-      "The VM's networkProfile.networkInterfaces and, for each, the inventoried NIC's ipConfigurations[].properties.publicIPAddress.id. Fails on any association, from the NIC side or from an inventoried public IP address whose properties.ipConfiguration.id points at one of the VM's NICs. Passes only when every NIC is inventoried, each IP configuration is readable (recognized privateIPAllocationMethod) without an association, and no inventoried public IP address points back at the NICs (F-101, CX-VREM-R-02). An absent publicIPAddress is read as no public IP bound: Azure omits the property when none is bound (Network Interfaces – Get, response examples), and both documents must agree (owner decision CBD-17d on CX-VREM-R2-03). Azure returns no separate completeness marker, so none is required. A NIC missing from inventory, an unreadable IP configuration or an unreadable public IP binding is unknown. A NIC or public IP address that Azure did not return in this run (kept as \"not returned since\") is not current evidence: it leaves the check unknown, because Resource Graph omits what the caller may not read without marking the result partial (CX-R1-01). A proven association fails even when other documents are unreadable (CX-R1-02).",
+      "The VM's network interfaces and their IP configurations' properties.publicIPAddress.id, read in this run from Azure Resource Manager: the VM (Virtual Machines – Get, networkProfile.networkInterfaces) and each NIC it lists (Network Interfaces – Get). Resource Graph is not strongly consistent and omits what the caller may not read, so its documents can prove an association but never its absence (CX-R2-01). Fails on any association: on a NIC IP configuration (even when another field of that configuration is unreadable, CX-R2-03), or from a public IP address whose properties.ipConfiguration.id points at a NIC whose current ARM document was not read. Passes only when the VM and every NIC it lists were read from ARM in this run, each IP configuration is readable (recognized privateIPAllocationMethod) without publicIPAddress, and no public IP address returned in this run points at one of them. An absent publicIPAddress is read as no public IP bound: Azure omits the property when none is bound (Network Interfaces – Get, response examples; owner decision CBD-17d). A public IP address that points at an IP configuration whose current ARM document shows no association is conflicting evidence: unknown, since the reads are separate and not one atomic snapshot. An ARM read that failed or was not made (read budget), a NIC missing from inventory, an unreadable IP configuration or binding, or a NIC or public IP address Azure did not return (CX-R1-01) leaves the check unknown unless an association is proven (CX-R1-02).",
     applicability: "Every virtual machine.",
     exceptions: "Intentionally internet-facing VMs protected by network security groups.",
     severityRationale:
       "Low: association alone does not prove reachable services; it widens exposure.",
     evaluate: (r, ctx) => {
-      const refs = p(r, "networkProfile.networkInterfaces");
-      if (!Array.isArray(refs) || refs.length === 0)
-        return unknownFor(r, "networkProfile.networkInterfaces", refs);
       const byExternal =
         ctx.resourcesByExternalId ??
         new Map([...ctx.resourcesById.values()].map((x) => [x.externalId.toLowerCase(), x]));
+      // CX-R2-01: the VM's current Azure Resource Manager documents, read in this run (absent
+      // when they were not read). A pass needs them for the VM and every NIC it lists.
+      const arm = p(r, "_cloudledger.network");
+      const armUnavailable = p(r, "_cloudledger.unavailable.network");
+      const armList = getPath(arm, "networkInterfaces");
+      const armNics = getPath(arm, "nics");
+      const fromArm = Array.isArray(armList);
+      // ARM's list of the VM's NICs replaces Resource Graph's, which can be outdated; without
+      // it, Resource Graph's list still finds associations but cannot support a pass.
+      const refs = fromArm ? armList : p(r, "networkProfile.networkInterfaces");
+      if (!Array.isArray(refs) || refs.length === 0)
+        return unknownFor(r, "networkProfile.networkInterfaces", refs);
       const publicIps: string[] = [];
       const nicIds: string[] = [];
-      // CX-R1-02: every document is read before deciding. A proven association fails whatever
-      // else is unreadable; only without one does missing evidence leave the check unknown, and
-      // only with no missing evidence does it pass.
+      /** Lower-cased NIC id → its IP configurations as read from ARM in this run. */
+      const armConfigs = new Map<string, unknown[]>();
+      // CX-R1-02, CX-R2-03: every document is read before deciding. A proven association fails
+      // whatever else is unreadable, in the same document or another; only without one does
+      // missing or conflicting evidence leave the check unknown, and only with none does it pass.
       let unsure: RuleOutcome | null = null;
       const missing = (evidence: Record<string, unknown>) => {
         unsure ??= { result: "unknown", evidence };
       };
+      const label = (pipId: string) =>
+        byExternal.get(pipId.toLowerCase())?.name ?? pipId.split("/").pop()!;
+      const readConfigs = (configs: unknown[], nicName: string) => {
+        for (const c of configs) {
+          const props = getPath(c, "properties");
+          // The association first: an unreadable field of the same configuration does not
+          // hide it (CX-R2-03).
+          const pip = isObject(props) ? getPath(props, "publicIPAddress") : undefined;
+          if (pip !== undefined && pip !== null) {
+            const pipId = getPath(pip, "id");
+            if (typeof pipId === "string") {
+              if (!publicIps.includes(label(pipId))) publicIps.push(label(pipId));
+            } else missing({ unrecognized: "publicIPAddress", nic: nicName });
+          }
+          // A returned IP configuration has a recognized private address allocation; anything
+          // else (missing, null, unrecognized) is an unreadable configuration (CX-VREM-R-02).
+          if (
+            !isObject(props) ||
+            !oneOf(getPath(props, "privateIPAllocationMethod"), ["Static", "Dynamic"] as const)
+          )
+            missing({ missing: "ipConfiguration", nic: nicName });
+        }
+      };
       for (const ref of refs) {
-        const id = getPath(ref, "id");
+        const id = fromArm ? ref : getPath(ref, "id");
         if (typeof id !== "string") {
-          unsure ??= unknownFor(r, "networkProfile.networkInterfaces", ref);
+          missing(
+            unknownFor(r, "networkProfile.networkInterfaces", ref).evidence as Record<
+              string,
+              unknown
+            >,
+          );
           continue;
         }
-        nicIds.push(id.toLowerCase());
-        const nic = byExternal.get(id.toLowerCase());
+        const key = id.toLowerCase();
+        nicIds.push(key);
+        const nic = byExternal.get(key);
+        const nicName = nic?.name ?? id.split("/").pop()!;
+        // Direct lookup: an ARM id contains dots, which getPath would treat as a path.
+        const fromArmNic = fromArm && isObject(armNics) ? armNics[key] : undefined;
+        const armNicConfigs = getPath(fromArmNic, "ipConfigurations");
+        if (Array.isArray(armNicConfigs)) {
+          armConfigs.set(key, armNicConfigs);
+          if (armNicConfigs.length === 0) missing({ missing: "ipConfigurations", nic: nicName });
+          readConfigs(armNicConfigs, nicName);
+          continue;
+        }
+        if (fromArm)
+          missing({
+            notRead: "network interface (Azure Resource Manager)",
+            nic: nicName,
+            ...(typeof getPath(fromArmNic, "unavailable") === "string"
+              ? { reason: getPath(fromArmNic, "unavailable") }
+              : {}),
+          });
+        // No current ARM document of this NIC: the inventoried one can still prove an
+        // association (CX-R1-02), never its absence.
         if (!nic || nic.deletedAt) {
           missing({ missing: "network interface", nic: id });
           continue;
@@ -1118,39 +1198,25 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
           missing({ missing: "ipConfigurations", nic: nic.name });
           continue;
         }
-        for (const c of configs) {
-          const props = getPath(c, "properties");
-          // A returned IP configuration has a recognized private address allocation; anything
-          // else (missing, null, unrecognized) is an unreadable configuration (CX-VREM-R-02).
-          if (
-            !isObject(props) ||
-            !oneOf(getPath(props, "privateIPAllocationMethod"), ["Static", "Dynamic"] as const)
-          ) {
-            missing({ missing: "ipConfiguration", nic: nic.name });
-            continue;
-          }
-          const pip = getPath(props, "publicIPAddress");
-          if (pip === undefined || pip === null) continue;
-          const pipId = getPath(pip, "id");
-          if (typeof pipId !== "string") {
-            missing({ unrecognized: "publicIPAddress", nic: nic.name });
-            continue;
-          }
-          publicIps.push(byExternal.get(pipId.toLowerCase())?.name ?? pipId.split("/").pop()!);
-        }
+        readConfigs(configs, nic.name);
       }
       // The other side of the association (CX-VREM-R-02): a public IP address records the IP
-      // configuration it is bound to. A NIC document that omits the association is not proof on
-      // its own, so a pass needs both documents to agree; a public IP that points at one of the
-      // VM's NICs is an association even if the NIC document omits it.
+      // configuration it is bound to. Where the NIC's current ARM document was read, that
+      // document is the association (Network Interfaces – Get); a returned public IP that points
+      // at one of its IP configurations without the NIC showing it is conflicting evidence:
+      // unknown, never a pass or a fail (the reads are not one atomic snapshot, CX-R2-01).
+      // Otherwise a public IP that points at one of the VM's NICs is an association.
+      const conflicts: string[] = [];
       for (const x of ctx.resourcesById.values()) {
         if (x.deletedAt || x.providerType.toLowerCase() !== "microsoft.network/publicipaddresses")
           continue;
         // CX-R1-01: a public IP address Azure did not return in this run (permission filtering,
         // index lag) has no current document, so it could be bound to this VM without either
-        // side showing it. That is insufficient evidence for a pass, not proof of exposure.
+        // inventoried side showing it. Insufficient evidence for a pass, not proof of exposure;
+        // only the NICs' current ARM documents settle it.
         if (x.missingSince) {
-          missing({ notReturned: "publicIpAddress", publicIp: x.name, since: x.missingSince });
+          if (!fromArm)
+            missing({ notReturned: "publicIpAddress", publicIp: x.name, since: x.missingSince });
           continue;
         }
         const binding = getPath(x.properties, "ipConfiguration");
@@ -1164,24 +1230,58 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
               "Static",
               "Dynamic",
             ] as const) !== null && typeof getPath(x.properties, "provisioningState") === "string";
-          if (!returned) missing({ missing: "publicIpProperties", publicIp: x.name });
+          if (!returned && !fromArm) missing({ missing: "publicIpProperties", publicIp: x.name });
           continue;
         }
         const boundTo = getPath(binding, "id");
         if (typeof boundTo !== "string") {
-          missing({ unrecognized: "ipConfiguration", publicIp: x.name });
+          if (!fromArm) missing({ unrecognized: "ipConfiguration", publicIp: x.name });
           continue;
         }
         const target = boundTo.toLowerCase();
-        if (
-          nicIds.some((n) => target.startsWith(`${n}/ipconfigurations/`)) &&
-          !publicIps.includes(x.name)
-        )
-          publicIps.push(x.name);
+        const nicId = nicIds.find((n) => target.startsWith(`${n}/ipconfigurations/`));
+        if (!nicId) continue;
+        const current = armConfigs.get(nicId);
+        if (!current) {
+          if (!publicIps.includes(x.name)) publicIps.push(x.name);
+          continue;
+        }
+        const config = current.find(
+          (c) =>
+            typeof getPath(c, "id") === "string" &&
+            String(getPath(c, "id")).toLowerCase() === target,
+        );
+        const shown = getPath(getPath(getPath(config, "properties"), "publicIPAddress"), "id");
+        if (typeof shown !== "string" || shown.toLowerCase() !== x.externalId.toLowerCase())
+          conflicts.push(x.name);
       }
       if (publicIps.length) return { result: "fail", evidence: { publicIps } };
       if (unsure) return unsure;
-      return { result: "pass", evidence: { networkInterfaces: refs.length } };
+      if (!fromArm)
+        return {
+          result: "unknown",
+          evidence: {
+            notRead: "Azure Resource Manager network documents",
+            ...(typeof armUnavailable === "string" ? { reason: armUnavailable } : {}),
+          },
+        };
+      if (conflicts.length)
+        return {
+          result: "unknown",
+          evidence: {
+            conflicting: conflicts,
+            reason:
+              "Resource Graph shows these public IP addresses bound to the VM's network interfaces, but the interfaces' current Azure Resource Manager documents do not. The reads are separate, so the association may have just changed; neither a pass nor a fail is established.",
+          },
+        };
+      return {
+        result: "pass",
+        evidence: {
+          networkInterfaces: refs.length,
+          source: "Azure Resource Manager",
+          readAt: getPath(arm, "readAt"),
+        },
+      };
     },
   },
   {

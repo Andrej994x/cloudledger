@@ -179,7 +179,9 @@ export class ScriptedReader implements AzureReader {
 
   /**
    * Configuration evidence by lower-cased ARM path (without query): an object or array is
-   * returned, an Error thrown. Unlisted paths answer like an empty configuration.
+   * returned, an Error thrown. An unlisted path that is a resource Resource Graph returns
+   * answers with that document (ARM and Resource Graph agree unless a test says otherwise,
+   * CX-R2-01); other unlisted paths answer like an empty configuration.
    */
   config = new Map<string, unknown>();
   /** Backup items Resource Graph returns ({ sourceResourceId, state }), or an Error. */
@@ -191,7 +193,9 @@ export class ScriptedReader implements AzureReader {
     this.configCalls.push(path.toLowerCase());
     const v = this.config.get(path.toLowerCase());
     if (v instanceof Error) throw v;
-    return (v ?? { properties: {} }) as T;
+    if (v !== undefined) return v as T;
+    const doc = this.graph.find((d) => d.id.toLowerCase() === path.toLowerCase());
+    return (doc ? structuredClone(doc) : { properties: {} }) as T;
   }
 
   async armList<T>(path: string): Promise<T[]> {

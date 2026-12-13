@@ -586,11 +586,13 @@ describe("B2-W1: provider read completeness", () => {
       await c.sync();
       expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
 
-      // Permission filtering or index lag: the IP is not returned and the NIC shows no
-      // association. ARM still lists the IP, so it is kept as not returned.
+      // Permission filtering or index lag: the IP is not returned and Resource Graph's NIC shows
+      // no association. ARM still lists the IP, so it is kept as not returned; ARM's current
+      // NIC document still shows the association (CX-R2-01).
       const omitted = network({});
       c.reader.graph = [omitted.machine, omitted.nic];
       c.reader.arm.set("rg-app", [omitted.machine, omitted.nic, omitted.pip]);
+      c.reader.config.set(bound.nic.id.toLowerCase(), structuredClone(bound.nic));
       await c.sync();
       expect((await c.resource(omitted.pip)).missing_since).not.toBeNull();
       expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
@@ -599,8 +601,128 @@ describe("B2-W1: provider read completeness", () => {
       await c.sync("security");
       expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
 
-      // ARM confirms the deletion: the documents agree again and the check passes.
+      // ARM confirms the deletion and its NIC document no longer shows the association: the
+      // check passes.
       c.reader.arm.set("rg-app", [omitted.machine, omitted.nic]);
+      c.reader.config.delete(bound.nic.id.toLowerCase());
+      await c.sync();
+      expect(await vmFinding(c)).toEqual([
+        { status: "resolved", rule_id: "vm.public_ip_exposure" },
+      ]);
+    });
+
+    it("a public IP Resource Graph never returned is found through ARM's NIC document (CX-R2-01)", async () => {
+      const c = await connection();
+      const stale = network({});
+      // Resource Graph has not indexed the new binding and never returned the IP at all.
+      c.reader.graph = [stale.machine, stale.nic];
+      const current = structuredClone(stale.nic);
+      current.properties = {
+        ipConfigurations: [
+          {
+            id: `${stale.nic.id}/ipConfigurations/ipconfig1`,
+            name: "ipconfig1",
+            properties: {
+              privateIPAllocationMethod: "Dynamic",
+              publicIPAddress: { id: stale.pipId },
+            },
+          },
+        ],
+      };
+      c.reader.config.set(stale.nic.id.toLowerCase(), current);
+      await c.sync();
+      expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
+      expect(c.reader.configCalls).toEqual(
+        expect.arrayContaining([stale.machine.id.toLowerCase(), stale.nic.id.toLowerCase()]),
+      );
+    });
+
+    it("without ARM's documents the check is unknown: no finding opens and none resolves (CX-R2-01)", async () => {
+      const c = await connection();
+      const bound = network({});
+      bound.nic.properties = {
+        ipConfigurations: [
+          {
+            name: "ipconfig1",
+            properties: {
+              privateIPAllocationMethod: "Dynamic",
+              publicIPAddress: { id: bound.pipId },
+            },
+          },
+        ],
+      };
+      c.reader.graph = [bound.machine, bound.nic, bound.pip];
+      await c.sync();
+      expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
+      // Unbound everywhere Resource Graph looks, but the VM cannot be read from ARM.
+      const free = network({});
+      free.pip.properties = { publicIPAllocationMethod: "Static", provisioningState: "Succeeded" };
+      c.reader.graph = [free.machine, free.nic, free.pip];
+      c.reader.config.set(free.machine.id.toLowerCase(), new AzureApiError(429, "TooManyRequests"));
+      await c.sync();
+      expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
+      const caps = (
+        await c.db
+          .from("cloud_connections")
+          .select("capabilities")
+          .eq("id", c.connectionId)
+          .single()
+      ).data!.capabilities as Record<string, { status: string; message?: string }>;
+      expect(caps.security).toMatchObject({ status: "partial" });
+      expect(caps.security!.message).toMatch(/network interfaces .*could not be read/i);
+    });
+
+    it("after an incomplete inventory, a security-only run does not treat what it omitted as current (CX-R2-02)", async () => {
+      const c = await connection();
+      const bound = network({});
+      const boundConfig = {
+        id: `${bound.nic.id}/ipConfigurations/ipconfig1`,
+        name: "ipconfig1",
+        properties: { privateIPAllocationMethod: "Dynamic", publicIPAddress: { id: bound.pipId } },
+      };
+      bound.nic.properties = { ipConfigurations: [boundConfig] };
+      c.reader.graph = [bound.machine, bound.nic, bound.pip];
+      await c.sync();
+      expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
+      const before = await c.resource(bound.machine);
+
+      // An incomplete inventory omits the VM: nothing is marked or deleted from it.
+      c.reader.graph = [bound.nic, bound.pip];
+      c.reader.graphReason = "result_truncated";
+      await c.sync();
+      const kept = await c.resource(bound.machine);
+      expect(kept).toMatchObject({ missing_since: null, deleted_at: null });
+      expect(kept.last_seen_at).toBe(before.last_seen_at);
+
+      // ARM now shows nothing bound. The stored VM document is history, not current evidence,
+      // so the security-only run neither evaluates nor reads it, and the finding stays open.
+      c.reader.graphReason = null;
+      c.reader.graph = [bound.machine, bound.nic, bound.pip];
+      const unbound = structuredClone(bound.nic);
+      unbound.properties = {
+        ipConfigurations: [
+          { ...boundConfig, properties: { privateIPAllocationMethod: "Dynamic" } },
+        ],
+      };
+      c.reader.config.set(bound.nic.id.toLowerCase(), unbound);
+      c.reader.configCalls.length = 0;
+      const inventoryRecord = (await c.capabilities()).inventory;
+      expect(inventoryRecord).toMatchObject({ status: "partial" });
+      await c.sync("security");
+      // A run that does not read inventory keeps its record (time of the latest read, last
+      // complete time for freshness), instead of replacing it with "unknown".
+      expect((await c.capabilities()).inventory).toEqual(inventoryRecord);
+      expect(c.reader.configCalls).not.toContain(bound.machine.id.toLowerCase());
+      expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
+      expect(await c.resource(bound.machine)).toMatchObject({
+        missing_since: null,
+        deleted_at: null,
+        last_seen_at: before.last_seen_at,
+      });
+
+      // The next inventory that returns it makes it current again: evaluated, passes, resolves.
+      c.reader.graph = [bound.machine, unbound, bound.pip];
+      bound.pip.properties = { publicIPAllocationMethod: "Static", provisioningState: "Succeeded" };
       await c.sync();
       expect(await vmFinding(c)).toEqual([
         { status: "resolved", rule_id: "vm.public_ip_exposure" },

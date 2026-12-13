@@ -33,6 +33,10 @@ export const API_VERSIONS = {
   web: "2023-12-01",
   /** Diagnostic settings (the version Microsoft's REST reference documents). */
   diagnosticSettings: "2021-05-01-preview",
+  /** Virtual Machines – Get: `networkProfile.networkInterfaces` (verified 2026-12-13, CX-R2-01). */
+  compute: "2026-04-01",
+  /** Network Interfaces – Get: `ipConfigurations[].properties.publicIPAddress` (verified 2026-12-13). */
+  network: "2026-03-01",
 } as const;
 
 /** A provider listing with explicit completeness (F-12, F-150, F-256). */

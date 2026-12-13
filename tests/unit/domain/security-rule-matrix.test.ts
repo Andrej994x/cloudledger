@@ -135,6 +135,25 @@ const MATRIX: Record<string, Case[]> = {
       "unknown",
     ],
     ["malformed address", sql("Enabled", [rule("x", "0.0.0", "255.255.255.255")]), "unknown"],
+    // CX-R2-03: firewall rules only allow, so one unreadable rule cannot hide another's exposure.
+    [
+      "open rule after a malformed one (CX-R2-03)",
+      sql("Enabled", [rule("x", "0.0.0", "1.1.1.1"), rule("all", "0.0.0.0", "255.255.255.255")]),
+      "fail",
+    ],
+    [
+      "open rule before a malformed one (CX-R2-03)",
+      sql("Enabled", [
+        rule("all", "0.0.0.0", "255.255.255.255"),
+        { name: "x", startIpAddress: null, endIpAddress: "1.1.1.1" },
+      ]),
+      "fail",
+    ],
+    [
+      "narrow rule and a malformed one",
+      sql("Enabled", [rule("office", "203.0.113.0", "203.0.113.255"), rule("x", "0.0.0", "1")]),
+      "unknown",
+    ],
     ["access missing", res(T.sql, { _cloudledger: { sqlFirewall: { rules: [] } } }), "unknown"],
   ],
   "sql.allow_azure_services": [
@@ -146,6 +165,19 @@ const MATRIX: Record<string, Case[]> = {
     ["no such rule", sql("Enabled", [rule("office", "203.0.113.1", "203.0.113.1")]), "pass"],
     ["public access disabled", sql("Disabled", [rule("azure", "0.0.0.0", "0.0.0.0")]), "pass"],
     ["rules not collected", res(T.sql, { publicNetworkAccess: "Enabled" }), "unknown"],
+    [
+      "0.0.0.0 rule after a malformed one (CX-R2-03)",
+      sql("Enabled", [
+        rule("x", "bad", "bad"),
+        rule("AllowAllWindowsAzureIps", "0.0.0.0", "0.0.0.0"),
+      ]),
+      "fail",
+    ],
+    [
+      "no such rule, one malformed",
+      sql("Enabled", [rule("office", "203.0.113.1", "203.0.113.1"), rule("x", "bad", "bad")]),
+      "unknown",
+    ],
   ],
   "sql.min_tls": [
     ["None (F-11: effective minimum 1.2)", res(T.sql, { minimalTlsVersion: "None" }), "pass"],
@@ -1042,13 +1074,41 @@ describe("VM public IP evidence (F-101)", () => {
     properties: { privateIPAllocationMethod: "Dynamic", ...p },
   });
   const outcome = (v: Resource, extra: Resource[]) => run("vm.public_ip_exposure", v, extra).result;
+  // CX-R2-01: the VM's and its NICs' current Azure Resource Manager documents, as the evidence
+  // collector attaches them. `configs` per NIC id; ARM configurations carry their ids.
+  const READ_AT = "2026-12-13T10:00:00.000Z";
+  const armConfig = (p: Record<string, unknown>, name = "ipconfig1", nic = nicId) => ({
+    id: `${nic}/ipConfigurations/${name}`,
+    ...config(p),
+  });
+  const armVm = (nics: Record<string, unknown>, list: unknown = Object.keys(nics)) =>
+    resource({
+      providerType: T.vm,
+      properties: {
+        networkProfile: { networkInterfaces: [{ id: nicId }] },
+        _cloudledger: {
+          network: {
+            readAt: READ_AT,
+            networkInterfaces: list,
+            nics: Object.fromEntries(Object.entries(nics).map(([k, v]) => [k.toLowerCase(), v])),
+          },
+        },
+      },
+    });
+  const armOne = (configs: unknown) => armVm({ [nicId]: { ipConfigurations: configs } });
 
   it("fails on an associated public IP", () =>
     expect(
       outcome(vm([{ id: nicId }]), [nic([config({ publicIPAddress: { id: pipId } })]), pip]),
     ).toBe("fail"));
-  it("passes only on complete configurations without one", () =>
-    expect(outcome(vm([{ id: nicId }]), [nic([config({})])])).toBe("pass"));
+  it("passes only on complete configurations without one, read from ARM (CX-R2-01)", () => {
+    expect(outcome(armOne([armConfig({})]), [nic([config({})])])).toBe("pass");
+    // Resource Graph documents alone can prove an association, never its absence.
+    expect(run("vm.public_ip_exposure", vm([{ id: nicId }]), [nic([config({})])])).toEqual({
+      result: "unknown",
+      evidence: { notRead: "Azure Resource Manager network documents" },
+    });
+  });
   it("is unknown when the NIC's IP configurations are null (was a pass)", () =>
     expect(outcome(vm([{ id: nicId }]), [nic(null)])).toBe("unknown"));
   it("is unknown when an IP configuration has no properties", () =>
@@ -1083,7 +1143,8 @@ describe("VM public IP evidence (F-101)", () => {
       name: "pip-other",
       properties: { ipConfiguration: { id: `${nicId}-2/ipConfigurations/ipconfig1` } },
     });
-    expect(outcome(vm([{ id: nicId }]), [nic([config({})]), other])).toBe("pass");
+    expect(outcome(armOne([armConfig({})]), [nic([config({})]), other])).toBe("pass");
+    expect(outcome(vm([{ id: nicId }]), [nic([config({})]), other])).toBe("unknown");
   });
   it("is unknown when a public IP binding is unreadable", () => {
     const odd = resource({
@@ -1124,7 +1185,11 @@ describe("VM public IP evidence (F-101)", () => {
       ]),
     ).toBe("unknown"));
   it("passes when every unassociated public IP's own properties were returned (CX-VREM-F-03)", () =>
-    expect(outcome(vm([{ id: nicId }]), [nic([config({})]), returnedPip("free")])).toBe("pass"));
+    expect(outcome(armOne([armConfig({})]), [nic([config({})]), returnedPip("free")])).toBe(
+      "pass",
+    ));
+  it("with the NICs' current ARM documents, an unassociated public IP without returned properties does not block a pass (CX-R2-01)", () =>
+    expect(outcome(armOne([armConfig({})]), [nic([config({})]), pip])).toBe("pass"));
   it("still fails on a proven association when another public IP is unreadable (CX-VREM-F-03)", () =>
     expect(
       outcome(vm([{ id: nicId }]), [
@@ -1203,6 +1268,11 @@ describe("VM public IP evidence (F-101)", () => {
       );
       expect(o.result).toBe("unknown");
       expect(o.evidence).toMatchObject({ notReturned: "publicIpAddress", publicIp: "gone", since });
+      // The NIC's current ARM document settles it: the association lives on the NIC.
+      expect(
+        evaluate(armOne([armConfig({})]), [nic([config({})])], [notReturned(returnedPip("gone"))])
+          .result,
+      ).toBe("pass");
     });
     it("a not-returned NIC leaves the VM unknown, even if its stored document shows nothing bound", () => {
       const o = evaluate(vm([{ id: nicId }]), [], [notReturned(nic([config({})]))]);
@@ -1229,8 +1299,12 @@ describe("VM public IP evidence (F-101)", () => {
       ).toBe("fail"));
     it("documented omission on returned documents still passes (CBD-17d)", () =>
       expect(
-        evaluate(vm([{ id: nicId }]), [nic([config({})]), returnedPip("free")], []).result,
+        evaluate(armOne([armConfig({})]), [nic([config({})]), returnedPip("free")], []).result,
       ).toBe("pass"));
+    it("a NIC not returned by Resource Graph but read from ARM is current evidence", () =>
+      expect(evaluate(armOne([armConfig({})]), [], [notReturned(nic([config({})]))]).result).toBe(
+        "pass",
+      ));
     it("a resource that was not returned is never evaluated itself", () => {
       const keptVm = notReturned(vm([{ id: nicId }]));
       expect(
@@ -1242,6 +1316,232 @@ describe("VM public IP evidence (F-101)", () => {
         ),
       ).toBe(false);
     });
+  });
+});
+
+describe("VM public IP: current Azure Resource Manager evidence (CX-R2-01, CX-R2-03)", () => {
+  const SUB = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers";
+  const nic1 = `${SUB}/Microsoft.Network/networkInterfaces/nic1`;
+  const nic2 = `${SUB}/Microsoft.Network/networkInterfaces/nic2`;
+  const pipId = `${SUB}/Microsoft.Network/publicIPAddresses/pip1`;
+  const cfg = (nic: string, p: Record<string, unknown> = {}, name = "ipconfig1") => ({
+    id: `${nic}/ipConfigurations/${name}`,
+    name,
+    properties: { privateIPAllocationMethod: "Dynamic", ...p },
+  });
+  const inventoried = (id: string, configs: unknown[]) =>
+    resource({
+      providerType: T.nic,
+      externalId: id,
+      name: id.split("/").pop()!,
+      properties: { ipConfigurations: configs },
+    });
+  /** A VM whose Resource Graph document lists `rgList`, with ARM evidence `network`. */
+  const vmArm = (network: Record<string, unknown> | undefined, rgList = [nic1], extra = {}) =>
+    resource({
+      providerType: T.vm,
+      properties: {
+        networkProfile: { networkInterfaces: rgList.map((id) => ({ id })) },
+        _cloudledger: { ...(network ? { network } : {}), ...extra },
+      },
+    });
+  const net = (list: unknown, nics: Record<string, unknown>) => ({
+    readAt: "2026-12-13T10:00:00.000Z",
+    networkInterfaces: list,
+    nics: Object.fromEntries(Object.entries(nics).map(([k, v]) => [k.toLowerCase(), v])),
+  });
+  const bound = (target: string) =>
+    resource({
+      providerType: T.pip,
+      externalId: pipId,
+      name: "pip1",
+      properties: {
+        publicIPAllocationMethod: "Static",
+        provisioningState: "Succeeded",
+        ipConfiguration: { id: `${target}/ipConfigurations/ipconfig1` },
+      },
+    });
+  const check = (v: Resource, extra: Resource[] = []) => run("vm.public_ip_exposure", v, extra);
+
+  it("never-inventoried public IP: an ARM NIC showing the association fails although Resource Graph shows none", () =>
+    expect(
+      check(
+        vmArm(
+          net([nic1], {
+            [nic1]: { ipConfigurations: [cfg(nic1, { publicIPAddress: { id: pipId } })] },
+          }),
+        ),
+        [inventoried(nic1, [cfg(nic1)])],
+      ),
+    ).toEqual({ result: "fail", evidence: { publicIps: ["pip1"] } }));
+  it("passes on ARM documents for every NIC, recording the source and read time", () =>
+    expect(
+      check(vmArm(net([nic1], { [nic1]: { ipConfigurations: [cfg(nic1)] } })), [
+        inventoried(nic1, [cfg(nic1)]),
+      ]),
+    ).toEqual({
+      result: "pass",
+      evidence: {
+        networkInterfaces: 1,
+        source: "Azure Resource Manager",
+        readAt: "2026-12-13T10:00:00.000Z",
+      },
+    }));
+  it("uses ARM's NIC list: a NIC Resource Graph does not list is read and can fail", () =>
+    expect(
+      check(
+        vmArm(
+          net([nic1, nic2], {
+            [nic1]: { ipConfigurations: [cfg(nic1)] },
+            [nic2]: { ipConfigurations: [cfg(nic2, { publicIPAddress: { id: pipId } })] },
+          }),
+        ),
+        [inventoried(nic1, [cfg(nic1)])],
+      ).result,
+    ).toBe("fail"));
+  it("a NIC only Resource Graph associates with the VM is not evidence for it", () =>
+    expect(
+      check(vmArm(net([nic1], { [nic1]: { ipConfigurations: [cfg(nic1)] } }), [nic1, nic2]), [
+        inventoried(nic1, [cfg(nic1)]),
+        inventoried(nic2, [cfg(nic2, { publicIPAddress: { id: pipId } })]),
+      ]).result,
+    ).toBe("pass"));
+  it("a listed NIC whose ARM read failed leaves it unknown with the reason", () =>
+    expect(
+      check(
+        vmArm(
+          net([nic1, nic2], {
+            [nic1]: { ipConfigurations: [cfg(nic1)] },
+            [nic2]: { unavailable: "HTTP 429" },
+          }),
+        ),
+        [inventoried(nic1, [cfg(nic1)]), inventoried(nic2, [cfg(nic2)])],
+      ),
+    ).toEqual({
+      result: "unknown",
+      evidence: {
+        notRead: "network interface (Azure Resource Manager)",
+        nic: "nic2",
+        reason: "HTTP 429",
+      },
+    }));
+  it("a listed NIC whose ARM read failed still fails on its inventoried association (CX-R1-02)", () =>
+    expect(
+      check(vmArm(net([nic1], { [nic1]: { unavailable: "HTTP 403" } })), [
+        inventoried(nic1, [cfg(nic1, { publicIPAddress: { id: pipId } })]),
+      ]).result,
+    ).toBe("fail"));
+  it("a VM whose ARM read failed is unknown with the reason, never a pass", () =>
+    expect(
+      check(
+        vmArm(undefined, [nic1], {
+          unavailable: {
+            network: "Virtual machine network interfaces could not be read (HTTP 403).",
+          },
+        }),
+        [inventoried(nic1, [cfg(nic1)])],
+      ),
+    ).toEqual({
+      result: "unknown",
+      evidence: {
+        notRead: "Azure Resource Manager network documents",
+        reason: "Virtual machine network interfaces could not be read (HTTP 403).",
+      },
+    }));
+  it("an unreadable ARM NIC list or reference is unknown", () => {
+    expect(check(vmArm(net(null, {})), [inventoried(nic1, [cfg(nic1)])]).result).toBe("unknown");
+    expect(
+      check(vmArm(net([nic1, null], { [nic1]: { ipConfigurations: [cfg(nic1)] } })), [
+        inventoried(nic1, [cfg(nic1)]),
+      ]).result,
+    ).toBe("unknown");
+    expect(
+      check(vmArm(net([nic1], { [nic1]: { ipConfigurations: null } })), [
+        inventoried(nic1, [cfg(nic1)]),
+      ]).result,
+    ).toBe("unknown");
+  });
+  it("conflict: a returned public IP points at a configuration whose ARM document shows none → unknown", () => {
+    const o = check(vmArm(net([nic1], { [nic1]: { ipConfigurations: [cfg(nic1)] } })), [
+      inventoried(nic1, [cfg(nic1)]),
+      bound(nic1),
+    ]);
+    expect(o.result).toBe("unknown");
+    expect(o.evidence).toMatchObject({ conflicting: ["pip1"] });
+  });
+  it("agreement: a public IP and the ARM NIC showing the same association fail", () =>
+    expect(
+      check(
+        vmArm(
+          net([nic1], {
+            [nic1]: { ipConfigurations: [cfg(nic1, { publicIPAddress: { id: pipId } })] },
+          }),
+        ),
+        [inventoried(nic1, [cfg(nic1)]), bound(nic1)],
+      ).result,
+    ).toBe("fail"));
+  it("a conflict never hides a proven association on another NIC", () =>
+    expect(
+      check(
+        vmArm(
+          net([nic1, nic2], {
+            [nic1]: { ipConfigurations: [cfg(nic1)] },
+            [nic2]: { ipConfigurations: [cfg(nic2, { publicIPAddress: { id: `${pipId}-2` } })] },
+          }),
+        ),
+        [bound(nic1)],
+      ).result,
+    ).toBe("fail"));
+
+  describe("evidence precedence within one IP configuration (CX-R2-03)", () => {
+    for (const allocation of [undefined, null, "Other"])
+      for (const source of ["arm", "inventory"] as const)
+        it(`association with privateIPAllocationMethod ${String(allocation)} fails (${source})`, () => {
+          const c = {
+            id: `${nic1}/ipConfigurations/ipconfig1`,
+            properties: {
+              ...(allocation === undefined ? {} : { privateIPAllocationMethod: allocation }),
+              publicIPAddress: { id: pipId },
+            },
+          };
+          const v =
+            source === "arm"
+              ? vmArm(net([nic1], { [nic1]: { ipConfigurations: [c] } }))
+              : vmArm(undefined);
+          expect(check(v, [inventoried(nic1, [c])])).toEqual({
+            result: "fail",
+            evidence: { publicIps: ["pip1"] },
+          });
+        });
+    it("in either order of configurations", () => {
+      const assoc = {
+        id: `${nic1}/ipConfigurations/a`,
+        properties: { publicIPAddress: { id: pipId } },
+      };
+      const odd = {
+        id: `${nic1}/ipConfigurations/b`,
+        properties: { privateIPAllocationMethod: "x" },
+      };
+      for (const configs of [
+        [assoc, odd],
+        [odd, assoc],
+      ])
+        expect(check(vmArm(net([nic1], { [nic1]: { ipConfigurations: configs } }))).result).toBe(
+          "fail",
+        );
+    });
+    it("an unreadable configuration without an association stays unknown", () =>
+      expect(
+        check(
+          vmArm(
+            net([nic1], {
+              [nic1]: {
+                ipConfigurations: [{ id: "x", properties: { privateIPAllocationMethod: null } }],
+              },
+            }),
+          ),
+        ).result,
+      ).toBe("unknown"));
   });
 });
 

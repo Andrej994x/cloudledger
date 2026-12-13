@@ -20,16 +20,25 @@ export type { EvidenceOutcome };
  * | `webConfig`          | App Service sites         | `…/config/web`                                         |
  * | `diagnosticSettings` | Key vaults, NSGs          | `…/providers/Microsoft.Insights/diagnosticSettings`    |
  * | `backup`             | Virtual machines          | Resource Graph `recoveryservicesresources` (POST query) |
+ * | `network`            | Virtual machines          | The VM, then each NIC it lists (ARM, CX-R2-01)          |
  *
  * A read that fails leaves the key absent and records why in `_cloudledger.unavailable`, so
  * the rule reports unknown with the reason — never a pass or a fail. Reads are bounded per
  * run; resources beyond the bound are reported as not collected.
+ *
+ * `network` (CX-R2-01): Resource Graph "isn't strongly consistent" and omits what the caller
+ * may not read, so a VM's public IP check passes only on its current Azure Resource Manager
+ * documents: the VM (for its list of network interfaces) and each NIC it lists. They are read
+ * separately, not as one atomic snapshot; the time of the reads is recorded.
  */
 
 export const MAX_EVIDENCE_READS = 600;
+/** VM and NIC reads (`network`) per run, within MAX_EVIDENCE_READS (CBD-24). */
+export const MAX_NETWORK_READS = 200;
 const CONCURRENCY = 4;
 
-type Key = "sqlFirewall" | "sqlAuditing" | "webConfig" | "diagnosticSettings" | "backup";
+type Key =
+  "sqlFirewall" | "sqlAuditing" | "webConfig" | "diagnosticSettings" | "backup" | "network";
 
 const LABEL: Record<Key, string> = {
   sqlFirewall: "SQL firewall rules",
@@ -37,16 +46,24 @@ const LABEL: Record<Key, string> = {
   webConfig: "App Service configuration",
   diagnosticSettings: "Diagnostic settings",
   backup: "Azure Backup items",
+  network: "Virtual machine network interfaces (Azure Resource Manager)",
 };
+
+/** A read refused because the run's read budget is spent. */
+class BudgetSpent extends Error {}
+
+/** Runs one Azure read against the run's budget. */
+type Take = <T>(read: () => Promise<T>) => Promise<T>;
 
 interface Task {
   index: number;
   key: Key;
-  read: () => Promise<unknown>;
+  read: (take: Take) => Promise<unknown>;
 }
 
 /** Why a read failed, without provider text (F-240). */
 function reasonOf(e: unknown): string {
+  if (e instanceof BudgetSpent) return e.message;
   if (e instanceof AzureApiError) return `HTTP ${e.status}${e.code ? ` ${e.code}` : ""}`;
   if (e instanceof IncompleteResultError) return incompleteText(e.reason);
   throw e;
@@ -123,6 +140,67 @@ function diagnostics(items: unknown[]) {
   });
 }
 
+/**
+ * The parts of a NIC's IP configurations the VM public IP check reads, as Azure returned them:
+ * `publicIPAddress` reduced to its reference (or kept as returned when it is not one), so an
+ * unrecognized value stays unrecognized (CX-VREM-R-02).
+ */
+function ipConfigurations(nic: unknown): unknown {
+  const configs = propsOf(nic)?.ipConfigurations;
+  if (!Array.isArray(configs)) return null;
+  return configs.map((c) => {
+    const props = propsOf(c);
+    if (!props) return { id: isObject(c) ? (c.id ?? null) : null, properties: null };
+    const pip = props.publicIPAddress;
+    return {
+      id: isObject(c) ? (c.id ?? null) : null,
+      properties: {
+        privateIPAllocationMethod: props.privateIPAllocationMethod ?? null,
+        ...(pip === undefined
+          ? {}
+          : { publicIPAddress: isObject(pip) && "id" in pip ? { id: pip.id } : pip }),
+      },
+    };
+  });
+}
+
+/**
+ * CX-R2-01: the VM's current network interface list and each listed NIC, from Azure Resource
+ * Manager. `networkInterfaces` is null when the VM document lists none readably; a NIC that
+ * could not be read carries the reason instead of `ipConfigurations`.
+ */
+async function networkEvidence(
+  vmId: string,
+  reader: AzureReader,
+  take: Take,
+  failed: (reason: string) => void,
+) {
+  const readAt = new Date().toISOString();
+  const vm = await take(() => reader.armGet(vmId, API_VERSIONS.compute));
+  const profile = propsOf(vm)?.networkProfile;
+  const refs = isObject(profile) ? profile.networkInterfaces : undefined;
+  if (!Array.isArray(refs) || refs.length === 0) return { readAt, networkInterfaces: null };
+  const ids = refs.map((x) => (isObject(x) && typeof x.id === "string" ? x.id : null));
+  const nics: Record<string, unknown> = {};
+  let firstFailure: string | null = null;
+  for (const id of ids) {
+    if (!id || id.toLowerCase() in nics) continue;
+    try {
+      nics[id.toLowerCase()] = {
+        ipConfigurations: ipConfigurations(
+          await take(() => reader.armGet(id, API_VERSIONS.network)),
+        ),
+      };
+    } catch (e) {
+      const reason = reasonOf(e);
+      firstFailure ??= reason;
+      nics[id.toLowerCase()] = { unavailable: reason };
+    }
+  }
+  if (firstFailure) failed(firstFailure);
+  return { readAt, networkInterfaces: ids, nics };
+}
+
 export async function collectSecurityEvidence(
   resources: readonly Resource[],
   reader: AzureReader,
@@ -161,20 +239,24 @@ export async function collectSecurityEvidence(
         tasks.push({
           index,
           key: "sqlFirewall",
-          read: async () => firewall(await reader.armList(`${id}/firewallRules`, API_VERSIONS.sql)),
+          read: async (take) =>
+            firewall(await take(() => reader.armList(`${id}/firewallRules`, API_VERSIONS.sql))),
         });
         tasks.push({
           index,
           key: "sqlAuditing",
-          read: async () =>
-            auditing(await reader.armGet(`${id}/auditingSettings/default`, API_VERSIONS.sql)),
+          read: async (take) =>
+            auditing(
+              await take(() => reader.armGet(`${id}/auditingSettings/default`, API_VERSIONS.sql)),
+            ),
         });
         break;
       case "microsoft.web/sites":
         tasks.push({
           index,
           key: "webConfig",
-          read: async () => webConfig(await reader.armGet(`${id}/config/web`, API_VERSIONS.web)),
+          read: async (take) =>
+            webConfig(await take(() => reader.armGet(`${id}/config/web`, API_VERSIONS.web))),
         });
         break;
       case "microsoft.keyvault/vaults":
@@ -182,32 +264,56 @@ export async function collectSecurityEvidence(
         tasks.push({
           index,
           key: "diagnosticSettings",
-          read: async () =>
+          read: async (take) =>
             diagnostics(
-              await reader.armList(
-                `${id}/providers/Microsoft.Insights/diagnosticSettings`,
-                API_VERSIONS.diagnosticSettings,
+              await take(() =>
+                reader.armList(
+                  `${id}/providers/Microsoft.Insights/diagnosticSettings`,
+                  API_VERSIONS.diagnosticSettings,
+                ),
               ),
             ),
+        });
+        break;
+      case "microsoft.compute/virtualmachines":
+        tasks.push({
+          index,
+          key: "network",
+          read: (take) =>
+            networkEvidence(id, reader, take, (reason) => fail(index, "network", reason)),
         });
         break;
     }
   });
 
+  // Every configuration read draws on the run's budget; VM network reads also on their own
+  // cap (CBD-24). A read the budget refuses leaves its check unknown with the reason. Reads
+  // start in task order (each task takes its first read synchronously), so which ones the
+  // budget refuses does not depend on timing.
   let reads = 0;
-  const run = tasks.slice(0, max);
-  for (const t of tasks.slice(max)) {
-    count(t.key);
-    fail(t.index, t.key, `not read this run: more than ${max} configuration reads`);
-  }
-  for (let i = 0; i < run.length; i += CONCURRENCY) {
+  let configReads = 0;
+  let networkReads = 0;
+  const takeFor =
+    (key: Key): Take =>
+    (read) => {
+      if (configReads >= max)
+        throw new BudgetSpent(`not read this run: more than ${max} configuration reads`);
+      if (key === "network" && networkReads >= MAX_NETWORK_READS)
+        throw new BudgetSpent(
+          `not read this run: more than ${MAX_NETWORK_READS} network interface reads`,
+        );
+      configReads++;
+      if (key === "network") networkReads++;
+      reads++;
+      return read();
+    };
+  for (let i = 0; i < tasks.length; i += CONCURRENCY) {
     opts.check?.();
     await Promise.all(
-      run.slice(i, i + CONCURRENCY).map(async (t) => {
+      tasks.slice(i, i + CONCURRENCY).map(async (t) => {
         count(t.key);
-        reads++;
         try {
-          set(t.index, t.key, await t.read());
+          set(t.index, t.key, await t.read(takeFor(t.key)));
         } catch (e) {
           fail(t.index, t.key, reasonOf(e));
         }

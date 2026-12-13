@@ -188,7 +188,24 @@ describe("rule evaluation", () => {
         },
       });
     expect(outcome("vm.public_ip_exposure", vm, [], [])).toBe("unknown");
-    expect(outcome("vm.public_ip_exposure", vm, [], [nic()])).toBe("pass");
+    // Resource Graph documents alone never pass (CX-R2-01); the NIC's ARM document does.
+    expect(outcome("vm.public_ip_exposure", vm, [], [nic()])).toBe("unknown");
+    const armVm = resource({
+      ...vm,
+      properties: {
+        ...vm.properties,
+        _cloudledger: {
+          network: {
+            readAt: "2026-12-13T00:00:00.000Z",
+            networkInterfaces: [nicId],
+            nics: {
+              [nicId.toLowerCase()]: { ipConfigurations: nic().properties.ipConfigurations },
+            },
+          },
+        },
+      },
+    });
+    expect(outcome("vm.public_ip_exposure", armVm, [], [nic()])).toBe("pass");
     expect(outcome("vm.public_ip_exposure", vm, [], [nic({ id: `${nicId}-pip` })])).toBe("fail");
   });
 
