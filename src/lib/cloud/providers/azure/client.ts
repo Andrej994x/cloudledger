@@ -164,6 +164,10 @@ export class AzureReadClient implements AzureReader {
     maxRows = 50_000,
     maxPages = 1000,
   ): Promise<ReadResult<T>> {
+    // C1-14: a request without subscriptions reads nothing. Its empty answer is never a
+    // complete result (no deletion, resolution or retirement may follow from it).
+    if (subscriptionIds.length === 0)
+      return { rows: [], complete: false, reason: "no_subscriptions" };
     const rows: T[] = [];
     let reason: IncompleteReason | undefined;
     const url = ArmTransport.url("/providers/Microsoft.ResourceGraph/resources", {

@@ -105,6 +105,17 @@ export class ScriptedReader implements AzureReader {
 
   /** Further subscriptions discovered besides the current one (cost tests). */
   extraSubscriptions: string[] = [];
+  /** Azure's `state` per subscription id (C1-14); "Enabled" when not set. */
+  subscriptionStates = new Map<string, string>();
+  /** Subscriptions subscription discovery no longer returns (access removed, moved). */
+  hiddenSubscriptions = new Set<string>();
+  /**
+   * C1-14: Resource Graph answers only for the subscriptions in the request, like Azure. Off by
+   * default so earlier tests keep their fixtures. An empty request then returns no rows.
+   */
+  scopeFilter = false;
+  /** Every Resource Graph request: [query, subscriptions]. */
+  graphCalls: [string, string[]][] = [];
   /** Per-subscription cost answers; falls back to `costs`. */
   costsBySub = new Map<string, CostQueryRow[] | Error>();
   /** Every cost window requested: [subscription, from, to]. */
@@ -112,21 +123,32 @@ export class ScriptedReader implements AzureReader {
 
   async listSubscriptions() {
     this.requestCount++;
-    return [SUB, ...this.extraSubscriptions].map((id, i) => ({
-      subscriptionId: id,
-      displayName: i === 0 ? "Sub" : `Sub ${i + 1}`,
-      state: "Enabled",
-      offerType: null,
-      tenantId: TENANT,
-    }));
+    return [SUB, ...this.extraSubscriptions]
+      .map((id, i) => ({
+        subscriptionId: id,
+        displayName: i === 0 ? "Sub" : `Sub ${i + 1}`,
+        state: this.subscriptionStates.get(id) ?? "Enabled",
+        offerType: null,
+        tenantId: TENANT,
+      }))
+      .filter((s) => !this.hiddenSubscriptions.has(s.subscriptionId));
   }
 
-  async resourceGraph<T>(query: string): Promise<ReadResult<T>> {
+  async resourceGraph<T>(query: string, subs: readonly string[] = []): Promise<ReadResult<T>> {
     this.requestCount++;
-    const pick = (rows: unknown[], reason: IncompleteReason | null): ReadResult<T> =>
-      reason
-        ? { rows: rows as T[], complete: false, reason }
-        : { rows: rows as T[], complete: true };
+    this.graphCalls.push([query, [...subs]]);
+    const inScope = (row: unknown) => {
+      if (!this.scopeFilter) return true;
+      const id = (row as { id?: unknown }).id;
+      return (
+        typeof id === "string" &&
+        subs.some((s) => id.toLowerCase().startsWith(`/subscriptions/${s.toLowerCase()}/`))
+      );
+    };
+    const pick = (rows: unknown[], reason: IncompleteReason | null): ReadResult<T> => {
+      const scoped = rows.filter(inScope) as T[];
+      return reason ? { rows: scoped, complete: false, reason } : { rows: scoped, complete: true };
+    };
     if (query === RG_QUERIES.resources) return pick(this.graph, this.graphReason);
     if (query === RG_QUERIES.health)
       return pick(

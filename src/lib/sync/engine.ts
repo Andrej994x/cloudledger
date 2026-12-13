@@ -342,6 +342,8 @@ class SyncRun {
   private resources: Resource[] = [];
   private relationships: Relationship[] = [];
   private inventoryComplete = false;
+  /** Why the run did not read every selected subscription (C1-14); null when it did. */
+  private scopeNote: string | null = null;
   private healthByResource = new Map<string, HealthSignal>();
   private evaluations: Evaluation[] = [];
   /** Capabilities that failed or are incomplete for a temporary reason (CB-12). */
@@ -505,18 +507,21 @@ class SyncRun {
       const out = await fn();
       const result: StageResult | null =
         typeof out === "number" ? { count: out } : out ? out : null;
-      if (result?.partial) {
-        if (result.transient) this.transient.set(cap, result.transient.retryAfterMs);
-        this.results[cap] = { status: "partial", count: result.count, message: result.partial };
+      // C1-14: a run that did not read every selected subscription is never complete.
+      const partial =
+        [this.scopeNote, result?.partial].filter((p): p is string => !!p).join("; ") || null;
+      if (partial) {
+        if (result?.transient) this.transient.set(cap, result.transient.retryAfterMs);
+        this.results[cap] = { status: "partial", count: result?.count ?? 0, message: partial };
         this.capabilities[cap] = {
           status: "partial",
-          message: result.partial,
+          message: partial,
           checkedAt,
           ...(lastCompleteAt ? { lastCompleteAt } : {}),
-          ...(result.transient ? waitFrom(result.transient.retryAfterMs) : {}),
+          ...(result?.transient ? waitFrom(result.transient.retryAfterMs) : {}),
         };
-        await this.log("warn", `${cap}: ${result.partial}`, {
-          console: `${cap}: partial${result.transient ? " (temporary)" : ""}`,
+        await this.log("warn", `${cap}: ${partial}`, {
+          console: `${cap}: partial${result?.transient ? " (temporary)" : ""}`,
         });
         return;
       }
@@ -700,6 +705,24 @@ class SyncRun {
         !/^disabled$/i.test(s.state ?? ""),
     );
     this.stats.subscriptions = this.subscriptions.length;
+    // C1-14: a selected subscription that is not read in this run (Disabled in Azure, or no
+    // longer returned by discovery: access removed, moved or deleted) makes every capability of
+    // the run partial. Nothing of it is requested, deleted, resolved or retired.
+    const selected = all.filter((s) => s.is_selected);
+    const excluded = selected.filter((s) => !this.subscriptions.includes(s));
+    this.stats.subscriptions_not_read = excluded.length;
+    if (selected.length === 0)
+      this.scopeNote = "No subscription is selected for this connection, so nothing was read";
+    else if (excluded.length > 0) {
+      const why = (s: Tables<"cloud_subscriptions">) =>
+        !seen.has(s.external_id.toLowerCase())
+          ? `"${s.display_name}" was not returned by Azure (access removed, moved or deleted)`
+          : `"${s.display_name}" is Disabled in Azure`;
+      this.scopeNote =
+        `${excluded.length} of ${selected.length} selected subscriptions not read: ` +
+        `${excluded.slice(0, 5).map(why).join("; ")}${excluded.length > 5 ? "; …" : ""}. ` +
+        "Stored data is kept unchanged";
+    }
     this.capabilities.inventory ??= { status: "unknown" };
     await this.db
       .from("cloud_connections")
@@ -741,16 +764,22 @@ class SyncRun {
   }
 
   private async loadStoredResources() {
-    const rows = await this.selectAll<Tables<"resources">>((from, to) =>
-      this.db
-        .from("resources")
-        .select("*")
-        .eq("organization_id", this.job.organization_id)
-        .eq("connection_id", this.connection.id)
-        .is("deleted_at", null)
-        .order("id")
-        .range(from, to),
-    );
+    // C1-14: only resources of subscriptions read in this run. Those of a subscription that is
+    // not read (Disabled, no longer visible) are neither requested from Azure nor re-evaluated.
+    const inScope = this.subscriptions.map((s) => s.id);
+    const rows = inScope.length
+      ? await this.selectAll<Tables<"resources">>((from, to) =>
+          this.db
+            .from("resources")
+            .select("*")
+            .eq("organization_id", this.job.organization_id)
+            .eq("connection_id", this.connection.id)
+            .in("subscription_id", inScope)
+            .is("deleted_at", null)
+            .order("id")
+            .range(from, to),
+        )
+      : [];
     this.resources = rows.map((r) => m.toResource(r));
     await this.loadRelationships();
   }
@@ -1446,6 +1475,8 @@ class SyncRun {
   // ---------------------------------------------------------------------------------------
 
   private async syncSecurity(): Promise<number | StageResult> {
+    // C1-14: nothing in scope, nothing read; the stage is reported partial (scopeNote).
+    if (this.subscriptions.length === 0) return 0;
     const nowIso = this.now.toISOString();
     let opened = 0;
 
@@ -1671,7 +1702,9 @@ class SyncRun {
           last_observed_at: nowIso,
           title: sig.title,
           severity: sig.severity,
-          ...(notReturnedSince(cur.evidence) ? { evidence: withoutNotReturned(cur.evidence) as JsonValue } : {}),
+          ...(notReturnedSince(cur.evidence)
+            ? { evidence: withoutNotReturned(cur.evidence) as JsonValue }
+            : {}),
         });
       }
     }
@@ -1681,8 +1714,7 @@ class SyncRun {
     // Healthy or NotApplicable, or Azure Resource Manager confirmed the resource's deletion.
     // Otherwise it stays as it is, marked "not returned since".
     const active = existing.filter(
-      (f) =>
-        !seen.has(f.dedupe_key) && ["open", "acknowledged", "in_progress"].includes(f.status),
+      (f) => !seen.has(f.dedupe_key) && ["open", "acknowledged", "in_progress"].includes(f.status),
     );
     let closedNote: string | undefined;
     const closedByKey = new Map<string, "Healthy" | "NotApplicable">();
@@ -1786,7 +1818,8 @@ class SyncRun {
     return { from, historyFrom: history < from ? history : from, backfill: false };
   }
 
-  private async syncCosts(): Promise<StageResult> {
+  private async syncCosts(): Promise<number | StageResult> {
+    if (this.subscriptions.length === 0) return 0;
     const to = this.today;
     const resourceByKey = new Map<string, { id: string; region: string | null }>();
     const clientResources = await this.selectAll<
@@ -1929,6 +1962,7 @@ class SyncRun {
    * result and recorded with allowlisted codes and error classes in the job events (CB-11).
    */
   private async syncMetrics(): Promise<number | StageResult> {
+    if (this.subscriptions.length === 0) return 0;
     const eligible = this.resources.filter(
       (r) => this.provider.metricSpecs(r.providerType).length > 0,
     );
@@ -2241,6 +2275,7 @@ class SyncRun {
    * idempotent; a partial read is reported as partial.
    */
   private async syncActivity(): Promise<number | StageResult> {
+    if (this.subscriptions.length === 0) return 0;
     const previous = (this.connection.capabilities ?? {}) as Partial<
       Record<Capability, CapabilityStatus>
     >;
@@ -2424,71 +2459,76 @@ class SyncRun {
     let advisorError: unknown = null;
     let advisorReason: IncompleteReason | undefined;
     const advisorInactiveKeys = new Map<string, AdvisorStatus>();
-    try {
-      const graph = await this.provider.readRecommendations(
-        this.subscriptions.map((s) => s.external_id),
-      );
-      advisorReason = graph.reason;
-      // CB-16: what Advisor returned and what was set aside, so a count that differs from the
-      // portal can be reconciled from the job statistics.
-      this.stats.advisor_rows = graph.rows.length;
-      this.stats.advisor_inactive = 0;
-      this.stats.advisor_outside_subscriptions = 0;
-      const resourceByKey = new Map(
-        this.resources.map((r) => [this.provider.resourceKey(r.externalId), r]),
-      );
-      const subs = this.subByExternal();
-      for (const a of graph.rows) {
-        const r = a.resourceId
-          ? resourceByKey.get(this.provider.resourceKey(a.resourceId))
-          : undefined;
-        const subExt = this.provider.subscriptionOf(a.externalId);
-        const sub = subExt ? subs.get(subExt) : undefined;
-        if (!sub) {
-          this.stats.advisor_outside_subscriptions++;
-          continue;
-        }
-        const concern = advisorConcern(a);
-        const dedupeKey = recommendationKey(concern, r?.externalId ?? sub.external_id);
-        // F-185: completed, postponed or dismissed in Advisor → not actionable; never created
-        // or reopened from Advisor (security recommendations excepted, see advisorInactive).
-        if (advisorInactive(a)) {
-          this.stats.advisor_inactive++;
-          advisorInactiveKeys.set(dedupeKey, a.status!);
-          evaluatedRules.add(`advisor.${a.category.toLowerCase()}`.slice(0, 120));
-          continue;
-        }
-        drafts.push({
-          dedupeKey,
-          ruleId: `advisor.${a.category.toLowerCase()}`.slice(0, 120),
-          concern,
-          clientId: this.job.client_id,
-          subscriptionId: r?.subscriptionId ?? sub.id,
-          resourceId: r?.id ?? null,
-          category: advisorCategory(a.category),
-          priority: a.impact === "High" ? "high" : a.impact === "Medium" ? "medium" : "low",
-          title: a.problem,
-          explanation: `Azure Advisor: ${a.problem}.`,
-          evidence: {
-            impact: a.impact,
-            impactedField: a.impactedField,
-            advisorStatus: a.status ?? "not reported",
-          },
-          recommendedAction: a.solution,
-          estimatedMonthlySavings: a.savings,
-          savingsCurrency: a.savingsCurrency,
-          confidence: "medium",
-          limitations: a.savings ? "Savings estimated by Azure Advisor." : null,
-          sources: ["advisor"],
-          externalId: a.externalId,
-        });
-        evaluatedRules.add(`advisor.${a.category.toLowerCase()}`.slice(0, 120));
-      }
+    if (this.subscriptions.length === 0) {
+      // C1-14: no subscription in scope: Advisor is not asked, and nothing is retired or marked.
       advisorOk = true;
-    } catch (e) {
-      if (isFenceError(e)) throw e;
-      advisorError = e;
-    }
+      advisorReason = "no_subscriptions";
+    } else
+      try {
+        const graph = await this.provider.readRecommendations(
+          this.subscriptions.map((s) => s.external_id),
+        );
+        advisorReason = graph.reason;
+        // CB-16: what Advisor returned and what was set aside, so a count that differs from the
+        // portal can be reconciled from the job statistics.
+        this.stats.advisor_rows = graph.rows.length;
+        this.stats.advisor_inactive = 0;
+        this.stats.advisor_outside_subscriptions = 0;
+        const resourceByKey = new Map(
+          this.resources.map((r) => [this.provider.resourceKey(r.externalId), r]),
+        );
+        const subs = this.subByExternal();
+        for (const a of graph.rows) {
+          const r = a.resourceId
+            ? resourceByKey.get(this.provider.resourceKey(a.resourceId))
+            : undefined;
+          const subExt = this.provider.subscriptionOf(a.externalId);
+          const sub = subExt ? subs.get(subExt) : undefined;
+          if (!sub) {
+            this.stats.advisor_outside_subscriptions++;
+            continue;
+          }
+          const concern = advisorConcern(a);
+          const dedupeKey = recommendationKey(concern, r?.externalId ?? sub.external_id);
+          // F-185: completed, postponed or dismissed in Advisor → not actionable; never created
+          // or reopened from Advisor (security recommendations excepted, see advisorInactive).
+          if (advisorInactive(a)) {
+            this.stats.advisor_inactive++;
+            advisorInactiveKeys.set(dedupeKey, a.status!);
+            evaluatedRules.add(`advisor.${a.category.toLowerCase()}`.slice(0, 120));
+            continue;
+          }
+          drafts.push({
+            dedupeKey,
+            ruleId: `advisor.${a.category.toLowerCase()}`.slice(0, 120),
+            concern,
+            clientId: this.job.client_id,
+            subscriptionId: r?.subscriptionId ?? sub.id,
+            resourceId: r?.id ?? null,
+            category: advisorCategory(a.category),
+            priority: a.impact === "High" ? "high" : a.impact === "Medium" ? "medium" : "low",
+            title: a.problem,
+            explanation: `Azure Advisor: ${a.problem}.`,
+            evidence: {
+              impact: a.impact,
+              impactedField: a.impactedField,
+              advisorStatus: a.status ?? "not reported",
+            },
+            recommendedAction: a.solution,
+            estimatedMonthlySavings: a.savings,
+            savingsCurrency: a.savingsCurrency,
+            confidence: "medium",
+            limitations: a.savings ? "Savings estimated by Azure Advisor." : null,
+            sources: ["advisor"],
+            externalId: a.externalId,
+          });
+          evaluatedRules.add(`advisor.${a.category.toLowerCase()}`.slice(0, 120));
+        }
+        advisorOk = true;
+      } catch (e) {
+        if (isFenceError(e)) throw e;
+        advisorError = e;
+      }
 
     const merged = dedupeRecommendations(drafts);
     const existing = await this.selectAll<Tables<"recommendations">>(
@@ -2616,6 +2656,9 @@ class SyncRun {
       const cur = existing.find((r) => r.id === id)!;
       if (cur.resource_id && !own.has(cur.resource_id)) continue;
       if (!cur.resource_id && cur.subscription_id && !ownSubs.has(cur.subscription_id)) continue;
+      // C1-14: rules over the whole client or subscription were evaluated on part of the scope
+      // when a selected subscription was not read; their absence proves nothing.
+      if (!cur.resource_id && this.scopeNote) continue;
       if (cur.rule_id.startsWith("advisor.")) {
         // F-12 (CX-VREM2-02, CBD-22): Advisor no longer returning a recommendation is not
         // evidence that it was resolved (Resource Graph omits what the caller may not read, and

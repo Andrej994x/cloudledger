@@ -25,7 +25,13 @@ import type {
 
 /** Why a provider read could not be shown to be complete (F-12, F-150, F-256, F-02). */
 export type IncompleteReason =
-  "page_limit" | "repeated_token" | "result_truncated" | "row_limit" | "malformed" | "inconsistent";
+  | "page_limit"
+  | "repeated_token"
+  | "result_truncated"
+  | "row_limit"
+  | "malformed"
+  | "inconsistent"
+  | "no_subscriptions";
 
 const INCOMPLETE_TEXT: Record<IncompleteReason, string> = {
   page_limit: "the page limit was reached with more results outstanding",
@@ -34,6 +40,7 @@ const INCOMPLETE_TEXT: Record<IncompleteReason, string> = {
   row_limit: "the row limit was reached",
   malformed: "the response did not have the documented shape",
   inconsistent: "the queried breakdowns did not add up to the same total",
+  no_subscriptions: "no subscription was in scope, so nothing was read",
 };
 
 /**

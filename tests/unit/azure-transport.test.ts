@@ -282,6 +282,16 @@ describe("read completeness", () => {
     return { client: new AzureReadClient(t), bodies };
   };
 
+  it("never answers a request without subscriptions as complete, and sends nothing (C1-14)", async () => {
+    const { client, bodies } = graph(() => ({ data: [{ id: "a" }] }));
+    await expect(client.resourceGraph("q", [])).resolves.toEqual({
+      rows: [],
+      complete: false,
+      reason: "no_subscriptions",
+    });
+    expect(bodies).toEqual([]);
+  });
+
   it("flags resultTruncated without a skip token (F-12)", async () => {
     for (const flag of [true, "true"]) {
       const { client } = graph(() => ({ data: [{ id: "a" }], resultTruncated: flag }));
