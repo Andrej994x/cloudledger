@@ -4,6 +4,32 @@ V1.0 is a **local release candidate**: no hosted deployment exists and no live U
 published. This page lists what is ready and what a production deployment still needs. It is
 a checklist, not a deployment guide for a specific host.
 
+## Release-readiness register
+
+Approved by the owner on 2026-12-13 (CBD-18). Production readiness is a separate level from
+local acceptance, live Azure acceptance and phase completion
+([DEVELOPMENT_FRAMEWORK.md](./DEVELOPMENT_FRAMEWORK.md#2-four-readiness-levels)).
+**Production: NOT READY.** Every gate below must be closed, or accepted in writing by the
+owner where acceptance is allowed, before the C10 release. Mandatory gates are never waived.
+
+| Gate                                                 | Kind                                  | Owning phase              | Status (2026-12-13)                                                  |
+| ---------------------------------------------------- | ------------------------------------- | ------------------------- | -------------------------------------------------------------------- |
+| OD-02: MFA and step-up authentication verified       | Mandatory                             | C8 (verification)         | NOT VERIFIED                                                         |
+| F-08: Microsoft documentation review of all 20 rules | Mandatory                             | C4                        | Open                                                                 |
+| V-EXT-1: real Azure validation                       | Mandatory, owner-run                  | C1-B, C8                  | Open; no active lab subscription                                     |
+| V-EXT-2 / F-155: multi-tenant consent                | Mandatory, owner-run                  | C8                        | Open                                                                 |
+| B1–B6 independent verification backlog               | Mandatory                             | C8                        | Partly verified (V-REM); residuals open                              |
+| R1–R7 authentication remediation verification        | Mandatory                             | C8                        | Awaiting independent verification                                    |
+| Multi-worker fencing (F-253, F-501, F-290)           | Mandatory before more than one worker | C8 (verify), C10 (deploy) | Open                                                                 |
+| F-401: credential forms without JavaScript           | Release requirement                   | C8                        | Open                                                                 |
+| F-263, F-264: vendor items                           | Release requirement                   | C8                        | Open                                                                 |
+| Phases C1–C9 accepted                                | Mandatory                             | Each phase                | C1 in progress; C2–C9 not started                                    |
+| Provider contract register reviewed before release   | Mandatory                             | C10                       | Register established; first release review pending                   |
+| Hosting, worker deployment, production email (B5)    | Mandatory                             | C10                       | Not started; checklist below                                         |
+| Legal drafts (terms, privacy) approved               | Mandatory                             | C10                       | Drafts pending legal approval ([LEGAL_REVIEW.md](./LEGAL_REVIEW.md)) |
+| External security review or penetration test         | Mandatory                             | C10                       | Not started                                                          |
+| Load and performance testing (F-530)                 | Release requirement                   | C10                       | One scale test only                                                  |
+
 ## Ready
 
 | Area             | State                                                                                                                                                                                    |

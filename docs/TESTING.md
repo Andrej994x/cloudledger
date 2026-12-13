@@ -17,6 +17,67 @@ three jobs: _lint, types, unit tests, build_; _migrations, RLS, integration and 
 generated types are current, then integration, build and E2E); _secret and dependency
 scanning_ (Gitleaks over the full history, `pnpm audit --prod --audit-level high`).
 
+## Testing strategy
+
+Approved by the owner on 2026-12-13 (CBD-18), as part of the
+[development framework](./DEVELOPMENT_FRAMEWORK.md). Evidence classes (EV-P, EV-N, EV-R,
+EV-S) are defined in the [integrity contract](./DATA_INTEGRITY_CONTRACT.md) (I-11).
+
+### Test types
+
+| Type                                          | Proves                                                | Required when                                             | Earlier evidence is enough when                          | Live Azure mandatory                                                              |
+| --------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Unit and component                            | Domain logic, rules, formatting, components           | Every change                                              | Never skipped                                            | —                                                                                 |
+| Integration (disposable stack)                | Engine, worker, database writes, redaction            | Changes to sync, persistence, worker or provider code     | The touched paths are unchanged since the last green run | —                                                                                 |
+| Database and tenant isolation (pgTAP, RLS)    | Grants, RLS, leases, triggers                         | Any migration or RLS-related change; every phase exit     | No schema change                                         | —                                                                                 |
+| Provider contract (EV-S; EV-R when it exists) | Client and normalizer behaviour for documented shapes | New or changed endpoint, API version or parser            | The documented shape is unchanged                        | When the behaviour is not documented (alignment, 204, permission sufficiency)     |
+| Functional browser (Playwright; walkthrough)  | User-visible flows and value states                   | UI or route changes; phase exit                           | Routes unaffected                                        | —                                                                                 |
+| Real Azure acceptance                         | The provider behaves as CloudLedger assumes           | C1-B; before release; after a new endpoint or API version | Never, for an undocumented claim                         | **Yes**, with a written per-run authorization                                     |
+| Business accuracy                             | Values match portal evidence and hand calculations    | C2–C6 exits                                               | Recorded EV-N and EV-P, if the data path is unchanged    | Only for claims about current Azure state                                         |
+| Independent verification                      | A non-implementer checks the pre-agreed criteria      | Every phase exit C1–C8; remediation of confirmed findings | Code unchanged since the verified commit                 | —                                                                                 |
+| Final release testing                         | The whole product                                     | C8 and C10                                                | —                                                        | If authorized and a subscription is available; otherwise the limitation is stated |
+
+Claude's implementation tests and functional acceptance runs are evidence, but they are
+**never independent verification**.
+
+### What to rerun
+
+| Change                  | Rerun                                                 |
+| ----------------------- | ----------------------------------------------------- |
+| Documentation only      | Formatting check                                      |
+| UI only                 | Unit and component tests, affected E2E specs          |
+| Domain logic            | Unit tests, integration tests for the touched modules |
+| Migration               | pgTAP, full integration, full E2E                     |
+| Provider or worker code | Unit, integration, contract fixtures, redaction tests |
+
+The full gates (`pnpm check`, pgTAP, integration, build, E2E, Gitleaks, CI) run at phase exit
+and before any push meant for review, not after every small iteration. Never skipped:
+tenant isolation tests for migrations, redaction tests for worker or provider changes, the
+live-run safety gate and its written authorization.
+
+### Functional acceptance
+
+How Claude runs local functional acceptance (C1-A and each later phase):
+
+1. **Preflight (read-only).** Record the commit and its CI result. Confirm which database the
+   application uses. For a disposable stack, confirm its label and API pairing. For the
+   preserved development database, take a **before** fingerprint of record counts and
+   checksums.
+2. **Plan.** List routes, the role used, the value states expected and the database query
+   that proves each expected value, **before** running anything. Each check names its
+   evidence class.
+3. **Execute.** Playwright where a spec exists; otherwise a browser walkthrough, reading page
+   text and structure, with screenshots only for visual claims. Sign in only as a dedicated
+   test identity, never with the owner's credentials.
+4. **Validate against the database.** Read-only SQL compares what each page shows with the
+   stored rows: counts, per-currency totals, states, timestamps and scope.
+5. **After.** Take an **after** fingerprint. A read-only walkthrough must leave it unchanged,
+   except for the deltas authorized in the plan (for example the test identity's own session
+   and audit rows).
+6. **Report.** One row per check: expected, observed, evidence class and outcome (PASS, FAIL
+   or NOT VERIFIED). Findings are classified as in the development framework. No synthetic
+   value is reported as Azure data.
+
 ## What each suite proves
 
 ### Unit (`pnpm test`)

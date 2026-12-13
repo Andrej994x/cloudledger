@@ -162,6 +162,12 @@ All suites run in CI on every pull request. What each suite proves:
 [docs/MANUAL_TESTING.md](docs/MANUAL_TESTING.md). Requirement-by-requirement evidence:
 [docs/REQUIREMENTS_TRACEABILITY.md](docs/REQUIREMENTS_TRACEABILITY.md).
 
+How CloudLedger is developed, verified and accepted (phases C0–C10, finding ownership,
+readiness levels): [docs/DEVELOPMENT_FRAMEWORK.md](docs/DEVELOPMENT_FRAMEWORK.md). Binding data
+rules: [docs/DATA_INTEGRITY_CONTRACT.md](docs/DATA_INTEGRITY_CONTRACT.md). Module methodology:
+[docs/CORE_BUSINESS_METHODOLOGY.md](docs/CORE_BUSINESS_METHODOLOGY.md). Azure sources:
+[docs/AZURE_PROVIDER_CONTRACTS.md](docs/AZURE_PROVIDER_CONTRACTS.md).
+
 ## Current limitations
 
 - Azure is verified with fixtures, not yet against a live tenant.
