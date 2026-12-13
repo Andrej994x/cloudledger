@@ -55,6 +55,11 @@ export const availability = (d: ArmResource, state = "Available") => ({
   id: `${d.id}/providers/Microsoft.ResourceHealth/availabilityStatuses/current`,
   properties: { availabilityState: state },
 });
+/** A row of the Healthy/NotApplicable assessment query for `assessment(d, n)` (F-12). */
+export const closedAssessment = (d: ArmResource, n: string, code = "Healthy") => ({
+  id: `${d.id}/providers/Microsoft.Security/assessments/${n}`,
+  code,
+});
 export const assessment = (d: ArmResource, n: string) => ({
   id: `${d.id}/providers/Microsoft.Security/assessments/${n}`,
   properties: {
@@ -84,6 +89,9 @@ export class ScriptedReader implements AzureReader {
   healthReason: IncompleteReason | null = null;
   defender: unknown[] | Error = [];
   defenderReason: IncompleteReason | null = null;
+  /** Rows of the Healthy/NotApplicable assessment query (F-12), or an Error. */
+  defenderClosed: unknown[] | Error = [];
+  defenderClosedReason: IncompleteReason | null = null;
   advisor: unknown[] = [];
   advisorReason: IncompleteReason | null = null;
   /** Rows of the Service Health query (F-14); an Error is thrown. */
@@ -139,6 +147,10 @@ export class ScriptedReader implements AzureReader {
     if (query === RG_QUERIES.defender) {
       if (this.defender instanceof Error) throw this.defender;
       return pick(this.defender, this.defenderReason);
+    }
+    if (query === RG_QUERIES.defenderClosed) {
+      if (this.defenderClosed instanceof Error) throw this.defenderClosed;
+      return pick(this.defenderClosed, this.defenderClosedReason);
     }
     return pick(this.advisor, this.advisorReason);
   }

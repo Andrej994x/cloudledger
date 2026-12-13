@@ -232,7 +232,25 @@ export interface Resource {
   lastSeenAt: string;
   lastSyncedAt: string;
   deletedAt: string | null;
+  /**
+   * First complete inventory read that no longer returned this resource, while Azure Resource
+   * Manager has not confirmed its deletion (F-12). Null or absent while it is returned.
+   */
+  missingSince?: string | null;
+  /** Outcome of the last metric read for this resource (C1-15); null when never attempted. */
+  metricsStatus?: MetricsCollectionStatus | null;
+  metricsAttemptedAt?: string | null;
+  metricsCollectedAt?: string | null;
 }
+
+/** `resources.metrics_status`, written by the sync for every metric read (CB-10, CB-46). */
+export type MetricsCollectionStatus =
+  | "collected"
+  | "no_data"
+  | "rejected"
+  | "partial"
+  | "deferred"
+  | "failed";
 
 export interface Relationship {
   id: string;

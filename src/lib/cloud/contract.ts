@@ -208,6 +208,16 @@ export interface DefenderSignal {
   portalUrl: string | null;
 }
 
+/**
+ * A provider security assessment the provider reports as no longer failing (Azure: Defender for
+ * Cloud assessment status code Healthy or NotApplicable). Affirmative evidence for resolving a
+ * finding; absence never is (F-12, CBD-22).
+ */
+export interface DefenderClosedSignal {
+  externalId: string;
+  status: "Healthy" | "NotApplicable";
+}
+
 export type AdvisorStatus = "New" | "InProgress" | "Completed" | "Postponed" | "Dismissed";
 
 /**
@@ -354,6 +364,10 @@ export interface CloudProvider {
   readServiceHealth(subscriptionIds: readonly string[]): Promise<ReadResult<ServiceHealthSignal>>;
   /** Provider security assessments (Azure: Microsoft Defender for Cloud). */
   readSecurityAssessments(subscriptionIds: readonly string[]): Promise<ReadResult<DefenderSignal>>;
+  /** Provider security assessments reported as healthy or not applicable (F-12). */
+  readClosedSecurityAssessments(
+    subscriptionIds: readonly string[],
+  ): Promise<ReadResult<DefenderClosedSignal>>;
   /** Provider operational recommendations (Azure: Advisor). */
   readRecommendations(subscriptionIds: readonly string[]): Promise<ReadResult<AdvisorSignal>>;
   /** Configuration evidence the security rules need beyond the inventory (F-15). */

@@ -192,6 +192,9 @@ export function InventoryPage() {
             {row.original.deletedAt && (
               <span className="ml-2 text-xs text-muted-foreground">(deleted)</span>
             )}
+            {!row.original.deletedAt && row.original.missingSince && (
+              <span className="ml-2 text-xs text-warning">(not returned by Azure)</span>
+            )}
             <p className="truncate text-xs text-muted-foreground">
               {typeLabel(row.original.providerType, row.original.kind)}
             </p>

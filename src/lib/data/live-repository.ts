@@ -126,7 +126,7 @@ const SORT_COLUMNS: Record<ResourceSortField, string> = {
 };
 
 const LIST_COLUMNS =
-  "id, client_id, connection_id, subscription_id, provider, external_id, name, provider_type, category, region, resource_group, sku, kind, status, health_state, tags, project_id, project_source, environment_id, environment_source, first_seen_at, last_seen_at, last_synced_at, deleted_at";
+  "id, client_id, connection_id, subscription_id, provider, external_id, name, provider_type, category, region, resource_group, sku, kind, status, health_state, tags, project_id, project_source, environment_id, environment_source, first_seen_at, last_seen_at, last_synced_at, deleted_at, missing_since, metrics_status, metrics_attempted_at, metrics_collected_at";
 
 export class LiveRepository implements EstateRepository {
   readonly mode = "live" as const;

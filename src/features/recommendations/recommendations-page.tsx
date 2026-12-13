@@ -68,6 +68,7 @@ import {
 import { ACTIVE_RECOMMENDATION_STATUSES } from "@/features/shared/insights";
 import { useScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
+import { notReturnedSince } from "@/lib/domain/not-returned";
 import { overlapNote, recommendationOrigin, savingsSummary } from "@/lib/domain/recommendations";
 import { RecommendationBasisSection } from "@/features/recommendations/recommendation-basis";
 
@@ -415,6 +416,14 @@ function RecommendationSheet({
                   Source: {recommendationOrigin(x, { demo: organization.isDemo })}
                 </p>
               </section>
+              {notReturnedSince(x.evidence) && (
+                <p className="rounded-md border border-warning/40 bg-warning-soft px-3 py-2 text-sm">
+                  Not returned by Azure Advisor since{" "}
+                  {formatDate(notReturnedSince(x.evidence)!, { time: true })}. It is kept as it is:
+                  a recommendation Azure stops returning is not evidence that it was resolved,
+                  because Azure omits what this connection may not read.
+                </p>
+              )}
               <RecommendationBasisSection rec={x} />
               {Object.keys(x.evidence).length > 0 && (
                 <section>

@@ -52,6 +52,7 @@ import { useScope } from "@/lib/data/scope-context";
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { formatDate, formatNumber, formatPercent, relativeTime } from "@/lib/domain/format";
+import { notReturnedSince } from "@/lib/domain/not-returned";
 import {
   FINDING_STATUSES,
   SEVERITIES,
@@ -445,6 +446,14 @@ function FindingSheet({
                     CloudLedger is read-only: changes are made by your team in Azure.
                   </p>
                 </section>
+              )}
+              {notReturnedSince(f.evidence) && (
+                <p className="rounded-md border border-warning/40 bg-warning-soft px-3 py-2 text-sm">
+                  Not returned by Defender for Cloud since{" "}
+                  {formatDate(notReturnedSince(f.evidence)!, { time: true })}. It is kept as it is:
+                  an assessment Azure stops returning is not evidence that it was fixed, because
+                  Azure omits what this connection may not read.
+                </p>
               )}
               {f.source === "cloudledger" && <RuleBasis ruleId={f.ruleId} />}
               {Object.keys(f.evidence).length > 0 && (

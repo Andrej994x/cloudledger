@@ -27,6 +27,7 @@ import { compareSnapshots } from "@/lib/domain/config-diff";
 import { costCoverage, detectAnomalies, denseDailySeries } from "@/lib/domain/costs";
 import { addDays, toISODate } from "@/lib/domain/dates";
 import { reportsHealth } from "@/lib/domain/health";
+import { notReturnedSince, withNotReturned, withoutNotReturned } from "@/lib/domain/not-returned";
 import {
   advisorCategory,
   advisorConcern,
@@ -717,6 +718,28 @@ class SyncRun {
     return new Map(this.subscriptions.map((s) => [s.external_id.toLowerCase(), s]));
   }
 
+  /**
+   * Which of these resources Azure Resource Manager confirmed deleted (`deleted_at` is only set
+   * from ARM evidence, see confirmDeletions). Affirmative evidence for closing their findings and
+   * recommendations (F-12).
+   */
+  private async confirmedDeletedIds(ids: readonly (string | null)[]): Promise<Set<string>> {
+    const wanted = [...new Set(ids.filter((id): id is string => id != null))];
+    const out = new Set<string>();
+    for (const part of chunk(wanted, 200))
+      for (const row of must(
+        await this.db
+          .from("resources")
+          .select("id")
+          .eq("organization_id", this.job.organization_id)
+          .not("deleted_at", "is", null)
+          .in("id", part),
+        "Loading deleted resources failed",
+      ))
+        out.add(row.id);
+    return out;
+  }
+
   private async loadStoredResources() {
     const rows = await this.selectAll<Tables<"resources">>((from, to) =>
       this.db
@@ -1043,8 +1066,10 @@ class SyncRun {
    * - resource group answered "not found" → every resource in it is deleted;
    * - a top-level resource ARM no longer lists in its group → deleted;
    * - a child resource whose top-level parent is no longer listed → deleted;
-   * - a child resource whose parent is still listed → deleted when absent from two
-   *   consecutive complete snapshots (ARM listings need not include child resources).
+   * - a child resource whose parent is still listed, and a subscription-level resource → kept
+   *   with `missing_since` ("not returned since"), never deleted: ARM listings need not include
+   *   child resources, and Resource Graph's absence is not evidence (F-12, CX-VREM2-01). Repeated
+   *   absence is not evidence either.
    */
   private async confirmDeletions(missing: Tables<"resources">[]) {
     const gone: Tables<"resources">[] = [];
@@ -1061,8 +1086,8 @@ class SyncRun {
       const first = rows[0]!;
       const sub = externalBySub.get(first.subscription_id);
       if (!sub || !first.resource_group) {
-        // Subscription-level resources: two consecutive complete observations.
-        for (const r of rows) (r.missing_since ? gone : pending).push(r);
+        // Subscription-level resources: no ARM listing confirms their absence (F-12).
+        pending.push(...rows);
         continue;
       }
       let listed: Set<string> | null;
@@ -1079,7 +1104,7 @@ class SyncRun {
         if (listed === null) gone.push(r);
         else if (listed.has(key)) pending.push(r);
         else if (key === top || !listed.has(top)) gone.push(r);
-        else (r.missing_since ? gone : pending).push(r);
+        else pending.push(r);
       }
     }
     return { gone, pending, uncertain };
@@ -1646,18 +1671,43 @@ class SyncRun {
           last_observed_at: nowIso,
           title: sig.title,
           severity: sig.severity,
+          ...(notReturnedSince(cur.evidence) ? { evidence: withoutNotReturned(cur.evidence) as JsonValue } : {}),
         });
       }
     }
-    // Absence resolves a Defender finding only when the Defender result was complete.
-    const queried = new Set(graph.complete ? this.subscriptions.map((s) => s.id) : []);
-    for (const f of existing)
-      if (
-        !seen.has(f.dedupe_key) &&
-        f.subscription_id &&
-        queried.has(f.subscription_id) &&
-        ["open", "acknowledged", "in_progress"].includes(f.status)
-      ) {
+    // F-12 (CX-VREM2-02, CBD-22): Resource Graph silently omits what the caller may not read,
+    // so absence from the Unhealthy result never resolves a finding, however complete the read.
+    // A finding resolves only on affirmative evidence: Defender reports the same assessment
+    // Healthy or NotApplicable, or Azure Resource Manager confirmed the resource's deletion.
+    // Otherwise it stays as it is, marked "not returned since".
+    const active = existing.filter(
+      (f) =>
+        !seen.has(f.dedupe_key) && ["open", "acknowledged", "in_progress"].includes(f.status),
+    );
+    let closedNote: string | undefined;
+    const closedByKey = new Map<string, "Healthy" | "NotApplicable">();
+    if (active.length > 0) {
+      try {
+        const closed = await this.provider.readClosedSecurityAssessments(
+          this.subscriptions.map((s) => s.external_id),
+        );
+        for (const c of closed.rows)
+          closedByKey.set(`defender:${c.externalId.toLowerCase()}`.slice(0, 300), c.status);
+        if (closed.reason)
+          closedNote = `${partialText("The Defender for Cloud healthy-assessment result", closed.reason)}; findings it did not return stay open`;
+      } catch (e) {
+        if (isFenceError(e)) throw e;
+        this.assertLease();
+        closedNote = `Defender for Cloud healthy assessments could not be read (${errorClass(e)}); no finding was resolved from them`;
+      }
+    }
+    const deleted = await this.confirmedDeletedIds(active.map((f) => f.resource_id));
+    const inScope = new Set(this.subscriptions.map((s) => s.id));
+    let unreturned = 0;
+    for (const f of active) {
+      const status = closedByKey.get(f.dedupe_key);
+      const gone = f.resource_id != null && deleted.has(f.resource_id);
+      if (status || gone) {
         upserts.push({ ...f, status: "resolved", resolved_at: nowIso });
         history.push({
           ...this.scope,
@@ -1665,9 +1715,24 @@ class SyncRun {
           event_type: "auto_resolved",
           from_status: f.status,
           to_status: "resolved",
-          note: "No longer reported by Defender for Cloud.",
+          note: gone
+            ? "The resource was deleted (confirmed by Azure Resource Manager)."
+            : status === "Healthy"
+              ? "Defender for Cloud reports this assessment as healthy."
+              : "Defender for Cloud reports this assessment as not applicable.",
         });
+      } else if (
+        graph.complete &&
+        f.subscription_id &&
+        inScope.has(f.subscription_id) &&
+        !notReturnedSince(f.evidence)
+      ) {
+        // Kept open: shown as not returned since this run, never as resolved.
+        unreturned++;
+        upserts.push({ ...f, evidence: withNotReturned(f.evidence, nowIso) as JsonValue });
       }
+    }
+    this.stats.defender_not_returned = unreturned;
     withStatusNotes(
       upserts,
       history.map((h) => [h.finding_id, h.note]),
@@ -1681,12 +1746,13 @@ class SyncRun {
       );
     this.stats.defender_findings = seen.size;
     this.stats.defender_opened = opened;
-    return {
-      count: seen.size,
-      partial: graph.reason
-        ? `${partialText("The Defender for Cloud result", graph.reason)}; no finding was resolved`
-        : undefined,
-    };
+    const notes = [
+      graph.reason
+        ? `${partialText("The Defender for Cloud result", graph.reason)}; findings it did not return are kept`
+        : null,
+      closedNote ?? null,
+    ].filter((n): n is string => n !== null);
+    return { count: seen.size, partial: notes.length ? notes.join("; ") : undefined };
   }
 
   // ---------------------------------------------------------------------------------------
@@ -2541,13 +2607,27 @@ class SyncRun {
       });
     }
     // Only retire recommendations whose resource belongs to this connection (or is client-wide).
+    // A CloudLedger rule retires only on its own evaluation of a resource returned in this run.
     const own = new Set(this.resources.map((r) => r.id));
     const ownSubs = new Set(this.subscriptions.map((s) => s.id));
+    let advisorUnreturned = 0;
     for (const id of stale) {
       if (providerClosed.has(id)) continue;
       const cur = existing.find((r) => r.id === id)!;
       if (cur.resource_id && !own.has(cur.resource_id)) continue;
       if (!cur.resource_id && cur.subscription_id && !ownSubs.has(cur.subscription_id)) continue;
+      if (cur.rule_id.startsWith("advisor.")) {
+        // F-12 (CX-VREM2-02, CBD-22): Advisor no longer returning a recommendation is not
+        // evidence that it was resolved (Resource Graph omits what the caller may not read, and
+        // a visible resource does not prove the Advisor read was authorization-complete). It
+        // stays as it is, marked "not returned since"; Completed, Postponed and Dismissed
+        // states from Advisor still close it (F-185, above).
+        if (!notReturnedSince(cur.evidence)) {
+          advisorUnreturned++;
+          upserts.push({ ...cur, evidence: withNotReturned(cur.evidence, nowIso) as JsonValue });
+        }
+        continue;
+      }
       upserts.push({ ...cur, status: "completed", last_evaluated_at: nowIso });
       history.push({
         ...this.scope,
@@ -2570,6 +2650,7 @@ class SyncRun {
         "Saving recommendations failed",
       );
     this.stats.recommendations = merged.length;
+    this.stats.advisor_not_returned = advisorUnreturned;
     // Surfaces the Advisor failure (with its original status) after CloudLedger's own
     // recommendations were saved.
     if (!advisorOk) throw advisorError;

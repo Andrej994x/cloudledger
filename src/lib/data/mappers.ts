@@ -173,6 +173,10 @@ export function toResource(r: Partial<Row<"resources">> & Pick<Row<"resources">,
     lastSeenAt: r.last_seen_at ?? "",
     lastSyncedAt: r.last_synced_at ?? "",
     deletedAt: r.deleted_at ?? null,
+    missingSince: r.missing_since ?? null,
+    metricsStatus: (r.metrics_status ?? null) as Resource["metricsStatus"],
+    metricsAttemptedAt: r.metrics_attempted_at ?? null,
+    metricsCollectedAt: r.metrics_collected_at ?? null,
   };
 }
 

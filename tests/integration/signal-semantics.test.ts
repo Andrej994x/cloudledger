@@ -4,7 +4,15 @@ import type { ArmResource } from "@/lib/cloud/normalization/azure";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { runSyncJob } from "@/lib/sync/engine";
 import { admin, createOrg, createTestUser, rawDb, type TestUser } from "./helpers";
-import { advice, assessment, ScriptedReader, setSubscription, TENANT, vm } from "./scripted-reader";
+import {
+  advice,
+  assessment,
+  closedAssessment,
+  ScriptedReader,
+  setSubscription,
+  TENANT,
+  vm,
+} from "./scripted-reader";
 
 /**
  * B2-W4/B2-W5 regression tests through the real engine and database: Activity Log action
@@ -236,9 +244,12 @@ describe("B2-W4/W5: provider signal semantics", () => {
       .eq("client_id", c.clientId)
       .neq("source", "cloudledger")
       .single();
+    // F-12 (CBD-22): resolved on Defender's own Healthy status, not on absence.
     c.reader.defender = [];
+    c.reader.defenderClosed = [closedAssessment(vm("a"), "d1")];
     await c.sync();
     c.reader.defender = [assessment(vm("a"), "d1")];
+    c.reader.defenderClosed = [];
     await c.sync();
     const { data: events } = await db
       .from("security_finding_history")
@@ -247,7 +258,7 @@ describe("B2-W4/W5: provider signal semantics", () => {
       .order("created_at");
     expect(events!.map((e) => [e.event_type, e.to_status, e.note])).toEqual([
       ["detected", "open", null],
-      ["auto_resolved", "resolved", "No longer reported by Defender for Cloud."],
+      ["auto_resolved", "resolved", "Defender for Cloud reports this assessment as healthy."],
       ["reopened", "open", null],
     ]);
   });

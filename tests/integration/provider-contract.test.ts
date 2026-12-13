@@ -136,6 +136,7 @@ class TestOnlyProvider implements CloudProvider {
   readResourceHealth = () => this.unsupported("readResourceHealth");
   readServiceHealth = () => this.unsupported("readServiceHealth");
   readSecurityAssessments = () => this.unsupported("readSecurityAssessments");
+  readClosedSecurityAssessments = () => this.unsupported("readClosedSecurityAssessments");
   readRecommendations = () => this.unsupported("readRecommendations");
   collectSecurityEvidence = () => this.unsupported("collectSecurityEvidence");
   readMetrics = () => this.unsupported("readMetrics");

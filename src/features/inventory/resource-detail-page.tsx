@@ -109,6 +109,14 @@ function ResourceDetail({ resource: r }: { resource: Resource }) {
             <Badge variant="outline">{CATEGORY_LABELS[r.category]}</Badge>
             {r.status && <Badge variant="muted">{r.status}</Badge>}
             {r.deletedAt && <Badge variant="danger">Deleted {relativeTime(r.deletedAt)}</Badge>}
+            {!r.deletedAt && r.missingSince && (
+              <Badge
+                variant="warning"
+                title="Azure stopped returning this resource, and Azure Resource Manager has not confirmed a deletion. It is kept until it does."
+              >
+                Not returned by Azure since {relativeTime(r.missingSince)}
+              </Badge>
+            )}
           </div>
         </div>
         {portal && (

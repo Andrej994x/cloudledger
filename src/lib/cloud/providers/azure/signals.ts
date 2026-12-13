@@ -3,6 +3,7 @@ import {
   type AdvisorSignal,
   type AdvisorStatus,
   type AvailabilityState,
+  type DefenderClosedSignal,
   type DefenderSignal,
   type HealthSignal,
   type MetricSpec,
@@ -159,6 +160,22 @@ export function parseDefenderRow(row: {
         : `https://${portal.replace(/^\/+/, "")}`
       : null,
   };
+}
+
+/**
+ * Resource Graph `securityresources` assessment that no longer fails (F-12): `code` is the
+ * assessment's `properties.status.code`, Healthy or NotApplicable (Microsoft Defender for Cloud
+ * Assessments REST API, AssessmentStatusCode). Any other value is ignored, never a resolution.
+ */
+export function parseDefenderClosedRow(row: {
+  id?: unknown;
+  code?: unknown;
+}): DefenderClosedSignal | null {
+  if (typeof row.id !== "string" || typeof row.code !== "string") return null;
+  const code = row.code.toLowerCase();
+  if (code === "healthy") return { externalId: row.id, status: "Healthy" };
+  if (code === "notapplicable") return { externalId: row.id, status: "NotApplicable" };
+  return null;
 }
 
 /**

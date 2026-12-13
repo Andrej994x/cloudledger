@@ -1,6 +1,7 @@
 import type {
   AdvisorSignal,
   CloudProvider,
+  DefenderClosedSignal,
   DefenderSignal,
   DiscoveredSubscription,
   HealthSignal,
@@ -23,6 +24,7 @@ import { collectSecurityEvidence } from "./security-evidence";
 import {
   METRIC_SPECS,
   parseAdvisorRow,
+  parseDefenderClosedRow,
   parseDefenderRow,
   parseHealthRow,
   parseServiceHealthRow,
@@ -132,6 +134,16 @@ export class AzureProvider implements CloudProvider {
       subscriptionIds,
     );
     return mapRows(graph, parseDefenderRow);
+  }
+
+  async readClosedSecurityAssessments(
+    subscriptionIds: readonly string[],
+  ): Promise<ReadResult<DefenderClosedSignal>> {
+    const graph = await this.reader.resourceGraph<{ id?: unknown; code?: unknown }>(
+      RG_QUERIES.defenderClosed,
+      subscriptionIds,
+    );
+    return mapRows(graph, parseDefenderClosedRow);
   }
 
   async readRecommendations(
