@@ -72,19 +72,23 @@ function notExpectedReason(
 /**
  * What CloudLedger knows about a resource's platform metrics (C1-15), from the collection scope
  * and the outcome the synchronization recorded for its last metric read (`metrics_status`,
- * CB-10, CB-46). Recorded evidence comes first: a read outcome is reported as it is, whatever
- * the resource's state. Without one, a resource in scope was never read (rows from before C1
- * included), unless its state is one for which CloudLedger expects no metrics.
+ * CB-10, CB-46). The recorded evidence decides the state: the synchronization reads every type in
+ * scope, stopped VMs and consumption plans included, so a resource in scope without a recorded
+ * outcome was never read (rows from before C1 included), whatever its state (CX-R1-08). The
+ * resource's state is reported beside it as context, never in place of it.
  */
 export type MetricAvailability =
   | { state: "not_in_scope" }
-  | { state: "not_expected"; reason: "stopped" | "consumption_plan" }
-  | { state: "never_attempted" }
+  | { state: "never_attempted"; context: MetricContext }
   | {
       state: MetricsCollectionStatus;
       attemptedAt: string | null;
       collectedAt: string | null;
+      context: MetricContext;
     };
+
+/** A resource state for which CloudLedger expects no platform metrics, or null. */
+export type MetricContext = "stopped" | "consumption_plan" | null;
 
 export function metricAvailability(
   r: Pick<
@@ -98,15 +102,22 @@ export function metricAvailability(
   >,
 ): MetricAvailability {
   if (!METRIC_CAPABLE_TYPES.has(r.providerType.toLowerCase())) return { state: "not_in_scope" };
-  if (r.metricsStatus)
-    return {
-      state: r.metricsStatus,
-      attemptedAt: r.metricsAttemptedAt ?? null,
-      collectedAt: r.metricsCollectedAt ?? null,
-    };
-  const reason = notExpectedReason(r);
-  return reason ? { state: "not_expected", reason } : { state: "never_attempted" };
+  const context = notExpectedReason(r);
+  if (!r.metricsStatus) return { state: "never_attempted", context };
+  return {
+    state: r.metricsStatus,
+    attemptedAt: r.metricsAttemptedAt ?? null,
+    collectedAt: r.metricsCollectedAt ?? null,
+    context,
+  };
 }
+
+const CONTEXT_TEXT: Record<Exclude<MetricContext, null>, string> = {
+  stopped:
+    "The virtual machine is stopped or deallocated; CloudLedger expects no platform metrics while it is.",
+  consumption_plan:
+    "This is a consumption (Y1) plan; CloudLedger expects no platform metrics for it.",
+};
 
 /**
  * Why a resource's Metrics tab has no data points to show (C1-15, C1A-05). Every sentence states
@@ -116,27 +127,26 @@ export function noMetricsReason(
   a: MetricAvailability,
   formatTime: (iso: string | null) => string,
 ): string {
-  switch (a.state) {
-    case "not_in_scope":
-      return "CloudLedger does not collect platform metrics for this resource type.";
-    case "not_expected":
-      return a.reason === "stopped"
-        ? "The virtual machine is stopped or deallocated, so CloudLedger expects no platform metrics for it now."
-        : "This is a consumption (Y1) plan, so CloudLedger expects no platform metrics for it.";
-    case "never_attempted":
-      return "CloudLedger has not read metrics for this resource yet; they are read during synchronization.";
-    case "no_data":
-      return `Azure Monitor returned no data points for this resource at the last read (${formatTime(a.attemptedAt)}).`;
-    case "rejected":
-      return `Azure Monitor returned data points at the last read (${formatTime(a.attemptedAt)}), but none could be used.`;
-    case "failed":
-      return `The last metric read failed (${formatTime(a.attemptedAt)}); see the connection's synchronization details.`;
-    case "deferred":
-      return `The last metric read was postponed after a temporary failure (${formatTime(a.attemptedAt)}); it is retried at the next synchronization.`;
-    case "partial":
-    case "collected":
-      return `No data points in the selected range. Metrics were last stored ${formatTime(a.collectedAt)}${a.state === "partial" ? "; some metrics could not be read at the last attempt" : ""}.`;
-  }
+  if (a.state === "not_in_scope")
+    return "CloudLedger does not collect platform metrics for this resource type.";
+  const outcome = (() => {
+    switch (a.state) {
+      case "never_attempted":
+        return "CloudLedger has not read metrics for this resource yet; they are read during synchronization.";
+      case "no_data":
+        return `Azure Monitor returned no data points for this resource at the last read (${formatTime(a.attemptedAt)}).`;
+      case "rejected":
+        return `Azure Monitor returned data points at the last read (${formatTime(a.attemptedAt)}), but none could be used.`;
+      case "failed":
+        return `The last metric read failed (${formatTime(a.attemptedAt)}); see the connection's synchronization details.`;
+      case "deferred":
+        return `The last metric read was postponed after a temporary failure (${formatTime(a.attemptedAt)}); it is retried at the next synchronization.`;
+      case "partial":
+      case "collected":
+        return `No data points in the selected range. Metrics were last stored ${formatTime(a.collectedAt)}${a.state === "partial" ? "; some metrics could not be read at the last attempt" : ""}.`;
+    }
+  })();
+  return a.context ? `${outcome} ${CONTEXT_TEXT[a.context]}` : outcome;
 }
 
 /**

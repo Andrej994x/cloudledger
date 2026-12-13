@@ -44,7 +44,7 @@ describe("metricAvailability", () => {
       providerType: "Microsoft.Storage/storageAccounts",
       metricsStatus: null,
     });
-    expect(metricAvailability(storage)).toEqual({ state: "never_attempted" });
+    expect(metricAvailability(storage)).toEqual({ state: "never_attempted", context: null });
     expect(noMetricsReason(metricAvailability(storage), fmt)).toMatch(
       /not read metrics for this resource yet/,
     );
@@ -71,19 +71,45 @@ describe("metricAvailability", () => {
     }
   });
 
-  it("recorded evidence comes before the state-based expectation", () => {
+  // CX-R1-08: the synchronization reads stopped VMs and Y1 plans too, so without a recorded
+  // outcome they were never read; their state is context, not the explanation.
+  it("a stopped VM or Y1 plan never read is never_attempted, with its state as context", () => {
+    const stopped = resource({
+      providerType: "Microsoft.Compute/virtualMachines",
+      status: "VM deallocated",
+      metricsStatus: null,
+    });
+    const a = metricAvailability(stopped);
+    expect(a).toEqual({ state: "never_attempted", context: "stopped" });
+    expect(noMetricsReason(a, fmt)).toBe(
+      "CloudLedger has not read metrics for this resource yet; they are read during synchronization. The virtual machine is stopped or deallocated; CloudLedger expects no platform metrics while it is.",
+    );
+    expect(expectsMetrics(stopped)).toBe(false);
+    const y1 = resource({ providerType: "Microsoft.Web/serverfarms", sku: "Y1" });
+    expect(metricAvailability(y1)).toEqual({
+      state: "never_attempted",
+      context: "consumption_plan",
+    });
+  });
+
+  it("a recorded outcome is reported as it is, with the state as context", () => {
     const stopped = resource({
       providerType: "Microsoft.Compute/virtualMachines",
       status: "VM deallocated",
       metricsStatus: "no_data",
       metricsAttemptedAt: at,
     });
-    expect(metricAvailability(stopped).state).toBe("no_data");
-    const neverRead = { ...stopped, metricsStatus: null };
-    expect(metricAvailability(neverRead)).toEqual({ state: "not_expected", reason: "stopped" });
-    expect(expectsMetrics(neverRead)).toBe(false);
-    const y1 = resource({ providerType: "Microsoft.Web/serverfarms", sku: "Y1" });
-    expect(metricAvailability(y1)).toEqual({ state: "not_expected", reason: "consumption_plan" });
+    const a = metricAvailability(stopped);
+    expect(a).toMatchObject({ state: "no_data", context: "stopped", attemptedAt: at });
+    expect(noMetricsReason(a, fmt)).toMatch(
+      /^Azure Monitor returned no data points .* stopped or deallocated/,
+    );
+  });
+
+  it("the synchronization reads stopped VMs and Y1 plans (the basis of never_attempted)", () => {
+    const provider = new AzureProvider({} as never);
+    expect(provider.metricSpecs("microsoft.compute/virtualmachines").length).toBeGreaterThan(0);
+    expect(provider.metricSpecs("microsoft.web/serverfarms").length).toBeGreaterThan(0);
   });
 
   it("the mapper exposes the stored collection state", () => {
