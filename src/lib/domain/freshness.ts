@@ -1,0 +1,128 @@
+import { CAPABILITIES, type Capability, type CapabilityStatus, type Connection } from "./types";
+
+/**
+ * Capability freshness (C1-13, C1-16; DATA_INTEGRITY_CONTRACT.md "Freshness contract", CBD-22).
+ *
+ * Freshness says when CloudLedger last obtained a complete result for a capability, judged
+ * against the organization's configurable `stale_after_hours` at the moment it is read. It is
+ * evaluated wherever it is shown, from stored timestamps and the current time, so it is correct
+ * when no worker or synchronization is running.
+ *
+ * It is one dimension of a value and is never folded into the others: a stale capability still
+ * has its stored data (never shown as zero or unavailable), and a capability that never completed
+ * is "not yet collected", never stale. The latest attempt's outcome (partial, failed, waiting,
+ * subscription not read) is reported beside the state and never refreshes it: only a complete
+ * result moves `lastCompleteAt` (see `stage()` in the sync engine).
+ *
+ * Provider data latency (for example Cost Management's) is not part of this: it sets how far
+ * the data reaches ("data through"), which is completeness, not freshness. No provider freshness
+ * guarantee is assumed.
+ */
+
+export type FreshnessState = "never_collected" | "fresh" | "stale";
+
+export interface CapabilityFreshness {
+  capability: Capability;
+  state: FreshnessState;
+  /** End of the last complete read, or null when none. */
+  lastCompleteAt: string | null;
+  /** Hours since `lastCompleteAt`, or null when none. */
+  ageHours: number | null;
+  /** The latest attempt's status when it did not complete (partial, error, …); else null. */
+  latestAttempt: Exclude<CapabilityStatus["status"], "available"> | null;
+  latestMessage: string | null;
+}
+
+/**
+ * The freshness of one capability at `now`. Unsupported capabilities (never read by design) and
+ * capabilities without any status are not applicable and return null. Stale when strictly more
+ * than `staleAfterHours` have passed since the last complete result.
+ */
+export function capabilityFreshness(
+  capability: Capability,
+  status: CapabilityStatus | undefined,
+  now: Date,
+  staleAfterHours: number,
+): CapabilityFreshness | null {
+  if (!status || status.status === "unsupported") return null;
+  const last = status.lastCompleteAt ?? null;
+  const parsed = last ? Date.parse(last) : Number.NaN;
+  const ageHours = Number.isFinite(parsed) ? (now.getTime() - parsed) / 3_600_000 : null;
+  const latestAttempt =
+    status.status === "available" || status.status === "unknown" ? null : status.status;
+  return {
+    capability,
+    state: ageHours === null ? "never_collected" : ageHours > staleAfterHours ? "stale" : "fresh",
+    lastCompleteAt: ageHours === null ? null : last,
+    ageHours,
+    latestAttempt,
+    latestMessage: latestAttempt ? (status.message ?? null) : null,
+  };
+}
+
+export interface ConnectionFreshness {
+  /**
+   * stale: at least one capability with a complete result is older than the threshold;
+   * never_collected: no capability has a complete result; fresh: otherwise.
+   */
+  state: FreshnessState;
+  /** Capabilities that are stale, oldest first. */
+  stale: CapabilityFreshness[];
+  neverCollected: Capability[];
+  /** Oldest last complete result among the stale capabilities, or null. */
+  oldestStaleAt: string | null;
+  byCapability: Partial<Record<Capability, CapabilityFreshness>>;
+}
+
+export function connectionFreshness(
+  connection: Pick<Connection, "capabilities">,
+  now: Date,
+  staleAfterHours: number,
+): ConnectionFreshness {
+  const byCapability: Partial<Record<Capability, CapabilityFreshness>> = {};
+  for (const k of CAPABILITIES) {
+    const f = capabilityFreshness(k, connection.capabilities[k], now, staleAfterHours);
+    if (f) byCapability[k] = f;
+  }
+  const all = Object.values(byCapability);
+  const stale = all
+    .filter((f) => f.state === "stale")
+    .sort((a, b) => (a.lastCompleteAt ?? "").localeCompare(b.lastCompleteAt ?? ""));
+  const neverCollected = all.filter((f) => f.state === "never_collected").map((f) => f.capability);
+  const anyComplete = all.some((f) => f.state !== "never_collected");
+  return {
+    state: stale.length > 0 ? "stale" : anyComplete ? "fresh" : "never_collected",
+    stale,
+    neverCollected,
+    oldestStaleAt: stale[0]?.lastCompleteAt ?? null,
+    byCapability,
+  };
+}
+
+/** Short capability names for sentences ("costs and inventory are stale"). */
+export const CAPABILITY_SHORT: Record<Capability, string> = {
+  inventory: "inventory",
+  costs: "costs",
+  metrics: "metrics",
+  advisor: "Advisor recommendations",
+  security: "security configuration",
+  defender: "Defender for Cloud",
+  activity: "activity log",
+  resource_health: "resource health",
+  service_health: "service health",
+};
+
+/** "costs, metrics and inventory" */
+export function listCapabilities(caps: readonly Capability[]): string {
+  const names = caps.map((c) => CAPABILITY_SHORT[c]);
+  return names.length <= 1
+    ? (names[0] ?? "")
+    : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** "13 days", "5 hours": the age of a stale result, rounded down. */
+export function formatAge(hours: number): string {
+  if (hours >= 48) return `${Math.floor(hours / 24)} days`;
+  const h = Math.floor(hours);
+  return `${h} hour${h === 1 ? "" : "s"}`;
+}

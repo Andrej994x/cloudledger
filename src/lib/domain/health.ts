@@ -55,14 +55,16 @@ export function expectsMetrics(r: Pick<Resource, "providerType" | "status" | "sk
 
 /**
  * @param latestMetricAt latest metric timestamp per resource id
- * @param staleAfterMs metrics older than this are considered stale (default 48h)
+ * @param staleAfterHours the organization's freshness threshold (`stale_after_hours`, C1-16);
+ *   metrics whose latest point is older are counted as stale
  */
 export function summarizeHealth(
   resources: readonly Resource[],
   latestMetricAt: ReadonlyMap<string, string>,
   now: Date,
-  staleAfterMs = 48 * 3_600_000,
+  staleAfterHours: number,
 ): HealthSummary {
+  const staleAfterMs = staleAfterHours * 3_600_000;
   const s: HealthSummary = {
     healthy: 0,
     warning: 0,

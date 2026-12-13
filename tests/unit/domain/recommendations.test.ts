@@ -263,16 +263,70 @@ describe("governance and operational recommendations", () => {
     );
   });
 
-  it("reports stale and never-synchronized connections, but not disabled ones", () => {
-    const stale = connection({ id: "a", lastSuccessfulSyncAt: "2026-12-01T00:00:00Z" });
-    const never = connection({ id: "b", lastSuccessfulSyncAt: null });
-    const disabled = connection({ id: "c", status: "disabled", lastSuccessfulSyncAt: null });
-    const fresh = connection({ id: "d" });
-    const out = evaluateRecommendations(inputs({ connections: [stale, never, disabled, fresh] }));
-    expect(out.map((d) => d.dedupeKey).sort()).toEqual([
+  // C1-13: the freshness contract. A capability is stale when its last complete result is
+  // older than the threshold at the evaluation time; never collected is not stale.
+  it("reports connections with stale capabilities, not never-collected or disabled ones (C1-13)", () => {
+    const complete = (at: string) => ({ status: "available" as const, lastCompleteAt: at });
+    const stale = connection({
+      id: "a",
+      capabilities: {
+        inventory: complete("2026-12-04T09:00:00Z"),
+        costs: complete("2026-12-01T00:00:00Z"),
+      },
+    });
+    const never = connection({ id: "b", capabilities: { inventory: { status: "error" } } });
+    const disabled = connection({
+      id: "c",
+      status: "disabled",
+      capabilities: { costs: complete("2026-11-01T00:00:00Z") },
+    });
+    const fresh = connection({
+      id: "d",
+      capabilities: { costs: complete("2026-12-04T09:00:00Z") },
+    });
+    // Partial after an old complete result: still stale (a partial read refreshes nothing).
+    const partial = connection({
+      id: "e",
+      capabilities: {
+        advisor: {
+          status: "partial",
+          lastCompleteAt: "2026-12-01T00:00:00Z",
+          checkedAt: "2026-12-04T09:00:00Z",
+        },
+      },
+    });
+    const out = evaluateRecommendations(
+      inputs({
+        connections: [stale, never, disabled, fresh, partial],
+        now: new Date("2026-12-04T10:00:00Z"),
+      }),
+    );
+    const staleOut = out.filter((d) => d.ruleId === "operational.stale_connection");
+    expect(staleOut.map((d) => d.dedupeKey).sort()).toEqual([
       "operational.stale_connection:a",
-      "operational.stale_connection:b",
+      "operational.stale_connection:e",
     ]);
+    const a = staleOut.find((d) => d.dedupeKey.endsWith(":a"))!;
+    expect(a.explanation).toBe(
+      "The last complete costs data is older than 48 hours; the oldest is 3 days old.",
+    );
+    expect(a.evidence).toMatchObject({
+      staleCapabilities: [{ capability: "costs", lastCompleteAt: "2026-12-01T00:00:00Z" }],
+    });
+  });
+
+  it("uses the actual evaluation time, not noon of the day (C1-13)", () => {
+    const conn = connection({
+      id: "t",
+      capabilities: { costs: { status: "available", lastCompleteAt: "2026-12-02T11:00:00Z" } },
+    });
+    const at = (now: string) =>
+      evaluateRecommendations(inputs({ connections: [conn], now: new Date(now) })).filter(
+        (d) => d.ruleId === "operational.stale_connection",
+      ).length;
+    // 48 h threshold: stale strictly after 2026-12-04T11:00Z.
+    expect(at("2026-12-04T11:00:00Z")).toBe(0);
+    expect(at("2026-12-04T11:00:01Z")).toBe(1);
   });
 });
 

@@ -260,6 +260,7 @@ function RecTable({ rows }: { rows: readonly Recommendation[] }) {
 
 // ---------------------------------------------------------------- executive
 function useExecutive(p: ReportParams): Built | null {
+  const { organization } = useWorkspace();
   const clientId = p.client;
   const days = diffDays(p.to, p.from) + 1;
   const refine = refineOf(p);
@@ -306,7 +307,12 @@ function useExecutive(p: ReportParams): Built | null {
   const totals = totalsByCurrency(d.cur);
   const prev = totalsByCurrency(d.prev);
   const primary = Object.keys(totals).sort((a, b) => totals[b]! - totals[a]!)[0];
-  const health = summarizeHealth(d.res.rows, d.latest, new Date(`${p.to}T23:59:59Z`));
+  const health = summarizeHealth(
+    d.res.rows,
+    d.latest,
+    new Date(`${p.to}T23:59:59Z`),
+    organization.settings.stale_after_hours,
+  );
   const savings = savingsTotals(d.recs);
   const topRecs = [...d.recs]
     .sort((a, b) => (b.estimatedMonthlySavings ?? 0) - (a.estimatedMonthlySavings ?? 0))
@@ -703,6 +709,7 @@ function useSecurity(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- health
 function useHealth(p: ReportParams): Built | null {
+  const { organization } = useWorkspace();
   const q = useRepoQuery(["report", "health", p], async (r) => {
     const [res, latest, events, scoped] = await Promise.all([
       fetchAllResources(r, resourceScope(p)),
@@ -714,7 +721,12 @@ function useHealth(p: ReportParams): Built | null {
   });
   if (!q.data) return null;
   const { res, latest } = q.data;
-  const s = summarizeHealth(res.rows, latest, new Date(`${p.to}T23:59:59Z`));
+  const s = summarizeHealth(
+    res.rows,
+    latest,
+    new Date(`${p.to}T23:59:59Z`),
+    organization.settings.stale_after_hours,
+  );
   const events = q.data.events.filter(
     (e) =>
       e.startedAt.slice(0, 10) <= p.to && (!e.resolvedAt || e.resolvedAt.slice(0, 10) >= p.from),

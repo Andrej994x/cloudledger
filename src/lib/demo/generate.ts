@@ -273,7 +273,12 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
         ] as Capability[]
       ).map((cap) => [
         cap,
-        { status: "available", checkedAt: lastSync(c.key) } satisfies CapabilityStatus,
+        {
+          status: "available",
+          checkedAt: lastSync(c.key),
+          // C1-13: freshness is judged from the last complete result.
+          lastCompleteAt: lastSync(c.key),
+        } satisfies CapabilityStatus,
       ]),
     ) as Partial<Record<Capability, CapabilityStatus>>;
     if (c.key === "horizon") {

@@ -16,7 +16,7 @@ import { TruncationNotice } from "@/features/shared/truncation-notice";
 import { useClientMap, useRepoQuery } from "@/lib/data/hooks";
 import { resourceScopeQuery, useScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
-import { useHref } from "@/lib/data/workspace-context";
+import { useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
 import { expectsMetrics, reportsHealth, summarizeHealth } from "@/lib/domain/health";
 import { typeLabel } from "@/lib/domain/resource-types";
@@ -40,6 +40,7 @@ const SOURCE_LABEL: Record<HealthEvent["source"], string> = {
 
 export function MonitoringPage() {
   const scope = useScopeFilter();
+  const { organization } = useWorkspace();
   const { clientId } = scope.scope;
   const refine = resourceScopeQuery(scope.scope);
   const href = useHref();
@@ -57,7 +58,9 @@ export function MonitoringPage() {
   if (data.error) return <ErrorState error={data.error} onRetry={() => void data.refetch()} />;
   const resources = data.data?.rows ?? [];
   const latest = data.data?.latest ?? new Map<string, string>();
-  const summary = data.data ? summarizeHealth(resources, latest, now) : null;
+  const summary = data.data
+    ? summarizeHealth(resources, latest, now, organization.settings.stale_after_hours)
+    : null;
   const attention = resources
     .filter(
       (r) =>

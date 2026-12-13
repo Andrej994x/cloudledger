@@ -31,6 +31,7 @@ import { useScope } from "@/lib/data/scope-context";
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { formatDate, relativeTime } from "@/lib/domain/format";
+import { connectionFreshness } from "@/lib/domain/freshness";
 import { ConnectionManagement } from "./connection-management";
 import {
   CAPABILITIES,
@@ -46,6 +47,7 @@ import {
   CONNECTION_CHECK_NOTE,
   SYNC_KIND_LABEL,
 } from "./capability-status";
+import { CapabilityFreshnessLine, ConnectionFreshnessNote } from "./freshness";
 import { activeJobOf, syncStateOf } from "./job-state";
 
 const AUTH_LABEL: Record<Connection["authMethod"], string> = {
@@ -56,7 +58,7 @@ const AUTH_LABEL: Record<Connection["authMethod"], string> = {
 
 export function ConnectionsPage() {
   const { clientId } = useScope();
-  const { mode } = useWorkspace();
+  const { mode, organization } = useWorkspace();
   const can = useCan();
   const href = useHref();
   const clients = useClientMap();
@@ -161,6 +163,12 @@ export function ConnectionsPage() {
                     {c.statusMessage}
                   </p>
                 )}
+                <div className="mt-2">
+                  <ConnectionFreshnessNote
+                    connection={c}
+                    staleAfterHours={organization.settings.stale_after_hours}
+                  />
+                </div>
                 <dl className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
                   <div>
                     <dt className="text-muted-foreground">Last successful sync</dt>
@@ -337,6 +345,9 @@ function ConnectionDetail({
   onRemoved: () => void;
 }) {
   const subs = useSubscriptions(c.clientId);
+  const { organization } = useWorkspace();
+  const staleAfterHours = organization.settings.stale_after_hours;
+  const freshness = connectionFreshness(c, new Date(), staleAfterHours);
   const mine = (subs.data ?? []).filter((s) => s.connectionId === c.id);
   const last = state.lastFinished;
   return (
@@ -380,6 +391,10 @@ function ConnectionDetail({
         </dl>
         <section>
           <h3 className="mb-2 font-medium">Capabilities</h3>
+          <p className="mb-2 text-xs text-muted-foreground">
+            Freshness: a capability is stale when its last complete result is older than{" "}
+            {staleAfterHours} hours (organization setting), whether or not a synchronization runs.
+          </p>
           <ul className="grid gap-2">
             {CAPABILITIES.map((k) => {
               const cap = c.capabilities[k];
@@ -399,17 +414,7 @@ function ConnectionDetail({
                     {cap?.source === "connection_check" && (
                       <p className="text-xs text-muted-foreground">{CONNECTION_CHECK_NOTE}</p>
                     )}
-                    {cap &&
-                      cap.source !== "connection_check" &&
-                      cap.status !== "available" &&
-                      cap.status !== "unknown" && (
-                        <p className="text-xs text-muted-foreground">
-                          Last complete result:{" "}
-                          {cap.lastCompleteAt
-                            ? formatDate(cap.lastCompleteAt, { time: true })
-                            : "never"}
-                        </p>
-                      )}
+                    <CapabilityFreshnessLine f={freshness.byCapability[k]} />
                     {run && (
                       <p className="text-xs text-muted-foreground">
                         Last read: {run.status}

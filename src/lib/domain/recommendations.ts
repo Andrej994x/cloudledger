@@ -1,5 +1,6 @@
 import { AZURE_ROLES, nonReadDisclosure } from "./azure-roles";
 import { expectsMetrics } from "./health";
+import { connectionFreshness, formatAge, listCapabilities } from "./freshness";
 import { isTaggable } from "./resource-types";
 import { getPath } from "./security-rules";
 import type {
@@ -73,6 +74,11 @@ export interface RecommendationInputs {
   /** Trailing-30-day cost per resource id, one entry per billing currency (F-506). */
   resourceMonthlyCost: ReadonlyMap<string, readonly ResourceCost[]>;
   staleAfterHours: number;
+  /**
+   * The evaluation instant for time-based rules (C1-13). Defaults to noon UTC of `today`,
+   * which only suits deterministic fixtures; the sync engine passes the actual time.
+   */
+  now?: Date;
 }
 
 export const MIN_METRIC_DAYS = 7;
@@ -586,13 +592,15 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
     }
   }
 
-  // Stale connections.
-  const now = new Date(`${input.today}T12:00:00Z`).getTime();
+  // Stale connections (C1-13): the freshness contract, at the actual evaluation time. A
+  // capability is stale when its last complete result is older than the organization's
+  // threshold; one that never completed is "not yet collected", not stale.
+  const now = input.now ?? new Date(`${input.today}T12:00:00Z`);
   for (const conn of input.connections) {
     if (conn.status === "disabled") continue;
-    const last = conn.lastSuccessfulSyncAt ? new Date(conn.lastSuccessfulSyncAt).getTime() : null;
-    const ageHours = last == null ? Number.POSITIVE_INFINITY : (now - last) / 3_600_000;
-    if (ageHours > input.staleAfterHours) {
+    const fresh = connectionFreshness(conn, now, input.staleAfterHours);
+    if (fresh.state === "stale") {
+      const oldest = fresh.stale[0]!;
       drafts.push({
         dedupeKey: recommendationKey("operational.stale_connection", conn.id),
         ruleId: "operational.stale_connection",
@@ -603,11 +611,15 @@ export function evaluateRecommendations(input: RecommendationInputs): Recommenda
         category: "operational",
         priority: "high",
         title: `Cloud connection "${conn.displayName}" has stale data`,
-        explanation:
-          last == null
-            ? "The connection has never synchronized successfully."
-            : `The last successful synchronization was ${Math.round(ageHours)} hours ago.`,
-        evidence: { lastSuccessfulSyncAt: conn.lastSuccessfulSyncAt, status: conn.status },
+        explanation: `The last complete ${listCapabilities(fresh.stale.map((f) => f.capability))} data is older than ${input.staleAfterHours} hours; the oldest is ${formatAge(oldest.ageHours!)} old.`,
+        evidence: {
+          staleCapabilities: fresh.stale.map((f) => ({
+            capability: f.capability,
+            lastCompleteAt: f.lastCompleteAt,
+          })),
+          staleAfterHours: input.staleAfterHours,
+          status: conn.status,
+        },
         recommendedAction:
           "Open the connection, review the last synchronization errors and validate credentials and role assignments.",
         estimatedMonthlySavings: null,

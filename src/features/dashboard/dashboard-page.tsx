@@ -52,6 +52,7 @@ import {
 import { POSTURE_REFINED, POSTURE_SHORT } from "@/features/shared/posture-provenance";
 import { useScopeFilter, type ScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
+import { ConnectionFreshnessNote } from "@/features/connections/freshness";
 
 export function DashboardPage() {
   const { organization } = useWorkspace();
@@ -637,6 +638,7 @@ function RecentChangesCard({ scope }: { scope: ScopeFilter }) {
 
 function ConnectionsCard({ scope }: { scope: ScopeFilter }) {
   const { clientId } = scope.scope;
+  const { organization } = useWorkspace();
   const href = useHref();
   const clients = useClientMap();
   const listed = useConnections(clientId);
@@ -696,6 +698,11 @@ function ConnectionsCard({ scope }: { scope: ScopeFilter }) {
                         <span className="line-clamp-2">{c.statusMessage}</span>
                       </span>
                     )}
+                    <ConnectionFreshnessNote
+                      connection={c}
+                      staleAfterHours={organization.settings.stale_after_hours}
+                      compact
+                    />
                   </span>
                   {job ? <SyncStatusBadge status={job.status} /> : <HealthBadge state="unknown" />}
                 </li>

@@ -1,4 +1,5 @@
 import type { BudgetStatus } from "./budgets";
+import { connectionFreshness, formatAge, listCapabilities } from "./freshness";
 import type {
   Budget,
   Connection,
@@ -89,6 +90,9 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
 
   for (const r of input.recommendations) {
     if (!["open", "acknowledged", "in_progress"].includes(r.status)) continue;
+    // C1-13: connection freshness is evaluated below at read time; the recommendation is only
+    // as current as the last synchronization that wrote it.
+    if (r.ruleId === "operational.stale_connection") continue;
     const savingsBoost = r.estimatedMonthlySavings
       ? Math.min(20, r.estimatedMonthlySavings / 25)
       : 0;
@@ -144,6 +148,30 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
 
   const lastFinished = new Map(input.syncStates.map((s) => [s.connectionId, s.lastFinished]));
   for (const c of input.connections) {
+    // C1-13: stale data, from each capability's last complete result and the current time,
+    // whether or not any synchronization runs. A disabled connection is the user's choice.
+    const fresh =
+      c.status === "disabled" ? null : connectionFreshness(c, input.now, input.staleAfterHours);
+    if (fresh?.state === "stale") {
+      const oldest = fresh.stale[0]!;
+      const becameStale = new Date(
+        Date.parse(oldest.lastCompleteAt!) + input.staleAfterHours * 3_600_000,
+      ).toISOString();
+      items.push({
+        id: `freshness:${c.id}`,
+        kind: "connection",
+        severity: "high",
+        title: `Data from ${c.displayName} is stale`,
+        why: `The last complete ${listCapabilities(fresh.stale.map((f) => f.capability))} data is older than the ${input.staleAfterHours}-hour threshold (oldest: ${formatAge(oldest.ageHours!)}). Stored data is still shown as of its last complete read.`,
+        nextStep:
+          "Open the connection, review the last synchronization and its errors, and synchronize once the cause is fixed.",
+        clientId: c.clientId,
+        resourceId: null,
+        href: `/connections/${c.id}`,
+        detectedAt: becameStale,
+        score: Math.round(WEIGHT.high * 1.25 * urgency(becameStale, now)),
+      });
+    }
     const job = lastFinished.get(c.id);
     if (job && (job.status === "failed" || job.status === "partial")) {
       items.push({

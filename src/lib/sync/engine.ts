@@ -2440,7 +2440,14 @@ class SyncRun {
     const drafts: RecommendationDraft[] = evaluateRecommendations({
       today: this.today,
       clients: [client],
-      connections: must(connRows, "Loading connections failed").map(m.toConnection),
+      // C1-13: this connection's freshness includes what this run has already read.
+      connections: must(connRows, "Loading connections failed")
+        .map(m.toConnection)
+        .map((c) =>
+          c.id === this.connection.id
+            ? { ...c, capabilities: { ...c.capabilities, ...this.capabilities } }
+            : c,
+        ),
       resources: this.resources,
       relationships: this.relationships,
       budgets: must(budgetRows, "Loading budgets failed").map(m.toBudget),
@@ -2449,6 +2456,7 @@ class SyncRun {
       metricsWithoutData,
       resourceMonthlyCost,
       staleAfterHours: m.toOrganization(this.org).settings.stale_after_hours,
+      now: this.now,
     });
     const evaluatedRules = new Set<string>(RECOMMENDATION_RULES.inventory);
     if (this.results.metrics?.status === "succeeded")

@@ -74,7 +74,7 @@ describe("health", () => {
       ...dailyCpu("app", [1], "2026-10-01"),
     ]);
     expect(latest.get("app")).toBe("2026-11-01T00:00:00.000Z");
-    const s = summarizeHealth([vm, stale, nic], latest, new Date("2026-12-04T00:00:00Z"));
+    const s = summarizeHealth([vm, stale, nic], latest, new Date("2026-12-04T00:00:00Z"), 48);
     // Only virtual machines get a health state from CloudLedger's source (Resource Graph
     // HealthResources: "only virtual machines"); App Service and NICs are "not reported"
     // rather than counted with a state nothing refreshes (B2-W1, F-12 addendum).
@@ -95,7 +95,7 @@ describe("health", () => {
       status: "PowerState/deallocated",
     });
     const y1 = resource({ providerType: "microsoft.web/serverfarms", sku: "Y1" });
-    const s = summarizeHealth([vm, y1], new Map(), new Date("2026-12-04T00:00:00Z"));
+    const s = summarizeHealth([vm, y1], new Map(), new Date("2026-12-04T00:00:00Z"), 48);
     expect(s.withoutMetrics).toBe(0);
   });
 
