@@ -345,6 +345,24 @@ export class ResourceGroup {
             subscriptions: 1,
             items: spec.backup ? [{ state: "ProtectionConfigured" }] : [],
           },
+          // What the evidence collector reads from Azure Resource Manager in a live run
+          // (CX-R2-01): the VM's NIC list and the NIC's IP configurations, matching the NIC.
+          network: {
+            networkInterfaces: [nicId],
+            nics: {
+              [nicId.toLowerCase()]: {
+                ipConfigurations: [
+                  {
+                    id: `${nicId}/ipConfigurations/ipconfig1`,
+                    properties: {
+                      privateIPAllocationMethod: "Dynamic",
+                      ...(pip ? { publicIPAddress: { id: pip } } : {}),
+                    },
+                  },
+                ],
+              },
+            },
+          },
         },
       },
       {
