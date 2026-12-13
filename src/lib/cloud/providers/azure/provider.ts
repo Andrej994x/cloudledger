@@ -6,6 +6,7 @@ import type {
   DiscoveredSubscription,
   HealthSignal,
   InventoryRead,
+  MetricSpec,
   MetricQuery,
   ReadResult,
   ServiceHealthSignal,
@@ -169,7 +170,11 @@ export class AzureProvider implements CloudProvider {
   }
 
   metricSpecs(providerType: string) {
-    return METRIC_SPECS[providerType.toLowerCase()] ?? [];
+    return (
+      (METRIC_SPECS as Record<string, readonly MetricSpec[] | undefined>)[
+        providerType.toLowerCase()
+      ] ?? []
+    );
   }
 
   readMetrics(resourceExternalId: string, names: readonly string[], query: MetricQuery) {

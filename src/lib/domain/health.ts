@@ -1,4 +1,4 @@
-import type { HealthState, MetricPoint, Resource } from "./types";
+import type { HealthState, MetricPoint, MetricsCollectionStatus, Resource } from "./types";
 
 export interface HealthSummary {
   healthy: number;
@@ -12,8 +12,13 @@ export interface HealthSummary {
   total: number;
 }
 
-/** Resource types for which platform metrics are expected (others are not "missing"). */
-export const METRIC_CAPABLE_TYPES = new Set([
+/**
+ * Resource types whose platform metrics CloudLedger collects (C1-15). The single source of the
+ * collection scope: the Azure adapter's metric definitions (`METRIC_SPECS`) are typed to cover
+ * exactly these types, so the synchronization and every page agree. A type outside this list is
+ * outside CloudLedger's collection scope; that says nothing about whether Azure emits metrics.
+ */
+export const METRIC_COLLECTED_TYPES = [
   "microsoft.compute/virtualmachines",
   "microsoft.web/sites",
   "microsoft.web/serverfarms",
@@ -24,7 +29,11 @@ export const METRIC_CAPABLE_TYPES = new Set([
   "microsoft.cache/redis",
   "microsoft.network/applicationgateways",
   "microsoft.network/loadbalancers",
-]);
+] as const;
+export type MetricCollectedType = (typeof METRIC_COLLECTED_TYPES)[number];
+
+/** Resource types for which platform metrics are expected (others are not "missing"). */
+export const METRIC_CAPABLE_TYPES: ReadonlySet<string> = new Set(METRIC_COLLECTED_TYPES);
 
 /**
  * Resource types whose availability CloudLedger reads. The source is the Resource Graph
@@ -46,11 +55,88 @@ export function reportsHealth(providerType: string): boolean {
 export function expectsMetrics(r: Pick<Resource, "providerType" | "status" | "sku">): boolean {
   const type = r.providerType.toLowerCase();
   if (!METRIC_CAPABLE_TYPES.has(type)) return false;
+  return notExpectedReason(r) === null;
+}
+
+function notExpectedReason(
+  r: Pick<Resource, "providerType" | "status" | "sku">,
+): "stopped" | "consumption_plan" | null {
+  const type = r.providerType.toLowerCase();
   const status = (r.status ?? "").toLowerCase();
   if (type === "microsoft.compute/virtualmachines" && /stopped|deallocated/.test(status))
-    return false;
-  if (type === "microsoft.web/serverfarms" && /^y1$/i.test(r.sku ?? "")) return false;
-  return true;
+    return "stopped";
+  if (type === "microsoft.web/serverfarms" && /^y1$/i.test(r.sku ?? "")) return "consumption_plan";
+  return null;
+}
+
+/**
+ * What CloudLedger knows about a resource's platform metrics (C1-15), from the collection scope
+ * and the outcome the synchronization recorded for its last metric read (`metrics_status`,
+ * CB-10, CB-46). Recorded evidence comes first: a read outcome is reported as it is, whatever
+ * the resource's state. Without one, a resource in scope was never read (rows from before C1
+ * included), unless its state is one for which CloudLedger expects no metrics.
+ */
+export type MetricAvailability =
+  | { state: "not_in_scope" }
+  | { state: "not_expected"; reason: "stopped" | "consumption_plan" }
+  | { state: "never_attempted" }
+  | {
+      state: MetricsCollectionStatus;
+      attemptedAt: string | null;
+      collectedAt: string | null;
+    };
+
+export function metricAvailability(
+  r: Pick<
+    Resource,
+    | "providerType"
+    | "status"
+    | "sku"
+    | "metricsStatus"
+    | "metricsAttemptedAt"
+    | "metricsCollectedAt"
+  >,
+): MetricAvailability {
+  if (!METRIC_CAPABLE_TYPES.has(r.providerType.toLowerCase())) return { state: "not_in_scope" };
+  if (r.metricsStatus)
+    return {
+      state: r.metricsStatus,
+      attemptedAt: r.metricsAttemptedAt ?? null,
+      collectedAt: r.metricsCollectedAt ?? null,
+    };
+  const reason = notExpectedReason(r);
+  return reason ? { state: "not_expected", reason } : { state: "never_attempted" };
+}
+
+/**
+ * Why a resource's Metrics tab has no data points to show (C1-15, C1A-05). Every sentence states
+ * only what CloudLedger recorded; none claims what Azure emits. `formatTime` renders a timestamp.
+ */
+export function noMetricsReason(
+  a: MetricAvailability,
+  formatTime: (iso: string | null) => string,
+): string {
+  switch (a.state) {
+    case "not_in_scope":
+      return "CloudLedger does not collect platform metrics for this resource type.";
+    case "not_expected":
+      return a.reason === "stopped"
+        ? "The virtual machine is stopped or deallocated, so CloudLedger expects no platform metrics for it now."
+        : "This is a consumption (Y1) plan, so CloudLedger expects no platform metrics for it.";
+    case "never_attempted":
+      return "CloudLedger has not read metrics for this resource yet; they are read during synchronization.";
+    case "no_data":
+      return `Azure Monitor returned no data points for this resource at the last read (${formatTime(a.attemptedAt)}).`;
+    case "rejected":
+      return `Azure Monitor returned data points at the last read (${formatTime(a.attemptedAt)}), but none could be used.`;
+    case "failed":
+      return `The last metric read failed (${formatTime(a.attemptedAt)}); see the connection's synchronization details.`;
+    case "deferred":
+      return `The last metric read was postponed after a temporary failure (${formatTime(a.attemptedAt)}); it is retried at the next synchronization.`;
+    case "partial":
+    case "collected":
+      return `No data points in the selected range. Metrics were last stored ${formatTime(a.collectedAt)}${a.state === "partial" ? "; some metrics could not be read at the last attempt" : ""}.`;
+  }
 }
 
 /**

@@ -10,6 +10,7 @@ import {
   type ServiceHealthSignal,
   type ServiceHealthType,
 } from "@/lib/cloud/contract";
+import type { MetricCollectedType } from "@/lib/domain/health";
 
 export { advisorInactive, serviceHealthOpen, SERVICE_HEALTH_TYPES } from "@/lib/cloud/contract";
 export type {
@@ -28,7 +29,12 @@ export type {
  * Monitor metric names) to CloudLedger's provider-independent model. Pure functions.
  */
 
-export const METRIC_SPECS: Record<string, readonly MetricSpec[]> = {
+/**
+ * Azure Monitor metrics read per resource type. Typed to cover exactly the domain's collection
+ * scope (`METRIC_COLLECTED_TYPES`, C1-15): a type added on one side and not the other does not
+ * compile.
+ */
+export const METRIC_SPECS: Record<MetricCollectedType, readonly MetricSpec[]> = {
   "microsoft.compute/virtualmachines": [
     { providerName: "Percentage CPU", metric: "cpu_percent", aggregation: "Average" },
     { providerName: "Network In Total", metric: "network_in_bytes", aggregation: "Total" },

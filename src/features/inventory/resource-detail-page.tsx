@@ -46,7 +46,7 @@ import {
   formatNumber,
   relativeTime,
 } from "@/lib/domain/format";
-import { expectsMetrics } from "@/lib/domain/health";
+import { metricAvailability, noMetricsReason } from "@/lib/domain/health";
 import {
   METRIC_META,
   metricLabel,
@@ -487,11 +487,9 @@ function Metrics({ resource: r }: { resource: Resource }) {
       ) : byMetric.size === 0 ? (
         <DataUnavailable
           title="No metrics available"
-          reason={
-            expectsMetrics(r)
-              ? "Azure Monitor returned no data points for this resource in the selected range."
-              : "This resource type or state does not emit platform metrics (for example stopped VMs or consumption plans)."
-          }
+          reason={noMetricsReason(metricAvailability(r), (t) =>
+            t ? formatDate(t, { time: true }) : "time not recorded",
+          )}
         />
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
