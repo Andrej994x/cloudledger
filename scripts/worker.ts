@@ -19,11 +19,11 @@
  *                                     # development only: work on one connection; no scheduled
  *                                     # syncs, retention or global clean-up (WORKER_OPERATIONS.md)
  *
- * Scoped mode refuses to start with NODE_ENV=production, a non-local Supabase API, application
- * or Mailpit URL, a Mailpit that relays or cannot be confirmed not to, an unknown email
- * transport, or a missing, unknown or synthetic connection, or one that shares its client or
- * organization with another connection. Invalid or unknown arguments, and every refusal, exit
- * with code 2.
+ * Scoped mode delivers no email: queued emails stay in the outbox. It refuses to start with
+ * NODE_ENV=production, a non-local Supabase API, application or Mailpit URL, an unknown email
+ * transport, or a missing, unknown or synthetic connection, or one whose organization's data
+ * cannot be attributed to it alone (check_worker_scope). Invalid or unknown arguments, and
+ * every refusal, exit with code 2.
  *
  * Requires NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
  * SUPABASE_SECRET_KEY and CREDENTIAL_ENCRYPTION_KEYS (see .env.example).
@@ -31,7 +31,7 @@
 import { hostname } from "node:os";
 import type { Server } from "node:http";
 import { createAdminClient, createSyncLeaseClient } from "@/lib/supabase/admin";
-import { assertMailpitLocalOnly, configuredMailpitUrl, emailTransport } from "@/lib/email";
+import { emailTransport } from "@/lib/email";
 import { deliverNotificationEmails } from "@/lib/email/delivery";
 import { appUrl } from "@/lib/env/public";
 import { safeErrorName } from "@/lib/errors/safe";
@@ -85,17 +85,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
     wakeUp?.();
   });
 
-/**
- * Scoped mode with Mailpit: Mailpit must be on this machine and relay nothing, checked before
- * the start (no database call before it) and before every delivery (CX-C1-SW-02).
- */
-const scopedMailpit = () =>
-  scopedEnv?.email.transport === "mailpit"
-    ? assertMailpitLocalOnly(configuredMailpitUrl())
-    : Promise.resolve();
-
 async function main() {
-  if (scopeConnectionId !== null) await scopedMailpit().catch((e) => refuse(e));
   const db = createAdminClient();
   let scope: WorkerScope | null = null;
   if (scopeConnectionId !== null) {
@@ -107,8 +97,7 @@ async function main() {
     log(
       `SCOPED MODE (development only): connection "${scope.connectionName}" ` +
         `(status ${scope.connectionStatus}) in "${scope.organizationName}"; ` +
-        `Supabase ${scopedEnv!.supabase}; email ${scopedEnv!.email.transport}` +
-        `${scopedEnv!.email.mailpit ? ` at ${scopedEnv!.email.mailpit} (relay off)` : ""}; ` +
+        `Supabase ${scopedEnv!.supabase}; email delivery off (queued emails stay in the outbox); ` +
         "no scheduled syncs, retention or global clean-up",
     );
     if (preflight) {
@@ -146,20 +135,10 @@ async function main() {
           };
         }),
       deliverEmails: async () => {
-        if (scope) {
-          // Emails stay queued (not marked failed) while Mailpit cannot be confirmed local-only.
-          const blocked = await scopedMailpit().then(
-            () => null,
-            (e: unknown) => (e instanceof Error ? e.message : "check failed"),
-          );
-          if (blocked) {
-            log(`email delivery skipped: ${blocked}`);
-            return;
-          }
-        }
+        // Scoped mode never sends email (CX-C1-SW-R1-03): nothing is claimed or changed.
+        if (scope) return;
         const r = await deliverNotificationEmails(db, emailTransport(), {
           appUrl: appUrl(),
-          ...(scope ? { scopeConnectionId: scope.connectionId } : {}),
         }).catch((e) => ({ sent: 0, failed: 0, error: safeErrorName(e) }));
         if (r.error) log(`email delivery failed (${r.error})`);
         else if (r.sent || r.failed) log(`emails: ${r.sent} sent, ${r.failed} not sent`);

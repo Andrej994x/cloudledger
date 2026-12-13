@@ -31,18 +31,17 @@ export interface WorkerScope {
 
 /**
  * Looks the scoped connection up and refuses (fail closed) when it does not exist, cannot be
- * read, is synthetic or not Azure, or shares its client or organization with another
- * connection. A scoped job runs the normal engine, which also writes client- and
- * organization-wide records (recommendations, budget alerts); only a connection alone in its
- * client and organization keeps those writes within its own data (CX-C1-SW-01). The database
- * functions apply the same rule. Nothing is written.
+ * read, is synthetic or not Azure, or fails the database's scope check: it must be the only
+ * connection in its client and organization, and the organization's audit trail must show no
+ * other connection ever created or deleted there. A scoped job runs the normal engine, which
+ * also writes client- and organization-wide records (recommendations, budget alerts); these
+ * rules keep those writes within data that came from this connection (CX-C1-SW-01,
+ * CX-C1-SW-R1-02). Nothing is written.
  */
 export async function resolveWorkerScope(db: Db, connectionId: string): Promise<WorkerScope> {
   const { data, error } = await db
     .from("cloud_connections")
-    .select(
-      "id, display_name, status, provider, is_synthetic, auth_method, organization_id, client_id",
-    )
+    .select("id, display_name, status, provider, is_synthetic, auth_method, organization_id")
     .eq("id", connectionId)
     .maybeSingle();
   if (error)
@@ -54,19 +53,14 @@ export async function resolveWorkerScope(db: Db, connectionId: string): Promise<
     throw new WorkerScopeError("The scoped connection is synthetic and is never synchronized");
   if (data.provider !== "azure")
     throw new WorkerScopeError("The scoped connection is not an Azure connection");
-  const siblings = await db
-    .from("cloud_connections")
-    .select("id")
-    .neq("id", data.id)
-    .or(`client_id.eq.${data.client_id},organization_id.eq.${data.organization_id}`)
-    .limit(1);
-  if (siblings.error)
+  // The database decides the remaining rules (sole connection, connection history), the
+  // same check every scoped function makes. Read-only.
+  const check = await db.rpc("check_worker_scope", { p_connection_id: data.id });
+  if (check.error)
     throw new WorkerScopeError(
-      `The scoped connection's organization could not be checked (database error ${safeDbCode(siblings.error)})`,
-    );
-  if ((siblings.data ?? []).length > 0)
-    throw new WorkerScopeError(
-      "The scoped connection must be the only connection in its client and organization",
+      check.error.code === "55000"
+        ? check.error.message.replace(/^scoped worker: /, "")
+        : `The scope could not be checked (database error ${safeDbCode(check.error)})`,
     );
   const org = await db
     .from("organizations")

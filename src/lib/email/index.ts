@@ -81,42 +81,6 @@ class FileTransport implements EmailTransport {
   }
 }
 
-/** The configured Mailpit base URL (default: the local Supabase stack's Mailpit). */
-export function configuredMailpitUrl(): string {
-  return emailEnv.parse(process.env).MAILPIT_URL;
-}
-
-/**
- * Fails unless the Mailpit at `baseUrl` is on this machine and reports that it relays nothing
- * (`GET /api/v1/webui`: `MessageRelay.Enabled` exactly `false`). Redirects are refused, and an
- * unreachable Mailpit or an unreadable or missing setting counts as a failure. The
- * development-only scoped worker checks this before it starts and before every delivery
- * (CX-C1-SW-02).
- */
-export async function assertMailpitLocalOnly(
-  baseUrl: string,
-  fetchImpl: typeof fetch = fetch,
-): Promise<void> {
-  const url = new URL("/api/v1/webui", localMailpitUrl(baseUrl));
-  let res: Response;
-  try {
-    res = await fetchImpl(url, { redirect: "error", signal: AbortSignal.timeout(5_000) });
-  } catch {
-    throw new Error("Mailpit could not be reached to confirm that it relays nothing");
-  }
-  if (!res.ok)
-    throw new Error(`Mailpit answered ${res.status}; its relay setting could not be confirmed`);
-  let body: unknown;
-  try {
-    body = await res.json();
-  } catch {
-    throw new Error("Mailpit's settings could not be read");
-  }
-  const relay = (body as { MessageRelay?: { Enabled?: unknown } } | null)?.MessageRelay;
-  if (relay?.Enabled !== false)
-    throw new Error("Mailpit relay is enabled or unknown: emails could leave this machine");
-}
-
 /** Local Mailpit through its HTTP send API (`POST /api/v1/send`). */
 export class MailpitTransport implements EmailTransport {
   readonly name = "mailpit";
@@ -132,8 +96,6 @@ export class MailpitTransport implements EmailTransport {
     const sender = parseSender(this.from);
     const res = await this.fetchImpl(this.endpoint, {
       method: "POST",
-      // A redirect could carry the message off this machine (CX-C1-SW-02).
-      redirect: "error",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         From: { Email: sender.email, Name: sender.name },
