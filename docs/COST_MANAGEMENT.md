@@ -159,14 +159,29 @@ gives an amount it can explain (B3-W2):
 
 - A resource billed in several currencies gets **no single estimate**; every currency is
   listed in the evidence and the limitation says why (F-506).
+- Every recommendation shows its **basis** (F-08, CX-VREM4-04, `src/lib/domain/recommendation-basis.ts`):
+  - for CloudLedger cost rules, the Microsoft Learn page it rests on, the date that page was
+    verified and where CloudLedger's rule differs from it;
+  - for governance items, that they are the organization's own policy, not a Microsoft
+    requirement;
+  - for Azure Advisor items, that the content is Advisor's;
+  - for operational notices, that no Microsoft recommendation applies.
 - Azure Advisor cost recommendations keep Advisor's own estimate. When Advisor and a
   CloudLedger rule describe the same concern, the merged item keeps both actions (labelled by
   source), takes the larger same-currency estimate and records its source
   (`evidence.savingsSource`) with that source's limitations first (F-170).
-- Savings totals (recommendations page, executive and optimization reports) add **one
-  estimate per resource and currency** — the largest — because alternatives for the same
-  resource cannot both be realized; the number of overlapping estimates left out is shown
-  (F-06). Currencies are never combined.
+- Savings totals (recommendations page, executive and optimization reports) never add
+  estimates that may overlap (F-06, CX-VREM3-02):
+  - for one resource, the largest estimate counts, because alternatives for the same resource
+    cannot both be realized;
+  - a subscription-wide estimate (for example a reservation) may cover the same usage as the
+    resource estimates under it, so the larger of the two — the subscription estimate or the
+    sum below it — counts; a client-wide estimate is weighed against its subscriptions the
+    same way.
+
+  The total is therefore conservative. The number of estimates left out is shown, and
+  currencies are never combined.
+
 - CPU-based rules count **distinct, day-aligned** daily buckets (F-510) and are retired only
   for a resource with at least seven such days of CPU history; missing or partial metrics keep
   an open item open (F-153).

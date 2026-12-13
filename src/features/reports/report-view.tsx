@@ -229,7 +229,7 @@ function byKey(rows: readonly CostRow[], currency: string, n = 10) {
     .map((r) => ({ key: r.key, label: r.label ?? r.key, value: r.amount }));
 }
 
-/** Savings per currency, overlapping estimates for one resource counted once (F-06). */
+/** Savings per currency, overlapping estimates counted once (F-06, CX-VREM3-02). */
 function savingsTotals(recs: readonly Recommendation[]): CurrencyTotals {
   return savingsSummary(recs).totals;
 }

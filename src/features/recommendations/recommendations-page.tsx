@@ -69,6 +69,7 @@ import { ACTIVE_RECOMMENDATION_STATUSES } from "@/features/shared/insights";
 import { useScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { overlapNote, recommendationOrigin, savingsSummary } from "@/lib/domain/recommendations";
+import { RecommendationBasisSection } from "@/features/recommendations/recommendation-basis";
 
 const PRIORITY_RANK: Record<Priority, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 
@@ -414,6 +415,7 @@ function RecommendationSheet({
                   Source: {recommendationOrigin(x, { demo: organization.isDemo })}
                 </p>
               </section>
+              <RecommendationBasisSection rec={x} />
               {Object.keys(x.evidence).length > 0 && (
                 <section>
                   <h3 className="text-sm font-semibold">Evidence</h3>

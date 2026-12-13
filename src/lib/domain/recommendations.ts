@@ -774,11 +774,15 @@ export function staleRecommendationIds(
 }
 
 /**
- * Estimated monthly savings per currency for a set of recommendations, counting overlapping
- * estimates once (F-06): open items on the same scope (resource, else subscription, else
- * client) are alternatives — deallocating and resizing the same VM cannot both be saved — so
- * only the largest estimate per scope and currency is added. `overlapping` counts the
- * estimates left out; currencies are never combined.
+ * Estimated monthly savings per currency for a set of recommendations, never adding estimates
+ * that may overlap (F-06, CX-VREM3-02). Estimates form a tree per client and currency: client →
+ * subscription → resource. Open items on the same resource are alternatives (deallocating and
+ * resizing one VM cannot both be saved), so the largest counts. An estimate for a whole
+ * subscription (for example a reservation) may cover the same usage as the resource estimates
+ * under it, so the larger of the two — the subscription estimate or the sum below it — counts;
+ * a client-level estimate is weighed the same way against its subscriptions. The result is a
+ * conservative total: alternatives are never summed. `overlapping` counts the estimates left
+ * out; currencies are never combined.
  */
 export function savingsSummary(
   recs: readonly Pick<
@@ -786,25 +790,57 @@ export function savingsSummary(
     "estimatedMonthlySavings" | "savingsCurrency" | "resourceId" | "subscriptionId" | "clientId"
   >[],
 ): { totals: Record<string, number>; overlapping: number } {
-  const best = new Map<string, { currency: string; amount: number }>();
+  interface Scope {
+    own: number | null;
+    children: Map<string, Scope>;
+  }
+  const scope = (): Scope => ({ own: null, children: new Map() });
+  const roots = new Map<string, { currency: string; root: Scope }>();
   let estimates = 0;
   for (const r of recs) {
     if (r.estimatedMonthlySavings == null || !r.savingsCurrency) continue;
     estimates++;
-    const key = `${r.resourceId ?? r.subscriptionId ?? r.clientId}|${r.savingsCurrency}`;
-    const prev = best.get(key);
-    if (!prev || r.estimatedMonthlySavings > prev.amount)
-      best.set(key, { currency: r.savingsCurrency, amount: r.estimatedMonthlySavings });
+    const rootKey = `${r.clientId}|${r.savingsCurrency}`;
+    let entry = roots.get(rootKey);
+    if (!entry) roots.set(rootKey, (entry = { currency: r.savingsCurrency, root: scope() }));
+    let node = entry.root;
+    const path = [
+      r.subscriptionId ? `s:${r.subscriptionId}` : null,
+      r.resourceId ? `r:${r.resourceId}` : null,
+    ];
+    for (const key of path) {
+      if (!key) continue;
+      let child = node.children.get(key);
+      if (!child) node.children.set(key, (child = scope()));
+      node = child;
+    }
+    node.own = Math.max(node.own ?? r.estimatedMonthlySavings, r.estimatedMonthlySavings);
   }
+  // The counted amount of a scope and how many estimates it counts.
+  const value = (s: Scope): { amount: number; counted: number } => {
+    let amount = 0;
+    let counted = 0;
+    for (const c of s.children.values()) {
+      const v = value(c);
+      amount += v.amount;
+      counted += v.counted;
+    }
+    if (s.own != null && (counted === 0 || s.own >= amount)) return { amount: s.own, counted: 1 };
+    return { amount, counted };
+  };
   const totals: Record<string, number> = {};
-  for (const { currency, amount } of best.values())
-    totals[currency] = round2((totals[currency] ?? 0) + amount);
-  return { totals, overlapping: estimates - best.size };
+  let counted = 0;
+  for (const { currency, root } of roots.values()) {
+    const v = value(root);
+    totals[currency] = round2((totals[currency] ?? 0) + v.amount);
+    counted += v.counted;
+  }
+  return { totals, overlapping: estimates - counted };
 }
 
 /** The sentence shown with savings totals that left overlapping estimates out. */
 export function overlapNote(overlapping: number): string | null {
   return overlapping > 0
-    ? `${overlapping} overlapping estimate${overlapping === 1 ? "" : "s"} for the same resource ${overlapping === 1 ? "is" : "are"} not added (the largest per resource counts).`
+    ? `${overlapping} overlapping estimate${overlapping === 1 ? "" : "s"} ${overlapping === 1 ? "is" : "are"} not added: alternatives for the same resource, or a subscription-wide estimate and the resource estimates it may cover, count once (the larger).`
     : null;
 }
