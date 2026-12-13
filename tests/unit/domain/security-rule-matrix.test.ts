@@ -516,6 +516,102 @@ const MATRIX: Record<string, Case[]> = {
       "unknown",
     ],
     [
+      "an allow from an unreadable source is unknown, never pass (CX-VREM-R2-01b)",
+      nsg([
+        nsgRule("odd", 100, "Allow", {
+          sourceAddressPrefix: "not a prefix!",
+          destinationPortRange: "22",
+        }),
+      ]),
+      "unknown",
+    ],
+    [
+      "an allow from a malformed IPv4 block is unknown",
+      nsg([
+        nsgRule("odd", 100, "Allow", {
+          sourceAddressPrefix: "10.0.0.0/33",
+          destinationPortRange: "22",
+        }),
+      ]),
+      "unknown",
+    ],
+    [
+      "an allow from an unreadable source among others is unknown",
+      nsg([
+        nsgRule("odd", 100, "Allow", {
+          sourceAddressPrefix: undefined,
+          sourceAddressPrefixes: ["10.0.0.0/8", "???"],
+          destinationPortRange: "22",
+        }),
+      ]),
+      "unknown",
+    ],
+    [
+      "an allow from a service tag other than Internet keeps the documented scope (pass)",
+      nsg([
+        nsgRule("vnet", 100, "Allow", {
+          sourceAddressPrefix: "VirtualNetwork",
+          destinationPortRange: "22",
+        }),
+      ]),
+      "pass",
+    ],
+    [
+      "an allow from a narrow public range keeps the documented scope (pass; C4 review item)",
+      nsg([
+        nsgRule("narrow", 100, "Allow", {
+          sourceAddressPrefix: "203.0.113.0/24",
+          destinationPortRange: "22",
+        }),
+      ]),
+      "pass",
+    ],
+    [
+      "an internet-wide allow with an unreadable destination is unknown, not fail (CX-VREM-R2-01c)",
+      nsg([
+        nsgRule("wide", 100, "Allow", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "22",
+          destinationAddressPrefix: undefined,
+        }),
+      ]),
+      "unknown",
+    ],
+    [
+      "an internet-wide allow with malformed source ports is unknown",
+      nsg([
+        nsgRule("wide", 100, "Allow", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "22",
+          sourcePortRange: "x-y",
+        }),
+      ]),
+      "unknown",
+    ],
+    [
+      "an internet-wide allow to an application security group fails",
+      nsg([
+        nsgRule("wide", 100, "Allow", {
+          sourceAddressPrefix: "*",
+          destinationPortRange: "22",
+          destinationAddressPrefix: undefined,
+          destinationApplicationSecurityGroups: [{ id: "asg" }],
+        }),
+      ]),
+      "fail",
+    ],
+    [
+      "an unreadable deny before an internet-wide allow is unknown",
+      nsg([
+        nsgRule("odd-deny", 100, "Deny", {
+          sourceAddressPrefix: "???",
+          destinationPortRange: "22",
+        }),
+        nsgRule("wide", 200, "Allow", { sourceAddressPrefix: "*", destinationPortRange: "22" }),
+      ]),
+      "unknown",
+    ],
+    [
       "a narrow deny without a later allow passes",
       nsg([
         nsgRule("deny-one-host", 100, "Deny", {
@@ -744,6 +840,21 @@ const MATRIX: Record<string, Case[]> = {
       "no readable destination and an unreadable flag (CX-VREM-R-02)",
       diag(T.vault, [setting([{ category: "AuditEvent", enabled: null }], null)]),
       "unknown",
+    ],
+    [
+      "an enabled entry with neither category nor group (CX-VREM-R2-02)",
+      diag(T.vault, [setting([{ enabled: true }])]),
+      "unknown",
+    ],
+    [
+      "an enabled entry without category next to a wanted one that is enabled",
+      diag(T.vault, [setting([{ enabled: true }, { category: "AuditEvent", enabled: true }])]),
+      "pass",
+    ],
+    [
+      "a disabled entry without category does not block a definite fail",
+      diag(T.vault, [setting([{ enabled: false }, { category: "AuditEvent", enabled: false }])]),
+      "fail",
     ],
     [
       "logs not returned (CX-VREM-R-02)",

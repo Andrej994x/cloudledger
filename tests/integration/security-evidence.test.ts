@@ -266,4 +266,42 @@ describe("B4: security evidence through the worker", () => {
       expect(await diagnosticFindings()).toEqual(["open"]);
     }
   });
+
+  it("treats an enabled log entry with neither category nor group as unknown, and a setting without a destination or logs likewise (CX-VREM-R2-02, CX-VREM-R-02)", async () => {
+    const c = await connection();
+    const kv = vault("kv4");
+    c.reader.graph = [kv];
+    const diagnostics = (properties: Record<string, unknown>) =>
+      c.reader.config.set(
+        `${kv.id}/providers/Microsoft.Insights/diagnosticSettings`.toLowerCase(),
+        [{ name: "to-law", properties }],
+      );
+    const workspaceId =
+      "/subscriptions/x/resourceGroups/y/providers/Microsoft.OperationalInsights/workspaces/law";
+    const diagnosticFindings = async () =>
+      (await c.findings())
+        .filter((f) => f.rule_id === "monitoring.no_diagnostics")
+        .map((f) => f.status);
+
+    // First sync with an enabled entry of unknown category: no finding.
+    diagnostics({ workspaceId, logs: [{ enabled: true }] });
+    await c.sync();
+    expect(await diagnosticFindings()).toEqual([]);
+
+    // A complete non-compliant setting opens the finding.
+    diagnostics({ workspaceId, logs: [{ category: "AuditEvent", enabled: false }] });
+    await c.sync();
+    expect(await diagnosticFindings()).toEqual(["open"]);
+
+    // Unreadable entry, missing destination or missing logs: neither resolved nor duplicated.
+    for (const properties of [
+      { workspaceId, logs: [{ enabled: true }] },
+      { logs: [{ category: "AuditEvent", enabled: true }] },
+      { workspaceId },
+    ]) {
+      diagnostics(properties);
+      await c.sync();
+      expect(await diagnosticFindings()).toEqual(["open"]);
+    }
+  });
 });

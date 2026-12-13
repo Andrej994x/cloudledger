@@ -166,15 +166,23 @@ interface NsgRule {
   destination: Record<Family, Cover>;
   /** Whether the rule matches every source port. */
   allSourcePorts: boolean;
+  /**
+   * Whether the destination and source-port fields were returned and every value has a
+   * documented form (CX-VREM-R2-01c). An allow from the whole internet with unreadable fields
+   * is unknown, never a definite fail or pass.
+   */
+  complete: boolean;
 }
 
 /**
  * Azure matches the five-tuple (source, source port, destination, destination port,
  * protocol) and stops at the first rule that matches the traffic (Microsoft, NSG overview).
  * Coverage is judged per address family (CX-VREM-R-01): `all` of the family, `some` of it,
- * `none`, or `maybe` all of it where Microsoft does not document it (the Internet service tag
- * for IPv6). Other service tags, application security groups and specific prefixes are
- * `some`. Only `all` proves that a deny blocks a later allow or that an allow exposes a port.
+ * `none`, or `maybe` all of it where it cannot be established: the Internet service tag for
+ * IPv6 (not documented), and any value that is not one of the documented forms (Any or *, an
+ * IP address or CIDR block, a service tag name; CX-VREM-R2-01b). Other service tags,
+ * application security groups and specific prefixes are `some`. Only `all` proves that a deny
+ * blocks a later allow or that an allow exposes a port; `maybe` never gives pass or fail.
  */
 type Family = "IPv4" | "IPv6";
 type Cover = "all" | "maybe" | "some" | "none";
@@ -191,9 +199,36 @@ function prefixCover(value: string, family: Family, role: "source" | "destinatio
   // internet" (service tags overview); its IPv6 coverage is not documented.
   if (v === "internet")
     return role === "destination" ? "some" : family === "IPv4" ? "all" : "maybe";
-  if (v.includes(":")) return family === "IPv6" ? "some" : "none";
-  if (/^\d/.test(v)) return family === "IPv4" ? "some" : "none";
-  return "some";
+  if (isIpv6Prefix(v)) return family === "IPv6" ? "some" : "none";
+  if (isIpv4Prefix(v)) return family === "IPv4" ? "some" : "none";
+  // Service tag names (VirtualNetwork, AzureLoadBalancer, Storage.WestEurope, ...).
+  if (SERVICE_TAG.test(v)) return "some";
+  return "maybe"; // not a documented form: unreadable
+}
+
+const SERVICE_TAG = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/;
+
+/** An IPv4 address or CIDR block. */
+function isIpv4Prefix(v: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/.exec(v);
+  return (
+    !!m &&
+    m.slice(1, 5).every((o) => Number(o) <= 255) &&
+    (m[5] === undefined || Number(m[5]) <= 32)
+  );
+}
+
+/** An IPv6 address or CIDR block (shape only). */
+function isIpv6Prefix(v: string): boolean {
+  const m = /^([0-9a-f:.]+)(?:\/(\d{1,3}))?$/.exec(v);
+  return !!m && m[1]!.includes(":") && (m[2] === undefined || Number(m[2]) <= 128);
+}
+
+/** Whether every value of a returned list has a documented form. */
+function readableList(values: readonly string[] | null, asgs: unknown): boolean {
+  if (values === null) return false;
+  if (values.length === 0) return Array.isArray(asgs) && asgs.length > 0;
+  return values.every((v) => prefixCover(v, "IPv4", "destination") !== "maybe");
 }
 
 /** The widest coverage of a list of prefixes (plus application security groups) per family. */
@@ -261,6 +296,7 @@ function nsgRule(raw: unknown): NsgRule | null {
     field("destinationAddressPrefixes"),
   );
   const sourcePorts = stringList(field("sourcePortRange"), field("sourcePortRanges"));
+  const destinationAsgs = field("destinationApplicationSecurityGroups");
   const name = getPath(raw, "name");
   return {
     name: typeof name === "string" ? name : "(unnamed)",
@@ -271,9 +307,14 @@ function nsgRule(raw: unknown): NsgRule | null {
     sources: sources as string[],
     ports: ports as string[],
     source: cover(sources as string[], asgs, "source"),
-    destination: cover(destinations, field("destinationApplicationSecurityGroups"), "destination"),
+    destination: cover(destinations, destinationAsgs, "destination"),
     // Missing or malformed source ports may match only some of them.
     allSourcePorts: (sourcePorts ?? []).some((x) => ANY_SOURCE_PORT.has(x.trim())),
+    complete:
+      readableList(destinations, destinationAsgs) &&
+      sourcePorts !== null &&
+      sourcePorts.length > 0 &&
+      sourcePorts.every((x) => PORT_RANGE.test(x.trim())),
   };
 }
 
@@ -300,7 +341,8 @@ function diagnosticsOutcome(r: Resource): RuleOutcome {
   const settings = p(r, "_cloudledger.diagnosticSettings");
   if (!Array.isArray(settings)) return unknownFor(r, "_cloudledger.diagnosticSettings", settings);
   let unrecognizedGroup: string | null = null;
-  // A relevant log entry whose `enabled` flag is not a boolean (CX-VREM4-03).
+  // A relevant log entry whose `enabled` flag is not a boolean (CX-VREM4-03), or an enabled
+  // entry whose category and category group are both unreadable (CX-VREM-R2-02).
   let unreadableFlag: unknown = undefined;
   // A setting whose destination or log list could not be read (CX-VREM-R-02).
   let incomplete: unknown = undefined;
@@ -325,6 +367,11 @@ function diagnosticsOutcome(r: Resource): RuleOutcome {
         continue;
       }
       if (!enabled) continue;
+      // Enabled, but what it collects is not known: it may be the wanted category or allLogs.
+      if (typeof category !== "string" && typeof group !== "string") {
+        if (unreadableFlag === undefined) unreadableFlag = l ?? null;
+        continue;
+      }
       if (
         typeof category === "string" &&
         wanted.some((w) => w.toLowerCase() === category.toLowerCase())
@@ -944,7 +991,7 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     sources: [SRC.nsgOverview, SRC.nsgRest],
     verifiedOn: VERIFIED,
     evidence:
-      "securityRules (access, direction, priority, protocol, sourceAddressPrefix(es), sourcePortRange(s), destinationAddressPrefix(es), destinationPortRange(s)). Rules are processed by priority and processing stops at the first rule that matches the traffic's five-tuple (Microsoft). Each address family is judged separately (CX-VREM-R-01): * and Any cover IPv4 and IPv6, 0.0.0.0/0 only IPv4, ::/0 only IPv6, and the Internet service tag IPv4 (its IPv6 coverage is not documented, so for IPv6 it neither proves exposure nor blocks: unknown). An allow from the whole internet of a family fails. A deny before it blocks it only when it covers that family's whole internet, every destination and every source port; a deny from the whole internet that names destinations or source ports gives unknown. A deny from narrower sources leaves the rest of the internet to later rules (several narrower denies that together cover the internet are still reported, never passed). Malformed or missing rule fields are unknown. This is the configuration of this group only: the other group on the subnet or NIC and routing also decide reachability.",
+      "securityRules (access, direction, priority, protocol, sourceAddressPrefix(es), sourcePortRange(s), destinationAddressPrefix(es), destinationPortRange(s)). Rules are processed by priority and processing stops at the first rule that matches the traffic's five-tuple (Microsoft). Each address family is judged separately (CX-VREM-R-01): * and Any cover IPv4 and IPv6, 0.0.0.0/0 only IPv4, ::/0 only IPv6, and the Internet service tag IPv4 (its IPv6 coverage is not documented, so for IPv6 it neither proves exposure nor blocks: unknown). A source or destination value that is not a documented form (Any/*, an IP address or CIDR block, a service tag name) gives unknown (CX-VREM-R2-01b). An allow from the whole internet of a family fails when its destination and source-port fields were read; with unreadable fields it is unknown (CX-VREM-R2-01c). Sources narrower than the whole internet are not flagged (documented scope, CBD-17d; broader public-source evaluation is a C4 review item). A deny before it blocks it only when it covers that family's whole internet, every destination and every source port; a deny from the whole internet that names destinations or source ports gives unknown. A deny from narrower sources leaves the rest of the internet to later rules (several narrower denies that together cover the internet are still reported, never passed: known limitation CX-VREM-R2-01d). Malformed or missing rule fields are unknown. This is the configuration of this group only: the other group on the subnet or NIC and routing also decide reachability.",
     applicability: "Every network security group. The default rules never allow internet traffic.",
     exceptions:
       "Non-default management ports; sources narrower than the whole internet are not flagged.",
@@ -979,9 +1026,10 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
               continue;
             }
             if (src === "maybe") {
-              // An allow whose coverage of this family is undocumented proves no exposure.
+              // An allow whose coverage of this family cannot be established (undocumented or
+              // unreadable source) proves neither exposure nor its absence.
               undetermined.push(
-                `${service} (${port}, ${family}) via ${rule.name} (priority ${rule.priority}): whether source ${rule.sources.join(", ")} includes ${family} addresses is not documented`,
+                `${service} (${port}, ${family}) via ${rule.name} (priority ${rule.priority}): whether source ${rule.sources.join(", ")} includes the whole ${family} internet cannot be established`,
               );
               break;
             }
@@ -994,6 +1042,8 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
               undetermined.push(
                 `${allow}, after ${partialDeny.name} (priority ${partialDeny.priority}), which denies only part of that traffic`,
               );
+            else if (!rule.complete)
+              undetermined.push(`${allow}: its destination or source ports could not be read`);
             else exposed.push(allow);
             break;
           }
@@ -1006,7 +1056,7 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
           evidence: {
             undetermined,
             reason:
-              "An earlier deny rule matches only part of the traffic; whether it blocks the later allow is not established.",
+              "An earlier deny matches only part of the traffic, or a rule's source, destination or source ports could not be read; whether the port is reachable from the whole internet is not established.",
           },
         };
       return { result: "pass", evidence: { inboundRules: inbound.length } };
@@ -1025,7 +1075,7 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     sources: [SRC.nicRest, SRC.vmNetwork],
     verifiedOn: VERIFIED,
     evidence:
-      "The VM's networkProfile.networkInterfaces and, for each, the inventoried NIC's ipConfigurations[].properties.publicIPAddress.id. Fails on any association, from the NIC side or from an inventoried public IP address whose properties.ipConfiguration.id points at one of the VM's NICs. Passes only when every NIC is inventoried, each IP configuration is readable (recognized privateIPAllocationMethod) without an association, and no inventoried public IP address points back at the NICs (F-101, CX-VREM-R-02): an omission in one document is not proof on its own. A NIC missing from inventory, an unreadable IP configuration or an unreadable public IP binding is unknown.",
+      "The VM's networkProfile.networkInterfaces and, for each, the inventoried NIC's ipConfigurations[].properties.publicIPAddress.id. Fails on any association, from the NIC side or from an inventoried public IP address whose properties.ipConfiguration.id points at one of the VM's NICs. Passes only when every NIC is inventoried, each IP configuration is readable (recognized privateIPAllocationMethod) without an association, and no inventoried public IP address points back at the NICs (F-101, CX-VREM-R-02). An absent publicIPAddress is read as no public IP bound: Azure omits the property when none is bound (Network Interfaces – Get, response examples), and both documents must agree (owner decision CBD-17d on CX-VREM-R2-03). Azure returns no separate completeness marker, so none is required. A NIC missing from inventory, an unreadable IP configuration or an unreadable public IP binding is unknown.",
     applicability: "Every virtual machine.",
     exceptions: "Intentionally internet-facing VMs protected by network security groups.",
     severityRationale:
@@ -1233,7 +1283,7 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     ],
     verifiedOn: VERIFIED,
     evidence:
-      "Key Vault / NSG: the resource's diagnostic settings (GET {resource}/providers/Microsoft.Insights/diagnosticSettings, collected per resource): an enabled log category of the type (AuditEvent; NetworkSecurityGroupEvent or NetworkSecurityGroupRuleCounter) or allLogs with a destination passes. Fails only when every setting has a destination resource ID and a log list and none enables such a category; a setting without a readable destination or log list (CX-VREM-R-02), another category group, or a relevant entry whose enabled flag is not a boolean (CX-VREM4-03) is unknown. SQL: auditingSettings/default state Enabled passes, Disabled fails. Uncollected evidence is unknown.",
+      "Key Vault / NSG: the resource's diagnostic settings (GET {resource}/providers/Microsoft.Insights/diagnosticSettings, collected per resource): an enabled log category of the type (AuditEvent; NetworkSecurityGroupEvent or NetworkSecurityGroupRuleCounter) or allLogs with a destination passes. Fails only when every setting has a destination resource ID and a log list and none enables such a category; a setting without a readable destination or log list (CX-VREM-R-02), another category group, or a relevant entry whose enabled flag is not a boolean (CX-VREM4-03), or an enabled entry with neither a category nor a category group (CX-VREM-R2-02) is unknown. SQL: auditingSettings/default state Enabled passes, Disabled fails. Uncollected evidence is unknown.",
     applicability:
       "Key vaults, network security groups and SQL logical servers (server-level auditing covers all databases).",
     exceptions:

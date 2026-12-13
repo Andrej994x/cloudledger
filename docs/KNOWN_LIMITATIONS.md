@@ -57,6 +57,19 @@ do yet, so nothing is mistaken for a feature.
 - Resource relationships are derived from configuration (verified) and naming/placement
   (inferred, labelled); network flow data is not used.
 
+- **NSG check scope and residual cases (C1 V-REM, owner decision CBD-17d).**
+  `nsg.management_ports_open` flags only allows from the whole internet of an address family
+  (`*`, Any, `0.0.0.0/0`, `::/0`, the Internet tag for IPv4). An allow from a narrower public
+  range or another service tag is not flagged; broader public-source evaluation is a C4 review
+  item (CX-VREM-R2-01a). Several narrower denies that together cover the whole internet are
+  not combined, so a later internet-wide allow is still reported (a conservative false fail;
+  CX-VREM-R2-01d). Each group is judged alone: the other group on the subnet or NIC and
+  routing also decide reachability.
+- **Association omission semantics (CBD-17d).** Azure omits `publicIPAddress` on a NIC IP
+  configuration, and `ipConfiguration`/`natGateway` on a public IP address, when nothing is
+  bound. CloudLedger reads these omissions as "not bound" only when the documents were
+  returned and agree; Azure offers no separate completeness marker.
+
 ## FinOps
 
 - **No currency conversion.** Multi-currency estates show one total per currency.
@@ -147,5 +160,10 @@ do yet, so nothing is mistaken for a feature.
   not prove conformance; keyboard-only and screen-reader passes are manual
   ([MANUAL_TESTING.md](./MANUAL_TESTING.md#8-accessibility)).
 - No load or performance test suite.
+- **E2E build check is a pattern scan (CX-VREM-R2-04).** Playwright's global setup refuses a
+  non-disposable stack, `E2E_BASE_URL` and reused servers, and requires every
+  `supabaseUrl:"…"` inlined in `.next` to be the test stack's. The scan reads only that
+  serialization in `.js` files and tolerates unreadable directories, so it is not a complete
+  proof of the build's target; the database label and API pairing checks still apply.
 - Visual QA was done at 1440, 1280, 768 and 390 px in Chromium; other browsers were not
   systematically tested.

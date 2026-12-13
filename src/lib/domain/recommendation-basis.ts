@@ -54,7 +54,7 @@ const RULES: Record<string, RecommendationBasis> = {
     ],
     verifiedOn: VERIFIED,
     differences:
-      "Microsoft's guidance concerns static addresses. CloudLedger also lists dynamic addresses, which may not be billed while unassociated; its estimate is only what was actually billed to the address. CloudLedger calls an address unassociated only when neither the address nor any inventoried network interface records an association.",
+      "Microsoft's guidance concerns static addresses. CloudLedger also lists dynamic addresses, which may not be billed while unassociated; its estimate is only what was actually billed to the address. CloudLedger calls an address unassociated only when Azure returned its own property set without an association (Azure omits ipConfiguration and natGateway when none exists) and no inventoried network interface lists it.",
   },
   "cost.stopped_not_deallocated": {
     kind: "microsoft_guidance",

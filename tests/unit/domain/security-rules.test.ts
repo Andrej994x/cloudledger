@@ -111,6 +111,8 @@ describe("rule evaluation", () => {
         priority: 300,
         protocol: "Tcp",
         sourceAddressPrefix: "*",
+        sourcePortRange: "*",
+        destinationAddressPrefix: "*",
         destinationPortRange: "3389",
       },
     };
@@ -122,6 +124,8 @@ describe("rule evaluation", () => {
         priority: 310,
         protocol: "*",
         sourceAddressPrefix: "Internet",
+        sourcePortRange: "*",
+        destinationAddressPrefix: "*",
         destinationPortRange: "20-25",
       },
     };
@@ -150,6 +154,17 @@ describe("rule evaluation", () => {
     expect(outcome("nsg.management_ports_open", nsg([rdp]))).toBe("fail");
     expect(outcome("nsg.management_ports_open", nsg([range]))).toBe("fail");
     expect(outcome("nsg.management_ports_open", nsg([internal, deny]))).toBe("pass");
+    // Azure returns sourcePortRange and destinationAddressPrefix; without them an allow from
+    // the whole internet is unknown, not a definite fail (CX-VREM-R2-01c).
+    const incomplete = {
+      ...rdp,
+      properties: {
+        ...rdp.properties,
+        sourcePortRange: undefined,
+        destinationAddressPrefix: undefined,
+      },
+    };
+    expect(outcome("nsg.management_ports_open", nsg([incomplete]))).toBe("unknown");
   });
 
   it("derives VM public exposure from the NIC's IP configurations", () => {
