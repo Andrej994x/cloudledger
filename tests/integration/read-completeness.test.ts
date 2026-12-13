@@ -438,6 +438,128 @@ describe("B2-W1: provider read completeness", () => {
       expect(data![0]!.evidence).toHaveProperty("notReturnedSince");
     });
 
+    // CX-R2-04: one Advisor recommendation is one item, whether or not its resource was returned.
+    describe("Advisor identity (CX-R2-04)", () => {
+      const recs = async (c: Awaited<ReturnType<typeof connection>>) =>
+        (
+          await c.db
+            .from("recommendations")
+            .select("id, status, evidence, external_id, dedupe_key, resource_id, provider_status")
+            .eq("client_id", c.clientId)
+            .contains("sources", ["advisor"])
+            .order("external_id")
+        ).data!;
+      const closed = (d: ArmResource, n: string, status = "Completed") => {
+        const a = advice(d, n);
+        return { ...a, properties: { ...a.properties, recommendationStatus: status } };
+      };
+
+      it("keeps one item while its resource is not returned, returned active, then closed", async () => {
+        const c = await connection();
+        c.reader.graph = [vm("a"), vm("b")];
+        c.reader.advisor = [advice(vm("b"), "kb")];
+        await c.sync();
+        const [first] = await recs(c);
+        expect(first!.resource_id).not.toBeNull();
+
+        // Resource Graph omits the VM (ARM still lists it); Advisor still returns the item.
+        c.reader.graph = [vm("a")];
+        c.reader.arm.set("rg-app", [vm("a"), vm("b")]);
+        await c.sync();
+        expect((await c.resource(vm("b"))).missing_since).not.toBeNull();
+        const during = await recs(c);
+        expect(during).toHaveLength(1);
+        expect(during[0]).toMatchObject({
+          id: first!.id,
+          dedupe_key: first!.dedupe_key,
+          resource_id: first!.resource_id,
+          status: "open",
+        });
+        expect(during[0]!.evidence).not.toHaveProperty("notReturnedSince");
+
+        // Advisor reports it Completed while the VM is still not returned: the same item closes.
+        c.reader.advisor = [closed(vm("b"), "kb")];
+        await c.sync();
+        const after = await recs(c);
+        expect(after).toHaveLength(1);
+        expect(after[0]).toMatchObject({
+          id: first!.id,
+          status: "completed",
+          provider_status: "Completed",
+        });
+      });
+
+      it("a resource never inventoried keeps its own identity, and its later inventory does not duplicate it", async () => {
+        const c = await connection();
+        c.reader.graph = [vm("a")];
+        c.reader.advisor = [advice(vm("x"), "kx"), advice(vm("y"), "ky")];
+        await c.sync();
+        const before = await recs(c);
+        // Two resources, two items: not merged into one subscription-wide item.
+        expect(before).toHaveLength(2);
+        expect(before.map((r) => r.dedupe_key)).toEqual([
+          expect.stringContaining("/virtualmachines/x"),
+          expect.stringContaining("/virtualmachines/y"),
+        ]);
+        c.reader.graph = [vm("a"), vm("x"), vm("y")];
+        await c.sync();
+        const after = await recs(c);
+        expect(after.map((r) => r.id)).toEqual(before.map((r) => r.id));
+        expect(after.map((r) => r.dedupe_key)).toEqual(before.map((r) => r.dedupe_key));
+        expect(after.every((r) => r.resource_id !== null)).toBe(true);
+      });
+
+      it("adopts an item stored under the earlier subscription identity, keeping its history", async () => {
+        const c = await connection();
+        c.reader.graph = [vm("a")];
+        c.reader.advisor = [advice(vm("x"), "kx")];
+        await c.sync();
+        const [created] = await recs(c);
+        // As R2 stored it: keyed by the subscription because vm x was not inventoried.
+        const legacyKey = created!.dedupe_key.replace(/:.*$/, `:${currentSubscription()}`);
+        await c.db
+          .from("recommendations")
+          .update({ dedupe_key: legacyKey, status: "acknowledged" })
+          .eq("id", created!.id);
+        const historyBefore = (
+          await c.db
+            .from("recommendation_history")
+            .select("id")
+            .eq("recommendation_id", created!.id)
+        ).data!.length;
+        await c.sync();
+        const after = await recs(c);
+        expect(after).toHaveLength(1);
+        expect(after[0]).toMatchObject({
+          id: created!.id,
+          dedupe_key: created!.dedupe_key,
+          status: "acknowledged",
+        });
+        const historyAfter = (
+          await c.db
+            .from("recommendation_history")
+            .select("id, event_type")
+            .eq("recommendation_id", created!.id)
+        ).data!;
+        expect(historyAfter).toHaveLength(historyBefore);
+      });
+
+      it("a recommendation on the subscription itself keeps its subscription identity", async () => {
+        const c = await connection();
+        c.reader.graph = [vm("a")];
+        const onSub = advice(vm("a"), "ks");
+        onSub.id = `/subscriptions/${currentSubscription()}/providers/Microsoft.Advisor/recommendations/ks`;
+        onSub.properties.resourceMetadata = {
+          resourceId: `/subscriptions/${currentSubscription()}`,
+        };
+        c.reader.advisor = [onSub];
+        await c.sync();
+        const [r] = await recs(c);
+        expect(r!.dedupe_key).toMatch(new RegExp(`:${currentSubscription()}$`));
+        expect(r!.resource_id).toBeNull();
+      });
+    });
+
     it("stamps health only from a signal and never resolves events by absence", async () => {
       const c = await connection();
       const storage: ArmResource = {

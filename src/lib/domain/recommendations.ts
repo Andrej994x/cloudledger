@@ -700,7 +700,13 @@ export function dedupeRecommendations(
 ): RecommendationDraft[] {
   const groups = new Map<string, RecommendationDraft[]>();
   for (const d of drafts) {
-    const key = `${d.concern}|${d.resourceId ?? d.subscriptionId ?? d.clientId}`;
+    // An Advisor recommendation on a resource CloudLedger does not hold has no resource id; its
+    // key (concern and Advisor's resource) keeps it apart from other such resources (CX-R2-04).
+    const key = d.resourceId
+      ? `${d.concern}|${d.resourceId}`
+      : d.sources.includes("advisor")
+        ? `key|${d.dedupeKey}`
+        : `${d.concern}|${d.subscriptionId ?? d.clientId}`;
     const list = groups.get(key);
     if (list) list.push(d);
     else groups.set(key, [d]);

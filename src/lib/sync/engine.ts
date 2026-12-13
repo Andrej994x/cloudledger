@@ -2536,7 +2536,10 @@ class SyncRun {
     let advisorOk = false;
     let advisorError: unknown = null;
     let advisorReason: IncompleteReason | undefined;
-    const advisorInactiveKeys = new Map<string, AdvisorStatus>();
+    const advisorInactiveKeys = new Map<
+      string,
+      { status: AdvisorStatus; externalId: string; ruleId: string }
+    >();
     if (this.subscriptions.length === 0) {
       // C1-14: no subscription in scope: Advisor is not asked, and nothing is retired or marked.
       advisorOk = true;
@@ -2552,8 +2555,13 @@ class SyncRun {
         this.stats.advisor_rows = graph.rows.length;
         this.stats.advisor_inactive = 0;
         this.stats.advisor_outside_subscriptions = 0;
+        // CX-R2-04: resources kept but not returned in this run still identify their Advisor
+        // items, so an item's identity does not depend on whether Resource Graph returned it.
         const resourceByKey = new Map(
-          this.resources.map((r) => [this.provider.resourceKey(r.externalId), r]),
+          [...this.resources, ...this.notReturned].map((r) => [
+            this.provider.resourceKey(r.externalId),
+            r,
+          ]),
         );
         const subs = this.subByExternal();
         for (const a of graph.rows) {
@@ -2567,12 +2575,24 @@ class SyncRun {
             continue;
           }
           const concern = advisorConcern(a);
-          const dedupeKey = recommendationKey(concern, r?.externalId ?? sub.external_id);
+          // CX-R2-04: identity is the resource Advisor names (`resourceMetadata.resourceId`),
+          // whether or not CloudLedger holds it; only a recommendation on the subscription
+          // itself (or without a resource) is keyed by the subscription.
+          const belowSubscription =
+            !!a.resourceId && /\/(resourcegroups|providers)\//i.test(a.resourceId);
+          const dedupeKey = recommendationKey(
+            concern,
+            r?.externalId ?? (belowSubscription ? a.resourceId! : sub.external_id),
+          );
           // F-185: completed, postponed or dismissed in Advisor → not actionable; never created
           // or reopened from Advisor (security recommendations excepted, see advisorInactive).
           if (advisorInactive(a)) {
             this.stats.advisor_inactive++;
-            advisorInactiveKeys.set(dedupeKey, a.status!);
+            advisorInactiveKeys.set(dedupeKey, {
+              status: a.status!,
+              externalId: a.externalId,
+              ruleId: `advisor.${a.category.toLowerCase()}`.slice(0, 120),
+            });
             evaluatedRules.add(`advisor.${a.category.toLowerCase()}`.slice(0, 120));
             continue;
           }
@@ -2620,6 +2640,36 @@ class SyncRun {
           .range(from, to),
       "Loading recommendations",
     );
+    // CX-R2-04: an item stored under an earlier identity of the same Advisor recommendation
+    // (the subscription, used while its resource was not inventoried) is the same item: it is
+    // re-keyed in place, keeping its status and history, instead of being duplicated. Matched by
+    // Advisor's recommendation id, only for Advisor items of subscriptions read in this run.
+    {
+      const readSubs = new Set(this.subscriptions.map((s) => s.id));
+      const keys = new Set(existing.map((e) => e.dedupe_key));
+      const wanted = [
+        ...merged
+          .filter((d) => d.sources.includes("advisor") && d.externalId)
+          .map((d) => ({ key: d.dedupeKey, externalId: d.externalId! })),
+        ...[...advisorInactiveKeys].map(([key, v]) => ({ key, externalId: v.externalId })),
+      ];
+      const wantedKeys = new Set(wanted.map((w) => w.key));
+      for (const w of wanted) {
+        if (keys.has(w.key)) continue;
+        const earlier = existing.find(
+          (e) =>
+            e.rule_id.startsWith("advisor.") &&
+            e.external_id?.toLowerCase() === w.externalId.toLowerCase() &&
+            !!e.subscription_id &&
+            readSubs.has(e.subscription_id) &&
+            !wantedKeys.has(e.dedupe_key),
+        );
+        if (!earlier) continue;
+        keys.delete(earlier.dedupe_key);
+        earlier.dedupe_key = w.key;
+        keys.add(w.key);
+      }
+    }
     const byKey = new Map(existing.map((r) => [r.dedupe_key, r]));
     const upserts: TablesInsert<"recommendations">[] = [];
     const history: TablesInsert<"recommendation_history">[] = [];
@@ -2627,7 +2677,8 @@ class SyncRun {
       const cur = byKey.get(d.dedupeKey);
       const fields = {
         subscription_id: d.subscriptionId,
-        resource_id: d.resourceId,
+        // CX-R2-04: a recommendation whose resource is not held in this run keeps its link.
+        resource_id: d.resourceId ?? cur?.resource_id ?? null,
         rule_id: d.ruleId,
         category: d.category,
         priority: d.priority,
@@ -2708,7 +2759,7 @@ class SyncRun {
     // state so a later reactivation in Advisor reopens it.
     const providerClosed = new Set<string>();
     const mergedKeys = new Set(merged.map((d) => d.dedupeKey));
-    for (const [key, status] of advisorInactiveKeys) {
+    for (const [key, { status }] of advisorInactiveKeys) {
       const cur = byKey.get(key);
       if (!cur || mergedKeys.has(key)) continue;
       if (!["open", "acknowledged", "in_progress"].includes(cur.status)) continue;
