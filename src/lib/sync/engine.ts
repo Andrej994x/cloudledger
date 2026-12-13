@@ -1455,6 +1455,12 @@ class SyncRun {
             .eq("organization_id", this.job.organization_id)
             .eq("client_id", this.job.client_id)
             .eq("source", "service_health")
+            // CX-R1-03: only events of subscriptions read in this run; those of a subscription
+            // not read, or of another connection of the client, are not closed by absence.
+            .in(
+              "subscription_id",
+              this.subscriptions.map((s) => s.id),
+            )
             .is("resolved_at", null)
             .order("id")
             .range(from, to),
@@ -1741,8 +1747,16 @@ class SyncRun {
     // Healthy, or Azure Resource Manager confirmed the resource's deletion. NotApplicable
     // ("assessment did not happen") is not evidence of a fix.
     // Otherwise it stays as it is, marked "not returned since".
+    // CX-R1-03: only findings of subscriptions read in this run are reconciled at all. A finding
+    // of a selected subscription that was not read (Disabled, no longer listed), or without a
+    // subscription, is left exactly as it is, whatever is stored about its resource.
+    const read = new Set(this.subscriptions.map((s) => s.id));
     const active = existing.filter(
-      (f) => !seen.has(f.dedupe_key) && ["open", "acknowledged", "in_progress"].includes(f.status),
+      (f) =>
+        !seen.has(f.dedupe_key) &&
+        ["open", "acknowledged", "in_progress"].includes(f.status) &&
+        f.subscription_id != null &&
+        read.has(f.subscription_id),
     );
     let closedNote: string | undefined;
     const closedByKey = new Map<string, "Healthy">();
@@ -1762,7 +1776,6 @@ class SyncRun {
       }
     }
     const deleted = await this.confirmedDeletedIds(active.map((f) => f.resource_id));
-    const inScope = new Set(this.subscriptions.map((s) => s.id));
     let unreturned = 0;
     for (const f of active) {
       const status = closedByKey.get(f.dedupe_key);
@@ -1779,12 +1792,7 @@ class SyncRun {
             ? "The resource was deleted (confirmed by Azure Resource Manager)."
             : "Defender for Cloud reports this assessment as healthy.",
         });
-      } else if (
-        graph.complete &&
-        f.subscription_id &&
-        inScope.has(f.subscription_id) &&
-        !notReturnedSince(f.evidence)
-      ) {
+      } else if (graph.complete && !notReturnedSince(f.evidence)) {
         // Kept open: shown as not returned since this run, never as resolved.
         unreturned++;
         upserts.push({ ...f, evidence: withNotReturned(f.evidence, nowIso) as JsonValue });
@@ -2688,23 +2696,26 @@ class SyncRun {
     for (const id of stale) {
       if (providerClosed.has(id)) continue;
       const cur = existing.find((r) => r.id === id)!;
-      if (cur.resource_id && !own.has(cur.resource_id)) continue;
-      if (!cur.resource_id && cur.subscription_id && !ownSubs.has(cur.subscription_id)) continue;
-      // C1-14: rules over the whole client or subscription were evaluated on part of the scope
-      // when a selected subscription was not read; their absence proves nothing.
-      if (!cur.resource_id && this.scopeNote) continue;
       if (cur.rule_id.startsWith("advisor.")) {
         // F-12 (CX-VREM2-02, CBD-22): Advisor no longer returning a recommendation is not
         // evidence that it was resolved (Resource Graph omits what the caller may not read, and
         // a visible resource does not prove the Advisor read was authorization-complete). It
         // stays as it is, marked "not returned since"; Completed, Postponed and Dismissed
-        // states from Advisor still close it (F-185, above).
+        // states from Advisor still close it (F-185, above). CX-R1-04: this holds whether or
+        // not its resource was returned; only an item of a subscription this run did not read
+        // (or of another connection) is left untouched (CX-R1-03).
+        if (!cur.subscription_id || !ownSubs.has(cur.subscription_id)) continue;
         if (!notReturnedSince(cur.evidence)) {
           advisorUnreturned++;
           upserts.push({ ...cur, evidence: withNotReturned(cur.evidence, nowIso) as JsonValue });
         }
         continue;
       }
+      if (cur.resource_id && !own.has(cur.resource_id)) continue;
+      if (!cur.resource_id && cur.subscription_id && !ownSubs.has(cur.subscription_id)) continue;
+      // C1-14: rules over the whole client or subscription were evaluated on part of the scope
+      // when a selected subscription was not read; their absence proves nothing.
+      if (!cur.resource_id && this.scopeNote) continue;
       upserts.push({ ...cur, status: "completed", last_evaluated_at: nowIso });
       history.push({
         ...this.scope,

@@ -415,6 +415,29 @@ describe("B2-W1: provider read completeness", () => {
       expect(back.evidence).not.toHaveProperty("notReturnedSince");
     });
 
+    // CX-R1-04: an Advisor item is kept and marked "not returned since" also when its resource
+    // was not returned either (permission filtering or index lag hides both).
+    it("marks an Advisor item whose resource is not returned either", async () => {
+      const c = await connection();
+      c.reader.graph = [vm("a"), vm("b")];
+      c.reader.advisor = [advice(vm("b"), "kb")];
+      await c.sync();
+      c.reader.graph = [vm("a")];
+      c.reader.arm.set("rg-app", [vm("a"), vm("b")]);
+      c.reader.advisor = [];
+      const outcome = await c.sync();
+      expect(outcome.capabilityResults.advisor?.status).toBe("succeeded");
+      expect((await c.resource(vm("b"))).missing_since).not.toBeNull();
+      const { data } = await c.db
+        .from("recommendations")
+        .select("status, evidence")
+        .eq("client_id", c.clientId)
+        .contains("sources", ["advisor"]);
+      expect(data).toHaveLength(1);
+      expect(data![0]!.status).toBe("open");
+      expect(data![0]!.evidence).toHaveProperty("notReturnedSince");
+    });
+
     it("stamps health only from a signal and never resolves events by absence", async () => {
       const c = await connection();
       const storage: ArmResource = {

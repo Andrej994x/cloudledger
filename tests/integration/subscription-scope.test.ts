@@ -252,6 +252,82 @@ describe("C1-14: subscriptions that are not read", () => {
     );
   });
 
+  // CX-R1-03 (CBD-23): items of a subscription that was not read are never reconciled, even when
+  // another subscription is read and stored data about their resource would allow it.
+  it("mixed scope: nothing of the unread subscription resolves, closes or is marked", async () => {
+    const c = await connection();
+    const sub2 = randomUUID();
+    c.reader.extraSubscriptions = [sub2];
+    const b2 = inSub(vm("b2"), sub2);
+    const event = (sub: string, id: string) => ({
+      id: `/subscriptions/${sub}/providers/Microsoft.ResourceHealth/events/${id}`,
+      name: id,
+      subscriptionId: sub,
+      eventType: "ServiceIssue",
+      status: "Active",
+      title: `Issue ${id}`,
+      summary: "Customers may see errors.",
+      impact: [
+        { ImpactedService: "SQL Database", ImpactedRegions: [{ ImpactedRegion: "West Europe" }] },
+      ],
+      impactStart: "2026-12-07T09:00:00Z",
+      impactMitigation: null,
+      lastUpdate: "2026-12-07T09:30:00Z",
+    });
+    c.reader.graph = [vm("a"), b2];
+    c.reader.defender = [assessment(vm("a"), "d1"), assessment(b2, "d2")];
+    c.reader.advisor = [advice(vm("a"), "k1"), advice(b2, "k2")];
+    c.reader.serviceHealth = [event(c.sub, "SH-A"), event(sub2, "SH-B")];
+    await c.sync();
+    // A deletion recorded earlier for the resource in the second subscription (for example by
+    // an inventory commit of a run that then stopped before its Defender stage).
+    await c.db
+      .from("resources")
+      .update({ deleted_at: new Date().toISOString() })
+      .eq("connection_id", c.connectionId)
+      .ilike("external_id", b2.id);
+    const events = async () =>
+      (
+        await c.db
+          .from("health_events")
+          .select("external_id, resolved_at")
+          .eq("client_id", c.clientId)
+          .eq("source", "service_health")
+          .order("external_id")
+      ).data!;
+    const before = await c.snapshot();
+    const eventsBefore = await events();
+
+    c.reader.subscriptionStates.set(sub2, "Disabled");
+    c.reader.defender = [];
+    c.reader.advisor = [];
+    c.reader.serviceHealth = [];
+    await c.sync();
+
+    const after = await c.snapshot();
+    const ofSub2 = <T extends Record<string, unknown>>(rows: T[], key: keyof T) =>
+      rows.filter((r) => String(r[key]).toLowerCase().includes(sub2.toLowerCase()));
+    expect(ofSub2(after.findings, "dedupe_key")).toEqual(ofSub2(before.findings, "dedupe_key"));
+    expect(ofSub2(after.findings, "dedupe_key")[0]?.status).toBe("open");
+    expect(ofSub2(after.recommendations, "dedupe_key")).toEqual(
+      ofSub2(before.recommendations, "dedupe_key"),
+    );
+    const sh = await events();
+    expect(ofSub2(sh, "external_id")).toEqual(ofSub2(eventsBefore, "external_id"));
+    expect(ofSub2(sh, "external_id")[0]?.resolved_at).toBeNull();
+    // The read subscription is reconciled as usual: its Defender finding and Advisor item are
+    // kept and marked, its Service Health event closes on absence as before.
+    const a = after.findings.find((f) => f.dedupe_key.includes(c.sub.toLowerCase()))!;
+    expect(a.status).toBe("open");
+    expect(a.evidence).toHaveProperty("notReturnedSince");
+    const k1 = after.recommendations.find(
+      (r) =>
+        !r.dedupe_key.toLowerCase().includes(sub2.toLowerCase()) &&
+        r.dedupe_key.startsWith("advisor"),
+    );
+    expect(k1?.evidence).toHaveProperty("notReturnedSince");
+  });
+
   it("re-enabled: the next run reads it again and the capabilities are complete", async () => {
     const c = await seeded();
     c.reader.subscriptionStates.set(c.sub, "Disabled");
