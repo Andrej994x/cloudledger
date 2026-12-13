@@ -23,6 +23,7 @@ import {
   checkWriteTarget,
 } from "../../scripts/lib/disposable-stack.mjs";
 import { apiPairingProblem, disposableDatabaseProblem } from "../integration/disposable-guard";
+import { buildTargetProblem } from "../e2e/support/build-target";
 
 // Disposable fixtures only: every folder below lives in a fresh temporary directory (CX-C1-R2-05).
 let tmp: string;
@@ -332,5 +333,22 @@ describe("integration-test database guard (C1-17, CX-C1-R2-05)", () => {
     expect(apiPairingProblem(value, "Disposable check fedcba9876543210")).toMatch(/does not serve/);
     expect(apiPairingProblem(undefined, undefined)).toMatch(/no pairing value/);
     expect(apiPairingProblem("Acme", "Acme")).toMatch(/no pairing value/);
+  });
+});
+
+describe("E2E build target (CX-VREM-E2E)", () => {
+  const test = "http://127.0.0.1:56621";
+  it("accepts a build made only for the disposable stack", () => {
+    expect(buildTargetProblem([test, test], test)).toBeNull();
+  });
+  it("refuses a build made for another stack, even partly", () => {
+    expect(buildTargetProblem(["http://127.0.0.1:54321"], test)).toMatch(
+      /54321.*not the disposable/,
+    );
+    expect(buildTargetProblem([test, "http://127.0.0.1:54321"], test)).toMatch(/54321/);
+  });
+  it("refuses a missing build or URL", () => {
+    expect(buildTargetProblem([], test)).toMatch(/build the application/);
+    expect(buildTargetProblem([test], undefined)).toMatch(/not set/);
   });
 });

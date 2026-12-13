@@ -153,7 +153,8 @@ roles, step-by-step instructions, error messages and the live validation plan ar
 corepack pnpm check              # format, lint, types, 933 unit and component tests
 corepack pnpm test:stack up; corepack pnpm test:integration:isolated   # database, RLS, MFA, email and sync-engine tests (separate disposable local stack)
 npx supabase test db             # 392 pgTAP assertions (security and data invariants)
-corepack pnpm build; corepack pnpm test:e2e   # 105 Playwright end-to-end tests
+node scripts/test-stack.mjs run corepack pnpm build   # build for the disposable test stack
+node scripts/test-stack.mjs run corepack pnpm test:e2e   # Playwright end-to-end tests
 ```
 
 All suites run in CI on every pull request. What each suite proves:

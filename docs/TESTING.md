@@ -105,8 +105,15 @@ from ARM fixtures (no network).
 
 ### End-to-end (`pnpm test:e2e`)
 
-Requires a production build (`pnpm build`) and the local stack. Playwright starts
-`next start` on port 3100.
+Requires a disposable stack and a production build made for it: `next build` inlines the
+Supabase URL, so a build made with the developer settings would sign in and write against the
+developer database. Run `node scripts/test-stack.mjs run pnpm build`, then
+`node scripts/test-stack.mjs run pnpm test:e2e` (CI builds against its own labelled stack).
+Playwright's global setup (`tests/e2e/support/global-setup.ts`) refuses to run unless the
+database carries the disposable label with this run's token, the API serves that database (the
+integration tests' check), and every Supabase URL inlined in `.next` is that stack's. It also
+refuses `E2E_BASE_URL`, and an already running server is never reused. Playwright starts
+`next start` on port 3100 (`E2E_PORT`).
 
 - `landing.spec.ts`: headline and CTAs, entering the demo without an account, no overflow at
   390 px, canonical/Open Graph tags, `robots.txt`, `sitemap.xml`, Open Graph image.
