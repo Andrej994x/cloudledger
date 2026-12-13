@@ -328,6 +328,45 @@ describe("C1-14: subscriptions that are not read", () => {
     expect(k1?.evidence).toHaveProperty("notReturnedSince");
   });
 
+  // CX-R1-05: a provider wait on a capability does not hide the reduced scope of the run.
+  it("a capability under a provider wait is recorded partial with both reasons", async () => {
+    const c = await seeded();
+    const caps0 = await c.capabilities();
+    const waitUntil = new Date(Date.now() + 3 * 3_600_000).toISOString();
+    await c.db
+      .from("cloud_connections")
+      .update({
+        capabilities: {
+          ...caps0,
+          costs: { ...caps0.costs, status: "error", message: "Throttled", waitUntil },
+        } as never,
+      })
+      .eq("id", c.connectionId);
+    c.reader.subscriptionStates.set(c.sub, "Disabled");
+    const outcome = await c.sync();
+    expect(outcome.status).toBe("partial");
+    const costs = (await c.capabilities()).costs as Record<string, unknown>;
+    expect(costs.status).toBe("partial");
+    expect(costs.message).toMatch(/Azure asked CloudLedger to wait until/);
+    expect(costs.message).toMatch(/1 of 1 selected subscriptions not read/);
+    expect(costs.waitUntil).toBe(waitUntil);
+    expect(costs.lastCompleteAt).toBe(caps0.costs?.lastCompleteAt);
+    expect(outcome.capabilityResults.costs?.status).toBe("skipped");
+  });
+
+  it("a provider wait without a scope change keeps the capability's last status", async () => {
+    const c = await seeded();
+    const caps0 = await c.capabilities();
+    const waitUntil = new Date(Date.now() + 3 * 3_600_000).toISOString();
+    const throttled = { ...caps0.costs, status: "error", message: "Throttled", waitUntil };
+    await c.db
+      .from("cloud_connections")
+      .update({ capabilities: { ...caps0, costs: throttled } as never })
+      .eq("id", c.connectionId);
+    await c.sync();
+    expect((await c.capabilities()).costs).toEqual(throttled);
+  });
+
   it("re-enabled: the next run reads it again and the capabilities are complete", async () => {
     const c = await seeded();
     c.reader.subscriptionStates.set(c.sub, "Disabled");

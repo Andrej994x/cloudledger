@@ -498,9 +498,15 @@ class SyncRun {
     const waitUntil = previous[cap]?.waitUntil;
     const waitMs = waitUntil ? Date.parse(waitUntil) - Date.now() : 0;
     if (waitMs > 0) {
-      const message = `Not read in this run: Azure asked CloudLedger to wait until ${waitUntil}`;
+      const wait = `Not read in this run: Azure asked CloudLedger to wait until ${waitUntil}`;
+      // CX-R1-05: a wait does not hide that this run did not read every selected subscription.
+      // The capability is then recorded as partial with both reasons; its last complete time
+      // and the wait are kept.
+      const message = this.scopeNote ? `${wait}; ${this.scopeNote}` : wait;
       this.transient.set(cap, waitMs);
       this.results[cap] = { status: "skipped", message };
+      if (this.scopeNote)
+        this.capabilities[cap] = { ...previous[cap]!, status: "partial", message };
       await this.log("info", `${cap}: ${message}`, {
         console: `${cap}: skipped, provider wait until ${new Date(Date.now() + waitMs).toISOString()}`,
       });
