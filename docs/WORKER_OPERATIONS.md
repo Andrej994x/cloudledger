@@ -209,37 +209,54 @@ corepack pnpm worker --scope-connection <connection id> --preflight   # check an
 corepack pnpm worker --scope-connection <connection id>               # work on that connection only
 ```
 
+It is a testing aid, not a production feature.
+
 **What it does in scoped mode:**
 
-- **Jobs:** it claims only that connection's queued jobs (`claim_sync_job_scoped`). Another connection's job is never a fallback.
+- **Jobs:** it claims only that connection's queued jobs (`claim_sync_job_scoped`). Another connection's job is never a fallback. A claimed job is marked `sync_jobs.scoped`.
 - **Retries:** the retry lifecycle is unchanged. A finished job records its follow-up intent and queues its own retries (`schedule_sync_follow_up`). Maintenance runs only that connection's stale-job recovery and retry reconciler (`recover_stale_sync_jobs_scoped`, `schedule_pending_sync_follow_ups_scoped`).
 - **Housekeeping:** none of the global steps run: no scheduled syncs, no marking of other connections as failed, no retention, no profile-picture sweep, no outbox clean-up.
-- **Email:** it delivers only queued emails of that connection's organization (`claim_notification_emails_scoped`), through the configured local transport. With Mailpit, every delivery is preceded by a check that Mailpit still reports its relay as off (`GET /api/v1/webui`, `MessageRelay.Enabled` exactly `false`). If that cannot be confirmed, delivery is skipped and the emails stay queued. The Mailpit send itself refuses redirects in every mode.
-- **Sole connection:** a scoped job runs the normal engine, which also writes records of the connection's client and organization, not only of the connection (it retires client-wide recommendations and raises organization-wide budget alerts). Scoped mode therefore accepts only a connection that is **the only connection in its client and organization**. That whole organization holds nothing but this connection's data and its members' own settings, and a scoped run can change any of it.
+- **Email:** none is sent, and the outbox is not touched. Notifications are still created, and their emails are queued as usual; they stay queued until a normal worker delivers or expires them.
+
+**Which connections it accepts.** A scoped job runs the normal engine. The engine also writes records that belong to the connection's client or organization rather than to the connection (it retires client-wide recommendations and raises organization-wide budget alerts and their notifications). So the whole organization is the unit of isolation, and the database (`check_worker_scope`, called by every scoped function) accepts a connection only if:
+
+- it is **the only connection in its client and in its organization**; and
+- the organization's **audit trail shows this connection created and no other connection ever created or deleted there**. A deleted connection's subscription- and resource-bound data is deleted with it, but records not tied to a subscription or resource (for example client-wide recommendations) can remain. This rule keeps such leftovers out: every synchronized record in the organization then comes from this connection.
+
+**While a scoped job runs**, no connection can be added to its organization: the insert is refused (SQLSTATE 55000). The scoped claim and that check lock the organization row, so a claim and a concurrent insert never both succeed. A connection added between jobs is allowed, and every later scoped call then refuses, so the worker stops claiming (its queued retries stay queued).
 
 **When it refuses to start** (exit code 2, before any job is claimed):
 
-| Condition                                                                                          | Database calls made first         |
-| -------------------------------------------------------------------------------------------------- | --------------------------------- |
-| A missing, repeated or malformed scope                                                             | None                              |
-| `--preflight` without a scope                                                                      | None                              |
-| Any unknown argument, so a mistyped flag never starts an unscoped worker                           | None                              |
-| `NODE_ENV=production`                                                                              | None                              |
-| A Supabase API URL, application URL or Mailpit URL that is not `127.0.0.1`, `localhost` or `[::1]` | None                              |
-| An email transport other than the bundled local ones (`file`, `console`, `mailpit`, `none`)        | None                              |
-| Mailpit selected, and its relay is on, cannot be read, or it redirects                             | None (one request to Mailpit)     |
-| A connection that does not exist, is synthetic or is not Azure                                     | The read of that connection only  |
-| A connection that shares its client or organization with another connection                        | The reads of the connections only |
+| Condition                                                                                          | Database calls made first                                         |
+| -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| A missing, repeated or malformed scope                                                             | None                                                              |
+| `--preflight` without a scope                                                                      | None                                                              |
+| Any unknown argument, so a mistyped flag never starts an unscoped worker                           | None                                                              |
+| `NODE_ENV=production`                                                                              | None                                                              |
+| A Supabase API URL, application URL or Mailpit URL that is not `127.0.0.1`, `localhost` or `[::1]` | None                                                              |
+| An email transport other than the bundled local ones (`file`, `console`, `mailpit`, `none`)        | None                                                              |
+| A connection that does not exist, is synthetic or is not Azure                                     | The read of that connection only                                  |
+| A connection that is not alone in its client and organization, or whose organization had another   | The read of the connection and the read-only `check_worker_scope` |
 
-The database functions refuse a missing, unknown or synthetic scope, and a connection that is not alone in its client and organization, as well. Only the service role may call them.
+The database functions apply the same rules (missing, unknown and synthetic scopes, sole connection, connection history). Only the service role may call them.
 
-**Preflight** reads the connection, its queued and running jobs and the number of other connections' active jobs. It writes nothing.
+**Preflight** reads the connection, runs the read-only scope check, and reads its queued and running jobs and the number of other connections' active jobs. It writes nothing.
 
-**What scoped mode does not cover:**
+**Checking isolation after a run.** Compare a record-level fingerprint of the database taken before the run with one taken after: one hash per record of every table, leaving out the scoped organization's and connection's own records. Outside the scope, nothing may differ.
 
-- The scope is an operator choice on a developer machine. It does not restrict what the database would allow a privileged caller to do.
-- The production guard rests on the process environment (`NODE_ENV`, local URLs). Production deployments use a hosted Supabase URL, which is refused.
-- **Mailpit's relay** is checked through Mailpit's own report. A local service that pretends to be Mailpit is not detected.
+**Guarantees and limits:**
+
+- **Guaranteed by the database while scoped mode runs:**
+  - no other connection's job is claimed, recovered or retried;
+  - no global housekeeping runs and no email is sent;
+  - no connection joins the organization while a scoped job runs;
+  - a connection whose organization is shared, or ever held another connection, is refused.
+- **Within the scoped organization**, a run changes data as a normal run would: its resources, costs, findings, recommendations, budget alerts, notifications, queued emails, sync jobs and events, the connection's status, and the audit trail. Configuration that people entered there (budgets, policies, classification rules) is read, not changed.
+- **Not covered:**
+  - **Other writers:** the scope is an operator choice on a developer machine. It does not restrict what a privileged caller, the web application or a second worker would do. Run no other worker against the same database.
+  - **Production guard:** it rests on the process environment (`NODE_ENV`, local URLs). Production deployments use a hosted Supabase URL, which is refused.
+  - **Audit trail:** the connection-history rule trusts it, so an organization created before the audit trail recorded connections is refused, never accepted.
+  - **Interrupted run:** a scoped job left `running` by a crash keeps new connections out of its organization until the scoped worker's stale-job recovery (10 minutes) requeues it.
 - **Normal operation** (no `--scope-connection`) behaves as before, with these differences in how bad arguments are handled:
   - an unknown argument now stops the worker instead of being ignored;
   - every invalid or unknown argument exits with code **2** and a one-line `refused to start` message. Before, an invalid `--max-seconds` raised an uncaught error, which printed a stack trace and exited with code 1;
