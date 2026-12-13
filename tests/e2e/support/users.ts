@@ -157,3 +157,32 @@ export async function createOrganizationMember(
   }
   return { ...user, totpSecret: await enrollAuthenticator(user.email, user.password) };
 }
+
+/**
+ * A synthetic-free Azure connection row with the given capability statuses, inserted directly:
+ * no credential, no synchronization job and no worker (C1-13 freshness at read time).
+ */
+export async function createConnectionWithCapabilities(
+  organizationId: string,
+  clientId: string,
+  displayName: string,
+  capabilities: Record<string, unknown>,
+) {
+  const { data, error } = await admin()
+    .from("cloud_connections")
+    .insert({
+      organization_id: organizationId,
+      client_id: clientId,
+      provider: "azure",
+      display_name: displayName,
+      auth_method: "service_principal",
+      external_tenant_id: randomUUID(),
+      application_id: randomUUID(),
+      status: "active",
+      capabilities: capabilities as never,
+    })
+    .select("id")
+    .single();
+  if (error) throw error;
+  return data.id as string;
+}
