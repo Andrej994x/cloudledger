@@ -48,6 +48,7 @@ import {
   SYNC_KIND_LABEL,
 } from "./capability-status";
 import { CapabilityFreshnessLine, ConnectionFreshnessNote } from "./freshness";
+import { useNow } from "@/lib/data/use-now";
 import { activeJobOf, syncStateOf } from "./job-state";
 
 const AUTH_LABEL: Record<Connection["authMethod"], string> = {
@@ -347,7 +348,8 @@ function ConnectionDetail({
   const subs = useSubscriptions(c.clientId);
   const { organization } = useWorkspace();
   const staleAfterHours = organization.settings.stale_after_hours;
-  const freshness = connectionFreshness(c, new Date(), staleAfterHours);
+  const now = useNow();
+  const freshness = connectionFreshness(c, now, staleAfterHours);
   const mine = (subs.data ?? []).filter((s) => s.connectionId === c.id);
   const last = state.lastFinished;
   return (

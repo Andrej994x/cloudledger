@@ -2,6 +2,7 @@
 
 import { Clock } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { useNow } from "@/lib/data/use-now";
 import { formatDate, relativeTime } from "@/lib/domain/format";
 import {
   connectionFreshness,
@@ -26,13 +27,15 @@ export function ConnectionFreshnessNote({
   staleAfterHours: number;
   compact?: boolean;
 }) {
+  const now = useNow();
   if (connection.status === "disabled") return null;
-  const f = connectionFreshness(connection, new Date(), staleAfterHours);
+  const f = connectionFreshness(connection, now, staleAfterHours);
   if (f.state === "fresh") return null;
-  if (f.state === "never_collected")
+  if (f.state === "never_collected" || f.state === "never_checked")
     return (
       <p className="flex items-center gap-1 text-xs text-muted-foreground">
-        <Clock aria-hidden className="size-3 shrink-0" /> Not yet collected
+        <Clock aria-hidden className="size-3 shrink-0" />{" "}
+        {f.state === "never_checked" ? "Not checked yet" : "Not yet collected"}
       </p>
     );
   const caps = listCapabilities(f.stale.map((x) => x.capability));
@@ -48,7 +51,7 @@ export function ConnectionFreshnessNote({
         Stale data: {caps}
         {compact
           ? ` (oldest ${formatAge(oldest.ageHours!)})`
-          : `, last complete ${relativeTime(oldest.lastCompleteAt)} (older than ${staleAfterHours} hours)`}
+          : `, last complete ${relativeTime(oldest.lastCompleteAt, now)} (older than ${staleAfterHours} hours)`}
       </span>
     </p>
   );
@@ -59,6 +62,8 @@ export function CapabilityFreshnessLine({ f }: { f: CapabilityFreshness | undefi
   if (!f) return null;
   if (f.state === "never_collected")
     return <p className="text-xs text-muted-foreground">Not yet collected</p>;
+  if (f.state === "never_checked")
+    return <p className="text-xs text-muted-foreground">Not yet collected: never checked</p>;
   return (
     <p className={`text-xs ${f.state === "stale" ? "text-warning" : "text-muted-foreground"}`}>
       {f.state === "stale" ? (

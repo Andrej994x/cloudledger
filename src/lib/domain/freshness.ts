@@ -19,7 +19,12 @@ import { CAPABILITIES, type Capability, type CapabilityStatus, type Connection }
  * guarantee is assumed.
  */
 
-export type FreshnessState = "never_collected" | "fresh" | "stale";
+/**
+ * never_checked: no status recorded, or "unknown" (not checked yet) without a complete result;
+ * never_collected: checked, but no complete result yet; fresh / stale: judged from the last
+ * complete result. "Not applicable" (unsupported) is not a state: it is excluded (CX-R1-07).
+ */
+export type FreshnessState = "never_checked" | "never_collected" | "fresh" | "stale";
 
 export interface CapabilityFreshness {
   capability: Capability;
@@ -34,9 +39,10 @@ export interface CapabilityFreshness {
 }
 
 /**
- * The freshness of one capability at `now`. Unsupported capabilities (never read by design) and
- * capabilities without any status are not applicable and return null. Stale when strictly more
- * than `staleAfterHours` have passed since the last complete result.
+ * The freshness of one capability at `now`. Unsupported capabilities (never read by design) are
+ * not applicable and return null. A capability without any status was never checked
+ * (CX-R1-07). Stale when strictly more than `staleAfterHours` have passed since the last
+ * complete result.
  */
 export function capabilityFreshness(
   capability: Capability,
@@ -44,7 +50,16 @@ export function capabilityFreshness(
   now: Date,
   staleAfterHours: number,
 ): CapabilityFreshness | null {
-  if (!status || status.status === "unsupported") return null;
+  if (status?.status === "unsupported") return null;
+  if (!status)
+    return {
+      capability,
+      state: "never_checked",
+      lastCompleteAt: null,
+      ageHours: null,
+      latestAttempt: null,
+      latestMessage: null,
+    };
   const last = status.lastCompleteAt ?? null;
   const parsed = last ? Date.parse(last) : Number.NaN;
   const ageHours = Number.isFinite(parsed) ? (now.getTime() - parsed) / 3_600_000 : null;
@@ -52,7 +67,14 @@ export function capabilityFreshness(
     status.status === "available" || status.status === "unknown" ? null : status.status;
   return {
     capability,
-    state: ageHours === null ? "never_collected" : ageHours > staleAfterHours ? "stale" : "fresh",
+    state:
+      ageHours === null
+        ? status.status === "unknown"
+          ? "never_checked"
+          : "never_collected"
+        : ageHours > staleAfterHours
+          ? "stale"
+          : "fresh",
     lastCompleteAt: ageHours === null ? null : last,
     ageHours,
     latestAttempt,
@@ -63,12 +85,16 @@ export function capabilityFreshness(
 export interface ConnectionFreshness {
   /**
    * stale: at least one capability with a complete result is older than the threshold;
-   * never_collected: no capability has a complete result; fresh: otherwise.
+   * fresh: otherwise, when at least one has a complete result; never_collected: none has one but
+   * at least one was checked; never_checked: none was checked.
    */
   state: FreshnessState;
   /** Capabilities that are stale, oldest first. */
   stale: CapabilityFreshness[];
+  /** Checked, without a complete result. */
   neverCollected: Capability[];
+  /** No status recorded, or not checked yet (CX-R1-07). */
+  neverChecked: Capability[];
   /** Oldest last complete result among the stale capabilities, or null. */
   oldestStaleAt: string | null;
   byCapability: Partial<Record<Capability, CapabilityFreshness>>;
@@ -89,11 +115,20 @@ export function connectionFreshness(
     .filter((f) => f.state === "stale")
     .sort((a, b) => (a.lastCompleteAt ?? "").localeCompare(b.lastCompleteAt ?? ""));
   const neverCollected = all.filter((f) => f.state === "never_collected").map((f) => f.capability);
-  const anyComplete = all.some((f) => f.state !== "never_collected");
+  const neverChecked = all.filter((f) => f.state === "never_checked").map((f) => f.capability);
+  const anyComplete = all.some((f) => f.state === "fresh" || f.state === "stale");
   return {
-    state: stale.length > 0 ? "stale" : anyComplete ? "fresh" : "never_collected",
+    state:
+      stale.length > 0
+        ? "stale"
+        : anyComplete
+          ? "fresh"
+          : neverCollected.length > 0
+            ? "never_collected"
+            : "never_checked",
     stale,
     neverCollected,
+    neverChecked,
     oldestStaleAt: stale[0]?.lastCompleteAt ?? null,
     byCapability,
   };

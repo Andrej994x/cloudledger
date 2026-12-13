@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import { useRepoQuery } from "@/lib/data/hooks";
 import type { Refinement } from "@/lib/data/scope-context";
+import { useNow } from "@/lib/data/use-now";
 import { useWorkspace } from "@/lib/data/workspace-context";
 import { buildActionItems, type ActionItem } from "@/lib/domain/action-center";
 import { budgetSpend, evaluateBudget, type BudgetStatus } from "@/lib/domain/budgets";
@@ -204,6 +205,8 @@ export interface ActionScope {
 
 export function useActionItems(clientId: string | null, scope?: ActionScope) {
   const { organization } = useWorkspace();
+  // CX-R1-06: Action Center freshness items advance with time on an open page.
+  const now = useNow();
   const budgets = useBudgetStatuses(clientId);
   const base = useRepoQuery(["actions", clientId], async (r) => {
     const [findings, recommendations, connections, syncStates, healthEvents] = await Promise.all([
@@ -239,7 +242,7 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
     // A refined scope (G-01) keeps items of its resources, its budgets and its connection.
     const keep = scope?.refined ? scope : null;
     return buildActionItems({
-      now: new Date(),
+      now,
       findings: keep ? base.data.findings.filter(keep.matches) : base.data.findings,
       recommendations: keep
         ? base.data.recommendations.filter(keep.matches)
@@ -257,7 +260,7 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
       resources: new Map(base.data.resources.map((r) => [r.id, r])),
       staleAfterHours: organization.settings.stale_after_hours,
     });
-  }, [base.data, budgets.data, organization.settings.stale_after_hours, scope]);
+  }, [base.data, budgets.data, organization.settings.stale_after_hours, scope, now]);
 
   return {
     items,

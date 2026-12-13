@@ -2496,7 +2496,9 @@ class SyncRun {
       metricsWithoutData,
       resourceMonthlyCost,
       staleAfterHours: m.toOrganization(this.org).settings.stale_after_hours,
-      now: this.now,
+      // CX-R1-06: freshness is judged at the time of this evaluation, not at the start of the
+      // run (its stages can take long enough to cross the threshold).
+      now: this.deps.now?.() ?? new Date(),
     });
     const evaluatedRules = new Set<string>(RECOMMENDATION_RULES.inventory);
     if (this.results.metrics?.status === "succeeded")

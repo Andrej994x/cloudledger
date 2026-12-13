@@ -36,7 +36,6 @@ describe("capabilityFreshness", () => {
       { status: "error" as const, message: "403" },
       { status: "partial" as const },
       { status: "missing_permission" as const },
-      { status: "unknown" as const },
     ]) {
       const f = capabilityFreshness("inventory", status, NOW, 48)!;
       expect(f.state).toBe("never_collected");
@@ -80,9 +79,24 @@ describe("capabilityFreshness", () => {
     expect(f.state).toBe("stale");
   });
 
-  it("unsupported or absent capabilities are not applicable", () => {
+  it("unsupported capabilities are not applicable (excluded)", () => {
     expect(capabilityFreshness("metrics", { status: "unsupported" }, NOW, 48)).toBeNull();
-    expect(capabilityFreshness("metrics", undefined, NOW, 48)).toBeNull();
+  });
+
+  // CX-R1-07: never checked, never collected, unavailable and not applicable stay distinct.
+  it("no status, or 'not checked yet', is never_checked, not omitted", () => {
+    expect(capabilityFreshness("metrics", undefined, NOW, 48)).toMatchObject({
+      state: "never_checked",
+      lastCompleteAt: null,
+      latestAttempt: null,
+    });
+    expect(capabilityFreshness("metrics", { status: "unknown" }, NOW, 48)!.state).toBe(
+      "never_checked",
+    );
+    // Checked and failed: never collected, with its outcome.
+    expect(capabilityFreshness("metrics", { status: "missing_permission" }, NOW, 48)).toMatchObject(
+      { state: "never_collected", latestAttempt: "missing_permission" },
+    );
   });
 
   it("an unparseable timestamp is not a complete result", () => {
@@ -119,11 +133,14 @@ describe("connectionFreshness", () => {
     expect(f.neverCollected).toEqual(["metrics"]);
     expect(f.oldestStaleAt).toBe(hoursAgo(200));
     expect(f.byCapability.activity).toBeUndefined();
+    // CX-R1-07: capabilities without a stored status are listed as never checked.
+    expect(f.neverChecked).toEqual(["security", "defender", "resource_health", "service_health"]);
+    expect(f.byCapability.security?.state).toBe("never_checked");
   });
 
-  it("never_collected when nothing ever completed; fresh otherwise", () => {
+  it("never_checked, then never_collected, then fresh", () => {
     expect(connectionFreshness(connection({ capabilities: {} }), NOW, 48).state).toBe(
-      "never_collected",
+      "never_checked",
     );
     expect(
       connectionFreshness(connection({ capabilities: { inventory: { status: "error" } } }), NOW, 48)
