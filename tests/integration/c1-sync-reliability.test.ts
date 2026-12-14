@@ -380,6 +380,36 @@ describe("C1: Azure synchronization reliability", () => {
         .eq("rule_id", "operational.no_monitoring_data");
       expect(count).toBe(0);
     });
+    // CX-R3-02: a client-wide count over the resources proves nothing while the inventory that
+    // lists them is incomplete.
+    it("'without monitoring data' is not retired while the inventory is incomplete", async () => {
+      const c = await connection();
+      c.reader.graph = [vm("vm-a"), vm("vm-b")];
+      await c.sync();
+      const rec = async () =>
+        (
+          await db
+            .from("recommendations")
+            .select("id, status")
+            .eq("client_id", c.clientId)
+            .eq("rule_id", "operational.no_monitoring_data")
+        ).data!;
+      const [before] = await rec();
+      expect(before).toMatchObject({ status: "open" });
+      // vm-a now has data; vm-b is omitted by an incomplete inventory, so its state is unknown.
+      c.reader.graph = [vm("vm-a")];
+      c.reader.graphReason = "page_limit";
+      c.reader.answer = full;
+      const { outcome } = await c.sync();
+      expect(outcome.capabilityResults.inventory?.status).toBe("partial");
+      expect(outcome.capabilityResults.metrics?.status).toBe("succeeded");
+      expect(await rec()).toEqual([{ id: before!.id, status: "open" }]);
+      // A complete inventory showing every workload monitored resolves it.
+      c.reader.graphReason = null;
+      c.reader.graph = [vm("vm-a"), vm("vm-b")];
+      await c.sync();
+      expect(await rec()).toEqual([{ id: before!.id, status: "completed" }]);
+    });
   });
 
   describe("transient failures (CB-12)", () => {

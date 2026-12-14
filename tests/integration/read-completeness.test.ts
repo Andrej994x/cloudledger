@@ -33,9 +33,12 @@ import {
 describe("B2-W1: provider read completeness", () => {
   const db = admin();
   let orgId: string;
+  let ownerId: string;
 
   beforeAll(async () => {
-    orgId = await createOrg(await createTestUser("completeness-owner"), "Completeness Org");
+    const owner = await createTestUser("completeness-owner");
+    ownerId = owner.id;
+    orgId = await createOrg(owner, "Completeness Org");
   });
 
   async function connection() {
@@ -587,6 +590,258 @@ describe("B2-W1: provider read completeness", () => {
         .eq("resource_id", before.id);
       expect(events).toHaveLength(1);
       expect(events![0]!.resolved_at).toBeNull();
+    });
+  });
+
+  // CX-R3-02: stored documents the latest inventory read did not return are history; CX-R3-03:
+  // an item Advisor and CloudLedger both raise keeps each source's lifecycle.
+  describe("recommendations on current evidence and by source (CX-R3-02, CX-R3-03)", () => {
+    const disk = (name: string, state = "Unattached"): ArmResource => ({
+      id: `${rg("rg-app")}/providers/Microsoft.Compute/disks/${name}`,
+      name,
+      type: "Microsoft.Compute/disks",
+      location: "westeurope",
+      resourceGroup: "rg-app",
+      subscriptionId: currentSubscription(),
+      tags: {},
+      properties: { diskState: state, diskSizeGB: 32 },
+    });
+    const diskAdvice = (d: ArmResource, n: string, status?: string) => ({
+      id: `${d.id}/providers/Microsoft.Advisor/recommendations/${n}`,
+      properties: {
+        category: "Cost",
+        impact: "Medium",
+        impactedField: "Microsoft.Compute/disks",
+        shortDescription: { problem: "Delete unattached disks", solution: "Delete the disk" },
+        resourceMetadata: { resourceId: d.id },
+        ...(status ? { recommendationStatus: status } : {}),
+      },
+    });
+    type Conn = Awaited<ReturnType<typeof connection>>;
+    const recs = async (c: Conn) =>
+      (
+        await c.db
+          .from("recommendations")
+          .select("*")
+          .eq("client_id", c.clientId)
+          .eq("dedupe_key", `cost.unattached_disk:${disk("d1").id.toLowerCase()}`)
+      ).data!;
+    const historyOf = async (c: Conn, id: string) =>
+      (
+        await c.db
+          .from("recommendation_history")
+          .select("event_type, to_status")
+          .eq("recommendation_id", id)
+          .order("created_at")
+      ).data!;
+    const failInventory = (c: Conn) => {
+      c.reader.graphError = new AzureApiError(503, "ServerBusy");
+    };
+
+    describe("CloudLedger rules use current resources only (CX-R3-02)", () => {
+      it("a failed inventory neither refreshes nor resolves a recommendation from the stored document", async () => {
+        const c = await connection();
+        c.reader.graph = [vm("a"), disk("d1")];
+        await c.sync();
+        const [before] = await recs(c);
+        expect(before).toMatchObject({ rule_id: "cost.unattached_disk", status: "open" });
+        failInventory(c);
+        const outcome = await c.sync();
+        expect(outcome.capabilityResults.inventory?.status).toBe("failed");
+        const [after] = await recs(c);
+        // Nothing about it changed: not refreshed, not resolved, no history.
+        expect(after).toEqual(before);
+        expect(await historyOf(c, before!.id)).toEqual([
+          { event_type: "detected", to_status: "open" },
+        ]);
+      });
+
+      it("a failed inventory creates no recommendation from a stored document", async () => {
+        const c = await connection();
+        c.reader.graph = [vm("a"), disk("d1")];
+        // Inventory only: the disk is stored, no recommendation is evaluated.
+        await c.sync("inventory");
+        failInventory(c);
+        await c.sync();
+        expect(await recs(c)).toEqual([]);
+      });
+
+      it("a partial inventory evaluates what it returned and keeps the rest as it was (compatibility)", async () => {
+        const c = await connection();
+        c.reader.graph = [vm("a"), disk("d1")];
+        await c.sync();
+        const [before] = await recs(c);
+        c.reader.graph = [vm("a"), disk("d2")];
+        c.reader.graphReason = "page_limit";
+        await c.sync();
+        const [after] = await recs(c);
+        expect(after).toEqual(before);
+        const d2 = await c.db
+          .from("recommendations")
+          .select("status")
+          .eq("client_id", c.clientId)
+          .eq("dedupe_key", `cost.unattached_disk:${disk("d2").id.toLowerCase()}`);
+        expect(d2.data).toEqual([{ status: "open" }]);
+      });
+
+      it("after a failure, the next complete inventory evaluates the resource again", async () => {
+        const c = await connection();
+        c.reader.graph = [vm("a"), disk("d1")];
+        await c.sync();
+        const [before] = await recs(c);
+        failInventory(c);
+        await c.sync();
+        c.reader.graphError = null;
+        c.reader.graph = [vm("a"), disk("d1", "Attached")];
+        await c.sync();
+        const [after] = await recs(c);
+        expect(after).toMatchObject({ id: before!.id, status: "completed" });
+        expect((await historyOf(c, before!.id)).map((h) => h.event_type)).toEqual([
+          "detected",
+          "auto_resolved",
+        ]);
+      });
+    });
+
+    describe("an item Advisor and CloudLedger both raise (CX-R3-03)", () => {
+      async function merged() {
+        const c = await connection();
+        c.reader.graph = [vm("a"), disk("d1")];
+        c.reader.advisor = [diskAdvice(disk("d1"), "kd")];
+        await c.sync();
+        const [item] = await recs(c);
+        expect(item).toMatchObject({
+          rule_id: "cost.unattached_disk",
+          sources: ["advisor", "cloudledger"],
+          status: "open",
+        });
+        expect(item!.external_id).toMatch(/recommendations\/kd$/);
+        expect(item!.evidence).toMatchObject({
+          diskState: "Unattached",
+          "advisor.impact": "Medium",
+        });
+        return { c, item: item! };
+      }
+
+      it("CloudLedger clearing its part while Advisor omits the item keeps it, marked, with Advisor's evidence", async () => {
+        const { c, item } = await merged();
+        c.reader.graph = [vm("a"), disk("d1", "Attached")];
+        c.reader.advisor = [];
+        const outcome = await c.sync();
+        expect(outcome.capabilityResults.advisor?.status).toBe("succeeded");
+        const [after] = await recs(c);
+        expect(after).toMatchObject({
+          id: item.id,
+          status: "open",
+          sources: ["advisor"],
+          external_id: item.external_id,
+        });
+        const ev = after!.evidence as Record<string, unknown>;
+        expect(ev.notReturnedSince).toEqual(expect.any(String));
+        expect(ev["advisor.impact"]).toBe("Medium");
+        expect(ev).not.toHaveProperty("diskState");
+        expect((await historyOf(c, item.id)).map((h) => h.event_type)).toEqual(["detected"]);
+      });
+
+      it("its resource and the Advisor item both missing: kept and marked", async () => {
+        const { c, item } = await merged();
+        c.reader.graph = [vm("a")];
+        c.reader.arm.set("rg-app", [vm("a"), disk("d1")]);
+        c.reader.advisor = [];
+        await c.sync();
+        expect((await c.resource(disk("d1"))).missing_since).not.toBeNull();
+        const [after] = await recs(c);
+        expect(after).toMatchObject({ id: item.id, status: "open" });
+        expect(after!.sources).toEqual(["advisor", "cloudledger"]);
+        expect(after!.evidence).toHaveProperty("notReturnedSince");
+      });
+
+      it("CloudLedger still raising it keeps Advisor's part and its mark; Advisor's return clears the mark, keeping status, assignee and history", async () => {
+        const { c, item } = await merged();
+        await c.db
+          .from("recommendations")
+          .update({ status: "acknowledged", assigned_to: ownerId })
+          .eq("id", item.id);
+        const historyBefore = await historyOf(c, item.id);
+        c.reader.advisor = [];
+        await c.sync();
+        const [first] = await recs(c);
+        expect(first).toMatchObject({
+          id: item.id,
+          status: "acknowledged",
+          assigned_to: ownerId,
+          rule_id: "cost.unattached_disk",
+          sources: ["advisor", "cloudledger"],
+          external_id: item.external_id,
+        });
+        const since = (first!.evidence as Record<string, unknown>).notReturnedSince;
+        expect(since).toEqual(expect.any(String));
+        expect(first!.evidence).toMatchObject({
+          diskState: "Unattached",
+          "advisor.impact": "Medium",
+        });
+        await c.sync();
+        const [second] = await recs(c);
+        // The first time Advisor stopped returning it is kept.
+        expect((second!.evidence as Record<string, unknown>).notReturnedSince).toBe(since);
+        c.reader.advisor = [diskAdvice(disk("d1"), "kd")];
+        await c.sync();
+        const [back] = await recs(c);
+        expect(back).toMatchObject({
+          id: item.id,
+          dedupe_key: item.dedupe_key,
+          status: "acknowledged",
+          assigned_to: ownerId,
+          sources: ["advisor", "cloudledger"],
+        });
+        expect(back!.evidence).not.toHaveProperty("notReturnedSince");
+        // No lifecycle event: the user's status change is the last one.
+        expect(await historyOf(c, item.id)).toEqual(historyBefore);
+      });
+
+      it("an incomplete Advisor read neither retires nor marks it, whatever CloudLedger finds", async () => {
+        const { c, item } = await merged();
+        c.reader.graph = [vm("a"), disk("d1", "Attached")];
+        c.reader.advisor = [];
+        c.reader.advisorReason = "page_limit";
+        await c.sync();
+        const [after] = await recs(c);
+        expect(after).toMatchObject({ id: item.id, status: "open", sources: ["advisor"] });
+        expect(after!.evidence).not.toHaveProperty("notReturnedSince");
+      });
+
+      it("Advisor returning it while CloudLedger could not evaluate the resource keeps CloudLedger's part", async () => {
+        const { c, item } = await merged();
+        c.reader.graph = [vm("a")];
+        c.reader.graphReason = "page_limit";
+        await c.sync();
+        const [after] = await recs(c);
+        expect(after).toMatchObject({
+          id: item.id,
+          status: "open",
+          rule_id: "cost.unattached_disk",
+          sources: ["advisor", "cloudledger"],
+        });
+        expect(after!.evidence).toMatchObject({
+          diskState: "Unattached",
+          "advisor.impact": "Medium",
+        });
+      });
+
+      it("Advisor reporting it Completed closes it once CloudLedger no longer raises it (F-185, compatibility)", async () => {
+        const { c, item } = await merged();
+        c.reader.advisor = [diskAdvice(disk("d1"), "kd", "Completed")];
+        await c.sync();
+        // CloudLedger still raises it: it stays open.
+        expect((await recs(c))[0]).toMatchObject({ id: item.id, status: "open" });
+        c.reader.graph = [vm("a"), disk("d1", "Attached")];
+        await c.sync();
+        expect((await recs(c))[0]).toMatchObject({
+          id: item.id,
+          status: "completed",
+          provider_status: "Completed",
+        });
+      });
     });
   });
 

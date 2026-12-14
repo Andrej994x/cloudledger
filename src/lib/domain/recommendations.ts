@@ -185,6 +185,12 @@ export const RECOMMENDATION_RULES = {
   metrics: ["cost.underutilized_vm", "cost.oversized_plan", "operational.no_monitoring_data"],
 } as const;
 
+/**
+ * Client-wide rules computed over the client's set of resources: absence of their item proves
+ * nothing while that set is not complete and current (CX-R3-02).
+ */
+export const RESOURCE_SET_RULES: ReadonlySet<string> = new Set(["operational.no_monitoring_data"]);
+
 /** Governance items apply the organization's own policy, not a Microsoft rule (F-08 addendum). */
 const POLICY_LIMITATION =
   "Organization policy defined in CloudLedger (Governance page), not an Azure or Microsoft requirement.";

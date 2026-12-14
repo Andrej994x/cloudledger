@@ -27,7 +27,18 @@ import { compareSnapshots } from "@/lib/domain/config-diff";
 import { costCoverage, detectAnomalies, denseDailySeries } from "@/lib/domain/costs";
 import { addDays, toISODate } from "@/lib/domain/dates";
 import { reportsHealth } from "@/lib/domain/health";
-import { notReturnedSince, withNotReturned, withoutNotReturned } from "@/lib/domain/not-returned";
+import {
+  NOT_RETURNED_KEY,
+  notReturnedSince,
+  withNotReturned,
+  withoutNotReturned,
+} from "@/lib/domain/not-returned";
+import {
+  composeEvidence,
+  evidenceBySource,
+  hasSource,
+  itemEvidence,
+} from "@/lib/domain/recommendation-sources";
 import {
   advisorCategory,
   advisorConcern,
@@ -36,6 +47,7 @@ import {
   dedupeRecommendations,
   evaluateRecommendations,
   RECOMMENDATION_RULES,
+  RESOURCE_SET_RULES,
   recommendationKey,
   staleRecommendationIds,
   type RecommendationDraft,
@@ -824,6 +836,16 @@ class SyncRun {
     await this.loadRelationships();
   }
 
+  /**
+   * Resources that are current evidence in this run (CX-R2-02, CX-R3-02): returned by the
+   * latest inventory read. One kept but not returned (`missingSince`) is history: no rule
+   * evaluates it, no evidence is requested for it, and nothing is resolved from its absence.
+   * Security and recommendations decide this here, the same way.
+   */
+  private currentResources(): Resource[] {
+    return this.resources.filter((r) => !r.missingSince);
+  }
+
   private async loadRelationships() {
     const ids = new Set(this.resources.map((r) => r.id));
     const rows = await this.selectAll<Tables<"resource_relationships">>((from, to) =>
@@ -1546,7 +1568,7 @@ class SyncRun {
     // A stored resource Azure no longer returns is not evaluated (CX-R1-01), so its evidence is
     // not requested either.
     const evidence = await this.provider.collectSecurityEvidence(
-      this.resources.filter((r) => !r.missingSince),
+      this.currentResources(),
       this.subscriptions.map((s) => s.external_id),
       { check: () => this.assertLease() },
     );
@@ -2516,7 +2538,9 @@ class SyncRun {
             ? { ...c, capabilities: { ...c.capabilities, ...this.capabilities } }
             : c,
         ),
-      resources: this.resources,
+      // CX-R3-02: stored documents the latest inventory read did not return (for example after
+      // it failed) are history; they neither create nor refresh a recommendation.
+      resources: this.currentResources(),
       relationships: this.relationships,
       budgets: must(budgetRows, "Loading budgets failed").map(m.toBudget),
       policies: must(policyRows, "Loading policies failed").map(m.toPolicy),
@@ -2593,7 +2617,6 @@ class SyncRun {
               externalId: a.externalId,
               ruleId: `advisor.${a.category.toLowerCase()}`.slice(0, 120),
             });
-            evaluatedRules.add(`advisor.${a.category.toLowerCase()}`.slice(0, 120));
             continue;
           }
           drafts.push({
@@ -2620,7 +2643,6 @@ class SyncRun {
             sources: ["advisor"],
             externalId: a.externalId,
           });
-          evaluatedRules.add(`advisor.${a.category.toLowerCase()}`.slice(0, 120));
         }
         advisorOk = true;
       } catch (e) {
@@ -2673,8 +2695,103 @@ class SyncRun {
     const byKey = new Map(existing.map((r) => [r.dedupe_key, r]));
     const upserts: TablesInsert<"recommendations">[] = [];
     const history: TablesInsert<"recommendation_history">[] = [];
+    const mergedKeys = new Set(merged.map((d) => d.dedupeKey));
+    // Advisor recommendations are retired only when Advisor answered completely and no longer
+    // lists them (an incomplete Advisor result retires nothing, B2-W1).
+    const advisorComplete = advisorOk && !advisorReason;
+    // What Advisor returned in this run, active or not.
+    const advisorSeen = new Set([
+      ...merged.filter((d) => d.sources.includes("advisor")).map((d) => d.dedupeKey),
+      ...advisorInactiveKeys.keys(),
+    ]);
+    // F-153: a CPU-based recommendation is retired only for a resource whose daily CPU
+    // history is sufficient to show the condition cleared; missing or partial metrics keep it.
+    const cpuEvidence = cpuEvidenceResources(metrics);
+    // Only retire recommendations whose resource belongs to this connection (or is client-wide).
+    // A CloudLedger rule retires only on its own evaluation of a resource that is current
+    // evidence in this run (CX-R3-02: not one kept from an earlier read).
+    const own = new Set(this.currentResources().map((r) => r.id));
+    const ownSubs = new Set(this.subscriptions.map((s) => s.id));
+    const inventory =
+      this.capabilities.inventory ??
+      (this.connection.capabilities as Partial<Record<Capability, CapabilityStatus>> | null)
+        ?.inventory;
+    const resourceSetComplete =
+      inventory?.status === "available" &&
+      inventory.source !== "connection_check" &&
+      !this.scopeNote;
+    /**
+     * Whether CloudLedger's own rules evaluated this item's scope on current evidence in this
+     * run, so that its absence from this run's drafts shows the condition no longer applies.
+     */
+    const cloudLedgerEvaluated = (r: Tables<"recommendations">) => {
+      if (!evaluatedRules.has(r.rule_id)) return false;
+      if (
+        CPU_EVIDENCE_RULES.has(r.rule_id) &&
+        (r.resource_id == null || !cpuEvidence.has(r.resource_id))
+      )
+        return false;
+      if (r.resource_id) return own.has(r.resource_id);
+      if (r.subscription_id && !ownSubs.has(r.subscription_id)) return false;
+      // C1-14: rules over the whole client or subscription were evaluated on part of the scope
+      // when a selected subscription was not read; their absence proves nothing. CX-R3-02: the
+      // same holds for a rule over the client's resources while the latest inventory read was
+      // not complete.
+      if (this.scopeNote) return false;
+      return !RESOURCE_SET_RULES.has(r.rule_id) || resourceSetComplete;
+    };
+    let advisorUnreturned = 0;
+    /**
+     * F-12 (CBD-22): when Advisor's read was complete and the item's subscription was read, an
+     * Advisor observation Advisor no longer returns is marked "not returned since"; an earlier
+     * mark keeps its time.
+     */
+    const advisorMark = (cur: Tables<"recommendations">): string | undefined => {
+      const since = notReturnedSince(cur.evidence);
+      if (since || !advisorComplete) return since ?? undefined;
+      if (!cur.subscription_id || !ownSubs.has(cur.subscription_id)) return undefined;
+      advisorUnreturned++;
+      return nowIso;
+    };
     for (const d of merged) {
       const cur = byKey.get(d.dedupeKey);
+      // CX-R3-03: a source that did not observe the item in this run keeps its part of it.
+      // Advisor's absence is never evidence (CBD-22); CloudLedger's counts only when its rule
+      // evaluated the item's scope on current evidence. The kept part keeps its rule, its
+      // recommendation id and its evidence; the text comes from the source(s) that observed it.
+      const carryAdvisor =
+        !!cur &&
+        hasSource(cur, "advisor") &&
+        !d.sources.includes("advisor") &&
+        !advisorSeen.has(d.dedupeKey);
+      const carryCloudLedger =
+        !!cur &&
+        hasSource(cur, "cloudledger") &&
+        !d.sources.includes("cloudledger") &&
+        !cloudLedgerEvaluated(cur);
+      let provenance: Partial<TablesInsert<"recommendations">> = {};
+      if (cur && (carryAdvisor || carryCloudLedger)) {
+        const ruleId = carryCloudLedger ? cur.rule_id : d.ruleId;
+        const kept = evidenceBySource(cur.evidence, cur.rule_id);
+        const parts = evidenceBySource(d.evidence, d.ruleId);
+        if (carryAdvisor) parts.advisor = kept.advisor ?? {};
+        if (carryCloudLedger) parts.cloudledger = kept.cloudledger ?? {};
+        provenance = {
+          rule_id: ruleId,
+          sources: [
+            ...new Set([
+              ...d.sources,
+              ...(carryAdvisor ? ["advisor"] : []),
+              ...(carryCloudLedger ? ["cloudledger"] : []),
+            ]),
+          ].sort(),
+          external_id: d.externalId ?? (carryAdvisor ? cur.external_id : null),
+          evidence: composeEvidence(parts, ruleId, {
+            savingsSource: d.evidence.savingsSource,
+            [NOT_RETURNED_KEY]: carryAdvisor ? advisorMark(cur) : undefined,
+          }) as JsonValue,
+        };
+      }
       const fields = {
         subscription_id: d.subscriptionId,
         // CX-R2-04: a recommendation whose resource is not held in this run keeps its link.
@@ -2693,6 +2810,7 @@ class SyncRun {
         sources: d.sources,
         external_id: d.externalId ?? null,
         last_evaluated_at: nowIso,
+        ...provenance,
       };
       if (!cur) {
         const id = randomUUID();
@@ -2729,36 +2847,10 @@ class SyncRun {
         upserts.push({ ...cur, ...fields });
       }
     }
-    // Advisor recommendations are retired only when Advisor answered completely and no longer
-    // lists them (an incomplete Advisor result retires nothing, B2-W1).
-    const advisorComplete = advisorOk && !advisorReason;
-    for (const r of existing) {
-      if (!r.rule_id.startsWith("advisor.")) continue;
-      if (advisorComplete) evaluatedRules.add(r.rule_id);
-      else evaluatedRules.delete(r.rule_id);
-    }
-    // F-153: a CPU-based recommendation is retired only for a resource whose daily CPU
-    // history is sufficient to show the condition cleared; missing or partial metrics keep it.
-    const cpuEvidence = cpuEvidenceResources(metrics);
-    const stale = staleRecommendationIds(
-      existing.map((r) => ({
-        id: r.id,
-        status: r.status as never,
-        dedupeKey: r.dedupe_key,
-        ruleId: r.rule_id,
-        resourceId: r.resource_id,
-      })),
-      new Set(merged.map((d) => d.dedupeKey)),
-      evaluatedRules,
-      (r) =>
-        !CPU_EVIDENCE_RULES.has(r.ruleId) ||
-        (r.resourceId != null && cpuEvidence.has(r.resourceId)),
-    );
     // F-185: an Advisor state of Completed/Postponed/Dismissed closes the matching open
     // recommendation (unless CloudLedger's own rules still raise it), recording the provider
     // state so a later reactivation in Advisor reopens it.
     const providerClosed = new Set<string>();
-    const mergedKeys = new Set(merged.map((d) => d.dedupeKey));
     for (const [key, { status }] of advisorInactiveKeys) {
       const cur = byKey.get(key);
       if (!cur || mergedKeys.has(key)) continue;
@@ -2775,34 +2867,53 @@ class SyncRun {
         note: `${status} in Azure Advisor.`,
       });
     }
-    // Only retire recommendations whose resource belongs to this connection (or is client-wide).
-    // A CloudLedger rule retires only on its own evaluation of a resource returned in this run.
-    const own = new Set(this.resources.map((r) => r.id));
-    const ownSubs = new Set(this.subscriptions.map((s) => s.id));
-    let advisorUnreturned = 0;
+    // Items carrying Advisor's observation that no source raised in this run.
+    for (const cur of existing) {
+      if (providerClosed.has(cur.id) || mergedKeys.has(cur.dedupe_key)) continue;
+      if (!["open", "acknowledged", "in_progress"].includes(cur.status)) continue;
+      if (!hasSource(cur, "advisor")) continue;
+      // F-12 (CX-VREM2-02, CBD-22): Advisor no longer returning a recommendation is not
+      // evidence that it was resolved (Resource Graph omits what the caller may not read, and a
+      // visible resource does not prove the Advisor read was authorization-complete). It stays
+      // as it is, marked "not returned since"; Completed, Postponed and Dismissed states from
+      // Advisor still close it (F-185, above). CX-R1-04: this holds whether or not its resource
+      // was returned; only an item of a subscription this run did not read (or of another
+      // connection) is left untouched (CX-R1-03). CX-R3-03: this applies to every item carrying
+      // Advisor's observation, also one CloudLedger's rule raised too; when CloudLedger's own
+      // evaluation shows its part cleared, only that part is removed.
+      if (!cur.subscription_id || !ownSubs.has(cur.subscription_id)) continue;
+      const mark = notReturnedSince(cur.evidence) ? undefined : advisorMark(cur);
+      const cleared = hasSource(cur, "cloudledger") && cloudLedgerEvaluated(cur);
+      if (!mark && !cleared) continue;
+      let evidence: unknown = cur.evidence;
+      let sources = cur.sources;
+      if (cleared) {
+        const { cloudledger: _cleared, ...parts } = evidenceBySource(cur.evidence, cur.rule_id);
+        evidence = composeEvidence(parts, cur.rule_id, itemEvidence(cur.evidence));
+        sources = cur.sources.filter((s) => s !== "cloudledger");
+      }
+      if (mark) evidence = withNotReturned(evidence, mark);
+      upserts.push({ ...cur, sources, evidence: evidence as JsonValue });
+    }
+    // CloudLedger's own items: retired when its rule, evaluated on current evidence for the
+    // item's scope, no longer raises them.
+    const stale = staleRecommendationIds(
+      existing
+        .filter((r) => !hasSource(r, "advisor"))
+        .map((r) => ({
+          id: r.id,
+          status: r.status as never,
+          dedupeKey: r.dedupe_key,
+          ruleId: r.rule_id,
+          resourceId: r.resource_id,
+        })),
+      mergedKeys,
+      evaluatedRules,
+    );
     for (const id of stale) {
       if (providerClosed.has(id)) continue;
       const cur = existing.find((r) => r.id === id)!;
-      if (cur.rule_id.startsWith("advisor.")) {
-        // F-12 (CX-VREM2-02, CBD-22): Advisor no longer returning a recommendation is not
-        // evidence that it was resolved (Resource Graph omits what the caller may not read, and
-        // a visible resource does not prove the Advisor read was authorization-complete). It
-        // stays as it is, marked "not returned since"; Completed, Postponed and Dismissed
-        // states from Advisor still close it (F-185, above). CX-R1-04: this holds whether or
-        // not its resource was returned; only an item of a subscription this run did not read
-        // (or of another connection) is left untouched (CX-R1-03).
-        if (!cur.subscription_id || !ownSubs.has(cur.subscription_id)) continue;
-        if (!notReturnedSince(cur.evidence)) {
-          advisorUnreturned++;
-          upserts.push({ ...cur, evidence: withNotReturned(cur.evidence, nowIso) as JsonValue });
-        }
-        continue;
-      }
-      if (cur.resource_id && !own.has(cur.resource_id)) continue;
-      if (!cur.resource_id && cur.subscription_id && !ownSubs.has(cur.subscription_id)) continue;
-      // C1-14: rules over the whole client or subscription were evaluated on part of the scope
-      // when a selected subscription was not read; their absence proves nothing.
-      if (!cur.resource_id && this.scopeNote) continue;
+      if (!cloudLedgerEvaluated(cur)) continue;
       upserts.push({ ...cur, status: "completed", last_evaluated_at: nowIso });
       history.push({
         ...this.scope,

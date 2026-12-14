@@ -83,6 +83,8 @@ export class ScriptedReader implements AzureReader {
   /** What Resource Graph returns for the inventory query. */
   graph: ArmResource[] = [];
   graphReason: IncompleteReason | null = null;
+  /** Thrown by the inventory query instead of answering (a failed inventory read). */
+  graphError: Error | null = null;
   /** What ARM lists per resource group (null = group not found; Error = thrown). */
   arm = new Map<string, ArmResource[] | null | Error>();
   health: unknown[] | null = null;
@@ -157,7 +159,10 @@ export class ScriptedReader implements AzureReader {
       const scoped = rows.filter(inScope) as T[];
       return reason ? { rows: scoped, complete: false, reason } : { rows: scoped, complete: true };
     };
-    if (query === RG_QUERIES.resources) return pick(this.graph, this.graphReason);
+    if (query === RG_QUERIES.resources) {
+      if (this.graphError) throw this.graphError;
+      return pick(this.graph, this.graphReason);
+    }
     if (query === RG_QUERIES.health)
       return pick(
         this.health ??

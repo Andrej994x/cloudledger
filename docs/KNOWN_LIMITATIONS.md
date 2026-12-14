@@ -64,11 +64,19 @@ do yet, so nothing is mistaken for a feature.
   deleted on absence; they stay marked "not returned by Azure". Absence is reconciled only for
   items of subscriptions read in that run: Defender findings, Advisor items and Service Health
   events of a subscription that was not read are left as they are (CX-R1-03, CX-R1-04).
-- **Resources not returned in a run are not security evidence (CX-R1-01, CX-R2-02).**
-  CloudLedger's configuration checks never evaluate a stored resource that Azure did not return
-  in that run; its findings stay as they are. A run that evaluates stored resources (for example
-  security only) treats a resource the latest inventory read did not return, complete or not,
-  the same way; the stored document is kept as history.
+- **Resources not returned in a run are not evidence (CX-R1-01, CX-R2-02, CX-R3-02).**
+  CloudLedger's configuration checks and recommendation rules never evaluate a stored resource
+  that the latest inventory read did not return (incomplete, failed or omitted); its findings
+  and recommendations stay as they are, neither refreshed nor resolved, and the stored document
+  is kept as history. A client-wide count over the resources ("workloads without monitoring
+  data") is not resolved while that inventory is incomplete; until then its count covers only
+  the resources returned.
+- **Recommendations raised by both Advisor and CloudLedger (CX-R3-03).** Each source keeps its
+  own lifecycle: CloudLedger's part is removed when its rule no longer raises the item on current
+  evidence, Advisor's part stays (marked "not returned since") until Advisor reports it
+  Completed, Postponed or Dismissed. While one source has not observed the item in a run, the
+  item's text is that of the source that did; the other source's evidence and recommendation id
+  are kept.
 - **VM public IP check (CX-R2-01).** It passes only on the VM's and each listed network
   interface's current Azure Resource Manager documents, read in that run; Resource Graph, which
   is not strongly consistent, can prove an association but never its absence. The reads are
