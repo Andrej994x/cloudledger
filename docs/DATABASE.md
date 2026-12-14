@@ -165,17 +165,48 @@ reachable by no API role.
   records are never relabelled as Microsoft records.
 - **Kept Advisor records** keep their id, workflow and history; the values the earlier parser
   derived or defaulted are in `legacy` until Advisor is read again.
-- **Rollback** is not a down migration. To restore the earlier state, restore the database
-  backup taken before the migration. To inspect or restore single rows, read their
-  `before` image:
+- **Rollback** is not a down migration and is never automatic. It is a manual procedure,
+  authorized by the owner, on a stopped worker:
+  1. **Check for later writes.** Any row this query returns means the database changed after
+     the migration (a workflow change, a synchronization, a new job):
+
+     ```sql
+     with m as (select max(migrated_at) as at from private.v1_migration_before_image)
+     select 'recommendations', r.id from public.recommendations r, m
+      where r.updated_at > m.at or r.created_at > m.at
+     union all select 'security_findings', f.id from public.security_findings f, m
+      where f.updated_at > m.at or f.created_at > m.at
+     union all select 'cloud_connections', c.id from public.cloud_connections c, m
+      where c.updated_at > m.at
+     union all select 'sync_jobs', j.id from public.sync_jobs j, m
+      where greatest(j.created_at, j.started_at, j.finished_at, j.locked_at, j.heartbeat_at) > m.at
+     union all select 'recommendation_history', h.id from public.recommendation_history h, m
+      where h.created_at > m.at
+     union all select 'security_finding_history', h.id from public.security_finding_history h, m
+      where h.created_at > m.at
+     union all select 'secure_scores', s.id from public.secure_scores s;
+     ```
+
+  2. **No later write:** restore the database backup taken before the migration (preferred),
+     or restore each row's earlier columns from its first `before` image (keys of `before` are
+     the earlier columns; triggers disabled for the session), delete the `retired` and
+     `provider_state` history events created by the migration, then drop the new objects and
+     recreate the earlier constraints and function bodies from the earlier migrations.
+  3. **Later writes exist:** forward reconciliation. Compare each row with its `before` image
+     and let the owner resolve every difference; nothing is overwritten automatically.
+
+  To inspect single rows:
 
   ```sql
   select row_id, before from private.v1_migration_before_image
    where table_name = 'recommendations' and row_id = '<uuid>';
   ```
 
-  An earlier application build cannot run on the migrated schema: claim functions require
-  worker contract 2, so an earlier worker claims no job.
+  The row restore (step 2) and the later-write check (step 1) are tested on a disposable
+  database seeded with representative earlier data: restored rows equal the earlier rows
+  exactly, and a workflow change or new job after the migration is reported. An earlier
+  application build cannot run on the migrated schema: claim functions require worker
+  contract 2, so an earlier worker claims no job.
 
 ## Database functions (RPC)
 
