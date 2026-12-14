@@ -57,7 +57,8 @@ CloudLedger retrieves, synchronizes, stores, normalizes, organizes, aggregates, 
 | Microsoft returns the item, active                                                                   | Current state and time recorded; "not returned" mark cleared                              | Unchanged. A new item starts `open` |
 | Microsoft returns it in a closed state (Advisor Completed, Postponed or Dismissed; Defender Healthy) | State and time recorded; the item leaves current Microsoft views as "closed in Microsoft" | **Unchanged**                       |
 | Complete read, item not returned                                                                     | "Not returned since <time>"; the first time is kept                                       | Unchanged                           |
-| Read failed, incomplete, or subscription not read                                                    | Unchanged                                                                                 | Unchanged                           |
+| Incomplete read: items it returned                                                                   | As in the two rows above (`DATA_INTEGRITY_CONTRACT.md` I-7)                               | Unchanged                           |
+| Incomplete read: items it did not return; read failed; subscription not read                         | Unchanged                                                                                 | Unchanged                           |
 | The customer changes status, assignee or note                                                        | —                                                                                         | Changed, with history               |
 | Severity, impact, savings or text changes                                                            | The current value replaces the previous one                                               | Unchanged                           |
 
