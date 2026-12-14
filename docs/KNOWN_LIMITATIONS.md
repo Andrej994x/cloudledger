@@ -56,8 +56,11 @@ do yet, so nothing is mistaken for a feature.
   15 minutes after nothing more will be queued.
 - A Defender for Cloud assessment id longer than 1,000 characters, or an Azure Advisor id
   longer than 2,000, is not stored (the identity limits of the V1 schema). The read is
-  `partial` and names how many were not stored; the other records are saved (CX-V1T3-01).
-  Microsoft is not known to return ids of that length.
+  `partial` and names how many were not stored; the other records are saved (CX-V1T3-01). Such
+  a read counts as incomplete: it does not update the last complete read, and it marks no
+  existing record as not returned (CX-V1T4-01). Ids are never truncated. Microsoft is not known
+  to return ids of that length, but it does not guarantee a maximum; this is an accepted V1
+  limitation (owner decision CBD-28d).
 - Metric resources are read by oldest attempt, at most 200 per run, and a provider wait ends the
   run's metric reads (CX-V1-04, CX-V1T-01). A throttled resource is therefore not retried ahead
   of the others: with more than 200 resources, or repeated waits, a resource may be read less
