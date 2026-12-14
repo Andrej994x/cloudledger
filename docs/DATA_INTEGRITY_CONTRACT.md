@@ -7,6 +7,11 @@
 > CBD-17d. Where another document conflicts with this one, this one wins until the owner
 > decides otherwise.
 
+Read with [PRODUCT_CONTRACT.md](./PRODUCT_CONTRACT.md) (binding, 2026-12-14): CloudLedger
+generates no technical conclusions or estimates of its own; where this contract mentions
+CloudLedger checks, scores, forecasts or anomalies, they are retired (OD-C03-02 to 09) and
+survive only as archived history (PC-13).
+
 Related: [CORE_BUSINESS_METHODOLOGY.md](./CORE_BUSINESS_METHODOLOGY.md) (how each module
 applies these rules), [AZURE_PROVIDER_CONTRACTS.md](./AZURE_PROVIDER_CONTRACTS.md) (what each
 provider source documents), [DEVELOPMENT_FRAMEWORK.md](./DEVELOPMENT_FRAMEWORK.md) (how
@@ -26,10 +31,11 @@ Every derived conclusion must be traceable to one or more of:
 
 1. **Authorized provider data:** the capability read that produced it, its scope and its
    time.
-2. **Validated evaluation logic:** the rule or calculation identifier, its documented
-   definition and its verification date.
+2. **Factual calculation:** a documented deterministic calculation (count, total, share,
+   comparison, coverage, difference between observations) over the values in 1 or 4. No
+   CloudLedger technical rule, score or estimate qualifies (`PRODUCT_CONTRACT.md` PC-1).
 3. **Current authoritative documentation:** the Microsoft Learn reference recorded in the
-   provider contract register or the security rule catalog.
+   provider contract register.
 4. **Explicitly defined organizational policy:** the policy record (budget, required tag,
    classification rule, governance policy, triage decision) and who set it.
 
@@ -37,15 +43,16 @@ A conclusion that cannot name its inputs this way is not shown as a conclusion.
 
 ### I-3 Three kinds of result, never merged
 
-| Kind                    | Examples                                                                                                                                                | Labelled as                                                   |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| **Microsoft-provided**  | Advisor recommendations, Defender assessments, Resource and Service Health, Cost Management amounts, Azure Monitor metrics, Activity Log events         | The Microsoft service, for example "Azure Advisor"            |
-| **CloudLedger-derived** | Security rule results, recommendation rules, posture and governance scores, forecasts, anomalies, savings summaries, change events, Action Center score | "CloudLedger check" or "CloudLedger estimate", with its basis |
-| **Organization policy** | Budgets and thresholds, required tags, classification rules, governance policies, notification preferences, accepted risk and false-positive triage     | "Your organization's policy"                                  |
+| Kind                                | Examples                                                                                                                                            | Labelled as                                                      |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| **Microsoft-provided**              | Advisor recommendations, Defender assessments, Resource and Service Health, Cost Management amounts, Azure Monitor metrics, Activity Log events     | The Microsoft service, for example "Azure Advisor"               |
+| **CloudLedger factual calculation** | Totals and shares per currency, coverage and freshness, counts, savings totals over current Advisor items, observed snapshot differences            | The calculation and its coverage (no verdict, score or estimate) |
+| **Organization policy**             | Budgets and thresholds, required tags, classification rules, governance policies, notification preferences, accepted risk and false-positive triage | "Your organization's policy"                                     |
 
-These are never combined into one unlabelled verdict. A CloudLedger score is never
-presented as a Microsoft score (for example Secure Score), and a Microsoft result is never
-presented as a CloudLedger check.
+These are never combined into one unlabelled verdict or score. A Microsoft result is never
+presented as a CloudLedger calculation, an organization policy result is never presented as a
+Microsoft or Azure compliance result, and records of retired CloudLedger checks and rules are
+archived history, never current results and never Microsoft records (PC-13).
 
 ### I-4 Value dimensions
 
@@ -110,13 +117,12 @@ summed, and savings that cannot be placed in a scope are not added to that scope
 
 ### I-9 Estimates and recommendations
 
-- Forecasts, anomalies and savings are labelled as estimates, with their method and
-  limitations.
-- Savings are claimed only from charges actually billed or from Microsoft's own estimate,
-  and each figure names which.
-- Every recommendation shows its basis: the Microsoft guidance, CloudLedger rule or
-  organization policy behind it. A basis that was not recorded is shown as "unrecorded",
-  never invented.
+- Forecasts and savings shown are Microsoft's own estimates (Cost Management, Azure Advisor),
+  labelled as estimates with Microsoft's basis and limitations (for example Advisor's retail
+  prices). CloudLedger computes no forecast, anomaly or savings estimate (PC-10).
+- Overlapping Advisor estimates are not presented as additive guaranteed savings.
+- Recommendations are Microsoft's (Azure Advisor) and show Microsoft's identity, impact,
+  state and action. Values Microsoft does not provide are "not provided", never defaulted.
 
 ### I-10 Precision
 

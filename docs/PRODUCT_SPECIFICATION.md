@@ -7,6 +7,22 @@
 >
 > Requirement-by-requirement implementation status, evidence and tests are tracked in
 > [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).
+>
+> **Amended on 2026-12-14 by the V1 product contract ([PRODUCT_CONTRACT.md](./PRODUCT_CONTRACT.md),
+> CBD-28), which wins where they differ.** Microsoft provides the technical intelligence;
+> CloudLedger provides organization, visibility and workflow. In particular:
+>
+> | Section | Amendment |
+> | --- | --- |
+> | §14 Global dashboard | No CloudLedger posture, governance or urgency score, forecast or savings estimate. Microsoft Secure Score per subscription, as Microsoft reports it |
+> | §20 FinOps | Actual costs and internal budgets only. No CloudLedger forecast or anomaly detection; the Cost Management Forecast arrives in C3 |
+> | §21 Security posture | The CloudLedger security rules, posture score and evidence collection are retired. Defender for Cloud assessments, Secure Score and controls (and Defender plan coverage in C4), in Microsoft's terms |
+> | §22 Monitoring | Resource Health in Microsoft's states for every type it returns; missing metrics are a collection fact, never a health verdict |
+> | §23 Changes | CloudLedger-observed differences and the Activity Log; Resource Graph change history in C2 |
+> | §24 Recommendations and Action Center | Azure Advisor is the only recommendation source, one record per Advisor identity; no CloudLedger rules, confidence, priority or savings. The Action Center is a work queue without scoring |
+> | §25 Governance | Customer governance requirements as factual indicators, labelled as the organization's own; no composite score; Azure Policy compliance in C5 |
+> | §26–§27 Reports and notifications | The same semantics as the application; no retired engine output |
+> | §29–§30 Landing page and demo | No claims of proprietary security assessment, optimization or prediction; the demo follows the contract and stays synthetic |
 
 ---
 

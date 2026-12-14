@@ -1,0 +1,122 @@
+# CloudLedger V1 product contract
+
+> **Status: binding.** Approved by the owner on 2026-12-14 (C0.3 decisions OD-C03-01 to
+> OD-C03-22). It ranks with [DATA_INTEGRITY_CONTRACT.md](./DATA_INTEGRITY_CONTRACT.md); the
+> two are read together. Where another document conflicts with this one, this one wins until
+> the owner decides otherwise. `AGENTS.md` summarizes it.
+
+## 1. Product identity
+
+CloudLedger is a **unified Azure visibility, organization, reporting and management platform
+for MSPs and cloud teams**.
+
+**Microsoft provides the technical intelligence. CloudLedger provides organization,
+visibility and workflow. The customer makes the decisions.**
+
+CloudLedger is not:
+
+- an independent cloud advisor;
+- a security assessment engine;
+- an infrastructure optimization engine;
+- a technical risk assessment engine;
+- an automated remediation platform;
+- a financial prediction engine.
+
+Microsoft Azure is the authoritative source of Azure technical information:
+
+- assessments and recommendations;
+- compliance and health states;
+- technical severities;
+- provider scores and provider estimates.
+
+CloudLedger retrieves, synchronizes, stores, normalizes, organizes, aggregates, explains and presents that information without changing its meaning. It also implements customer-defined business management. It is strictly read-only toward Azure.
+
+## 2. Rules
+
+| #         | Rule                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **PC-1**  | **No CloudLedger technical conclusions.** CloudLedger does not generate:<br>• infrastructure, configuration, optimization or remediation recommendations;<br>• advice to delete, resize, stop or replace resources;<br>• security findings, verdicts or severities;<br>• compliance or health verdicts;<br>• savings estimates, forecasts or anomaly conclusions;<br>• technical risk, posture or urgency scores.<br>It never substitutes its own conclusion when Microsoft information is unavailable |
+| **PC-2**  | **Microsoft information is attributed and keeps its meaning.** Every Microsoft assessment, recommendation, score, state, forecast or estimate is shown with:<br>• its Microsoft service;<br>• its original identifier, values, state, timestamps, category, units and currency;<br>• the time CloudLedger last observed it.<br>A friendly label never replaces access to the original provider value. Different Microsoft lifecycle states are not interchangeable                                     |
+| **PC-3**  | **Facts are allowed; unsupported conclusions are not.** Resource properties already returned by Azure may be shown as values (for example "Public network access: Enabled"). They are not turned into pass/fail, risk, severity, health or advice, and no extra collection is added to recreate a retired assessment                                                                                                                                                                                   |
+| **PC-4**  | **Missing is not a value.** Missing information never silently becomes:<br>• zero or false;<br>• healthy, compliant or passed;<br>• a "medium" severity or confidence;<br>• resolved;<br>• "no recommendations" or "no findings".<br>The states of `DATA_INTEGRITY_CONTRACT.md` I-4 and I-5 apply, and a value Microsoft omits is "not provided"                                                                                                                                                       |
+| **PC-5**  | **Explanation is not recommendation.** Explanations of Azure services, properties, metrics and Microsoft findings rest on linked official Microsoft documentation and do not tell the customer what to change. Microsoft-provided actions are shown as Microsoft guidance                                                                                                                                                                                                                              |
+| **PC-6**  | **Customer rules are the customer's.** Budgets, thresholds, governance policies, classifications and triage decisions are labelled as the organization's own. Results against them are never presented as Microsoft security, Azure Policy or Azure compliance results, and they are not mixed with Microsoft states into a score                                                                                                                                                                      |
+| **PC-7**  | **Provider state is separate from workflow.** Microsoft's state (for example Advisor Completed, Defender Healthy, "not returned since") is stored and shown separately from the customer's workflow status. Synchronization never changes any of these, and a provider record missing from a response is not resolved:<br>• the customer's workflow status;<br>• the assignee;<br>• notes;<br>• decisions;<br>• history                                                                                |
+| **PC-8**  | **One record per provider item, never merged.** Advisor recommendations and Defender assessments are separate records, each keeping its Microsoft identity, evidence, state and history. Related records may be linked or navigated, never merged                                                                                                                                                                                                                                                      |
+| **PC-9**  | **Factual calculations over stated coverage.** Counts, totals, percentages and comparisons state their coverage. They never sum different currencies, never present a partial aggregate as complete and current, and never present a historical value as current                                                                                                                                                                                                                                       |
+| **PC-10** | **Estimates only from Microsoft.** Forecasts and savings are Microsoft's (Cost Management forecast, Advisor savings), attributed and labelled as estimates with Microsoft's basis (for example Advisor's retail prices):<br>• overlapping Advisor estimates are not presented as additive guaranteed savings;<br>• forecasts are never actual costs;<br>• CloudLedger computes no financial projection in V1                                                                                           |
+| **PC-11** | **Ordering is not judgment.** Lists may be sorted by Microsoft severity or impact, by date, by status, by assignee or by a customer-defined value. CloudLedger computes no urgency, importance or risk score                                                                                                                                                                                                                                                                                           |
+| **PC-12** | **Read-only Azure.** `AGENTS.md` rule 1 is unchanged: GET, plus the documented Resource Graph and Cost Management POST queries. CloudLedger changes only its own application data and authorized customer workflow                                                                                                                                                                                                                                                                                     |
+| **PC-13** | **Retired CloudLedger conclusions stay history.** Records produced by retired CloudLedger engines are kept with their workflow and history, marked retired, excluded from current views and aggregates, and never relabelled as Microsoft records. Missing Microsoft identities or evidence are never reconstructed by inference                                                                                                                                                                       |
+| **PC-14** | **Demo and test data stay synthetic and isolated.** Synthetic data exists only in the public demo and on labelled disposable test stacks. It is marked synthetic wherever shown, including synthetic Microsoft-attributed items, and never enters a real workspace                                                                                                                                                                                                                                     |
+
+## 3. Provider-state rules
+
+| Event                                                                                                | Provider state                                                                            | Customer workflow                   |
+| ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------- |
+| Microsoft returns the item, active                                                                   | Current state and time recorded; "not returned" mark cleared                              | Unchanged. A new item starts `open` |
+| Microsoft returns it in a closed state (Advisor Completed, Postponed or Dismissed; Defender Healthy) | State and time recorded; the item leaves current Microsoft views as "closed in Microsoft" | **Unchanged**                       |
+| Complete read, item not returned                                                                     | "Not returned since <time>"; the first time is kept                                       | Unchanged                           |
+| Read failed, incomplete, or subscription not read                                                    | Unchanged                                                                                 | Unchanged                           |
+| The customer changes status, assignee or note                                                        | —                                                                                         | Changed, with history               |
+| Severity, impact, savings or text changes                                                            | The current value replaces the previous one                                               | Unchanged                           |
+
+**Current views and totals** contain only records that meet all of the following:
+
+- not retired;
+- not closed in Microsoft;
+- returned by the latest complete read of their source;
+- otherwise flagged with their "not returned since" time.
+
+Savings totals are per currency, over current Advisor records only.
+
+## 4. Allowed CloudLedger value
+
+- Multi-tenant and multi-client management.
+- Connections and subscriptions.
+- Inventory, relationships supported by provider evidence, and maps.
+- Projects, environments, classification and ownership.
+- Actual costs and factual aggregation.
+- Internal budgets and thresholds.
+- Customer governance requirements with factual indicators.
+- RBAC.
+- Search, filter, group and compare.
+- Assignment and workflow.
+- Notifications from provider facts or customer-defined conditions.
+- Reports and exports with the same semantics as the application.
+- Audit history.
+- Data availability, completeness and freshness.
+- Historical observations and changes.
+
+## 5. Microsoft sources in V1
+
+| Source                                               | Phase            | Provider contract                        |
+| ---------------------------------------------------- | ---------------- | ---------------------------------------- |
+| Resource Graph inventory, ARM deletion confirmation  | C1 (implemented) | `AZURE_PROVIDER_CONTRACTS.md` P-03, P-04 |
+| Cost Management actual costs                         | C1 (implemented) | P-10                                     |
+| Azure Advisor recommendations                        | C1 (implemented) | P-08                                     |
+| Defender for Cloud assessments                       | C1 (implemented) | P-07                                     |
+| **Microsoft Secure Score and Secure Score controls** | C1 (S1)          | P-19                                     |
+| Resource Health, every type Microsoft returns        | C1 (S4)          | P-05                                     |
+| Service Health, Activity Log, Azure Monitor metrics  | C1 (implemented) | P-06, P-11, P-12                         |
+| **Resource Graph change history**                    | C2               | P-20 (contract before implementation)    |
+| **Cost Management Forecast**                         | C3               | P-21 (contract before implementation)    |
+| **Defender plan coverage**                           | C4               | P-22 (contract before implementation)    |
+| **Azure Policy compliance (through Resource Graph)** | C5               | P-23 (contract before implementation)    |
+
+Deferred to V2:
+
+- Defender security alerts;
+- Defender regulatory compliance;
+- Azure budgets;
+- Cost Management alerts;
+- reservation and savings-plan recommendations.
+
+## 6. Acceptance
+
+Every phase report shows, for each surface it changes:
+
+- the source class of each displayed value (Microsoft, factual calculation, customer-defined, synthetic);
+- that no PC-1 output remains;
+- that PC-4 states render in the application and in its exports;
+- that PC-7 holds under §3.

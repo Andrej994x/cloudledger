@@ -18,6 +18,8 @@ Start with these documents:
 - `docs/PROGRESS.md` — implementation tracker and known gaps.
 - `docs/DEVELOPMENT_FRAMEWORK.md` — readiness levels, finding classes, phase lifecycle,
   roadmap C0–C10, acceptance criteria and finding ownership (the source-of-truth map).
+- `docs/PRODUCT_CONTRACT.md` — the binding V1 product contract: Microsoft provides the technical
+  intelligence; CloudLedger provides organization, visibility and workflow.
 - `docs/DATA_INTEGRITY_CONTRACT.md` — the binding data and recommendation integrity rules.
 - `docs/CORE_BUSINESS_METHODOLOGY.md` — what each module derives and how correctness is shown.
 - `docs/AZURE_PROVIDER_CONTRACTS.md` — every Azure source, its contract, verification status
@@ -41,6 +43,10 @@ Ground rules that every change must respect:
 5. **Never fabricate data.** Missing provider data is shown as unavailable, never as zero.
    Amounts in different currencies are never summed. This rule summarizes
    `docs/DATA_INTEGRITY_CONTRACT.md`, which is binding for every module.
+6. **No CloudLedger technical conclusions.** CloudLedger does not generate security verdicts,
+   recommendations, scores, forecasts, anomalies or savings estimates; Microsoft is the source
+   of technical intelligence, attributed and unchanged, and provider state never overwrites the
+   customer's workflow (`docs/PRODUCT_CONTRACT.md`).
 
 Commands: `pnpm check` (format, lint, types, unit tests), `pnpm test:integration:isolated`
 (integration tests on a separate disposable stack, `pnpm test:stack up` first; plain
