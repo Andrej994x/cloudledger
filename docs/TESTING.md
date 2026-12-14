@@ -178,8 +178,10 @@ current non-Advisor records, users cannot change Advisor's state); `signal-seman
 `cost-days` (budgets on known days only, no forecast stored). Unit:
 `advisor-savings.test.ts` (exact JSON number capture through the real transport, the probe
 failure path, N12 positivity on the significand, exact comparison and display, parser cases)
-and `v1-record-access.test.ts` (only the repository and the engine query findings and
-recommendations directly).
+`v1-record-access.test.ts` (only the repository and the engine query findings and
+recommendations directly) and `v1-retired-logic.test.ts` (the retired security rules, posture
+score, recommendation rules, forecast and anomaly engines are absent and never imported again;
+the demo's current records are Microsoft's only).
 
 ### End-to-end (`pnpm test:e2e`)
 
