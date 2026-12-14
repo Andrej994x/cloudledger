@@ -407,6 +407,14 @@ begin
 end;
 $$;
 
+-- Stored capability statuses: the retired capability's status is removed from each connection,
+-- so the engine, which carries stored statuses forward, never keeps reporting it.
+insert into private.v1_migration_before_image (table_name, row_id, before)
+select 'cloud_connections', c.id, to_jsonb(c) from public.cloud_connections c
+ where c.capabilities ? 'security';
+update public.cloud_connections set capabilities = capabilities - 'security'
+ where capabilities ? 'security';
+
 -- Open obligations and queued retries that awaited the retired capability.
 insert into private.v1_migration_before_image (table_name, row_id, before)
 select 'sync_jobs', j.id, to_jsonb(j) from public.sync_jobs j
