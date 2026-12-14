@@ -100,7 +100,7 @@ class FakeReader implements AzureReader {
               solution: "Resize",
             },
             resourceMetadata: { resourceId: this.docs[0]!.id },
-            extendedProperties: { savingsAmount: "42.5", savingsCurrency: "eur" },
+            extendedProperties: { savingsAmount: "42.5", savingsCurrency: "EUR" },
           },
         },
       ];
@@ -330,11 +330,11 @@ describe("sync engine", () => {
 
     const { data: advisor } = await db
       .from("recommendations")
-      .select("estimated_monthly_savings, savings_currency, sources")
+      .select("savings:advisor_savings_amount::text, savings_currency, sources")
       .eq("organization_id", orgId)
       .contains("sources", ["advisor"]);
     expect(advisor!.length).toBeGreaterThanOrEqual(1);
-    expect(advisor![0]!.savings_currency).toBe("EUR");
+    expect(advisor![0]).toMatchObject({ savings: "42.5", savings_currency: "EUR" });
 
     const { count: activity } = await db
       .from("provider_activity_events")

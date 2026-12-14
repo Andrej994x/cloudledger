@@ -345,13 +345,21 @@ export async function seedEstate(
         organization_id: orgId,
         client_id: client.id,
         resource_id: resource.id,
-        rule_id: "cost.idle",
+        // An Azure Advisor record (V1 product contract): CloudLedger rules can no longer be
+        // written as current.
+        rule_id: "advisor.cost",
         category: "cost",
         priority: "medium",
         title: "Review idle plan",
         explanation: "Low utilization.",
         recommended_action: "Downsize the plan.",
-        dedupe_key: `cost.idle:${resource.id}`,
+        sources: ["advisor"],
+        external_id: `${resource.external_id}/providers/Microsoft.Advisor/recommendations/r1`,
+        provider_identity:
+          `${resource.external_id}/providers/microsoft.advisor/recommendations/r1`.toLowerCase(),
+        provider_status: "New",
+        dedupe_key:
+          `advisor:${resource.external_id}/providers/microsoft.advisor/recommendations/r1`.toLowerCase(),
       })
       .select("id")
       .single(),

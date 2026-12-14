@@ -409,27 +409,46 @@ export interface HistoryEntry {
   createdAt: string;
 }
 
+/**
+ * An Azure Advisor recommendation (V1 product contract), or an archived earlier record. Values
+ * are Microsoft's, unchanged; null means Microsoft provided none. `status` and `assignedTo` are
+ * the customer's workflow; Advisor's own state is `providerStatus`.
+ */
 export interface Recommendation {
   id: string;
   clientId: string;
   subscriptionId: string | null;
   resourceId: string | null;
   ruleId: string;
-  category: RecommendationCategory;
-  priority: Priority;
+  /** Advisor category; null when not provided or not documented. */
+  category: RecommendationCategory | null;
+  /** Advisor impact (High, Medium, Low); null when not provided. */
+  impact: Priority | null;
   title: string;
-  explanation: string;
+  explanation: string | null;
   evidence: Record<string, unknown>;
-  recommendedAction: string;
-  estimatedMonthlySavings: number | null;
+  recommendedAction: string | null;
+  /** Exact decimal text of Advisor's `savingsAmount` (CBD-28a); period not specified. */
+  advisorSavingsAmount: string | null;
+  /** Exact decimal text of Advisor's `annualSavingsAmount`; period not specified. */
+  advisorAnnualSavingsAmount: string | null;
   savingsCurrency: string | null;
-  confidence: "high" | "medium" | "low";
   limitations: string | null;
   sources: string[];
   status: RecommendationStatus;
   assignedTo: string | null;
   firstDetectedAt: string;
   lastEvaluatedAt: string;
+  externalId: string | null;
+  /** Advisor's state (New, InProgress, Completed, Postponed, Dismissed); null when not reported. */
+  providerStatus: string | null;
+  providerStatusAt: string | null;
+  providerIdentity: string | null;
+  isCurrent: boolean;
+  retiredAt: string | null;
+  retiredReason: string | null;
+  /** Migrated record whose values were not read again from Advisor since the V1 update. */
+  notYetReread: boolean;
 }
 
 export type MetricName =

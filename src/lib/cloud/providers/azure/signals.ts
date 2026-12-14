@@ -12,8 +12,10 @@ import {
   type ServiceHealthType,
 } from "@/lib/cloud/contract";
 import type { MetricCollectedType } from "@/lib/domain/health";
+import { checkPositiveDecimal } from "@/lib/domain/decimal";
+import { INEXACT_NUMBER } from "./transport";
 
-export { advisorInactive, serviceHealthOpen, SERVICE_HEALTH_TYPES } from "@/lib/cloud/contract";
+export { serviceHealthOpen, SERVICE_HEALTH_TYPES } from "@/lib/cloud/contract";
 export type {
   AdvisorSignal,
   AdvisorStatus,
@@ -202,32 +204,76 @@ const ADVISOR_STATUSES: readonly AdvisorStatus[] = [
 
 /** Resource Graph `advisorresources` recommendation row. */
 export function parseAdvisorRow(row: { id?: unknown; properties?: unknown }): AdvisorSignal | null {
-  const p = (row.properties ?? {}) as Record<string, unknown>;
-  const short = (p.shortDescription ?? {}) as Record<string, unknown>;
-  const meta = (p.resourceMetadata ?? {}) as Record<string, unknown>;
-  const ext = (p.extendedProperties ?? {}) as Record<string, unknown>;
-  if (typeof row.id !== "string" || typeof short.problem !== "string") return null;
-  const impact = String(p.impact ?? "Medium");
-  const savings = Number(ext.savingsAmount ?? (Number(ext.annualSavingsAmount) / 12 || NaN));
-  const currency =
-    typeof ext.savingsCurrency === "string" ? ext.savingsCurrency.toUpperCase() : null;
-  const hasSavings =
-    Number.isFinite(savings) && savings > 0 && !!currency && /^[A-Z]{3}$/.test(currency);
-  const rawStatus = typeof p.recommendationStatus === "string" ? p.recommendationStatus : "";
+  if (typeof row.id !== "string" || !row.id) return null;
+  const p = asObject(row.properties);
+  const short = asObject(p.shortDescription);
+  const meta = asObject(p.resourceMetadata);
+  const ext = asObject(p.extendedProperties);
+  const rawImpact = text(p.impact);
+  const impact = IMPACTS.find((i) => i.toLowerCase() === rawImpact?.trim().toLowerCase()) ?? null;
+  const rawStatus = text(p.recommendationStatus);
   const status =
-    ADVISOR_STATUSES.find((s) => s.toLowerCase() === rawStatus.trim().toLowerCase()) ?? null;
+    ADVISOR_STATUSES.find((s) => s.toLowerCase() === rawStatus?.trim().toLowerCase()) ?? null;
+  const rawCurrency = text(ext.savingsCurrency);
+  const currency =
+    rawCurrency !== null && /^[A-Z]{3}$/.test(rawCurrency.trim()) ? rawCurrency.trim() : null;
+  const savings: Pick<
+    AdvisorSignal,
+    "savingsAmount" | "annualSavingsAmount" | "savingsReturned" | "savingsUnusable"
+  > = { savingsAmount: null, annualSavingsAmount: null, savingsReturned: [], savingsUnusable: [] };
+  for (const field of ["savingsAmount", "annualSavingsAmount"] as const) {
+    const v = ext[field];
+    if (v === undefined || v === null) continue;
+    const unusable = (source: string, reason: string) =>
+      savings.savingsUnusable.push({ field, source: source.slice(0, 200), reason });
+    if (v === INEXACT_NUMBER) {
+      unusable("", "exact capture not supported by this runtime");
+      continue;
+    }
+    if (typeof v === "number") {
+      // Only the exact-text reader may deliver an Advisor amount (N8).
+      unusable(String(v), "not captured exactly");
+      continue;
+    }
+    if (typeof v !== "string") {
+      unusable(JSON.stringify(v) ?? "", "not a decimal number");
+      continue;
+    }
+    savings.savingsReturned.push({ field, source: v.slice(0, 200), currency: rawCurrency });
+    const check = checkPositiveDecimal(v);
+    if (!check.ok) unusable(v, check.reason);
+    else if (!currency)
+      unusable(
+        v,
+        "Azure Advisor returned a savings amount without a usable currency; not shown as a value",
+      );
+    else savings[field] = check.text;
+  }
+  const stored = savings.savingsAmount !== null || savings.annualSavingsAmount !== null;
   return {
     externalId: row.id,
     status,
-    category: String(p.category ?? "OperationalExcellence"),
-    impact: impact === "High" || impact === "Low" ? impact : "Medium",
-    impactedField: String(p.impactedField ?? ""),
-    resourceId: typeof meta.resourceId === "string" ? meta.resourceId : null,
-    problem: short.problem.slice(0, 300),
-    solution: String(short.solution ?? short.problem).slice(0, 4000),
-    savings: hasSavings ? Math.round(savings * 100) / 100 : null,
-    savingsCurrency: hasSavings ? currency : null,
+    category: text(p.category),
+    impact,
+    impactedField: text(p.impactedField),
+    resourceId: text(meta.resourceId),
+    problem: text(short.problem)?.slice(0, 300) ?? null,
+    solution: text(short.solution)?.slice(0, 4000) ?? null,
+    ...savings,
+    savingsCurrency: stored ? currency : null,
+    raw: { impact: rawImpact, category: text(p.category), recommendationStatus: rawStatus },
   };
+}
+
+const IMPACTS = ["High", "Medium", "Low"] as const;
+
+function asObject(v: unknown): Record<string, unknown> {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+/** A non-empty string value, or null. */
+function text(v: unknown): string | null {
+  return typeof v === "string" && v.trim() !== "" ? v : null;
 }
 
 const isoOrNull = (v: unknown): string | null => {

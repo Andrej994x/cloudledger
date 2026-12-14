@@ -306,7 +306,24 @@ export function toHistory(
   };
 }
 
-export function toRecommendation(r: Row<"recommendations">): Recommendation {
+/**
+ * The savings columns as exact text: selected with `::text` (RECOMMENDATION_SELECT), never
+ * through a JavaScript number (CBD-28a).
+ */
+export const RECOMMENDATION_SELECT =
+  "*, advisor_savings_text:advisor_savings_amount::text, advisor_annual_savings_text:advisor_annual_savings_amount::text";
+
+export function toRecommendation(
+  r: Row<"recommendations"> & {
+    advisor_savings_text?: string | null;
+    advisor_annual_savings_text?: string | null;
+  },
+): Recommendation {
+  const evidence = obj(r.evidence);
+  // Archived records keep their earlier values; current records hold only Advisor's.
+  const exact = (text: string | null | undefined) => (r.retired_at ? null : (text ?? null));
+  const savings = exact(r.advisor_savings_text);
+  const annual = exact(r.advisor_annual_savings_text);
   return {
     id: r.id,
     clientId: r.client_id,
@@ -314,20 +331,28 @@ export function toRecommendation(r: Row<"recommendations">): Recommendation {
     resourceId: r.resource_id,
     ruleId: r.rule_id,
     category: r.category as Recommendation["category"],
-    priority: r.priority as Recommendation["priority"],
+    impact: r.priority as Recommendation["impact"],
     title: r.title,
     explanation: r.explanation,
-    evidence: obj(r.evidence),
+    evidence,
     recommendedAction: r.recommended_action,
-    estimatedMonthlySavings: num(r.estimated_monthly_savings),
-    savingsCurrency: r.savings_currency,
-    confidence: r.confidence as Recommendation["confidence"],
+    advisorSavingsAmount: savings,
+    advisorAnnualSavingsAmount: annual,
+    savingsCurrency: savings !== null || annual !== null ? r.savings_currency : null,
     limitations: r.limitations,
     sources: r.sources ?? [],
     status: r.status as Recommendation["status"],
     assignedTo: r.assigned_to,
     firstDetectedAt: r.first_detected_at,
     lastEvaluatedAt: r.last_evaluated_at,
+    externalId: r.external_id,
+    providerStatus: r.provider_status,
+    providerStatusAt: r.provider_status_at,
+    providerIdentity: r.provider_identity,
+    isCurrent: r.is_current ?? false,
+    retiredAt: r.retired_at,
+    retiredReason: r.retired_reason,
+    notYetReread: evidence.migratedFromV0 === true,
   };
 }
 

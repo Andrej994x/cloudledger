@@ -11,8 +11,20 @@ export function recordView(r: {
 }): Exclude<RecordView, "all"> {
   if (r.retiredAt) return "archived";
   if (r.isCurrent) return "current";
-  if (r.providerStatus === "Healthy") return "closed_in_microsoft";
+  if (r.providerStatus === "Healthy" || ADVISOR_CLOSED_STATUSES.includes(r.providerStatus ?? ""))
+    return "closed_in_microsoft";
   return "not_returned";
+}
+
+/** Advisor states that close a recommendation in Advisor (it is then not current). */
+export const ADVISOR_CLOSED_STATUSES: readonly string[] = ["Completed", "Postponed", "Dismissed"];
+
+/** Whether a record belongs to a list view. */
+export function inView(
+  r: { retiredAt: string | null; providerStatus: string | null; isCurrent: boolean },
+  view: RecordView,
+): boolean {
+  return view === "all" || recordView(r) === view;
 }
 
 export const RECORD_VIEW_LABEL: Record<RecordView, string> = {

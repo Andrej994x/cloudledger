@@ -336,7 +336,7 @@ describe("C1: Azure synchronization reliability", () => {
       });
     });
 
-    it("a failed resource is named with its error class; only no-data resources count as unmonitored (CB-11, CB-46)", async () => {
+    it("a failed resource is named with its error class (CB-11)", async () => {
       const c = await connection();
       c.reader.graph = [vm("vm-quiet"), vm("vm-denied")];
       c.reader.answer = (id, names) =>
@@ -357,105 +357,23 @@ describe("C1: Azure synchronization reliability", () => {
         error_class: "missing permission",
       });
       expect(JSON.stringify(ev)).not.toMatch(/token|secret|Bearer/i);
-      const recs = (
-        await db
-          .from("recommendations")
-          .select("evidence")
-          .eq("client_id", c.clientId)
-          .eq("rule_id", "operational.no_monitoring_data")
-      ).data!;
-      expect(recs).toHaveLength(1);
-      expect(recs[0]!.evidence).toMatchObject({ count: 1, resources: ["vm-quiet"] });
     });
 
-    it("never-read and failed resources alone raise no 'without monitoring data' (CB-46)", async () => {
+    // CB-46, CX-R3-02, CX-R4-03 concerned CloudLedger's "without monitoring data" rule, retired
+    // by the V1 product contract (CBD-28, OD-C03-04): metric outcomes create no recommendation.
+    it("metric outcomes create no recommendation (V1: CloudLedger rules retired)", async () => {
       const c = await connection();
-      c.reader.graph = [vm("vm-denied")];
-      c.reader.answer = () => new AzureApiError(403, "AuthorizationFailed");
+      c.reader.graph = [vm("vm-a"), vm("vm-denied")];
+      c.reader.answer = (id, names) =>
+        id.toLowerCase().endsWith("vm-denied")
+          ? new AzureApiError(403, "AuthorizationFailed")
+          : new Map(names.map((n) => [n, { points: [], errorCode: null }]));
       await c.sync();
       const { count } = await db
         .from("recommendations")
         .select("id", { count: "exact", head: true })
-        .eq("client_id", c.clientId)
-        .eq("rule_id", "operational.no_monitoring_data");
+        .eq("client_id", c.clientId);
       expect(count).toBe(0);
-    });
-    // CX-R3-02: a client-wide count over the resources proves nothing while the inventory that
-    // lists them is incomplete.
-    // CX-R4-03: a count over part of the workloads is not a current client-wide result.
-    it("'without monitoring data' keeps its last complete count and time through partial and failed inventories", async () => {
-      const c = await connection();
-      c.reader.graph = [vm("vm-a"), vm("vm-b")];
-      await c.sync();
-      const rec = async () =>
-        (
-          await db
-            .from("recommendations")
-            .select("id, status, evidence, title, last_evaluated_at")
-            .eq("client_id", c.clientId)
-            .eq("rule_id", "operational.no_monitoring_data")
-        ).data!;
-      const [complete] = await rec();
-      expect(complete!.evidence).toMatchObject({ count: 2 });
-      // Partial: vm-b omitted, vm-a still without data. Not refreshed to "1 workload".
-      c.reader.graph = [vm("vm-a")];
-      c.reader.graphReason = "page_limit";
-      await c.sync();
-      expect(await rec()).toEqual([complete]);
-      // Failed inventory: unchanged as well.
-      c.reader.graphReason = null;
-      c.reader.graphError = new AzureApiError(503, "ServerBusy");
-      await c.sync();
-      expect(await rec()).toEqual([complete]);
-      // Complete again: evaluated and refreshed.
-      c.reader.graphError = null;
-      c.reader.graph = [vm("vm-a"), vm("vm-b"), vm("vm-c")];
-      await c.sync();
-      const [after] = await rec();
-      expect(after!.id).toBe(complete!.id);
-      expect(after!.evidence).toMatchObject({ count: 3 });
-    });
-
-    it("a partial inventory creates no 'without monitoring data' item from part of the workloads", async () => {
-      const c = await connection();
-      c.reader.graph = [vm("vm-a")];
-      c.reader.graphReason = "page_limit";
-      await c.sync();
-      const { count } = await db
-        .from("recommendations")
-        .select("id", { count: "exact", head: true })
-        .eq("client_id", c.clientId)
-        .eq("rule_id", "operational.no_monitoring_data");
-      expect(count).toBe(0);
-    });
-
-    it("'without monitoring data' is not retired while the inventory is incomplete", async () => {
-      const c = await connection();
-      c.reader.graph = [vm("vm-a"), vm("vm-b")];
-      await c.sync();
-      const rec = async () =>
-        (
-          await db
-            .from("recommendations")
-            .select("id, status")
-            .eq("client_id", c.clientId)
-            .eq("rule_id", "operational.no_monitoring_data")
-        ).data!;
-      const [before] = await rec();
-      expect(before).toMatchObject({ status: "open" });
-      // vm-a now has data; vm-b is omitted by an incomplete inventory, so its state is unknown.
-      c.reader.graph = [vm("vm-a")];
-      c.reader.graphReason = "page_limit";
-      c.reader.answer = full;
-      const { outcome } = await c.sync();
-      expect(outcome.capabilityResults.inventory?.status).toBe("partial");
-      expect(outcome.capabilityResults.metrics?.status).toBe("succeeded");
-      expect(await rec()).toEqual([{ id: before!.id, status: "open" }]);
-      // A complete inventory showing every workload monitored resolves it.
-      c.reader.graphReason = null;
-      c.reader.graph = [vm("vm-a"), vm("vm-b")];
-      await c.sync();
-      expect(await rec()).toEqual([{ id: before!.id, status: "completed" }]);
     });
   });
 
@@ -1908,20 +1826,28 @@ describe("C1: Azure synchronization reliability", () => {
         advice(vm("vm-a"), "second"),
       ];
       const { outcome } = await c.sync();
+      // V1 (OD-C03-18): an inactive Advisor state is recorded, not set aside.
       expect(outcome.stats).toMatchObject({
         advisor_rows: 3,
-        advisor_inactive: 1,
-        advisor_outside_subscriptions: 0,
+        advisor_records: 3,
+        advisor_opened: 3,
+        advisor_unverified_identity: 0,
       });
-      const titles = (
+      const rows = (
         await db
           .from("recommendations")
-          .select("title")
+          .select("title, provider_status, is_current")
           .eq("client_id", c.clientId)
           .contains("sources", ["advisor"])
-      ).data!.map((r) => r.title);
+      ).data!;
       // Two different problems on the same resource stay two recommendations.
-      expect(new Set(titles)).toEqual(new Set(["Advisor open", "Advisor second"]));
+      expect(new Set(rows.map((r) => r.title))).toEqual(
+        new Set(["Advisor open", "Advisor postponed", "Advisor second"]),
+      );
+      expect(rows.find((r) => r.title === "Advisor postponed")).toMatchObject({
+        provider_status: "Postponed",
+        is_current: false,
+      });
     });
   });
 

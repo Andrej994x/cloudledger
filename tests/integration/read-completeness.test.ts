@@ -38,11 +38,9 @@ import {
 describe("B2-W1: provider read completeness", () => {
   const db = admin();
   let orgId: string;
-  let ownerId: string;
 
   beforeAll(async () => {
     const owner = await createTestUser("completeness-owner");
-    ownerId = owner.id;
     orgId = await createOrg(owner, "Completeness Org");
   });
 
@@ -498,14 +496,15 @@ describe("B2-W1: provider read completeness", () => {
         });
         expect(during[0]!.evidence).not.toHaveProperty("notReturnedSince");
 
-        // Advisor reports it Completed while the VM is still not returned: the same item closes.
+        // Advisor reports it Completed while the VM is still not returned: the same record
+        // records Advisor's state; the workflow is unchanged (OD-C03-18).
         c.reader.advisor = [closed(vm("b"), "kb")];
         await c.sync();
         const after = await recs(c);
         expect(after).toHaveLength(1);
         expect(after[0]).toMatchObject({
           id: first!.id,
-          status: "completed",
+          status: "open",
           provider_status: "Completed",
         });
       });
@@ -530,39 +529,21 @@ describe("B2-W1: provider read completeness", () => {
         expect(after.every((r) => r.resource_id !== null)).toBe(true);
       });
 
-      it("adopts an item stored under the earlier subscription identity, keeping its history", async () => {
+      it("identifies a record by its Advisor id under the subscription it was read from", async () => {
         const c = await connection();
         c.reader.graph = [vm("a")];
-        c.reader.advisor = [advice(vm("x"), "kx")];
-        await c.sync();
-        const [created] = await recs(c);
-        // As R2 stored it: keyed by the subscription because vm x was not inventoried.
-        const legacyKey = created!.dedupe_key.replace(/:.*$/, `:${currentSubscription()}`);
-        await c.db
-          .from("recommendations")
-          .update({ dedupe_key: legacyKey, status: "acknowledged" })
-          .eq("id", created!.id);
-        const historyBefore = (
-          await c.db
-            .from("recommendation_history")
-            .select("id")
-            .eq("recommendation_id", created!.id)
-        ).data!.length;
-        await c.sync();
-        const after = await recs(c);
-        expect(after).toHaveLength(1);
-        expect(after[0]).toMatchObject({
-          id: created!.id,
-          dedupe_key: created!.dedupe_key,
-          status: "acknowledged",
-        });
-        const historyAfter = (
-          await c.db
-            .from("recommendation_history")
-            .select("id, event_type")
-            .eq("recommendation_id", created!.id)
-        ).data!;
-        expect(historyAfter).toHaveLength(historyBefore);
+        const foreign = advice(vm("a"), "kf");
+        foreign.id = foreign.id.replace(
+          currentSubscription(),
+          "00000000-0000-4000-8000-0000000000ff",
+        );
+        const malformed = { ...advice(vm("a"), "km"), id: "/not/an/advisor/id" };
+        c.reader.advisor = [advice(vm("a"), "KA"), foreign, malformed];
+        const outcome = await c.sync();
+        const rows = await recs(c);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.dedupe_key).toBe(`advisor:${advice(vm("a"), "KA").id.toLowerCase()}`);
+        expect(outcome.stats).toMatchObject({ advisor_unverified_identity: 2 });
       });
 
       it("a recommendation on the subscription itself keeps its subscription identity", async () => {
@@ -576,7 +557,7 @@ describe("B2-W1: provider read completeness", () => {
         c.reader.advisor = [onSub];
         await c.sync();
         const [r] = await recs(c);
-        expect(r!.dedupe_key).toMatch(new RegExp(`:${currentSubscription()}$`));
+        expect(r!.dedupe_key).toBe(`advisor:${onSub.id.toLowerCase()}`);
         expect(r!.resource_id).toBeNull();
       });
     });
@@ -613,382 +594,6 @@ describe("B2-W1: provider read completeness", () => {
 
   // CX-R3-02: stored documents the latest inventory read did not return are history; CX-R3-03:
   // an item Advisor and CloudLedger both raise keeps each source's lifecycle.
-  describe("recommendations on current evidence and by source (CX-R3-02, CX-R3-03)", () => {
-    const disk = (name: string, state = "Unattached"): ArmResource => ({
-      id: `${rg("rg-app")}/providers/Microsoft.Compute/disks/${name}`,
-      name,
-      type: "Microsoft.Compute/disks",
-      location: "westeurope",
-      resourceGroup: "rg-app",
-      subscriptionId: currentSubscription(),
-      tags: {},
-      properties: { diskState: state, diskSizeGB: 32 },
-    });
-    const diskAdvice = (d: ArmResource, n: string, status?: string, savings?: string) => ({
-      id: `${d.id}/providers/Microsoft.Advisor/recommendations/${n}`,
-      properties: {
-        category: "Cost",
-        impact: "Medium",
-        impactedField: "Microsoft.Compute/disks",
-        shortDescription: { problem: "Delete unattached disks", solution: "Delete the disk" },
-        resourceMetadata: { resourceId: d.id },
-        ...(status ? { recommendationStatus: status } : {}),
-        ...(savings
-          ? { extendedProperties: { savingsAmount: savings, savingsCurrency: "EUR" } }
-          : {}),
-      },
-    });
-    type Conn = Awaited<ReturnType<typeof connection>>;
-    const recs = async (c: Conn) =>
-      (
-        await c.db
-          .from("recommendations")
-          .select("*")
-          .eq("client_id", c.clientId)
-          .eq("dedupe_key", `cost.unattached_disk:${disk("d1").id.toLowerCase()}`)
-      ).data!;
-    const historyOf = async (c: Conn, id: string) =>
-      (
-        await c.db
-          .from("recommendation_history")
-          .select("event_type, to_status")
-          .eq("recommendation_id", id)
-          .order("created_at")
-      ).data!;
-    const failInventory = (c: Conn) => {
-      c.reader.graphError = new AzureApiError(503, "ServerBusy");
-    };
-
-    describe("CloudLedger rules use current resources only (CX-R3-02)", () => {
-      it("a failed inventory neither refreshes nor resolves a recommendation from the stored document", async () => {
-        const c = await connection();
-        c.reader.graph = [vm("a"), disk("d1")];
-        await c.sync();
-        const [before] = await recs(c);
-        expect(before).toMatchObject({ rule_id: "cost.unattached_disk", status: "open" });
-        failInventory(c);
-        const outcome = await c.sync();
-        expect(outcome.capabilityResults.inventory?.status).toBe("failed");
-        const [after] = await recs(c);
-        // Nothing about it changed: not refreshed, not resolved, no history.
-        expect(after).toEqual(before);
-        expect(await historyOf(c, before!.id)).toEqual([
-          { event_type: "detected", to_status: "open" },
-        ]);
-      });
-
-      it("a failed inventory creates no recommendation from a stored document", async () => {
-        const c = await connection();
-        c.reader.graph = [vm("a"), disk("d1")];
-        // Inventory only: the disk is stored, no recommendation is evaluated.
-        await c.sync("inventory");
-        failInventory(c);
-        await c.sync();
-        expect(await recs(c)).toEqual([]);
-      });
-
-      it("a partial inventory evaluates what it returned and keeps the rest as it was (compatibility)", async () => {
-        const c = await connection();
-        c.reader.graph = [vm("a"), disk("d1")];
-        await c.sync();
-        const [before] = await recs(c);
-        c.reader.graph = [vm("a"), disk("d2")];
-        c.reader.graphReason = "page_limit";
-        await c.sync();
-        const [after] = await recs(c);
-        expect(after).toEqual(before);
-        const d2 = await c.db
-          .from("recommendations")
-          .select("status")
-          .eq("client_id", c.clientId)
-          .eq("dedupe_key", `cost.unattached_disk:${disk("d2").id.toLowerCase()}`);
-        expect(d2.data).toEqual([{ status: "open" }]);
-      });
-
-      it("after a failure, the next complete inventory evaluates the resource again", async () => {
-        const c = await connection();
-        c.reader.graph = [vm("a"), disk("d1")];
-        await c.sync();
-        const [before] = await recs(c);
-        failInventory(c);
-        await c.sync();
-        c.reader.graphError = null;
-        c.reader.graph = [vm("a"), disk("d1", "Attached")];
-        await c.sync();
-        const [after] = await recs(c);
-        expect(after).toMatchObject({ id: before!.id, status: "completed" });
-        expect((await historyOf(c, before!.id)).map((h) => h.event_type)).toEqual([
-          "detected",
-          "auto_resolved",
-        ]);
-      });
-    });
-
-    describe("an item Advisor and CloudLedger both raise (CX-R3-03)", () => {
-      async function merged() {
-        const c = await connection();
-        c.reader.graph = [vm("a"), disk("d1")];
-        c.reader.advisor = [diskAdvice(disk("d1"), "kd")];
-        await c.sync();
-        const [item] = await recs(c);
-        expect(item).toMatchObject({
-          rule_id: "cost.unattached_disk",
-          sources: ["advisor", "cloudledger"],
-          status: "open",
-        });
-        expect(item!.external_id).toMatch(/recommendations\/kd$/);
-        expect(item!.evidence).toMatchObject({
-          diskState: "Unattached",
-          "advisor.impact": "Medium",
-        });
-        return { c, item: item! };
-      }
-
-      it("CloudLedger clearing its part while Advisor omits the item keeps it, marked, with Advisor's evidence", async () => {
-        const { c, item } = await merged();
-        c.reader.graph = [vm("a"), disk("d1", "Attached")];
-        c.reader.advisor = [];
-        const outcome = await c.sync();
-        expect(outcome.capabilityResults.advisor?.status).toBe("succeeded");
-        const [after] = await recs(c);
-        expect(after).toMatchObject({
-          id: item.id,
-          status: "open",
-          sources: ["advisor"],
-          external_id: item.external_id,
-        });
-        const ev = after!.evidence as Record<string, unknown>;
-        expect(ev.notReturnedSince).toEqual(expect.any(String));
-        expect(ev["advisor.impact"]).toBe("Medium");
-        expect(ev).not.toHaveProperty("diskState");
-        expect((await historyOf(c, item.id)).map((h) => h.event_type)).toEqual(["detected"]);
-      });
-
-      it("its resource and the Advisor item both missing: kept and marked", async () => {
-        const { c, item } = await merged();
-        c.reader.graph = [vm("a")];
-        c.reader.arm.set("rg-app", [vm("a"), disk("d1")]);
-        c.reader.advisor = [];
-        await c.sync();
-        expect((await c.resource(disk("d1"))).missing_since).not.toBeNull();
-        const [after] = await recs(c);
-        expect(after).toMatchObject({ id: item.id, status: "open" });
-        expect(after!.sources).toEqual(["advisor", "cloudledger"]);
-        expect(after!.evidence).toHaveProperty("notReturnedSince");
-      });
-
-      it("CloudLedger still raising it keeps Advisor's part and its mark; Advisor's return clears the mark, keeping status, assignee and history", async () => {
-        const { c, item } = await merged();
-        await c.db
-          .from("recommendations")
-          .update({ status: "acknowledged", assigned_to: ownerId })
-          .eq("id", item.id);
-        const historyBefore = await historyOf(c, item.id);
-        c.reader.advisor = [];
-        await c.sync();
-        const [first] = await recs(c);
-        expect(first).toMatchObject({
-          id: item.id,
-          status: "acknowledged",
-          assigned_to: ownerId,
-          rule_id: "cost.unattached_disk",
-          sources: ["advisor", "cloudledger"],
-          external_id: item.external_id,
-        });
-        const since = (first!.evidence as Record<string, unknown>).notReturnedSince;
-        expect(since).toEqual(expect.any(String));
-        expect(first!.evidence).toMatchObject({
-          diskState: "Unattached",
-          "advisor.impact": "Medium",
-        });
-        await c.sync();
-        const [second] = await recs(c);
-        // The first time Advisor stopped returning it is kept.
-        expect((second!.evidence as Record<string, unknown>).notReturnedSince).toBe(since);
-        c.reader.advisor = [diskAdvice(disk("d1"), "kd")];
-        await c.sync();
-        const [back] = await recs(c);
-        expect(back).toMatchObject({
-          id: item.id,
-          dedupe_key: item.dedupe_key,
-          status: "acknowledged",
-          assigned_to: ownerId,
-          sources: ["advisor", "cloudledger"],
-        });
-        expect(back!.evidence).not.toHaveProperty("notReturnedSince");
-        // No lifecycle event: the user's status change is the last one.
-        expect(await historyOf(c, item.id)).toEqual(historyBefore);
-      });
-
-      it("an incomplete Advisor read neither retires nor marks it, whatever CloudLedger finds", async () => {
-        const { c, item } = await merged();
-        c.reader.graph = [vm("a"), disk("d1", "Attached")];
-        c.reader.advisor = [];
-        c.reader.advisorReason = "page_limit";
-        await c.sync();
-        const [after] = await recs(c);
-        expect(after).toMatchObject({ id: item.id, status: "open", sources: ["advisor"] });
-        expect(after!.evidence).not.toHaveProperty("notReturnedSince");
-      });
-
-      it("Advisor returning it while CloudLedger could not evaluate the resource keeps CloudLedger's part", async () => {
-        const { c, item } = await merged();
-        c.reader.graph = [vm("a")];
-        c.reader.graphReason = "page_limit";
-        await c.sync();
-        const [after] = await recs(c);
-        expect(after).toMatchObject({
-          id: item.id,
-          status: "open",
-          rule_id: "cost.unattached_disk",
-          sources: ["advisor", "cloudledger"],
-        });
-        expect(after!.evidence).toMatchObject({
-          diskState: "Unattached",
-          "advisor.impact": "Medium",
-        });
-      });
-
-      it("Advisor reporting it Completed closes it once CloudLedger no longer raises it (F-185, compatibility)", async () => {
-        const { c, item } = await merged();
-        c.reader.advisor = [diskAdvice(disk("d1"), "kd", "Completed")];
-        await c.sync();
-        // CloudLedger still raises it: it stays open.
-        expect((await recs(c))[0]).toMatchObject({ id: item.id, status: "open" });
-        c.reader.graph = [vm("a"), disk("d1", "Attached")];
-        await c.sync();
-        expect((await recs(c))[0]).toMatchObject({
-          id: item.id,
-          status: "completed",
-          provider_status: "Completed",
-        });
-      });
-
-      // CX-R4-02: Advisor's reported state is its own observation.
-      it("Advisor reporting it closed while CloudLedger still raises it keeps Advisor's identity and evidence, with the state", async () => {
-        const { c, item } = await merged();
-        for (const status of ["Postponed", "Completed"]) {
-          c.reader.advisor = [diskAdvice(disk("d1"), "kd", status)];
-          await c.sync();
-          const [after] = await recs(c);
-          expect(after).toMatchObject({
-            id: item.id,
-            status: "open",
-            provider_status: null,
-            rule_id: "cost.unattached_disk",
-            sources: ["advisor", "cloudledger"],
-            external_id: item.external_id,
-          });
-          expect(after!.evidence).toMatchObject({
-            diskState: "Unattached",
-            "advisor.impact": "Medium",
-            "advisor.advisorStatus": status,
-          });
-          expect(after!.evidence).not.toHaveProperty("notReturnedSince");
-        }
-        // Advisor active again: its current observation replaces the reported state.
-        c.reader.advisor = [diskAdvice(disk("d1"), "kd")];
-        await c.sync();
-        expect((await recs(c))[0]!.evidence).toMatchObject({
-          "advisor.advisorStatus": "not reported",
-        });
-        expect((await historyOf(c, item.id)).map((h) => h.event_type)).toEqual(["detected"]);
-      });
-
-      // CX-R4-04: an estimate is the observing source's; another's is kept as its history.
-      it("a source that did not observe the item keeps its savings as history; the current estimate is never another source's", async () => {
-        const c = await connection();
-        c.reader.graph = [vm("a"), disk("d1")];
-        c.reader.advisor = [diskAdvice(disk("d1"), "kd", undefined, "40")];
-        await c.sync();
-        const [first] = await recs(c);
-        expect(first).toMatchObject({
-          sources: ["advisor", "cloudledger"],
-          estimated_monthly_savings: 40,
-          savings_currency: "EUR",
-        });
-        expect(first!.evidence).toMatchObject({ savingsSource: "advisor" });
-
-        // Advisor omits it; CloudLedger (no attributed cost: no estimate) still raises it.
-        c.reader.advisor = [];
-        await c.sync();
-        const [during] = await recs(c);
-        expect(during).toMatchObject({ estimated_monthly_savings: null, savings_currency: null });
-        expect((during!.evidence as Record<string, unknown>)["advisor.lastSavings"]).toEqual({
-          amount: 40,
-          currency: "EUR",
-          observedAt: first!.last_evaluated_at,
-        });
-        // Kept unchanged across further runs, still history.
-        await c.sync();
-        expect((await recs(c))[0]!.evidence).toMatchObject({
-          "advisor.lastSavings": {
-            amount: 40,
-            currency: "EUR",
-            observedAt: first!.last_evaluated_at,
-          },
-        });
-
-        // Advisor observes it again with a changed estimate: that is current, the history goes.
-        c.reader.advisor = [diskAdvice(disk("d1"), "kd", undefined, "45")];
-        await c.sync();
-        const [back] = await recs(c);
-        expect(back).toMatchObject({ estimated_monthly_savings: 45, savings_currency: "EUR" });
-        expect(back!.evidence).not.toHaveProperty("advisor.lastSavings");
-        expect(back!.evidence).toMatchObject({ savingsSource: "advisor" });
-      });
-    });
-
-    // CX-R4-05: Advisor's observations are recorded whatever the user decided.
-    describe("observation history of items the user closed (CX-R4-05)", () => {
-      const k1 = async (c: Conn) =>
-        (
-          await c.db
-            .from("recommendations")
-            .select("*")
-            .eq("client_id", c.clientId)
-            .contains("sources", ["advisor"])
-        ).data!;
-
-      it("a dismissed item is marked when Advisor omits it, never reopened, and records Advisor's states", async () => {
-        const c = await connection();
-        c.reader.graph = [vm("a")];
-        c.reader.advisor = [advice(vm("a"), "k1")];
-        await c.sync();
-        const [item] = await k1(c);
-        await c.db
-          .from("recommendations")
-          .update({ status: "dismissed", assigned_to: ownerId })
-          .eq("id", item!.id);
-        const historyBefore = await historyOf(c, item!.id);
-
-        c.reader.advisor = [];
-        await c.sync();
-        const [omitted] = await k1(c);
-        expect(omitted).toMatchObject({ status: "dismissed", assigned_to: ownerId });
-        expect(omitted!.evidence).toHaveProperty("notReturnedSince");
-
-        const closed = advice(vm("a"), "k1");
-        c.reader.advisor = [
-          { ...closed, properties: { ...closed.properties, recommendationStatus: "Completed" } },
-        ];
-        await c.sync();
-        const [reported] = await k1(c);
-        expect(reported).toMatchObject({ status: "dismissed", provider_status: null });
-        expect(reported!.evidence).toMatchObject({ advisorStatus: "Completed" });
-        expect(reported!.evidence).not.toHaveProperty("notReturnedSince");
-
-        c.reader.advisor = [advice(vm("a"), "k1")];
-        await c.sync();
-        const [back] = await k1(c);
-        expect(back).toMatchObject({ status: "dismissed", assigned_to: ownerId });
-        expect(back!.evidence).not.toHaveProperty("notReturnedSince");
-        expect(await historyOf(c, item!.id)).toEqual(historyBefore);
-      });
-    });
-  });
-
-  // CX-R4-01: Azure's delay outlives the run; the next runs respect it.
   describe("provider-requested delay (CX-R4-01)", () => {
     it("records the wait, skips the capability until it passes, then reads it", async () => {
       const c = await connection();

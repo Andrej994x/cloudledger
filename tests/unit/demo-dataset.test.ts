@@ -259,14 +259,31 @@ describe("demo dataset — produced by the real engines", () => {
     }
   });
 
-  it("estimates savings only from attributed costs in the client's currency", () => {
-    for (const r of d.recommendations) {
-      if (r.estimatedMonthlySavings == null) continue;
-      expect(r.estimatedMonthlySavings).toBeGreaterThan(0);
+  it("has only synthetic Advisor recommendations, with fixed individual savings values", () => {
+    const current = d.recommendations.filter((r) => !r.retiredAt);
+    for (const r of current) {
+      expect(r.sources).toEqual(["advisor"]);
+      expect(r.providerIdentity).toBe(r.externalId!.toLowerCase());
+      expect(r.evidence.synthetic).toBe(true);
+      if (r.savingsCurrency === null) {
+        expect(r.advisorSavingsAmount).toBeNull();
+        expect(r.advisorAnnualSavingsAmount).toBeNull();
+        continue;
+      }
       const currency = d.costs.find((c) => c.clientId === r.clientId)!.currency;
       expect(r.savingsCurrency).toBe(currency);
+      for (const v of [r.advisorSavingsAmount, r.advisorAnnualSavingsAmount])
+        if (v !== null) expect(v).toMatch(/^\d+(\.\d+)?$/);
     }
-    expect(d.recommendations.some((r) => r.sources.length > 1)).toBe(true);
+    // States, an annual-only estimate, an impact not provided and an archived earlier record.
+    expect(new Set(current.map((r) => r.providerStatus))).toEqual(
+      new Set(["New", "InProgress", "Postponed", "Completed"]),
+    );
+    expect(
+      current.some((r) => r.advisorSavingsAmount === null && r.advisorAnnualSavingsAmount),
+    ).toBe(true);
+    expect(current.some((r) => r.impact === null)).toBe(true);
+    expect(d.recommendations.filter((r) => r.retiredAt)).toHaveLength(1);
   });
 
   it("tells a consistent cost story: the database scale-up is a detectable anomaly", () => {

@@ -134,10 +134,12 @@ describe("action center", () => {
         finding({ id: "archived", retiredAt: "2026-12-01T00:00:00Z", isCurrent: false }),
       ],
       recommendations: [
+        // Closed in Advisor or archived: not current, so not in the queue.
+        recommendation({ id: "postponed", providerStatus: "Postponed", isCurrent: false }),
+        recommendation({ id: "old-rule", retiredAt: "2026-12-01T00:00:00Z", isCurrent: false }),
         recommendation({
           id: "rec",
-          priority: "high",
-          sources: ["advisor"],
+          impact: "high",
           firstDetectedAt: "2026-12-01T00:00:00Z",
         }),
       ],

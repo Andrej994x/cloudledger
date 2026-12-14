@@ -156,7 +156,14 @@ const PRIORITY: Record<Priority, [string, LucideIcon, Variant]> = {
   low: ["Low", ArrowDown, "muted"],
 };
 
-export function PriorityBadge({ priority }: { priority: Priority }) {
+/** Azure Advisor impact; "Not provided" when Microsoft returned none. */
+export function PriorityBadge({ priority }: { priority: Priority | null }) {
+  if (priority === null)
+    return (
+      <span className="inline-flex w-fit items-center rounded-md border px-1.5 py-0.5 text-xs whitespace-nowrap text-muted-foreground">
+        Not provided
+      </span>
+    );
   const [label, icon, variant] = PRIORITY[priority];
   return <StatusBadge icon={icon} label={label} variant={variant} />;
 }

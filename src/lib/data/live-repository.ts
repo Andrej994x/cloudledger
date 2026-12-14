@@ -17,6 +17,7 @@ import type { Role } from "@/lib/permissions";
 import type { Database, Json } from "@/types/database";
 import * as m from "./mappers";
 import { readAll } from "./read-all";
+import { ADVISOR_CLOSED_STATUSES } from "@/lib/domain/provider-state";
 
 export { sanitizeSearch };
 import {
@@ -559,12 +560,26 @@ export class LiveRepository implements EstateRepository {
     const rows = await readAll(
       "Recommendations",
       (from, to) => {
-        let query = this.db.from("recommendations").select("*").eq("organization_id", this.orgId);
+        let query = this.db
+          .from("recommendations")
+          .select(m.RECOMMENDATION_SELECT)
+          .eq("organization_id", this.orgId);
         if (q.clientId) query = query.eq("client_id", q.clientId);
         if (q.resourceId) query = query.eq("resource_id", q.resourceId);
         if (q.statuses?.length) query = query.in("status", [...q.statuses]);
         if (q.categories?.length) query = query.in("category", [...q.categories]);
-        if (q.priorities?.length) query = query.in("priority", [...q.priorities]);
+        if (q.impacts?.length) query = query.in("priority", [...q.impacts]);
+        if (q.providerIdentity) query = query.eq("provider_identity", q.providerIdentity);
+        const view = q.view ?? (q.providerIdentity ? "all" : "current");
+        if (view === "current") query = query.eq("is_current", true);
+        else if (view === "archived") query = query.not("retired_at", "is", null);
+        else if (view === "closed_in_microsoft")
+          query = query.is("retired_at", null).in("provider_status", [...ADVISOR_CLOSED_STATUSES]);
+        else if (view === "not_returned")
+          query = query
+            .is("retired_at", null)
+            .eq("is_current", false)
+            .or("provider_status.is.null,provider_status.in.(New,InProgress)");
         return query.order("first_detected_at", { ascending: false }).order("id").range(from, to);
       },
       fail,

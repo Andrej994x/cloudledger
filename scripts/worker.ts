@@ -28,6 +28,7 @@
  * Requires NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
  * SUPABASE_SECRET_KEY and CREDENTIAL_ENCRYPTION_KEYS (see .env.example).
  */
+import { exactJsonSupported } from "@/lib/cloud/providers/azure/transport";
 import { hostname } from "node:os";
 import type { Server } from "node:http";
 import { createAdminClient, createSyncLeaseClient } from "@/lib/supabase/admin";
@@ -119,6 +120,12 @@ async function main() {
     .filter(Boolean)
     .join(", ");
   log(`started as ${workerId}${mode ? ` (${mode})` : ""}`);
+  // N8: Azure Advisor savings estimates are captured exactly from the response text. A runtime
+  // without `JSON.parse` source-text access records them as unavailable, never approximated.
+  if (!exactJsonSupported())
+    log(
+      "warning: this runtime cannot read exact JSON number text; Azure Advisor savings estimates will be recorded as unavailable",
+    );
 
   const { jobs } = await runWorkerLoop(
     {

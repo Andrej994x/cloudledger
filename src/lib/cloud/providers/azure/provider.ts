@@ -154,6 +154,10 @@ export class AzureProvider implements CloudProvider {
     const graph = await this.reader.resourceGraph<{ id?: unknown; properties?: unknown }>(
       RG_QUERIES.advisor,
       subscriptionIds,
+      undefined,
+      undefined,
+      // CBD-28a: savings estimates keep the exact text Microsoft returned.
+      { exactNumberKeys: ["savingsAmount", "annualSavingsAmount"] },
     );
     return mapRows(graph, parseAdvisorRow);
   }

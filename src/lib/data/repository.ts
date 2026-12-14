@@ -145,7 +145,12 @@ export interface RecommendationQuery {
   resourceId?: string | null;
   statuses?: readonly RecommendationStatus[];
   categories?: readonly RecommendationCategory[];
-  priorities?: readonly Priority[];
+  /** Advisor impact. */
+  impacts?: readonly Priority[];
+  /** Which records, from Advisor's state (default: current). */
+  view?: RecordView;
+  /** Records of the same Advisor recommendation (current and archived), by its identity. */
+  providerIdentity?: string;
 }
 
 export interface ChangeQuery {

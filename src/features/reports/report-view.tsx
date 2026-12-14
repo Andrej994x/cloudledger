@@ -55,7 +55,12 @@ import {
   type Resource,
 } from "@/lib/domain/types";
 import type { ReportParams } from "./report-types";
-import { overlapNote, recommendationOrigin, savingsSummary } from "@/lib/domain/recommendations";
+import { CapabilityReadState } from "@/features/shared/capability-read-state";
+import {
+  AdvisorSavingsCell,
+  advisorSavingsValues,
+} from "@/features/recommendations/advisor-savings";
+import { SAVINGS_PERIOD_LABEL } from "@/lib/domain/advisor";
 import { useWorkspace } from "@/lib/data/workspace-context";
 
 /** Rows offered as the CSV download for a report, alongside the printable view. */
@@ -263,34 +268,53 @@ function byKey(rows: readonly CostRow[], currency: string, n = 10) {
     .map((r) => ({ key: r.key, label: r.label ?? r.key, value: r.amount }));
 }
 
-/** Savings per currency, overlapping estimates counted once (F-06, CX-VREM3-02). */
-function savingsTotals(recs: readonly Recommendation[]): CurrencyTotals {
-  return savingsSummary(recs).totals;
-}
-
+/** Azure Advisor records with their individual savings estimates (never summed, CBD-28a). */
 function RecTable({ rows }: { rows: readonly Recommendation[] }) {
   return (
     <SimpleTable
       rows={rows}
-      empty="No open recommendations."
+      empty="No current Azure Advisor recommendations open in your workflow."
       columns={[
         { header: "Recommendation", cell: (r) => <span className="font-medium">{r.title}</span> },
-        { header: "Category", cell: (r) => titleCase(r.category) },
-        { header: "Priority", cell: (r) => titleCase(r.priority) },
         {
-          header: "Est. monthly savings",
-          cell: (r) =>
-            r.estimatedMonthlySavings != null && r.savingsCurrency
-              ? formatCurrency(r.estimatedMonthlySavings, r.savingsCurrency)
-              : "Not estimated",
-          className: "whitespace-nowrap",
+          header: "Category",
+          cell: (r) => (r.category ? titleCase(r.category) : "Not provided"),
         },
-        { header: "Confidence", cell: (r) => titleCase(r.confidence) },
-        { header: "Action", cell: (r) => r.recommendedAction },
+        {
+          header: "Impact (Azure Advisor)",
+          cell: (r) => (r.impact ? titleCase(r.impact) : "Not provided"),
+        },
+        {
+          header: "Savings estimate (Azure Advisor)",
+          cell: (r) => <AdvisorSavingsCell rec={r} />,
+        },
+        {
+          header: "Solution (Azure Advisor)",
+          cell: (r) => r.recommendedAction ?? "Not provided",
+        },
       ]}
     />
   );
 }
+
+/** CSV columns of Advisor records: exact values as returned, one row per record. */
+const ADVISOR_CSV_COLUMNS: CsvColumn<Recommendation>[] = [
+  { header: "Title", value: (r) => r.title },
+  { header: "Category", value: (r) => r.category ?? "Not provided" },
+  { header: "Impact (Azure Advisor)", value: (r) => r.impact ?? "Not provided" },
+  { header: "savingsAmount (Azure Advisor)", value: (r) => r.advisorSavingsAmount ?? "" },
+  {
+    header: "annualSavingsAmount (Azure Advisor)",
+    value: (r) => r.advisorAnnualSavingsAmount ?? "",
+  },
+  { header: "Savings currency", value: (r) => r.savingsCurrency ?? "" },
+  {
+    header: "Savings period",
+    value: (r) => (advisorSavingsValues(r).length ? SAVINGS_PERIOD_LABEL : ""),
+  },
+  { header: "Solution (Azure Advisor)", value: (r) => r.recommendedAction ?? "Not provided" },
+  { header: "Azure Advisor id", value: (r) => r.externalId ?? "" },
+];
 
 // ---------------------------------------------------------------- executive
 function useExecutive(p: ReportParams): Built | null {
@@ -310,7 +334,11 @@ function useExecutive(p: ReportParams): Built | null {
         }),
         r.costSummary({ from: p.from, to: p.to, groupBy: "service", ...costScope(p) }),
         r.listFindings({ clientId, view: "current", statuses: ACTIVE_FINDING_STATUSES }),
-        r.listRecommendations({ clientId, statuses: ACTIVE_RECOMMENDATION_STATUSES }),
+        r.listRecommendations({
+          clientId,
+          view: "current",
+          statuses: ACTIVE_RECOMMENDATION_STATUSES,
+        }),
         fetchAllResources(r, resourceScope(p)),
         r.latestMetricTimes(clientId),
         r.listConnections(clientId),
@@ -347,10 +375,7 @@ function useExecutive(p: ReportParams): Built | null {
     new Date(`${p.to}T23:59:59Z`),
     organization.settings.stale_after_hours,
   );
-  const savings = savingsTotals(d.recs);
-  const topRecs = [...d.recs]
-    .sort((a, b) => (b.estimatedMonthlySavings ?? 0) - (a.estimatedMonthlySavings ?? 0))
-    .slice(0, 5);
+  const topRecs = [...d.recs].sort(byImpactThenDate).slice(0, 10);
   const change = primary && prev[primary] ? compare(totals[primary]!, prev[primary]!) : null;
   return {
     partial: d.partial,
@@ -388,9 +413,11 @@ function useExecutive(p: ReportParams): Built | null {
                 hint: `${d.findings.length} current Defender findings open in your workflow`,
               },
               {
-                label: "Potential monthly savings",
-                value: Object.keys(savings).length ? money(savings) : "None estimated",
-                hint: `${d.recs.length} open recommendations`,
+                label: "Azure Advisor recommendations",
+                value: formatNumber(d.recs.length),
+                hint: `current and open in your workflow; ${
+                  d.recs.filter((r) => advisorSavingsValues(r).length > 0).length
+                } with a savings estimate`,
               },
               {
                 label: "Resources",
@@ -446,7 +473,10 @@ function useExecutive(p: ReportParams): Built | null {
             ))}
           </div>
         </Section>
-        <Section title="Most valuable recommendations">
+        <Section
+          title="Azure Advisor recommendations by impact"
+          note="Highest Advisor impact first. Savings estimates are shown per recommendation and never added together, as Microsoft advises."
+        >
           <RecTable rows={topRecs} />
         </Section>
         <Section title="Connections">
@@ -913,70 +943,60 @@ function useChanges(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- optimization
 function useOptimization(p: ReportParams): Built | null {
-  const { organization } = useWorkspace();
   const q = useRepoQuery(["report", "optimization", p], async (r) => {
     const [recs, scoped] = await Promise.all([
-      r.listRecommendations({ clientId: p.client, statuses: ACTIVE_RECOMMENDATION_STATUSES }),
+      r.listRecommendations({
+        clientId: p.client,
+        view: "current",
+        statuses: ACTIVE_RECOMMENDATION_STATUSES,
+      }),
       scopeResources(r, p),
     ]);
     return { rows: inReportScope(recs, p, scoped), partial: partialOf(scoped) };
   });
   if (!q.data) return null;
-  const rows = [...q.data.rows].sort(
-    (a, b) => (b.estimatedMonthlySavings ?? -1) - (a.estimatedMonthlySavings ?? -1),
-  );
-  const { totals: savings, overlapping } = savingsSummary(rows);
+  const rows = [...q.data.rows].sort(byImpactThenDate);
   return {
-    csv: csv("recommendations", rows, [
-      { header: "Title", value: (r) => r.title },
-      { header: "Category", value: (r) => r.category },
-      { header: "Priority", value: (r) => r.priority },
-      {
-        header: "Estimated monthly savings",
-        value: (r) => r.estimatedMonthlySavings?.toFixed(2) ?? "",
-      },
-      { header: "Currency", value: (r) => r.savingsCurrency ?? "" },
-      { header: "Confidence", value: (r) => r.confidence },
-      { header: "Recommended action", value: (r) => r.recommendedAction },
-      { header: "Source", value: (r) => recommendationOrigin(r, { demo: organization.isDemo }) },
-    ]),
+    csv: csv("recommendations", rows, ADVISOR_CSV_COLUMNS),
     body: (
       <>
         <Section
           title="Summary"
-          note={[
-            "Savings are estimates — from the charges attributed to a resource or from Azure Advisor — reported per currency and never combined across currencies.",
-            overlapNote(overlapping),
-          ]
-            .filter(Boolean)
-            .join(" ")}
+          note="Azure Advisor recommendations as Microsoft returns them. Savings estimates are shown per recommendation, with the field name and currency Microsoft returned, and never added together: Microsoft states that Advisor estimates use overlapping datasets."
         >
+          <CapabilityReadState capability="advisor" provider="Azure Advisor" clientId={p.client} />
           <Kpis
             items={[
-              { label: "Open recommendations", value: formatNumber(rows.length) },
+              { label: "Current, open in your workflow", value: formatNumber(rows.length) },
               {
-                label: "Estimated monthly savings",
-                value: Object.keys(savings).length ? money(savings) : "None estimated",
+                label: "With a savings estimate",
+                value: formatNumber(rows.filter((r) => advisorSavingsValues(r).length > 0).length),
               },
               {
-                label: "High priority",
-                value: formatNumber(
-                  rows.filter((r) => r.priority === "high" || r.priority === "critical").length,
-                ),
+                label: "High impact (Azure Advisor)",
+                value: formatNumber(rows.filter((r) => r.impact === "high").length),
               },
               {
-                label: "High confidence",
-                value: formatNumber(rows.filter((r) => r.confidence === "high").length),
+                label: "Impact not provided",
+                value: formatNumber(rows.filter((r) => r.impact === null).length),
               },
             ]}
           />
         </Section>
-        <Section title="Recommendations">
+        <Section title="Azure Advisor recommendations">
           <RecTable rows={rows} />
         </Section>
       </>
     ),
   };
+}
+
+const IMPACT_ORDER = { critical: 0, high: 1, medium: 2, low: 3 } as const;
+function byImpactThenDate(a: Recommendation, b: Recommendation) {
+  return (
+    (a.impact ? IMPACT_ORDER[a.impact] : 4) - (b.impact ? IMPACT_ORDER[b.impact] : 4) ||
+    b.firstDetectedAt.localeCompare(a.firstDetectedAt)
+  );
 }
 
 // ---------------------------------------------------------------- governance

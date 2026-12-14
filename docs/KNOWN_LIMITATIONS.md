@@ -57,39 +57,35 @@ do yet, so nothing is mistaken for a feature.
 - **Absence is never evidence (F-12, CBD-22).** Azure Resource Graph returns only what the
   connection may read, without marking a result as partial. A Defender finding therefore
   resolves only when Defender reports the same assessment Healthy or Azure Resource Manager
-  confirms the resource's deletion; NotApplicable does not resolve it. A finding or Advisor
-  recommendation that is no longer returned is kept and marked "not returned since"; Advisor
-  absence never retires a recommendation, so a fixed Advisor item stays until it is dismissed.
+  confirms the resource's deletion; NotApplicable does not resolve it. An Advisor
+  recommendation that is no longer returned by a complete read is kept and marked "not returned
+  since"; absence never changes the customer's workflow, so a fixed Advisor item stays in the
+  team's status until someone changes it (V1, OD-C03-18).
   Subscription-level resources and child resources whose parent is still listed are never
   deleted on absence; they stay marked "not returned by Azure". Absence is reconciled only for
   items of subscriptions read in that run: Defender findings, Advisor items and Service Health
   events of a subscription that was not read are left as they are (CX-R1-03, CX-R1-04).
-- **Resources not returned in a run are not evidence (CX-R1-01, CX-R2-02, CX-R3-02).**
-  CloudLedger's configuration checks and recommendation rules never evaluate a stored resource
-  that the latest inventory read did not return (incomplete, failed or omitted); its findings
-  and recommendations stay as they are, neither refreshed nor resolved, and the stored document
-  is kept as history. A client-wide count over the resources ("workloads without monitoring
-  data") is only computed from a complete inventory of every selected subscription; otherwise
-  the item keeps its last complete count and the time it was computed (CX-R4-03).
-- **Recommendations raised by both Advisor and CloudLedger (CX-R3-03, CX-R4-02, CX-R4-04).**
-  Each source keeps its own lifecycle: CloudLedger's part is removed when its rule no longer
-  raises the item on current evidence, Advisor's part stays (marked "not returned since") until
-  Advisor reports it Completed, Postponed or Dismissed; a state Advisor reports while CloudLedger
-  still raises the item is recorded with Advisor's evidence and does not close it. While one
-  source has not observed the item in a run, the item's text and its current savings estimate
-  are those of the source that did; the other source's evidence, recommendation id and last
-  estimate (amount, currency and when it was observed) are kept as history, never as the current
-  estimate. Advisor's observations are recorded whatever the item's status; they never change a
-  status the user set (CX-R4-05).
-- **VM public IP check (CX-R2-01).** It passes only on the VM's and each listed network
-  interface's current Azure Resource Manager documents, read in that run; Resource Graph, which
-  is not strongly consistent, can prove an association but never its absence. The reads are
-  separate requests, not one snapshot: a public IP address that Resource Graph shows bound while
-  the NIC does not is reported unknown. At most 200 such HTTP requests per run, within the 600
-  of the evidence stage; retries after throttling and list pages count (CX-R3-01). VMs beyond
-  that are unknown for the run. When Azure asks for a longer wait than a run waits in place, no
-  further evidence is read in that run and security is not read again until the wait ends
-  (CX-R4-01).
+- **Microsoft's state beside the workflow (V1, OD-C03-18).** Defender for Cloud and Azure
+  Advisor states are stored as Microsoft reports them and shown beside the team's status;
+  synchronization never opens, closes or reopens a finding or recommendation. A recommendation
+  Advisor reports Completed, Postponed or Dismissed is no longer current but keeps the team's
+  status until the team changes it.
+- **Azure Advisor values as returned (V1, OD-C03-04).** Impact, category, problem and solution
+  are Advisor's, or shown as "Not provided"; nothing is defaulted. A recommendation is stored
+  only when its Advisor id lies under the subscription it was read from.
+- **Advisor savings estimates (OD-C03-15 as amended, CBD-28a).** Each estimate is shown
+  individually, exactly as Advisor returned it, with its field name and currency, and with
+  "Period not specified by Microsoft": Microsoft does not document the period of
+  `savingsAmount` or `annualSavingsAmount`, and CloudLedger does not infer one from the field
+  name. Estimates are never added together, converted or compared across currencies, and no
+  total is shown anywhere. A value that is not a positive decimal, or has no three-letter
+  currency, is shown as unavailable and kept in the evidence with its reason. Values below 0.01
+  are shown as "< 0.01"; the exact value is in the export.
+- **Earlier CloudLedger records (V1 migration).** Recommendations from CloudLedger's retired
+  rules, records that merged CloudLedger and Advisor items, and security findings from
+  CloudLedger's retired checks are archived with their workflow and history; they are never
+  current and never shown as Microsoft records. Kept Advisor records show "Not provided" for
+  values the earlier parser derived until Advisor is read again.
 - **Selected subscriptions that are not read (C1-14).** A selected subscription that Azure
   reports Disabled, or no longer lists, is not read; its stored data is kept unchanged, and
   every capability of that synchronization is partial, so its freshness does not advance. A
@@ -103,19 +99,6 @@ do yet, so nothing is mistaken for a feature.
   Center; other pages adopt it in their own phases.
 - Resource relationships are derived from configuration (verified) and naming/placement
   (inferred, labelled); network flow data is not used.
-
-- **NSG check scope and residual cases (C1 V-REM, owner decision CBD-17d).**
-  `nsg.management_ports_open` flags only allows from the whole internet of an address family
-  (`*`, Any, `0.0.0.0/0`, `::/0`, the Internet tag for IPv4). An allow from a narrower public
-  range or another service tag is not flagged; broader public-source evaluation is a C4 review
-  item (CX-VREM-R2-01a). Several narrower denies that together cover the whole internet are
-  not combined, so a later internet-wide allow is still reported (a conservative false fail;
-  CX-VREM-R2-01d). Each group is judged alone: the other group on the subnet or NIC and
-  routing also decide reachability.
-- **Association omission semantics (CBD-17d).** Azure omits `publicIPAddress` on a NIC IP
-  configuration, and `ipConfiguration`/`natGateway` on a public IP address, when nothing is
-  bound. CloudLedger reads these omissions as "not bound" only when the documents were
-  returned and agree; Azure offers no separate completeness marker.
 
 ## FinOps
 

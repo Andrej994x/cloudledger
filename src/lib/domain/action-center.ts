@@ -76,12 +76,12 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
   }
 
   for (const r of input.recommendations) {
-    if (!ACTIVE.includes(r.status)) continue;
-    if (!r.sources.includes("advisor")) continue;
+    if (!r.isCurrent || !ACTIVE.includes(r.status)) continue;
     items.push({
       id: `recommendation:${r.id}`,
       kind: "recommendation",
-      severity: r.priority,
+      // Advisor's impact, as provided; null when Microsoft provided none.
+      severity: r.impact,
       title: r.title,
       why: "Azure Advisor recommendation.",
       clientId: r.clientId,

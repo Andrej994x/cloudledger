@@ -261,29 +261,45 @@ export interface DefenderClosedSignal {
 
 export type AdvisorStatus = "New" | "InProgress" | "Completed" | "Postponed" | "Dismissed";
 
-/**
- * Whether an Advisor state means "not currently actionable" (F-185). Security
- * recommendations are exempt: Microsoft supports only the Active state for that category and
- * notes their Completed state "may not reflect the current status".
- */
-export function advisorInactive(a: Pick<AdvisorSignal, "status" | "category">): boolean {
-  return (
-    (a.status === "Completed" || a.status === "Postponed" || a.status === "Dismissed") &&
-    a.category.toLowerCase() !== "security"
-  );
+/** A savings field Advisor returned, as returned (P-08). */
+export interface AdvisorSavingsReturned {
+  field: "savingsAmount" | "annualSavingsAmount";
+  /** The exact text Microsoft returned (a number's source text, or the string). */
+  source: string;
+  /** `savingsCurrency` as returned, or null. */
+  currency: string | null;
 }
 
+/** A savings value not stored, with the reason; its text is kept as evidence (N7, N8). */
+export interface AdvisorSavingsUnusable {
+  field: "savingsAmount" | "annualSavingsAmount";
+  source: string;
+  reason: string;
+}
+
+/**
+ * One Azure Advisor recommendation as returned. Nothing is defaulted: a value Microsoft did not
+ * return, or returned in an undocumented form, is null (V1 product contract).
+ */
 export interface AdvisorSignal {
   externalId: string;
   status: AdvisorStatus | null;
-  category: string;
-  impact: "High" | "Medium" | "Low";
-  impactedField: string;
+  /** Category as returned. */
+  category: string | null;
+  impact: "High" | "Medium" | "Low" | null;
+  impactedField: string | null;
   resourceId: string | null;
-  problem: string;
-  solution: string;
-  savings: number | null;
+  problem: string | null;
+  solution: string | null;
+  /** Exact positive decimal texts with a usable currency (CBD-28a). */
+  savingsAmount: string | null;
+  annualSavingsAmount: string | null;
+  /** The currency of the stored amounts; null when none is stored. */
   savingsCurrency: string | null;
+  savingsReturned: AdvisorSavingsReturned[];
+  savingsUnusable: AdvisorSavingsUnusable[];
+  /** Raw values kept as evidence. */
+  raw: { impact: string | null; category: string | null; recommendationStatus: string | null };
 }
 
 /** Azure Service Health event kinds CloudLedger records (F-14). */

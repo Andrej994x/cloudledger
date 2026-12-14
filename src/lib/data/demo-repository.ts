@@ -35,7 +35,7 @@ import {
   type SyncJobQuery,
 } from "./repository";
 import { syncStatesOf } from "./sync-states";
-import { recordView } from "@/lib/domain/provider-state";
+import { inView } from "@/lib/domain/provider-state";
 
 /**
  * Browser-local, read-mostly repository for the public demo.
@@ -427,7 +427,7 @@ export class DemoRepository implements EstateRepository {
           (!q.statuses?.length || q.statuses.includes(f.status)) &&
           (!q.severities?.length || (f.severity !== null && q.severities.includes(f.severity))) &&
           (!q.sources?.length || q.sources.includes(f.source)) &&
-          ((q.view ?? "current") === "all" || recordView(f) === (q.view ?? "current")),
+          inView(f, q.view ?? "current"),
       );
   }
 
@@ -510,8 +510,10 @@ export class DemoRepository implements EstateRepository {
           (!q.clientId || r.clientId === q.clientId) &&
           (!q.resourceId || r.resourceId === q.resourceId) &&
           (!q.statuses?.length || q.statuses.includes(r.status)) &&
-          (!q.categories?.length || q.categories.includes(r.category)) &&
-          (!q.priorities?.length || q.priorities.includes(r.priority)),
+          (!q.categories?.length || (r.category !== null && q.categories.includes(r.category))) &&
+          (!q.impacts?.length || (r.impact !== null && q.impacts.includes(r.impact))) &&
+          (!q.providerIdentity || r.providerIdentity === q.providerIdentity) &&
+          inView(r, q.view ?? (q.providerIdentity ? "all" : "current")),
       );
   }
 

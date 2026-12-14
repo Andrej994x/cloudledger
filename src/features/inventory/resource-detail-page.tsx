@@ -1,5 +1,10 @@
 "use client";
 
+import { CapabilityReadState } from "@/features/shared/capability-read-state";
+import {
+  AdvisorSavingsCell,
+  advisorSavingsValues,
+} from "@/features/recommendations/advisor-savings";
 import { ArrowLeft, ExternalLink, Link2, Lock } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -567,29 +572,38 @@ function SecurityAndRecs({ resource: r }: { resource: Resource }) {
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle>Recommendations</CardTitle>
+          <CardTitle>Azure Advisor recommendations</CardTitle>
         </CardHeader>
         <CardContent>
+          <CapabilityReadState
+            capability="advisor"
+            provider="Azure Advisor"
+            clientId={r.clientId}
+          />
           {recs.isLoading ? (
             <LoadingBlock rows={3} />
           ) : !recs.data?.length ? (
-            <p className="text-sm text-muted-foreground">No recommendations for this resource.</p>
+            <p className="text-sm text-muted-foreground">
+              No current Azure Advisor recommendations for this resource.
+            </p>
           ) : (
             <ul className="divide-y">
               {recs.data.map((x) => (
                 <li key={x.id} className="flex items-start gap-3 py-2.5">
-                  <PriorityBadge priority={x.priority} />
-                  <Link
-                    href={href(`/recommendations?recommendation=${x.id}`)}
-                    className="min-w-0 flex-1 text-sm hover:underline"
-                  >
-                    {x.title}
-                    {x.estimatedMonthlySavings != null && x.savingsCurrency && (
-                      <span className="ml-1 text-xs text-success">
-                        save ~{formatCurrency(x.estimatedMonthlySavings, x.savingsCurrency)}/mo
-                      </span>
+                  <PriorityBadge priority={x.impact} />
+                  <div className="min-w-0 flex-1 text-sm">
+                    <Link
+                      href={href(`/recommendations?recommendation=${x.id}`)}
+                      className="hover:underline"
+                    >
+                      {x.title}
+                    </Link>
+                    {advisorSavingsValues(x).length > 0 && (
+                      <div className="text-xs">
+                        <AdvisorSavingsCell rec={x} />
+                      </div>
                     )}
-                  </Link>
+                  </div>
                   <RecommendationStatusBadge status={x.status} />
                 </li>
               ))}

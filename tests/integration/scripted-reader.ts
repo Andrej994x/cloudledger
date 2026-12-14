@@ -97,7 +97,8 @@ export class ScriptedReader implements AzureReader {
   /** Secure Score rows (`securityresources`: id, type, name, subscriptionId, properties). */
   secureScores: unknown[] | Error = [];
   secureScoresReason: IncompleteReason | null = null;
-  advisor: unknown[] = [];
+  /** Advisor rows, or an Error thrown instead of answering (a failed read). */
+  advisor: unknown[] | Error = [];
   advisorReason: IncompleteReason | null = null;
   /** Rows of the Service Health query (F-14); an Error is thrown. */
   serviceHealth: unknown[] | Error = [];
@@ -188,6 +189,7 @@ export class ScriptedReader implements AzureReader {
       if (this.defenderClosed instanceof Error) throw this.defenderClosed;
       return pick(this.defenderClosed, this.defenderClosedReason);
     }
+    if (this.advisor instanceof Error) throw this.advisor;
     return pick(this.advisor, this.advisorReason);
   }
 

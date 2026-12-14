@@ -1,12 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
-  advisorInactive,
   IncompleteResultError,
   incompleteText,
   ProviderReadError,
   serviceHealthOpen,
-  type AdvisorStatus,
   type CloudProvider,
   type HealthSignal,
   type IncompleteReason,
@@ -27,40 +25,17 @@ import { compareSnapshots } from "@/lib/domain/config-diff";
 import { costCoverage, detectAnomalies, denseDailySeries } from "@/lib/domain/costs";
 import { addDays, toISODate } from "@/lib/domain/dates";
 import { reportsHealth } from "@/lib/domain/health";
+import { notReturnedSince, withNotReturned, withoutNotReturned } from "@/lib/domain/not-returned";
 import {
-  NOT_RETURNED_KEY,
-  notReturnedSince,
-  withNotReturned,
-  withoutNotReturned,
-} from "@/lib/domain/not-returned";
-import {
-  composeEvidence,
-  evidenceBySource,
-  hasSource,
-  itemEvidence,
-  savingsSourceOf,
-  withAdvisorStatus,
-  type RecommendationSource,
-} from "@/lib/domain/recommendation-sources";
-import {
-  advisorCategory,
-  advisorConcern,
-  CPU_EVIDENCE_RULES,
-  cpuEvidenceResources,
-  dedupeRecommendations,
-  evaluateRecommendations,
-  RECOMMENDATION_RULES,
-  RESOURCE_SET_RULES,
-  recommendationKey,
-  staleRecommendationIds,
-  type RecommendationDraft,
-  type ResourceCost,
-} from "@/lib/domain/recommendations";
+  ADVISOR_SAVINGS_LIMITATIONS,
+  advisorCategoryOf,
+  advisorRuleId,
+} from "@/lib/domain/advisor";
+import { advisorIdentity, advisorIdentityKey } from "@/lib/domain/advisor-identity";
 import type {
   Capability,
   CapabilityStatus,
   HealthState,
-  MetricPoint,
   Relationship,
   Resource,
 } from "@/lib/domain/types";
@@ -322,14 +297,6 @@ function deletedAt(evidence: unknown): string | null {
 function withoutMarkers(evidence: unknown): unknown {
   const { resourceDeletedAt: _deleted, ...rest } = asRecord(withoutNotReturned(evidence));
   return rest;
-}
-
-function withStatusNotes<T extends { id?: string; status_note?: string | null }>(
-  upserts: T[],
-  transitions: [string, string | null | undefined][],
-) {
-  const notes = new Map(transitions.map(([id, note]) => [id, note ?? null]));
-  for (const u of upserts) if (u.id && notes.has(u.id)) u.status_note = notes.get(u.id)!;
 }
 
 function chunk<T>(items: readonly T[], size: number): T[][] {
@@ -2448,235 +2415,32 @@ class SyncRun {
   }
 
   // ---------------------------------------------------------------------------------------
-  // Recommendations (CloudLedger rules + Azure Advisor)
+  // Recommendations: Azure Advisor records (V1 product contract)
   // ---------------------------------------------------------------------------------------
 
+  /**
+   * One record per Azure Advisor recommendation id (OD-C03-04). Every returned row is stored as
+   * returned, active or not, also from an incomplete read (I-7). Advisor's state goes to its own
+   * columns and never changes the customer's workflow (OD-C03-18). Absence is recorded only
+   * after a complete read of a subscription read in this run (CBD-22), a deletion only when ARM
+   * confirms it (F-12). Savings estimates are stored individually, as the exact values Advisor
+   * returned (CBD-28a); nothing is summed.
+   */
   private async syncRecommendations(): Promise<number | StageResult> {
+    // C1-14: no subscription in scope: Advisor is not asked, and nothing is marked.
+    if (this.subscriptions.length === 0)
+      return { count: 0, partial: partialText("The Azure Advisor result", "no_subscriptions") };
     const nowIso = this.now.toISOString();
-    const [clientRow, connRows, budgetRows, policyRows] = await Promise.all([
-      this.db
-        .from("clients")
-        .select("*")
-        .eq("id", this.job.client_id)
-        .eq("organization_id", this.job.organization_id)
-        .single(),
-      this.db
-        .from("cloud_connections")
-        .select("*")
-        .eq("organization_id", this.job.organization_id)
-        .eq("client_id", this.job.client_id),
-      this.db.from("budgets").select("*").eq("organization_id", this.job.organization_id),
-      this.db
-        .from("governance_policies")
-        .select("*")
-        .eq("organization_id", this.job.organization_id),
-    ]);
-    const client = m.toClient(must(clientRow, "Loading client failed"));
-    const ids = this.resources.map((r) => r.id);
-    const metricRows: Tables<"metric_records">[] = [];
-    for (const part of chunk(ids, 100)) {
-      // 100 resources x 14 days x several metrics exceeds one 1,000-row page (F-502).
-      metricRows.push(
-        ...(await this.selectAll<Tables<"metric_records">>(
-          (from, to) =>
-            this.db
-              .from("metric_records")
-              .select("*")
-              .eq("organization_id", this.job.organization_id)
-              .eq("granularity", "P1D")
-              .gte(
-                "bucket_start",
-                new Date(this.now.getTime() - METRIC_DAYS * 86_400_000).toISOString(),
-              )
-              .in("resource_id", part)
-              .order("id")
-              .range(from, to),
-          "Loading metrics",
-        )),
-      );
-    }
-    const metrics: MetricPoint[] = metricRows.map(m.toMetric);
-    // Per resource, currency and service (F-506: every currency is kept; F-06: the service
-    // split supports the stopped-VM estimate).
-    const breakdown = await this.selectAll(
-      (from, to) =>
-        this.db
-          .rpc("resource_cost_breakdown", {
-            p_org: this.job.organization_id,
-            p_client: this.job.client_id,
-            p_from: addDays(this.today, -30),
-            p_to: this.today,
-          })
-          .range(from, to),
-      "Loading resource costs",
+    const graph = await this.provider.readRecommendations(
+      this.subscriptions.map((s) => s.external_id),
     );
-    const resourceMonthlyCost = new Map<string, ResourceCost[]>();
-    for (const row of breakdown) {
-      const list = resourceMonthlyCost.get(row.resource_id) ?? [];
-      let entry = list.find((c) => c.currency === row.currency);
-      if (!entry) {
-        entry = { currency: row.currency, amount: 0, byService: {} };
-        list.push(entry);
-        resourceMonthlyCost.set(row.resource_id, list);
-      }
-      const amount = Number(row.amount);
-      entry.amount += amount;
-      (entry.byService as Record<string, number>)[row.service_name] =
-        (entry.byService[row.service_name] ?? 0) + amount;
-    }
-
-    // CB-46: only resources whose last metric read returned no usable data count as "without
-    // monitoring data"; never-read and failed reads are not evidence of missing data.
-    const metricsWithoutData = new Set<string>();
-    for (const part of chunk(ids, 200))
-      for (const row of must(
-        await this.db
-          .from("resources")
-          .select("id")
-          .eq("organization_id", this.job.organization_id)
-          .eq("metrics_status", "no_data")
-          .in("id", part),
-        "Loading metric coverage failed",
-      ))
-        metricsWithoutData.add(row.id);
-    const drafts: RecommendationDraft[] = evaluateRecommendations({
-      today: this.today,
-      clients: [client],
-      // C1-13: this connection's freshness includes what this run has already read.
-      connections: must(connRows, "Loading connections failed")
-        .map(m.toConnection)
-        .map((c) =>
-          c.id === this.connection.id
-            ? { ...c, capabilities: { ...c.capabilities, ...this.capabilities } }
-            : c,
-        ),
-      // CX-R3-02: stored documents the latest inventory read did not return (for example after
-      // it failed) are history; they neither create nor refresh a recommendation.
-      resources: this.currentResources(),
-      relationships: this.relationships,
-      budgets: must(budgetRows, "Loading budgets failed").map(m.toBudget),
-      policies: must(policyRows, "Loading policies failed").map(m.toPolicy),
-      metrics,
-      metricsWithoutData,
-      resourceMonthlyCost,
-      staleAfterHours: m.toOrganization(this.org).settings.stale_after_hours,
-      // CX-R1-06: freshness is judged at the time of this evaluation, not at the start of the
-      // run (its stages can take long enough to cross the threshold).
-      now: this.deps.now?.() ?? new Date(),
-    });
-    const evaluatedRules = new Set<string>(RECOMMENDATION_RULES.inventory);
-    if (this.results.metrics?.status === "succeeded")
-      for (const r of RECOMMENDATION_RULES.metrics) evaluatedRules.add(r);
-
-    // Azure Advisor (its own capability; failures do not discard CloudLedger rules).
-    let advisorOk = false;
-    let advisorError: unknown = null;
-    let advisorReason: IncompleteReason | undefined;
-    const advisorInactiveKeys = new Map<
-      string,
-      { status: AdvisorStatus; externalId: string; ruleId: string }
-    >();
-    if (this.subscriptions.length === 0) {
-      // C1-14: no subscription in scope: Advisor is not asked, and nothing is retired or marked.
-      advisorOk = true;
-      advisorReason = "no_subscriptions";
-    } else
-      try {
-        const graph = await this.provider.readRecommendations(
-          this.subscriptions.map((s) => s.external_id),
-        );
-        advisorReason = graph.reason;
-        // CB-16: what Advisor returned and what was set aside, so a count that differs from the
-        // portal can be reconciled from the job statistics.
-        this.stats.advisor_rows = graph.rows.length;
-        this.stats.advisor_inactive = 0;
-        this.stats.advisor_outside_subscriptions = 0;
-        // CX-R2-04: resources kept but not returned in this run still identify their Advisor
-        // items, so an item's identity does not depend on whether Resource Graph returned it.
-        const resourceByKey = new Map(
-          [...this.resources, ...this.notReturned].map((r) => [
-            this.provider.resourceKey(r.externalId),
-            r,
-          ]),
-        );
-        const subs = this.subByExternal();
-        for (const a of graph.rows) {
-          const r = a.resourceId
-            ? resourceByKey.get(this.provider.resourceKey(a.resourceId))
-            : undefined;
-          const subExt = this.provider.subscriptionOf(a.externalId);
-          const sub = subExt ? subs.get(subExt) : undefined;
-          if (!sub) {
-            this.stats.advisor_outside_subscriptions++;
-            continue;
-          }
-          const concern = advisorConcern(a);
-          // CX-R2-04: identity is the resource Advisor names (`resourceMetadata.resourceId`),
-          // whether or not CloudLedger holds it; only a recommendation on the subscription
-          // itself (or without a resource) is keyed by the subscription.
-          const belowSubscription =
-            !!a.resourceId && /\/(resourcegroups|providers)\//i.test(a.resourceId);
-          const dedupeKey = recommendationKey(
-            concern,
-            r?.externalId ?? (belowSubscription ? a.resourceId! : sub.external_id),
-          );
-          // F-185: completed, postponed or dismissed in Advisor → not actionable; never created
-          // or reopened from Advisor (security recommendations excepted, see advisorInactive).
-          if (advisorInactive(a)) {
-            this.stats.advisor_inactive++;
-            advisorInactiveKeys.set(dedupeKey, {
-              status: a.status!,
-              externalId: a.externalId,
-              ruleId: `advisor.${a.category.toLowerCase()}`.slice(0, 120),
-            });
-            continue;
-          }
-          drafts.push({
-            dedupeKey,
-            ruleId: `advisor.${a.category.toLowerCase()}`.slice(0, 120),
-            concern,
-            clientId: this.job.client_id,
-            subscriptionId: r?.subscriptionId ?? sub.id,
-            resourceId: r?.id ?? null,
-            category: advisorCategory(a.category),
-            priority: a.impact === "High" ? "high" : a.impact === "Medium" ? "medium" : "low",
-            title: a.problem,
-            explanation: `Azure Advisor: ${a.problem}.`,
-            evidence: {
-              impact: a.impact,
-              impactedField: a.impactedField,
-              advisorStatus: a.status ?? "not reported",
-            },
-            recommendedAction: a.solution,
-            estimatedMonthlySavings: a.savings,
-            savingsCurrency: a.savingsCurrency,
-            confidence: "medium",
-            limitations: a.savings ? "Savings estimated by Azure Advisor." : null,
-            sources: ["advisor"],
-            externalId: a.externalId,
-          });
-        }
-        advisorOk = true;
-      } catch (e) {
-        if (isFenceError(e)) throw e;
-        advisorError = e;
-      }
-
-    const inventory =
-      this.capabilities.inventory ??
-      (this.connection.capabilities as Partial<Record<Capability, CapabilityStatus>> | null)
-        ?.inventory;
-    // Whether the resources the rules saw are the client's complete current set: the latest
-    // inventory read was complete and every selected subscription was read.
-    const resourceSetComplete =
-      inventory?.status === "available" &&
-      inventory.source !== "connection_check" &&
-      !this.scopeNote;
-    // CX-R4-03: a client-wide count over the resources (workloads without monitoring data)
-    // computed from part of them is not a current result: it is neither created nor refreshed,
-    // and the stored item keeps its count and the time of its last complete observation.
-    const merged = dedupeRecommendations(drafts).filter(
-      (d) => resourceSetComplete || !RESOURCE_SET_RULES.has(d.ruleId),
+    const subs = this.subByExternal();
+    // CX-R2-04: resources kept but not returned in this run still link their Advisor records.
+    const resourceByKey = new Map(
+      [...this.resources, ...this.notReturned].map((r) => [
+        this.provider.resourceKey(r.externalId),
+        r,
+      ]),
     );
     const existing = await this.selectAll<Tables<"recommendations">>(
       (from, to) =>
@@ -2685,325 +2449,128 @@ class SyncRun {
           .select("*")
           .eq("organization_id", this.job.organization_id)
           .eq("client_id", this.job.client_id)
+          .is("retired_at", null)
           .order("id")
           .range(from, to),
       "Loading recommendations",
     );
-    // CX-R2-04: an item stored under an earlier identity of the same Advisor recommendation
-    // (the subscription, used while its resource was not inventoried) is the same item: it is
-    // re-keyed in place, keeping its status and history, instead of being duplicated. Matched by
-    // Advisor's recommendation id, only for Advisor items of subscriptions read in this run.
-    {
-      const readSubs = new Set(this.subscriptions.map((s) => s.id));
-      const keys = new Set(existing.map((e) => e.dedupe_key));
-      const wanted = [
-        ...merged
-          .filter((d) => d.sources.includes("advisor") && d.externalId)
-          .map((d) => ({ key: d.dedupeKey, externalId: d.externalId! })),
-        ...[...advisorInactiveKeys].map(([key, v]) => ({ key, externalId: v.externalId })),
-      ];
-      const wantedKeys = new Set(wanted.map((w) => w.key));
-      for (const w of wanted) {
-        if (keys.has(w.key)) continue;
-        const earlier = existing.find(
-          (e) =>
-            e.rule_id.startsWith("advisor.") &&
-            e.external_id?.toLowerCase() === w.externalId.toLowerCase() &&
-            !!e.subscription_id &&
-            readSubs.has(e.subscription_id) &&
-            !wantedKeys.has(e.dedupe_key),
-        );
-        if (!earlier) continue;
-        keys.delete(earlier.dedupe_key);
-        earlier.dedupe_key = w.key;
-        keys.add(w.key);
-      }
-    }
     const byKey = new Map(existing.map((r) => [r.dedupe_key, r]));
-    const upserts: TablesInsert<"recommendations">[] = [];
-    const history: TablesInsert<"recommendation_history">[] = [];
-    const mergedKeys = new Set(merged.map((d) => d.dedupeKey));
-    // Advisor recommendations are retired only when Advisor answered completely and no longer
-    // lists them (an incomplete Advisor result retires nothing, B2-W1).
-    const advisorComplete = advisorOk && !advisorReason;
-    // What Advisor returned in this run, active or not.
-    const advisorSeen = new Set([
-      ...merged.filter((d) => d.sources.includes("advisor")).map((d) => d.dedupeKey),
-      ...advisorInactiveKeys.keys(),
-    ]);
-    // F-153: a CPU-based recommendation is retired only for a resource whose daily CPU
-    // history is sufficient to show the condition cleared; missing or partial metrics keep it.
-    const cpuEvidence = cpuEvidenceResources(metrics);
-    // Only retire recommendations whose resource belongs to this connection (or is client-wide).
-    // A CloudLedger rule retires only on its own evaluation of a resource that is current
-    // evidence in this run (CX-R3-02: not one kept from an earlier read).
-    const own = new Set(this.currentResources().map((r) => r.id));
-    const ownSubs = new Set(this.subscriptions.map((s) => s.id));
-    /**
-     * Whether CloudLedger's own rules evaluated this item's scope on current evidence in this
-     * run, so that its absence from this run's drafts shows the condition no longer applies.
-     */
-    const cloudLedgerEvaluated = (r: Tables<"recommendations">) => {
-      if (!evaluatedRules.has(r.rule_id)) return false;
-      if (
-        CPU_EVIDENCE_RULES.has(r.rule_id) &&
-        (r.resource_id == null || !cpuEvidence.has(r.resource_id))
-      )
-        return false;
-      if (r.resource_id) return own.has(r.resource_id);
-      if (r.subscription_id && !ownSubs.has(r.subscription_id)) return false;
-      // C1-14: rules over the whole client or subscription were evaluated on part of the scope
-      // when a selected subscription was not read; their absence proves nothing. CX-R3-02: the
-      // same holds for a rule over the client's resources while the latest inventory read was
-      // not complete.
-      if (this.scopeNote) return false;
-      return !RESOURCE_SET_RULES.has(r.rule_id) || resourceSetComplete;
-    };
-    let advisorUnreturned = 0;
-    /**
-     * F-12 (CBD-22): when Advisor's read was complete and the item's subscription was read, an
-     * Advisor observation Advisor no longer returns is marked "not returned since"; an earlier
-     * mark keeps its time.
-     */
-    const advisorMark = (cur: Tables<"recommendations">): string | undefined => {
-      const since = notReturnedSince(cur.evidence);
-      if (since || !advisorComplete) return since ?? undefined;
-      if (!cur.subscription_id || !ownSubs.has(cur.subscription_id)) return undefined;
-      advisorUnreturned++;
-      return nowIso;
-    };
-    for (const d of merged) {
-      const cur = byKey.get(d.dedupeKey);
-      // CX-R3-03: a source that did not observe the item in this run keeps its part of it.
-      // Advisor's absence is never evidence (CBD-22); CloudLedger's counts only when its rule
-      // evaluated the item's scope on current evidence. The kept part keeps its rule, its
-      // recommendation id and its evidence; the text comes from the source(s) that observed it.
-      // CX-R4-02: Advisor reporting the item Completed, Postponed or Dismissed while CloudLedger
-      // still raises it is Advisor's observation, recorded in its part; it changes neither the
-      // item's status nor its other source.
-      const inactive = advisorInactiveKeys.get(d.dedupeKey);
-      const carryAdvisor = !!cur && hasSource(cur, "advisor") && !d.sources.includes("advisor");
-      const carryCloudLedger =
-        !!cur &&
-        hasSource(cur, "cloudledger") &&
-        !d.sources.includes("cloudledger") &&
-        !cloudLedgerEvaluated(cur);
-      let provenance: Partial<TablesInsert<"recommendations">> = {};
-      if (cur && (carryAdvisor || carryCloudLedger)) {
-        const ruleId = carryCloudLedger ? cur.rule_id : d.ruleId;
-        const kept = evidenceBySource(cur.evidence, cur.rule_id);
-        const parts = evidenceBySource(d.evidence, d.ruleId);
-        if (carryAdvisor)
-          parts.advisor = inactive
-            ? { ...kept.advisor, advisorStatus: inactive.status }
-            : (kept.advisor ?? {});
-        if (carryCloudLedger) parts.cloudledger = kept.cloudledger ?? {};
-        // CX-R4-04: the savings columns hold the current estimate of the sources that observed
-        // the item. An estimate of a source that did not is kept in its part as `lastSavings`
-        // (amount, currency, when it was observed): history, never the current estimate, never
-        // added to another estimate.
-        const savedBy = savingsSourceOf(cur);
-        const carried: RecommendationSource[] = [
-          ...(carryAdvisor ? (["advisor"] as const) : []),
-          ...(carryCloudLedger ? (["cloudledger"] as const) : []),
-        ];
-        for (const source of carried)
-          if (savedBy === source && cur.estimated_monthly_savings != null)
-            parts[source] = {
-              ...parts[source],
-              lastSavings: {
-                amount: Number(cur.estimated_monthly_savings),
-                currency: cur.savings_currency,
-                observedAt: cur.last_evaluated_at,
-              },
-            };
-        provenance = {
-          rule_id: ruleId,
-          sources: [
-            ...new Set([
-              ...d.sources,
-              ...(carryAdvisor ? ["advisor"] : []),
-              ...(carryCloudLedger ? ["cloudledger"] : []),
-            ]),
-          ].sort(),
-          external_id:
-            d.externalId ??
-            (carryAdvisor ? (cur.external_id ?? inactive?.externalId ?? null) : null),
-          evidence: composeEvidence(parts, ruleId, {
-            savingsSource:
-              d.evidence.savingsSource ??
-              (d.estimatedMonthlySavings != null ? d.sources[0] : undefined),
-            [NOT_RETURNED_KEY]: carryAdvisor && !inactive ? advisorMark(cur) : undefined,
-          }) as JsonValue,
-        };
+    const seen = new Set<string>();
+    const upserts = new Map<string, TablesInsert<"recommendations">>();
+    // History is written by the table trigger with each change (N-02): "detected" on insert,
+    // "provider_state" when Advisor's state changes or a deletion is confirmed.
+    const put = (row: TablesInsert<"recommendations">) => upserts.set(row.id!, row);
+    let unverified = 0;
+    let unusable = 0;
+    let opened = 0;
+    for (const a of graph.rows) {
+      const subExt = this.provider.subscriptionOf(a.externalId);
+      const sub = subExt ? subs.get(subExt) : undefined;
+      const identity = sub ? advisorIdentity(a.externalId, sub.external_id) : null;
+      if (!sub || !identity) {
+        unverified++;
+        continue;
       }
-      const fields = {
-        subscription_id: d.subscriptionId,
-        // CX-R2-04: a recommendation whose resource is not held in this run keeps its link.
-        resource_id: d.resourceId ?? cur?.resource_id ?? null,
-        rule_id: d.ruleId,
-        category: d.category,
-        priority: d.priority,
-        title: d.title.slice(0, 300),
-        explanation: d.explanation.slice(0, 4000),
-        evidence: d.evidence as JsonValue,
-        recommended_action: d.recommendedAction.slice(0, 4000),
-        estimated_monthly_savings: d.estimatedMonthlySavings,
-        savings_currency: d.estimatedMonthlySavings == null ? null : d.savingsCurrency,
-        confidence: d.confidence,
-        limitations: d.limitations,
-        sources: d.sources,
-        external_id: d.externalId ?? null,
+      const key = advisorIdentityKey(identity);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unusable += a.savingsUnusable.length;
+      const r = a.resourceId
+        ? resourceByKey.get(this.provider.resourceKey(a.resourceId))
+        : undefined;
+      const cur = byKey.get(key);
+      const withSavings = a.savingsAmount !== null || a.annualSavingsAmount !== null;
+      const returned = {
+        subscription_id: sub.id,
+        // CX-R2-04: a record whose resource is not held in this run keeps its link.
+        resource_id: r?.id ?? cur?.resource_id ?? null,
+        rule_id: advisorRuleId(a.category),
+        category: advisorCategoryOf(a.category),
+        priority: a.impact ? (a.impact.toLowerCase() as "high" | "medium" | "low") : null,
+        title: (a.problem ?? "Azure Advisor recommendation").slice(0, 300),
+        explanation: a.problem,
+        recommended_action: a.solution,
+        // Exact decimal text, stored as `numeric` without passing through a number.
+        advisor_savings_amount: a.savingsAmount as unknown as number | null,
+        advisor_annual_savings_amount: a.annualSavingsAmount as unknown as number | null,
+        savings_currency: withSavings ? a.savingsCurrency : null,
+        estimated_monthly_savings: null,
+        confidence: null,
+        limitations: withSavings ? ADVISOR_SAVINGS_LIMITATIONS : null,
+        sources: ["advisor"],
+        external_id: a.externalId,
+        provider_identity: identity,
+        provider_status: a.status,
+        // Fresh evidence: returned again, so not "not returned" and not deleted.
+        evidence: {
+          source: "Azure Advisor",
+          impact: a.raw.impact,
+          category: a.raw.category,
+          recommendationStatus: a.raw.recommendationStatus,
+          impactedField: a.impactedField,
+          ...(a.savingsReturned.length ? { advisorSavings: a.savingsReturned } : {}),
+          ...(a.savingsUnusable.length ? { savingsUnusable: a.savingsUnusable } : {}),
+        } as unknown as JsonValue,
         last_evaluated_at: nowIso,
-        ...provenance,
-      };
+      } satisfies Partial<TablesInsert<"recommendations">>;
       if (!cur) {
-        const id = randomUUID();
-        upserts.push({
-          id,
+        opened++;
+        put({
+          id: randomUUID(),
           ...this.scope,
-          ...fields,
-          dedupe_key: d.dedupeKey,
+          ...returned,
+          provider_status_at: nowIso,
+          dedupe_key: key,
           status: "open",
           first_detected_at: nowIso,
         });
-        history.push({
-          ...this.scope,
-          recommendation_id: id,
-          event_type: "detected",
-          to_status: "open",
-        });
-      } else if (
-        cur.status === "completed" ||
-        (cur.status === "dismissed" && cur.provider_status !== null)
-      ) {
-        // Reopened when it applies again: after a CloudLedger completion, or after Advisor
-        // had postponed or dismissed it (a dismissal made in CloudLedger is kept).
-        upserts.push({ ...cur, ...fields, status: "open", provider_status: null });
-        history.push({
-          ...this.scope,
-          recommendation_id: cur.id,
-          event_type: "reopened",
-          from_status: cur.status,
-          to_status: "open",
-          ...(cur.provider_status ? { note: "Active again in Azure Advisor." } : {}),
-        });
       } else {
-        upserts.push({ ...cur, ...fields });
+        put({
+          ...writable(cur),
+          ...returned,
+          provider_status_at:
+            cur.provider_status === a.status ? (cur.provider_status_at ?? nowIso) : nowIso,
+        });
       }
     }
-    // F-185: an Advisor state of Completed/Postponed/Dismissed closes the matching open
-    // recommendation (unless CloudLedger's own rules still raise it), recording the provider
-    // state so a later reactivation in Advisor reopens it.
-    const providerClosed = new Set<string>();
-    for (const [key, { status }] of advisorInactiveKeys) {
-      const cur = byKey.get(key);
-      if (!cur || mergedKeys.has(key)) continue;
-      // CX-R4-05: Advisor's reported state is recorded whatever the item's status; a status the
-      // user or an earlier run set is not changed by it.
-      const observed = hasSource(cur, "advisor")
-        ? (withAdvisorStatus(cur, status) as JsonValue)
-        : cur.evidence;
-      if (!["open", "acknowledged", "in_progress"].includes(cur.status)) {
-        if (JSON.stringify(observed) !== JSON.stringify(cur.evidence))
-          upserts.push({ ...cur, evidence: observed });
-        continue;
-      }
-      const to = status === "Completed" ? "completed" : "dismissed";
-      providerClosed.add(cur.id);
-      upserts.push({
-        ...cur,
-        status: to,
-        provider_status: status,
-        evidence: observed,
-        last_evaluated_at: nowIso,
-      });
-      history.push({
-        ...this.scope,
-        recommendation_id: cur.id,
-        event_type: "status_changed",
-        from_status: cur.status,
-        to_status: to,
-        note: `${status} in Azure Advisor.`,
-      });
-    }
-    // Items carrying Advisor's observation that no source raised in this run.
-    // CX-R4-05: for every status; an observation never changes the item's status.
-    for (const cur of existing) {
-      if (providerClosed.has(cur.id) || mergedKeys.has(cur.dedupe_key)) continue;
-      if (advisorSeen.has(cur.dedupe_key) || !hasSource(cur, "advisor")) continue;
-      // F-12 (CX-VREM2-02, CBD-22): Advisor no longer returning a recommendation is not
-      // evidence that it was resolved (Resource Graph omits what the caller may not read, and a
-      // visible resource does not prove the Advisor read was authorization-complete). It stays
-      // as it is, marked "not returned since"; Completed, Postponed and Dismissed states from
-      // Advisor still close it (F-185, above). CX-R1-04: this holds whether or not its resource
-      // was returned; only an item of a subscription this run did not read (or of another
-      // connection) is left untouched (CX-R1-03). CX-R3-03: this applies to every item carrying
-      // Advisor's observation, also one CloudLedger's rule raised too; when CloudLedger's own
-      // evaluation shows its part cleared, only that part is removed.
-      if (!cur.subscription_id || !ownSubs.has(cur.subscription_id)) continue;
-      const mark = notReturnedSince(cur.evidence) ? undefined : advisorMark(cur);
-      const cleared = hasSource(cur, "cloudledger") && cloudLedgerEvaluated(cur);
-      if (!mark && !cleared) continue;
-      let evidence: unknown = cur.evidence;
-      let sources = cur.sources;
-      if (cleared) {
-        const { cloudledger: _cleared, ...parts } = evidenceBySource(cur.evidence, cur.rule_id);
-        evidence = composeEvidence(parts, cur.rule_id, itemEvidence(cur.evidence));
-        sources = cur.sources.filter((s) => s !== "cloudledger");
-      }
-      if (mark) evidence = withNotReturned(evidence, mark);
-      upserts.push({ ...cur, sources, evidence: evidence as JsonValue });
-    }
-    // CloudLedger's own items: retired when its rule, evaluated on current evidence for the
-    // item's scope, no longer raises them.
-    const stale = staleRecommendationIds(
-      existing
-        .filter((r) => !hasSource(r, "advisor"))
-        .map((r) => ({
-          id: r.id,
-          status: r.status as never,
-          dedupeKey: r.dedupe_key,
-          ruleId: r.rule_id,
-          resourceId: r.resource_id,
-        })),
-      mergedKeys,
-      evaluatedRules,
+    // Records of a read subscription Advisor did not return.
+    const read = new Set(this.subscriptions.map((s) => s.id));
+    const unreturned = existing.filter(
+      (x) => !seen.has(x.dedupe_key) && x.subscription_id != null && read.has(x.subscription_id),
     );
-    for (const id of stale) {
-      if (providerClosed.has(id)) continue;
-      const cur = existing.find((r) => r.id === id)!;
-      if (!cloudLedgerEvaluated(cur)) continue;
-      upserts.push({ ...cur, status: "completed", last_evaluated_at: nowIso });
-      history.push({
-        ...this.scope,
-        recommendation_id: id,
-        event_type: "auto_resolved",
-        from_status: cur.status,
-        to_status: "completed",
-        note: "The condition no longer applies.",
-      });
+    const deleted = await this.confirmedDeletedIds(unreturned.map((x) => x.resource_id));
+    let notReturned = 0;
+    for (const x of unreturned) {
+      if (x.resource_id != null && deleted.has(x.resource_id)) {
+        if (!deletedAt(x.evidence))
+          put({
+            ...writable(x),
+            evidence: { ...asRecord(x.evidence), resourceDeletedAt: nowIso } as JsonValue,
+          });
+      } else if (graph.complete && !notReturnedSince(x.evidence)) {
+        notReturned++;
+        put({ ...writable(x), evidence: withNotReturned(x.evidence, nowIso) as JsonValue });
+      }
     }
-    withStatusNotes(
-      upserts,
-      history.map((h) => [h.recommendation_id, h.note]),
-    );
-    for (const part of chunk(upserts, 200))
+    for (const part of chunk([...upserts.values()], 200))
       must(
         await this.db
           .from("recommendations")
           .upsert(part, { onConflict: "id", defaultToNull: false }),
         "Saving recommendations failed",
       );
-    this.stats.recommendations = merged.length;
-    this.stats.advisor_not_returned = advisorUnreturned;
-    // Surfaces the Advisor failure (with its original status) after CloudLedger's own
-    // recommendations were saved.
-    if (!advisorOk) throw advisorError;
+    // CB-16: what Advisor returned and what was set aside, so a count that differs from the
+    // portal can be reconciled from the job statistics.
+    this.stats.advisor_rows = graph.rows.length;
+    this.stats.advisor_records = seen.size;
+    this.stats.advisor_opened = opened;
+    this.stats.advisor_unverified_identity = unverified;
+    this.stats.advisor_savings_unusable = unusable;
+    this.stats.advisor_not_returned = notReturned;
     return {
-      count: merged.length,
-      partial: advisorReason
-        ? `${partialText("The Azure Advisor result", advisorReason)}; no Advisor recommendation was retired`
+      count: seen.size,
+      partial: graph.reason
+        ? `${partialText("The Azure Advisor result", graph.reason)}; recommendations it did not return keep their state`
         : undefined,
     };
   }

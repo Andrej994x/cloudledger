@@ -9,14 +9,11 @@ import { reportsHealth } from "@/lib/domain/health";
 import { forecastMonthEnd } from "@/lib/domain/costs";
 import { addDays, DAY_MS, eachDay, endOfMonth, startOfMonth, toISODate } from "@/lib/domain/dates";
 import {
-  advisorCategory,
-  advisorConcern,
-  dedupeRecommendations,
-  evaluateRecommendations,
-  recommendationKey,
-  type RecommendationDraft,
-  type ResourceCost,
-} from "@/lib/domain/recommendations";
+  ADVISOR_SAVINGS_LIMITATIONS,
+  advisorCategoryOf,
+  advisorRuleId,
+  type AdvisorProviderStatus,
+} from "@/lib/domain/advisor";
 import type {
   AppNotification,
   AuditEntry,
@@ -42,6 +39,7 @@ import type {
   MetricPoint,
   NotificationPreference,
   Organization,
+  Priority,
   Project,
   Recommendation,
   RecommendationStatus,
@@ -1160,226 +1158,292 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
   });
 
   // ---------------------------------------------------------------- recommendations
-  // Per resource and currency, split by service, as the worker reads it (F-506, F-06).
-  const resourceMonthlyCost = new Map<string, ResourceCost[]>();
-  const from30 = dateAgo(30);
-  for (const c of costs) {
-    if (!c.resourceId || c.usageDate < from30) continue;
-    const list = resourceMonthlyCost.get(c.resourceId) ?? [];
-    let entry = list.find((e) => e.currency === c.currency);
-    if (!entry) {
-      entry = { currency: c.currency, amount: 0, byService: {} };
-      list.push(entry);
-      resourceMonthlyCost.set(c.resourceId, list);
-    }
-    entry.amount += c.cost;
-    const services = entry.byService as Record<string, number>;
-    services[c.serviceName] = (services[c.serviceName] ?? 0) + c.cost;
-  }
-  const drafts: RecommendationDraft[] = evaluateRecommendations({
-    today,
-    clients,
-    connections,
-    resources: active,
-    relationships,
-    budgets,
-    policies,
-    metrics: metrics.filter((m) => m.granularity === "P1D"),
-    resourceMonthlyCost,
-    staleAfterHours: organization.settings.stale_after_hours,
-  });
-  const advisor = (a: {
-    category: string;
-    impactedField: string;
+  // Synthetic Azure Advisor recommendations with fixed values (V1 product contract): Advisor's
+  // states, individual savings estimates (one annual-only, two on the same resource, never
+  // summed), a record Advisor stopped returning, and one archived earlier CloudLedger record.
+  interface AdvisorFixture {
+    key: string;
+    category: string | null;
+    impact: "High" | "Medium" | "Low" | null;
     problem: string;
-    solution: string;
-    impact: "High" | "Medium" | "Low";
+    solution: string | null;
     resource?: string;
     sub?: string;
     client: string;
-    savings?: number;
-  }): RecommendationDraft => {
-    const r = a.resource ? byName(a.resource) : null;
-    const subRow = a.sub
-      ? subscriptions.find((s) => s.id === stableUuid(`subscription-row:${a.sub}`))!
-      : null;
-    const concern = advisorConcern(a);
-    const currency = currencyByClient.get(clientId(a.client))!;
-    return {
-      dedupeKey: recommendationKey(concern, r?.externalId ?? subRow?.externalId ?? a.client),
-      ruleId: `advisor.${a.category.toLowerCase()}`,
-      concern,
-      clientId: clientId(a.client),
-      subscriptionId: r?.subscriptionId ?? subRow?.id ?? null,
-      resourceId: r?.id ?? null,
-      category: advisorCategory(a.category),
-      priority: a.impact === "High" ? "high" : a.impact === "Medium" ? "medium" : "low",
-      title: a.problem,
-      explanation: `Azure Advisor: ${a.problem}.`,
-      evidence: { impact: a.impact, impactedField: a.impactedField },
-      recommendedAction: a.solution,
-      estimatedMonthlySavings: a.savings ?? null,
-      savingsCurrency: a.savings ? currency : null,
-      confidence: "medium",
-      limitations: a.savings ? "Savings estimated by Azure Advisor at retail prices." : null,
-      sources: ["advisor"],
+    savingsAmount?: string;
+    annualSavingsAmount?: string;
+    status: AdvisorProviderStatus;
+    days: number;
+    notReturnedDays?: number;
+    workflow?: {
+      status: RecommendationStatus;
+      actor: (typeof people)[number]["key"];
+      daysAgo: number;
+      note: string;
+      assignee?: (typeof people)[number]["key"];
     };
-  };
-  const etl2Cost = resourceMonthlyCost.get(byName("vm-etl-02").id)?.[0]?.amount ?? 0;
-  const nsComputeCost = costs
-    .filter(
-      (c) =>
-        c.usageDate >= from30 &&
-        c.subscriptionId === stableUuid("subscription-row:northstar-prod") &&
-        (c.serviceName === "Virtual Machines" || c.serviceName === "Azure Kubernetes Service"),
-    )
-    .reduce((s, c) => s + c.cost, 0);
-  drafts.push(
-    advisor({
+  }
+  const advisorFixtures: AdvisorFixture[] = [
+    {
+      key: "etl-rightsize",
       category: "Cost",
-      impactedField: "Microsoft.Compute/virtualMachines",
-      problem: "Right-size or shutdown underutilized virtual machines",
-      solution:
-        "Resize vm-etl-02 to Standard_D2s_v5 or schedule it to run only during the nightly ETL window.",
       impact: "High",
+      problem: "Right-size or shutdown underutilized virtual machines",
+      solution: "Resize vm-etl-02 to Standard_D2s_v5 or shut it down outside the ETL window.",
       resource: "vm-etl-02",
       client: "northstar",
-      savings: round(etl2Cost * 0.5),
-    }),
-    advisor({
+      savingsAmount: "182.40",
+      annualSavingsAmount: "2188.80",
+      status: "New",
+      days: 21,
+      workflow: {
+        status: "in_progress",
+        actor: "marco",
+        daysAgo: 6,
+        note: "Testing the ETL job on a D2s_v5 in staging.",
+        assignee: "marco",
+      },
+    },
+    {
+      key: "etl-savings-plan",
       category: "Cost",
-      impactedField: "Microsoft.Subscriptions/subscriptions",
-      problem: "Consider virtual machine reserved instances to save over your on-demand costs",
-      solution:
-        "Purchase 1-year reserved instances for the steady-state AKS node pool and ETL virtual machines.",
       impact: "Medium",
+      problem: "Consider a compute savings plan for consistent virtual machine usage",
+      solution: "Review the savings plan recommendation in Azure Advisor.",
+      resource: "vm-etl-02",
+      client: "northstar",
+      annualSavingsAmount: "1210.5",
+      status: "New",
+      days: 14,
+    },
+    {
+      key: "northstar-reservations",
+      category: "Cost",
+      impact: "Medium",
+      problem: "Consider virtual machine reserved instances to save over your on-demand costs",
+      solution: "Review the reserved instance recommendation in Azure Advisor.",
       sub: "northstar-prod",
       client: "northstar",
-      savings: round(nsComputeCost * 0.28),
-    }),
-    advisor({
+      savingsAmount: "412.25",
+      status: "New",
+      days: 40,
+      workflow: {
+        status: "acknowledged",
+        actor: "priya",
+        daysAgo: 25,
+        note: "Discussing a 1-year reservation with the client.",
+      },
+    },
+    {
+      key: "storefront-zone",
       category: "HighAvailability",
-      impactedField: "Microsoft.Web/serverFarms",
+      impact: "Medium",
       problem: "Enable zone redundancy for the App Service plan",
       solution:
         "Enable zone redundancy on the plan if its pricing tier and region support it (some existing plans can be changed in place, others must be recreated). Zone redundancy needs at least two instances; size the plan so the remaining zones can carry the load during a zonal outage.",
-      impact: "Medium",
       resource: "asp-storefront-prod",
       client: "meridian",
-    }),
-    advisor({
+      status: "New",
+      days: 30,
+    },
+    {
+      key: "assets-soft-delete",
       category: "HighAvailability",
-      impactedField: "Microsoft.Storage/storageAccounts",
-      problem: "Enable soft delete for blobs",
-      solution:
-        "Turn on blob soft delete (7–14 days) so accidentally deleted product images can be recovered.",
       impact: "Medium",
+      problem: "Enable soft delete for blobs",
+      solution: "Turn on blob soft delete so accidentally deleted blobs can be recovered.",
       resource: "stmeridianassets",
       client: "meridian",
-    }),
-    advisor({
+      status: "Postponed",
+      days: 45,
+    },
+    {
+      key: "horizon-storage",
       category: "Performance",
-      impactedField: "Microsoft.DBforPostgreSQL/flexibleServers",
+      impact: "Low",
       problem: "Increase the storage limit before it is exhausted",
       solution: "Enable storage autogrow on psql-horizon-sites.",
-      impact: "Low",
       resource: "psql-horizon-sites",
       client: "horizon",
-    }),
-  );
-  const merged = dedupeRecommendations(drafts);
-  const recStory: Record<
-    string,
+      status: "InProgress",
+      days: 12,
+    },
     {
-      detected: number;
-      status?: RecommendationStatus;
-      actor?: (typeof people)[number]["key"];
-      changed?: number;
-      note?: string;
-    }
-  > = {
-    "cost.stopped_not_deallocated": { detected: 9 },
-    "cost.unattached_disk": { detected: 85 },
-    "cost.unused_public_ip": {
-      detected: 85,
-      status: "dismissed",
-      actor: "marco",
-      changed: 60,
-      note: "Reserved for the planned DNS cut-over of the legacy gateway.",
+      key: "assets-network",
+      category: "Security",
+      impact: null,
+      problem: "Storage accounts should restrict network access",
+      solution: null,
+      resource: "stmeridianassets",
+      client: "meridian",
+      status: "New",
+      days: 18,
     },
-    "cost.underutilized_vm": {
-      detected: 21,
-      status: "in_progress",
-      actor: "marco",
-      changed: 6,
-      note: "Testing the ETL job on a D2s_v5 in staging.",
+    {
+      key: "northstar-health-alert",
+      category: null,
+      impact: "Low",
+      problem: "Create Azure Service Health alerts",
+      solution: "Create Service Health alerts for the subscriptions you use.",
+      sub: "northstar-prod",
+      client: "northstar",
+      status: "Completed",
+      days: 60,
     },
-    "cost.oversized_plan": { detected: 2 },
-    "governance.missing_required_tag": { detected: 60 },
-    "governance.unclassified_environment": { detected: 60 },
-    "governance.missing_budget": {
-      detected: 70,
-      status: "acknowledged",
-      actor: "priya",
-      changed: 50,
-      note: "Waiting for Horizon's FY budget numbers.",
+    {
+      key: "etl-disk",
+      category: "Cost",
+      impact: "Low",
+      problem: "Delete or downsize unattached managed disks",
+      solution: "Review the disk in Azure Advisor.",
+      resource: "vm-etl-02",
+      client: "northstar",
+      savingsAmount: "0.004",
+      status: "New",
+      days: 50,
+      notReturnedDays: 3,
     },
-    "operational.no_monitoring_data": { detected: 9 },
-    "advisor.cost": {
-      detected: 40,
-      status: "acknowledged",
-      actor: "priya",
-      changed: 25,
-      note: "Discussing a 1-year reservation with the client.",
-    },
-  };
+  ];
   const recommendations: Recommendation[] = [];
   const recommendationHistory: Record<string, HistoryEntry[]> = {};
-  for (const d of merged) {
-    const id = stableUuid(`recommendation:${d.dedupeKey}`);
-    const st = recStory[d.ruleId] ?? { detected: 30 + (hash32(d.dedupeKey) % 20) };
-    recommendations.push({
+  for (const a of advisorFixtures) {
+    const r = a.resource ? byName(a.resource) : null;
+    const subId = r ? r.subscriptionId : stableUuid(`subscription-row:${a.sub}`);
+    const sub = subscriptions.find((x) => x.id === subId)!;
+    const scopeId = r ? r.externalId : sub.externalId;
+    const externalId = `${scopeId}/providers/Microsoft.Advisor/recommendations/${stableUuid(`advisor:${a.key}`)}`;
+    const currency = currencyByClient.get(clientId(a.client))!;
+    const withSavings = !!(a.savingsAmount || a.annualSavingsAmount);
+    const id = stableUuid(`recommendation:advisor:${a.key}`);
+    const notReturned = a.notReturnedDays !== undefined ? ago(a.notReturnedDays, -6) : null;
+    const savingsReturned = [
+      ...(a.savingsAmount ? [{ field: "savingsAmount", source: a.savingsAmount, currency }] : []),
+      ...(a.annualSavingsAmount
+        ? [{ field: "annualSavingsAmount", source: a.annualSavingsAmount, currency }]
+        : []),
+    ];
+    const rec: Recommendation = {
       id,
-      clientId: d.clientId,
-      subscriptionId: d.subscriptionId,
-      resourceId: d.resourceId,
-      ruleId: d.ruleId,
-      category: d.category,
-      priority: d.priority,
-      title: d.title,
-      explanation: d.explanation,
-      evidence: d.evidence,
-      recommendedAction: d.recommendedAction,
-      estimatedMonthlySavings: d.estimatedMonthlySavings,
-      savingsCurrency: d.savingsCurrency,
-      confidence: d.confidence,
-      limitations: d.limitations,
-      sources: d.sources,
-      status: st.status ?? "open",
-      assignedTo: st.status === "in_progress" && st.actor ? userId(st.actor) : null,
-      firstDetectedAt: ago(st.detected, -6),
-      lastEvaluatedAt: lastSync(clientKeyOf(d.clientId)),
-    });
+      clientId: clientId(a.client),
+      subscriptionId: sub.id,
+      resourceId: r?.id ?? null,
+      ruleId: advisorRuleId(a.category),
+      category: advisorCategoryOf(a.category),
+      impact: a.impact ? (a.impact.toLowerCase() as Priority) : null,
+      title: a.problem,
+      explanation: a.problem,
+      evidence: {
+        source: "Azure Advisor",
+        synthetic: true,
+        impact: a.impact,
+        category: a.category,
+        recommendationStatus: a.status,
+        ...(savingsReturned.length ? { advisorSavings: savingsReturned } : {}),
+        ...(notReturned ? { notReturnedSince: notReturned } : {}),
+      },
+      recommendedAction: a.solution,
+      advisorSavingsAmount: a.savingsAmount ?? null,
+      advisorAnnualSavingsAmount: a.annualSavingsAmount ?? null,
+      savingsCurrency: withSavings ? currency : null,
+      limitations: withSavings ? ADVISOR_SAVINGS_LIMITATIONS : null,
+      sources: ["advisor"],
+      status: a.workflow?.status ?? "open",
+      assignedTo: a.workflow?.assignee ? userId(a.workflow.assignee) : null,
+      firstDetectedAt: ago(a.days, -6),
+      lastEvaluatedAt: notReturned
+        ? ago((a.notReturnedDays ?? 0) + 1, -6)
+        : lastSync(clientKeyOf(clientId(a.client))),
+      externalId,
+      providerStatus: a.status,
+      providerStatusAt: ago(a.days, -6),
+      providerIdentity: externalId.toLowerCase(),
+      isCurrent: !notReturned && (a.status === "New" || a.status === "InProgress"),
+      retiredAt: null,
+      retiredReason: null,
+      notYetReread: false,
+    };
+    recommendations.push(rec);
     const entries: Omit<HistoryEntry, "id">[] = [
       {
         eventType: "detected",
         fromStatus: null,
         toStatus: "open",
         note: null,
-        actorLabel: d.sources.includes("cloudledger") ? "CloudLedger" : "Azure Advisor",
-        createdAt: ago(st.detected, -6),
+        actorLabel: "CloudLedger",
+        createdAt: ago(a.days, -6),
       },
     ];
-    if (st.status && st.actor)
+    if (a.workflow)
       entries.push({
         eventType: "status_changed",
         fromStatus: "open",
-        toStatus: st.status,
-        note: st.note ?? null,
-        actorLabel: label(st.actor),
-        createdAt: ago(st.changed ?? 1),
+        toStatus: a.workflow.status,
+        note: a.workflow.note,
+        actorLabel: label(a.workflow.actor),
+        createdAt: ago(a.workflow.daysAgo),
       });
     recommendationHistory[id] = hist(id, entries);
+  }
+  {
+    // An earlier CloudLedger rule result, archived by the V1 product contract with its workflow.
+    const r = byName("vm-etl-02");
+    const id = stableUuid("recommendation:archived:stopped-vm");
+    recommendations.push({
+      id,
+      clientId: r.clientId,
+      subscriptionId: r.subscriptionId,
+      resourceId: r.id,
+      ruleId: "cost.stopped_not_deallocated",
+      category: "cost",
+      impact: "medium",
+      title: "Virtual machine is stopped but not deallocated",
+      explanation: "Earlier CloudLedger rule result (retired).",
+      evidence: { synthetic: true },
+      recommendedAction: null,
+      advisorSavingsAmount: null,
+      advisorAnnualSavingsAmount: null,
+      savingsCurrency: null,
+      limitations: null,
+      sources: ["cloudledger"],
+      status: "dismissed",
+      assignedTo: null,
+      firstDetectedAt: ago(90, -6),
+      lastEvaluatedAt: ago(30, -6),
+      externalId: null,
+      providerStatus: null,
+      providerStatusAt: null,
+      providerIdentity: null,
+      isCurrent: false,
+      retiredAt: ago(1, -6),
+      retiredReason: "cloudledger_rule_retired",
+      notYetReread: false,
+    });
+    recommendationHistory[id] = hist(id, [
+      {
+        eventType: "detected",
+        fromStatus: null,
+        toStatus: "open",
+        note: null,
+        actorLabel: "CloudLedger",
+        createdAt: ago(90, -6),
+      },
+      {
+        eventType: "status_changed",
+        fromStatus: "open",
+        toStatus: "dismissed",
+        note: "The VM is kept stopped for quarterly runs.",
+        actorLabel: label("marco"),
+        createdAt: ago(60),
+      },
+      {
+        eventType: "retired",
+        fromStatus: null,
+        toStatus: null,
+        note: "Archived by the V1 product contract (CBD-28): CloudLedger recommendation rules are no longer evaluated.",
+        actorLabel: "CloudLedger",
+        createdAt: ago(1, -6),
+      },
+    ]);
   }
 
   // ---------------------------------------------------------------- health events
@@ -1977,8 +2041,8 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       clientId: clientId("northstar"),
       category: "recommendation",
       severity: "low",
-      title: "New cost recommendations for Northstar Technologies",
-      body: "Stopped (still allocated) VM, unattached disk and right-sizing opportunities were identified.",
+      title: "New Azure Advisor recommendations for Northstar Technologies",
+      body: "Azure Advisor returned new cost recommendations.",
       linkPath: "/recommendations?category=cost",
       readAt: ago(8),
       createdAt: ago(9, -6.4),

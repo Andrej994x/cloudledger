@@ -219,8 +219,12 @@ describe("Action Center connection freshness (C1-13)", () => {
       connections: [],
       recommendations: [
         recommendation({
+          // An earlier CloudLedger rule record: archived by the V1 product contract.
           ruleId: "operational.stale_connection",
-          priority: "high",
+          impact: "high",
+          sources: ["cloudledger"],
+          retiredAt: hoursAgo(1),
+          isCurrent: false,
           firstDetectedAt: hoursAgo(1),
         }),
       ],

@@ -117,46 +117,4 @@ describe("C1-13: freshness without a running synchronization", () => {
     // Formerly raised as "never synchronized successfully" during the first successful run.
     expect(data).toEqual([]);
   });
-
-  // CX-R1-06: the sync-time rule judges freshness when it evaluates, not when the run started.
-  it("a threshold crossed during the run is reported by that run", async () => {
-    const start = new Date();
-    const c = await connection({
-      // Not read in this run (Azure asked to wait), 47 hours old at the start of the run.
-      costs: {
-        status: "error",
-        lastCompleteAt: new Date(start.getTime() - 47 * 3_600_000).toISOString(),
-        waitUntil: new Date(start.getTime() + 3 * 3_600_000).toISOString(),
-      },
-    });
-    setSubscription(randomUUID());
-    const reader = new ScriptedReader();
-    reader.graph = [vm("a")];
-    const job = await db
-      .from("sync_jobs")
-      .insert({
-        organization_id: orgId,
-        client_id: c.clientId,
-        connection_id: c.connectionId,
-        kind: "full",
-        trigger: "manual",
-        status: "running",
-        attempts: 1,
-      })
-      .select("*")
-      .single();
-    if (job.error) throw job.error;
-    // The run starts at `start`; its recommendation stage evaluates two hours later.
-    let calls = 0;
-    const now = () => (calls++ === 0 ? start : new Date(start.getTime() + 2 * 3_600_000));
-    await runSyncJob(job.data, { db, provider: new AzureProvider(reader), now });
-    await db.from("sync_jobs").update({ status: "succeeded" }).eq("id", job.data.id);
-    const { data } = await db
-      .from("recommendations")
-      .select("rule_id, evidence")
-      .eq("client_id", c.clientId)
-      .eq("rule_id", "operational.stale_connection");
-    expect(data).toHaveLength(1);
-    expect(data![0]!.evidence).toMatchObject({ staleCapabilities: [{ capability: "costs" }] });
-  });
 });

@@ -149,6 +149,34 @@ export interface TransportOptions {
 
 const RETRYABLE = new Set([408, 429, 500, 502, 503, 504]);
 
+/**
+ * Placed instead of a number under an exact key when this runtime cannot give its source text:
+ * the value is then unavailable, never approximated (N8).
+ */
+export const INEXACT_NUMBER: unique symbol = Symbol("inexact number");
+
+type ReviverContext = { source?: string } | undefined;
+
+/**
+ * Parses JSON, keeping the values under `keys` as text: a number as its exact source text
+ * (`JSON.parse` source-text access, Node 22), a string as it is. Every other value parses as
+ * usual.
+ */
+export function parseJsonExact(text: string, keys: readonly string[]): unknown {
+  const exact = new Set(keys);
+  const reviver = function (this: unknown, key: string, value: unknown, context?: ReviverContext) {
+    if (!exact.has(key) || typeof value !== "number") return value;
+    return typeof context?.source === "string" ? context.source : INEXACT_NUMBER;
+  };
+  return JSON.parse(text, reviver as (key: string, value: unknown) => unknown);
+}
+
+/** Whether this runtime gives `JSON.parse` revivers the source text of numbers (N8). */
+export function exactJsonSupported(): boolean {
+  const out = parseJsonExact('{"a":0.10000000000000000001}', ["a"]) as { a: unknown };
+  return out.a === "0.10000000000000000001";
+}
+
 export class ArmTransport {
   private readonly fetchImpl: typeof fetch;
   private readonly maxRetries: number;
@@ -180,7 +208,7 @@ export class ArmTransport {
     method: ArmMethod,
     url: URL,
     body?: unknown,
-    _opts: RequestOptions = {},
+    opts: RequestOptions = {},
   ): Promise<T> {
     assertReadOnly(method, url);
     for (let attempt = 0; ; attempt++) {
@@ -208,7 +236,12 @@ export class ArmTransport {
       }
       // 204 No Content carries no body; callers interpret it (e.g. cost data unavailable).
       if (res.status === 204) return null as T;
-      if (res.ok) return (await res.json()) as T;
+      if (res.ok)
+        return (
+          opts.exactNumberKeys?.length
+            ? parseJsonExact(await res.text(), opts.exactNumberKeys)
+            : await res.json()
+        ) as T;
       if (RETRYABLE.has(res.status)) {
         const wait = retryAfter(res);
         if (wait !== null && wait > MAX_RETRY_WAIT_MS) {

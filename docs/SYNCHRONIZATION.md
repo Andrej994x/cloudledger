@@ -169,15 +169,15 @@ stateDiagram-v2
 
 ## Job kinds and stages
 
-| Kind        | Capabilities                                                                                      |
-| ----------- | ------------------------------------------------------------------------------------------------- |
-| `full`      | inventory, resource health, Service Health, security, Defender, costs, metrics, activity, Advisor |
-| `inventory` | inventory, resource health, Service Health                                                        |
-| `costs`     | costs                                                                                             |
-| `security`  | security, Defender                                                                                |
-| `metrics`   | metrics                                                                                           |
-| `activity`  | activity                                                                                          |
-| `validate`  | none (authenticates and refreshes the subscription list)                                          |
+| Kind        | Capabilities                                                                                          |
+| ----------- | ----------------------------------------------------------------------------------------------------- |
+| `full`      | inventory, resource health, Service Health, Defender, Secure Score, costs, metrics, activity, Advisor |
+| `inventory` | inventory, resource health, Service Health                                                            |
+| `costs`     | costs                                                                                                 |
+| `security`  | Defender, Secure Score                                                                                |
+| `metrics`   | metrics                                                                                               |
+| `activity`  | activity                                                                                              |
+| `validate`  | none (authenticates and refreshes the subscription list)                                              |
 
 A `full` job runs these stages in order. **Each stage fails in isolation**: an error is
 recorded against its capability and the next stage still runs.
@@ -317,20 +317,28 @@ recorded against its capability and the next stage still runs.
    operation count by design. Microsoft documents a typical latency of 3–20 minutes; an
    event that becomes visible more than an hour after its timestamp is not read by the
    overlap (see KNOWN_LIMITATIONS.md).
-10. **Recommendations** — CloudLedger rules plus Azure Advisor (`advisorresources`).
-    Recommendations that no longer apply are completed automatically, but only when their
-    source answered completely; if Advisor was unavailable or incomplete, its existing
-    recommendations stay open. Advisor's lifecycle state (`properties.recommendationStatus`,
-    F-185) is respected: Completed, Postponed or Dismissed never creates or reopens an item
-    and closes an open one (completed, or dismissed for Postponed/Dismissed) with the state
-    recorded in `provider_status`; when Advisor reactivates it, it is reopened. Security
-    recommendations are exempt (Microsoft supports only the Active state for them), a
-    missing or undocumented state is treated as active and shown as "not reported", and a
-    dismissal made in CloudLedger is never overridden.
-    Each run records how many Advisor rows were read (`advisor_rows`), set aside as inactive
-    (`advisor_inactive`) or outside the monitored subscriptions
-    (`advisor_outside_subscriptions`) in the job statistics, so a count that differs from the
-    portal can be reconciled (C1, CB-16).
+10. **Recommendations** — Azure Advisor only (`advisorresources`); CloudLedger's own rules
+    were retired by the V1 product contract (CBD-28, OD-C03-04). Each record is identified by
+    its Advisor recommendation id, lower-cased (`advisor:<id>`, or `advisor:sha256:<hex>` above
+    300 characters), and only when that id lies under the subscription it was read from; other
+    rows are counted (`advisor_unverified_identity`) and not stored. Impact, category, problem
+    and solution are stored as Advisor returned them, or left empty: nothing is defaulted.
+    Advisor's state (`properties.recommendationStatus`: New, InProgress, Completed, Postponed,
+    Dismissed) is stored in `provider_status` beside the customer's workflow and never changes
+    it (OD-C03-18); each change is recorded as a `provider_state` history row by the database
+    trigger. A missing or undocumented state is stored as not reported, with the raw value in
+    the evidence. A record Advisor did not return in a subscription that was read
+    **completely** is marked `notReturnedSince`; a deletion confirmed by Azure Resource Manager
+    is recorded as `resourceDeletedAt`. An incomplete, failed or unread subscription changes
+    nothing. Savings estimates (`savingsAmount`, `annualSavingsAmount`, `savingsCurrency`)
+    are captured as the exact JSON number text (a `JSON.parse` reviver with source-text
+    access; the worker logs a warning at start if the runtime lacks it, and the values are
+    then recorded as unavailable), validated as positive decimals with a three-letter
+    currency, and stored individually in `advisor_savings_amount` and
+    `advisor_annual_savings_amount` (exact `numeric`). An unusable value is kept in the
+    evidence with its reason (`advisor_savings_unusable`). Estimates are never added together.
+    Each run records `advisor_rows`, `advisor_records`, `advisor_opened` and
+    `advisor_not_returned` in the job statistics (C1, CB-16).
     Lifecycle history of findings and recommendations is written by database triggers in the
     same statement as each status change (N-02); the worker only supplies the note.
 11. **Budgets and anomalies** — budget utilization and forecasts are re-evaluated, threshold
