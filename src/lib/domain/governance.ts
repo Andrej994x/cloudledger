@@ -8,6 +8,10 @@ export interface TagCoverage {
   ratio: number;
 }
 
+/**
+ * Factual coverage of the organization's own requirements (V1 product contract PC-1): each
+ * figure is a share of resources or clients; there is no composite score.
+ */
 export interface GovernanceSummary {
   totalResources: number;
   tagCoverage: TagCoverage[];
@@ -19,8 +23,6 @@ export interface GovernanceSummary {
   unowned: number;
   clientsWithBudget: number;
   totalClients: number;
-  /** 0–100 composite of tag, environment, ownership and budget coverage. */
-  score: number | null;
 }
 
 export function effectivePolicy(
@@ -83,15 +85,6 @@ export function summarizeGovernance(input: {
     ...v,
     ratio: v.total ? v.covered / v.total : 0,
   }));
-  const parts: number[] = [];
-  if (resources.length) {
-    parts.push(
-      fullyTagged / resources.length,
-      environmentClassified / resources.length,
-      (resources.length - unowned) / resources.length,
-    );
-  }
-  if (activeClients.length) parts.push(clientsWithBudget / activeClients.length);
   return {
     totalResources: resources.length,
     tagCoverage,
@@ -105,8 +98,5 @@ export function summarizeGovernance(input: {
     unowned,
     clientsWithBudget,
     totalClients: activeClients.length,
-    score: parts.length
-      ? Math.round((parts.reduce((s, v) => s + v, 0) / parts.length) * 100)
-      : null,
   };
 }

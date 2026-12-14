@@ -132,7 +132,7 @@ export function MonitoringPage() {
               hint={`of ${formatNumber(summary.total)} resources`}
             />
             <StatTile
-              label="Metric gaps"
+              label="Metrics not collected"
               value={formatNumber(summary.withoutMetrics + summary.staleMetrics)}
               icon={<Gauge />}
               tone={summary.withoutMetrics + summary.staleMetrics ? "warning" : "default"}
@@ -197,7 +197,7 @@ export function MonitoringPage() {
           </div>
           <Tabs defaultValue="gaps" className="mt-6">
             <TabsList>
-              <TabsTrigger value="gaps">Metric gaps ({gaps.length})</TabsTrigger>
+              <TabsTrigger value="gaps">Metrics not collected ({gaps.length})</TabsTrigger>
               <TabsTrigger value="history">Event history ({events.length})</TabsTrigger>
             </TabsList>
             <TabsContent value="gaps" className="mt-4">

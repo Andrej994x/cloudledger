@@ -18,26 +18,25 @@ read-only to customer Azure tenants and consolidates inventory, cost, security, 
 change, governance and recommendation data, organized by organization, client,
 subscription, project and environment.
 
-### 1.1 Scope status (2026-12-13)
+### 1.1 Scope status (2026-12-14, CBD-28 S1–S3 implemented on the C1 branch)
 
-| Area                                                                       | Status                                                                                               |
-| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Authentication, organizations, roles, MFA, RLS, audit triggers             | Implemented. Independent verification of R1–R7 pending; OD-02 open                                   |
-| Azure connection (service principal; multi-tenant consent)                 | Implemented. Not live-validated; multi-tenant consent is owner-run (V-EXT-2)                         |
-| Synchronization engine and worker, including the scoped development worker | Implemented on the C1 branch. Not live-validated                                                     |
-| Nine capabilities (see §2)                                                 | Implemented. Live status: not verified                                                               |
-| 20 CloudLedger security rules and posture score                            | Implemented. The full Microsoft source review of all 20 rules (F-08) is not done                     |
-| 10 recommendation rules, Advisor import, savings summary                   | Implemented                                                                                          |
-| Budgets, month-end forecast, anomaly detection                             | Implemented **inside CloudLedger**. Azure Budgets and the Cost Management forecast APIs are not used |
-| Change detection                                                           | Implemented as configuration snapshot comparison. Desired-state (IaC) drift is not implemented       |
-| Governance, Action Center, notifications, reports and CSV, audit log       | Implemented. Open items are owned by C5 and C6                                                       |
-| Landing page, public demo, onboarding                                      | Implemented                                                                                          |
-| Production hosting, hosted worker, production email                        | Not done (C10, [DEPLOYMENT_READINESS.md](./DEPLOYMENT_READINESS.md))                                 |
-| Other cloud providers                                                      | Planned, not started ([KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md))                                |
+| Area                                                                       | Status                                                                                                                                           |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Authentication, organizations, roles, MFA, RLS, audit triggers             | Implemented. Independent verification of R1–R7 pending; OD-02 open                                                                               |
+| Azure connection (service principal; multi-tenant consent)                 | Implemented. Not live-validated; multi-tenant consent is owner-run (V-EXT-2)                                                                     |
+| Synchronization engine and worker, including the scoped development worker | Implemented on the C1 branch. Not live-validated                                                                                                 |
+| Nine capabilities (see §2)                                                 | Implemented. Live status: not verified                                                                                                           |
+| Microsoft Defender for Cloud and Secure Score (V1)                         | Implemented and locally tested; CloudLedger rules and posture score retired and archived (S1). Not live-validated                                |
+| Azure Advisor recommendations (V1)                                         | Implemented and locally tested; CloudLedger rules, merge and savings summary retired (S2). Individual savings estimates only. Not live-validated |
+| Actual costs and budgets (V1)                                              | Implemented and locally tested; forecast and anomaly detection retired (S3). Azure Budgets and the Cost Management forecast APIs are not used    |
+| Change detection                                                           | Implemented as configuration snapshot comparison. Desired-state (IaC) drift is not implemented                                                   |
+| Governance, Action Center, notifications, reports and CSV, audit log       | Implemented. Open items are owned by C5 and C6                                                                                                   |
+| Landing page, public demo, onboarding                                      | Implemented                                                                                                                                      |
+| Production hosting, hosted worker, production email                        | Not done (C10, [DEPLOYMENT_READINESS.md](./DEPLOYMENT_READINESS.md))                                                                             |
+| Other cloud providers                                                      | Planned, not started ([KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md))                                                                            |
 
 **Not read today:** Azure Budgets, Cost Management forecast and anomaly APIs, Defender
-alerts, Microsoft Secure Score (how scores are kept apart is CB-42, C4), Azure Policy
-compliance, Log Analytics, reservation and savings-plan APIs. Reading any of them needs a
+alerts, Azure Policy compliance, Log Analytics, reservation and savings-plan APIs. Reading any of them needs a
 provider contract entry and an owner decision.
 
 ### 1.2 Module dependencies

@@ -9,7 +9,7 @@ export const REPORT_TYPES: Record<
   executive: {
     label: "Executive summary",
     description:
-      "Spend, budgets, security posture, health and the most valuable actions on one page.",
+      "Spend, budgets, Microsoft security, health and the most valuable actions on one page.",
     permission: "reports.generate",
     usesPeriod: true,
   },
@@ -35,7 +35,8 @@ export const REPORT_TYPES: Record<
   },
   operational_health: {
     label: "Operational health",
-    description: "Availability, health events in the period and monitoring gaps.",
+    description:
+      "Resource Health and Service Health events in the period, and where CloudLedger has not collected platform metrics.",
     permission: "monitoring.view",
     usesPeriod: true,
   },
@@ -47,7 +48,8 @@ export const REPORT_TYPES: Record<
   },
   optimization: {
     label: "Optimization",
-    description: "Open recommendations with estimated savings, confidence and next steps.",
+    description:
+      "Current Azure Advisor recommendations with Microsoft's impact, solution and individual savings estimates (no total).",
     permission: "recommendations.view",
     usesPeriod: false,
   },

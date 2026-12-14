@@ -16,6 +16,13 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 
 ## Current state (2026-12-09)
 
+- **V1 product contract (CBD-28, 2026-12-14):** on the C1 branch (draft PR #54), S1–S4 are
+  implemented and locally tested: Microsoft Defender for Cloud and Secure Score only (CloudLedger
+  checks and posture score retired and archived), Azure Advisor records only with individual,
+  exact savings estimates and no total (CloudLedger rules and merge retired and archived),
+  actual costs and budgets only (forecast and anomaly detection retired), no governance score,
+  and documents aligned. Independent verification, CI on the final commit and live Azure
+  validation (C1-B) are pending; nothing here is production-ready.
 - **Core business phases (2026-12-13):** development now follows the phases C0–C10 in
   [DEVELOPMENT_FRAMEWORK.md](./DEVELOPMENT_FRAMEWORK.md). C0 is closed. C1 (Azure integration
   and synchronization) is in progress on draft PR #54: local functional acceptance (C1-A) is

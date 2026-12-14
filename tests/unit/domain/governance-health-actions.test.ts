@@ -46,13 +46,8 @@ describe("governance", () => {
     expect(s.unowned).toBe(1);
     expect(s.owners).toEqual([{ owner: "ana", count: 1 }]);
     expect(s.clientsWithBudget).toBe(1);
-    expect(s.score).toBe(50);
-  });
-
-  it("has no score without data", () => {
-    expect(
-      summarizeGovernance({ resources: [], policies: [], clients: [], budgets: [] }).score,
-    ).toBeNull();
+    // Factual shares only; no composite score (PC-1).
+    expect(s).not.toHaveProperty("score");
   });
 });
 

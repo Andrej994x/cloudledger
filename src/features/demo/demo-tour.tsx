@@ -15,7 +15,7 @@ interface Step {
 const STEPS: Step[] = [
   {
     title: "Welcome to CloudLedger",
-    body: "You're exploring a fictional MSP, Atlas Cloud Partners, that manages three client companies on Azure. Every number is synthetic, but it is computed by the same engines the product uses.",
+    body: "You're exploring a fictional MSP, Atlas Cloud Partners, that manages three client companies on Azure. Every number is synthetic: Microsoft records are fixed synthetic examples, and costs and inventory run through the same code the product uses.",
   },
   {
     target: "client-switcher",
@@ -44,8 +44,8 @@ const STEPS: Step[] = [
   },
   {
     target: "nav-security",
-    title: "Security posture",
-    body: "Misconfigurations like open SSH ports or public storage, with evidence and remediation steps. Try acknowledging one.",
+    title: "Microsoft security",
+    body: "Defender for Cloud findings and Secure Score as Microsoft reports them, with your team's workflow beside them. Try acknowledging one.",
   },
   {
     target: "nav-actions",

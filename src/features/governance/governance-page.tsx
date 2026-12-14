@@ -1,7 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Pencil, ShieldCheck } from "lucide-react";
+import { Pencil } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { Controller, useForm } from "react-hook-form";
@@ -75,7 +75,7 @@ export function GovernancePage() {
     <>
       <PageHeader
         title="Governance"
-        description="Tagging, ownership, classification and budget coverage against your policies. Untaggable child resources (such as subnets) are governed through their parent."
+        description="Your organization's requirements: tagging, ownership, classification and budget coverage against your own policies, as factual percentages. Untaggable child resources (such as subnets) are governed through their parent."
       />
       <ScopeNotice
         filter={{
@@ -90,22 +90,7 @@ export function GovernancePage() {
         <LoadingBlock rows={8} />
       ) : (
         <>
-          <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-            <StatTile
-              label="Governance score"
-              value={s.score === null ? "—" : `${s.score}/100`}
-              icon={<ShieldCheck />}
-              tone={
-                s.score === null
-                  ? "default"
-                  : s.score >= 80
-                    ? "success"
-                    : s.score >= 50
-                      ? "warning"
-                      : "danger"
-              }
-              hint="Tags, environment, ownership and budgets"
-            />
+          <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <StatTile
               label="Fully tagged"
               value={pct(s.fullyTagged)}

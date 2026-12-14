@@ -851,7 +851,7 @@ function useHealth(p: ReportParams): Built | null {
           />
         </Section>
         <Section
-          title="Resources without metrics"
+          title="Platform metrics not collected"
           note="Only resources that should emit platform metrics in their current state are listed."
         >
           <SimpleTable
@@ -1034,7 +1034,6 @@ function useGovernanceReport(p: ReportParams): Built | null {
         <Section title="Summary">
           <Kpis
             items={[
-              { label: "Governance score", value: s.score === null ? "—" : `${s.score}/100` },
               { label: "Fully tagged", value: pct(s.fullyTagged) },
               { label: "Environment assigned", value: pct(s.environmentClassified) },
               {

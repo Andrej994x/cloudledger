@@ -118,7 +118,10 @@ sensitive change, forged `amr` claims, downgraded sessions and service-role exem
 `024_auth_hardening` proves the Phase 6 controls: the Auth Hook functions are executable only
 by `supabase_auth_admin`, password and code throttling (thresholds, sliding window, clearing),
 one `rate_limited` event per window, the invitation trigger, `revoke_my_session` (own sessions
-only, never the current one, `aal2`) and retention of security events.
+only, never the current one, `aal2`) and retention of security events. `033_v1_product_contract`
+proves the V1 database invariants: the migration before-image is unreachable by API roles,
+users cannot write Microsoft state, savings or Secure Score, the archive and Advisor fences and
+the savings checks exist, and the SQL identity key matches its rule.
 
 ### Integration (`pnpm test:integration:isolated`)
 
@@ -163,6 +166,20 @@ from ARM fixtures (no network).
   independent clients; `check_rate_limit` and the invitation trigger under 40 and 34 parallel
   requests; signing out one session). The local stack enforces CAPTCHA with Cloudflare's
   always-pass test secret, so every suite sends the dummy token (`tests/support/captcha.ts`).
+
+**V1 product contract (CBD-28).** `v1-security` (Defender state beside the workflow,
+Microsoft severity or not provided, Secure Score as returned, the worker contract fence);
+`v1-recommendations` (one record per Advisor id under its own subscription, SQL/TypeScript
+identity-key parity at 291–301 characters, exact savings round trip through `numeric` and
+`::text`, the positivity and currency checks, the provider-state matrix for complete,
+incomplete, failed and unread subscriptions, ARM-confirmed deletion, the fence against
+current non-Advisor records, users cannot change Advisor's state); `signal-semantics` and
+`read-completeness` (provider-state history; workflow never changed by synchronization);
+`cost-days` (budgets on known days only, no forecast stored). Unit:
+`advisor-savings.test.ts` (exact JSON number capture through the real transport, the probe
+failure path, N12 positivity on the significand, exact comparison and display, parser cases)
+and `v1-record-access.test.ts` (only the repository and the engine query findings and
+recommendations directly).
 
 ### End-to-end (`pnpm test:e2e`)
 

@@ -69,7 +69,8 @@ CloudLedger retrieves, synchronizes, stores, normalizes, organizes, aggregates, 
 - returned by the latest complete read of their source;
 - otherwise flagged with their "not returned since" time.
 
-Savings totals are per currency, over current Advisor records only.
+Counts use current records only. Advisor savings estimates are never totalled (PC-10,
+OD-C03-15 as amended, CBD-28a).
 
 ## 4. Allowed CloudLedger value
 
