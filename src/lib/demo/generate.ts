@@ -6,7 +6,6 @@ import {
 import { planClassification } from "@/lib/domain/classification";
 import { diffConfig } from "@/lib/domain/config-diff";
 import { reportsHealth } from "@/lib/domain/health";
-import { forecastMonthEnd } from "@/lib/domain/costs";
 import { addDays, DAY_MS, eachDay, endOfMonth, startOfMonth, toISODate } from "@/lib/domain/dates";
 import {
   ADVISOR_SAVINGS_LIMITATIONS,
@@ -58,11 +57,12 @@ import { hash32, Rng, stableUuid } from "./prng";
  * Deterministic synthetic dataset for the public demo and authenticated demo workspaces.
  *
  * The estate is described as Azure Resource Graph documents and pushed through the same
- * normalization, relationship extraction, classification, security rules and
- * recommendation engines as real data. Costs, metrics, changes and history are generated
- * from seeded pseudo-random series around realistic baselines and are consistent with the
- * story told by the resources (e.g. a database scale-up appears as a configuration change,
- * a cost anomaly, a health event and a notification).
+ * normalization, relationship extraction and classification as real data. Microsoft records
+ * (Defender for Cloud, Secure Score, Azure Advisor) are fixed synthetic fixtures marked
+ * `synthetic`. Costs, metrics, changes and history are generated from seeded pseudo-random
+ * series around realistic baselines and are consistent with the story told by the resources
+ * (e.g. a database scale-up appears as a configuration change, higher daily costs, a health
+ * event and a notification).
  *
  * Output depends only on the (hour-truncated) anchor time, so every visitor sees the same
  * data, shifted to look current.
@@ -745,14 +745,14 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       createdAt: ago(80),
     };
     const series = dailySeries((c) => budgetMatches(draft, c));
-    const forecast = forecastMonthEnd(series, today)?.forecast ?? 0;
     const prevMonth = series
       .filter(
         (p) =>
           p.date >= startOfMonth(addDays(startOfMonth(today), -1)) && p.date < startOfMonth(today),
       )
       .reduce((s, p) => s + p.amount, 0);
-    const basis = Math.max(forecast, prevMonth);
+    // Synthetic sizing from last month's actual spend (no forecast, PC-10).
+    const basis = prevMonth;
     draft.amount = Math.max(100, Math.round((basis * factor) / 100) * 100);
     return draft;
   };
@@ -1966,26 +1966,6 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       linkPath: `/security?finding=${f("mgmt-ports|nsg-web").id}`,
       readAt: ago(13),
       createdAt: ago(14, -6.3),
-    }),
-    notification("orders-anomaly", {
-      clientId: clientId("meridian"),
-      category: "cost_anomaly",
-      severity: "high",
-      title: "Cost anomaly: sqldb-orders",
-      body: "Daily cost is about 4× the 14-day baseline after the service objective change to P4.",
-      linkPath: `/inventory/${byName("sqldb-orders").id}?tab=costs`,
-      readAt: ago(7),
-      createdAt: ago(7, -8),
-    }),
-    notification("horizon-logs-anomaly", {
-      clientId: clientId("horizon"),
-      category: "cost_anomaly",
-      severity: "medium",
-      title: "Cost anomaly: log-horizon",
-      body: "Log Analytics ingestion is about 3.6× the usual daily volume.",
-      linkPath: `/inventory/${byName("log-horizon").id}?tab=costs`,
-      readAt: null,
-      createdAt: ago(1, -8),
     }),
     notification("vm-web-02", {
       clientId: clientId("horizon"),

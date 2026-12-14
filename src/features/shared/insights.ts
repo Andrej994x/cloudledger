@@ -10,13 +10,11 @@ import { budgetSpend, evaluateBudget, type BudgetStatus } from "@/lib/domain/bud
 import {
   costCoverage,
   denseDailySeries,
-  forecastMonthEnd,
   knownSum,
   lastDataDate,
   monthOverMonth,
   unknownDays,
   type DailyPoint,
-  type MonthForecast,
   type PeriodComparison,
 } from "@/lib/domain/costs";
 import { addDays, startOfMonth, todayISO } from "@/lib/domain/dates";
@@ -31,7 +29,6 @@ export interface CurrencyOverview {
   currency: string;
   series: DailyPoint[];
   monthToDate: number;
-  forecast: MonthForecast | null;
   mom: (PeriodComparison & { previousFullMonth: number; incomplete: boolean }) | null;
   dataThrough: string | null;
   /** Days of this month whose cost is unknown (shown as gaps, never as zero). */
@@ -88,7 +85,6 @@ export function useCostOverview(clientId: string | null, refine: Partial<Refinem
           currency,
           series,
           monthToDate: knownSum(month),
-          forecast: forecastMonthEnd(series, today),
           mom: dataThrough ? monthOverMonth(series, dataThrough) : null,
           dataThrough,
           unknownDays: unknownDays(month.filter((p) => !dataThrough || p.date <= dataThrough)),
@@ -105,7 +101,7 @@ export interface BudgetWithStatus {
   period: { start: string; end: string };
   /** Spend in other currencies within the budget scope (excluded from utilization). */
   otherCurrencies: string[];
-  /** Days of the period whose cost is unknown (projected at the run rate, never zero). */
+  /** Days of the period whose cost is unknown (never counted as zero). */
   unknownDays: number;
 }
 
@@ -136,7 +132,7 @@ export function useBudgetStatuses(clientId: string | null) {
         const spend = budgetSpend(series, budget.period, today);
         return {
           budget,
-          status: evaluateBudget(budget, spend.spent, spend.forecast),
+          status: evaluateBudget(budget, spend.spent),
           period: { start: spend.start, end: spend.end },
           unknownDays: spend.unknownDays,
           otherCurrencies: [

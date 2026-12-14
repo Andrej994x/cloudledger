@@ -44,7 +44,7 @@ flowchart LR
 | Routes               | `src/app`                                  | Thin pages; `/demo/*` and `/app/*` render the same feature components                                 |
 | Features             | `src/features/*`                           | Page-level React components (inventory, map, costs, …); data via the repository hooks only            |
 | Repository           | `src/lib/data`                             | `Repository` interface with two implementations: `DemoRepository` and `LiveRepository`                |
-| Domain engines       | `src/lib/domain`                           | Pure, unit-tested logic: classification, costs, forecasts, anomalies, budgets, security rules, etc.   |
+| Domain engines       | `src/lib/domain`                           | Pure, unit-tested logic: classification, costs, budgets, Advisor savings validation, etc.             |
 | Provider layer       | `src/lib/cloud`                            | Azure transport, auth and read client; normalization of ARM documents into provider-neutral records   |
 | Sync engine / worker | `src/lib/sync`, `scripts/worker.ts`        | Job claiming, per-capability stages, persistence, notifications                                       |
 | Server               | `src/server`                               | Server Actions (organization, invitations, connections, demo workspace) and Azure access verification |

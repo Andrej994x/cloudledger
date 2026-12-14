@@ -25,7 +25,7 @@ const STEPS: Step[] = [
   {
     target: "kpis",
     title: "The estate at a glance",
-    body: "Spend per currency (never mixed), forecast, security posture, health and open actions.",
+    body: "Spend per currency (never mixed), Microsoft Secure Score, Azure Advisor, health and open actions.",
   },
   {
     target: "nav-inventory",
@@ -40,7 +40,7 @@ const STEPS: Step[] = [
   {
     target: "nav-costs",
     title: "FinOps",
-    body: "Cost trends, forecasts, anomalies and budgets per client, project and environment.",
+    body: "Actual daily costs and budgets per client, project and environment.",
   },
   {
     target: "nav-security",

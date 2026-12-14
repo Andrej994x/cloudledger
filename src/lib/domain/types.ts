@@ -629,9 +629,13 @@ export type NotificationCategory =
   | "credential_expiring"
   | "infrastructure_change"
   | "recommendation";
+/**
+ * Categories that can still be produced, and so have delivery preferences. `cost_anomaly`
+ * remains only on earlier notifications: anomaly detection was retired by the V1 product
+ * contract (PC-1).
+ */
 export const NOTIFICATION_CATEGORIES: NotificationCategory[] = [
   "budget_threshold",
-  "cost_anomaly",
   "security_finding",
   "resource_health",
   "sync_failed",

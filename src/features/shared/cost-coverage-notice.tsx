@@ -15,7 +15,7 @@ const STATE_TEXT: Partial<Record<CapabilityState, string>> = {
 
 /**
  * Discloses connections whose cost data is incomplete or unavailable (F-503, F-504): totals,
- * budgets and forecasts on the page then do not cover those subscriptions, and missing data is
+ * budgets on the page then do not cover those subscriptions, and missing data is
  * never shown as zero.
  */
 export function CostCoverageNotice({ clientId }: { clientId: string | null }) {
@@ -35,7 +35,7 @@ export function CostCoverageNotice({ clientId }: { clientId: string | null }) {
       <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
       <div className="min-w-0 space-y-1">
         <p className="font-medium">
-          Cost data is incomplete: amounts, budgets and forecasts below do not fully cover{" "}
+          Cost data is incomplete: amounts and budgets below do not fully cover{" "}
           {affected.length === 1 ? "this connection" : `these ${affected.length} connections`}.
         </p>
         <ul className="space-y-0.5 text-muted-foreground">

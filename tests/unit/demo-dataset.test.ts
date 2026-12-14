@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { generateDemoDataset } from "@/lib/demo";
 import { isSecretKey } from "@/lib/domain/config-diff";
-import { costCoverage, denseDailySeries, detectAnomalies } from "@/lib/domain/costs";
+import { costCoverage, denseDailySeries } from "@/lib/domain/costs";
 import { addDays, diffDays } from "@/lib/domain/dates";
 import { expectsMetrics } from "@/lib/domain/health";
 
@@ -286,7 +286,7 @@ describe("demo dataset — produced by the real engines", () => {
     expect(d.recommendations.filter((r) => r.retiredAt)).toHaveLength(1);
   });
 
-  it("tells a consistent cost story: the database scale-up is a detectable anomaly", () => {
+  it("tells a consistent cost story: the temporary database scale-up raises its daily cost", () => {
     const db = d.resources.find((r) => r.name === "sqldb-orders")!;
     const rows = d.costs
       .filter((c) => c.resourceId === db.id)
@@ -304,9 +304,15 @@ describe("demo dataset — produced by the real engines", () => {
       addDays(d.today, -1),
       costCoverage(d.subscriptions.filter((s) => s.id === db.subscriptionId)),
     );
-    const anomalies = detectAnomalies(series, { key: db.id, currency: "EUR" });
-    expect(anomalies.length).toBeGreaterThan(0);
-    for (const a of anomalies) expect(diffDays(d.today, a.date)).toBeGreaterThanOrEqual(6);
+    // Actual daily costs only (no anomaly detection, PC-1): the days of the temporary P4
+    // scale-up (6–9 days ago) cost clearly more than the days well before it.
+    const avg = (from: number, to: number) => {
+      const days = series.filter(
+        (p) => diffDays(d.today, p.date) >= from && diffDays(d.today, p.date) <= to,
+      );
+      return days.reduce((t, p) => t + (p.amount ?? 0), 0) / days.length;
+    };
+    expect(avg(6, 9)).toBeGreaterThan(2 * avg(20, 35));
     expect(d.changes.some((c) => c.resourceId === db.id && c.summary.includes("P4"))).toBe(true);
   });
 

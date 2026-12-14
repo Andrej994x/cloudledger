@@ -489,8 +489,13 @@ describe("sync engine", () => {
 
   it("worker claims a queued job, runs it and records the result", async () => {
     const job = await makeJob(db, orgId, clientId, connectionId, "queued");
-    // Other queued jobs left by parallel suites could be claimed first; loop until ours ran.
-    for (let i = 0; i < 10; i++) {
+    // Other queued jobs left by parallel suites (for example follow-up retries whose wait has
+    // passed) could be claimed first; loop until ours ran, bounded by the queue's length.
+    const { count: queued } = await db
+      .from("sync_jobs")
+      .select("id", { count: "exact", head: true })
+      .eq("status", "queued");
+    for (let i = 0; i < (queued ?? 0) + 10; i++) {
       const res = await processNextJob({
         db,
         leaseClient,

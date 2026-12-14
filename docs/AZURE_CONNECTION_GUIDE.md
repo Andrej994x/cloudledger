@@ -17,7 +17,7 @@ supported:
 | Role (Azure RBAC)          | Scope             | Required? | Unlocks                                                                                                                                                |
 | -------------------------- | ----------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Reader**                 | each subscription | Required  | Inventory, relationships, Resource Health, Service Health events, metrics, Advisor, activity log, Defender assessments, configuration evidence, backup |
-| **Cost Management Reader** | each subscription | Optional  | Daily costs, budgets, anomalies — only if cost reads fail with Reader alone (see below)                                                                |
+| **Cost Management Reader** | each subscription | Optional  | Daily costs, budgets — only if cost reads fail with Reader alone (see below)                                                                           |
 
 Never assign Contributor, Owner or any role with write actions. CloudLedger refuses write
 operations in code (see [SECURITY.md](./SECURITY.md#1-read-only-cloud-access)), and

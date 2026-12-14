@@ -103,7 +103,10 @@ do yet, so nothing is mistaken for a feature.
 ## FinOps
 
 - **No currency conversion.** Multi-currency estates show one total per currency.
-- Forecasts are a simple, explainable run-rate estimate, not a seasonal model.
+- **No forecasts or anomaly detection (V1 product contract PC-1, PC-10).** CloudLedger shows
+  actual costs and budgets only. A Microsoft Cost Management forecast is a later capability
+  with its own provider contract (P-21). Earlier "Cost anomaly" notifications are kept and
+  labelled as a retired CloudLedger check.
 - Budgets are internal to CloudLedger; Azure budgets are neither read nor created.
 - Amortized cost, reservations utilization and savings-plan coverage are not shown
   (`ActualCost` only).

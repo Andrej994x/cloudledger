@@ -22,7 +22,7 @@ import { readAll } from "@/lib/data/read-all";
 import { budgetSpend, evaluateBudget, newlyCrossed } from "@/lib/domain/budgets";
 import { classifyResource, sortRules } from "@/lib/domain/classification";
 import { compareSnapshots } from "@/lib/domain/config-diff";
-import { costCoverage, detectAnomalies, denseDailySeries } from "@/lib/domain/costs";
+import { costCoverage, denseDailySeries } from "@/lib/domain/costs";
 import { addDays, toISODate } from "@/lib/domain/dates";
 import { reportsHealth } from "@/lib/domain/health";
 import { notReturnedSince, withNotReturned, withoutNotReturned } from "@/lib/domain/not-returned";
@@ -458,7 +458,7 @@ class SyncRun {
     }
     if (caps.includes("costs")) {
       await this.progress(94, "budgets");
-      await this.evaluateBudgetsAndAnomalies().catch((e) => {
+      await this.evaluateBudgets().catch((e) => {
         if (isFenceError(e)) throw e;
         return this.log("warn", `Budget evaluation failed: ${describe(e)}`, {
           console: `budgets: evaluation failed (${errorClass(e)})`,
@@ -1990,7 +1990,7 @@ class SyncRun {
     if (failed.length > 0 && failed.length === this.subscriptions.length)
       throw failed[failed.length - 1]!.error;
     // F-503: some subscriptions failed. Their previous rows are kept, and the capability (and
-    // with it budgets and anomaly detection, which need complete costs) is reported partial.
+    // with it budget evaluation, which needs complete costs) is reported partial.
     if (failed.length > 0)
       return {
         count: total,
@@ -2576,10 +2576,10 @@ class SyncRun {
   }
 
   // ---------------------------------------------------------------------------------------
-  // Budgets and anomalies
+  // Budgets (actual spend only; forecasts and anomaly detection retired, product contract PC-1, PC-10)
   // ---------------------------------------------------------------------------------------
 
-  private async evaluateBudgetsAndAnomalies() {
+  private async evaluateBudgets() {
     if (this.results.costs?.status !== "succeeded") return;
     const budgets = must(
       await this.db
@@ -2619,7 +2619,7 @@ class SyncRun {
         await this.coverageOf(b.clientId, b.subscriptionId),
       );
       const spend = budgetSpend(series, b.period, this.today);
-      const status = evaluateBudget(b, spend.spent, spend.forecast);
+      const status = evaluateBudget(b, spend.spent);
       const { data: alerted } = await this.db
         .from("budget_alerts")
         .select("threshold")
@@ -2638,7 +2638,7 @@ class SyncRun {
             period_start: spend.start,
             threshold: t,
             actual_amount: Math.round((spend.spent ?? 0) * 100) / 100,
-            forecast_amount: spend.forecast == null ? null : Math.round(spend.forecast * 100) / 100,
+            forecast_amount: null,
             currency: b.currency,
           },
           { onConflict: "budget_id,period_start,threshold", ignoreDuplicates: true },
@@ -2655,47 +2655,6 @@ class SyncRun {
             b.clientId,
           );
       }
-    }
-
-    // Client-level daily cost anomalies on the latest complete day, per currency.
-    const daily = await this.costSummary("Loading daily costs", {
-      p_org: this.job.organization_id,
-      p_from: addDays(this.today, -45),
-      p_to: this.today,
-      p_group: "day",
-      p_client: this.job.client_id,
-    });
-    const rows = daily.map((r) => ({
-      key: r.key,
-      label: null,
-      currency: r.currency,
-      amount: Number(r.amount),
-      resourceCount: 0,
-    }));
-    for (const currency of new Set(rows.map((r) => r.currency))) {
-      const last = rows
-        .filter((r) => r.currency === currency)
-        .reduce((a, p) => (p.key > a ? p.key : a), "");
-      const series = denseDailySeries(
-        rows,
-        currency,
-        addDays(last, -44),
-        last,
-        await this.coverageOf(this.job.client_id, null),
-      );
-      const anomalies = detectAnomalies(series, { key: this.job.client_id, currency }).filter(
-        (a) => a.date === last,
-      );
-      for (const a of anomalies)
-        await this.notify(
-          "cost_anomaly",
-          "medium",
-          `Unusual spend on ${a.date}`,
-          `${Math.round(a.actual)} ${currency} vs about ${Math.round(a.expected)} ${currency} expected.`,
-          `anomaly:${this.job.client_id}:${a.date}:${currency}`,
-          "costs.view",
-          "/costs",
-        );
     }
   }
 

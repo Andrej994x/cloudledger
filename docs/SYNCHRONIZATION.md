@@ -341,8 +341,10 @@ recorded against its capability and the next stage still runs.
     `advisor_not_returned` in the job statistics (C1, CB-16).
     Lifecycle history of findings and recommendations is written by database triggers in the
     same statement as each status change (N-02); the worker only supplies the note.
-11. **Budgets and anomalies** — budget utilization and forecasts are re-evaluated, threshold
-    alerts and cost anomalies create notifications.
+11. **Budgets** — budget utilization is re-evaluated on actual spend (known days only) and
+    newly crossed thresholds create notifications. Forecasts and anomaly detection are retired
+    by the V1 product contract (PC-1, PC-10); `budget_alerts.forecast_amount` is no longer
+    written and earlier values are kept as history.
 12. **Finish** — connection status, capability statuses, `last_sync_at` (every finished run)
     and `last_successful_sync_at` (a run that was not `failed`, i.e. succeeded or partial) are
     updated; a sync summary is recorded in `sync_job_events`. Whether each capability's data

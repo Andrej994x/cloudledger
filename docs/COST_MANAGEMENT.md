@@ -1,8 +1,10 @@
 # Cost management (FinOps)
 
 CloudLedger shows actual cloud spend per organization, client, subscription, project,
-environment, service, resource group, region and resource; forecasts the month-end; detects
-spikes; and tracks internal budgets. All logic is in pure, unit-tested functions
+environment, service, resource group, region and resource, and tracks internal budgets on
+actual spend. It computes no forecast and detects no anomalies (V1 product contract PC-1,
+PC-10); a Microsoft Cost Management forecast is a later capability with its own provider
+contract (P-21). All logic is in pure, unit-tested functions
 (`src/lib/domain/costs.ts`, `cost-aggregate.ts`, `budgets.ts`; tests in `tests/unit/domain`).
 
 Two rules apply everywhere:
@@ -79,8 +81,8 @@ day before the last complete read, so missed runs never leave a gap.
 
 **Partial results (F-503).** When some subscriptions can be read and others cannot, the cost
 capability, the job and the connection are reported as partial with the affected
-subscriptions named; their previous data is kept, and budget evaluation and anomaly detection
-are skipped for that run. The Costs and Budgets pages show which connections' cost data is
+subscriptions named; their previous data is kept, and budget evaluation is skipped for that
+run. The Costs and Budgets pages show which connections' cost data is
 incomplete or unavailable, so totals are never presented as complete.
 
 Cost rows are linked to inventory resources by resource ID, which lets costs roll up to
@@ -102,30 +104,23 @@ A day without cost records means one of two things, and CloudLedger keeps them a
 
 A day **with** records always shows their sum, including an explicit 0.
 
-| Calculation        | Confirmed zero day         | Unknown day                                                   |
-| ------------------ | -------------------------- | ------------------------------------------------------------- |
-| Totals, charts     | 0                          | not added; a gap; the chart summary counts them               |
-| "Data through"     | counts as data             | does not                                                      |
-| 7-day run rate     | included (lowers the rate) | excluded from the average                                     |
-| Month-end forecast | —                          | projected at the run rate, like the days not yet billed       |
-| Budget spend       | 0                          | not added; projected in the forecast; the budget card says so |
-| Anomaly baseline   | included                   | excluded; an unknown day is never flagged                     |
-| Month over month   | compared                   | the comparison is marked incomplete                           |
+| Calculation      | Confirmed zero day | Unknown day                                     |
+| ---------------- | ------------------ | ----------------------------------------------- |
+| Totals, charts   | 0                  | not added; a gap; the chart summary counts them |
+| "Data through"   | counts as data     | does not                                        |
+| Budget spend     | 0                  | not added; the budget card says so              |
+| Month over month | compared           | the comparison is marked incomplete             |
 
 Subscriptions that were never read completely have no coverage; their costs are missing and the
 cost coverage notice names them.
 
 ## Analytics
 
-| Metric             | Definition                                                                                                                                           |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Spend this month   | Month-to-date actual cost                                                                                                                            |
-| Month over month   | Month-to-date vs the **same number of days** of the previous month (avoids a misleading "−60 %" early in the month)                                  |
-| Month-end forecast | Month-to-date + trailing 7-day average daily spend (known days, zeros included) × (days not yet billed + unknown days). Labelled as an estimate.     |
-| Anomaly            | A day above the trailing 14-day median by more than 3 scaled MADs **and** by ≥ 25 % **and** by a minimum absolute amount; needs ≥ 10 days of history |
-| Top contributors   | Largest resources/services by cost in the selected currency                                                                                          |
-
-Anomalies found during a sync create notifications for members with `costs.view`.
+| Metric           | Definition                                                                                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Spend this month | Month-to-date actual cost                                                                                           |
+| Month over month | Month-to-date vs the **same number of days** of the previous month (avoids a misleading "−60 %" early in the month) |
+| Top contributors | Largest resources/services by cost in the selected currency                                                         |
 
 ## Budgets
 
@@ -134,60 +129,23 @@ Budgets are **internal to CloudLedger** — they do not create or read Azure bud
 - **Scope:** organization, client, subscription, project or environment.
 - **Period:** monthly, quarterly or annual; amount and currency; alert thresholds in percent
   (default 50 / 80 / 90 / 100).
-- **Status:** `on_track`, `forecast_over` (forecast above the amount), `warning` (from the
-  first threshold ≥ 80 %), `exceeded` (≥ 100 %), `no_data`.
+- **Status:** `on_track`, `warning` (from the first threshold ≥ 80 %), `exceeded` (≥ 100 %),
+  `no_data`, all on actual spend of the known days.
 - **Spend:** only cost rows in the budget's currency count; rows in other currencies are
   excluded and the budget shows that limitation.
 - **Alerts:** each threshold crossed by **actual** spend alerts once per period
-  (`budget_alerts`) and notifies members with `costs.view` (high priority at 100 %). A
-  forecast above the amount is shown as the `forecast_over` status and in the Action Center; it
-  does not send a separate notification.
+  (`budget_alerts`) and notifies members with `costs.view` (high priority at 100 %).
+  `budget_alerts.forecast_amount` is no longer written; earlier values are kept as history.
 - Permission: `budgets.manage` (Owner, Administrator, Finance).
 
-## Cost-based recommendations
+## Savings estimates
 
-The recommendation engine (`src/lib/domain/recommendations.ts`) receives each resource's
-last-30-day cost **per currency and per Azure service** (`resource_cost_breakdown`) and only
-gives an amount it can explain (B3-W2):
-
-| Rule                          | Estimated monthly savings                                                                                                                                                      |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Unattached disk               | The charges billed to the disk (deleting it ends them)                                                                                                                         |
-| Unassociated public IP        | The charges billed to the address                                                                                                                                              |
-| Stopped but allocated VM      | The VM's own **Virtual Machines** (compute) charges: a deallocated VM is not billed for compute, while disks and networking continue (Microsoft, VM states and billing) — F-06 |
-| Underutilized VM, plan sizing | **None.** Savings depend on a target size CloudLedger has no price for; the current cost is shown as evidence instead of a fixed percentage (F-06)                             |
-
-- A resource billed in several currencies gets **no single estimate**; every currency is
-  listed in the evidence and the limitation says why (F-506).
-- Every recommendation shows its **basis** (F-08, CX-VREM4-04, `src/lib/domain/recommendation-basis.ts`):
-  - for CloudLedger cost rules, the Microsoft Learn page it rests on, the date that page was
-    verified and where CloudLedger's rule differs from it;
-  - for governance items, that they are the organization's own policy, not a Microsoft
-    requirement;
-  - for Azure Advisor items, that the content is Advisor's;
-  - for operational notices, that no Microsoft recommendation applies.
-- Azure Advisor cost recommendations keep Advisor's own estimate. When Advisor and a
-  CloudLedger rule describe the same concern, the merged item keeps both actions (labelled by
-  source), takes the larger same-currency estimate and records its source
-  (`evidence.savingsSource`) with that source's limitations first (F-170).
-- Savings totals (recommendations page, executive and optimization reports) never add
-  estimates that may overlap (F-06, CX-VREM3-02):
-  - for one resource, the largest estimate counts, because alternatives for the same resource
-    cannot both be realized;
-  - a subscription-wide estimate (for example a reservation) may cover the same usage as the
-    resource estimates under it, so the larger of the two — the subscription estimate or the
-    sum below it — counts; a client-wide estimate is weighed against its subscriptions the
-    same way;
-  - a resource estimate whose subscription is not recorded may belong to any of the client's
-    subscriptions, so those estimates together are weighed against the subscriptions as one
-    alternative, never added to them (CX-VREM-R-04).
-
-  The total is therefore conservative. The number of estimates left out is shown, and
-  currencies are never combined.
-
-- CPU-based rules count **distinct, day-aligned** daily buckets (F-510) and are retired only
-  for a resource with at least seven such days of CPU history; missing or partial metrics keep
-  an open item open (F-153).
+CloudLedger computes no savings estimate. Azure Advisor's own estimates are shown
+individually, exactly as returned, with their field name, currency and "Period not specified
+by Microsoft"; they are never added together, converted or compared across currencies, and no
+total is shown on any page, report or export (OD-C03-15 as amended, CBD-28a; see
+[SYNCHRONIZATION.md](./SYNCHRONIZATION.md) and [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md)).
+CloudLedger's former cost-based recommendation rules are retired; their records are archived.
 
 ## Reports
 

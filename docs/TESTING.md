@@ -82,9 +82,9 @@ How Claude runs local functional acceptance (C1-A and each later phase):
 
 ### Unit (`pnpm test`)
 
-- **Domain engines** (`tests/unit/domain`): cost totals per currency, forecasts,
-  month-over-month, anomaly detection, aggregation; budgets and thresholds; classification
-  precedence; security rules and finding reconciliation; recommendations and savings;
+- **Domain engines** (`tests/unit/domain`): cost totals per currency, month-over-month,
+  aggregation; budgets and thresholds on actual spend; classification precedence; Advisor
+  savings capture, validation and display (`tests/unit/advisor-savings.test.ts`);
   governance, health and Action Center; topology layout; configuration diff; CSV export with
   formula-injection protection.
 - **Azure provider**: ARM normalization and relationship extraction from fixtures; the

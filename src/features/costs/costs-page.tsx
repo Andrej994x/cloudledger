@@ -1,7 +1,7 @@
 "use client";
 
 import type { ColumnDef } from "@tanstack/react-table";
-import { AlertTriangle, TrendingDown, TrendingUp } from "lucide-react";
+import { TrendingDown, TrendingUp } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { TimeSeriesChart } from "@/components/shared/charts";
@@ -9,7 +9,7 @@ import { DataTable } from "@/components/shared/data-table";
 import { ExportCsvButton, FilterBar } from "@/components/shared/filters";
 import { CurrencyAmounts } from "@/components/shared/money";
 import { PageHeader } from "@/components/shared/page-header";
-import { DataUnavailable, ErrorState, LoadingBlock } from "@/components/shared/states";
+import { DataUnavailable, ErrorState } from "@/components/shared/states";
 import { StatTile } from "@/components/shared/stat-tile";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
@@ -31,15 +31,7 @@ import {
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useHref } from "@/lib/data/workspace-context";
-import {
-  denseDailySeries,
-  detectAnomalies,
-  share,
-  totalsByCurrency,
-  type Anomaly,
-  costCoverage,
-  unknownDays,
-} from "@/lib/domain/costs";
+import { denseDailySeries, share, totalsByCurrency, unknownDays } from "@/lib/domain/costs";
 import {
   addDays,
   rangeFromPreset,
@@ -321,19 +313,6 @@ export function CostsPage() {
           }
         />
         <StatTile
-          label="Forecast month-end"
-          value={
-            primary?.forecast
-              ? formatCurrency(primary.forecast.forecast, primary.currency, { compact: true })
-              : "Not enough data"
-          }
-          hint={
-            primary?.forecast
-              ? `Run rate ${formatCurrency(primary.forecast.dailyRunRate, primary.currency)}/day (7-day average)${primary.forecast.unknownDays ? `; ${primary.forecast.unknownDays} day(s) not reported yet are projected at it` : ""}`
-              : undefined
-          }
-        />
-        <StatTile
           label="Last month"
           value={
             primary?.mom
@@ -348,8 +327,8 @@ export function CostsPage() {
         />
       </div>
 
-      <div className="grid gap-5 xl:grid-cols-3">
-        <Card className="xl:col-span-2">
+      <div className="grid gap-5">
+        <Card>
           <CardHeader>
             <div>
               <CardTitle>Daily cost</CardTitle>
@@ -381,7 +360,6 @@ export function CostsPage() {
             )}
           </CardContent>
         </Card>
-        <AnomaliesCard clientId={clientId} currency={cur ?? null} />
       </div>
 
       <div className="mt-5">
@@ -451,99 +429,5 @@ function ScopeSelect({
         ))}
       </SelectContent>
     </Select>
-  );
-}
-
-/** Spikes in total daily spend and in the 8 most expensive resources (last 30 days). */
-function AnomaliesCard({
-  clientId,
-  currency,
-}: {
-  clientId: string | null;
-  currency: string | null;
-}) {
-  const href = useHref();
-  const to = new Date().toISOString().slice(0, 10);
-  const from = addDays(to, -44);
-  const q = useRepoQuery(["costs", "anomalies", clientId, from], async (r) => {
-    const [daily, top, subscriptions] = await Promise.all([
-      r.costSummary({ from, to, groupBy: "day", clientId }),
-      r.costSummary({ from: addDays(to, -29), to, groupBy: "resource", clientId }),
-      r.listSubscriptions(clientId),
-    ]);
-    const coverage = costCoverage(subscriptions);
-    const found: (Anomaly & { resourceId?: string })[] = [];
-    for (const c of new Set(daily.map((d) => d.currency))) {
-      found.push(
-        ...detectAnomalies(denseDailySeries(daily, c, from, to, coverage), {
-          key: "total",
-          label: "Total spend",
-          currency: c,
-          minAbsolute: 25,
-        }),
-      );
-    }
-    const candidates = top
-      .filter((t) => !t.key.startsWith("("))
-      .sort((a, b) => b.amount - a.amount)
-      .slice(0, 8);
-    const perResource = await Promise.all(
-      candidates.map(async (t) => {
-        const rows = await r.resourceDailyCosts(t.key, from, to);
-        return detectAnomalies(denseDailySeries(rows, t.currency, from, to, coverage), {
-          key: t.key,
-          label: t.label,
-          currency: t.currency,
-        }).map((a) => ({ ...a, resourceId: t.key }));
-      }),
-    );
-    found.push(...perResource.flat());
-    return found.sort((a, b) => b.date.localeCompare(a.date) || b.deviation - a.deviation);
-  });
-  const list = (q.data ?? []).filter((a) => !currency || a.currency === currency).slice(0, 6);
-  return (
-    <Card>
-      <CardHeader>
-        <div>
-          <CardTitle>Anomalies</CardTitle>
-          <CardDescription>Unusual daily spikes, last 30 days</CardDescription>
-        </div>
-      </CardHeader>
-      <CardContent>
-        {q.error ? (
-          <ErrorState error={q.error} onRetry={() => void q.refetch()} />
-        ) : q.isLoading ? (
-          <LoadingBlock rows={4} />
-        ) : list.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No unusual spikes detected.</p>
-        ) : (
-          <ul className="space-y-3">
-            {list.map((a) => (
-              <li key={`${a.key}-${a.date}`} className="flex items-start gap-2.5 text-sm">
-                <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
-                <div className="min-w-0">
-                  <p className="truncate font-medium">
-                    {a.resourceId ? (
-                      <Link href={href(`/inventory/${a.resourceId}`)} className="hover:underline">
-                        {a.label ?? "Resource"}
-                      </Link>
-                    ) : (
-                      a.label
-                    )}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {formatShortDate(a.date)}: {formatCurrency(a.actual, a.currency)} vs. typical{" "}
-                    {formatCurrency(a.expected, a.currency)} ({formatSignedPercent(a.deviation, 0)})
-                  </p>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-        <p className="mt-4 text-xs text-muted-foreground">
-          Detected when a day exceeds the trailing 14-day median by a robust margin.
-        </p>
-      </CardContent>
-    </Card>
   );
 }

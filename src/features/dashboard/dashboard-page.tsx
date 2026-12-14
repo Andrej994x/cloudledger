@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Cable,
+  Lightbulb,
   ListChecks,
   Server,
   ShieldCheck,
@@ -49,6 +50,7 @@ import {
   useCostOverview,
   useSecureScores,
 } from "@/features/shared/insights";
+import { advisorSavingsValues } from "@/features/recommendations/advisor-savings";
 import { useScopeFilter, type ScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { ConnectionFreshnessNote } from "@/features/connections/freshness";
@@ -122,9 +124,12 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
   const health = (state: HealthState) =>
     facets.data?.find((f) => f.facet === "health_state" && f.value === state)?.count ?? 0;
   const mtd = Object.fromEntries(costs.overview.map((o) => [o.currency, o.monthToDate]));
-  const forecast = Object.fromEntries(
-    costs.overview.filter((o) => o.forecast).map((o) => [o.currency, o.forecast!.forecast]),
+  // Current Azure Advisor records: a count, never a savings total (PC-10, CBD-28a).
+  const advisor = useRepoQuery(["recommendations", "current", clientId], (r) =>
+    r.listRecommendations({ clientId, view: "current" }),
   );
+  const advisorRows = scope.ready ? scope.filter(advisor.data ?? []) : [];
+  const withEstimate = advisorRows.filter((x) => advisorSavingsValues(x).length > 0).length;
   const primary = costs.overview[0];
   const loading = <Skeleton className="h-7 w-28" />;
 
@@ -155,27 +160,17 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
           }
         />
       )}
-      {can("costs.view") && (
-        <StatTile
-          label="Forecast month-end"
-          icon={<TrendingUp />}
-          href={href("/costs")}
-          value={
-            costs.isLoading ? (
-              loading
-            ) : Object.keys(forecast).length ? (
-              <CurrencyAmounts totals={forecast} compact />
-            ) : (
-              <span className="text-base text-muted-foreground">Not enough data</span>
-            )
-          }
-          hint={
-            costs.overview.some((o) => o.unknownDays > 0)
-              ? "Estimate: month-to-date + 7-day run rate; days not reported yet are projected"
-              : "Estimate: month-to-date + 7-day run rate"
-          }
-        />
-      )}
+      <StatTile
+        label="Azure Advisor recommendations"
+        icon={<Lightbulb />}
+        href={href("/recommendations")}
+        value={advisor.isLoading || !scope.ready ? loading : formatNumber(advisorRows.length)}
+        hint={
+          advisor.data
+            ? `Current in Azure Advisor · ${formatNumber(withEstimate)} with a savings estimate`
+            : null
+        }
+      />
       {can("security.view") && (
         <StatTile
           label="Microsoft Secure Score"
@@ -485,9 +480,7 @@ function BudgetsCard({ scope }: { scope: ScopeFilter }) {
                   ? "bg-danger"
                   : status.state === "warning"
                     ? "bg-warning"
-                    : status.state === "forecast_over"
-                      ? "bg-warning"
-                      : "bg-success";
+                    : "bg-success";
               return (
                 <li key={budget.id}>
                   <div className="flex items-baseline justify-between gap-2 text-sm">
@@ -507,8 +500,6 @@ function BudgetsCard({ scope }: { scope: ScopeFilter }) {
                   <p className="mt-1 text-xs text-muted-foreground">
                     {BUDGET_STATE_LABELS[status.state]}
                     {pct != null && ` · ${formatPercent(pct / 100)} used`}
-                    {status.forecastUtilization != null &&
-                      ` · forecast ${formatPercent(status.forecastUtilization)}`}
                   </p>
                 </li>
               );

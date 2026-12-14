@@ -184,7 +184,7 @@ describe("action center", () => {
     const b = budget({ id: "b1", name: "Prod" });
     const items = buildActionItems({
       ...base,
-      budgets: [{ budget: b, status: evaluateBudget(b, 1200, 1500) }],
+      budgets: [{ budget: b, status: evaluateBudget(b, 1200) }],
       connections: [connection({ credentialExpiresAt: "2026-12-08T00:00:00Z" })],
       syncStates: syncStatesOf(["conn-1"], [failedJob]).connections,
     });
