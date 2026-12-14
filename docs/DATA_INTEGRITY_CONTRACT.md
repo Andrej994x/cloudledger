@@ -46,7 +46,7 @@ A conclusion that cannot name its inputs this way is not shown as a conclusion.
 | Kind                                | Examples                                                                                                                                            | Labelled as                                                      |
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
 | **Microsoft-provided**              | Advisor recommendations, Defender assessments, Resource and Service Health, Cost Management amounts, Azure Monitor metrics, Activity Log events     | The Microsoft service, for example "Azure Advisor"               |
-| **CloudLedger factual calculation** | Totals and shares per currency, coverage and freshness, counts, savings totals over current Advisor items, observed snapshot differences            | The calculation and its coverage (no verdict, score or estimate) |
+| **CloudLedger factual calculation** | Totals and shares per currency, coverage and freshness, counts, observed snapshot differences (never an aggregate of savings estimates)             | The calculation and its coverage (no verdict, score or estimate) |
 | **Organization policy**             | Budgets and thresholds, required tags, classification rules, governance policies, notification preferences, accepted risk and false-positive triage | "Your organization's policy"                                     |
 
 These are never combined into one unlabelled verdict or score. A Microsoft result is never
@@ -112,15 +112,17 @@ Owner decision, 2026-12-13:
 ### I-8 Currencies
 
 Amounts in different currencies are never summed, averaged or ranked against each other.
-CloudLedger has no exchange-rate source. Overlapping savings for the same resource are never
-summed, and savings that cannot be placed in a scope are not added to that scope's total.
+CloudLedger has no exchange-rate source. Savings estimates are never summed at all
+(`PRODUCT_CONTRACT.md` PC-10, OD-C03-15 as amended): each estimate is shown on its own.
 
 ### I-9 Estimates and recommendations
 
 - Forecasts and savings shown are Microsoft's own estimates (Cost Management, Azure Advisor),
   labelled as estimates with Microsoft's basis and limitations (for example Advisor's retail
   prices). CloudLedger computes no forecast, anomaly or savings estimate (PC-10).
-- Overlapping Advisor estimates are not presented as additive guaranteed savings.
+- Advisor savings estimates are shown individually, never aggregated: they can overlap or be
+  alternatives, so even an exact sum is not an achievable saving. Each keeps its amount at the
+  precision Microsoft returned, its currency, its period (or "not stated by Microsoft"), Microsoft identity and limitations.
 - Recommendations are Microsoft's (Azure Advisor) and show Microsoft's identity, impact,
   state and action. Values Microsoft does not provide are "not provided", never defaulted.
 
