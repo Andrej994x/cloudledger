@@ -69,21 +69,27 @@ do yet, so nothing is mistaken for a feature.
   that the latest inventory read did not return (incomplete, failed or omitted); its findings
   and recommendations stay as they are, neither refreshed nor resolved, and the stored document
   is kept as history. A client-wide count over the resources ("workloads without monitoring
-  data") is not resolved while that inventory is incomplete; until then its count covers only
-  the resources returned.
-- **Recommendations raised by both Advisor and CloudLedger (CX-R3-03).** Each source keeps its
-  own lifecycle: CloudLedger's part is removed when its rule no longer raises the item on current
-  evidence, Advisor's part stays (marked "not returned since") until Advisor reports it
-  Completed, Postponed or Dismissed. While one source has not observed the item in a run, the
-  item's text is that of the source that did; the other source's evidence and recommendation id
-  are kept.
+  data") is only computed from a complete inventory of every selected subscription; otherwise
+  the item keeps its last complete count and the time it was computed (CX-R4-03).
+- **Recommendations raised by both Advisor and CloudLedger (CX-R3-03, CX-R4-02, CX-R4-04).**
+  Each source keeps its own lifecycle: CloudLedger's part is removed when its rule no longer
+  raises the item on current evidence, Advisor's part stays (marked "not returned since") until
+  Advisor reports it Completed, Postponed or Dismissed; a state Advisor reports while CloudLedger
+  still raises the item is recorded with Advisor's evidence and does not close it. While one
+  source has not observed the item in a run, the item's text and its current savings estimate
+  are those of the source that did; the other source's evidence, recommendation id and last
+  estimate (amount, currency and when it was observed) are kept as history, never as the current
+  estimate. Advisor's observations are recorded whatever the item's status; they never change a
+  status the user set (CX-R4-05).
 - **VM public IP check (CX-R2-01).** It passes only on the VM's and each listed network
   interface's current Azure Resource Manager documents, read in that run; Resource Graph, which
   is not strongly consistent, can prove an association but never its absence. The reads are
   separate requests, not one snapshot: a public IP address that Resource Graph shows bound while
   the NIC does not is reported unknown. At most 200 such HTTP requests per run, within the 600
   of the evidence stage; retries after throttling and list pages count (CX-R3-01). VMs beyond
-  that are unknown for the run.
+  that are unknown for the run. When Azure asks for a longer wait than a run waits in place, no
+  further evidence is read in that run and security is not read again until the wait ends
+  (CX-R4-01).
 - **Selected subscriptions that are not read (C1-14).** A selected subscription that Azure
   reports Disabled, or no longer lists, is not read; its stored data is kept unchanged, and
   every capability of that synchronization is partial, so its freshness does not advance. A

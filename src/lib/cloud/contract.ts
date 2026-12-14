@@ -299,6 +299,11 @@ export interface EvidenceOutcome {
   reads: number;
   /** One line per evidence kind that could not be collected everywhere. */
   notes: string[];
+  /**
+   * Some reads failed for a temporary reason (CX-R4-01): the longest delay the provider asked
+   * for, or null when it named none. The sync records the wait and plans a follow-up (CB-12).
+   */
+  transient?: { retryAfterMs: number | null };
 }
 
 // ------------------------------------------------------------------------------------------

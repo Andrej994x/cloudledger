@@ -1,6 +1,8 @@
 import { API_VERSIONS, RG_QUERIES, type AzureReader } from "@/lib/cloud/providers/azure/client";
+import { ProviderReadError } from "@/lib/cloud/contract";
 import {
   AzureApiError,
+  AzureThrottledError,
   IncompleteResultError,
   incompleteText,
   type RequestBudget,
@@ -31,6 +33,11 @@ export type { EvidenceOutcome };
  * throttling or a temporary error, list pages and the backup query included — and is charged
  * by the transport immediately before it is sent. A read the budget refuses fails like any
  * other: its check is unknown with the reason.
+ *
+ * Provider delays (CX-R4-01): a temporary failure is reported as such (`transient`), with the
+ * longest delay Azure asked for, so the sync records the wait and plans a follow-up after it.
+ * Once Azure asks for a delay longer than a run waits in place, no further request is sent in
+ * this run; the reads not made are unknown with that reason.
  *
  * `network` (CX-R2-01): Resource Graph "isn't strongly consistent" and omits what the caller
  * may not read, so a VM's public IP check passes only on its current Azure Resource Manager
@@ -177,6 +184,7 @@ async function networkEvidence(
   vmId: string,
   reader: AzureReader,
   budget: RequestBudget,
+  why: (e: unknown) => string,
   failed: (reason: string) => void,
 ) {
   const readAt = new Date().toISOString();
@@ -196,7 +204,7 @@ async function networkEvidence(
         ),
       };
     } catch (e) {
-      const reason = reasonOf(e);
+      const reason = why(e);
       firstFailure ??= reason;
       nics[id.toLowerCase()] = { unavailable: reason };
     }
@@ -283,7 +291,7 @@ export async function collectSecurityEvidence(
           index,
           key: "network",
           read: (budget) =>
-            networkEvidence(id, reader, budget, (reason) => fail(index, "network", reason)),
+            networkEvidence(id, reader, budget, why, (reason) => fail(index, "network", reason)),
         });
         break;
     }
@@ -296,8 +304,20 @@ export async function collectSecurityEvidence(
   // are refused can depend on timing when Azure asks for retries; the caps cannot.
   let requests = 0;
   let networkRequests = 0;
+  // CX-R4-01: temporary failures and the delays Azure asked for, for the stage result.
+  const waits: (number | null)[] = [];
+  let deferred = false;
+  const why = (e: unknown): string => {
+    if (e instanceof ProviderReadError && e.transient) waits.push(e.retryAfterMs);
+    if (e instanceof AzureThrottledError) deferred = true;
+    return reasonOf(e);
+  };
   const budgetFor = (key: Key): RequestBudget => ({
     take() {
+      if (deferred)
+        throw new BudgetSpent(
+          "not read this run: Azure asked CloudLedger to wait before reading again",
+        );
       if (requests >= max)
         throw new BudgetSpent(`not read this run: more than ${max} configuration requests`);
       if (key === "network" && networkRequests >= MAX_NETWORK_READS)
@@ -341,7 +361,7 @@ export async function collectSecurityEvidence(
         }
       }
     } catch (e) {
-      reason = reasonOf(e);
+      reason = why(e);
     }
     for (const { r, index } of vms) {
       count("backup");
@@ -362,7 +382,7 @@ export async function collectSecurityEvidence(
         try {
           set(t.index, t.key, await t.read(budgetFor(t.key)));
         } catch (e) {
-          fail(t.index, t.key, reasonOf(e));
+          fail(t.index, t.key, why(e));
         }
       }),
     );
@@ -387,5 +407,13 @@ export async function collectSecurityEvidence(
       ([key, f]) =>
         `${LABEL[key]} could not be read for ${f.failed} of ${f.total} resource(s) (${[...f.reasons].slice(0, 3).join("; ")}); the affected checks are unknown`,
     );
-  return { resources: out, reads: requests, notes };
+  const delays = waits.filter((w): w is number => w !== null);
+  return {
+    resources: out,
+    reads: requests,
+    notes,
+    ...(waits.length
+      ? { transient: { retryAfterMs: delays.length ? Math.max(...delays) : null } }
+      : {}),
+  };
 }

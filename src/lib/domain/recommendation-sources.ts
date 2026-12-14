@@ -77,3 +77,25 @@ export function itemEvidence(evidence: unknown): Evidence {
   const e = asObject(evidence);
   return Object.fromEntries(Object.entries(e).filter(([k]) => ITEM_KEYS.has(k)));
 }
+
+/**
+ * The source whose estimate a stored item's savings columns hold (CX-R4-04): the recorded
+ * `savingsSource`, or the item's only source. Null when it cannot be told.
+ */
+export function savingsSourceOf(r: Stored & { evidence: unknown }): RecommendationSource | null {
+  const recorded = asObject(r.evidence).savingsSource;
+  if (recorded === "advisor" || recorded === "cloudledger") return recorded;
+  const known = SOURCES.filter((s) => hasSource(r, s));
+  return known.length === 1 ? known[0]! : null;
+}
+
+/**
+ * The item's evidence with Advisor's reported state recorded in Advisor's part (CX-R4-02,
+ * CX-R4-05): Advisor returned it, so it is no longer "not returned since".
+ */
+export function withAdvisorStatus(r: Stored & { evidence: unknown }, status: string): Evidence {
+  const parts = evidenceBySource(r.evidence, r.rule_id);
+  parts.advisor = { ...parts.advisor, advisorStatus: status };
+  const { [NOT_RETURNED_KEY]: _seen, ...item } = itemEvidence(r.evidence);
+  return composeEvidence(parts, r.rule_id, item);
+}

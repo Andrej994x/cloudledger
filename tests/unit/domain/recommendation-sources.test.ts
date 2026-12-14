@@ -4,6 +4,8 @@ import {
   evidenceBySource,
   hasSource,
   itemEvidence,
+  savingsSourceOf,
+  withAdvisorStatus,
 } from "@/lib/domain/recommendation-sources";
 
 /** CX-R3-03: each source's part of a stored recommendation, as `dedupeRecommendations` lays it out. */
@@ -61,5 +63,40 @@ describe("recommendation sources (CX-R3-03)", () => {
     expect(composeEvidence({ advisor: { impact: "Medium" } }, "advisor.cost")).toEqual({
       impact: "Medium",
     });
+  });
+
+  it("names the source of the stored savings: recorded, or the only source (CX-R4-04)", () => {
+    const merged = { rule_id: "cost.unattached_disk", sources: ["advisor", "cloudledger"] };
+    expect(savingsSourceOf({ ...merged, evidence: { savingsSource: "advisor" } })).toBe("advisor");
+    expect(savingsSourceOf({ ...merged, evidence: {} })).toBeNull();
+    expect(savingsSourceOf({ rule_id: "advisor.cost", sources: ["advisor"], evidence: {} })).toBe(
+      "advisor",
+    );
+  });
+
+  it("records Advisor's reported state in its part and clears the absence mark (CX-R4-02)", () => {
+    const r = {
+      rule_id: "cost.unattached_disk",
+      sources: ["advisor", "cloudledger"],
+      evidence: {
+        diskState: "Unattached",
+        "advisor.impact": "Medium",
+        "advisor.advisorStatus": "Active",
+        notReturnedSince: "t",
+        savingsSource: "advisor",
+      },
+    };
+    expect(withAdvisorStatus(r, "Completed")).toEqual({
+      diskState: "Unattached",
+      "advisor.impact": "Medium",
+      "advisor.advisorStatus": "Completed",
+      savingsSource: "advisor",
+    });
+    expect(
+      withAdvisorStatus(
+        { rule_id: "advisor.cost", sources: ["advisor"], evidence: {} },
+        "Dismissed",
+      ),
+    ).toEqual({ advisorStatus: "Dismissed" });
   });
 });

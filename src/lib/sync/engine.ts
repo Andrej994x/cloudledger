@@ -38,6 +38,9 @@ import {
   evidenceBySource,
   hasSource,
   itemEvidence,
+  savingsSourceOf,
+  withAdvisorStatus,
+  type RecommendationSource,
 } from "@/lib/domain/recommendation-sources";
 import {
   advisorCategory,
@@ -1703,8 +1706,14 @@ class SyncRun {
     // Microsoft Defender for Cloud is its own capability (stage "defender"): its failure is
     // shown as such and never hidden behind this successful local evaluation (F-188).
     this.stats.findings_opened = opened;
+    // CX-R4-01: a temporary evidence failure is reported with the delay Azure asked for, so the
+    // wait is recorded for the next runs and a follow-up planned (CB-12, CX-C1-05).
     return evidence.notes.length
-      ? { count: this.evaluations.length, partial: evidence.notes.join("; ") }
+      ? {
+          count: this.evaluations.length,
+          partial: evidence.notes.join("; "),
+          ...(evidence.transient ? { transient: evidence.transient } : {}),
+        }
       : this.evaluations.length;
   }
 
@@ -2650,7 +2659,22 @@ class SyncRun {
         advisorError = e;
       }
 
-    const merged = dedupeRecommendations(drafts);
+    const inventory =
+      this.capabilities.inventory ??
+      (this.connection.capabilities as Partial<Record<Capability, CapabilityStatus>> | null)
+        ?.inventory;
+    // Whether the resources the rules saw are the client's complete current set: the latest
+    // inventory read was complete and every selected subscription was read.
+    const resourceSetComplete =
+      inventory?.status === "available" &&
+      inventory.source !== "connection_check" &&
+      !this.scopeNote;
+    // CX-R4-03: a client-wide count over the resources (workloads without monitoring data)
+    // computed from part of them is not a current result: it is neither created nor refreshed,
+    // and the stored item keeps its count and the time of its last complete observation.
+    const merged = dedupeRecommendations(drafts).filter(
+      (d) => resourceSetComplete || !RESOURCE_SET_RULES.has(d.ruleId),
+    );
     const existing = await this.selectAll<Tables<"recommendations">>(
       (from, to) =>
         this.db
@@ -2712,14 +2736,6 @@ class SyncRun {
     // evidence in this run (CX-R3-02: not one kept from an earlier read).
     const own = new Set(this.currentResources().map((r) => r.id));
     const ownSubs = new Set(this.subscriptions.map((s) => s.id));
-    const inventory =
-      this.capabilities.inventory ??
-      (this.connection.capabilities as Partial<Record<Capability, CapabilityStatus>> | null)
-        ?.inventory;
-    const resourceSetComplete =
-      inventory?.status === "available" &&
-      inventory.source !== "connection_check" &&
-      !this.scopeNote;
     /**
      * Whether CloudLedger's own rules evaluated this item's scope on current evidence in this
      * run, so that its absence from this run's drafts shows the condition no longer applies.
@@ -2759,11 +2775,11 @@ class SyncRun {
       // Advisor's absence is never evidence (CBD-22); CloudLedger's counts only when its rule
       // evaluated the item's scope on current evidence. The kept part keeps its rule, its
       // recommendation id and its evidence; the text comes from the source(s) that observed it.
-      const carryAdvisor =
-        !!cur &&
-        hasSource(cur, "advisor") &&
-        !d.sources.includes("advisor") &&
-        !advisorSeen.has(d.dedupeKey);
+      // CX-R4-02: Advisor reporting the item Completed, Postponed or Dismissed while CloudLedger
+      // still raises it is Advisor's observation, recorded in its part; it changes neither the
+      // item's status nor its other source.
+      const inactive = advisorInactiveKeys.get(d.dedupeKey);
+      const carryAdvisor = !!cur && hasSource(cur, "advisor") && !d.sources.includes("advisor");
       const carryCloudLedger =
         !!cur &&
         hasSource(cur, "cloudledger") &&
@@ -2774,8 +2790,30 @@ class SyncRun {
         const ruleId = carryCloudLedger ? cur.rule_id : d.ruleId;
         const kept = evidenceBySource(cur.evidence, cur.rule_id);
         const parts = evidenceBySource(d.evidence, d.ruleId);
-        if (carryAdvisor) parts.advisor = kept.advisor ?? {};
+        if (carryAdvisor)
+          parts.advisor = inactive
+            ? { ...kept.advisor, advisorStatus: inactive.status }
+            : (kept.advisor ?? {});
         if (carryCloudLedger) parts.cloudledger = kept.cloudledger ?? {};
+        // CX-R4-04: the savings columns hold the current estimate of the sources that observed
+        // the item. An estimate of a source that did not is kept in its part as `lastSavings`
+        // (amount, currency, when it was observed): history, never the current estimate, never
+        // added to another estimate.
+        const savedBy = savingsSourceOf(cur);
+        const carried: RecommendationSource[] = [
+          ...(carryAdvisor ? (["advisor"] as const) : []),
+          ...(carryCloudLedger ? (["cloudledger"] as const) : []),
+        ];
+        for (const source of carried)
+          if (savedBy === source && cur.estimated_monthly_savings != null)
+            parts[source] = {
+              ...parts[source],
+              lastSavings: {
+                amount: Number(cur.estimated_monthly_savings),
+                currency: cur.savings_currency,
+                observedAt: cur.last_evaluated_at,
+              },
+            };
         provenance = {
           rule_id: ruleId,
           sources: [
@@ -2785,10 +2823,14 @@ class SyncRun {
               ...(carryCloudLedger ? ["cloudledger"] : []),
             ]),
           ].sort(),
-          external_id: d.externalId ?? (carryAdvisor ? cur.external_id : null),
+          external_id:
+            d.externalId ??
+            (carryAdvisor ? (cur.external_id ?? inactive?.externalId ?? null) : null),
           evidence: composeEvidence(parts, ruleId, {
-            savingsSource: d.evidence.savingsSource,
-            [NOT_RETURNED_KEY]: carryAdvisor ? advisorMark(cur) : undefined,
+            savingsSource:
+              d.evidence.savingsSource ??
+              (d.estimatedMonthlySavings != null ? d.sources[0] : undefined),
+            [NOT_RETURNED_KEY]: carryAdvisor && !inactive ? advisorMark(cur) : undefined,
           }) as JsonValue,
         };
       }
@@ -2854,10 +2896,25 @@ class SyncRun {
     for (const [key, { status }] of advisorInactiveKeys) {
       const cur = byKey.get(key);
       if (!cur || mergedKeys.has(key)) continue;
-      if (!["open", "acknowledged", "in_progress"].includes(cur.status)) continue;
+      // CX-R4-05: Advisor's reported state is recorded whatever the item's status; a status the
+      // user or an earlier run set is not changed by it.
+      const observed = hasSource(cur, "advisor")
+        ? (withAdvisorStatus(cur, status) as JsonValue)
+        : cur.evidence;
+      if (!["open", "acknowledged", "in_progress"].includes(cur.status)) {
+        if (JSON.stringify(observed) !== JSON.stringify(cur.evidence))
+          upserts.push({ ...cur, evidence: observed });
+        continue;
+      }
       const to = status === "Completed" ? "completed" : "dismissed";
       providerClosed.add(cur.id);
-      upserts.push({ ...cur, status: to, provider_status: status, last_evaluated_at: nowIso });
+      upserts.push({
+        ...cur,
+        status: to,
+        provider_status: status,
+        evidence: observed,
+        last_evaluated_at: nowIso,
+      });
       history.push({
         ...this.scope,
         recommendation_id: cur.id,
@@ -2868,10 +2925,10 @@ class SyncRun {
       });
     }
     // Items carrying Advisor's observation that no source raised in this run.
+    // CX-R4-05: for every status; an observation never changes the item's status.
     for (const cur of existing) {
       if (providerClosed.has(cur.id) || mergedKeys.has(cur.dedupe_key)) continue;
-      if (!["open", "acknowledged", "in_progress"].includes(cur.status)) continue;
-      if (!hasSource(cur, "advisor")) continue;
+      if (advisorSeen.has(cur.dedupe_key) || !hasSource(cur, "advisor")) continue;
       // F-12 (CX-VREM2-02, CBD-22): Advisor no longer returning a recommendation is not
       // evidence that it was resolved (Resource Graph omits what the caller may not read, and a
       // visible resource does not prove the Advisor read was authorization-complete). It stays

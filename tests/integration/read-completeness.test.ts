@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ArmResource } from "@/lib/cloud/normalization/azure";
-import { AzureApiError, IncompleteResultError } from "@/lib/cloud/providers/azure/transport";
+import {
+  AzureApiError,
+  AzureThrottledError,
+  IncompleteResultError,
+} from "@/lib/cloud/providers/azure/transport";
 import { addDays } from "@/lib/domain/dates";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { runSyncJob } from "@/lib/sync/engine";
@@ -606,7 +610,7 @@ describe("B2-W1: provider read completeness", () => {
       tags: {},
       properties: { diskState: state, diskSizeGB: 32 },
     });
-    const diskAdvice = (d: ArmResource, n: string, status?: string) => ({
+    const diskAdvice = (d: ArmResource, n: string, status?: string, savings?: string) => ({
       id: `${d.id}/providers/Microsoft.Advisor/recommendations/${n}`,
       properties: {
         category: "Cost",
@@ -615,6 +619,9 @@ describe("B2-W1: provider read completeness", () => {
         shortDescription: { problem: "Delete unattached disks", solution: "Delete the disk" },
         resourceMetadata: { resourceId: d.id },
         ...(status ? { recommendationStatus: status } : {}),
+        ...(savings
+          ? { extendedProperties: { savingsAmount: savings, savingsCurrency: "EUR" } }
+          : {}),
       },
     });
     type Conn = Awaited<ReturnType<typeof connection>>;
@@ -842,6 +849,167 @@ describe("B2-W1: provider read completeness", () => {
           provider_status: "Completed",
         });
       });
+
+      // CX-R4-02: Advisor's reported state is its own observation.
+      it("Advisor reporting it closed while CloudLedger still raises it keeps Advisor's identity and evidence, with the state", async () => {
+        const { c, item } = await merged();
+        for (const status of ["Postponed", "Completed"]) {
+          c.reader.advisor = [diskAdvice(disk("d1"), "kd", status)];
+          await c.sync();
+          const [after] = await recs(c);
+          expect(after).toMatchObject({
+            id: item.id,
+            status: "open",
+            provider_status: null,
+            rule_id: "cost.unattached_disk",
+            sources: ["advisor", "cloudledger"],
+            external_id: item.external_id,
+          });
+          expect(after!.evidence).toMatchObject({
+            diskState: "Unattached",
+            "advisor.impact": "Medium",
+            "advisor.advisorStatus": status,
+          });
+          expect(after!.evidence).not.toHaveProperty("notReturnedSince");
+        }
+        // Advisor active again: its current observation replaces the reported state.
+        c.reader.advisor = [diskAdvice(disk("d1"), "kd")];
+        await c.sync();
+        expect((await recs(c))[0]!.evidence).toMatchObject({
+          "advisor.advisorStatus": "not reported",
+        });
+        expect((await historyOf(c, item.id)).map((h) => h.event_type)).toEqual(["detected"]);
+      });
+
+      // CX-R4-04: an estimate is the observing source's; another's is kept as its history.
+      it("a source that did not observe the item keeps its savings as history; the current estimate is never another source's", async () => {
+        const c = await connection();
+        c.reader.graph = [vm("a"), disk("d1")];
+        c.reader.advisor = [diskAdvice(disk("d1"), "kd", undefined, "40")];
+        await c.sync();
+        const [first] = await recs(c);
+        expect(first).toMatchObject({
+          sources: ["advisor", "cloudledger"],
+          estimated_monthly_savings: 40,
+          savings_currency: "EUR",
+        });
+        expect(first!.evidence).toMatchObject({ savingsSource: "advisor" });
+
+        // Advisor omits it; CloudLedger (no attributed cost: no estimate) still raises it.
+        c.reader.advisor = [];
+        await c.sync();
+        const [during] = await recs(c);
+        expect(during).toMatchObject({ estimated_monthly_savings: null, savings_currency: null });
+        expect((during!.evidence as Record<string, unknown>)["advisor.lastSavings"]).toEqual({
+          amount: 40,
+          currency: "EUR",
+          observedAt: first!.last_evaluated_at,
+        });
+        // Kept unchanged across further runs, still history.
+        await c.sync();
+        expect((await recs(c))[0]!.evidence).toMatchObject({
+          "advisor.lastSavings": {
+            amount: 40,
+            currency: "EUR",
+            observedAt: first!.last_evaluated_at,
+          },
+        });
+
+        // Advisor observes it again with a changed estimate: that is current, the history goes.
+        c.reader.advisor = [diskAdvice(disk("d1"), "kd", undefined, "45")];
+        await c.sync();
+        const [back] = await recs(c);
+        expect(back).toMatchObject({ estimated_monthly_savings: 45, savings_currency: "EUR" });
+        expect(back!.evidence).not.toHaveProperty("advisor.lastSavings");
+        expect(back!.evidence).toMatchObject({ savingsSource: "advisor" });
+      });
+    });
+
+    // CX-R4-05: Advisor's observations are recorded whatever the user decided.
+    describe("observation history of items the user closed (CX-R4-05)", () => {
+      const k1 = async (c: Conn) =>
+        (
+          await c.db
+            .from("recommendations")
+            .select("*")
+            .eq("client_id", c.clientId)
+            .contains("sources", ["advisor"])
+        ).data!;
+
+      it("a dismissed item is marked when Advisor omits it, never reopened, and records Advisor's states", async () => {
+        const c = await connection();
+        c.reader.graph = [vm("a")];
+        c.reader.advisor = [advice(vm("a"), "k1")];
+        await c.sync();
+        const [item] = await k1(c);
+        await c.db
+          .from("recommendations")
+          .update({ status: "dismissed", assigned_to: ownerId })
+          .eq("id", item!.id);
+        const historyBefore = await historyOf(c, item!.id);
+
+        c.reader.advisor = [];
+        await c.sync();
+        const [omitted] = await k1(c);
+        expect(omitted).toMatchObject({ status: "dismissed", assigned_to: ownerId });
+        expect(omitted!.evidence).toHaveProperty("notReturnedSince");
+
+        const closed = advice(vm("a"), "k1");
+        c.reader.advisor = [
+          { ...closed, properties: { ...closed.properties, recommendationStatus: "Completed" } },
+        ];
+        await c.sync();
+        const [reported] = await k1(c);
+        expect(reported).toMatchObject({ status: "dismissed", provider_status: null });
+        expect(reported!.evidence).toMatchObject({ advisorStatus: "Completed" });
+        expect(reported!.evidence).not.toHaveProperty("notReturnedSince");
+
+        c.reader.advisor = [advice(vm("a"), "k1")];
+        await c.sync();
+        const [back] = await k1(c);
+        expect(back).toMatchObject({ status: "dismissed", assigned_to: ownerId });
+        expect(back!.evidence).not.toHaveProperty("notReturnedSince");
+        expect(await historyOf(c, item!.id)).toEqual(historyBefore);
+      });
+    });
+  });
+
+  // CX-R4-01: Azure's delay outlives the run; the next runs respect it.
+  describe("provider-requested delay in security evidence (CX-R4-01)", () => {
+    it("records the wait, skips security until it passes, then reads it", async () => {
+      const c = await connection();
+      c.reader.graph = [vm("a")];
+      c.reader.config.set(vm("a").id.toLowerCase(), new AzureThrottledError(429, 600_000));
+      const before = Date.now();
+      const first = await c.sync();
+      expect(first.capabilityResults.security?.status).toBe("partial");
+      const wait = (await c.capabilities()).security as { waitUntil?: string };
+      expect(Date.parse(wait.waitUntil!)).toBeGreaterThanOrEqual(before + 600_000);
+      expect(first.followUp).toMatchObject({ retryAfterMs: 600_000 });
+      expect(first.followUp?.capabilities).toContain("security");
+
+      // Before the wait expires: not read, even by a security job.
+      c.reader.config.delete(vm("a").id.toLowerCase());
+      const calls = c.reader.configCalls.length;
+      const early = await c.sync("security");
+      expect(early.capabilityResults.security?.status).toBe("skipped");
+      expect(c.reader.configCalls).toHaveLength(calls);
+
+      // After it: read again, and the wait is gone.
+      const caps = (await c.capabilities()) as Record<string, Record<string, unknown>>;
+      await c.db
+        .from("cloud_connections")
+        .update({
+          capabilities: {
+            ...caps,
+            security: { ...caps.security, waitUntil: new Date(Date.now() - 1000).toISOString() },
+          },
+        })
+        .eq("id", c.connectionId);
+      const later = await c.sync("security");
+      expect(later.capabilityResults.security?.status).toBe("succeeded");
+      expect(c.reader.configCalls.length).toBeGreaterThan(calls);
+      expect((await c.capabilities()).security).not.toHaveProperty("waitUntil");
     });
   });
 

@@ -350,6 +350,48 @@ describe("request budget against HTTP requests (CX-R3-01)", () => {
     expect(out.reads).toBe(3);
   });
 
+  // CX-R4-01: provider-requested delays reach the stage result, so the sync records them.
+  it("a delay beyond the run stops further requests and is reported with the longest wait", async () => {
+    const vms = Array.from({ length: 10 }, (_, i) => vmResource(i));
+    const { reader: r, sent } = live((url) =>
+      isGraph(url)
+        ? json({ data: [] })
+        : json({ error: { code: "TooManyRequests" } }, 429, {
+            "retry-after": url.pathname.endsWith("vm1") ? "900" : "600",
+          }),
+    );
+    const out = await collectSecurityEvidence(vms, r, [SUB]);
+    // The backup query and the first four VM reads (started together); nothing after them.
+    expect(sent).toHaveLength(5);
+    expect(out.transient).toEqual({ retryAfterMs: 900_000 });
+    const reasons = vms.map(
+      (_, i) => (network(out, i).unavailable as Record<string, string>).network,
+    );
+    expect(reasons.slice(0, 4).every((x) => /HTTP 429/.test(x))).toBe(true);
+    expect(
+      reasons.slice(4).every((x) => /Azure asked CloudLedger to wait before reading again/.test(x)),
+    ).toBe(true);
+    expect(vms.every((_, i) => network(out, i).network === undefined)).toBe(true);
+  });
+
+  it("a temporary failure without a delay is reported transient, with no wait", async () => {
+    const { reader: r } = live((url) =>
+      isGraph(url) ? json({ data: [] }) : json({ error: { code: "ServerBusy" } }, 503),
+    );
+    const out = await collectSecurityEvidence([vmResource(1)], r, [SUB]);
+    expect(out.transient).toEqual({ retryAfterMs: null });
+  });
+
+  it("a budget refusal or a permission error is not transient", async () => {
+    const { reader: r } = live((url) =>
+      isGraph(url) ? json({ data: [] }) : json({ error: { code: "AuthorizationFailed" } }, 403),
+    );
+    expect((await collectSecurityEvidence([vmResource(1)], r, [SUB])).transient).toBeUndefined();
+    expect(
+      (await collectSecurityEvidence([vmResource(1)], r, [SUB], { max: 1 })).transient,
+    ).toBeUndefined();
+  });
+
   it("the backup query is charged and read before the per-resource reads", async () => {
     const { reader: r, sent } = live((url) =>
       isGraph(url)

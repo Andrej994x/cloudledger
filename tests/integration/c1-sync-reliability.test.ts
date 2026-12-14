@@ -382,6 +382,53 @@ describe("C1: Azure synchronization reliability", () => {
     });
     // CX-R3-02: a client-wide count over the resources proves nothing while the inventory that
     // lists them is incomplete.
+    // CX-R4-03: a count over part of the workloads is not a current client-wide result.
+    it("'without monitoring data' keeps its last complete count and time through partial and failed inventories", async () => {
+      const c = await connection();
+      c.reader.graph = [vm("vm-a"), vm("vm-b")];
+      await c.sync();
+      const rec = async () =>
+        (
+          await db
+            .from("recommendations")
+            .select("id, status, evidence, title, last_evaluated_at")
+            .eq("client_id", c.clientId)
+            .eq("rule_id", "operational.no_monitoring_data")
+        ).data!;
+      const [complete] = await rec();
+      expect(complete!.evidence).toMatchObject({ count: 2 });
+      // Partial: vm-b omitted, vm-a still without data. Not refreshed to "1 workload".
+      c.reader.graph = [vm("vm-a")];
+      c.reader.graphReason = "page_limit";
+      await c.sync();
+      expect(await rec()).toEqual([complete]);
+      // Failed inventory: unchanged as well.
+      c.reader.graphReason = null;
+      c.reader.graphError = new AzureApiError(503, "ServerBusy");
+      await c.sync();
+      expect(await rec()).toEqual([complete]);
+      // Complete again: evaluated and refreshed.
+      c.reader.graphError = null;
+      c.reader.graph = [vm("vm-a"), vm("vm-b"), vm("vm-c")];
+      await c.sync();
+      const [after] = await rec();
+      expect(after!.id).toBe(complete!.id);
+      expect(after!.evidence).toMatchObject({ count: 3 });
+    });
+
+    it("a partial inventory creates no 'without monitoring data' item from part of the workloads", async () => {
+      const c = await connection();
+      c.reader.graph = [vm("vm-a")];
+      c.reader.graphReason = "page_limit";
+      await c.sync();
+      const { count } = await db
+        .from("recommendations")
+        .select("id", { count: "exact", head: true })
+        .eq("client_id", c.clientId)
+        .eq("rule_id", "operational.no_monitoring_data");
+      expect(count).toBe(0);
+    });
+
     it("'without monitoring data' is not retired while the inventory is incomplete", async () => {
       const c = await connection();
       c.reader.graph = [vm("vm-a"), vm("vm-b")];
