@@ -298,6 +298,24 @@ describe("V1 recommendations: Advisor records, exact savings, provider state", (
       expect(rows[0]!.external_id).toMatch(/\/ok$/);
     });
 
+    it("a read with an id that was not stored marks nothing not returned (CX-V1T4-01, I-7)", async () => {
+      const c = await connection();
+      c.reader.advisor = [advice(vm("a"), "previous")];
+      await c.sync();
+      c.reader.advisor = [advice(vm("a"), "y".repeat(2001))];
+      const partial = await c.sync();
+      expect(partial.capabilityResults.advisor?.status).toBe("partial");
+      let [previous] = await c.recs();
+      expect(previous!.evidence).not.toHaveProperty("notReturnedSince");
+      expect(previous!.is_current).toBe(true);
+      // A later complete read without it still records the absence.
+      c.reader.advisor = [];
+      await c.sync();
+      [previous] = await c.recs();
+      expect(previous!.evidence).toHaveProperty("notReturnedSince");
+      expect(previous!.is_current).toBe(false);
+    });
+
     it("the SQL and TypeScript keys agree at 291–301 characters and with mixed case", async () => {
       const sql = rawDb();
       try {

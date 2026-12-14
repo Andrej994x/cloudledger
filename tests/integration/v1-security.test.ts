@@ -298,6 +298,25 @@ describe("V1 security: Defender provider state, Secure Score, fence and isolatio
       expect(rows[0]!.external_id).toMatch(/\/ok$/);
     });
 
+    it("a read with an id that was not stored marks nothing not returned (CX-V1T4-01, I-7)", async () => {
+      const c = await connection();
+      c.reader.graph = [vm("a")];
+      c.reader.defender = [assessment(vm("a"), "previous")];
+      await c.sync();
+      c.reader.defender = [assessment(vm("a"), "x".repeat(1001))];
+      const partial = await c.sync();
+      expect(partial.capabilityResults.defender?.status).toBe("partial");
+      let [previous] = await c.findings();
+      expect(previous!.evidence).not.toHaveProperty("notReturnedSince");
+      expect(previous!.is_current).toBe(true);
+      // A later complete read without it still records the absence.
+      c.reader.defender = [];
+      await c.sync();
+      [previous] = await c.findings();
+      expect(previous!.evidence).toHaveProperty("notReturnedSince");
+      expect(previous!.is_current).toBe(false);
+    });
+
     it("never touches an archived CloudLedger check and lets Defender reuse no archived key", async () => {
       const c = await connection();
       c.reader.graph = [vm("a")];

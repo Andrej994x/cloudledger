@@ -1638,6 +1638,8 @@ class SyncRun {
     let overLong = 0;
     for (const sig of graph.rows) {
       const identity = sig.externalId.toLowerCase();
+      // Not stored, so this read is not complete for absence: no record is marked not returned
+      // in this run (I-7, CX-V1T4-01).
       if (tooLong(identity, MAX_DEFENDER_IDENTITY)) {
         overLong++;
         continue;
@@ -1739,7 +1741,7 @@ class SyncRun {
             evidence: { ...asRecord(f.evidence), resourceDeletedAt: nowIso } as JsonValue,
           });
         }
-      } else if (graph.complete && !notReturnedSince(f.evidence)) {
+      } else if (graph.complete && overLong === 0 && !notReturnedSince(f.evidence)) {
         notReturned++;
         put({ ...writable(f), evidence: withNotReturned(f.evidence, nowIso) as JsonValue });
       }
@@ -2541,6 +2543,7 @@ class SyncRun {
         unverified++;
         continue;
       }
+      // Not stored, so this read is not complete for absence (I-7, CX-V1T4-01).
       if (tooLong(identity, MAX_ADVISOR_IDENTITY)) {
         overLong++;
         continue;
@@ -2621,7 +2624,7 @@ class SyncRun {
             ...writableRecommendation(x),
             evidence: { ...asRecord(x.evidence), resourceDeletedAt: nowIso } as JsonValue,
           });
-      } else if (graph.complete && !notReturnedSince(x.evidence)) {
+      } else if (graph.complete && overLong === 0 && !notReturnedSince(x.evidence)) {
         notReturned++;
         put({
           ...writableRecommendation(x),
