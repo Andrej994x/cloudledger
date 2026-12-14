@@ -187,6 +187,44 @@ describe("V1 security: Defender provider state, Secure Score, fence and isolatio
       expect(f!.provider_status).toBe("Healthy");
     });
 
+    it("keeps distinct long assessment ids apart, and matches a row stored under the old truncated key (CX-V1-05)", async () => {
+      const c = await connection();
+      c.reader.graph = [vm("a")];
+      // Two ids whose first 300 characters are the same.
+      const n1 = `${"x".repeat(300)}a`;
+      const n2 = `${"x".repeat(300)}b`;
+      c.reader.defender = [assessment(vm("a"), n1), assessment(vm("a"), n2)];
+      await c.sync();
+      let rows = await c.findings();
+      expect(rows).toHaveLength(2);
+      expect(new Set(rows.map((f) => f.dedupe_key)).size).toBe(2);
+      for (const f of rows) {
+        expect(f.dedupe_key).toMatch(/^defender:sha256:[0-9a-f]{64}$/);
+        expect(f.is_current).toBe(true);
+      }
+      // A row stored before CX-V1-05 carries the truncated key; it is matched by its id.
+      const legacy = rows.find((f) => f.external_id!.endsWith(n1))!;
+      const truncated = `defender:${legacy.external_id!.toLowerCase()}`.slice(0, 300);
+      const set = await db
+        .from("security_findings")
+        .update({ dedupe_key: truncated })
+        .eq("id", legacy.id);
+      expect(set.error).toBeNull();
+      await c.sync();
+      rows = await c.findings();
+      expect(rows).toHaveLength(2);
+      // Microsoft now reports n1 Healthy and n2 still Unhealthy: each row gets its own state.
+      c.reader.defender = [assessment(vm("a"), n2)];
+      c.reader.defenderClosed = [closedAssessment(vm("a"), n1)];
+      await c.sync();
+      rows = await c.findings();
+      expect(rows).toHaveLength(2);
+      const byName = (n: string) => rows.find((f) => f.external_id!.endsWith(n))!;
+      expect(byName(n1)).toMatchObject({ id: legacy.id, provider_status: "Healthy" });
+      expect(byName(n1).dedupe_key).toBe(truncated);
+      expect(byName(n2).provider_status).toBe("Unhealthy");
+    });
+
     it("never touches an archived CloudLedger check and lets Defender reuse no archived key", async () => {
       const c = await connection();
       c.reader.graph = [vm("a")];

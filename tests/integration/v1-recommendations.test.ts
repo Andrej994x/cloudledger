@@ -139,6 +139,27 @@ describe("V1 recommendations: Advisor records, exact savings, provider state", (
       expect(exact.data!.savings).toBe(big);
     });
 
+    it("keeps a stored value exact when a later read marks the record not returned (CX-V1-01)", async () => {
+      const c = await connection();
+      const big = "98765432109876543210.0000000001";
+      c.reader.advisor = [
+        advice(vm("a"), "keep"),
+        withExt(advice(vm("a"), "gone"), {
+          savingsAmount: big,
+          annualSavingsAmount: "0.10000000000000000001",
+          savingsCurrency: "EUR",
+        }),
+      ];
+      await c.sync();
+      // A complete read without "gone" writes the not-returned marker on the stored row.
+      c.reader.advisor = [advice(vm("a"), "keep")];
+      await c.sync();
+      const gone = (await c.recs()).find((r) => r.external_id?.endsWith("/gone"))!;
+      expect(gone.evidence).toHaveProperty("notReturnedSince");
+      expect(gone.savings_text).toBe(big);
+      expect(gone.annual_text).toBe("0.10000000000000000001");
+    });
+
     it("keeps an unusable amount as evidence with its reason and counts it", async () => {
       const c = await connection();
       c.reader.advisor = [

@@ -152,7 +152,11 @@ stateDiagram-v2
   `Retry-After` records `waitUntil` on the capability. Until then **no job reads that
   capability**, a manual one included: it is reported as `skipped` ("Not read in this run:
   Azure asked CloudLedger to wait until …"), its last result and data are kept, the job is
-  `partial`, and a follow-up is planned for the end of the wait.
+  `partial`, and a follow-up is planned for the end of the wait. Within a run, once a metrics
+  request is answered with such a wait, **no further metrics request is sent in that run**: the
+  resources not yet read keep their earlier status and stay first in the rotation, and the
+  result says how many were not read (CX-V1-04). A temporary failure without a wait does not
+  stop the run.
 - **Throttling within a request (F-151).** The transport reads `Retry-After` (seconds or
   HTTP date) and the Cost Management headers
   `x-ms-ratelimit-microsoft.costmanagement-{qpu,entity,tenant}-retry-after` and

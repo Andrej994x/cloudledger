@@ -1,5 +1,6 @@
 "use client";
 
+import { hasHealthData } from "@/lib/domain/health";
 import "@xyflow/react/dist/style.css";
 import {
   Background,
@@ -721,7 +722,7 @@ function SelectionPanel({
       <p className="font-semibold break-words">{r.name}</p>
       <p className="text-xs text-muted-foreground">{typeLabel(r.providerType, r.kind)}</p>
       <div className="mt-2 flex flex-wrap gap-1.5">
-        <HealthBadge state={r.healthState} />
+        <HealthBadge state={r.healthState} noData={!hasHealthData(r)} />
         {r.region && <Badge variant="outline">{r.region}</Badge>}
       </div>
       <p className="mt-2 text-xs text-muted-foreground">Resource group {r.resourceGroup ?? "—"}</p>

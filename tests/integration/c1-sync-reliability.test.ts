@@ -753,18 +753,44 @@ describe("C1: Azure synchronization reliability", () => {
       }
     });
 
-    it("reports the longest wait among throttled metric resources (CX-C1-05)", async () => {
+    it("reports Azure's wait, not an earlier temporary failure without one (CX-C1-05)", async () => {
       const c = await connection();
       c.reader.graph = [vm("vm-x"), vm("vm-y"), vm("vm-ok")];
-      // The first throttled resource read asks for 20 minutes, the second for 120, whatever
-      // their order: the shorter wait comes first, so "the first failure" would be wrong.
-      let throttled = 0;
+      // The first failing read is temporary without a wait; the second asks for 120 minutes.
+      let failing = 0;
       c.reader.answer = (id, names, opts) =>
         id.toLowerCase().endsWith("vm-ok")
           ? full(id, names, opts)
-          : new AzureThrottledError(429, (throttled++ === 0 ? 20 : 120) * 60_000);
+          : failing++ === 0
+            ? new AzureApiError(503, null)
+            : new AzureThrottledError(429, 120 * 60_000);
       const { outcome } = await c.sync();
       expect(outcome.followUp).toEqual({ capabilities: ["metrics"], retryAfterMs: 120 * 60_000 });
+    });
+
+    it("sends no further metric request in a run once Azure asks to wait (CX-V1-04)", async () => {
+      const c = await connection();
+      c.reader.graph = [vm("vm-a"), vm("vm-b"), vm("vm-c")];
+      c.reader.answer = () => new AzureThrottledError(429, 10 * 60_000);
+      const { outcome } = await c.sync();
+      // One request, to the first resource; the others are not asked.
+      expect(c.reader.queries).toHaveLength(1);
+      expect(outcome.followUp).toEqual({ capabilities: ["metrics"], retryAfterMs: 10 * 60_000 });
+      expect(outcome.capabilityResults.metrics?.message).toMatch(
+        /Azure asked CloudLedger to wait, so 2 resource\(s\) were not read in this run/,
+      );
+      // The unread resources keep no attempt marker, so they come first in the next run.
+      const { count } = await db
+        .from("resources")
+        .select("id", { count: "exact", head: true })
+        .eq("connection_id", c.connectionId)
+        .is("metrics_attempted_at", null);
+      expect(count).toBe(2);
+      // The wait is recorded on the capability, and the next run does not read before it.
+      expect(Date.parse((await c.capabilities()).metrics!.waitUntil!)).toBeGreaterThan(Date.now());
+      c.reader.queries = [];
+      await c.sync();
+      expect(c.reader.queries).toHaveLength(0);
     });
 
     it("no job reads a capability before Azure's wait is over, a manual one included (CX-C1-05)", async () => {

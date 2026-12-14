@@ -4,7 +4,12 @@ import type { SyncJob } from "@/lib/domain/types";
 import { buildActionItems } from "@/lib/domain/action-center";
 import { evaluateBudget } from "@/lib/domain/budgets";
 import { effectivePolicy, summarizeGovernance } from "@/lib/domain/governance";
-import { latestMetricTimes, mapAvailabilityState, summarizeHealth } from "@/lib/domain/health";
+import {
+  healthLabel,
+  latestMetricTimes,
+  mapAvailabilityState,
+  summarizeHealth,
+} from "@/lib/domain/health";
 import {
   budget,
   client,
@@ -83,6 +88,25 @@ describe("health", () => {
       withoutMetrics: 1,
       staleMetrics: 1,
     });
+  });
+
+  it("labels a state with Microsoft's label, and no returned status as no data (CX-V1-02)", () => {
+    const at = "2026-12-03T00:00:00Z";
+    expect(healthLabel(resource({ healthState: "healthy", healthCheckedAt: at }))).toBe(
+      "Available",
+    );
+    expect(healthLabel(resource({ healthState: "warning", healthCheckedAt: at }))).toBe("Degraded");
+    expect(healthLabel(resource({ healthState: "unhealthy", healthCheckedAt: at }))).toBe(
+      "Unavailable",
+    );
+    expect(healthLabel(resource({ healthState: "unknown", healthCheckedAt: at }))).toBe("Unknown");
+    // Never observed: not Microsoft's "Unknown", and never an internal key.
+    expect(healthLabel(resource({ healthState: "unknown", healthCheckedAt: null }))).toBe(
+      "No Resource Health data returned",
+    );
+    expect(healthLabel(resource({ healthState: "healthy", healthCheckedAt: null }))).toBe(
+      "No Resource Health data returned",
+    );
   });
 
   it("counts the Microsoft state of any resource type with Resource Health data", () => {

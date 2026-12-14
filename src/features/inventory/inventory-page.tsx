@@ -35,7 +35,7 @@ import { useHref, useRepository, useWorkspace } from "@/lib/data/workspace-conte
 import { relativeTime } from "@/lib/domain/format";
 import { CATEGORY_LABELS, typeLabel } from "@/lib/domain/resource-types";
 import type { HealthState, Resource, ResourceCategory } from "@/lib/domain/types";
-import { HEALTH_LABELS } from "@/lib/domain/health";
+import { HEALTH_LABELS, hasHealthData, healthLabel } from "@/lib/domain/health";
 
 const PAGE_SIZE = 50;
 
@@ -263,7 +263,9 @@ export function InventoryPage() {
         id: "healthState",
         accessorKey: "healthState",
         header: "Health",
-        cell: ({ row }) => <HealthBadge state={row.original.healthState} />,
+        cell: ({ row }) => (
+          <HealthBadge state={row.original.healthState} noData={!hasHealthData(row.original)} />
+        ),
       },
       {
         id: "lastSeenAt",
@@ -317,7 +319,7 @@ export function InventoryPage() {
                   header: "Project",
                   value: (r) => (r.projectId ? projectName.get(r.projectId) : ""),
                 },
-                { header: "Health", value: (r) => HEALTH_LABELS[r.healthState] },
+                { header: "Health (Azure Resource Health)", value: (r) => healthLabel(r) },
                 { header: "SKU", value: (r) => r.sku },
                 { header: "Last seen", value: (r) => r.lastSeenAt },
                 { header: "Deleted at", value: (r) => r.deletedAt },

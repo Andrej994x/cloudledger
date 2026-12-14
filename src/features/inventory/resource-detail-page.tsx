@@ -1,5 +1,6 @@
 "use client";
 
+import { hasHealthData } from "@/lib/domain/health";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
   AdvisorSavingsCell,
@@ -110,7 +111,7 @@ function ResourceDetail({ resource: r }: { resource: Resource }) {
           </p>
           <h1 className="truncate text-xl font-semibold tracking-tight sm:text-2xl">{r.name}</h1>
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <HealthBadge state={r.healthState} />
+            <HealthBadge state={r.healthState} noData={!hasHealthData(r)} />
             <Badge variant="outline">{CATEGORY_LABELS[r.category]}</Badge>
             {r.status && <Badge variant="muted">{r.status}</Badge>}
             {r.deletedAt && <Badge variant="danger">Deleted {relativeTime(r.deletedAt)}</Badge>}

@@ -178,7 +178,7 @@ export function MonitoringPage() {
                   <ul className="divide-y">
                     {attention.slice(0, 12).map((r) => (
                       <li key={r.id} className="flex items-center gap-3 py-2 text-sm">
-                        <HealthBadge state={r.healthState} />
+                        <HealthBadge state={r.healthState} noData={!hasHealthData(r)} />
                         <Link
                           href={href(`/inventory/${r.id}`)}
                           className="min-w-0 flex-1 truncate font-medium hover:underline"

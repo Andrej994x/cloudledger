@@ -144,8 +144,19 @@ const HEALTH: Record<HealthState, [string, LucideIcon, Variant]> = {
   unknown: ["Unknown", CircleHelp, "muted"],
 };
 
-export function HealthBadge({ state, className }: { state: HealthState; className?: string }) {
-  const [label, icon, variant] = HEALTH[state];
+export function HealthBadge({
+  state,
+  noData = false,
+  className,
+}: {
+  state: HealthState;
+  /** Azure Resource Health returned no status for this resource (not Microsoft's "Unknown"). */
+  noData?: boolean;
+  className?: string;
+}) {
+  const [label, icon, variant] = noData
+    ? (["No data", CircleHelp, "muted"] as const)
+    : HEALTH[state];
   return <StatusBadge icon={icon} label={label} variant={variant} className={className} />;
 }
 

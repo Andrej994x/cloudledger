@@ -270,15 +270,52 @@ export function fenceErrorFromDb(error: { code?: string } | null | undefined) {
  * state can never be saved without its event (N-02). The engine only supplies the note of a
  * transition through `status_note`.
  */
-/** Defender identity key (the lower-cased assessment id), as the migration derived it. */
+/**
+ * Record key of a new Defender finding: `defender:<lower-cased assessment id>` up to 300
+ * characters, otherwise a SHA-256 of the id. A prefix is never used, so two distinct long ids
+ * cannot share a key (CX-V1-05).
+ */
 function defenderKey(externalId: string) {
-  return `defender:${externalId.toLowerCase()}`.slice(0, 300);
+  const lower = externalId.toLowerCase();
+  const key = `defender:${lower}`;
+  return [...key].length <= 300
+    ? key
+    : `defender:sha256:${createHash("sha256").update(lower, "utf8").digest("hex")}`;
+}
+
+/**
+ * The identity a Defender finding is matched by: its full assessment id, lower-cased. Rows
+ * stored before CX-V1-05 may carry a truncated key, so the key is not used for matching.
+ */
+function defenderIdentity(f: { external_id: string | null; dedupe_key: string }) {
+  return f.external_id ? f.external_id.toLowerCase() : f.dedupe_key;
 }
 
 /** A stored row without its generated columns, ready to be written back. */
 function writable<T extends { is_current?: unknown }>(row: T): Omit<T, "is_current"> {
   const { is_current: _generated, ...rest } = row;
   return rest;
+}
+
+/** A stored recommendation with its Advisor savings read as exact text (`numeric::text`). */
+type StoredRecommendation = Tables<"recommendations"> & {
+  savings_text: string | null;
+  annual_savings_text: string | null;
+};
+const STORED_RECOMMENDATION =
+  "*, savings_text:advisor_savings_amount::text, annual_savings_text:advisor_annual_savings_amount::text";
+
+/**
+ * A stored recommendation ready to be written back. The Advisor savings keep their exact stored
+ * text: read as a JSON number they could lose digits on the way back (CX-V1-01, CBD-28a).
+ */
+function writableRecommendation(x: StoredRecommendation) {
+  const { savings_text, annual_savings_text, ...row } = writable(x);
+  return {
+    ...row,
+    advisor_savings_amount: savings_text as unknown as number | null,
+    advisor_annual_savings_amount: annual_savings_text as unknown as number | null,
+  };
 }
 function writableScore(row: Tables<"secure_scores">): TablesInsert<"secure_scores"> {
   return { ...row };
@@ -1580,7 +1617,7 @@ class SyncRun {
           .range(from, to),
       "Loading Defender findings",
     );
-    const byKey = new Map(existing.map((f) => [f.dedupe_key, f]));
+    const byIdentity = new Map(existing.map((f) => [defenderIdentity(f), f]));
     const seen = new Set<string>();
     const upserts = new Map<string, TablesInsert<"security_findings">>();
     // History is written by the table trigger with each change (N-02): "detected" on insert,
@@ -1588,15 +1625,15 @@ class SyncRun {
     const put = (row: TablesInsert<"security_findings">) => upserts.set(row.id!, row);
     let opened = 0;
     for (const sig of graph.rows) {
-      const key = defenderKey(sig.externalId);
-      seen.add(key);
+      const identity = sig.externalId.toLowerCase();
+      seen.add(identity);
       const r = sig.resourceId
         ? resourceByKey.get(this.provider.resourceKey(sig.resourceId))
         : undefined;
       const subExt = this.provider.subscriptionOf(sig.externalId);
       const sub = subExt ? subs.get(subExt) : undefined;
       if (!sub) continue;
-      const cur = byKey.get(key);
+      const cur = byIdentity.get(identity);
       const portal =
         sig.portalUrl && /^https:\/\/portal\.azure\.com\//.test(sig.portalUrl)
           ? sig.portalUrl
@@ -1624,8 +1661,8 @@ class SyncRun {
             ),
           source: "defender",
           external_id: sig.externalId,
-          provider_identity: sig.externalId.toLowerCase(),
-          dedupe_key: key,
+          provider_identity: identity,
+          dedupe_key: defenderKey(sig.externalId),
           evidence: { source: "Microsoft Defender for Cloud" },
           status: "open",
           first_detected_at: nowIso,
@@ -1648,7 +1685,7 @@ class SyncRun {
     const read = new Set(this.subscriptions.map((s) => s.id));
     const unreturned = existing.filter(
       (f) =>
-        !seen.has(f.dedupe_key) &&
+        !seen.has(defenderIdentity(f)) &&
         f.provider_status !== "Healthy" &&
         f.subscription_id != null &&
         read.has(f.subscription_id),
@@ -1660,7 +1697,7 @@ class SyncRun {
         const closed = await this.provider.readClosedSecurityAssessments(
           this.subscriptions.map((s) => s.external_id),
         );
-        for (const c of closed.rows) healthy.add(defenderKey(c.externalId));
+        for (const c of closed.rows) healthy.add(c.externalId.toLowerCase());
         if (closed.reason)
           closedNote = `${partialText("The Defender for Cloud healthy-assessment result", closed.reason)}; assessments it did not return keep their state`;
       } catch (e) {
@@ -1672,7 +1709,7 @@ class SyncRun {
     const deleted = await this.confirmedDeletedIds(unreturned.map((f) => f.resource_id));
     let notReturned = 0;
     for (const f of unreturned) {
-      if (healthy.has(f.dedupe_key)) {
+      if (healthy.has(defenderIdentity(f))) {
         put({
           ...writable(f),
           provider_status: "Healthy",
@@ -2075,7 +2112,9 @@ class SyncRun {
     let outside = 0;
     let duplicates = 0;
     const outcomes: MetricOutcome[] = [];
-    for (const r of candidates) {
+    // Resources left unread because Azure asked the run to wait (CX-V1-04).
+    let notReadAfterWait = 0;
+    for (const [index, r] of candidates.entries()) {
       this.assertLease();
       const specs = this.provider.metricSpecs(r.providerType);
       const rows = new Map<string, TablesInsert<"metric_records">>();
@@ -2185,7 +2224,19 @@ class SyncRun {
         metricErrors: [...metricErrors].map(([metric, code]) => ({ metric, code })),
         rejectedMetrics,
       });
+      // Azure asked to wait: no further metric request in this run. The remaining resources
+      // keep their earlier status and stay in the rotation; the wait is recorded below and
+      // carried into the follow-up (CX-R4-01, CX-V1-04).
+      if (
+        failure instanceof ProviderReadError &&
+        failure.transient &&
+        failure.retryAfterMs !== null
+      ) {
+        notReadAfterWait = candidates.length - index - 1;
+        break;
+      }
     }
+    this.stats.metric_not_read_after_wait = notReadAfterWait;
 
     // Persist each resource's outcome; grouped by identical update. Every attempt moves the
     // resource back in the rotation, deferred ones included (CX-C1-02).
@@ -2275,6 +2326,10 @@ class SyncRun {
       );
     if (duplicates > 0)
       notes.push(`${duplicates} repeated metric point(s) for the same bucket were ignored`);
+    if (notReadAfterWait > 0)
+      notes.push(
+        `Azure asked CloudLedger to wait, so ${notReadAfterWait} resource(s) were not read in this run`,
+      );
     // Points outside the requested complete buckets are counted. They make a metric "rejected"
     // when none of its points was usable; otherwise they are reported in the statistics only.
     this.stats.metric_points_outside_window = outside;
@@ -2443,11 +2498,11 @@ class SyncRun {
         r,
       ]),
     );
-    const existing = await this.selectAll<Tables<"recommendations">>(
+    const existing = await this.selectAll<StoredRecommendation>(
       (from, to) =>
         this.db
           .from("recommendations")
-          .select("*")
+          .select(STORED_RECOMMENDATION)
           .eq("organization_id", this.job.organization_id)
           .eq("client_id", this.job.client_id)
           .is("retired_at", null)
@@ -2527,7 +2582,7 @@ class SyncRun {
         });
       } else {
         put({
-          ...writable(cur),
+          ...writableRecommendation(cur),
           ...returned,
           provider_status_at:
             cur.provider_status === a.status ? (cur.provider_status_at ?? nowIso) : nowIso,
@@ -2545,12 +2600,15 @@ class SyncRun {
       if (x.resource_id != null && deleted.has(x.resource_id)) {
         if (!deletedAt(x.evidence))
           put({
-            ...writable(x),
+            ...writableRecommendation(x),
             evidence: { ...asRecord(x.evidence), resourceDeletedAt: nowIso } as JsonValue,
           });
       } else if (graph.complete && !notReturnedSince(x.evidence)) {
         notReturned++;
-        put({ ...writable(x), evidence: withNotReturned(x.evidence, nowIso) as JsonValue });
+        put({
+          ...writableRecommendation(x),
+          evidence: withNotReturned(x.evidence, nowIso) as JsonValue,
+        });
       }
     }
     for (const part of chunk([...upserts.values()], 200))

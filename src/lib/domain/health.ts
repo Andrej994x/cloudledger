@@ -190,6 +190,12 @@ export function latestMetricTimes(points: readonly MetricPoint[]): Map<string, s
   return out;
 }
 
+/** Label of a resource's availability: Microsoft's label, or that none was returned. */
+export function healthLabel(r: Pick<Resource, "healthState" | "healthCheckedAt">): string {
+  return hasHealthData(r) ? HEALTH_LABELS[r.healthState] : NO_HEALTH_DATA;
+}
+export const NO_HEALTH_DATA = "No Resource Health data returned";
+
 /** Azure Resource Health's own availability labels (stored keys map 1:1). */
 export const HEALTH_LABELS: Record<HealthState, string> = {
   healthy: "Available",

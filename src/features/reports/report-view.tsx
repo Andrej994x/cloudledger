@@ -42,7 +42,7 @@ import {
   titleCase,
 } from "@/lib/domain/format";
 import { summarizeGovernance } from "@/lib/domain/governance";
-import { expectsMetrics, summarizeHealth } from "@/lib/domain/health";
+import { expectsMetrics, healthLabel, summarizeHealth } from "@/lib/domain/health";
 import { CATEGORY_LABELS, typeLabel } from "@/lib/domain/resource-types";
 import {
   type Change,
@@ -60,7 +60,7 @@ import {
   AdvisorSavingsCell,
   advisorSavingsValues,
 } from "@/features/recommendations/advisor-savings";
-import { SAVINGS_PERIOD_LABEL } from "@/lib/domain/advisor";
+import { ADVISOR_SAVINGS_LIMITATIONS, SAVINGS_PERIOD_LABEL } from "@/lib/domain/advisor";
 import { useWorkspace } from "@/lib/data/workspace-context";
 
 /** Rows offered as the CSV download for a report, alongside the printable view. */
@@ -280,7 +280,19 @@ function RecTable({ rows }: { rows: readonly Recommendation[] }) {
       rows={rows}
       empty="No current Azure Advisor recommendations open in your workflow."
       columns={[
-        { header: "Recommendation", cell: (r) => <span className="font-medium">{r.title}</span> },
+        {
+          header: "Recommendation",
+          cell: (r) => (
+            <span>
+              <span className="font-medium">{r.title}</span>
+              {r.externalId && (
+                <span className="block text-xs break-all text-muted-foreground">
+                  Azure Advisor id: {r.externalId}
+                </span>
+              )}
+            </span>
+          ),
+        },
         {
           header: "Category",
           cell: (r) => (r.category ? titleCase(r.category) : "Not provided"),
@@ -317,6 +329,7 @@ const ADVISOR_CSV_COLUMNS: CsvColumn<Recommendation>[] = [
     header: "Savings period",
     value: (r) => (advisorSavingsValues(r).length ? SAVINGS_PERIOD_LABEL : ""),
   },
+  { header: "Savings limitations", value: (r) => r.limitations ?? "" },
   { header: "Solution (Azure Advisor)", value: (r) => r.recommendedAction ?? "Not provided" },
   { header: "Azure Advisor id", value: (r) => r.externalId ?? "" },
 ];
@@ -481,7 +494,7 @@ function useExecutive(p: ReportParams): Built | null {
         </Section>
         <Section
           title="Azure Advisor recommendations by impact"
-          note="Highest Advisor impact first. Savings estimates are shown per recommendation and never added together, as Microsoft advises."
+          note={`Highest Advisor impact first. Each savings estimate is shown on its own, never added together. ${ADVISOR_SAVINGS_LIMITATIONS}`}
         >
           <RecTable rows={topRecs} />
         </Section>
@@ -541,7 +554,7 @@ function useInfrastructure(p: ReportParams): Built | null {
       { header: "SKU", value: (r) => r.sku ?? "" },
       { header: "Environment", value: (r) => envOf(r) ?? "" },
       { header: "Project", value: (r) => projOf(r) ?? "" },
-      { header: "Health", value: (r) => r.healthState },
+      { header: "Health (Azure Resource Health)", value: (r) => healthLabel(r) },
       { header: "Resource ID", value: (r) => r.externalId },
     ]),
     body: (
@@ -814,7 +827,7 @@ function useHealth(p: ReportParams): Built | null {
     csv: csv("resource-health", res.rows, [
       { header: "Resource", value: (r) => r.name },
       { header: "Type", value: (r) => r.providerType },
-      { header: "Health", value: (r) => r.healthState },
+      { header: "Health (Azure Resource Health)", value: (r) => healthLabel(r) },
       { header: "Latest metric", value: (r) => latest.get(r.id) ?? "" },
     ]),
     body: (
@@ -990,7 +1003,7 @@ function useOptimization(p: ReportParams): Built | null {
             ]}
           />
         </Section>
-        <Section title="Azure Advisor recommendations">
+        <Section title="Azure Advisor recommendations" note={ADVISOR_SAVINGS_LIMITATIONS}>
           <RecTable rows={rows} />
         </Section>
       </>

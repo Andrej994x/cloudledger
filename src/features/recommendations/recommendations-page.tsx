@@ -263,6 +263,7 @@ export function RecommendationsPage() {
                 header: "Savings period",
                 value: (x) => (advisorSavingsValues(x).length ? SAVINGS_PERIOD_LABEL : ""),
               },
+              { header: "Savings limitations", value: (x) => x.limitations ?? "" },
               {
                 header: "Recommended action (Azure Advisor)",
                 value: (x) => x.recommendedAction ?? "Not provided",
