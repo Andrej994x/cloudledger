@@ -110,18 +110,18 @@ describe("N-01: one Azure estate under two clients of one organization", () => {
     const b = await client(`Client B ${randomUUID().slice(0, 6)}`);
 
     const first = await sync(a);
-    for (const stage of ["security", "defender", "advisor", "resource_health"] as const)
+    for (const stage of ["secure_score", "defender", "advisor", "resource_health"] as const)
       expect(first.capabilityResults[stage]?.status, `A ${stage}`).toBe("succeeded");
     const aFindings = await rows("security_findings", a.clientId);
     const aRecs = await rows("recommendations", a.clientId);
     const aEvents = await rows("health_events", a.clientId);
-    expect(aFindings.length).toBeGreaterThanOrEqual(2); // CloudLedger rule + Defender
+    expect(aFindings.length).toBeGreaterThanOrEqual(1); // Defender
     expect(aRecs.length).toBeGreaterThanOrEqual(1);
     expect(aEvents).toHaveLength(1);
 
     // Previously: 23505 in security/defender/advisor, and A's health event moved to B.
     const second = await sync(b);
-    for (const stage of ["security", "defender", "advisor", "resource_health"] as const)
+    for (const stage of ["secure_score", "defender", "advisor", "resource_health"] as const)
       expect(second.capabilityResults[stage]?.status, `B ${stage}`).toBe("succeeded");
     expect((await rows("security_findings", b.clientId)).length).toBe(aFindings.length);
     expect((await rows("recommendations", b.clientId)).length).toBe(aRecs.length);
@@ -134,7 +134,7 @@ describe("N-01: one Azure estate under two clients of one organization", () => {
 
     // A re-sync of A observes its own rows instead of creating or failing.
     const again = await sync(a);
-    expect(again.capabilityResults.security?.status).toBe("succeeded");
+    expect(again.capabilityResults.defender?.status).toBe("succeeded");
     expect((await rows("security_findings", a.clientId)).map((f) => f.id).sort()).toEqual(
       aFindings.map((f) => f.id).sort(),
     );

@@ -123,7 +123,19 @@ describe("LiveRepository ↔ DemoRepository parity", () => {
   });
 
   it("findings, recommendations, changes and health events match", async () => {
-    expect((await live.listFindings({})).length).toBe((await demo.listFindings({})).length);
+    for (const view of [
+      "current",
+      "closed_in_microsoft",
+      "not_returned",
+      "archived",
+      "all",
+    ] as const)
+      expect((await live.listFindings({ view })).length, view).toBe(
+        (await demo.listFindings({ view })).length,
+      );
+    expect((await live.listSecureScores(null)).length).toBe(
+      (await demo.listSecureScores(null)).length,
+    );
     expect((await live.listRecommendations({})).length).toBe(
       (await demo.listRecommendations({})).length,
     );

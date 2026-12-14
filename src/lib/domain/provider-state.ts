@@ -1,0 +1,24 @@
+import type { RecordView } from "./types";
+
+/**
+ * Which list a finding or recommendation belongs to (`docs/PRODUCT_CONTRACT.md` §3), from the
+ * stored provider state only. The customer's workflow status never decides it.
+ */
+export function recordView(r: {
+  retiredAt: string | null;
+  providerStatus: string | null;
+  isCurrent: boolean;
+}): Exclude<RecordView, "all"> {
+  if (r.retiredAt) return "archived";
+  if (r.isCurrent) return "current";
+  if (r.providerStatus === "Healthy") return "closed_in_microsoft";
+  return "not_returned";
+}
+
+export const RECORD_VIEW_LABEL: Record<RecordView, string> = {
+  current: "Current in Microsoft",
+  closed_in_microsoft: "Closed in Microsoft",
+  not_returned: "Not returned by Microsoft",
+  archived: "Archived",
+  all: "All records",
+};

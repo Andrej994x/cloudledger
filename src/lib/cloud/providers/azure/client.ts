@@ -28,16 +28,6 @@ export const API_VERSIONS = {
   activityLog: "2015-04-01",
   metrics: "2023-10-01",
   resources: "2021-04-01",
-  /** SQL firewall rules and server auditing (verified 2026-12-07). */
-  sql: "2023-08-01",
-  /** App Service site configuration (`…/config/web`). */
-  web: "2023-12-01",
-  /** Diagnostic settings (the version Microsoft's REST reference documents). */
-  diagnosticSettings: "2021-05-01-preview",
-  /** Virtual Machines – Get: `networkProfile.networkInterfaces` (verified 2026-12-13, CX-R2-01). */
-  compute: "2026-04-01",
-  /** Network Interfaces – Get: `ipConfigurations[].properties.publicIPAddress` (verified 2026-12-13). */
-  network: "2026-03-01",
 } as const;
 
 /** A provider listing with explicit completeness (F-12, F-150, F-256). */
@@ -92,12 +82,6 @@ export interface AzureReader {
     apiVersion: string,
     opts?: RequestOptions,
   ): Promise<T>;
-  /** Every item of an ARM list (all `nextLink` pages); throws unless complete. */
-  armList<T = Record<string, unknown>>(
-    path: string,
-    apiVersion: string,
-    opts?: RequestOptions,
-  ): Promise<T[]>;
   readonly requestCount: number;
 }
 
@@ -122,11 +106,16 @@ export const RG_QUERIES = {
 | extend code = tostring(properties.status.code)
 | where code =~ 'Healthy'
 | project id, code`,
-  /** Azure VM backup items (Azure Backup: "Query your backups using Azure Resource Graph"). */
-  backupItems: `recoveryservicesresources
-| where type =~ 'microsoft.recoveryservices/vaults/backupfabrics/protectioncontainers/protecteditems'
-| where tostring(properties.backupManagementType) =~ 'AzureIaasVM'
-| project id, sourceResourceId = tolower(tostring(properties.sourceResourceId)), state = tostring(properties.currentProtectionState)`,
+  /**
+   * Microsoft Secure Score items and their controls (P-19). Secure Scores – List and Secure
+   * Score Controls – List (REST 2020-01-01) document `score.current`, `score.max`,
+   * `score.percentage`, `weight`, `displayName` and, for controls, the healthy, unhealthy and
+   * not-applicable resource counts; the same `properties` are expected in Resource Graph
+   * (NOT VERIFIED live). Values are taken as returned.
+   */
+  secureScores: `securityresources
+| where type in~ ('microsoft.security/securescores', 'microsoft.security/securescores/securescorecontrols')
+| project id, type, name, subscriptionId, properties`,
   /**
    * Azure Service Health events of the queried subscriptions (F-14). Microsoft's Resource
    * Graph samples query ServiceHealthResources with type Microsoft.ResourceHealth/events and
@@ -379,18 +368,6 @@ export class AzureReadClient implements AzureReader {
       undefined,
       opts,
     );
-  }
-
-  async armList<T = Record<string, unknown>>(
-    path: string,
-    apiVersion: string,
-    opts: RequestOptions = {},
-  ): Promise<T[]> {
-    const out: T[] = [];
-    const url = ArmTransport.url(path, { "api-version": apiVersion });
-    for await (const page of this.http.pages<T>(url, "configuration list", undefined, opts))
-      out.push(...page);
-    return out;
   }
 
   async resourceGroupResourceIds(

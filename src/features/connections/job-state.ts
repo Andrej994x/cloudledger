@@ -10,7 +10,6 @@ export function syncStateOf(
       connectionId,
       active: [],
       lastFinished: null,
-      lastPosture: null,
       capabilities: {},
     }
   );

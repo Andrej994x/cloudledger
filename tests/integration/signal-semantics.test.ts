@@ -244,7 +244,8 @@ describe("B2-W4/W5: provider signal semantics", () => {
       .eq("client_id", c.clientId)
       .neq("source", "cloudledger")
       .single();
-    // F-12 (CBD-22): resolved on Defender's own Healthy status, not on absence.
+    // F-12 (CBD-22): closed in Microsoft on Defender's own Healthy status, not on absence; the
+    // workflow is never changed by synchronization (V1 product contract, OD-C03-18).
     c.reader.defender = [];
     c.reader.defenderClosed = [closedAssessment(vm("a"), "d1")];
     await c.sync();
@@ -258,9 +259,15 @@ describe("B2-W4/W5: provider signal semantics", () => {
       .order("created_at");
     expect(events!.map((e) => [e.event_type, e.to_status, e.note])).toEqual([
       ["detected", "open", null],
-      ["auto_resolved", "resolved", "Defender for Cloud reports this assessment as healthy."],
-      ["reopened", "open", null],
+      ["provider_state", null, "Microsoft Defender for Cloud: Unhealthy → Healthy."],
+      ["provider_state", null, "Microsoft Defender for Cloud: Healthy → Unhealthy."],
     ]);
+    const { data: after } = await db
+      .from("security_findings")
+      .select("status, provider_status")
+      .eq("id", f!.id)
+      .single();
+    expect(after).toEqual({ status: "open", provider_status: "Unhealthy" });
   });
 
   it("rolls a recommendation back with its failed history event, and records it once on retry (F-508)", async () => {

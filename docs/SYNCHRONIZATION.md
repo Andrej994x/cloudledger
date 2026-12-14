@@ -234,32 +234,26 @@ recorded against its capability and the next stage still runs.
    active Service Health event (CB-14).
    It is a separate capability (`service_health`): a refused read is shown as missing
    permission and does not affect Resource Health.
-5. **Security** — CloudLedger's configuration checks (`src/lib/domain/security-rules.ts`;
-   per-rule sources, evidence and exceptions in [SECURITY_RULES.md](./SECURITY_RULES.md)).
-   Before the rules run, evidence that Resource Graph does not return is collected read-only
-   (`src/lib/cloud/providers/azure/security-evidence.ts`, F-15):
+5. **Defender** — Microsoft Defender for Cloud assessments (`securityresources`, status
+   Unhealthy). Microsoft's state is stored in `provider_status` (Unhealthy or Healthy) beside
+   the customer's workflow, which synchronization never changes (OD-C03-18). Severity and
+   description are Microsoft's, or "not provided"; nothing is defaulted. Records Microsoft no
+   longer returns as Unhealthy in a read subscription are looked up among Healthy assessments:
+   a Healthy result marks the record closed in Microsoft; a deletion confirmed by Azure
+   Resource Manager is recorded as `resourceDeletedAt`; otherwise a **complete** read marks it
+   `notReturnedSince`, and an incomplete or failed read changes nothing. Positive evidence
+   (returned again, Unhealthy or Healthy) clears those markers. A new current finding that
+   Microsoft rates High raises one `security_finding` notification.
+6. **Secure Score** — Microsoft Secure Score items and controls (`securityresources`,
+   capability `secure_score`, P-19), stored per subscription and score as returned: nothing is
+   computed, averaged or summed. A complete read replaces a score's controls with the returned
+   set and marks stored items it no longer returns `not_returned_since`; an incomplete read
+   updates what it returned and keeps the rest as last observed (`controls_complete` false).
 
-   | Evidence            | Resource types    | Read (GET unless noted)                                                  |
-   | ------------------- | ----------------- | ------------------------------------------------------------------------ |
-   | SQL firewall rules  | SQL servers       | `…/firewallRules` (api 2023-08-01, every page)                           |
-   | SQL server auditing | SQL servers       | `…/auditingSettings/default` (2023-08-01)                                |
-   | App Service config  | App Service sites | `…/config/web` (2023-12-01)                                              |
-   | Diagnostic settings | Key vaults, NSGs  | `…/providers/Microsoft.Insights/diagnosticSettings` (2021-05-01-preview) |
-   | Azure Backup items  | Virtual machines  | Resource Graph `recoveryservicesresources` (query POST)                  |
+   CloudLedger's own configuration checks (the former `security` capability) are retired by
+   the V1 product contract (CBD-28); their findings are archived, not evaluated (see
+   [PRODUCT_CONTRACT.md](./PRODUCT_CONTRACT.md)).
 
-   At most 600 configuration reads run per synchronization, four at a time, checking the
-   job's lease between batches. A read that fails (for example HTTP 403) or is skipped by
-   the bound leaves the affected checks **unknown** with the reason — no finding is created,
-   reopened or resolved from missing evidence — and the stage reports `partial` with one
-   line per evidence kind. The evidence is used for evaluation only and is not stored on the
-   resource. Findings are reconciled: new ones open, fixed ones resolve automatically, and
-   user triage (acknowledged, accepted risk, false positive) is preserved. The run's posture
-   totals and evaluation time are stored in the job's stats (`posture_*`), so an accepted
-   finding is credited only against the evaluation that observed it (F-102).
-
-6. **Defender** — Microsoft Defender for Cloud assessments (`securityresources`), a separate
-   capability (F-188): its failure is shown as such and never hidden behind the local rules.
-   Defender findings are resolved by absence only from a complete result.
 7. **Costs** — two Cost Management queries per subscription, daily `ActualCost` by
    (resource, service) and (resource, charge type), joined exactly (F-01). See
    [COST_MANAGEMENT.md](./COST_MANAGEMENT.md). A malformed, inconsistent, cyclic or capped

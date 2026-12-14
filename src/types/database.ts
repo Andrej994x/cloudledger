@@ -745,6 +745,32 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"secure_scores": {
+                  Row: {
+                    "client_id": string,"controls": NonNullable<Json>,"controls_complete": boolean,"created_at": string,"display_name": string | null,"external_id": string,"id": string,"not_returned_since": string | null,"observed_at": string,"organization_id": string,"percentage": number | null,"score_current": number | null,"score_max": number | null,"score_name": string,"subscription_id": string,"updated_at": string,"weight": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "client_id": string,"controls"?: NonNullable<Json>,"controls_complete"?: boolean,"created_at"?: string,"display_name"?: string | null,"external_id": string,"id"?: string,"not_returned_since"?: string | null,"observed_at": string,"organization_id": string,"percentage"?: number | null,"score_current"?: number | null,"score_max"?: number | null,"score_name": string,"subscription_id": string,"updated_at"?: string,"weight"?: number | null
+                  }
+                  Update: {
+                    "client_id"?: string,"controls"?: NonNullable<Json>,"controls_complete"?: boolean,"created_at"?: string,"display_name"?: string | null,"external_id"?: string,"id"?: string,"not_returned_since"?: string | null,"observed_at"?: string,"organization_id"?: string,"percentage"?: number | null,"score_current"?: number | null,"score_max"?: number | null,"score_name"?: string,"subscription_id"?: string,"updated_at"?: string,"weight"?: number | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "secure_scores_client_id_subscription_id_fkey"
+      columns: ["client_id","subscription_id"]
+isOneToOne: false
+      referencedRelation: "cloud_subscriptions"
+      referencedColumns: ["client_id","id"]
+    },{
+      foreignKeyName: "secure_scores_organization_id_client_id_fkey"
+      columns: ["organization_id","client_id"]
+isOneToOne: false
+      referencedRelation: "clients"
+      referencedColumns: ["organization_id","id"]
+    }
+                  ]
                 },"security_finding_history": {
                   Row: {
                     "actor_id": string | null,"client_id": string,"created_at": string,"event_type": string,"finding_id": string,"from_status": string | null,"id": string,"note": string | null,"organization_id": string,"to_status": string | null
@@ -773,14 +799,14 @@ isOneToOne: false
                   ]
                 },"security_findings": {
                   Row: {
-                    "assigned_to": string | null,"client_id": string,"created_at": string,"dedupe_key": string,"description": string,"evidence": NonNullable<Json>,"external_id": string | null,"first_detected_at": string,"id": string,"last_observed_at": string,"organization_id": string,"portal_url": string | null,"remediation": string | null,"resolved_at": string | null,"resource_id": string | null,"risk": string | null,"rule_id": string,"severity": string,"source": string,"status": string,"status_note": string | null,"subscription_id": string | null,"title": string,"updated_at": string
+                    "assigned_to": string | null,"client_id": string,"created_at": string,"dedupe_key": string,"description": string | null,"evidence": NonNullable<Json>,"external_id": string | null,"first_detected_at": string,"id": string,"is_current": boolean | null,"last_observed_at": string,"legacy": Json | null,"organization_id": string,"portal_url": string | null,"provider_identity": string | null,"provider_status": string | null,"provider_status_at": string | null,"remediation": string | null,"resolved_at": string | null,"resource_id": string | null,"retired_at": string | null,"retired_reason": string | null,"risk": string | null,"rule_id": string,"severity": string | null,"source": string,"status": string,"status_note": string | null,"subscription_id": string | null,"title": string,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "assigned_to"?: string | null,"client_id": string,"created_at"?: string,"dedupe_key": string,"description": string,"evidence"?: NonNullable<Json>,"external_id"?: string | null,"first_detected_at"?: string,"id"?: string,"last_observed_at"?: string,"organization_id": string,"portal_url"?: string | null,"remediation"?: string | null,"resolved_at"?: string | null,"resource_id"?: string | null,"risk"?: string | null,"rule_id": string,"severity": string,"source": string,"status"?: string,"status_note"?: string | null,"subscription_id"?: string | null,"title": string,"updated_at"?: string
+                    "assigned_to"?: string | null,"client_id": string,"created_at"?: string,"dedupe_key": string,"description"?: string | null,"evidence"?: NonNullable<Json>,"external_id"?: string | null,"first_detected_at"?: string,"id"?: string,"is_current"?: never,"last_observed_at"?: string,"legacy"?: Json | null,"organization_id": string,"portal_url"?: string | null,"provider_identity"?: string | null,"provider_status"?: string | null,"provider_status_at"?: string | null,"remediation"?: string | null,"resolved_at"?: string | null,"resource_id"?: string | null,"retired_at"?: string | null,"retired_reason"?: string | null,"risk"?: string | null,"rule_id": string,"severity"?: string | null,"source": string,"status"?: string,"status_note"?: string | null,"subscription_id"?: string | null,"title": string,"updated_at"?: string
                   }
                   Update: {
-                    "assigned_to"?: string | null,"client_id"?: string,"created_at"?: string,"dedupe_key"?: string,"description"?: string,"evidence"?: NonNullable<Json>,"external_id"?: string | null,"first_detected_at"?: string,"id"?: string,"last_observed_at"?: string,"organization_id"?: string,"portal_url"?: string | null,"remediation"?: string | null,"resolved_at"?: string | null,"resource_id"?: string | null,"risk"?: string | null,"rule_id"?: string,"severity"?: string,"source"?: string,"status"?: string,"status_note"?: string | null,"subscription_id"?: string | null,"title"?: string,"updated_at"?: string
+                    "assigned_to"?: string | null,"client_id"?: string,"created_at"?: string,"dedupe_key"?: string,"description"?: string | null,"evidence"?: NonNullable<Json>,"external_id"?: string | null,"first_detected_at"?: string,"id"?: string,"is_current"?: never,"last_observed_at"?: string,"legacy"?: Json | null,"organization_id"?: string,"portal_url"?: string | null,"provider_identity"?: string | null,"provider_status"?: string | null,"provider_status_at"?: string | null,"remediation"?: string | null,"resolved_at"?: string | null,"resource_id"?: string | null,"retired_at"?: string | null,"retired_reason"?: string | null,"risk"?: string | null,"rule_id"?: string,"severity"?: string | null,"source"?: string,"status"?: string,"status_note"?: string | null,"subscription_id"?: string | null,"title"?: string,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -928,7 +954,7 @@ isOneToOne: false
             }[]
                            },
 "claim_sync_job":
-{ Args: { "p_worker": string }; Returns: {
+{ Args: { "p_contract": number,"p_worker": string }; Returns: {
               "attempts": number,
 "capability_results": NonNullable<Json>,
 "claim_generation": number,
@@ -972,7 +998,7 @@ isOneToOne: false
         isSetofReturn: true
       } },
 "claim_sync_job_scoped":
-{ Args: { "p_connection_id": string,"p_worker": string }; Returns: {
+{ Args: { "p_connection_id": string,"p_contract": number,"p_worker": string }; Returns: {
               "attempts": number,
 "capability_results": NonNullable<Json>,
 "claim_generation": number,

@@ -3,7 +3,6 @@ import type {
   MetricName,
   RelationshipOrigin,
   RelationshipType,
-  Resource,
   ResourceCategory,
   Tags,
 } from "@/lib/domain/types";
@@ -209,11 +208,45 @@ export interface DefenderSignal {
   externalId: string;
   resourceId: string | null;
   title: string;
-  severity: "high" | "medium" | "low";
-  description: string;
+  /** Microsoft's severity; null when absent or not one of High, Medium, Low (never defaulted). */
+  severity: "high" | "medium" | "low" | null;
+  description: string | null;
   remediation: string | null;
   portalUrl: string | null;
 }
+
+/**
+ * One Secure Score item or one of its controls, as Microsoft returned it (P-19). Values that are
+ * absent or not numeric are null; nothing is computed.
+ */
+export type SecureScoreSignal =
+  | {
+      kind: "score";
+      externalId: string;
+      subscriptionId: string;
+      name: string;
+      displayName: string | null;
+      current: number | null;
+      max: number | null;
+      percentage: number | null;
+      weight: number | null;
+    }
+  | {
+      kind: "control";
+      externalId: string;
+      subscriptionId: string;
+      /** Id of the score item the control belongs to (the id prefix before /secureScoreControls/). */
+      scoreExternalId: string;
+      name: string | null;
+      displayName: string | null;
+      current: number | null;
+      max: number | null;
+      percentage: number | null;
+      weight: number | null;
+      healthy: number | null;
+      unhealthy: number | null;
+      notApplicable: number | null;
+    };
 
 /**
  * A provider security assessment the provider reports as healthy (Azure: Defender for Cloud
@@ -293,19 +326,6 @@ export function serviceHealthOpen(s: ServiceHealthSignal, now: Date): boolean {
   return true;
 }
 
-export interface EvidenceOutcome {
-  resources: Resource[];
-  /** HTTP requests sent (ARM and Resource Graph; retries and pages included, CX-R3-01). */
-  reads: number;
-  /** One line per evidence kind that could not be collected everywhere. */
-  notes: string[];
-  /**
-   * Some reads failed for a temporary reason (CX-R4-01): the longest delay the provider asked
-   * for, or null when it named none. The sync records the wait and plans a follow-up (CB-12).
-   */
-  transient?: { retryAfterMs: number | null };
-}
-
 // ------------------------------------------------------------------------------------------
 // The provider contract
 // ------------------------------------------------------------------------------------------
@@ -383,12 +403,8 @@ export interface CloudProvider {
   ): Promise<ReadResult<DefenderClosedSignal>>;
   /** Provider operational recommendations (Azure: Advisor). */
   readRecommendations(subscriptionIds: readonly string[]): Promise<ReadResult<AdvisorSignal>>;
-  /** Configuration evidence the security rules need beyond the inventory (F-15). */
-  collectSecurityEvidence(
-    resources: readonly Resource[],
-    subscriptionIds: readonly string[],
-    opts?: { check?: () => void; max?: number },
-  ): Promise<EvidenceOutcome>;
+  /** Microsoft Secure Score items and their controls (Azure: Defender for Cloud, P-19). */
+  readSecureScores(subscriptionIds: readonly string[]): Promise<ReadResult<SecureScoreSignal>>;
   /** Daily actual cost of one subscription; complete or throwing (F-02). */
   readDailyCosts(subscriptionId: string, from: string, to: string): Promise<CostQueryRow[]>;
   /** Metrics collected for a provider resource type (empty when none). */

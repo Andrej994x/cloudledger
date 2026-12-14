@@ -153,7 +153,7 @@ function ClientCard({
               }
             />
             <dt className="sr-only">Open findings</dt>
-            <dd>{stats ? `${formatNumber(stats.openFindings)} open findings` : "—"}</dd>
+            <dd>{stats ? `${formatNumber(stats.openFindings)} open Defender findings` : "—"}</dd>
           </div>
         </dl>
         {c.tags.length > 0 && (

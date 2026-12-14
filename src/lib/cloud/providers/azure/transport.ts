@@ -131,18 +131,13 @@ export type TokenProvider = () => Promise<string>;
 /** Default bound for `nextLink` pagination (pages per listing). */
 export const DEFAULT_MAX_PAGES = 1000;
 
-/**
- * A caller's limit on HTTP requests (CX-R3-01). `take` runs synchronously immediately before each
- * request is sent: first attempts, retries and pagination pages alike. It throws to refuse the
- * request; the read then fails with that error. A retry is charged before its wait, so a refused
- * retry is neither waited for nor sent.
- */
-export interface RequestBudget {
-  take(): void;
-}
-
+/** Per-request options. */
 export interface RequestOptions {
-  budget?: RequestBudget;
+  /**
+   * JSON keys whose number (or numeric string) values are returned as their exact source text,
+   * never through a JavaScript number (CBD-28a: individual provider values keep their precision).
+   */
+  exactNumberKeys?: readonly string[];
 }
 
 export interface TransportOptions {
@@ -185,10 +180,9 @@ export class ArmTransport {
     method: ArmMethod,
     url: URL,
     body?: unknown,
-    opts: RequestOptions = {},
+    _opts: RequestOptions = {},
   ): Promise<T> {
     assertReadOnly(method, url);
-    opts.budget?.take();
     for (let attempt = 0; ; attempt++) {
       const token = await this.getToken();
       this.requests++;
@@ -207,7 +201,6 @@ export class ArmTransport {
         });
       } catch (e) {
         if (attempt < this.maxRetries) {
-          opts.budget?.take();
           await this.sleep(backoff(attempt));
           continue;
         }
@@ -224,7 +217,6 @@ export class ArmTransport {
         }
         if (attempt < this.maxRetries) {
           await res.body?.cancel();
-          opts.budget?.take();
           // The server's delay is a minimum: a small jitter is only ever added (F-151).
           await this.sleep(
             wait !== null ? wait + Math.floor(Math.random() * 250) : backoff(attempt),

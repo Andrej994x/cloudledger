@@ -35,7 +35,6 @@ describe("useRefreshOnSyncFinished", () => {
           retryCapabilities: null,
         })),
         lastFinished: null,
-        lastPosture: null,
         capabilities: {},
       },
     ],

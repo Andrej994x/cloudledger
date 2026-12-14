@@ -1091,12 +1091,12 @@ describe("C1: Azure synchronization reliability", () => {
         const [retry] = await followUpsOf(first.id);
         expect(Date.parse(retry!.run_after)).toBe(Date.parse(wait));
         // A second intent for the other capability of the same kind joins the queued retry.
-        const second = await finishedWithIntent(c, { capabilities: ["security"] });
+        const second = await finishedWithIntent(c, { capabilities: ["secure_score"] });
         expect((await evaluate(second.id)).data).toBe(0);
         const row = (
           await db.from("sync_jobs").select("retry_capabilities").eq("id", retry!.id).single()
         ).data!;
-        expect(row.retry_capabilities).toEqual(["defender", "security"]);
+        expect(row.retry_capabilities).toEqual(["defender", "secure_score"]);
         // A malformed wait in the capability is ignored, never an error.
         await setCapability(c.connectionId, "costs", { status: "error", waitUntil: "not a time" });
         const third = await finishedWithIntent(c, { capabilities: ["costs"] });
@@ -1303,7 +1303,7 @@ describe("C1: Azure synchronization reliability", () => {
           ["costs"],
           ["metrics"],
           ["defender"],
-          ["security"],
+          ["secure_score"],
           ["costs", "activity"],
         ])
           jobs.push((await finishedWithIntent(c, { capabilities: caps })).id);
@@ -1323,7 +1323,7 @@ describe("C1: Azure synchronization reliability", () => {
           { kind: "activity", retry_capabilities: ["activity"] },
           { kind: "costs", retry_capabilities: ["costs"] },
           { kind: "metrics", retry_capabilities: ["metrics"] },
-          { kind: "security", retry_capabilities: ["defender", "security"] },
+          { kind: "security", retry_capabilities: ["defender", "secure_score"] },
         ]);
         const states = await db.from("sync_jobs").select("follow_up_state").in("id", jobs);
         expect(states.data!.every((r) => r.follow_up_state === "scheduled")).toBe(true);
@@ -1554,7 +1554,7 @@ describe("C1: Azure synchronization reliability", () => {
       const c = await eligibleConnection();
       try {
         const a = await finishedWithIntent(c, { capabilities: ["defender"] });
-        const b = await finishedWithIntent(c, { capabilities: ["security"] });
+        const b = await finishedWithIntent(c, { capabilities: ["secure_score"] });
         const results = await Promise.all([
           evaluate(a.id),
           evaluate(a.id),
@@ -1571,7 +1571,7 @@ describe("C1: Azure synchronization reliability", () => {
             .eq("status", "queued")
         ).data!;
         expect(queued).toEqual([
-          { kind: "security", retry_capabilities: ["defender", "security"] },
+          { kind: "security", retry_capabilities: ["defender", "secure_score"] },
         ]);
         expect((await intentRow(a.id)).follow_up_rounds).toBe(1);
         expect((await intentRow(b.id)).follow_up_rounds).toBe(1);
@@ -1807,7 +1807,7 @@ describe("C1: Azure synchronization reliability", () => {
         let claimed: string | null = null;
         await sql
           .begin(async (tx) => {
-            const rows = await tx`select id from public.claim_sync_job('c1-claim-test')`;
+            const rows = await tx`select id from public.claim_sync_job('c1-claim-test', 2)`;
             claimed = (rows[0]?.id as string | undefined) ?? null;
             throw new Rollback();
           })
@@ -1862,14 +1862,16 @@ describe("C1: Azure synchronization reliability", () => {
       try {
         // The first claim stays uncommitted while the second one runs.
         const first = sql.begin(async (tx) => {
-          const rows = await tx`select id from public.claim_sync_job('c1-race-1')`;
+          const rows = await tx`select id from public.claim_sync_job('c1-race-1', 2)`;
           firstClaimed();
           await gate;
           return rows.map((r) => r.id as string);
         });
         await claimedFirst;
         const second = sql.begin(async (tx) =>
-          (await tx`select id from public.claim_sync_job('c1-race-2')`).map((r) => r.id as string),
+          (await tx`select id from public.claim_sync_job('c1-race-2', 2)`).map(
+            (r) => r.id as string,
+          ),
         );
         // Give the second claim time to reach the index and wait on the first.
         await new Promise((r) => setTimeout(r, 500));

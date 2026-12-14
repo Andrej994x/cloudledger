@@ -18,7 +18,7 @@
 | Release readiness                                            | [DEPLOYMENT_READINESS.md](./DEPLOYMENT_READINESS.md#release-readiness-register)                              |
 | Feature specification                                        | [PRODUCT_SPECIFICATION.md](./PRODUCT_SPECIFICATION.md)                                                       |
 | Requirement evidence                                         | [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md)                                               |
-| Security model and rules                                     | [SECURITY.md](./SECURITY.md), [SECURITY_RULES.md](./SECURITY_RULES.md)                                       |
+| Security model and rules                                     | [SECURITY.md](./SECURITY.md), [PRODUCT_CONTRACT.md](./PRODUCT_CONTRACT.md)                                   |
 | Phase evidence, owner decisions, detailed finding registers  | `docs/audit/core-business/` (local only, never committed; contains tenant-specific evidence)                 |
 | Release audit history                                        | `docs/audit/consolidated/` (historical, unchanged) and [remediation/](./remediation/REMEDIATION_PROGRESS.md) |
 

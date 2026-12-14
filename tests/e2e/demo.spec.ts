@@ -11,7 +11,7 @@ const PAGES = [
   { path: "/demo/projects", heading: "Projects & Environments" },
   { path: "/demo/costs", heading: "Costs" },
   { path: "/demo/budgets", heading: "Budgets" },
-  { path: "/demo/security", heading: "Security posture" },
+  { path: "/demo/security", heading: "Microsoft security" },
   { path: "/demo/monitoring", heading: "Monitoring" },
   { path: "/demo/changes", heading: "Change history" },
   { path: "/demo/recommendations", heading: "Recommendations" },

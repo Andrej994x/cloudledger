@@ -82,7 +82,7 @@ export const CAPABILITIES = [
   "costs",
   "metrics",
   "advisor",
-  "security",
+  "secure_score",
   "defender",
   "activity",
   "resource_health",
@@ -331,22 +331,77 @@ export interface Finding {
   ruleId: string;
   source: FindingSource;
   title: string;
-  severity: Severity;
-  description: string;
+  /** Microsoft's severity; null when Microsoft did not provide one (never defaulted). */
+  severity: Severity | null;
+  description: string | null;
   evidence: Record<string, unknown>;
   risk: string | null;
   remediation: string | null;
   portalUrl: string | null;
+  /** The customer's workflow status. Synchronization never changes it (OD-C03-18). */
   status: FindingStatus;
   assignedTo: string | null;
   firstDetectedAt: string;
   lastObservedAt: string;
   resolvedAt: string | null;
+  /** Microsoft's own state (Defender: Unhealthy or Healthy), separate from the workflow. */
+  providerStatus: "Unhealthy" | "Healthy" | null;
+  providerStatusAt: string | null;
+  providerIdentity: string | null;
+  /** Current Microsoft finding: not archived, not closed in Microsoft, not unreturned or deleted. */
+  isCurrent: boolean;
+  /** Archived CloudLedger record (retired by the V1 product contract), or null. */
+  retiredAt: string | null;
+  retiredReason: string | null;
+}
+
+/** Which findings or recommendations a list shows (`docs/PRODUCT_CONTRACT.md` §3). */
+export type RecordView = "current" | "closed_in_microsoft" | "not_returned" | "archived" | "all";
+
+/** Microsoft Secure Score of one subscription, as Microsoft returned it (P-19). */
+export interface SecureScoreControl {
+  externalId: string;
+  name: string | null;
+  displayName: string | null;
+  current: number | null;
+  max: number | null;
+  percentage: number | null;
+  weight: number | null;
+  healthy: number | null;
+  unhealthy: number | null;
+  notApplicable: number | null;
+  observedAt: string;
+}
+export interface SecureScore {
+  id: string;
+  clientId: string;
+  subscriptionId: string;
+  /** Microsoft's id of the score item. */
+  externalId: string;
+  scoreName: string;
+  displayName: string | null;
+  current: number | null;
+  max: number | null;
+  /** Microsoft's ratio (0–1) as returned; never computed by CloudLedger. */
+  percentage: number | null;
+  weight: number | null;
+  controls: SecureScoreControl[];
+  controlsComplete: boolean;
+  observedAt: string;
+  notReturnedSince: string | null;
 }
 
 export interface HistoryEntry {
   id: string;
-  eventType: "detected" | "status_changed" | "note" | "reopened" | "auto_resolved" | "assigned";
+  eventType:
+    | "detected"
+    | "status_changed"
+    | "note"
+    | "reopened"
+    | "auto_resolved"
+    | "assigned"
+    | "provider_state"
+    | "retired";
   fromStatus: string | null;
   toStatus: string | null;
   note: string | null;
@@ -511,13 +566,6 @@ export interface ConnectionSyncState {
     status: SyncStatus;
     finishedAt: string;
     errorSummary: string | null;
-  } | null;
-  /** The most recently finished job that recorded security posture totals. */
-  lastPosture: {
-    jobId: string;
-    clientId: string;
-    finishedAt: string;
-    stats: Record<string, number>;
   } | null;
   capabilities: Partial<
     Record<

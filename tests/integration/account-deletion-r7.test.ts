@@ -109,7 +109,7 @@ describe("self-service deletion with an organization that outlives the account",
     const [finding] = await sql<{ id: string }[]>`
       insert into public.security_findings (organization_id, client_id, rule_id, source,
         dedupe_key, title, severity, description, assigned_to)
-      values (${org}, ${client!.id}, 'r7.rule', 'cloudledger', 'r7:1', 'R7 finding', 'low', 'x',
+      values (${org}, ${client!.id}, 'r7.rule', 'defender', 'r7:1', 'R7 finding', 'low', 'x',
         ${creator.id})
       returning id`;
     const [rec] = await sql<{ id: string }[]>`

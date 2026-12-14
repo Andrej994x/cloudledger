@@ -3,6 +3,7 @@ import type {
   CloudProvider,
   DefenderClosedSignal,
   DefenderSignal,
+  SecureScoreSignal,
   DiscoveredSubscription,
   HealthSignal,
   InventoryRead,
@@ -19,15 +20,15 @@ import {
   type NormalizedResource,
   type RelationshipRef,
 } from "@/lib/cloud/normalization/azure";
-import { CAPABILITIES, type Resource } from "@/lib/domain/types";
+import { CAPABILITIES } from "@/lib/domain/types";
 import { RG_QUERIES, type AzureReader } from "./client";
-import { collectSecurityEvidence } from "./security-evidence";
 import {
   METRIC_SPECS,
   parseAdvisorRow,
   parseDefenderClosedRow,
   parseDefenderRow,
   parseHealthRow,
+  parseSecureScoreRow,
   parseServiceHealthRow,
 } from "./signals";
 
@@ -157,12 +158,14 @@ export class AzureProvider implements CloudProvider {
     return mapRows(graph, parseAdvisorRow);
   }
 
-  collectSecurityEvidence(
-    resources: readonly Resource[],
+  async readSecureScores(
     subscriptionIds: readonly string[],
-    opts?: { check?: () => void; max?: number },
-  ) {
-    return collectSecurityEvidence(resources, this.reader, subscriptionIds, opts);
+  ): Promise<ReadResult<SecureScoreSignal>> {
+    const graph = await this.reader.resourceGraph<Record<string, unknown>>(
+      RG_QUERIES.secureScores,
+      subscriptionIds,
+    );
+    return mapRows(graph, parseSecureScoreRow);
   }
 
   readDailyCosts(subscriptionId: string, from: string, to: string) {

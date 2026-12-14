@@ -9,13 +9,8 @@ import {
   ACTIVE_FINDING_STATUSES,
   ACTIVE_RECOMMENDATION_STATUSES,
   useBudgetStatuses,
-  usePosture,
+  useSecureScores,
 } from "@/features/shared/insights";
-import {
-  POSTURE_REFINED,
-  POSTURE_SHORT,
-  postureProvenance,
-} from "@/features/shared/posture-provenance";
 import {
   budgetInScope,
   connectionInScope,
@@ -50,11 +45,11 @@ import { summarizeGovernance } from "@/lib/domain/governance";
 import { expectsMetrics, summarizeHealth } from "@/lib/domain/health";
 import { CATEGORY_LABELS, typeLabel } from "@/lib/domain/resource-types";
 import {
-  SEVERITIES,
   type Change,
   type CostGroupBy,
   type CostRow,
   type Finding,
+  type SecureScore,
   type Recommendation,
   type ReportType,
   type Resource,
@@ -119,10 +114,49 @@ function inReportScope<T extends ScopedRow>(
   return rows.filter((row) => inRefinedScope(row, refineOf(p), ids));
 }
 
-/** Posture is evaluated per connection and is not available for a refined scope. */
-function refinedPosture(p: ReportParams): boolean {
-  return isRefined(refineOf(p));
+/**
+ * Microsoft Secure Score items in the report's scope: subscription-level, so a project or
+ * environment scope has none. Each item stays on its own; they are never averaged.
+ */
+function scoresInScope(scores: SecureScore[], p: ReportParams): SecureScore[] {
+  const refine = refineOf(p);
+  if (refine.projectId || refine.environmentId) return [];
+  return refine.subscriptionId
+    ? scores.filter((x) => x.subscriptionId === refine.subscriptionId)
+    : scores;
 }
+
+/** "31.2 / 58 · Production" per Secure Score item, as Microsoft reported it. */
+function SecureScoreList({
+  scores,
+  subscriptionName,
+}: {
+  scores: SecureScore[];
+  subscriptionName: (id: string) => string;
+}) {
+  if (scores.length === 0) return <>Not read</>;
+  return (
+    <span className="block space-y-0.5 text-sm font-normal">
+      {scores.map((x) => (
+        <span key={x.id} className="block">
+          <span className="font-semibold">
+            {x.current === null
+              ? "Not provided"
+              : formatNumber(x.current, { maximumFractionDigits: 2 })}
+            {x.max === null ? "" : ` / ${formatNumber(x.max, { maximumFractionDigits: 2 })}`}
+          </span>{" "}
+          <span className="text-muted-foreground">· {subscriptionName(x.subscriptionId)}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+const DEFENDER_SEVERITIES = ["high", "medium", "low", null] as const;
+const severityRank = (f: Finding) => {
+  const i = DEFENDER_SEVERITIES.indexOf(f.severity as (typeof DEFENDER_SEVERITIES)[number]);
+  return i < 0 ? DEFENDER_SEVERITIES.length : i;
+};
 
 function partialOf(res: AllResources | null): string | null {
   return res?.truncated ? truncationNotice(res) : null;
@@ -275,7 +309,7 @@ function useExecutive(p: ReportParams): Built | null {
           ...costScope(p),
         }),
         r.costSummary({ from: p.from, to: p.to, groupBy: "service", ...costScope(p) }),
-        r.listFindings({ clientId, statuses: ACTIVE_FINDING_STATUSES }),
+        r.listFindings({ clientId, view: "current", statuses: ACTIVE_FINDING_STATUSES }),
         r.listRecommendations({ clientId, statuses: ACTIVE_RECOMMENDATION_STATUSES }),
         fetchAllResources(r, resourceScope(p)),
         r.latestMetricTimes(clientId),
@@ -295,13 +329,13 @@ function useExecutive(p: ReportParams): Built | null {
       res,
       latest,
       connections: connections.filter((c) => connectionInScope(c.id, refine, subConnection)),
+      subs,
       partial: partialOf(res) ?? partialOf(scoped),
     };
   });
-  const clientPosture = usePosture(clientId);
-  const posture = refinedPosture(p) ? { ...clientPosture, data: undefined } : clientPosture;
+  const secureScores = useSecureScores(clientId);
   const budgets = useBudgetStatuses(clientId);
-  if (!q.data || clientPosture.isLoading || budgets.isLoading) return null;
+  if (!q.data || secureScores.isLoading || budgets.isLoading) return null;
   const d = q.data;
   const scopedBudgets = (budgets.data ?? []).filter((b) => budgetInScope(b.budget, refine));
   const totals = totalsByCurrency(d.cur);
@@ -329,11 +363,7 @@ function useExecutive(p: ReportParams): Built | null {
       <>
         <Section
           title="Headline"
-          note={
-            refinedPosture(p)
-              ? `Security posture: ${POSTURE_REFINED}`
-              : `Security posture: ${postureProvenance(posture.data)} It reflects the latest evaluation, not the report period.`
-          }
+          note="Microsoft Secure Score is shown per subscription as last read from Microsoft Defender for Cloud, not for the report period."
         >
           <Kpis
             items={[
@@ -346,13 +376,16 @@ function useExecutive(p: ReportParams): Built | null {
                     : "No comparable previous period",
               },
               {
-                label: "Security posture",
-                value: refinedPosture(p)
-                  ? "Not available in this scope"
-                  : posture.data?.score != null
-                    ? `${posture.data.score}/100`
-                    : "Not evaluated",
-                hint: `${POSTURE_SHORT} · ${d.findings.length} open findings`,
+                label: "Microsoft Secure Score",
+                value: (
+                  <SecureScoreList
+                    scores={scoresInScope(secureScores.data ?? [], p)}
+                    subscriptionName={(id) =>
+                      d.subs.find((x) => x.id === id)?.displayName ?? "Subscription"
+                    }
+                  />
+                ),
+                hint: `${d.findings.length} current Defender findings open in your workflow`,
               },
               {
                 label: "Potential monthly savings",
@@ -404,10 +437,10 @@ function useExecutive(p: ReportParams): Built | null {
             ]}
           />
         </Section>
-        <Section title="Open security findings by severity">
+        <Section title="Current Microsoft Defender findings by Microsoft severity">
           <div className="flex flex-wrap gap-3 text-sm">
-            {SEVERITIES.map((s) => (
-              <span key={s} className="flex items-center gap-1.5">
+            {DEFENDER_SEVERITIES.map((s) => (
+              <span key={s ?? "none"} className="flex items-center gap-1.5">
                 <SeverityBadge severity={s} /> {d.findings.filter((f) => f.severity === s).length}
               </span>
             ))}
@@ -638,64 +671,71 @@ function useCostReport(p: ReportParams): Built | null {
 // ---------------------------------------------------------------- security
 function useSecurity(p: ReportParams): Built | null {
   const q = useRepoQuery(["report", "security", p], async (r) => {
-    const [findings, scoped] = await Promise.all([
-      r.listFindings({ clientId: p.client, statuses: ACTIVE_FINDING_STATUSES }),
+    const [findings, scoped, subs] = await Promise.all([
+      r.listFindings({ clientId: p.client, view: "current", statuses: ACTIVE_FINDING_STATUSES }),
       scopeResources(r, p),
+      r.listSubscriptions(p.client),
     ]);
-    return { rows: inReportScope(findings, p, scoped), partial: partialOf(scoped) };
+    return { rows: inReportScope(findings, p, scoped), partial: partialOf(scoped), subs };
   });
-  const clientPosture = usePosture(p.client);
-  const posture = refinedPosture(p) ? { ...clientPosture, data: undefined } : clientPosture;
-  if (!q.data || clientPosture.isLoading) return null;
-  const rank = (f: Finding) => SEVERITIES.indexOf(f.severity);
-  const rows = [...q.data.rows].sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title));
+  const secureScores = useSecureScores(p.client);
+  if (!q.data || secureScores.isLoading) return null;
+  const rows = [...q.data.rows].sort(
+    (a, b) => severityRank(a) - severityRank(b) || a.title.localeCompare(b.title),
+  );
+  const subs = q.data.subs;
   return {
     partial: q.data.partial,
     csv: csv("security-findings", rows, [
-      { header: "Severity", value: (f) => f.severity },
+      { header: "Severity (Microsoft)", value: (f) => f.severity ?? "Not provided" },
       { header: "Title", value: (f) => f.title },
-      { header: "Status", value: (f) => f.status },
-      { header: "Source", value: (f) => f.source },
-      { header: "Remediation", value: (f) => f.remediation ?? "" },
-      { header: "First detected", value: (f) => f.firstDetectedAt },
+      { header: "Microsoft state", value: () => "Unhealthy" },
+      { header: "Workflow status", value: (f) => f.status },
+      { header: "Source", value: () => "Microsoft Defender for Cloud" },
+      { header: "Microsoft identity", value: (f) => f.providerIdentity ?? "" },
+      { header: "Remediation (Microsoft)", value: (f) => f.remediation ?? "" },
+      { header: "First seen", value: (f) => f.firstDetectedAt },
     ]),
     body: (
       <>
         <Section
-          title="Posture"
-          note={refinedPosture(p) ? POSTURE_REFINED : postureProvenance(posture.data)}
+          title="Microsoft security"
+          note="Microsoft Secure Score per subscription as last read from Microsoft Defender for Cloud (not for the report period), and current Defender for Cloud assessments still open in your workflow."
         >
           <Kpis
             items={[
               {
-                label: "Posture score",
-                value: refinedPosture(p)
-                  ? "Not available in this scope"
-                  : posture.data?.score != null
-                    ? `${posture.data.score}/100`
-                    : "Not evaluated",
-                hint: posture.data?.asOf
-                  ? `${POSTURE_SHORT} · as of ${formatDate(posture.data.asOf)}`
-                  : POSTURE_SHORT,
+                label: "Microsoft Secure Score",
+                value: (
+                  <SecureScoreList
+                    scores={scoresInScope(secureScores.data ?? [], p)}
+                    subscriptionName={(id) =>
+                      subs.find((x) => x.id === id)?.displayName ?? "Subscription"
+                    }
+                  />
+                ),
               },
-              ...SEVERITIES.slice(0, 3).map((s) => ({
-                label: `${titleCase(s)} findings`,
+              ...DEFENDER_SEVERITIES.map((s) => ({
+                label: s ? `${titleCase(s)} severity (Microsoft)` : "Severity not provided",
                 value: formatNumber(rows.filter((f) => f.severity === s).length),
               })),
             ]}
           />
         </Section>
-        <Section title="Open findings">
+        <Section title="Current Defender for Cloud findings open in your workflow">
           <SimpleTable
             rows={rows}
-            empty="No open findings."
+            empty="No current findings open in your workflow."
             columns={[
-              { header: "Severity", cell: (f) => <SeverityBadge severity={f.severity} /> },
-              { header: "Finding", cell: (f) => <span className="font-medium">{f.title}</span> },
-              { header: "Status", cell: (f) => titleCase(f.status) },
-              { header: "Remediation", cell: (f) => f.remediation ?? "—" },
               {
-                header: "Detected",
+                header: "Severity (Microsoft)",
+                cell: (f) => <SeverityBadge severity={f.severity} />,
+              },
+              { header: "Assessment", cell: (f) => <span className="font-medium">{f.title}</span> },
+              { header: "Workflow", cell: (f) => titleCase(f.status) },
+              { header: "Remediation (Microsoft)", cell: (f) => f.remediation ?? "Not provided" },
+              {
+                header: "First seen",
                 cell: (f) => formatDate(f.firstDetectedAt),
                 className: "whitespace-nowrap",
               },

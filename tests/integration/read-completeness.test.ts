@@ -7,6 +7,7 @@ import {
   IncompleteResultError,
 } from "@/lib/cloud/providers/azure/transport";
 import { addDays } from "@/lib/domain/dates";
+import { RG_QUERIES } from "@/lib/cloud/providers/azure/client";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { runSyncJob } from "@/lib/sync/engine";
 import { admin, createOrg, createTestUser, type Db } from "./helpers";
@@ -252,7 +253,6 @@ describe("B2-W1: provider read completeness", () => {
       await c.sync();
       c.reader.defender = new AzureApiError(403, "AuthorizationFailed");
       const outcome = await c.sync();
-      expect(outcome.capabilityResults.security?.status).toBe("succeeded");
       expect(outcome.capabilityResults.defender?.status).toBe("failed");
       expect((await c.capabilities()).defender?.status).toBe("missing_permission");
       expect(outcome.status).toBe("partial");
@@ -287,22 +287,26 @@ describe("B2-W1: provider read completeness", () => {
       expect(after.map((f) => f.status)).toEqual(["open", "open"]);
       const x2 = after.find((f) => f.external_id!.endsWith("/x2"))!;
       expect((x2.evidence as Record<string, unknown>).notReturnedSince).toEqual(expect.any(String));
-      // Defender's own Healthy status resolves it.
+      // Defender's own Healthy status closes it in Microsoft; the workflow stays the team's
+      // (V1 product contract, OD-C03-18).
       c.reader.defenderClosed = [closedAssessment(vm("a"), "x2")];
       const outcome2 = await c.sync();
       expect(outcome2.capabilityResults.defender?.status).toBe("succeeded");
-      const resolved = await defenderFindings(c);
-      expect(resolved.find((f) => f.external_id!.endsWith("/x2"))!.status).toBe("resolved");
-      expect(resolved.find((f) => f.external_id!.endsWith("/x1"))!.status).toBe("open");
+      const closed = await defenderFindings(c);
+      const x2After = closed.find((f) => f.external_id!.endsWith("/x2"))!;
+      expect([x2After.status, x2After.provider_status]).toEqual(["open", "Healthy"]);
+      expect(x2After.evidence).not.toHaveProperty("notReturnedSince");
+      const x1After = closed.find((f) => f.external_id!.endsWith("/x1"))!;
+      expect([x1After.status, x1After.provider_status]).toEqual(["open", "Unhealthy"]);
       const { data: hist } = await c.db
         .from("security_finding_history")
         .select("event_type, note")
         .eq("finding_id", x2.id)
-        .eq("event_type", "auto_resolved");
+        .eq("event_type", "provider_state");
       expect(hist).toEqual([
         {
-          event_type: "auto_resolved",
-          note: "Defender for Cloud reports this assessment as healthy.",
+          event_type: "provider_state",
+          note: "Microsoft Defender for Cloud: Unhealthy → Healthy.",
         },
       ]);
     });
@@ -310,7 +314,7 @@ describe("B2-W1: provider read completeness", () => {
     async function defenderFindings(c: { db: Db; clientId: string }) {
       const { data } = await c.db
         .from("security_findings")
-        .select("id, status, evidence, external_id")
+        .select("id, status, evidence, external_id, provider_status")
         .eq("client_id", c.clientId)
         .eq("source", "defender")
         .order("external_id");
@@ -358,11 +362,13 @@ describe("B2-W1: provider read completeness", () => {
       await c.sync();
       const after = await defenderFindings(c);
       // NotApplicable: Microsoft documents it as "Assessment for this resource did not happen".
-      expect(after.find((f) => f.external_id!.endsWith("/n1"))!.status).toBe("open");
-      expect(after.find((f) => f.external_id!.endsWith("/n2"))!.status).toBe("open");
+      for (const n of ["n1", "n2"])
+        expect(after.find((f) => f.external_id!.endsWith(`/${n}`))!.provider_status).toBe(
+          "Unhealthy",
+        );
     });
 
-    it("resolves a Defender finding when ARM confirms its resource was deleted", async () => {
+    it("records that ARM confirmed a Defender finding's resource was deleted", async () => {
       const c = await connection();
       c.reader.graph = [vm("a"), vm("gone", "rg-old")];
       c.reader.defender = [assessment(vm("gone", "rg-old"), "g1")];
@@ -372,7 +378,15 @@ describe("B2-W1: provider read completeness", () => {
       c.reader.arm.set("rg-old", null);
       await c.sync();
       const [f] = await defenderFindings(c);
-      expect(f!.status).toBe("resolved");
+      // Recorded as a provider fact; the workflow is unchanged and the record is not current.
+      expect(f!.status).toBe("open");
+      expect(f!.evidence).toHaveProperty("resourceDeletedAt");
+      const { data: current } = await c.db
+        .from("security_findings")
+        .select("is_current")
+        .eq("id", f!.id)
+        .single();
+      expect(current!.is_current).toBe(false);
     });
 
     it("never retires Advisor recommendations from an incomplete result", async () => {
@@ -975,25 +989,26 @@ describe("B2-W1: provider read completeness", () => {
   });
 
   // CX-R4-01: Azure's delay outlives the run; the next runs respect it.
-  describe("provider-requested delay in security evidence (CX-R4-01)", () => {
-    it("records the wait, skips security until it passes, then reads it", async () => {
+  describe("provider-requested delay (CX-R4-01)", () => {
+    it("records the wait, skips the capability until it passes, then reads it", async () => {
       const c = await connection();
       c.reader.graph = [vm("a")];
-      c.reader.config.set(vm("a").id.toLowerCase(), new AzureThrottledError(429, 600_000));
+      c.reader.secureScores = new AzureThrottledError(429, 600_000);
       const before = Date.now();
       const first = await c.sync();
-      expect(first.capabilityResults.security?.status).toBe("partial");
-      const wait = (await c.capabilities()).security as { waitUntil?: string };
+      expect(first.capabilityResults.secure_score?.status).toBe("failed");
+      const wait = (await c.capabilities()).secure_score as { waitUntil?: string };
       expect(Date.parse(wait.waitUntil!)).toBeGreaterThanOrEqual(before + 600_000);
       expect(first.followUp).toMatchObject({ retryAfterMs: 600_000 });
-      expect(first.followUp?.capabilities).toContain("security");
+      expect(first.followUp?.capabilities).toContain("secure_score");
 
       // Before the wait expires: not read, even by a security job.
-      c.reader.config.delete(vm("a").id.toLowerCase());
-      const calls = c.reader.configCalls.length;
+      c.reader.secureScores = [];
+      const reads = () => c.reader.graphCalls.filter(([q]) => q === RG_QUERIES.secureScores).length;
+      const calls = reads();
       const early = await c.sync("security");
-      expect(early.capabilityResults.security?.status).toBe("skipped");
-      expect(c.reader.configCalls).toHaveLength(calls);
+      expect(early.capabilityResults.secure_score?.status).toBe("skipped");
+      expect(reads()).toBe(calls);
 
       // After it: read again, and the wait is gone.
       const caps = (await c.capabilities()) as Record<string, Record<string, unknown>>;
@@ -1002,14 +1017,17 @@ describe("B2-W1: provider read completeness", () => {
         .update({
           capabilities: {
             ...caps,
-            security: { ...caps.security, waitUntil: new Date(Date.now() - 1000).toISOString() },
+            secure_score: {
+              ...caps.secure_score,
+              waitUntil: new Date(Date.now() - 1000).toISOString(),
+            },
           },
         })
         .eq("id", c.connectionId);
       const later = await c.sync("security");
-      expect(later.capabilityResults.security?.status).toBe("succeeded");
-      expect(c.reader.configCalls.length).toBeGreaterThan(calls);
-      expect((await c.capabilities()).security).not.toHaveProperty("waitUntil");
+      expect(later.capabilityResults.secure_score?.status).toBe("succeeded");
+      expect(reads()).toBeGreaterThan(calls);
+      expect((await c.capabilities()).secure_score).not.toHaveProperty("waitUntil");
     });
   });
 
@@ -1065,225 +1083,6 @@ describe("B2-W1: provider read completeness", () => {
   });
 
   // CX-R1-01 (CBD-23): a document Azure did not return in this run is not evidence for a pass.
-  describe("security evaluation of resources not returned (CX-R1-01)", () => {
-    const network = (nicProps: Record<string, unknown>) => {
-      const base = `${rg("rg-app")}/providers/Microsoft.Network`;
-      const nicId = `${base}/networkInterfaces/nic-a`;
-      const pipId = `${base}/publicIPAddresses/pip-a`;
-      const machine: ArmResource = {
-        ...vm("a"),
-        properties: {
-          provisioningState: "Succeeded",
-          networkProfile: { networkInterfaces: [{ id: nicId }] },
-        },
-      };
-      const nic: ArmResource = {
-        ...vm("x"),
-        id: nicId,
-        name: "nic-a",
-        type: "Microsoft.Network/networkInterfaces",
-        properties: {
-          ipConfigurations: [
-            {
-              name: "ipconfig1",
-              properties: { privateIPAllocationMethod: "Dynamic", ...nicProps },
-            },
-          ],
-        },
-      };
-      const pip: ArmResource = {
-        ...vm("x"),
-        id: pipId,
-        name: "pip-a",
-        type: "Microsoft.Network/publicIPAddresses",
-        properties: {
-          publicIPAllocationMethod: "Static",
-          provisioningState: "Succeeded",
-          ipConfiguration: { id: `${nicId}/ipConfigurations/ipconfig1` },
-        },
-      };
-      return { machine, nic, pip, pipId };
-    };
-    const vmFinding = async (c: Awaited<ReturnType<typeof connection>>) =>
-      (
-        await c.db
-          .from("security_findings")
-          .select("status, rule_id")
-          .eq("client_id", c.clientId)
-          .eq("rule_id", "vm.public_ip_exposure")
-      ).data!;
-
-    it("an open exposure finding is not resolved when the public IP and the association vanish", async () => {
-      const c = await connection();
-      const bound = network({});
-      bound.nic.properties = {
-        ipConfigurations: [
-          {
-            name: "ipconfig1",
-            properties: {
-              privateIPAllocationMethod: "Dynamic",
-              publicIPAddress: { id: bound.pipId },
-            },
-          },
-        ],
-      };
-      c.reader.graph = [bound.machine, bound.nic, bound.pip];
-      await c.sync();
-      expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
-
-      // Permission filtering or index lag: the IP is not returned and Resource Graph's NIC shows
-      // no association. ARM still lists the IP, so it is kept as not returned; ARM's current
-      // NIC document still shows the association (CX-R2-01).
-      const omitted = network({});
-      c.reader.graph = [omitted.machine, omitted.nic];
-      c.reader.arm.set("rg-app", [omitted.machine, omitted.nic, omitted.pip]);
-      c.reader.config.set(bound.nic.id.toLowerCase(), structuredClone(bound.nic));
-      await c.sync();
-      expect((await c.resource(omitted.pip)).missing_since).not.toBeNull();
-      expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
-
-      // A security-only run evaluates stored data: the kept IP is still not evidence.
-      await c.sync("security");
-      expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
-
-      // ARM confirms the deletion and its NIC document no longer shows the association: the
-      // check passes.
-      c.reader.arm.set("rg-app", [omitted.machine, omitted.nic]);
-      c.reader.config.delete(bound.nic.id.toLowerCase());
-      await c.sync();
-      expect(await vmFinding(c)).toEqual([
-        { status: "resolved", rule_id: "vm.public_ip_exposure" },
-      ]);
-    });
-
-    it("a public IP Resource Graph never returned is found through ARM's NIC document (CX-R2-01)", async () => {
-      const c = await connection();
-      const stale = network({});
-      // Resource Graph has not indexed the new binding and never returned the IP at all.
-      c.reader.graph = [stale.machine, stale.nic];
-      const current = structuredClone(stale.nic);
-      current.properties = {
-        ipConfigurations: [
-          {
-            id: `${stale.nic.id}/ipConfigurations/ipconfig1`,
-            name: "ipconfig1",
-            properties: {
-              privateIPAllocationMethod: "Dynamic",
-              publicIPAddress: { id: stale.pipId },
-            },
-          },
-        ],
-      };
-      c.reader.config.set(stale.nic.id.toLowerCase(), current);
-      await c.sync();
-      expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
-      expect(c.reader.configCalls).toEqual(
-        expect.arrayContaining([stale.machine.id.toLowerCase(), stale.nic.id.toLowerCase()]),
-      );
-    });
-
-    it("without ARM's documents the check is unknown: no finding opens and none resolves (CX-R2-01)", async () => {
-      const c = await connection();
-      const bound = network({});
-      bound.nic.properties = {
-        ipConfigurations: [
-          {
-            name: "ipconfig1",
-            properties: {
-              privateIPAllocationMethod: "Dynamic",
-              publicIPAddress: { id: bound.pipId },
-            },
-          },
-        ],
-      };
-      c.reader.graph = [bound.machine, bound.nic, bound.pip];
-      await c.sync();
-      expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
-      // Unbound everywhere Resource Graph looks, but the VM cannot be read from ARM.
-      const free = network({});
-      free.pip.properties = { publicIPAllocationMethod: "Static", provisioningState: "Succeeded" };
-      c.reader.graph = [free.machine, free.nic, free.pip];
-      c.reader.config.set(free.machine.id.toLowerCase(), new AzureApiError(429, "TooManyRequests"));
-      await c.sync();
-      expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
-      const caps = (
-        await c.db
-          .from("cloud_connections")
-          .select("capabilities")
-          .eq("id", c.connectionId)
-          .single()
-      ).data!.capabilities as Record<string, { status: string; message?: string }>;
-      expect(caps.security).toMatchObject({ status: "partial" });
-      expect(caps.security!.message).toMatch(/network interfaces .*could not be read/i);
-    });
-
-    it("after an incomplete inventory, a security-only run does not treat what it omitted as current (CX-R2-02)", async () => {
-      const c = await connection();
-      const bound = network({});
-      const boundConfig = {
-        id: `${bound.nic.id}/ipConfigurations/ipconfig1`,
-        name: "ipconfig1",
-        properties: { privateIPAllocationMethod: "Dynamic", publicIPAddress: { id: bound.pipId } },
-      };
-      bound.nic.properties = { ipConfigurations: [boundConfig] };
-      c.reader.graph = [bound.machine, bound.nic, bound.pip];
-      await c.sync();
-      expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
-      const before = await c.resource(bound.machine);
-
-      // An incomplete inventory omits the VM: nothing is marked or deleted from it.
-      c.reader.graph = [bound.nic, bound.pip];
-      c.reader.graphReason = "result_truncated";
-      await c.sync();
-      const kept = await c.resource(bound.machine);
-      expect(kept).toMatchObject({ missing_since: null, deleted_at: null });
-      expect(kept.last_seen_at).toBe(before.last_seen_at);
-
-      // ARM now shows nothing bound. The stored VM document is history, not current evidence,
-      // so the security-only run neither evaluates nor reads it, and the finding stays open.
-      c.reader.graphReason = null;
-      c.reader.graph = [bound.machine, bound.nic, bound.pip];
-      const unbound = structuredClone(bound.nic);
-      unbound.properties = {
-        ipConfigurations: [
-          { ...boundConfig, properties: { privateIPAllocationMethod: "Dynamic" } },
-        ],
-      };
-      c.reader.config.set(bound.nic.id.toLowerCase(), unbound);
-      c.reader.configCalls.length = 0;
-      const inventoryRecord = (await c.capabilities()).inventory;
-      expect(inventoryRecord).toMatchObject({ status: "partial" });
-      await c.sync("security");
-      // A run that does not read inventory keeps its record (time of the latest read, last
-      // complete time for freshness), instead of replacing it with "unknown".
-      expect((await c.capabilities()).inventory).toEqual(inventoryRecord);
-      expect(c.reader.configCalls).not.toContain(bound.machine.id.toLowerCase());
-      expect(await vmFinding(c)).toEqual([{ status: "open", rule_id: "vm.public_ip_exposure" }]);
-      expect(await c.resource(bound.machine)).toMatchObject({
-        missing_since: null,
-        deleted_at: null,
-        last_seen_at: before.last_seen_at,
-      });
-
-      // The next inventory that returns it makes it current again: evaluated, passes, resolves.
-      c.reader.graph = [bound.machine, unbound, bound.pip];
-      bound.pip.properties = { publicIPAllocationMethod: "Static", provisioningState: "Succeeded" };
-      await c.sync();
-      expect(await vmFinding(c)).toEqual([
-        { status: "resolved", rule_id: "vm.public_ip_exposure" },
-      ]);
-    });
-
-    it("documented omission on returned documents still creates no finding and passes", async () => {
-      const c = await connection();
-      const free = network({});
-      free.pip.properties = { publicIPAllocationMethod: "Static", provisioningState: "Succeeded" };
-      c.reader.graph = [free.machine, free.nic, free.pip];
-      await c.sync();
-      expect(await vmFinding(c)).toEqual([]);
-    });
-  });
-
   describe("costs (F-02)", () => {
     it("keeps existing cost history when the result is malformed or incomplete", async () => {
       const c = await connection();

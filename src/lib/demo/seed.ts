@@ -32,6 +32,7 @@ export interface DemoSeedRows {
   budgets: Insert<"budgets">[];
   budgetAlerts: Insert<"budget_alerts">[];
   findings: Insert<"security_findings">[];
+  secureScores: Insert<"secure_scores">[];
   findingHistory: Insert<"security_finding_history">[];
   recommendations: Insert<"recommendations">[];
   recommendationHistory: Insert<"recommendation_history">[];
@@ -272,6 +273,28 @@ export function buildDemoSeedRows(data: DemoDataset, target: DemoSeedTarget): De
       last_observed_at: f.lastObservedAt,
       resolved_at: f.resolvedAt,
       dedupe_key: `demo:${f.id}`,
+      provider_status: f.providerStatus,
+      provider_status_at: f.providerStatusAt,
+      provider_identity: f.providerIdentity,
+      retired_at: f.retiredAt,
+      retired_reason: f.retiredReason,
+    })),
+    secureScores: data.secureScores.map((x) => ({
+      id: id(x.id),
+      organization_id: org,
+      client_id: id(x.clientId),
+      subscription_id: id(x.subscriptionId),
+      external_id: x.externalId,
+      score_name: x.scoreName,
+      display_name: x.displayName,
+      score_current: x.current,
+      score_max: x.max,
+      percentage: x.percentage,
+      weight: x.weight,
+      controls: json(x.controls),
+      controls_complete: x.controlsComplete,
+      observed_at: x.observedAt,
+      not_returned_since: x.notReturnedSince,
     })),
     findingHistory: data.findings.flatMap((f) =>
       (data.findingHistory[f.id] ?? []).map((h) => ({
@@ -476,6 +499,7 @@ export function demoSeedPayload(seed: DemoSeedRows) {
     budget_alerts: seed.budgetAlerts,
     security_findings: seed.findings,
     security_finding_history: seed.findingHistory,
+    secure_scores: seed.secureScores,
     recommendations: seed.recommendations,
     recommendation_history: seed.recommendationHistory,
     metric_records: seed.metrics,

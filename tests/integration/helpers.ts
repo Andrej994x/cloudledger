@@ -299,7 +299,7 @@ export async function seedEstate(
         region: "westeurope",
         resource_group: "rg",
       })
-      .select("id")
+      .select("id, external_id")
       .single(),
   );
   const costInsert = await db.from("cost_records").insert({
@@ -322,12 +322,18 @@ export async function seedEstate(
         client_id: client.id,
         subscription_id: subscription.id,
         resource_id: resource.id,
-        rule_id: "app.https_only",
-        source: "cloudledger",
-        dedupe_key: `app.https_only:${resource.id}`,
-        title: "HTTPS-only is disabled",
+        rule_id: "defender.https-only",
+        source: "defender",
+        external_id: `${resource.external_id}/providers/Microsoft.Security/assessments/https-only`,
+        provider_identity:
+          `${resource.external_id}/providers/microsoft.security/assessments/https-only`.toLowerCase(),
+        provider_status: "Unhealthy",
+        provider_status_at: new Date().toISOString(),
+        dedupe_key:
+          `defender:${resource.external_id}/providers/microsoft.security/assessments/https-only`.toLowerCase(),
+        title: "App Service apps should only be accessible over HTTPS",
         severity: "high",
-        description: "The app accepts plain HTTP traffic.",
+        description: "Microsoft Defender for Cloud reports the app accepts plain HTTP traffic.",
       })
       .select("id")
       .single(),

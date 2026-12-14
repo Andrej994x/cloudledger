@@ -90,7 +90,7 @@ describe("B3-W1: complete reads beyond the 1,000-row Data API cap", () => {
     await sql`
       insert into public.security_findings (organization_id, client_id, rule_id, source,
         dedupe_key, title, severity, description)
-      select ${orgId}, ${estate.clientId}, 'bulk.rule', 'cloudledger', 'bulk:' || g,
+      select ${orgId}, ${estate.clientId}, 'bulk.rule', 'defender', 'bulk:' || g,
         'Finding ' || g, 'low', 'x'
         from generate_series(1, 1200) g`;
     const recs = await repo.listRecommendations({ clientId: estate.clientId, statuses: ["open"] });

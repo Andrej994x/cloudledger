@@ -17,14 +17,6 @@ import {
   type RecommendationDraft,
   type ResourceCost,
 } from "@/lib/domain/recommendations";
-import { portalUrl } from "@/lib/domain/resource-types";
-import {
-  evaluateResources,
-  findingDedupeKey,
-  POSTURE_KEYS,
-  postureStats,
-  toFindingDraft,
-} from "@/lib/domain/security-rules";
 import type {
   AppNotification,
   AuditEntry,
@@ -39,6 +31,7 @@ import type {
   CostRecord,
   Environment,
   Finding,
+  SecureScore,
   FindingStatus,
   GovernancePolicy,
   HealthEvent,
@@ -102,6 +95,7 @@ export interface DemoDataset {
   budgets: Budget[];
   budgetAlerts: BudgetAlert[];
   findings: Finding[];
+  secureScores: SecureScore[];
   findingHistory: Record<string, HistoryEntry[]>;
   recommendations: Recommendation[];
   recommendationHistory: Record<string, HistoryEntry[]>;
@@ -117,24 +111,6 @@ export interface DemoDataset {
 }
 
 const round = (n: number, d = 2) => Math.round(n * 10 ** d) / 10 ** d;
-
-interface Story {
-  /** days ago when a finding with this `${ruleId}|${resourceName}` was first detected */
-  findingDetected: Record<string, number>;
-}
-
-const STORY: Story = {
-  findingDetected: {
-    "storage.public_blob_access|stmeridianassets": 18,
-    "sql.firewall_open_to_internet|sql-meridian-prod": 16,
-    "nsg.management_ports_open|nsg-web": 14,
-    "app.https_only|app-portal-dev": 3,
-    "acr.admin_user|crmeridian": 22,
-    "keyvault.network_open|kv-horizon-hosting": 5,
-    "storage.min_tls|stnorthstarstg": 45,
-    "storage.https_only|sthorizonmedia": 8,
-  },
-};
 
 export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
   const now = new Date(Math.floor(anchor.getTime() / 3_600_000) * 3_600_000);
@@ -871,87 +847,232 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
   }
 
   // ---------------------------------------------------------------- security findings
+  // Synthetic Microsoft Defender for Cloud assessments (V1 product contract: Microsoft is the
+  // source of security conclusions; CloudLedger keeps the customer's workflow beside them).
+  // Severity is Microsoft's (High, Medium or Low); provider state and workflow are separate.
   const active = resources.filter((r) => !r.deletedAt);
-  const evaluations = evaluateResources(active, relationships);
   const findings: Finding[] = [];
   const findingHistory: Record<string, HistoryEntry[]> = {};
   const hist = (key: string, entries: Omit<HistoryEntry, "id">[]) =>
     entries.map((e, i) => ({ ...e, id: stableUuid(`history:${key}:${i}`) }));
-  const findingOverrides: Record<
-    string,
-    {
+  type Assessment = {
+    key: string;
+    title: string;
+    resource: string | null;
+    client?: string;
+    sub?: string;
+    severity: "high" | "medium" | "low" | null;
+    days: number;
+    description: string | null;
+    remediation: string | null;
+    /** Microsoft reports the assessment Healthy since this many days (closed in Microsoft). */
+    healthyDays?: number;
+    workflow?: {
       status: FindingStatus;
       actor: (typeof people)[number]["key"];
       daysAgo: number;
       note: string;
       assignee?: string;
-    }
-  > = {
-    "storage.public_blob_access|stmeridianassets": {
-      status: "accepted_risk",
-      actor: "tom",
-      daysAgo: 17,
-      note: "Product images are intentionally public. Migration to Azure Front Door with a private origin is planned for next quarter.",
-    },
-    "sql.allow_azure_services|sql-northstar-prod": {
-      status: "acknowledged",
-      actor: "tom",
-      daysAgo: 30,
-      note: "Required by the reporting service until it moves to the private endpoint.",
-    },
-    "nsg.management_ports_open|nsg-sandbox": {
-      status: "in_progress",
-      actor: "marco",
-      daysAgo: 4,
-      note: "Replacing direct RDP with Azure Bastion for the sandbox jump box.",
-      assignee: "marco",
-    },
-    "aks.public_api_server|aks-portal-prod": {
-      status: "acknowledged",
-      actor: "marco",
-      daysAgo: 12,
-      note: "Authorized IP ranges for the CI/CD agents are being collected.",
-    },
-    "vm.no_backup|vm-build-agent-01": {
-      status: "accepted_risk",
-      actor: "tom",
-      daysAgo: 40,
-      note: "Build agents are disposable and rebuilt from images.",
-    },
+    };
   };
-  for (const e of evaluations) {
-    if (e.outcome.result !== "fail") continue;
-    const r = e.resource;
-    const storyKey = `${e.rule.id}|${r.name}`;
-    const createdDays = Math.min(
-      built.find((b) => b.resource.id === r.id)!.spec.createdDaysAgo,
-      FIRST_SYNC_DAYS_AGO,
-    );
-    const detectedDays = STORY.findingDetected[storyKey] ?? createdDays;
-    const draft = toFindingDraft(e, tenantByClient.get(r.clientId));
-    const id = stableUuid(`finding:${draft.dedupeKey}`);
-    const o = findingOverrides[storyKey];
+  const assessments: Assessment[] = [
+    {
+      key: "storage-public|stmeridianassets",
+      title: "Storage account public access should be disallowed",
+      resource: "stmeridianassets",
+      severity: "medium",
+      days: 18,
+      description: "Anonymous public read access to containers and blobs should be disallowed.",
+      remediation: "Set 'Allow Blob public access' to Disabled on the storage account.",
+      workflow: {
+        status: "accepted_risk",
+        actor: "tom",
+        daysAgo: 17,
+        note: "Product images are intentionally public. Migration to Azure Front Door with a private origin is planned for next quarter.",
+      },
+    },
+    {
+      key: "sql-firewall|sql-meridian-prod",
+      title: "SQL servers should use private endpoints or restrict public network access",
+      resource: "sql-meridian-prod",
+      severity: "high",
+      days: 16,
+      description: "Public network access to the logical SQL server should be restricted.",
+      remediation: "Remove broad firewall rules and use a private endpoint.",
+    },
+    {
+      key: "mgmt-ports|nsg-web",
+      title: "Management ports should be closed on your virtual machines",
+      resource: "nsg-web",
+      severity: "high",
+      days: 14,
+      description: "Open remote management ports expose virtual machines to internet attacks.",
+      remediation: "Restrict the inbound rules for management ports to known sources.",
+    },
+    {
+      key: "mgmt-ports|nsg-sandbox",
+      title: "Management ports should be closed on your virtual machines",
+      resource: "nsg-sandbox",
+      severity: "high",
+      days: 30,
+      description: "Open remote management ports expose virtual machines to internet attacks.",
+      remediation: "Restrict the inbound rules for management ports to known sources.",
+      workflow: {
+        status: "in_progress",
+        actor: "marco",
+        daysAgo: 4,
+        note: "Replacing direct RDP with Azure Bastion for the sandbox jump box.",
+        assignee: "marco",
+      },
+    },
+    {
+      key: "app-https|app-portal-dev",
+      title: "App Service apps should only be accessible over HTTPS",
+      resource: "app-portal-dev",
+      severity: "medium",
+      days: 3,
+      description: null,
+      remediation: "Enable HTTPS Only on the app.",
+    },
+    {
+      key: "acr-admin|crmeridian",
+      title: "Container registries should have local admin account disabled",
+      resource: "crmeridian",
+      // Microsoft did not provide a severity for this assessment (shown as "Not provided").
+      severity: null,
+      days: 22,
+      description: "The local admin account should be disabled in favour of Microsoft Entra ID.",
+      remediation: null,
+    },
+    {
+      key: "kv-network|kv-horizon-hosting",
+      title: "Azure Key Vaults should use private link",
+      resource: "kv-horizon-hosting",
+      severity: "medium",
+      days: 5,
+      description: "Private link restricts access to the key vault to your virtual networks.",
+      remediation: "Configure a private endpoint for the key vault.",
+    },
+    {
+      key: "aks-api|aks-portal-prod",
+      title: "Authorized IP ranges should be defined on Kubernetes Services",
+      resource: "aks-portal-prod",
+      severity: "high",
+      days: 26,
+      description: "Restrict access to the Kubernetes API server to authorized IP ranges.",
+      remediation: "Define authorized IP ranges for the cluster's API server.",
+      workflow: {
+        status: "acknowledged",
+        actor: "marco",
+        daysAgo: 12,
+        note: "Authorized IP ranges for the CI/CD agents are being collected.",
+      },
+    },
+    {
+      key: "vm-backup|vm-build-agent-01",
+      title: "Azure Backup should be enabled for virtual machines",
+      resource: "vm-build-agent-01",
+      severity: "low",
+      days: 45,
+      description: "Protect the data on your virtual machines with Azure Backup.",
+      remediation: "Enable Azure Backup for the virtual machine.",
+      workflow: {
+        status: "accepted_risk",
+        actor: "tom",
+        daysAgo: 40,
+        note: "Build agents are disposable and rebuilt from images.",
+      },
+    },
+    {
+      key: "vm-vulns|vm-build-agent-01",
+      title: "Machines should have vulnerability findings resolved",
+      resource: "vm-build-agent-01",
+      severity: "medium",
+      days: 11,
+      description:
+        "The vulnerability assessment found outdated packages with known CVEs on this machine.",
+      remediation:
+        "Review the findings in Defender for Cloud and update the affected packages or rebuild the agent from the latest image.",
+    },
+    {
+      key: "aks-defender|aks-orders-prod",
+      title: "Azure Kubernetes Service clusters should have Defender profile enabled",
+      resource: "aks-orders-prod",
+      severity: "medium",
+      days: 33,
+      description:
+        "The Defender sensor provides runtime threat protection for the cluster's workloads.",
+      remediation: "Enable the Defender profile on the cluster (Defender for Containers plan).",
+    },
+    {
+      key: "servers-plan|northstar-prod",
+      title: "Microsoft Defender for Servers should be enabled",
+      resource: null,
+      client: "northstar",
+      sub: "northstar-prod",
+      severity: "high",
+      days: 60,
+      description:
+        "Defender for Servers provides threat detection and vulnerability assessment for Azure virtual machines.",
+      remediation:
+        "Enable the Defender for Servers plan on the subscription in Microsoft Defender for Cloud → Environment settings.",
+    },
+    {
+      // Microsoft now reports it Healthy; the customer's workflow stays as they left it.
+      key: "storage-tls|stnorthstarstg",
+      title: "Storage accounts should have the minimum TLS version set",
+      resource: "stnorthstarstg",
+      severity: "low",
+      days: 45,
+      description: null,
+      remediation: "Set the minimum TLS version of the storage account.",
+      healthyDays: 6,
+      workflow: {
+        status: "in_progress",
+        actor: "marco",
+        daysAgo: 9,
+        note: "Raising the minimum TLS version during the next maintenance window.",
+        assignee: "marco",
+      },
+    },
+  ];
+  const findingByKey = new Map<string, Finding>();
+  for (const a of assessments) {
+    const r = a.resource ? byName(a.resource) : null;
+    const subId = r ? r.subscriptionId : stableUuid(`subscription-row:${a.sub}`);
+    const sub = subscriptions.find((x) => x.id === subId)!;
+    const clientKey = r ? clientKeyOf(r.clientId) : a.client!;
+    const id = stableUuid(`finding:defender:${a.key}`);
+    const identity = `${sub.externalId}/providers/microsoft.security/assessments/${stableUuid(`assessment:${a.key}`)}`;
+    const healthyAt = a.healthyDays !== undefined ? ago(a.healthyDays, -6) : null;
     const finding: Finding = {
       id,
-      clientId: r.clientId,
-      subscriptionId: r.subscriptionId,
-      resourceId: r.id,
-      ruleId: e.rule.id,
-      source: "cloudledger",
-      title: e.rule.title,
-      severity: e.rule.severity,
-      description: e.rule.description,
-      evidence: draft.evidence,
-      risk: e.rule.risk,
-      remediation: e.rule.remediation,
-      portalUrl: draft.portalUrl,
-      status: o?.status ?? "open",
-      assignedTo: o?.assignee ? userId(o.assignee) : null,
-      firstDetectedAt: ago(detectedDays, -6),
-      lastObservedAt: lastSync(clientKeyOf(r.clientId)),
+      clientId: clientId(clientKey),
+      subscriptionId: sub.id,
+      resourceId: r?.id ?? null,
+      ruleId: `defender.${stableUuid(`assessment:${a.key}`)}`,
+      source: "defender",
+      title: a.title,
+      severity: a.severity,
+      description: a.description,
+      evidence: { source: "Microsoft Defender for Cloud" },
+      risk: null,
+      remediation: a.remediation,
+      portalUrl: "https://portal.azure.com/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/5",
+      status: a.workflow?.status ?? "open",
+      assignedTo: a.workflow?.assignee ? userId(a.workflow.assignee) : null,
+      firstDetectedAt: ago(a.days, -6),
+      lastObservedAt: healthyAt ? ago((a.healthyDays ?? 0) + 1, -6) : lastSync(clientKey),
       resolvedAt: null,
+      providerStatus: healthyAt ? "Healthy" : "Unhealthy",
+      providerStatusAt: healthyAt ?? ago(a.days, -6),
+      providerIdentity: identity.toLowerCase(),
+      isCurrent: !healthyAt,
+      retiredAt: null,
+      retiredReason: null,
     };
     findings.push(finding);
+    findingByKey.set(a.key, finding);
     const entries: Omit<HistoryEntry, "id">[] = [
       {
         eventType: "detected",
@@ -962,6 +1083,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
         createdAt: finding.firstDetectedAt,
       },
     ];
+    const o = a.workflow;
     if (o) {
       if (o.assignee)
         entries.push({
@@ -981,165 +1103,61 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
         createdAt: ago(o.daysAgo),
       });
     }
-    findingHistory[id] = hist(id, entries);
-  }
-  // Historical findings that have since been fixed (current configuration passes).
-  const resolvedStories = [
-    {
-      ruleId: "storage.https_only",
-      name: "stnorthstarportal",
-      detected: 70,
-      resolved: 41,
-      by: null,
-      title: "Storage account accepts insecure HTTP traffic",
-      severity: "medium" as const,
-    },
-    {
-      ruleId: "nsg.management_ports_open",
-      name: "nsg-app-prod",
-      detected: 52,
-      resolved: 47,
-      by: "marco" as const,
-      title: "Network security group exposes management ports to the internet",
-      severity: "critical" as const,
-    },
-    {
-      ruleId: "keyvault.purge_protection",
-      name: "kv-northstar-prod",
-      detected: 88,
-      resolved: 30,
-      by: null,
-      title: "Key Vault purge protection is disabled",
-      severity: "medium" as const,
-    },
-  ];
-  for (const s of resolvedStories) {
-    const r = byName(s.name);
-    const ruleDef = evaluations.find((e) => e.rule.id === s.ruleId)?.rule;
-    if (!ruleDef) continue;
-    const key = findingDedupeKey(s.ruleId, r);
-    const id = stableUuid(`finding:${key}`);
-    findings.push({
-      id,
-      clientId: r.clientId,
-      subscriptionId: r.subscriptionId,
-      resourceId: r.id,
-      ruleId: s.ruleId,
-      source: "cloudledger",
-      title: ruleDef.title,
-      severity: ruleDef.severity,
-      description: ruleDef.description,
-      evidence: {},
-      risk: ruleDef.risk,
-      remediation: ruleDef.remediation,
-      portalUrl: portalUrl("azure", r.externalId, tenantByClient.get(r.clientId)),
-      status: "resolved",
-      assignedTo: null,
-      firstDetectedAt: ago(s.detected, -6),
-      lastObservedAt: ago(s.resolved + 1, -6),
-      resolvedAt: ago(s.resolved, -6),
-    });
-    findingHistory[id] = hist(id, [
-      {
-        eventType: "detected",
+    if (healthyAt)
+      entries.push({
+        eventType: "provider_state",
         fromStatus: null,
-        toStatus: "open",
-        note: null,
+        toStatus: null,
+        note: "Microsoft Defender for Cloud: Unhealthy → Healthy.",
         actorLabel: "CloudLedger",
-        createdAt: ago(s.detected, -6),
-      },
-      s.by
-        ? {
-            eventType: "status_changed",
-            fromStatus: "open",
-            toStatus: "resolved",
-            note: "Rule removed; verified by the next synchronization.",
-            actorLabel: label(s.by),
-            createdAt: ago(s.resolved, -5),
-          }
-        : {
-            eventType: "auto_resolved",
-            fromStatus: "open",
-            toStatus: "resolved",
-            note: "The configuration now passes this check.",
-            actorLabel: "CloudLedger",
-            createdAt: ago(s.resolved, -6),
-          },
-    ]);
-  }
-  // Provider (Microsoft Defender for Cloud) assessments for clients whose identity can read them.
-  const defender = [
-    {
-      client: "northstar",
-      sub: "northstar-prod",
-      resource: null,
-      title: "Microsoft Defender for Servers should be enabled",
-      severity: "high" as const,
-      days: 60,
-      description:
-        "Defender for Servers provides threat detection and vulnerability assessment for Azure virtual machines.",
-      remediation:
-        "Enable the Defender for Servers plan on the subscription in Microsoft Defender for Cloud → Environment settings.",
-    },
-    {
-      client: "meridian",
-      sub: "meridian-devtest",
-      resource: "vm-build-agent-01",
-      title: "Machines should have vulnerability findings resolved",
-      severity: "medium" as const,
-      days: 11,
-      description:
-        "The vulnerability assessment found outdated packages with known CVEs on this machine.",
-      remediation:
-        "Review the findings in Defender for Cloud and update the affected packages or rebuild the agent from the latest image.",
-    },
-    {
-      client: "meridian",
-      sub: "meridian-prod",
-      resource: "aks-orders-prod",
-      title: "Azure Kubernetes Service clusters should have Defender profile enabled",
-      severity: "medium" as const,
-      days: 33,
-      description:
-        "The Defender sensor provides runtime threat protection for the cluster's workloads.",
-      remediation: "Enable the Defender profile on the cluster (Defender for Containers plan).",
-    },
-  ];
-  for (const d of defender) {
-    const r = d.resource ? byName(d.resource) : null;
-    const sub = subscriptions.find((s) => s.id === stableUuid(`subscription-row:${d.sub}`))!;
-    const id = stableUuid(`finding:defender:${d.title}:${d.resource ?? d.sub}`);
-    findings.push({
+        createdAt: healthyAt,
+      });
+    findingHistory[id] = hist(
       id,
-      clientId: clientId(d.client),
-      subscriptionId: sub.id,
-      resourceId: r?.id ?? null,
-      ruleId: `defender:${stableUuid(`assessment:${d.title}`)}`,
-      source: "defender",
-      title: d.title,
-      severity: d.severity,
-      description: d.description,
-      evidence: { assessmentStatus: "Unhealthy", source: "Microsoft Defender for Cloud" },
-      risk: null,
-      remediation: d.remediation,
-      portalUrl: "https://portal.azure.com/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/5",
-      status: "open",
-      assignedTo: null,
-      firstDetectedAt: ago(d.days, -6),
-      lastObservedAt: lastSync(d.client),
-      resolvedAt: null,
-    });
-    findingHistory[id] = hist(id, [
-      {
-        eventType: "detected",
-        fromStatus: null,
-        toStatus: "open",
-        note: null,
-        actorLabel: "Microsoft Defender for Cloud",
-        createdAt: ago(d.days, -6),
-      },
-    ]);
+      entries.sort((x, y) => x.createdAt.localeCompare(y.createdAt)),
+    );
   }
+
+  // Synthetic Microsoft Secure Score per subscription, as Microsoft would return it. The values
+  // are fixed demo data; CloudLedger computes nothing from them.
+  const secureScores: SecureScore[] = subscriptions.map((sub, i) => {
+    const current = [31.2, 24.57, 38, 19.4, 27.9, 35.1][i % 6]!;
+    const observedAt = lastSync(clientKeyOf(sub.clientId));
+    const control = (name: string, c: number, m: number, h: number, u: number) => ({
+      externalId: `${sub.externalId}/providers/Microsoft.Security/secureScores/ascScore/secureScoreControls/${stableUuid(`control:${name}`)}`,
+      name: stableUuid(`control:${name}`),
+      displayName: name,
+      current: c,
+      max: m,
+      percentage: m > 0 ? Math.round((c / m) * 10_000) / 10_000 : 0,
+      weight: h + u,
+      healthy: h,
+      unhealthy: u,
+      notApplicable: 0,
+      observedAt,
+    });
+    return {
+      id: stableUuid(`secure-score:${sub.id}`),
+      clientId: sub.clientId,
+      subscriptionId: sub.id,
+      externalId: `${sub.externalId}/providers/Microsoft.Security/secureScores/ascScore`,
+      scoreName: "ascScore",
+      displayName: "ASC score",
+      current,
+      max: 58,
+      percentage: Math.round((current / 58) * 10_000) / 10_000,
+      weight: 58,
+      controls: [
+        control("Enable MFA", 10, 10, 3, 0),
+        control("Secure management ports", 3.5, 8, 4, 3),
+        control("Remediate vulnerabilities", 2.1, 6, 7, 5),
+        control("Encrypt data in transit", 3.6, 4, 9, 1),
+      ],
+      controlsComplete: true,
+      observedAt,
+      notReturnedSince: null,
+    };
+  });
 
   // ---------------------------------------------------------------- recommendations
   // Per resource and currency, split by service, as the worker reads it (F-506, F-06).
@@ -1736,7 +1754,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
         "costs",
         "metrics",
         "advisor",
-        "security",
+        "secure_score",
         "defender",
         "activity",
         "resource_health",
@@ -1783,16 +1801,9 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
                 costRecords: costs.filter(
                   (x) => x.clientId === conn.clientId && x.usageDate === dataThrough,
                 ).length,
-                findings: findings.filter(
-                  (f) => f.clientId === conn.clientId && f.status !== "resolved",
+                defender_findings: findings.filter(
+                  (f) => f.clientId === conn.clientId && f.isCurrent,
                 ).length,
-                // Security rules are evaluated only when the security capability succeeded.
-                ...(status === "partial"
-                  ? {}
-                  : postureStats(
-                      evaluations.filter((e) => e.resource.connectionId === conn.id),
-                      startAgo,
-                    )),
               },
         errorSummary: error,
         createdAt: new Date(started - 60_000).toISOString(),
@@ -1831,10 +1842,6 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
         ),
       );
     }
-    // The latest evaluation is the one the findings' last observation records (F-102).
-    const evaluatedLast = syncJobs.filter((j) => j.connectionId === conn.id).at(-1)!;
-    if (evaluatedLast.stats[POSTURE_KEYS.evaluatedAt] !== undefined)
-      evaluatedLast.stats[POSTURE_KEYS.evaluatedAt] = Date.parse(lastSync(c.key));
     if (c.key === "horizon") {
       const latest = syncJobs.filter((j) => j.connectionId === conn.id).at(-1)!;
       latest.errorSummary =
@@ -1866,8 +1873,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
   ];
 
   // ---------------------------------------------------------------- notifications
-  const f = (rule: string, name: string) =>
-    findings.find((x) => x.ruleId === rule && x.resourceId === byName(name).id)!;
+  const f = (key: string) => findingByKey.get(key)!;
   const meridianBudget = budgets.find((b) => b.id === stableUuid("budget:meridian-prod"))!;
   const meridianAlert = budgetAlerts
     .filter((a) => a.budgetId === meridianBudget.id)
@@ -1880,20 +1886,20 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
     notification("sql-open", {
       clientId: clientId("meridian"),
       category: "security_finding",
-      severity: "critical",
-      title: "Critical: SQL server firewall allows the entire internet",
-      body: "sql-meridian-prod — rule 'temp-vendor-access' allows 0.0.0.0–255.255.255.255.",
-      linkPath: `/security?finding=${f("sql.firewall_open_to_internet", "sql-meridian-prod").id}`,
+      severity: "high",
+      title: "SQL servers should use private endpoints or restrict public network access",
+      body: "Microsoft Defender for Cloud reports this assessment as unhealthy (severity High).",
+      linkPath: `/security?finding=${f("sql-firewall|sql-meridian-prod").id}`,
       readAt: ago(15),
       createdAt: ago(16, -6.3),
     }),
     notification("nsg-ssh", {
       clientId: clientId("horizon"),
       category: "security_finding",
-      severity: "critical",
-      title: "Critical: SSH open to the internet on nsg-web",
-      body: "Rule 'allow-ssh-any' exposes TCP 22 to any source.",
-      linkPath: `/security?finding=${f("nsg.management_ports_open", "nsg-web").id}`,
+      severity: "high",
+      title: "Management ports should be closed on your virtual machines",
+      body: "Microsoft Defender for Cloud reports this assessment as unhealthy (severity High).",
+      linkPath: `/security?finding=${f("mgmt-ports|nsg-web").id}`,
       readAt: ago(13),
       createdAt: ago(14, -6.3),
     }),
@@ -1962,7 +1968,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       category: "infrastructure_change",
       severity: "high",
       title: "HTTPS Only disabled on app-portal-dev",
-      body: "Changed by m.keller@northstar.example. A high-severity finding was opened.",
+      body: "Changed by m.keller@northstar.example.",
       linkPath: `/changes?resource=${byName("app-portal-dev").id}`,
       readAt: null,
       createdAt: ago(3, -6.3),
@@ -2133,10 +2139,11 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       },
       createdAt: ago(61),
     }),
-    ...Object.entries(findingOverrides).map(([k, o]) => {
-      const [ruleId, name] = k.split("|") as [string, string];
-      const fi = findings.find((x) => x.ruleId === ruleId && x.resourceId === byName(name).id);
-      return audit(`finding-${k}`, {
+    ...assessments.flatMap((a) => {
+      const o = a.workflow;
+      if (!o) return [];
+      const fi = findingByKey.get(a.key);
+      return audit(`finding-${a.key}`, {
         actorLabel: label(o.actor),
         action: "finding.status_changed",
         targetType: "security_finding",
@@ -2262,6 +2269,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
     budgets,
     budgetAlerts,
     findings,
+    secureScores,
     findingHistory,
     recommendations,
     recommendationHistory,

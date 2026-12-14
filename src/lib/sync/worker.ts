@@ -30,6 +30,12 @@ import {
 
 type Db = SupabaseClient<Database>;
 type Job = Tables<"sync_jobs">;
+/**
+ * Version of what this worker writes (V1 product contract, CBD-28). The database refuses claims
+ * from any other version, so a worker built before the V1 migration cannot write retired data.
+ */
+export const WORKER_CONTRACT = 2;
+
 export type ReaderFactory = (connection: Tables<"cloud_connections">) => Promise<AzureReader>;
 
 export class ConnectionConfigError extends Error {
@@ -188,8 +194,12 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
   const scope = opts.scopeConnectionId;
   const { data, error } =
     scope === undefined
-      ? await db.rpc("claim_sync_job", { p_worker: workerId })
-      : await db.rpc("claim_sync_job_scoped", { p_worker: workerId, p_connection_id: scope });
+      ? await db.rpc("claim_sync_job", { p_worker: workerId, p_contract: WORKER_CONTRACT })
+      : await db.rpc("claim_sync_job_scoped", {
+          p_worker: workerId,
+          p_connection_id: scope,
+          p_contract: WORKER_CONTRACT,
+        });
   if (error) throw new WorkerDbError(`Claiming a job failed (database error ${safeDbCode(error)})`);
   const job = (data ?? [])[0] as Job | undefined;
   if (!job) return null;

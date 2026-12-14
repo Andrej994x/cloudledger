@@ -68,8 +68,9 @@ on it without documentation, and it stays NOT VERIFIED until EV-P or EV-R eviden
 | P-18 | `publicIPAddress` is a reference `{id}`, omitted when nothing is bound (response example); Static or Dynamic allocation                                                                                                                                                                                                                                                                               | —                                                                                                                                                                                                                                                                                                                   | Failed read or unreadable configuration → unknown; separate reads are not one snapshot; Resource Graph conflict → unknown                                                                         | EV-S                                                 | 2026-12-13    |
 | P-19 | Score `current`, `max` (int), `percentage` (0–1, 4 decimals), `weight` (relative per subscription); controls with healthy, unhealthy and not-applicable resource counts; `nextLink` paging; each control recalculated every eight hours; the multi-subscription score is a weighted sum, not an average; only built-in Microsoft cloud security benchmark recommendations count; no computed-at field | Resource Graph rows carry the REST `properties` (Microsoft's own query reads `score.current`, `score.max`, `displayName`, `unhealthyResourceCount` only); score items other than `ascScore`; Reader sufficiency; licensing (free with Foundational CSPM per earlier C0.3 sources, not stated on these pages)        | Absent or non-numeric value → not provided; never recomputed, averaged or summed; incomplete read → returned items stored, no absence marking; complete read without an item → not returned since | Documentation only (EV-D); live EV-P needed (C1-B.2) | 2026-12-14    |
 
-Dates for P-09, P-13 and P-14 are the security rule catalog's verification date
-(`SECURITY_RULES.md`). The 2026-12-11 review is the C1 contract review.
+P-09, P-13, P-14, P-17 and P-18 served CloudLedger's own security checks, retired by the V1
+product contract (CBD-28); they are no longer read and are kept here as history. The
+2026-12-11 review is the C1 contract review.
 
 ## 3. Dependencies and limitations
 
@@ -106,7 +107,7 @@ Dates for P-09, P-13 and P-14 are the security rule catalog's verification date
 | P-17                 | [Virtual Machines – Get](https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/get)                                                                                                                                                                                                                                                                             |
 | P-18                 | [Network Interfaces – Get](https://learn.microsoft.com/en-us/rest/api/virtualnetwork/network-interfaces/get)                                                                                                                                                                                                                                                                  |
 | P-19                 | [Secure Scores – List (2020-01-01)](https://learn.microsoft.com/en-us/rest/api/defenderforcloud/secure-scores/list), [Secure Score Controls – List](https://learn.microsoft.com/en-us/rest/api/defenderforcloud/secure-score-controls/list), [Secure score](https://learn.microsoft.com/en-us/azure/defender-for-cloud/secure-score-security-controls)                        |
-| Security rules       | Per rule, in [SECURITY_RULES.md](./SECURITY_RULES.md) (generated from the rule definitions)                                                                                                                                                                                                                                                                                   |
+| Security rules       | Retired (V1 product contract, CBD-28); the former catalog is in Git history                                                                                                                                                                                                                                                                                                   |
 | Recommendation basis | Per rule, in `src/lib/domain/recommendation-basis.ts`                                                                                                                                                                                                                                                                                                                         |
 
 P-01, P-02 and P-04 have no reference recorded in the table yet. Adding them is part of the
@@ -141,8 +142,7 @@ evaluation logic automatically.**
 
 - **Provider contracts:** the rows above, each with its API version, references, documented
   behaviour, assumptions, evidence class, dependents, limitations and last-reviewed date.
-- **Security rules:** identifier, Microsoft sources and `verifiedOn` date are recorded in
-  `src/lib/domain/security-rules.ts`; the catalog is generated into `SECURITY_RULES.md`.
+- **Security rules:** retired by the V1 product contract (CBD-28); no longer tracked.
 - **Recommendation bases:** sources and `verifiedOn` in `recommendation-basis.ts`.
 - **Rule versions:** not yet recorded. Proposal for C4: add a version number to each rule and
   basis, increased whenever its logic or basis changes, with an entry in §5.5.

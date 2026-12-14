@@ -1,4 +1,3 @@
-import { hasPostureStats } from "@/lib/domain/security-rules";
 import {
   CAPABILITIES,
   type CapabilityRun,
@@ -14,8 +13,7 @@ const FINISHED = new Set(["succeeded", "partial", "failed"]);
  * function connection_sync_states (used by the demo, which keeps its jobs in memory): every
  * queued or running job; the last finished job; per capability the last finished job that read
  * it (a skip is never a read), whether the latest finished job that held it skipped it, and the
- * automatic retry queued for it; the last finished job and the last one with security posture
- * totals. `cursor` counts final jobs in scope.
+ * automatic retry queued for it; and the last finished job. `cursor` counts final jobs in scope.
  */
 export function syncStatesOf(
   connectionIds: readonly string[],
@@ -52,7 +50,6 @@ export function syncStatesOf(
       };
     }
     const last = finished[0];
-    const posture = finished.find((j) => hasPostureStats(j.stats));
     return {
       connectionId,
       active: mine
@@ -75,14 +72,6 @@ export function syncStatesOf(
             status: last.status,
             finishedAt: last.finishedAt!,
             errorSummary: last.errorSummary,
-          }
-        : null,
-      lastPosture: posture
-        ? {
-            jobId: posture.id,
-            clientId: posture.clientId,
-            finishedAt: posture.finishedAt!,
-            stats: posture.stats,
           }
         : null,
       capabilities,

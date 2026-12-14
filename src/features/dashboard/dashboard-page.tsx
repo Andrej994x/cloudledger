@@ -41,15 +41,14 @@ import {
   formatSignedPercent,
   relativeTime,
 } from "@/lib/domain/format";
-import { SEVERITIES, type HealthState } from "@/lib/domain/types";
+import type { HealthState } from "@/lib/domain/types";
 import {
   ACTIVE_FINDING_STATUSES,
   useActionItems,
   useBudgetStatuses,
   useCostOverview,
-  usePosture,
+  useSecureScores,
 } from "@/features/shared/insights";
-import { POSTURE_REFINED, POSTURE_SHORT } from "@/features/shared/posture-provenance";
 import { useScopeFilter, type ScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { ConnectionFreshnessNote } from "@/features/connections/freshness";
@@ -99,9 +98,14 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
   const can = useCan();
   const href = useHref();
   const costs = useCostOverview(clientId, scope.scope);
-  const clientPosture = usePosture(clientId);
-  // Posture is evaluated per connection; it is not shown for a refined scope (G-01).
-  const posture = scope.refined ? { ...clientPosture, data: undefined } : clientPosture;
+  const secureScores = useSecureScores(clientId);
+  const subs = useRepoQuery(["subscriptions", clientId], (r) => r.listSubscriptions(clientId));
+  // Secure Score belongs to a subscription: a project or environment scope shows none (G-01).
+  const scores = (secureScores.data ?? []).filter(
+    (x) => !scope.refined || scope.matches({ subscriptionId: x.subscriptionId }),
+  );
+  const subName = (id: string) =>
+    subs.data?.find((x) => x.id === id)?.displayName ?? "Subscription";
   const actions = useActionItems(clientId, scope);
   const refine = {
     subscriptionId: scope.scope.subscriptionId,
@@ -174,46 +178,39 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
       )}
       {can("security.view") && (
         <StatTile
-          label="Security posture"
+          label="Microsoft Secure Score"
           icon={<ShieldCheck />}
           href={href("/security")}
-          tone={
-            posture.data?.score == null
-              ? "default"
-              : posture.data.score >= 85
-                ? "success"
-                : posture.data.score >= 65
-                  ? "warning"
-                  : "danger"
-          }
           value={
-            scope.refined ? (
-              <span className="text-base text-muted-foreground">Not available in this scope</span>
-            ) : posture.isLoading ? (
+            secureScores.isLoading ? (
               loading
-            ) : posture.data?.score == null ? (
-              <span className="text-base text-muted-foreground">Not assessed</span>
+            ) : scores.length === 0 ? (
+              <span className="text-base text-muted-foreground">Not read yet</span>
             ) : (
-              <>
-                {posture.data.score}
-                <span className="text-sm font-normal text-muted-foreground"> / 100</span>
-              </>
+              <span className="block space-y-0.5 text-base">
+                {scores.slice(0, 3).map((x) => (
+                  <span key={x.id} className="block truncate">
+                    <span className="tabular-nums">
+                      {x.current === null
+                        ? "Not provided"
+                        : formatNumber(x.current, { maximumFractionDigits: 2 })}
+                      {x.max === null
+                        ? ""
+                        : ` / ${formatNumber(x.max, { maximumFractionDigits: 2 })}`}
+                    </span>
+                    <span className="text-sm font-normal text-muted-foreground">
+                      {" "}
+                      · {subName(x.subscriptionId)}
+                    </span>
+                  </span>
+                ))}
+              </span>
             )
           }
           hint={
-            scope.refined
-              ? POSTURE_REFINED
-              : posture.data && posture.data.score != null
-                ? `${POSTURE_SHORT} · ${formatNumber(posture.data.failed)} failing of ${formatNumber(posture.data.assessed)} assessed${
-                    posture.data.coverage != null
-                      ? ` · ${formatPercent(posture.data.coverage)} coverage`
-                      : ""
-                  }${
-                    posture.data.missingConnections
-                      ? ` · ${posture.data.missingConnections} connection(s) not assessed`
-                      : ""
-                  }`
-                : POSTURE_SHORT
+            scores.length > 3
+              ? `${scores.length - 3} more on the security page · per subscription, never averaged`
+              : "As reported by Microsoft Defender for Cloud, per subscription"
           }
         />
       )}
@@ -421,17 +418,19 @@ function TopActionsCard({ scope }: { scope: ScopeFilter }) {
                   href={href(item.href)}
                   className="flex items-start gap-3 py-2.5 hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 >
-                  <SeverityBadge
-                    severity={item.severity === "info" ? "informational" : item.severity}
-                    className="mt-0.5"
-                  />
+                  {item.severity ? (
+                    <SeverityBadge
+                      severity={item.severity === "info" ? "informational" : item.severity}
+                      className="mt-0.5"
+                    />
+                  ) : null}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium">{item.title}</span>
                     <span className="block truncate text-xs text-muted-foreground">
                       {item.clientId && !clientId
                         ? `${clients.get(item.clientId)?.name ?? ""} · `
                         : ""}
-                      {item.nextStep}
+                      {item.why}
                     </span>
                   </span>
                 </Link>
@@ -524,11 +523,12 @@ function BudgetsCard({ scope }: { scope: ScopeFilter }) {
 function FindingsBySeverityCard({ scope }: { scope: ScopeFilter }) {
   const { clientId } = scope.scope;
   const href = useHref();
-  const q = useRepoQuery(["findings", "active", clientId], (r) =>
-    r.listFindings({ clientId, statuses: [...ACTIVE_FINDING_STATUSES] }),
+  // Current Microsoft Defender for Cloud findings still open in the customer's workflow.
+  const q = useRepoQuery(["findings", "current", "active", clientId], (r) =>
+    r.listFindings({ clientId, view: "current", statuses: [...ACTIVE_FINDING_STATUSES] }),
   );
   const active = scope.ready && q.data ? scope.filter(q.data) : null;
-  const counts = SEVERITIES.map((s) => ({
+  const counts = (["high", "medium", "low", null] as const).map((s) => ({
     severity: s,
     count: (active ?? []).filter((f) => f.severity === s).length,
   }));
@@ -537,8 +537,10 @@ function FindingsBySeverityCard({ scope }: { scope: ScopeFilter }) {
     <Card>
       <CardHeader>
         <div>
-          <CardTitle>Open security findings</CardTitle>
-          <CardDescription>{active ? `${formatNumber(total)} active` : " "}</CardDescription>
+          <CardTitle>Microsoft Defender findings</CardTitle>
+          <CardDescription>
+            {active ? `${formatNumber(total)} current, open in your workflow` : " "}
+          </CardDescription>
         </div>
         <Button asChild variant="ghost" size="sm">
           <Link href={href("/security")}>
@@ -554,7 +556,7 @@ function FindingsBySeverityCard({ scope }: { scope: ScopeFilter }) {
         ) : (
           <ul className="space-y-2">
             {counts.map(({ severity, count }) => (
-              <li key={severity} className="flex items-center gap-3">
+              <li key={severity ?? "none"} className="flex items-center gap-3">
                 <span className="w-24">
                   <SeverityBadge severity={severity} />
                 </span>
@@ -563,7 +565,9 @@ function FindingsBySeverityCard({ scope }: { scope: ScopeFilter }) {
                     className="block h-2 rounded-full"
                     style={{
                       width: total ? `${(count / total) * 100}%` : 0,
-                      background: SEVERITY_META[severity].color,
+                      background: severity
+                        ? SEVERITY_META[severity].color
+                        : "var(--muted-foreground)",
                     }}
                   />
                 </span>

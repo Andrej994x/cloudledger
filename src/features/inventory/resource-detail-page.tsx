@@ -536,7 +536,7 @@ function SecurityAndRecs({ resource: r }: { resource: Resource }) {
     <div className="grid gap-5 xl:grid-cols-2">
       <Card>
         <CardHeader>
-          <CardTitle>Security findings</CardTitle>
+          <CardTitle>Microsoft Defender for Cloud findings</CardTitle>
         </CardHeader>
         <CardContent>
           {!can("security.view") ? (
@@ -544,7 +544,9 @@ function SecurityAndRecs({ resource: r }: { resource: Resource }) {
           ) : findings.isLoading ? (
             <LoadingBlock rows={3} />
           ) : !findings.data?.length ? (
-            <p className="text-sm text-muted-foreground">No findings for this resource.</p>
+            <p className="text-sm text-muted-foreground">
+              No current Defender for Cloud findings for this resource.
+            </p>
           ) : (
             <ul className="divide-y">
               {findings.data.map((f) => (

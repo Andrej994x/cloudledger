@@ -19,10 +19,7 @@ const ROLE_HINT: Partial<Record<Capability, string>> = {
   costs: "Assign the Cost Management Reader role on the subscription.",
 };
 const READER_HINT = "Assign the Reader role on the subscription.";
-const AVAILABLE_TEXT: Partial<Record<Capability, string>> = {
-  security:
-    "Subscription-level security evidence can be read; per-resource configuration is checked during synchronization.",
-};
+const AVAILABLE_TEXT: Partial<Record<Capability, string>> = {};
 
 /** Resource Graph tables read by the synchronization, one per capability (same queries). */
 const GRAPH_PROBES: [Capability, string][] = [
@@ -31,9 +28,7 @@ const GRAPH_PROBES: [Capability, string][] = [
   ["service_health", RG_QUERIES.serviceHealth],
   ["defender", RG_QUERIES.defender],
   ["advisor", RG_QUERIES.advisor],
-  // Subscription-level security evidence (VM backup items); per-resource configuration
-  // reads (SQL, App Service, diagnostic settings) need resources and run during the sync.
-  ["security", RG_QUERIES.backupItems],
+  ["secure_score", RG_QUERIES.secureScores],
 ];
 
 function outcomeOf(e: unknown): Outcome {

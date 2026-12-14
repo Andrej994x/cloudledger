@@ -52,8 +52,7 @@ export function useClientStats(clients: readonly Client[] | undefined) {
           connections: conns.length,
           degradedConnections: conns.filter((c) => c.status !== "active").length,
           openFindings: f.length,
-          criticalFindings: f.filter((x) => x.severity === "critical" || x.severity === "high")
-            .length,
+          criticalFindings: f.filter((x) => x.severity === "high").length,
           openRecommendations: recs.filter((x) => x.clientId === id).length,
           monthToDate: totals,
         });

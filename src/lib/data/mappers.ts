@@ -15,6 +15,7 @@ import type {
   Connection,
   Environment,
   Finding,
+  SecureScore,
   GovernancePolicy,
   HealthEvent,
   HistoryEntry,
@@ -232,7 +233,7 @@ export function toFinding(r: Row<"security_findings">): Finding {
     ruleId: r.rule_id,
     source: r.source as Finding["source"],
     title: r.title,
-    severity: r.severity as Finding["severity"],
+    severity: (r.severity ?? null) as Finding["severity"],
     description: r.description,
     evidence: obj(r.evidence),
     risk: r.risk,
@@ -243,6 +244,47 @@ export function toFinding(r: Row<"security_findings">): Finding {
     firstDetectedAt: r.first_detected_at,
     lastObservedAt: r.last_observed_at,
     resolvedAt: r.resolved_at,
+    providerStatus: (r.provider_status ?? null) as Finding["providerStatus"],
+    providerStatusAt: r.provider_status_at,
+    providerIdentity: r.provider_identity,
+    isCurrent: r.is_current ?? false,
+    retiredAt: r.retired_at,
+    retiredReason: r.retired_reason,
+  };
+}
+
+const numOrNull = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) ? v : null;
+
+export function toSecureScore(r: Row<"secure_scores">): SecureScore {
+  const controls = Array.isArray(r.controls) ? (r.controls as Record<string, unknown>[]) : [];
+  return {
+    id: r.id,
+    clientId: r.client_id,
+    subscriptionId: r.subscription_id,
+    externalId: r.external_id,
+    scoreName: r.score_name,
+    displayName: r.display_name,
+    current: r.score_current == null ? null : Number(r.score_current),
+    max: r.score_max == null ? null : Number(r.score_max),
+    percentage: r.percentage == null ? null : Number(r.percentage),
+    weight: r.weight == null ? null : Number(r.weight),
+    controls: controls.map((c) => ({
+      externalId: String(c.externalId ?? ""),
+      name: typeof c.name === "string" ? c.name : null,
+      displayName: typeof c.displayName === "string" ? c.displayName : null,
+      current: numOrNull(c.current),
+      max: numOrNull(c.max),
+      percentage: numOrNull(c.percentage),
+      weight: numOrNull(c.weight),
+      healthy: numOrNull(c.healthy),
+      unhealthy: numOrNull(c.unhealthy),
+      notApplicable: numOrNull(c.notApplicable),
+      observedAt: String(c.observedAt ?? r.observed_at),
+    })),
+    controlsComplete: r.controls_complete,
+    observedAt: r.observed_at,
+    notReturnedSince: r.not_returned_since,
   };
 }
 
@@ -383,7 +425,6 @@ export function toSyncStateOverview(v: Json): SyncStateOverview {
         connection_id: string;
         active?: Record<string, unknown>[];
         last_finished?: Record<string, unknown> | null;
-        last_posture?: Record<string, unknown> | null;
         capabilities?: Record<string, Record<string, unknown>> | null;
       };
       const capabilities: ConnectionSyncState["capabilities"] = {};
@@ -400,7 +441,6 @@ export function toSyncStateOverview(v: Json): SyncStateOverview {
         };
       }
       const last = c.last_finished;
-      const posture = c.last_posture;
       return {
         connectionId: c.connection_id,
         active: (c.active ?? []).map((j) => ({
@@ -423,15 +463,6 @@ export function toSyncStateOverview(v: Json): SyncStateOverview {
                 status: last.status as SyncJob["status"],
                 finishedAt: last.finished_at as string,
                 errorSummary: str(last.error_summary),
-              }
-            : null,
-        lastPosture:
-          posture && str(posture.job_id) && str(posture.client_id) && str(posture.finished_at)
-            ? {
-                jobId: posture.job_id as string,
-                clientId: posture.client_id as string,
-                finishedAt: posture.finished_at as string,
-                stats: obj(posture.stats as Json) as Record<string, number>,
               }
             : null,
         capabilities,

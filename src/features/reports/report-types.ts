@@ -27,8 +27,9 @@ export const REPORT_TYPES: Record<
     usesPeriod: true,
   },
   security_posture: {
-    label: "Security posture",
-    description: "Posture score and open findings by severity with remediation guidance.",
+    label: "Microsoft security",
+    description:
+      "Microsoft Secure Score per subscription and current Defender for Cloud findings open in your workflow, with Microsoft's remediation.",
     permission: "security.view",
     usesPeriod: false,
   },

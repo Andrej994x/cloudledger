@@ -134,8 +134,13 @@ describe("connectionFreshness", () => {
     expect(f.oldestStaleAt).toBe(hoursAgo(200));
     expect(f.byCapability.activity).toBeUndefined();
     // CX-R1-07: capabilities without a stored status are listed as never checked.
-    expect(f.neverChecked).toEqual(["security", "defender", "resource_health", "service_health"]);
-    expect(f.byCapability.security?.state).toBe("never_checked");
+    expect(f.neverChecked).toEqual([
+      "secure_score",
+      "defender",
+      "resource_health",
+      "service_health",
+    ]);
+    expect(f.byCapability.secure_score?.state).toBe("never_checked");
   });
 
   it("never_checked, then never_collected, then fresh", () => {
@@ -197,7 +202,7 @@ describe("Action Center connection freshness (C1-13)", () => {
     expect(fresh.map((i) => i.id)).toEqual(["freshness:s"]);
     expect(fresh[0]).toMatchObject({
       kind: "connection",
-      severity: "high",
+      severity: null,
       title: "Data from Stale is stale",
       href: "/connections?connection=s",
       detectedAt: hoursAgo(52),

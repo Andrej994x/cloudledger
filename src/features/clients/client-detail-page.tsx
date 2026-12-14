@@ -145,9 +145,9 @@ function ClientDetail({ client: c }: { client: Client }) {
           href={href("/inventory")}
         />
         <StatTile
-          label="Open findings"
+          label="Open Defender findings"
           value={s ? formatNumber(s.openFindings) : "…"}
-          hint={s ? `${s.criticalFindings} critical or high` : undefined}
+          hint={s ? `${s.criticalFindings} high severity (Microsoft)` : undefined}
           tone={s && s.criticalFindings > 0 ? "danger" : "default"}
         />
         <StatTile

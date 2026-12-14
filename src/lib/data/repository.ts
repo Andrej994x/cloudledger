@@ -12,6 +12,8 @@ import type {
   CostRow,
   Environment,
   Finding,
+  RecordView,
+  SecureScore,
   FindingSource,
   FindingStatus,
   GovernancePolicy,
@@ -134,6 +136,8 @@ export interface FindingQuery {
   statuses?: readonly FindingStatus[];
   severities?: readonly Severity[];
   sources?: readonly FindingSource[];
+  /** Which records to list (default "current": Microsoft currently reports them). */
+  view?: RecordView;
 }
 
 export interface RecommendationQuery {
@@ -271,6 +275,8 @@ export interface EstateRepository {
 
   // security
   listFindings(query: FindingQuery): Promise<Finding[]>;
+  /** Microsoft Secure Score items as last read, per subscription (P-19). */
+  listSecureScores(clientId: string | null): Promise<SecureScore[]>;
   getFindingHistory(findingId: string): Promise<HistoryEntry[]>;
   updateFinding(findingId: string, update: FindingUpdate): Promise<void>;
 

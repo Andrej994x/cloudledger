@@ -140,7 +140,7 @@ export const CAPABILITY_SHORT: Record<Capability, string> = {
   costs: "costs",
   metrics: "metrics",
   advisor: "Advisor recommendations",
-  security: "security configuration",
+  secure_score: "Secure Score",
   defender: "Defender for Cloud",
   activity: "activity log",
   resource_health: "resource health",

@@ -39,10 +39,6 @@ class FakeReader implements AzureReader {
     this.requestCount++;
     return { properties: {} } as T;
   }
-  async armList<T>(): Promise<T[]> {
-    this.requestCount++;
-    return [];
-  }
   docs = estateDocs();
   costs: CostQueryRow[] = [];
   failAdvisor: AzureApiError | null = null;

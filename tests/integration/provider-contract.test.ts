@@ -138,7 +138,7 @@ class TestOnlyProvider implements CloudProvider {
   readSecurityAssessments = () => this.unsupported("readSecurityAssessments");
   readClosedSecurityAssessments = () => this.unsupported("readClosedSecurityAssessments");
   readRecommendations = () => this.unsupported("readRecommendations");
-  collectSecurityEvidence = () => this.unsupported("collectSecurityEvidence");
+  readSecureScores = () => this.unsupported("readSecureScores");
   readMetrics = () => this.unsupported("readMetrics");
 }
 
@@ -242,7 +242,7 @@ describe("G-04: provider-neutral synchronization", () => {
     for (const c of [
       "metrics",
       "advisor",
-      "security",
+      "secure_score",
       "defender",
       "resource_health",
       "service_health",

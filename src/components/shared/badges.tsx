@@ -62,7 +62,25 @@ export const SEVERITY_META: Record<Severity, { label: string; icon: LucideIcon; 
   informational: { label: "Info", icon: CircleDot, color: "var(--sev-info)" },
 };
 
-export function SeverityBadge({ severity, className }: { severity: Severity; className?: string }) {
+/** The provider's severity; null renders "Not provided" (never a default, OD-C03-02). */
+export function SeverityBadge({
+  severity,
+  className,
+}: {
+  severity: Severity | null;
+  className?: string;
+}) {
+  if (severity === null)
+    return (
+      <span
+        className={cn(
+          "inline-flex w-fit items-center rounded-md border px-1.5 py-0.5 text-xs whitespace-nowrap text-muted-foreground",
+          className,
+        )}
+      >
+        Not provided
+      </span>
+    );
   const m = SEVERITY_META[severity];
   const Icon = m.icon;
   return (

@@ -4,7 +4,6 @@ import { isSecretKey } from "@/lib/domain/config-diff";
 import { costCoverage, denseDailySeries, detectAnomalies } from "@/lib/domain/costs";
 import { addDays, diffDays } from "@/lib/domain/dates";
 import { expectsMetrics } from "@/lib/domain/health";
-import { evaluateResources, ruleById } from "@/lib/domain/security-rules";
 
 const ANCHOR = new Date("2026-12-04T10:30:00Z");
 const d = generateDemoDataset(ANCHOR);
@@ -224,30 +223,39 @@ describe("demo dataset — synthetic and safe", () => {
 });
 
 describe("demo dataset — produced by the real engines", () => {
-  const active = d.resources.filter((r) => !r.deletedAt);
-  const evaluations = evaluateResources(active, d.relationships);
-
-  it("open CloudLedger findings fail their rule and resolved ones now pass", () => {
-    for (const f of d.findings.filter((x) => x.source === "cloudledger")) {
-      expect(ruleById(f.ruleId)).toBeDefined();
-      const e = evaluations.find((x) => x.rule.id === f.ruleId && x.resource.id === f.resourceId)!;
-      expect(e.outcome.result).toBe(f.status === "resolved" ? "pass" : "fail");
-    }
-    const failing = evaluations.filter((e) => e.outcome.result === "fail").length;
-    expect(
-      d.findings.filter((f) => f.source === "cloudledger" && f.status !== "resolved"),
-    ).toHaveLength(failing);
-  });
-
-  it("has findings in every severity band and a consistent lifecycle", () => {
+  it("holds only synthetic Microsoft Defender assessments, with provider state beside workflow", () => {
+    // V1 product contract: no CloudLedger security checks, current or archived, in the demo.
+    expect(d.findings.length).toBeGreaterThan(5);
+    expect(d.findings.every((f) => f.source === "defender")).toBe(true);
+    // Defender severities only, including one Microsoft did not provide (never defaulted).
     expect(new Set(d.findings.map((f) => f.severity))).toEqual(
-      new Set(["critical", "high", "medium", "low", "informational"]),
+      new Set(["high", "medium", "low", null]),
     );
+    expect(d.findings.some((f) => f.description === null)).toBe(true);
+    // Closed in Microsoft while the customer's workflow stays as the team left it.
+    const closed = d.findings.filter((f) => f.providerStatus === "Healthy");
+    expect(closed.length).toBeGreaterThan(0);
+    for (const f of closed) {
+      expect(f.isCurrent).toBe(false);
+      expect(f.status).not.toBe("resolved");
+    }
     for (const f of d.findings) {
+      expect(f.retiredAt).toBeNull();
+      expect(f.isCurrent).toBe(f.providerStatus === "Unhealthy");
+      expect(f.providerIdentity).toMatch(/\/providers\/microsoft\.security\/assessments\//);
       expect(d.findingHistory[f.id]?.[0]?.eventType).toBe("detected");
       expect((f.resolvedAt === null) === (f.status !== "resolved")).toBe(true);
       expect(f.firstDetectedAt <= f.lastObservedAt).toBe(true);
       if (f.portalUrl) expect(f.portalUrl.startsWith("https://portal.azure.com/")).toBe(true);
+    }
+  });
+
+  it("has one synthetic Secure Score per subscription, stored as returned", () => {
+    expect(d.secureScores).toHaveLength(d.subscriptions.length);
+    for (const s of d.secureScores) {
+      expect(d.subscriptions.some((x) => x.id === s.subscriptionId)).toBe(true);
+      expect(s.current).not.toBeNull();
+      expect(s.controls.length).toBeGreaterThan(0);
     }
   });
 

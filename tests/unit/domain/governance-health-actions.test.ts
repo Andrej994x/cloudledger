@@ -121,26 +121,41 @@ describe("action center", () => {
     staleAfterHours: 48,
   };
 
-  it("ranks by impact × urgency and links relative to the workspace", () => {
+  it("lists current Microsoft records open in the workflow, newest first, with no score", () => {
     const items = buildActionItems({
       ...base,
       findings: [
-        finding({ id: "crit", severity: "critical" }),
-        finding({ id: "old-high", severity: "high", firstDetectedAt: "2026-10-01T00:00:00Z" }),
-        finding({ id: "low", severity: "low" }),
-        finding({ id: "resolved", severity: "critical", status: "resolved" }),
+        finding({ id: "high", severity: "high", firstDetectedAt: "2026-12-02T00:00:00Z" }),
+        finding({ id: "old", severity: "high", firstDetectedAt: "2026-10-01T00:00:00Z" }),
+        finding({ id: "none", severity: null, firstDetectedAt: "2026-12-03T00:00:00Z" }),
+        finding({ id: "resolved", status: "resolved" }),
+        // Closed in Microsoft or archived: not current, so not in the queue.
+        finding({ id: "healthy", providerStatus: "Healthy", isCurrent: false }),
+        finding({ id: "archived", retiredAt: "2026-12-01T00:00:00Z", isCurrent: false }),
       ],
       recommendations: [
-        recommendation({ id: "rec", priority: "high", estimatedMonthlySavings: 500 }),
+        recommendation({
+          id: "rec",
+          priority: "high",
+          sources: ["advisor"],
+          firstDetectedAt: "2026-12-01T00:00:00Z",
+        }),
       ],
     });
     expect(items.map((i) => i.id)).toEqual([
-      "finding:crit",
+      "finding:none",
+      "finding:high",
       "recommendation:rec",
-      "finding:old-high",
+      "finding:old",
     ]);
-    expect(items[0]!.href).toBe("/security?finding=crit");
-    for (const i of items) expect(i.href.startsWith("/")).toBe(true);
+    // Microsoft's severity as provided; none when Microsoft provided none (never defaulted).
+    expect(items.map((i) => i.severity)).toEqual([null, "high", "high", "high"]);
+    expect(items[1]!.href).toBe("/security?finding=high");
+    for (const i of items) {
+      expect(i.href.startsWith("/")).toBe(true);
+      expect(i).not.toHaveProperty("score");
+      expect(i).not.toHaveProperty("nextStep");
+    }
   });
 
   const failedJob: SyncJob = {
@@ -174,7 +189,8 @@ describe("action center", () => {
     const kinds = items.map((i) => i.kind).sort();
     expect(kinds).toEqual(["budget", "credential", "sync"]);
     expect(items.find((i) => i.kind === "budget")!.title).toContain("exceeded (120%)");
-    expect(items.find((i) => i.kind === "credential")!.severity).toBe("high");
+    // Facts carry no CloudLedger severity.
+    for (const i of items) expect(i.severity).toBeNull();
   });
 
   it("judges a connection by its last finished job, never by a newer queued job (CX-C1-R2-03)", () => {
@@ -212,7 +228,7 @@ describe("action center", () => {
       ).connections,
     });
     expect(partial.filter((i) => i.kind === "sync").map((i) => [i.title, i.severity])).toEqual([
-      ["Partial synchronization for Client One Azure", "medium"],
+      ["Partial synchronization for Client One Azure", null],
     ]);
   });
 });

@@ -42,16 +42,14 @@ issue).
   POSTs), `tests/unit/azure-evidence-client.test.ts` (evidence reads are GET-only, at the
   documented paths and API versions, with complete paging).
 
-### Security posture rules
+### Microsoft security data
 
-The 20 CloudLedger checks, their Microsoft sources, evidence, exceptions and severity
-rationale are in [SECURITY_RULES.md](./SECURITY_RULES.md), generated from the rule definitions
-and checked by `tests/unit/domain/security-rule-catalog.test.ts`. Missing or unreadable
-evidence is **unknown**, never pass or fail; a missing value yields a verdict only where
-Microsoft documents what absence means and the resource document is complete. The posture
-score is CloudLedger's own severity-weighted measure — not Microsoft Secure Score — and every
-place that shows it states its method, coverage, unknown and not-applicable counts, unassessed
-connections and evaluation time (F-103).
+CloudLedger does not evaluate security configuration itself (V1 product contract,
+[PRODUCT_CONTRACT.md](./PRODUCT_CONTRACT.md)). It shows Microsoft Defender for Cloud
+assessments and Microsoft Secure Score as Microsoft returns them, attributed and unchanged,
+with the customer's workflow beside them. The former CloudLedger checks and posture score are
+retired; their findings are archived history and are never shown as current or as Microsoft
+findings.
 
 ## 2. Tenant isolation and authorization
 

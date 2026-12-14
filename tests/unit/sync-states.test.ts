@@ -49,7 +49,7 @@ describe("per-connection synchronization state", () => {
       jobId: "r",
       runAfter: "2026-12-11T12:00:00Z",
     });
-    expect(s.capabilities.security?.retry).toBeUndefined();
+    expect(s.capabilities.secure_score?.retry).toBeUndefined();
   });
 
   it("claims no retry for a retry without recorded capabilities, a finished one or a manual job", () => {
@@ -223,7 +223,6 @@ describe("toSyncStateOverview", () => {
       finishedAt: "2026-12-11T10:00:00Z",
       errorSummary: null,
     });
-    expect(s.lastPosture).toBeNull();
     expect(s.capabilities.costs?.lastRead?.result.status).toBe("failed");
     expect(s.capabilities.costs?.retry?.jobId).toBe("q");
     expect(Object.keys(s.capabilities)).toEqual(["costs", "metrics"]);

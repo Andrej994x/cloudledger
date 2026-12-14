@@ -118,21 +118,13 @@ phase.
   reconciliation.
 - **Phase:** C3. Details: [COST_MANAGEMENT.md](./COST_MANAGEMENT.md).
 
-### 2.4 Security and compliance (CloudLedger checks)
+### 2.4 Security and compliance (CloudLedger checks) — retired
 
-- **Problem:** risky configuration, explained with sources.
-- **Azure data:** inventory properties plus configuration evidence (SQL firewall and
-  auditing, App Service configuration, diagnostic settings, Azure Backup items).
-- **Microsoft:** the documentation each rule is based on.
-- **CloudLedger:** 20 rule results (pass, fail, unknown, not applicable) and a weighted
-  posture score that excludes unknowns and reports them as coverage.
-- **Policy:** triage (acknowledged, accepted risk, false positive).
-- **Evidence:** explicit, recognized values; documented omission only under I-6.
-- **Uncertainty:** unknown with a reason; unknowns and partial evidence never open, reopen
-  or resolve a finding.
-- **Tested by:** a unit matrix per rule (pass, fail, unknown, lifecycle); rule-by-rule
-  reconciliation against recorded portal evidence; mutation checks on key branches.
-- **Phase:** C4. Details: [SECURITY_RULES.md](./SECURITY_RULES.md).
+Retired by the V1 product contract (CBD-28, OD-C03-02, OD-C03-03): CloudLedger no longer
+evaluates security configuration or computes a posture score. Findings of the former checks
+are archived (`retired_reason = 'cloudledger_check_retired'`) with their workflow history and
+are excluded from every current figure. Microsoft security data is covered by §2.5 and the
+Secure Score contract P-19 ([PRODUCT_CONTRACT.md](./PRODUCT_CONTRACT.md)).
 
 ### 2.5 Microsoft Defender for Cloud
 

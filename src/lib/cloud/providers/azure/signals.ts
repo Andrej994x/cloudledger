@@ -7,6 +7,7 @@ import {
   type DefenderSignal,
   type HealthSignal,
   type MetricSpec,
+  type SecureScoreSignal,
   type ServiceHealthSignal,
   type ServiceHealthType,
 } from "@/lib/cloud/contract";
@@ -153,9 +154,12 @@ export function parseDefenderRow(row: {
       0,
       300,
     ),
-    severity: sev === "high" ? "high" : sev === "low" ? "low" : "medium",
+    // Microsoft's severity only; anything else is "not provided", never a default (OD-C03-02).
+    severity: sev === "high" || sev === "medium" || sev === "low" ? sev : null,
     description:
-      String(meta.description ?? p.displayName ?? "").slice(0, 4000) || "See Defender for Cloud.",
+      typeof meta.description === "string" && meta.description.trim()
+        ? meta.description.slice(0, 4000)
+        : null,
     remediation:
       typeof meta.remediationDescription === "string"
         ? meta.remediationDescription.slice(0, 4000)
@@ -281,4 +285,56 @@ export function parseServiceHealthRow(row: Record<string, unknown>): ServiceHeal
     mitigatedAt: isoOrNull(row.impactMitigation),
     lastUpdatedAt: isoOrNull(row.lastUpdate),
   };
+}
+
+const finiteOrNull = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) ? v : null;
+const textOrNull = (v: unknown): string | null =>
+  typeof v === "string" && v.trim() ? v.slice(0, 300) : null;
+
+/**
+ * A Secure Score item or control row (Resource Graph `securityresources`, P-19). Values are
+ * taken as Microsoft returned them; an absent or non-numeric value is null. Nothing is computed.
+ */
+export function parseSecureScoreRow(row: {
+  id?: unknown;
+  type?: unknown;
+  name?: unknown;
+  subscriptionId?: unknown;
+  properties?: unknown;
+}): SecureScoreSignal | null {
+  if (typeof row.id !== "string" || typeof row.subscriptionId !== "string") return null;
+  const p = (row.properties ?? {}) as Record<string, unknown>;
+  const score = (p.score ?? {}) as Record<string, unknown>;
+  const type = String(row.type ?? "").toLowerCase();
+  const common = {
+    externalId: row.id,
+    subscriptionId: row.subscriptionId,
+    displayName: textOrNull(p.displayName),
+    current: finiteOrNull(score.current),
+    max: finiteOrNull(score.max),
+    percentage: finiteOrNull(score.percentage),
+    weight: finiteOrNull(p.weight),
+  };
+  if (type === "microsoft.security/securescores") {
+    const name = textOrNull(row.name);
+    return name ? { kind: "score", name, ...common } : null;
+  }
+  if (type === "microsoft.security/securescores/securescorecontrols") {
+    const m =
+      /^(.*\/providers\/microsoft\.security\/securescores\/[^/]+)\/securescorecontrols\/[^/]+$/i.exec(
+        row.id,
+      );
+    if (!m) return null;
+    return {
+      kind: "control",
+      scoreExternalId: m[1],
+      name: textOrNull(row.name),
+      healthy: finiteOrNull(p.healthyResourceCount),
+      unhealthy: finiteOrNull(p.unhealthyResourceCount),
+      notApplicable: finiteOrNull(p.notApplicableResourceCount),
+      ...common,
+    };
+  }
+  return null;
 }

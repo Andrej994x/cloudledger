@@ -133,6 +133,7 @@ describe("C1: development-only scoped worker", () => {
     const first = await db.rpc("claim_sync_job_scoped", {
       p_worker: "scoped-test",
       p_connection_id: a.connectionId,
+      p_contract: 2,
     });
     expect(first.error).toBeNull();
     expect(first.data!.map((j) => j.id)).toEqual([own.id]);
@@ -140,6 +141,7 @@ describe("C1: development-only scoped worker", () => {
     const second = await db.rpc("claim_sync_job_scoped", {
       p_worker: "scoped-test",
       p_connection_id: a.connectionId,
+      p_contract: 2,
     });
     expect(second.error).toBeNull();
     expect(second.data).toEqual([]);
@@ -162,7 +164,11 @@ describe("C1: development-only scoped worker", () => {
     for (const [scope, code] of scopes) {
       const p = scope as string;
       const calls = [
-        db.rpc("claim_sync_job_scoped", { p_worker: "scoped-test", p_connection_id: p }),
+        db.rpc("claim_sync_job_scoped", {
+          p_worker: "scoped-test",
+          p_connection_id: p,
+          p_contract: 2,
+        }),
         db.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: p }),
         db.rpc("schedule_pending_sync_follow_ups_scoped", { p_connection_id: p }),
         db.rpc("check_worker_scope", { p_connection_id: p }),
@@ -203,7 +209,11 @@ describe("C1: development-only scoped worker", () => {
     const queued = await job(first);
     for (const id of [first.connectionId, second.connectionId, shared.connectionId]) {
       const calls = [
-        db.rpc("claim_sync_job_scoped", { p_worker: "scoped-test", p_connection_id: id }),
+        db.rpc("claim_sync_job_scoped", {
+          p_worker: "scoped-test",
+          p_connection_id: id,
+          p_contract: 2,
+        }),
         db.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: id }),
         db.rpc("schedule_pending_sync_follow_ups_scoped", { p_connection_id: id }),
         db.rpc("check_worker_scope", { p_connection_id: id }),
@@ -222,6 +232,7 @@ describe("C1: development-only scoped worker", () => {
     const ok = await db.rpc("claim_sync_job_scoped", {
       p_worker: "scoped-test",
       p_connection_id: alone.connectionId,
+      p_contract: 2,
     });
     expect(ok.error).toBeNull();
     await expect(resolveWorkerScope(db, alone.connectionId)).resolves.toMatchObject({
@@ -234,7 +245,11 @@ describe("C1: development-only scoped worker", () => {
     const a = await soleConnection();
     const id = a.connectionId;
     const calls = [
-      ownerA.client.rpc("claim_sync_job_scoped", { p_worker: "evil", p_connection_id: id }),
+      ownerA.client.rpc("claim_sync_job_scoped", {
+        p_worker: "evil",
+        p_connection_id: id,
+        p_contract: 2,
+      }),
       ownerA.client.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: id }),
       ownerA.client.rpc("schedule_pending_sync_follow_ups_scoped", { p_connection_id: id }),
       ownerA.client.rpc("check_worker_scope", { p_connection_id: id }),
@@ -371,6 +386,7 @@ describe("C1: development-only scoped worker", () => {
     const claimed = await db.rpc("claim_sync_job_scoped", {
       p_worker: "scoped-test",
       p_connection_id: a.connectionId,
+      p_contract: 2,
     });
     expect(claimed.error).toBeNull();
     expect(claimed.data).toMatchObject([{ connection_id: a.connectionId, scoped: true }]);
@@ -396,7 +412,7 @@ describe("C1: development-only scoped worker", () => {
       const a = await soleConnection();
       await job(a);
       await first`begin`;
-      await first`select id from public.claim_sync_job_scoped('scoped-test', ${a.connectionId})`;
+      await first`select id from public.claim_sync_job_scoped('scoped-test', ${a.connectionId}, 2)`;
       await second`set lock_timeout = '500ms'`;
       await expect(insertConnection(second, a)).rejects.toMatchObject({ code: "55P03" });
       await first`commit`;
@@ -410,11 +426,11 @@ describe("C1: development-only scoped worker", () => {
       await insertConnection(second, b);
       await first`set lock_timeout = '500ms'`;
       await expect(
-        first`select id from public.claim_sync_job_scoped('scoped-test', ${b.connectionId})`,
+        first`select id from public.claim_sync_job_scoped('scoped-test', ${b.connectionId}, 2)`,
       ).rejects.toMatchObject({ code: "55P03" });
       await second`commit`;
       await expect(
-        first`select id from public.claim_sync_job_scoped('scoped-test', ${b.connectionId})`,
+        first`select id from public.claim_sync_job_scoped('scoped-test', ${b.connectionId}, 2)`,
       ).rejects.toMatchObject({ code: "55000" });
       expect(await jobById(queued.id)).toMatchObject({ status: "queued", attempts: 0 });
       await finish(b.connectionId);
@@ -437,6 +453,7 @@ describe("C1: development-only scoped worker", () => {
       db.rpc("claim_sync_job_scoped", {
         p_worker: "scoped-test",
         p_connection_id: now.connectionId,
+        p_contract: 2,
       }),
     ])) {
       expect(r.error?.code).toBe("55000");

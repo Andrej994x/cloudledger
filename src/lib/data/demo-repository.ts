@@ -35,6 +35,7 @@ import {
   type SyncJobQuery,
 } from "./repository";
 import { syncStatesOf } from "./sync-states";
+import { recordView } from "@/lib/domain/provider-state";
 
 /**
  * Browser-local, read-mostly repository for the public demo.
@@ -424,9 +425,14 @@ export class DemoRepository implements EstateRepository {
           (!q.clientId || f.clientId === q.clientId) &&
           (!q.resourceId || f.resourceId === q.resourceId) &&
           (!q.statuses?.length || q.statuses.includes(f.status)) &&
-          (!q.severities?.length || q.severities.includes(f.severity)) &&
-          (!q.sources?.length || q.sources.includes(f.source)),
+          (!q.severities?.length || (f.severity !== null && q.severities.includes(f.severity))) &&
+          (!q.sources?.length || q.sources.includes(f.source)) &&
+          ((q.view ?? "current") === "all" || recordView(f) === (q.view ?? "current")),
       );
+  }
+
+  async listSecureScores(clientId: string | null) {
+    return this.data.secureScores.filter((s) => !clientId || s.clientId === clientId);
   }
 
   async getFindingHistory(findingId: string) {

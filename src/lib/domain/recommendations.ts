@@ -2,7 +2,7 @@ import { AZURE_ROLES, nonReadDisclosure } from "./azure-roles";
 import { expectsMetrics } from "./health";
 import { connectionFreshness, formatAge, listCapabilities } from "./freshness";
 import { isTaggable } from "./resource-types";
-import { getPath } from "./security-rules";
+import { getPath } from "./properties";
 import type {
   Budget,
   Client,

@@ -20,12 +20,6 @@ import {
   type PeriodComparison,
 } from "@/lib/domain/costs";
 import { addDays, startOfMonth, todayISO } from "@/lib/domain/dates";
-import {
-  combinePosture,
-  hasPostureStats,
-  type CombinedPosture,
-  type PostureSnapshot,
-} from "@/lib/domain/security-rules";
 import type { Budget, CostRow } from "@/lib/domain/types";
 
 /** Composite read models shared by the dashboard, Action Center and client pages. */
@@ -154,44 +148,12 @@ export function useBudgetStatuses(clientId: string | null) {
   });
 }
 
-export interface PostureView extends CombinedPosture {
-  /** Oldest evaluation used, so the UI can say "as of". */
-  asOf: string | null;
-  /** Connections without any security evaluation yet. */
-  missingConnections: number;
-}
-
-export function usePosture(clientId: string | null) {
-  return useRepoQuery(["posture", clientId], async (r) => {
-    const [states, connections, accepted] = await Promise.all([
-      r.getSyncStates(clientId),
-      r.listConnections(clientId),
-      r.listFindings({
-        clientId,
-        statuses: ["accepted_risk", "false_positive"],
-        sources: ["cloudledger"],
-      }),
-    ]);
-    const snapshots: PostureSnapshot[] = [];
-    let asOf: string | null = null;
-    let missing = 0;
-    // The latest posture totals of each connection, exact per connection (CX-C1-R2-03).
-    const latest = new Map(states.connections.map((s) => [s.connectionId, s.lastPosture]));
-    for (const c of connections) {
-      const evaluated = latest.get(c.id);
-      if (!evaluated || !hasPostureStats(evaluated.stats)) {
-        missing++;
-        continue;
-      }
-      snapshots.push({ clientId: evaluated.clientId, stats: evaluated.stats });
-      if (!asOf || evaluated.finishedAt < asOf) asOf = evaluated.finishedAt;
-    }
-    return {
-      ...combinePosture(snapshots, accepted),
-      asOf,
-      missingConnections: missing,
-    } satisfies PostureView;
-  });
+/**
+ * Microsoft Secure Score items as last read, one per subscription and score (P-19). Each is
+ * shown on its own: scores of different subscriptions are never averaged or combined.
+ */
+export function useSecureScores(clientId: string | null) {
+  return useRepoQuery(["secure-scores", clientId], (r) => r.listSecureScores(clientId));
 }
 
 /** Narrowing applied to action items in a refined scope (see `useScopeFilter`). */

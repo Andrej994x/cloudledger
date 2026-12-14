@@ -56,12 +56,6 @@ import {
   type RecommendationDraft,
   type ResourceCost,
 } from "@/lib/domain/recommendations";
-import {
-  evaluateResources,
-  postureStats,
-  reconcileFindings,
-  type Evaluation,
-} from "@/lib/domain/security-rules";
 import type {
   Capability,
   CapabilityStatus,
@@ -137,8 +131,8 @@ const KIND_CAPABILITIES: Record<string, readonly Capability[]> = {
     "inventory",
     "resource_health",
     "service_health",
-    "security",
     "defender",
+    "secure_score",
     "costs",
     "metrics",
     "activity",
@@ -146,7 +140,7 @@ const KIND_CAPABILITIES: Record<string, readonly Capability[]> = {
   ],
   inventory: ["inventory", "resource_health", "service_health"],
   costs: ["costs"],
-  security: ["security", "defender"],
+  security: ["defender", "secure_score"],
   metrics: ["metrics"],
   activity: ["activity"],
   validate: [],
@@ -301,6 +295,35 @@ export function fenceErrorFromDb(error: { code?: string } | null | undefined) {
  * state can never be saved without its event (N-02). The engine only supplies the note of a
  * transition through `status_note`.
  */
+/** Defender identity key (the lower-cased assessment id), as the migration derived it. */
+function defenderKey(externalId: string) {
+  return `defender:${externalId.toLowerCase()}`.slice(0, 300);
+}
+
+/** A stored row without its generated columns, ready to be written back. */
+function writable<T extends { is_current?: unknown }>(row: T): Omit<T, "is_current"> {
+  const { is_current: _generated, ...rest } = row;
+  return rest;
+}
+function writableScore(row: Tables<"secure_scores">): TablesInsert<"secure_scores"> {
+  return { ...row };
+}
+
+function asRecord(evidence: unknown): Record<string, unknown> {
+  return evidence && typeof evidence === "object" && !Array.isArray(evidence)
+    ? (evidence as Record<string, unknown>)
+    : {};
+}
+function deletedAt(evidence: unknown): string | null {
+  const v = asRecord(evidence).resourceDeletedAt;
+  return typeof v === "string" ? v : null;
+}
+/** Positive provider evidence clears the not-returned and resource-deleted markers. */
+function withoutMarkers(evidence: unknown): unknown {
+  const { resourceDeletedAt: _deleted, ...rest } = asRecord(withoutNotReturned(evidence));
+  return rest;
+}
+
 function withStatusNotes<T extends { id?: string; status_note?: string | null }>(
   upserts: T[],
   transitions: [string, string | null | undefined][],
@@ -366,7 +389,6 @@ class SyncRun {
   /** Why the run did not read every selected subscription (C1-14); null when it did. */
   private scopeNote: string | null = null;
   private healthByResource = new Map<string, HealthSignal>();
-  private evaluations: Evaluation[] = [];
   /** Capabilities that failed or are incomplete for a temporary reason (CB-12). */
   private readonly transient = new Map<Capability, number | null>();
 
@@ -441,8 +463,8 @@ class SyncRun {
       ["inventory", 15, () => this.syncInventory()],
       ["resource_health", 35, () => this.syncHealth()],
       ["service_health", 40, () => this.syncServiceHealth()],
-      ["security", 45, () => this.syncSecurity()],
-      ["defender", 50, () => this.syncDefender()],
+      ["defender", 45, () => this.syncDefender()],
+      ["secure_score", 50, () => this.syncSecureScore()],
       ["costs", 55, () => this.syncCosts()],
       ["metrics", 70, () => this.syncMetrics()],
       ["activity", 82, () => this.syncActivity()],
@@ -1556,167 +1578,17 @@ class SyncRun {
   }
 
   // ---------------------------------------------------------------------------------------
-  // Security posture (CloudLedger rules + Defender for Cloud)
+  // Microsoft Defender for Cloud and Secure Score (OD-C03-02, OD-C03-03, OD-C03-18)
   // ---------------------------------------------------------------------------------------
 
-  private async syncSecurity(): Promise<number | StageResult> {
-    // C1-14: nothing in scope, nothing read; the stage is reported partial (scopeNote).
-    if (this.subscriptions.length === 0) return 0;
-    const nowIso = this.now.toISOString();
-    let opened = 0;
-
-    // Evidence Resource Graph does not return (SQL firewall rules and auditing, App Service
-    // configuration, diagnostic settings, VM backup items) is read first; a failed read makes
-    // the affected checks unknown and the stage partial (F-15).
-    // A stored resource Azure no longer returns is not evaluated (CX-R1-01), so its evidence is
-    // not requested either.
-    const evidence = await this.provider.collectSecurityEvidence(
-      this.currentResources(),
-      this.subscriptions.map((s) => s.external_id),
-      { check: () => this.assertLease() },
-    );
-    this.stats.security_evidence_reads = evidence.reads;
-
-    // CloudLedger configuration rules need a complete inventory to resolve anything.
-    // Not returned: this run's inventory (full runs) or the stored "not returned since" marker
-    // (runs that evaluate stored resources).
-    this.evaluations = evaluateResources(evidence.resources, this.relationships, [
-      ...this.notReturned,
-      ...this.resources.filter((r) => r.missingSince),
-    ]);
-    // The evaluation instant matches the last observation stamped on each failing finding
-    // below, which lets an acceptance be credited to this snapshot only (F-102).
-    Object.assign(this.stats, postureStats(this.evaluations, nowIso));
-    if (this.inventoryComplete || this.results.inventory === undefined) {
-      const existing = await this.selectAll<Tables<"security_findings">>(
-        (from, to) =>
-          this.db
-            .from("security_findings")
-            .select("*")
-            .eq("organization_id", this.job.organization_id)
-            .eq("client_id", this.job.client_id)
-            .eq("source", "cloudledger")
-            .order("id")
-            .range(from, to),
-        "Loading findings",
-      );
-      const byKey = new Map(existing.map((f) => [f.dedupe_key, f]));
-      const actions = reconcileFindings(
-        this.evaluations,
-        new Map(existing.map((f) => [f.dedupe_key, { id: f.id, status: f.status as never }])),
-        this.connection.external_tenant_id,
-      );
-      const byId = new Map(existing.map((f) => [f.id, f]));
-      const upserts: TablesInsert<"security_findings">[] = [];
-      const history: TablesInsert<"security_finding_history">[] = [];
-      const newSevere: { id: string; title: string; resource: string | null }[] = [];
-      for (const a of actions) {
-        if (a.kind === "create") {
-          const id = randomUUID();
-          const d = a.draft;
-          upserts.push({
-            id,
-            ...this.scope,
-            subscription_id: d.subscriptionId,
-            resource_id: d.resourceId,
-            rule_id: d.ruleId,
-            source: "cloudledger",
-            dedupe_key: d.dedupeKey,
-            title: d.title,
-            severity: d.severity,
-            description: d.description,
-            evidence: d.evidence as JsonValue,
-            risk: d.risk,
-            remediation: d.remediation,
-            portal_url: d.portalUrl,
-            status: "open",
-            first_detected_at: nowIso,
-            last_observed_at: nowIso,
-          });
-          history.push({
-            ...this.scope,
-            finding_id: id,
-            event_type: "detected",
-            to_status: "open",
-          });
-          opened++;
-          if (d.severity === "critical" || d.severity === "high")
-            newSevere.push({
-              id,
-              title: d.title,
-              resource: this.resources.find((r) => r.id === d.resourceId)?.name ?? null,
-            });
-        } else {
-          const cur = byId.get(a.id);
-          if (!cur) continue;
-          if (a.kind === "observe")
-            upserts.push({ ...cur, evidence: a.evidence as JsonValue, last_observed_at: nowIso });
-          else if (a.kind === "reopen") {
-            upserts.push({
-              ...cur,
-              evidence: a.evidence as JsonValue,
-              last_observed_at: nowIso,
-              status: "open",
-              resolved_at: null,
-            });
-            history.push({
-              ...this.scope,
-              finding_id: cur.id,
-              event_type: "reopened",
-              from_status: cur.status,
-              to_status: "open",
-            });
-          } else if (a.kind === "resolve") {
-            upserts.push({ ...cur, status: "resolved", resolved_at: nowIso });
-            history.push({
-              ...this.scope,
-              finding_id: cur.id,
-              event_type: "auto_resolved",
-              from_status: cur.status,
-              to_status: "resolved",
-              note: "Configuration now passes the check.",
-            });
-          }
-        }
-      }
-      void byKey;
-      withStatusNotes(
-        upserts,
-        history.map((h) => [h.finding_id, h.note]),
-      );
-      for (const part of chunk(upserts, 200))
-        must(
-          await this.db
-            .from("security_findings")
-            .upsert(part, { onConflict: "id", defaultToNull: false }),
-          "Saving findings failed",
-        );
-      for (const f of newSevere.slice(0, 20))
-        await this.notify(
-          "security_finding",
-          "high",
-          f.title,
-          f.resource ? `Detected on ${f.resource}.` : null,
-          `finding:${f.id}`,
-          "security.view",
-          "/security",
-        );
-    }
-
-    // Microsoft Defender for Cloud is its own capability (stage "defender"): its failure is
-    // shown as such and never hidden behind this successful local evaluation (F-188).
-    this.stats.findings_opened = opened;
-    // CX-R4-01: a temporary evidence failure is reported with the delay Azure asked for, so the
-    // wait is recorded for the next runs and a follow-up planned (CB-12, CX-C1-05).
-    return evidence.notes.length
-      ? {
-          count: this.evaluations.length,
-          partial: evidence.notes.join("; "),
-          ...(evidence.transient ? { transient: evidence.transient } : {}),
-        }
-      : this.evaluations.length;
-  }
-
+  /**
+   * Defender for Cloud assessments. Microsoft's state is stored in `provider_status`; the
+   * customer's workflow (status, assignee, notes, history of decisions) is never changed by
+   * synchronization. Unhealthy and Healthy observations match every non-archived record with
+   * the same identity, whether current or marked not returned; positive evidence clears the
+   * not-returned and resource-deleted markers. Absence from a complete read marks a record
+   * "not returned since"; an incomplete or failed read infers nothing (I-7).
+   */
   private async syncDefender(): Promise<number | StageResult> {
     if (this.subscriptions.length === 0) return 0;
     const nowIso = this.now.toISOString();
@@ -1735,17 +1607,20 @@ class SyncRun {
           .eq("organization_id", this.job.organization_id)
           .eq("client_id", this.job.client_id)
           .eq("source", "defender")
+          .is("retired_at", null)
           .order("id")
           .range(from, to),
       "Loading Defender findings",
     );
     const byKey = new Map(existing.map((f) => [f.dedupe_key, f]));
     const seen = new Set<string>();
-    const upserts: TablesInsert<"security_findings">[] = [];
-    const history: TablesInsert<"security_finding_history">[] = [];
+    const upserts = new Map<string, TablesInsert<"security_findings">>();
+    // History is written by the table trigger with each change (N-02): "detected" on insert,
+    // "provider_state" when Microsoft's state changes or a deletion is confirmed.
+    const put = (row: TablesInsert<"security_findings">) => upserts.set(row.id!, row);
     let opened = 0;
     for (const sig of graph.rows) {
-      const key = `defender:${sig.externalId.toLowerCase()}`.slice(0, 300);
+      const key = defenderKey(sig.externalId);
       seen.add(key);
       const r = sig.resourceId
         ? resourceByKey.get(this.provider.resourceKey(sig.resourceId))
@@ -1758,9 +1633,18 @@ class SyncRun {
         sig.portalUrl && /^https:\/\/portal\.azure\.com\//.test(sig.portalUrl)
           ? sig.portalUrl
           : null;
+      const provider = {
+        title: sig.title,
+        severity: sig.severity,
+        description: sig.description,
+        remediation: sig.remediation,
+        portal_url: portal,
+        provider_status: "Unhealthy",
+        last_observed_at: nowIso,
+      } as const;
       if (!cur) {
         const id = randomUUID();
-        upserts.push({
+        put({
           id,
           ...this.scope,
           subscription_id: sub.id,
@@ -1772,103 +1656,75 @@ class SyncRun {
             ),
           source: "defender",
           external_id: sig.externalId,
+          provider_identity: sig.externalId.toLowerCase(),
           dedupe_key: key,
-          title: sig.title,
-          severity: sig.severity,
-          description: sig.description,
-          remediation: sig.remediation,
-          portal_url: portal,
           evidence: { source: "Microsoft Defender for Cloud" },
           status: "open",
           first_detected_at: nowIso,
-          last_observed_at: nowIso,
+          provider_status_at: nowIso,
+          ...provider,
         });
-        history.push({ ...this.scope, finding_id: id, event_type: "detected", to_status: "open" });
+        // The "detected" history event is written by the insert trigger (N-02).
         opened++;
-      } else if (cur.status === "resolved") {
-        upserts.push({ ...cur, status: "open", resolved_at: null, last_observed_at: nowIso });
-        history.push({
-          ...this.scope,
-          finding_id: cur.id,
-          event_type: "reopened",
-          from_status: "resolved",
-          to_status: "open",
-        });
       } else {
-        upserts.push({
-          ...cur,
-          last_observed_at: nowIso,
-          title: sig.title,
-          severity: sig.severity,
-          ...(notReturnedSince(cur.evidence)
-            ? { evidence: withoutNotReturned(cur.evidence) as JsonValue }
-            : {}),
+        put({
+          ...writable(cur),
+          ...provider,
+          provider_status_at: cur.provider_status === "Unhealthy" ? cur.provider_status_at : nowIso,
+          evidence: withoutMarkers(cur.evidence) as JsonValue,
         });
       }
     }
-    // F-12 (CX-VREM2-02, CBD-22): Resource Graph silently omits what the caller may not read,
-    // so absence from the Unhealthy result never resolves a finding, however complete the read.
-    // A finding resolves only on affirmative evidence: Defender reports the same assessment
-    // Healthy, or Azure Resource Manager confirmed the resource's deletion. NotApplicable
-    // ("assessment did not happen") is not evidence of a fix.
-    // Otherwise it stays as it is, marked "not returned since".
-    // CX-R1-03: only findings of subscriptions read in this run are reconciled at all. A finding
-    // of a selected subscription that was not read (Disabled, no longer listed), or without a
-    // subscription, is left exactly as it is, whatever is stored about its resource.
+    // Records Microsoft did not return as Unhealthy in a read subscription: ask whether it now
+    // reports them Healthy, whether or not they are already marked not returned.
     const read = new Set(this.subscriptions.map((s) => s.id));
-    const active = existing.filter(
+    const unreturned = existing.filter(
       (f) =>
         !seen.has(f.dedupe_key) &&
-        ["open", "acknowledged", "in_progress"].includes(f.status) &&
+        f.provider_status !== "Healthy" &&
         f.subscription_id != null &&
         read.has(f.subscription_id),
     );
     let closedNote: string | undefined;
-    const closedByKey = new Map<string, "Healthy">();
-    if (active.length > 0) {
+    const healthy = new Set<string>();
+    if (unreturned.length > 0) {
       try {
         const closed = await this.provider.readClosedSecurityAssessments(
           this.subscriptions.map((s) => s.external_id),
         );
-        for (const c of closed.rows)
-          closedByKey.set(`defender:${c.externalId.toLowerCase()}`.slice(0, 300), c.status);
+        for (const c of closed.rows) healthy.add(defenderKey(c.externalId));
         if (closed.reason)
-          closedNote = `${partialText("The Defender for Cloud healthy-assessment result", closed.reason)}; findings it did not return stay open`;
+          closedNote = `${partialText("The Defender for Cloud healthy-assessment result", closed.reason)}; assessments it did not return keep their state`;
       } catch (e) {
         if (isFenceError(e)) throw e;
         this.assertLease();
-        closedNote = `Defender for Cloud healthy assessments could not be read (${errorClass(e)}); no finding was resolved from them`;
+        closedNote = `Defender for Cloud healthy assessments could not be read (${errorClass(e)}); no state was changed from them`;
       }
     }
-    const deleted = await this.confirmedDeletedIds(active.map((f) => f.resource_id));
-    let unreturned = 0;
-    for (const f of active) {
-      const status = closedByKey.get(f.dedupe_key);
-      const gone = f.resource_id != null && deleted.has(f.resource_id);
-      if (status || gone) {
-        upserts.push({ ...f, status: "resolved", resolved_at: nowIso });
-        history.push({
-          ...this.scope,
-          finding_id: f.id,
-          event_type: "auto_resolved",
-          from_status: f.status,
-          to_status: "resolved",
-          note: gone
-            ? "The resource was deleted (confirmed by Azure Resource Manager)."
-            : "Defender for Cloud reports this assessment as healthy.",
+    const deleted = await this.confirmedDeletedIds(unreturned.map((f) => f.resource_id));
+    let notReturned = 0;
+    for (const f of unreturned) {
+      if (healthy.has(f.dedupe_key)) {
+        put({
+          ...writable(f),
+          provider_status: "Healthy",
+          provider_status_at: nowIso,
+          evidence: withoutMarkers(f.evidence) as JsonValue,
         });
+      } else if (f.resource_id != null && deleted.has(f.resource_id)) {
+        if (!deletedAt(f.evidence)) {
+          put({
+            ...writable(f),
+            evidence: { ...asRecord(f.evidence), resourceDeletedAt: nowIso } as JsonValue,
+          });
+        }
       } else if (graph.complete && !notReturnedSince(f.evidence)) {
-        // Kept open: shown as not returned since this run, never as resolved.
-        unreturned++;
-        upserts.push({ ...f, evidence: withNotReturned(f.evidence, nowIso) as JsonValue });
+        notReturned++;
+        put({ ...writable(f), evidence: withNotReturned(f.evidence, nowIso) as JsonValue });
       }
     }
-    this.stats.defender_not_returned = unreturned;
-    withStatusNotes(
-      upserts,
-      history.map((h) => [h.finding_id, h.note]),
-    );
-    for (const part of chunk(upserts, 200))
+    this.stats.defender_not_returned = notReturned;
+    for (const part of chunk([...upserts.values()], 200))
       must(
         await this.db
           .from("security_findings")
@@ -1877,6 +1733,21 @@ class SyncRun {
       );
     this.stats.defender_findings = seen.size;
     this.stats.defender_opened = opened;
+    // A new current Defender finding that Microsoft rates High (Defender has no Critical); none
+    // when Microsoft provided no severity (OD-C03-02).
+    const newHigh = [...upserts.values()].filter(
+      (u) => u.first_detected_at === nowIso && u.severity === "high",
+    );
+    for (const f of newHigh.slice(0, 20))
+      await this.notify(
+        "security_finding",
+        "high",
+        f.title!,
+        "Microsoft Defender for Cloud reports this assessment as unhealthy (severity High).",
+        `finding:${f.id}`,
+        "security.view",
+        "/security",
+      );
     const notes = [
       graph.reason
         ? `${partialText("The Defender for Cloud result", graph.reason)}; findings it did not return are kept`
@@ -1886,9 +1757,141 @@ class SyncRun {
     return { count: seen.size, partial: notes.length ? notes.join("; ") : undefined };
   }
 
-  // ---------------------------------------------------------------------------------------
-  // Costs
-  // ---------------------------------------------------------------------------------------
+  /**
+   * Microsoft Secure Score items and their controls (P-19), stored as returned. Controls merge
+   * by identity with their own observation time: a complete read of a subscription replaces its
+   * controls with the returned set; an incomplete read updates what it returned and keeps the
+   * rest as last observed. Nothing is computed, averaged or summed.
+   */
+  private async syncSecureScore(): Promise<number | StageResult> {
+    if (this.subscriptions.length === 0) return 0;
+    const nowIso = this.now.toISOString();
+    const graph = await this.provider.readSecureScores(
+      this.subscriptions.map((s) => s.external_id),
+    );
+    const subs = this.subByExternal();
+    const stored = await this.selectAll<Tables<"secure_scores">>(
+      (from, to) =>
+        this.db
+          .from("secure_scores")
+          .select("*")
+          .eq("organization_id", this.job.organization_id)
+          .eq("client_id", this.job.client_id)
+          .order("id")
+          .range(from, to),
+      "Loading Secure Scores",
+    );
+    const key = (subscriptionId: string, name: string) => `${subscriptionId}|${name.toLowerCase()}`;
+    const storedByKey = new Map(stored.map((s) => [key(s.subscription_id, s.score_name), s]));
+    const storedByExternal = new Map(stored.map((s) => [s.external_id.toLowerCase(), s]));
+    type Row = TablesInsert<"secure_scores">;
+    const rows = new Map<string, Row>();
+    const controlsOf = new Map<string, Map<string, Record<string, unknown>>>();
+    for (const sig of graph.rows) {
+      if (sig.kind !== "score") continue;
+      const sub = subs.get(sig.subscriptionId.toLowerCase());
+      if (!sub) continue;
+      const k = key(sub.id, sig.name);
+      const prev = storedByKey.get(k);
+      rows.set(sig.externalId.toLowerCase(), {
+        ...(prev ? { id: prev.id } : {}),
+        ...this.scope,
+        subscription_id: sub.id,
+        external_id: sig.externalId,
+        score_name: sig.name,
+        display_name: sig.displayName,
+        score_current: sig.current,
+        score_max: sig.max,
+        percentage: sig.percentage,
+        weight: sig.weight,
+        observed_at: nowIso,
+        not_returned_since: null,
+        controls: prev?.controls ?? [],
+        controls_complete: false,
+      });
+    }
+    let unplaced = 0;
+    for (const sig of graph.rows) {
+      if (sig.kind !== "control") continue;
+      const parentKey = sig.scoreExternalId.toLowerCase();
+      let parent = rows.get(parentKey);
+      if (!parent) {
+        const prev = storedByExternal.get(parentKey);
+        if (!prev) {
+          unplaced++;
+          continue;
+        }
+        parent = { ...writableScore(prev) };
+        rows.set(parentKey, parent);
+      }
+      const list = controlsOf.get(parentKey) ?? new Map<string, Record<string, unknown>>();
+      list.set(sig.externalId.toLowerCase(), {
+        externalId: sig.externalId,
+        name: sig.name,
+        displayName: sig.displayName,
+        current: sig.current,
+        max: sig.max,
+        percentage: sig.percentage,
+        weight: sig.weight,
+        healthy: sig.healthy,
+        unhealthy: sig.unhealthy,
+        notApplicable: sig.notApplicable,
+        observedAt: nowIso,
+      });
+      controlsOf.set(parentKey, list);
+    }
+    for (const [parentKey, row] of rows) {
+      const returned = controlsOf.get(parentKey) ?? new Map<string, Record<string, unknown>>();
+      if (graph.complete && row.observed_at === nowIso) {
+        // A complete read: the controls are exactly what Microsoft returned now.
+        row.controls = [...returned.values()] as JsonValue;
+        row.controls_complete = true;
+      } else {
+        const merged = new Map<string, Record<string, unknown>>();
+        for (const c of (Array.isArray(row.controls) ? row.controls : []) as Record<
+          string,
+          unknown
+        >[])
+          merged.set(String(c.externalId ?? "").toLowerCase(), c);
+        for (const [id, c] of returned) merged.set(id, c);
+        row.controls = [...merged.values()] as JsonValue;
+        row.controls_complete = false;
+      }
+    }
+    // A complete read that no longer returns a stored item of a read subscription.
+    if (graph.complete) {
+      const read = new Set(this.subscriptions.map((s) => s.id));
+      for (const s of stored)
+        if (
+          read.has(s.subscription_id) &&
+          !rows.has(s.external_id.toLowerCase()) &&
+          s.not_returned_since == null
+        )
+          rows.set(s.external_id.toLowerCase(), {
+            ...writableScore(s),
+            not_returned_since: nowIso,
+          });
+    }
+    this.stats.secure_score_items = [...rows.values()].filter(
+      (r) => r.observed_at === nowIso,
+    ).length;
+    this.stats.secure_score_unplaced_controls = unplaced;
+    const toWrite = [...rows.values()];
+    for (const part of chunk(toWrite, 200))
+      must(
+        await this.db.from("secure_scores").upsert(part, {
+          onConflict: "client_id,subscription_id,score_name",
+          defaultToNull: false,
+        }),
+        "Saving Secure Scores failed",
+      );
+    return {
+      count: this.stats.secure_score_items,
+      partial: graph.reason
+        ? `${partialText("The Secure Score result", graph.reason)}; stored scores and controls it did not return are kept as last observed`
+        : undefined,
+    };
+  }
 
   /**
    * The cost window of one subscription (F-504). A subscription whose complete history does

@@ -94,6 +94,9 @@ export class ScriptedReader implements AzureReader {
   /** Rows of the Healthy/NotApplicable assessment query (F-12), or an Error. */
   defenderClosed: unknown[] | Error = [];
   defenderClosedReason: IncompleteReason | null = null;
+  /** Secure Score rows (`securityresources`: id, type, name, subscriptionId, properties). */
+  secureScores: unknown[] | Error = [];
+  secureScoresReason: IncompleteReason | null = null;
   advisor: unknown[] = [];
   advisorReason: IncompleteReason | null = null;
   /** Rows of the Service Health query (F-14); an Error is thrown. */
@@ -141,10 +144,8 @@ export class ScriptedReader implements AzureReader {
     subs: readonly string[] = [],
     _maxRows?: number,
     _maxPages?: number,
-    opts?: RequestOptions,
+    _opts?: RequestOptions,
   ): Promise<ReadResult<T>> {
-    // One request per call, charged like the transport charges it (CX-R3-01).
-    opts?.budget?.take();
     this.requestCount++;
     this.graphCalls.push([query, [...subs]]);
     const inScope = (row: unknown) => {
@@ -171,9 +172,9 @@ export class ScriptedReader implements AzureReader {
             .map((d) => availability(d)),
         this.healthReason,
       );
-    if (query === RG_QUERIES.backupItems) {
-      if (this.backupItems instanceof Error) throw this.backupItems;
-      return pick(this.backupItems, null);
+    if (query === RG_QUERIES.secureScores) {
+      if (this.secureScores instanceof Error) throw this.secureScores;
+      return pick(this.secureScores, this.secureScoresReason);
     }
     if (query === RG_QUERIES.serviceHealth) {
       if (this.serviceHealth instanceof Error) throw this.serviceHealth;
@@ -197,12 +198,9 @@ export class ScriptedReader implements AzureReader {
    * CX-R2-01); other unlisted paths answer like an empty configuration.
    */
   config = new Map<string, unknown>();
-  /** Backup items Resource Graph returns ({ sourceResourceId, state }), or an Error. */
-  backupItems: unknown[] | Error = [];
   configCalls: string[] = [];
 
-  async armGet<T>(path: string, _apiVersion?: string, opts?: RequestOptions): Promise<T> {
-    opts?.budget?.take();
+  async armGet<T>(path: string, _apiVersion?: string, _opts?: RequestOptions): Promise<T> {
     this.requestCount++;
     this.configCalls.push(path.toLowerCase());
     const v = this.config.get(path.toLowerCase());
@@ -210,15 +208,6 @@ export class ScriptedReader implements AzureReader {
     if (v !== undefined) return v as T;
     const doc = this.graph.find((d) => d.id.toLowerCase() === path.toLowerCase());
     return (doc ? structuredClone(doc) : { properties: {} }) as T;
-  }
-
-  async armList<T>(path: string, _apiVersion?: string, opts?: RequestOptions): Promise<T[]> {
-    opts?.budget?.take();
-    this.requestCount++;
-    this.configCalls.push(path.toLowerCase());
-    const v = this.config.get(path.toLowerCase());
-    if (v instanceof Error) throw v;
-    return (v ?? []) as T[];
   }
 
   async resourceGroupResourceIds(_sub: string, group: string) {

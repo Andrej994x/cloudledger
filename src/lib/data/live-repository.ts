@@ -465,11 +465,34 @@ export class LiveRepository implements EstateRepository {
         if (q.statuses?.length) query = query.in("status", [...q.statuses]);
         if (q.severities?.length) query = query.in("severity", [...q.severities]);
         if (q.sources?.length) query = query.in("source", [...q.sources]);
+        const view = q.view ?? "current";
+        if (view === "current") query = query.eq("is_current", true);
+        else if (view === "archived") query = query.not("retired_at", "is", null);
+        else if (view === "closed_in_microsoft")
+          query = query.is("retired_at", null).eq("provider_status", "Healthy");
+        else if (view === "not_returned")
+          query = query
+            .is("retired_at", null)
+            .eq("is_current", false)
+            .eq("provider_status", "Unhealthy");
         return query.order("last_observed_at", { ascending: false }).order("id").range(from, to);
       },
       fail,
     );
     return rows.map(m.toFinding);
+  }
+
+  async listSecureScores(clientId: string | null) {
+    const rows = await readAll(
+      "Secure Scores",
+      (from, to) => {
+        let query = this.db.from("secure_scores").select("*").eq("organization_id", this.orgId);
+        if (clientId) query = query.eq("client_id", clientId);
+        return query.order("subscription_id").order("score_name").range(from, to);
+      },
+      fail,
+    );
+    return rows.map(m.toSecureScore);
   }
 
   async getFindingHistory(findingId: string): Promise<HistoryEntry[]> {
@@ -486,7 +509,10 @@ export class LiveRepository implements EstateRepository {
         r,
         r.actor_id
           ? (labels.get(r.actor_id) ?? "Former member")
-          : r.event_type === "auto_resolved" || r.event_type === "detected"
+          : r.event_type === "auto_resolved" ||
+              r.event_type === "detected" ||
+              r.event_type === "provider_state" ||
+              r.event_type === "retired"
             ? "CloudLedger"
             : null,
       ),
