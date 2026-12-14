@@ -54,8 +54,10 @@ do yet, so nothing is mistaken for a feature.
 - When a retry chain ends (for example at depth 3), its earlier obligations settle one
   maintenance run (5 minutes) per level, so their state may show `scheduled` for up to about
   15 minutes after nothing more will be queued.
-- Metric resources that stay throttled are retried first but take at most half of a run's
-  200 reads; with many such resources, each is retried less often than every run.
+- Metric resources are read by oldest attempt, at most 200 per run, and a provider wait ends the
+  run's metric reads (CX-V1-04, CX-V1T-01). A throttled resource is therefore not retried ahead
+  of the others: with more than 200 resources, or repeated waits, a resource may be read less
+  often than every run.
 - Azure's per-metric `errorCode` is reduced to "Azure reported an error" (`ProviderError`):
   the exact Azure code is not kept, so it is not shown for diagnosis.
 - Defender for Cloud and Advisor data appear only when the tenant produces them (for example,

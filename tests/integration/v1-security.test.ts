@@ -255,6 +255,33 @@ describe("V1 security: Defender provider state, Secure Score, fence and isolatio
       expect(rows.find((f) => f.id === legacy!.id)!.dedupe_key).toBe(cut);
     });
 
+    it("the same holds for ids with characters outside the Basic Multilingual Plane (CX-V1T2-01)", async () => {
+      const c = await connection();
+      c.reader.graph = [vm("a")];
+      // 300 UTF-16 code units but 299 code points: the old cut counted code units.
+      const base = assessment(vm("a"), "").id;
+      const short = `${"x".repeat(289 - base.length)}\u{1F600}`;
+      const shortKey = `defender:${assessment(vm("a"), short).id.toLowerCase()}`;
+      expect(shortKey).toHaveLength(300);
+      expect([...shortKey]).toHaveLength(299);
+      c.reader.defender = [assessment(vm("a"), `${short}-long`)];
+      await c.sync();
+      const [legacy] = await c.findings();
+      const cut = `defender:${legacy!.external_id!.toLowerCase()}`.slice(0, 300);
+      expect(cut).toBe(shortKey);
+      expect(
+        (await db.from("security_findings").update({ dedupe_key: cut }).eq("id", legacy!.id)).error,
+      ).toBeNull();
+      c.reader.defender = [assessment(vm("a"), `${short}-long`), assessment(vm("a"), short)];
+      const outcome = await c.sync();
+      expect(outcome.capabilityResults.defender?.status).toBe("succeeded");
+      const rows = await c.findings();
+      expect(rows).toHaveLength(2);
+      const added = rows.find((f) => f.id !== legacy!.id)!;
+      expect(added.dedupe_key).toMatch(/^defender:sha256:[0-9a-f]{64}$/);
+      expect(added.is_current).toBe(true);
+    });
+
     it("never touches an archived CloudLedger check and lets Defender reuse no archived key", async () => {
       const c = await connection();
       c.reader.graph = [vm("a")];

@@ -135,10 +135,12 @@ null`, V1), and `health_events` on
   to two clients keeps separate rows per client (N-01).
 - The key of a Microsoft record is its lower-cased Microsoft id with a source prefix
   (`defender:` or `advisor:`), otherwise `<source>:sha256:` and the SHA-256 of the id: Advisor
-  keys up to 300 characters, Defender keys below 300. An id is never cut to a prefix, so
+  keys up to 300 characters, Defender keys below 300 UTF-16 code units. An id is never cut to a prefix, so
   distinct long ids cannot share a key (CX-V1-05). Defender findings are matched by their full
   assessment id, so rows stored earlier under a key cut to 300 characters are still found and
-  keep that key; no new Defender key is 300 characters long, so none can equal it (CX-V1T-02).
+  keep that key. Those keys were cut to exactly 300 UTF-16 code units and every new plain key is
+  shorter in that unit, so none can equal one, whatever characters it contains (CX-V1T-02,
+  CX-V1T2-01).
 - `reports.scope` records a report's subscription, project and environment refinement
   (`{"subscriptionId", "projectId", "environmentId"}`). The `reports_validate_scope` trigger
   rejects unknown keys and non-UUIDs, a subscription or project without a client or of

@@ -269,14 +269,16 @@ export function fenceErrorFromDb(error: { code?: string } | null | undefined) {
  */
 /**
  * Record key of a new Defender finding: `defender:<lower-cased assessment id>` when shorter
- * than 300 characters, otherwise a SHA-256 of the id. A prefix is never used, so two distinct
- * long ids cannot share a key (CX-V1-05). Keys stored before that fix were cut to exactly 300
- * characters; a new plain key is always shorter, so it can never equal one of them (CX-V1T-02).
+ * than 300 UTF-16 code units, otherwise a SHA-256 of the id. A prefix is never used, so two
+ * distinct long ids cannot share a key (CX-V1-05). Keys stored before that fix were cut with
+ * `slice(0, 300)`, to exactly 300 UTF-16 code units; a new plain key is always shorter in the
+ * same unit, so it can never equal one of them, whatever characters the id contains
+ * (CX-V1T-02, CX-V1T2-01).
  */
 function defenderKey(externalId: string) {
   const lower = externalId.toLowerCase();
   const key = `defender:${lower}`;
-  return [...key].length < 300
+  return key.length < 300
     ? key
     : `defender:sha256:${createHash("sha256").update(lower, "utf8").digest("hex")}`;
 }
@@ -2059,9 +2061,9 @@ class SyncRun {
    * (`deferred`), any other failure (`failed`) and a mix (`partial`). Only `no_data` is evidence
    * of a monitoring gap.
    *
-   * Rotation (CX-C1-02): every attempt sets `metrics_attempted_at`, so every resource gets its
-   * turn. Deferred resources are read first, but they take at most half of a run's reads, so
-   * resources that stay throttled cannot hold back the others.
+   * Rotation (CX-C1-02, CX-V1T-01): resources are read strictly by oldest attempt, deferred
+   * ones included, and every attempt sets `metrics_attempted_at`, so every resource gets its
+   * turn and a resource that stays throttled cannot hold back the others.
    *
    * Resources that failed, were rejected or returned errors for some metrics are named in the
    * result and recorded with allowlisted codes and error classes in the job events (CB-11).
