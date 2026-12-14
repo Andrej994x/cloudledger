@@ -54,6 +54,10 @@ do yet, so nothing is mistaken for a feature.
 - When a retry chain ends (for example at depth 3), its earlier obligations settle one
   maintenance run (5 minutes) per level, so their state may show `scheduled` for up to about
   15 minutes after nothing more will be queued.
+- A Defender for Cloud assessment id longer than 1,000 characters, or an Azure Advisor id
+  longer than 2,000, is not stored (the identity limits of the V1 schema). The read is
+  `partial` and names how many were not stored; the other records are saved (CX-V1T3-01).
+  Microsoft is not known to return ids of that length.
 - Metric resources are read by oldest attempt, at most 200 per run, and a provider wait ends the
   run's metric reads (CX-V1-04, CX-V1T-01). A throttled resource is therefore not retried ahead
   of the others: with more than 200 resources, or repeated waits, a resource may be read less

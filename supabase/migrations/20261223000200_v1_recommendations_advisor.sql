@@ -257,4 +257,9 @@ $$;
 
 revoke all on function private.track_recommendation_status() from public, anon, authenticated;
 
+-- Metric rotation (CX-V1T-01): every resource, deferred ones included, is read by oldest attempt.
+-- The C1 comment said deferred reads were retried first (CX-V1T3-02). Metadata only.
+comment on column public.resources.metrics_status is
+  'Outcome of the last metric collection attempt (C1): collected (usable points stored), no_data (Azure answered with no points), rejected (Azure returned points but none was usable), partial (some metrics stored, some failed or were rejected), deferred (temporary failure such as throttling; read again in its turn, by oldest attempt), failed (the read failed, e.g. missing permission). Null: unknown or never attempted.';
+
 commit;

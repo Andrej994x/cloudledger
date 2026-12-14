@@ -285,6 +285,19 @@ describe("V1 recommendations: Advisor records, exact savings, provider state", (
   });
 
   describe("identity key parity and fences", () => {
+    it("an Advisor id longer than 2,000 characters is reported as not stored, and the others are saved (CX-V1T3-01)", async () => {
+      const c = await connection();
+      c.reader.advisor = [advice(vm("a"), "ok"), advice(vm("a"), "y".repeat(2001))];
+      const outcome = await c.sync();
+      expect(outcome.capabilityResults.advisor?.status).toBe("partial");
+      expect(outcome.capabilityResults.advisor?.message).toMatch(
+        /1 Azure Advisor recommendation\(s\) were not stored: the Microsoft identifier is longer than 2,000 characters/,
+      );
+      const rows = await c.recs();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.external_id).toMatch(/\/ok$/);
+    });
+
     it("the SQL and TypeScript keys agree at 291–301 characters and with mixed case", async () => {
       const sql = rawDb();
       try {

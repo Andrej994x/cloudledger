@@ -268,6 +268,17 @@ export function fenceErrorFromDb(error: { code?: string } | null | undefined) {
  * transition through `status_note`.
  */
 /**
+ * Longest Microsoft id stored as a record's identity (the `provider_identity` checks of the V1
+ * migrations, in characters). A longer id is not stored: it is counted and named in the stage's
+ * result, and the rest of the stage is saved (CX-V1T3-01).
+ */
+const MAX_DEFENDER_IDENTITY = 1000;
+const MAX_ADVISOR_IDENTITY = 2000;
+const tooLong = (identity: string, max: number) => [...identity].length > max;
+const tooLongNote = (count: number, what: string, max: number) =>
+  `${count} ${what} not stored: the Microsoft identifier is longer than ${max.toLocaleString("en-US")} characters`;
+
+/**
  * Record key of a new Defender finding: `defender:<lower-cased assessment id>` when shorter
  * than 300 UTF-16 code units, otherwise a SHA-256 of the id. A prefix is never used, so two
  * distinct long ids cannot share a key (CX-V1-05). Keys stored before that fix were cut with
@@ -1624,8 +1635,13 @@ class SyncRun {
     // "provider_state" when Microsoft's state changes or a deletion is confirmed.
     const put = (row: TablesInsert<"security_findings">) => upserts.set(row.id!, row);
     let opened = 0;
+    let overLong = 0;
     for (const sig of graph.rows) {
       const identity = sig.externalId.toLowerCase();
+      if (tooLong(identity, MAX_DEFENDER_IDENTITY)) {
+        overLong++;
+        continue;
+      }
       seen.add(identity);
       const r = sig.resourceId
         ? resourceByKey.get(this.provider.resourceKey(sig.resourceId))
@@ -1758,7 +1774,11 @@ class SyncRun {
         ? `${partialText("The Defender for Cloud result", graph.reason)}; findings it did not return are kept`
         : null,
       closedNote ?? null,
+      overLong
+        ? tooLongNote(overLong, "Defender for Cloud assessment(s) were", MAX_DEFENDER_IDENTITY)
+        : null,
     ].filter((n): n is string => n !== null);
+    this.stats.defender_identity_too_long = overLong;
     return { count: seen.size, partial: notes.length ? notes.join("; ") : undefined };
   }
 
@@ -2512,12 +2532,17 @@ class SyncRun {
     let unverified = 0;
     let unusable = 0;
     let opened = 0;
+    let overLong = 0;
     for (const a of graph.rows) {
       const subExt = this.provider.subscriptionOf(a.externalId);
       const sub = subExt ? subs.get(subExt) : undefined;
       const identity = sub ? advisorIdentity(a.externalId, sub.external_id) : null;
       if (!sub || !identity) {
         unverified++;
+        continue;
+      }
+      if (tooLong(identity, MAX_ADVISOR_IDENTITY)) {
+        overLong++;
         continue;
       }
       const key = advisorIdentityKey(identity);
@@ -2619,12 +2644,16 @@ class SyncRun {
     this.stats.advisor_unverified_identity = unverified;
     this.stats.advisor_savings_unusable = unusable;
     this.stats.advisor_not_returned = notReturned;
-    return {
-      count: seen.size,
-      partial: graph.reason
+    this.stats.advisor_identity_too_long = overLong;
+    const notes = [
+      graph.reason
         ? `${partialText("The Azure Advisor result", graph.reason)}; recommendations it did not return keep their state`
-        : undefined,
-    };
+        : null,
+      overLong
+        ? tooLongNote(overLong, "Azure Advisor recommendation(s) were", MAX_ADVISOR_IDENTITY)
+        : null,
+    ].filter((n): n is string => n !== null);
+    return { count: seen.size, partial: notes.length ? notes.join("; ") : undefined };
   }
 
   // ---------------------------------------------------------------------------------------

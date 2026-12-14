@@ -282,6 +282,22 @@ describe("V1 security: Defender provider state, Secure Score, fence and isolatio
       expect(added.is_current).toBe(true);
     });
 
+    it("an assessment id longer than 1,000 characters is reported as not stored, and the others are saved (CX-V1T3-01)", async () => {
+      const c = await connection();
+      c.reader.graph = [vm("a")];
+      const first = assessment(vm("a"), `${"x".repeat(1001)}a`);
+      const second = assessment(vm("a"), `${"x".repeat(1001)}b`);
+      c.reader.defender = [assessment(vm("a"), "ok"), first, second];
+      const outcome = await c.sync();
+      expect(outcome.capabilityResults.defender?.status).toBe("partial");
+      expect(outcome.capabilityResults.defender?.message).toMatch(
+        /2 Defender for Cloud assessment\(s\) were not stored: the Microsoft identifier is longer than 1,000 characters/,
+      );
+      const rows = await c.findings();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.external_id).toMatch(/\/ok$/);
+    });
+
     it("never touches an archived CloudLedger check and lets Defender reuse no archived key", async () => {
       const c = await connection();
       c.reader.graph = [vm("a")];
