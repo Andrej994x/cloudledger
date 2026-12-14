@@ -122,7 +122,7 @@ CloudLedger has no exchange-rate source. Savings estimates are never summed at a
   prices). CloudLedger computes no forecast, anomaly or savings estimate (PC-10).
 - Advisor savings estimates are shown individually, never aggregated: they can overlap or be
   alternatives, so even an exact sum is not an achievable saving. Each keeps its amount at the
-  precision Microsoft returned, its currency, its period (or "not stated by Microsoft"), Microsoft identity and limitations.
+  precision Microsoft returned, its currency, its period only where official Microsoft documentation establishes it (otherwise "Period not specified by Microsoft", never inferred from a field name), Microsoft identity and limitations.
 - Recommendations are Microsoft's (Azure Advisor) and show Microsoft's identity, impact,
   state and action. Values Microsoft does not provide are "not provided", never defaulted.
 
