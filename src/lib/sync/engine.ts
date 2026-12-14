@@ -189,9 +189,6 @@ const METRIC_ERROR_TEXT: Record<MetricErrorCode, string> = {
   IntervalAdjusted: "returned in another time grain",
 };
 
-/** Share of a run's metric reads given to resources deferred by a temporary failure. */
-const METRIC_RETRY_SHARE = 0.5;
-
 /** A short, safe class of a failed read for messages and job events (CB-11, CB-70). */
 function errorClass(e: unknown): string {
   if (e instanceof ProviderReadError) {
@@ -271,14 +268,15 @@ export function fenceErrorFromDb(error: { code?: string } | null | undefined) {
  * transition through `status_note`.
  */
 /**
- * Record key of a new Defender finding: `defender:<lower-cased assessment id>` up to 300
- * characters, otherwise a SHA-256 of the id. A prefix is never used, so two distinct long ids
- * cannot share a key (CX-V1-05).
+ * Record key of a new Defender finding: `defender:<lower-cased assessment id>` when shorter
+ * than 300 characters, otherwise a SHA-256 of the id. A prefix is never used, so two distinct
+ * long ids cannot share a key (CX-V1-05). Keys stored before that fix were cut to exactly 300
+ * characters; a new plain key is always shorter, so it can never equal one of them (CX-V1T-02).
  */
 function defenderKey(externalId: string) {
   const lower = externalId.toLowerCase();
   const key = `defender:${lower}`;
-  return [...key].length <= 300
+  return [...key].length < 300
     ? key
     : `defender:sha256:${createHash("sha256").update(lower, "utf8").digest("hex")}`;
 }
@@ -2090,21 +2088,14 @@ class SyncRun {
       for (const row of rows)
         coverage.set(row.id, { attempted: row.metrics_attempted_at, status: row.metrics_status });
     }
+    // Strictly the oldest attempt first, deferred resources included: every attempt moves a
+    // resource to the back, so one that keeps failing, with or without a provider wait, can
+    // never hold back the others (CX-C1-02, CX-V1T-01). Resources not reached keep their older
+    // attempt and come first in the next run.
     const order = (r: Resource) => coverage.get(r.id)?.attempted ?? "";
-    const oldestFirst = (x: Resource, y: Resource) =>
-      order(x).localeCompare(order(y)) || x.id.localeCompare(y.id);
-    const deferred = eligible
-      .filter((r) => coverage.get(r.id)?.status === "deferred")
-      .sort(oldestFirst)
-      .slice(0, Math.floor(MAX_METRIC_RESOURCES * METRIC_RETRY_SHARE));
-    const retryFirst = new Set(deferred.map((r) => r.id));
-    const candidates = [
-      ...deferred,
-      ...eligible
-        .filter((r) => !retryFirst.has(r.id))
-        .sort(oldestFirst)
-        .slice(0, MAX_METRIC_RESOURCES - deferred.length),
-    ];
+    const candidates = [...eligible]
+      .sort((x, y) => order(x).localeCompare(order(y)) || x.id.localeCompare(y.id))
+      .slice(0, MAX_METRIC_RESOURCES);
     const windows = metricWindows(this.now, METRIC_DAYS);
     const attemptedAt = this.now.toISOString();
     let points = 0;

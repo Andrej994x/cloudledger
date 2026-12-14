@@ -268,8 +268,9 @@ recorded against its capability and the next stage still runs.
 8. **Metrics** — Azure Monitor metrics for at most 200 resources per run, **oldest attempt
    first** (`resources.metrics_attempted_at`, set on every attempt), so every resource is
    covered over successive runs. Resources whose last read failed for a temporary reason
-   (`deferred`) are read first, but take at most half of a run's reads, so resources that
-   stay throttled cannot hold back the others (C1, CX-C1-02).
+   (`deferred`) take their turn by the same order: every attempt moves a resource to the back,
+   so a resource that stays throttled, with or without a provider wait, cannot hold back the
+   others (C1, CX-C1-02, CX-V1T-01).
    - **Windows (C1, CB-10).** Only complete UTC buckets are requested: daily points for the
      14 complete UTC days before today (`timespan` from 00:00 UTC 14 days ago to 00:00 UTC
      today) and hourly points for the 48 complete hours before the current hour. Because the

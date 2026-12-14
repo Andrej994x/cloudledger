@@ -225,6 +225,36 @@ describe("V1 security: Defender provider state, Secure Score, fence and isolatio
       expect(byName(n2).provider_status).toBe("Unhealthy");
     });
 
+    it("a key stored cut to 300 characters never blocks a distinct id equal to its prefix (CX-V1T-02)", async () => {
+      const c = await connection();
+      c.reader.graph = [vm("a")];
+      // `short` is a full assessment id of exactly 291 characters; `long` starts with it.
+      const base = assessment(vm("a"), "").id;
+      const short = `${"s".repeat(291 - base.length)}`;
+      const long = `${short}-longer`;
+      expect(assessment(vm("a"), short).id).toHaveLength(291);
+      c.reader.defender = [assessment(vm("a"), long)];
+      await c.sync();
+      // As stored before CX-V1-05: "defender:" and the first 291 characters of the long id.
+      const [legacy] = await c.findings();
+      const cut = `defender:${legacy!.external_id!.toLowerCase()}`.slice(0, 300);
+      expect(cut).toBe(`defender:${assessment(vm("a"), short).id.toLowerCase()}`);
+      expect(
+        (await db.from("security_findings").update({ dedupe_key: cut }).eq("id", legacy!.id)).error,
+      ).toBeNull();
+      // Microsoft now also returns the distinct shorter assessment.
+      c.reader.defender = [assessment(vm("a"), long), assessment(vm("a"), short)];
+      const outcome = await c.sync();
+      expect(outcome.capabilityResults.defender?.status).toBe("succeeded");
+      const rows = await c.findings();
+      expect(rows).toHaveLength(2);
+      const added = rows.find((f) => f.id !== legacy!.id)!;
+      expect(added.external_id!.toLowerCase()).toBe(assessment(vm("a"), short).id.toLowerCase());
+      expect(added.dedupe_key).toMatch(/^defender:sha256:[0-9a-f]{64}$/);
+      expect(added.is_current).toBe(true);
+      expect(rows.find((f) => f.id === legacy!.id)!.dedupe_key).toBe(cut);
+    });
+
     it("never touches an archived CloudLedger check and lets Defender reuse no archived key", async () => {
       const c = await connection();
       c.reader.graph = [vm("a")];

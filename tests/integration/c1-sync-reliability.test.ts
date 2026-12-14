@@ -768,6 +768,40 @@ describe("C1: Azure synchronization reliability", () => {
       expect(outcome.followUp).toEqual({ capabilities: ["metrics"], retryAfterMs: 120 * 60_000 });
     });
 
+    it("a resource that keeps asking to wait cannot hold back the others (CX-V1T-01, CX-C1-02)", async () => {
+      const c = await connection();
+      const expire = async () => {
+        const caps = await c.capabilities();
+        await db
+          .from("cloud_connections")
+          .update({
+            capabilities: {
+              ...caps,
+              metrics: { ...caps.metrics!, waitUntil: new Date(Date.now() - 1000).toISOString() },
+            },
+          })
+          .eq("id", c.connectionId);
+      };
+      // Every read of vm-busy is answered with a wait, every time.
+      c.reader.answer = (id, names, opts) =>
+        id.toLowerCase().endsWith("vm-busy")
+          ? new AzureThrottledError(429, 10 * 60_000)
+          : full(id, names, opts);
+      // vm-busy is read and deferred before the other resources exist.
+      c.reader.graph = [vm("vm-busy")];
+      await c.sync();
+      expect((await c.resource(vm("vm-busy"))).metrics_status).toBe("deferred");
+      c.reader.graph = [vm("vm-busy"), vm("vm-one"), vm("vm-two")];
+      for (let run = 0; run < 2; run++) {
+        await expire();
+        await c.sync();
+      }
+      // The deferred resource does not jump the queue, so the others are read.
+      expect((await c.resource(vm("vm-one"))).metrics_status).toBe("collected");
+      expect((await c.resource(vm("vm-two"))).metrics_status).toBe("collected");
+      expect((await c.resource(vm("vm-busy"))).metrics_status).toBe("deferred");
+    });
+
     it("sends no further metric request in a run once Azure asks to wait (CX-V1-04)", async () => {
       const c = await connection();
       c.reader.graph = [vm("vm-a"), vm("vm-b"), vm("vm-c")];
