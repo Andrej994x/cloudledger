@@ -71,17 +71,17 @@ Dates for P-09, P-13 and P-14 are the security rule catalog's verification date
 
 ## 3. Dependencies and limitations
 
-| ID                 | Downstream modules                                                                  | Known limitations                                                                     |
-| ------------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| P-03, P-04         | Every module; changes; governance; map; finding resolution                          | Resource Graph can lag ARM and silently omits what the caller may not read            |
-| P-05, P-06         | Monitoring, Action Center, resource-health notifications                            | Resource Health documented for VMs only; emerging Service Health issues not available |
-| P-07               | Security, Action Center, security notifications                                     | Defender alerts and Secure Score not read; absence never resolves                     |
-| P-08               | Recommendations, Action Center, savings                                             | One known count difference (CB-16)                                                    |
-| P-09, P-13 to P-15 | Security rules (evidence is evaluated, not stored)                                  | At most 600 evidence reads per run; a skipped read gives unknown                      |
-| P-17, P-18         | Security rules (`vm.public_ip_exposure`; evaluated, not stored)                     | At most 200 of the 600 evidence reads per run; a skipped read gives unknown           |
-| P-10               | Costs, budgets, forecasts, anomalies, savings, reports, governance, notifications   | Provider latency and rerating; storage precision `numeric(18,6)`                      |
-| P-11               | Changes (counts and correlation)                                                    | Caller identities are personal data                                                   |
-| P-12               | Monitoring; underutilized VM, oversized plan and no-monitoring-data recommendations | At most 200 resources per run, oldest attempt first                                   |
+| ID                 | Downstream modules                                                                  | Known limitations                                                                         |
+| ------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| P-03, P-04         | Every module; changes; governance; map; finding resolution                          | Resource Graph can lag ARM and silently omits what the caller may not read                |
+| P-05, P-06         | Monitoring, Action Center, resource-health notifications                            | Resource Health documented for VMs only; emerging Service Health issues not available     |
+| P-07               | Security, Action Center, security notifications                                     | Defender alerts and Secure Score not read; absence never resolves                         |
+| P-08               | Recommendations, Action Center, savings                                             | One known count difference (CB-16)                                                        |
+| P-09, P-13 to P-15 | Security rules (evidence is evaluated, not stored)                                  | At most 600 HTTP requests per run (retries and pages count); a skipped read gives unknown |
+| P-17, P-18         | Security rules (`vm.public_ip_exposure`; evaluated, not stored)                     | At most 200 of the 600 requests per run (retries count); a skipped read gives unknown     |
+| P-10               | Costs, budgets, forecasts, anomalies, savings, reports, governance, notifications   | Provider latency and rerating; storage precision `numeric(18,6)`                          |
+| P-11               | Changes (counts and correlation)                                                    | Caller identities are personal data                                                       |
+| P-12               | Monitoring; underutilized VM, oversized plan and no-monitoring-data recommendations | At most 200 resources per run, oldest attempt first                                       |
 
 ## 4. Microsoft references
 

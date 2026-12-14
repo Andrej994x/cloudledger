@@ -73,8 +73,9 @@ do yet, so nothing is mistaken for a feature.
   interface's current Azure Resource Manager documents, read in that run; Resource Graph, which
   is not strongly consistent, can prove an association but never its absence. The reads are
   separate requests, not one snapshot: a public IP address that Resource Graph shows bound while
-  the NIC does not is reported unknown. At most 200 such reads per run (within the 600 evidence
-  reads); VMs beyond that are unknown for the run.
+  the NIC does not is reported unknown. At most 200 such HTTP requests per run, within the 600
+  of the evidence stage; retries after throttling and list pages count (CX-R3-01). VMs beyond
+  that are unknown for the run.
 - **Selected subscriptions that are not read (C1-14).** A selected subscription that Azure
   reports Disabled, or no longer lists, is not read; its stored data is kept unchanged, and
   every capability of that synchronization is partial, so its freshness does not advance. A

@@ -295,7 +295,7 @@ export function serviceHealthOpen(s: ServiceHealthSignal, now: Date): boolean {
 
 export interface EvidenceOutcome {
   resources: Resource[];
-  /** Reads attempted (ARM requests and the one Resource Graph query). */
+  /** HTTP requests sent (ARM and Resource Graph; retries and pages included, CX-R3-01). */
   reads: number;
   /** One line per evidence kind that could not be collected everywhere. */
   notes: string[];

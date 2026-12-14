@@ -131,6 +131,20 @@ export type TokenProvider = () => Promise<string>;
 /** Default bound for `nextLink` pagination (pages per listing). */
 export const DEFAULT_MAX_PAGES = 1000;
 
+/**
+ * A caller's limit on HTTP requests (CX-R3-01). `take` runs synchronously immediately before each
+ * request is sent: first attempts, retries and pagination pages alike. It throws to refuse the
+ * request; the read then fails with that error. A retry is charged before its wait, so a refused
+ * retry is neither waited for nor sent.
+ */
+export interface RequestBudget {
+  take(): void;
+}
+
+export interface RequestOptions {
+  budget?: RequestBudget;
+}
+
 export interface TransportOptions {
   fetch?: typeof fetch;
   maxRetries?: number;
@@ -167,8 +181,14 @@ export class ArmTransport {
     return url;
   }
 
-  async request<T>(method: ArmMethod, url: URL, body?: unknown): Promise<T> {
+  async request<T>(
+    method: ArmMethod,
+    url: URL,
+    body?: unknown,
+    opts: RequestOptions = {},
+  ): Promise<T> {
     assertReadOnly(method, url);
+    opts.budget?.take();
     for (let attempt = 0; ; attempt++) {
       const token = await this.getToken();
       this.requests++;
@@ -187,6 +207,7 @@ export class ArmTransport {
         });
       } catch (e) {
         if (attempt < this.maxRetries) {
+          opts.budget?.take();
           await this.sleep(backoff(attempt));
           continue;
         }
@@ -203,6 +224,7 @@ export class ArmTransport {
         }
         if (attempt < this.maxRetries) {
           await res.body?.cancel();
+          opts.budget?.take();
           // The server's delay is a minimum: a small jitter is only ever added (F-151).
           await this.sleep(
             wait !== null ? wait + Math.floor(Math.random() * 250) : backoff(attempt),
@@ -219,7 +241,12 @@ export class ArmTransport {
    * only when Azure returned no `nextLink`. A repeated link, or more than `maxPages` pages,
    * throws IncompleteResultError after the pages read so far were yielded (F-150, F-256).
    */
-  async *pages<T>(url: URL, operation: string, maxPages = DEFAULT_MAX_PAGES): AsyncGenerator<T[]> {
+  async *pages<T>(
+    url: URL,
+    operation: string,
+    maxPages = DEFAULT_MAX_PAGES,
+    opts: RequestOptions = {},
+  ): AsyncGenerator<T[]> {
     let next: URL | null = url;
     const seen = new Set<string>();
     for (let page = 0; next; page++) {
@@ -227,7 +254,12 @@ export class ArmTransport {
       const key = next.toString();
       if (seen.has(key)) throw new IncompleteResultError("repeated_token", operation);
       seen.add(key);
-      const body: { value?: unknown; nextLink?: unknown } | null = await this.request("GET", next);
+      const body: { value?: unknown; nextLink?: unknown } | null = await this.request(
+        "GET",
+        next,
+        undefined,
+        opts,
+      );
       if (!body || (body.value !== undefined && !Array.isArray(body.value)))
         throw new IncompleteResultError("malformed", operation);
       yield (body.value ?? []) as T[];

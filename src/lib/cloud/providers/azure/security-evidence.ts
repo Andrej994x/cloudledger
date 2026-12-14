@@ -3,6 +3,7 @@ import {
   AzureApiError,
   IncompleteResultError,
   incompleteText,
+  type RequestBudget,
 } from "@/lib/cloud/providers/azure/transport";
 import type { EvidenceOutcome } from "@/lib/cloud/contract";
 import type { Resource } from "@/lib/domain/types";
@@ -23,8 +24,13 @@ export type { EvidenceOutcome };
  * | `network`            | Virtual machines          | The VM, then each NIC it lists (ARM, CX-R2-01)          |
  *
  * A read that fails leaves the key absent and records why in `_cloudledger.unavailable`, so
- * the rule reports unknown with the reason — never a pass or a fail. Reads are bounded per
- * run; resources beyond the bound are reported as not collected.
+ * the rule reports unknown with the reason — never a pass or a fail.
+ *
+ * Request budget (CX-R3-01): the stage sends at most MAX_EVIDENCE_READS HTTP requests per run,
+ * of which at most MAX_NETWORK_READS are VM and NIC reads. Every request counts — retries after
+ * throttling or a temporary error, list pages and the backup query included — and is charged
+ * by the transport immediately before it is sent. A read the budget refuses fails like any
+ * other: its check is unknown with the reason.
  *
  * `network` (CX-R2-01): Resource Graph "isn't strongly consistent" and omits what the caller
  * may not read, so a VM's public IP check passes only on its current Azure Resource Manager
@@ -32,8 +38,9 @@ export type { EvidenceOutcome };
  * separately, not as one atomic snapshot; the time of the reads is recorded.
  */
 
+/** HTTP requests of the evidence stage per run (CX-R3-01). */
 export const MAX_EVIDENCE_READS = 600;
-/** VM and NIC reads (`network`) per run, within MAX_EVIDENCE_READS (CBD-24). */
+/** HTTP requests for VM and NIC documents (`network`) per run, within MAX_EVIDENCE_READS (CBD-24). */
 export const MAX_NETWORK_READS = 200;
 const CONCURRENCY = 4;
 
@@ -49,16 +56,13 @@ const LABEL: Record<Key, string> = {
   network: "Virtual machine network interfaces (Azure Resource Manager)",
 };
 
-/** A read refused because the run's read budget is spent. */
+/** A request refused because the run's request budget is spent. */
 class BudgetSpent extends Error {}
-
-/** Runs one Azure read against the run's budget. */
-type Take = <T>(read: () => Promise<T>) => Promise<T>;
 
 interface Task {
   index: number;
   key: Key;
-  read: (take: Take) => Promise<unknown>;
+  read: (budget: RequestBudget) => Promise<unknown>;
 }
 
 /** Why a read failed, without provider text (F-240). */
@@ -172,11 +176,11 @@ function ipConfigurations(nic: unknown): unknown {
 async function networkEvidence(
   vmId: string,
   reader: AzureReader,
-  take: Take,
+  budget: RequestBudget,
   failed: (reason: string) => void,
 ) {
   const readAt = new Date().toISOString();
-  const vm = await take(() => reader.armGet(vmId, API_VERSIONS.compute));
+  const vm = await reader.armGet(vmId, API_VERSIONS.compute, { budget });
   const profile = propsOf(vm)?.networkProfile;
   const refs = isObject(profile) ? profile.networkInterfaces : undefined;
   if (!Array.isArray(refs) || refs.length === 0) return { readAt, networkInterfaces: null };
@@ -188,7 +192,7 @@ async function networkEvidence(
     try {
       nics[id.toLowerCase()] = {
         ipConfigurations: ipConfigurations(
-          await take(() => reader.armGet(id, API_VERSIONS.network)),
+          await reader.armGet(id, API_VERSIONS.network, { budget }),
         ),
       };
     } catch (e) {
@@ -239,15 +243,15 @@ export async function collectSecurityEvidence(
         tasks.push({
           index,
           key: "sqlFirewall",
-          read: async (take) =>
-            firewall(await take(() => reader.armList(`${id}/firewallRules`, API_VERSIONS.sql))),
+          read: async (budget) =>
+            firewall(await reader.armList(`${id}/firewallRules`, API_VERSIONS.sql, { budget })),
         });
         tasks.push({
           index,
           key: "sqlAuditing",
-          read: async (take) =>
+          read: async (budget) =>
             auditing(
-              await take(() => reader.armGet(`${id}/auditingSettings/default`, API_VERSIONS.sql)),
+              await reader.armGet(`${id}/auditingSettings/default`, API_VERSIONS.sql, { budget }),
             ),
         });
         break;
@@ -255,8 +259,8 @@ export async function collectSecurityEvidence(
         tasks.push({
           index,
           key: "webConfig",
-          read: async (take) =>
-            webConfig(await take(() => reader.armGet(`${id}/config/web`, API_VERSIONS.web))),
+          read: async (budget) =>
+            webConfig(await reader.armGet(`${id}/config/web`, API_VERSIONS.web, { budget })),
         });
         break;
       case "microsoft.keyvault/vaults":
@@ -264,13 +268,12 @@ export async function collectSecurityEvidence(
         tasks.push({
           index,
           key: "diagnosticSettings",
-          read: async (take) =>
+          read: async (budget) =>
             diagnostics(
-              await take(() =>
-                reader.armList(
-                  `${id}/providers/Microsoft.Insights/diagnosticSettings`,
-                  API_VERSIONS.diagnosticSettings,
-                ),
+              await reader.armList(
+                `${id}/providers/Microsoft.Insights/diagnosticSettings`,
+                API_VERSIONS.diagnosticSettings,
+                { budget },
               ),
             ),
         });
@@ -279,50 +282,36 @@ export async function collectSecurityEvidence(
         tasks.push({
           index,
           key: "network",
-          read: (take) =>
-            networkEvidence(id, reader, take, (reason) => fail(index, "network", reason)),
+          read: (budget) =>
+            networkEvidence(id, reader, budget, (reason) => fail(index, "network", reason)),
         });
         break;
     }
   });
 
-  // Every configuration read draws on the run's budget; VM network reads also on their own
-  // cap (CBD-24). A read the budget refuses leaves its check unknown with the reason. Reads
-  // start in task order (each task takes its first read synchronously), so which ones the
-  // budget refuses does not depend on timing.
-  let reads = 0;
-  let configReads = 0;
-  let networkReads = 0;
-  const takeFor =
-    (key: Key): Take =>
-    (read) => {
-      if (configReads >= max)
-        throw new BudgetSpent(`not read this run: more than ${max} configuration reads`);
-      if (key === "network" && networkReads >= MAX_NETWORK_READS)
+  // CX-R3-01: every HTTP request of this stage, retries and pages included, is charged before
+  // it is sent: to the run's budget, and VM and NIC requests also to their own cap (CBD-24).
+  // Charging is synchronous, so concurrent reads cannot exceed either cap. A request the
+  // budget refuses fails its read, which leaves the check unknown with the reason. Which reads
+  // are refused can depend on timing when Azure asks for retries; the caps cannot.
+  let requests = 0;
+  let networkRequests = 0;
+  const budgetFor = (key: Key): RequestBudget => ({
+    take() {
+      if (requests >= max)
+        throw new BudgetSpent(`not read this run: more than ${max} configuration requests`);
+      if (key === "network" && networkRequests >= MAX_NETWORK_READS)
         throw new BudgetSpent(
-          `not read this run: more than ${MAX_NETWORK_READS} network interface reads`,
+          `not read this run: more than ${MAX_NETWORK_READS} network interface requests`,
         );
-      configReads++;
-      if (key === "network") networkReads++;
-      reads++;
-      return read();
-    };
-  for (let i = 0; i < tasks.length; i += CONCURRENCY) {
-    opts.check?.();
-    await Promise.all(
-      tasks.slice(i, i + CONCURRENCY).map(async (t) => {
-        count(t.key);
-        try {
-          set(t.index, t.key, await t.read(takeFor(t.key)));
-        } catch (e) {
-          fail(t.index, t.key, reasonOf(e));
-        }
-      }),
-    );
-  }
+      requests++;
+      if (key === "network") networkRequests++;
+    },
+  });
 
   // Azure VM backup protection: one Resource Graph query across the connection's
-  // subscriptions (a vault may be in another subscription of the tenant).
+  // subscriptions (a vault may be in another subscription of the tenant). Read first, so the
+  // per-resource reads cannot spend the budget it needs.
   const vms = out
     .map((r, index) => ({ r, index }))
     .filter(
@@ -331,13 +320,15 @@ export async function collectSecurityEvidence(
     );
   if (vms.length > 0) {
     opts.check?.();
-    reads++;
     let byVm: Map<string, string[]> | null = null;
     let reason: string | null = null;
     try {
       const res = await reader.resourceGraph<{ sourceResourceId?: unknown; state?: unknown }>(
         RG_QUERIES.backupItems,
         subscriptionIds,
+        undefined,
+        undefined,
+        { budget: budgetFor("backup") },
       );
       if (!res.complete) reason = res.reason ? incompleteText(res.reason) : "incomplete";
       else {
@@ -363,6 +354,20 @@ export async function collectSecurityEvidence(
     }
   }
 
+  for (let i = 0; i < tasks.length; i += CONCURRENCY) {
+    opts.check?.();
+    await Promise.all(
+      tasks.slice(i, i + CONCURRENCY).map(async (t) => {
+        count(t.key);
+        try {
+          set(t.index, t.key, await t.read(budgetFor(t.key)));
+        } catch (e) {
+          fail(t.index, t.key, reasonOf(e));
+        }
+      }),
+    );
+  }
+
   for (const [index, values] of collected)
     out[index]!.properties._cloudledger = {
       ...(out[index]!.properties._cloudledger as Record<string, unknown> | undefined),
@@ -382,5 +387,5 @@ export async function collectSecurityEvidence(
       ([key, f]) =>
         `${LABEL[key]} could not be read for ${f.failed} of ${f.total} resource(s) (${[...f.reasons].slice(0, 3).join("; ")}); the affected checks are unknown`,
     );
-  return { resources: out, reads, notes };
+  return { resources: out, reads: requests, notes };
 }

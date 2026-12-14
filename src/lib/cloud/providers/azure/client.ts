@@ -11,6 +11,7 @@ import {
   AzureApiError,
   IncompleteResultError,
   type IncompleteReason,
+  type RequestOptions,
 } from "./transport";
 
 /**
@@ -58,6 +59,8 @@ export interface AzureReader {
     query: string,
     subscriptionIds: readonly string[],
     maxRows?: number,
+    maxPages?: number,
+    opts?: RequestOptions,
   ): Promise<ReadResult<T>>;
   /** Throws IncompleteResultError unless the full result was read and well-formed (F-02). */
   dailyCosts(subscriptionId: string, from: string, to: string): Promise<CostQueryRow[]>;
@@ -84,9 +87,17 @@ export interface AzureReader {
    * One ARM resource or sub-resource (GET only, through the read-only transport). Used for
    * configuration evidence Resource Graph does not return (F-15).
    */
-  armGet<T = Record<string, unknown>>(path: string, apiVersion: string): Promise<T>;
+  armGet<T = Record<string, unknown>>(
+    path: string,
+    apiVersion: string,
+    opts?: RequestOptions,
+  ): Promise<T>;
   /** Every item of an ARM list (all `nextLink` pages); throws unless complete. */
-  armList<T = Record<string, unknown>>(path: string, apiVersion: string): Promise<T[]>;
+  armList<T = Record<string, unknown>>(
+    path: string,
+    apiVersion: string,
+    opts?: RequestOptions,
+  ): Promise<T[]>;
   readonly requestCount: number;
 }
 
@@ -168,6 +179,7 @@ export class AzureReadClient implements AzureReader {
     subscriptionIds: readonly string[],
     maxRows = 50_000,
     maxPages = 1000,
+    opts: RequestOptions = {},
   ): Promise<ReadResult<T>> {
     // C1-14: a request without subscriptions reads nothing. Its empty answer is never a
     // complete result (no deletion, resolution or retirement may follow from it).
@@ -196,15 +208,20 @@ export class AzureReadClient implements AzureReader {
           $skipToken?: unknown;
           resultTruncated?: unknown;
           totalRecords?: unknown;
-        } | null = await this.http.request("POST", url, {
-          subscriptions: batch,
-          query,
-          options: {
-            resultFormat: "objectArray",
-            $top: 1000,
-            ...(skipToken ? { $skipToken: skipToken } : {}),
+        } | null = await this.http.request(
+          "POST",
+          url,
+          {
+            subscriptions: batch,
+            query,
+            options: {
+              resultFormat: "objectArray",
+              $top: 1000,
+              ...(skipToken ? { $skipToken: skipToken } : {}),
+            },
           },
-        });
+          opts,
+        );
         if (!res || !Array.isArray(res.data))
           throw new IncompleteResultError("malformed", "Resource Graph");
         rows.push(...(res.data as T[]));
@@ -351,14 +368,28 @@ export class AzureReadClient implements AzureReader {
     return { rows: out, complete: true };
   }
 
-  async armGet<T = Record<string, unknown>>(path: string, apiVersion: string): Promise<T> {
-    return this.http.request<T>("GET", ArmTransport.url(path, { "api-version": apiVersion }));
+  async armGet<T = Record<string, unknown>>(
+    path: string,
+    apiVersion: string,
+    opts: RequestOptions = {},
+  ): Promise<T> {
+    return this.http.request<T>(
+      "GET",
+      ArmTransport.url(path, { "api-version": apiVersion }),
+      undefined,
+      opts,
+    );
   }
 
-  async armList<T = Record<string, unknown>>(path: string, apiVersion: string): Promise<T[]> {
+  async armList<T = Record<string, unknown>>(
+    path: string,
+    apiVersion: string,
+    opts: RequestOptions = {},
+  ): Promise<T[]> {
     const out: T[] = [];
     const url = ArmTransport.url(path, { "api-version": apiVersion });
-    for await (const page of this.http.pages<T>(url, "configuration list")) out.push(...page);
+    for await (const page of this.http.pages<T>(url, "configuration list", undefined, opts))
+      out.push(...page);
     return out;
   }
 

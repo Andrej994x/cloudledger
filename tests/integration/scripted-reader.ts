@@ -7,7 +7,7 @@ import {
   type MetricSeries,
   type ReadResult,
 } from "@/lib/cloud/providers/azure/client";
-import type { IncompleteReason } from "@/lib/cloud/providers/azure/transport";
+import type { IncompleteReason, RequestOptions } from "@/lib/cloud/providers/azure/transport";
 import { addDays, toISODate } from "@/lib/domain/dates";
 
 /**
@@ -134,7 +134,15 @@ export class ScriptedReader implements AzureReader {
       .filter((s) => !this.hiddenSubscriptions.has(s.subscriptionId));
   }
 
-  async resourceGraph<T>(query: string, subs: readonly string[] = []): Promise<ReadResult<T>> {
+  async resourceGraph<T>(
+    query: string,
+    subs: readonly string[] = [],
+    _maxRows?: number,
+    _maxPages?: number,
+    opts?: RequestOptions,
+  ): Promise<ReadResult<T>> {
+    // One request per call, charged like the transport charges it (CX-R3-01).
+    opts?.budget?.take();
     this.requestCount++;
     this.graphCalls.push([query, [...subs]]);
     const inScope = (row: unknown) => {
@@ -188,7 +196,8 @@ export class ScriptedReader implements AzureReader {
   backupItems: unknown[] | Error = [];
   configCalls: string[] = [];
 
-  async armGet<T>(path: string): Promise<T> {
+  async armGet<T>(path: string, _apiVersion?: string, opts?: RequestOptions): Promise<T> {
+    opts?.budget?.take();
     this.requestCount++;
     this.configCalls.push(path.toLowerCase());
     const v = this.config.get(path.toLowerCase());
@@ -198,7 +207,8 @@ export class ScriptedReader implements AzureReader {
     return (doc ? structuredClone(doc) : { properties: {} }) as T;
   }
 
-  async armList<T>(path: string): Promise<T[]> {
+  async armList<T>(path: string, _apiVersion?: string, opts?: RequestOptions): Promise<T[]> {
+    opts?.budget?.take();
     this.requestCount++;
     this.configCalls.push(path.toLowerCase());
     const v = this.config.get(path.toLowerCase());
