@@ -41,7 +41,11 @@ import {
   formatSignedPercent,
   titleCase,
 } from "@/lib/domain/format";
-import { summarizeGovernance } from "@/lib/domain/governance";
+import {
+  missingTagsEmptyLabel,
+  summarizeGovernance,
+  tagCoverageEmptyLabel,
+} from "@/lib/domain/governance";
 import { expectsMetrics, healthLabel, summarizeHealth } from "@/lib/domain/health";
 import { CATEGORY_LABELS, typeLabel } from "@/lib/domain/resource-types";
 import {
@@ -1072,13 +1076,13 @@ function useGovernanceReport(p: ReportParams): Built | null {
               hint: `${t.covered}/${t.total}`,
             }))}
             format={(v) => `${Math.round(v)}%`}
-            emptyLabel="No required tags configured."
+            emptyLabel={tagCoverageEmptyLabel(s)}
           />
         </Section>
         <Section title="Resources missing required tags">
           <SimpleTable
             rows={s.missingTagResources}
-            empty="Every taggable resource has its required tags."
+            empty={missingTagsEmptyLabel(s)}
             columns={[
               { header: "Resource", cell: (x) => x.resource.name },
               { header: "Type", cell: (x) => typeLabel(x.resource.providerType, x.resource.kind) },

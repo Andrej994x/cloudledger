@@ -54,6 +54,7 @@ import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
 import { notReturnedSince } from "@/lib/domain/not-returned";
+import { countLabel, readCoverageNote } from "@/lib/domain/read-coverage";
 import { RECORD_VIEW_LABEL, recordView } from "@/lib/domain/provider-state";
 import {
   FINDING_STATUSES,
@@ -64,7 +65,9 @@ import {
   type SecureScore,
   type Severity,
 } from "@/lib/domain/types";
+import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import { ACTIVE_FINDING_STATUSES, useSecureScores } from "@/features/shared/insights";
+import { CountValue, useReadCoverage } from "@/features/shared/read-coverage";
 import { useScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 
@@ -152,6 +155,10 @@ export function SecurityPage() {
   );
 
   const all = scope.ready ? scope.filter(findings.data ?? []) : [];
+  // UI-1: a count is zero only after a complete Defender for Cloud read of every connection in
+  // scope; otherwise the tile says why there is no number (I-5).
+  const coverage = useReadCoverage("defender", scope);
+  const readNote = coverage && readCoverageNote(coverage, "Microsoft Defender for Cloud");
   const rows = all
     .filter(
       (f) =>
@@ -167,6 +174,8 @@ export function SecurityPage() {
         rank(a.severity) - rank(b.severity) || b.firstDetectedAt.localeCompare(a.firstDetectedAt),
     );
   const open = all.filter((f) => (ACTIVE_FINDING_STATUSES as readonly string[]).includes(f.status));
+  const count = (n: number) =>
+    findings.isLoading || !coverage ? "…" : <CountValue count={n} coverage={coverage} />;
   const selected =
     [...(findings.data ?? []), ...(linked.data ?? [])].find((f) => f.id === selectedId) ?? null;
   const scopedScores = (scores.data ?? []).filter(
@@ -274,23 +283,32 @@ export function SecurityPage() {
         error={scores.error}
         subscriptionName={(id) => subscriptionName.get(id) ?? "Subscription"}
       />
+      <CapabilityReadState
+        capability="defender"
+        provider="Microsoft Defender for Cloud"
+        clientId={clientId}
+      />
       <div className="mb-5 grid gap-4 sm:grid-cols-3">
         <StatTile
           label={view === "current" ? "Current Defender findings" : RECORD_VIEW_LABEL[view]}
-          value={findings.isLoading ? "…" : formatNumber(all.length)}
-          hint="As last returned by Microsoft Defender for Cloud"
+          value={count(all.length)}
+          hint={
+            coverage && countLabel(all.length, coverage)
+              ? readNote
+              : ["As last returned by Microsoft Defender for Cloud", readNote]
+                  .filter(Boolean)
+                  .join(" · ")
+          }
         />
         <StatTile
           label="Open in your workflow"
-          value={findings.isLoading ? "…" : formatNumber(open.length)}
+          value={count(open.length)}
           hint="Open, acknowledged or in progress"
         />
         <StatTile
           label="High severity (Microsoft)"
           tone="danger"
-          value={
-            findings.isLoading ? "…" : formatNumber(all.filter((f) => f.severity === "high").length)
-          }
+          value={count(all.filter((f) => f.severity === "high").length)}
           hint="Severity as provided by Microsoft"
         />
       </div>

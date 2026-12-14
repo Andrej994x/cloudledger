@@ -18,7 +18,7 @@ describe("SourceCoverage (F-14)", () => {
           connection({
             id: "b",
             capabilities: {
-              resource_health: { status: "partial" },
+              resource_health: { status: "available", lastCompleteAt: "2026-12-14T10:00:00Z" },
               service_health: { status: "available" },
             },
           }),
@@ -28,8 +28,70 @@ describe("SourceCoverage (F-14)", () => {
     );
     const note = screen.getByTestId("health-source-coverage");
     expect(note).toHaveTextContent("Resource Health: collected for every connection");
-    expect(note).toHaveTextContent("Service Health: collected for 1 of 2 connections");
+    expect(note).toHaveTextContent(
+      "Service Health: complete read for 1 of 2 connections (1 unavailable)",
+    );
     expect(note).toHaveTextContent("that is not the same as no incidents");
+  });
+
+  it("never counts the connect-time check as collected (UI-2)", () => {
+    const check = { status: "available" as const, checkedAt: "2026-12-11T14:12:53Z" };
+    render(
+      <SourceCoverage
+        connections={[
+          connection({
+            id: "lab2",
+            status: "pending",
+            capabilities: {
+              resource_health: { ...check, source: "connection_check" },
+              service_health: { ...check, source: "connection_check" },
+            },
+          }),
+        ]}
+      />,
+    );
+    const note = screen.getByTestId("health-source-coverage");
+    expect(note).not.toHaveTextContent("collected for every connection");
+    expect(note).toHaveTextContent(
+      "Resource Health: complete read for 0 of 1 connection (1 not collected yet)",
+    );
+    expect(note).toHaveTextContent(
+      "Service Health: complete read for 0 of 1 connection (1 not collected yet)",
+    );
+  });
+
+  it("names incomplete and failed reads, and an incomplete latest read after a complete one", () => {
+    render(
+      <SourceCoverage
+        connections={[
+          connection({
+            id: "a",
+            capabilities: {
+              resource_health: { status: "partial", checkedAt: "2026-12-15T10:00:00Z" },
+              service_health: {
+                status: "error",
+                checkedAt: "2026-12-15T10:00:00Z",
+                lastCompleteAt: "2026-12-14T10:00:00Z",
+              },
+            },
+          }),
+          connection({
+            id: "b",
+            capabilities: {
+              resource_health: { status: "error" },
+              service_health: { status: "available", lastCompleteAt: "2026-12-15T10:00:00Z" },
+            },
+          }),
+        ]}
+      />,
+    );
+    const note = screen.getByTestId("health-source-coverage");
+    expect(note).toHaveTextContent(
+      "Resource Health: complete read for 0 of 2 connections (1 failed, 1 incomplete)",
+    );
+    expect(note).toHaveTextContent(
+      "Service Health: complete read for 2 of 2 connections (1 with an incomplete latest read)",
+    );
   });
 
   it("renders nothing without active connections", () => {

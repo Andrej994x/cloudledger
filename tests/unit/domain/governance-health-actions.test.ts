@@ -3,7 +3,12 @@ import { syncStatesOf } from "@/lib/data/sync-states";
 import type { SyncJob } from "@/lib/domain/types";
 import { buildActionItems } from "@/lib/domain/action-center";
 import { evaluateBudget } from "@/lib/domain/budgets";
-import { effectivePolicy, summarizeGovernance } from "@/lib/domain/governance";
+import {
+  effectivePolicy,
+  missingTagsEmptyLabel,
+  summarizeGovernance,
+  tagCoverageEmptyLabel,
+} from "@/lib/domain/governance";
 import {
   healthLabel,
   latestMetricTimes,
@@ -53,6 +58,39 @@ describe("governance", () => {
     expect(s.clientsWithBudget).toBe(1);
     // Factual shares only; no composite score (PC-1).
     expect(s).not.toHaveProperty("score");
+  });
+});
+
+describe("governance empty states (UI-3)", () => {
+  const empty = (policies: ReturnType<typeof policy>[]) =>
+    summarizeGovernance({ resources: [], policies, clients: [client()], budgets: [] });
+
+  it("does not say no tags are required when tags are required but nothing is discovered", () => {
+    const s = empty([policy({ requiredTags: ["Owner", "Environment", "CostCenter"] })]);
+    expect(s.tagCoverage).toEqual([]);
+    expect(s.requiredTagsConfigured).toBe(true);
+    expect(tagCoverageEmptyLabel(s)).toBe(
+      "Required tags are configured; no taggable resources have been discovered yet.",
+    );
+    expect(missingTagsEmptyLabel(s)).toBe("No taggable resources have been discovered yet.");
+  });
+
+  it("says no tags are required only when no enabled policy requires one", () => {
+    for (const policies of [[], [policy({ requiredTags: [] })], [policy({ enabled: false })]]) {
+      const s = empty(policies);
+      expect(s.requiredTagsConfigured).toBe(false);
+      expect(tagCoverageEmptyLabel(s)).toBe("No required tags configured.");
+    }
+  });
+
+  it("keeps the compliant message when resources exist and none misses a tag", () => {
+    const s = summarizeGovernance({
+      resources: [resource({ tags: { Owner: "ana" } })],
+      policies: [policy({ requiredTags: ["Owner"] })],
+      clients: [client()],
+      budgets: [],
+    });
+    expect(missingTagsEmptyLabel(s)).toBe("Every taggable resource has its required tags.");
   });
 });
 

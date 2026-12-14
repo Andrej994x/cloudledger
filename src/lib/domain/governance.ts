@@ -23,6 +23,8 @@ export interface GovernanceSummary {
   unowned: number;
   clientsWithBudget: number;
   totalClients: number;
+  /** An enabled policy in scope requires at least one tag (UI-3). */
+  requiredTagsConfigured: boolean;
 }
 
 export function effectivePolicy(
@@ -80,6 +82,10 @@ export function summarizeGovernance(input: {
   ).length;
   const environmentClassified = resources.filter((r) => r.environmentId).length;
   const projectClassified = resources.filter((r) => r.projectId).length;
+  // UI-3: whether tags are required does not depend on resources having been discovered.
+  const requiredTagsConfigured = (
+    activeClients.length ? activeClients.map((c) => c.id) : [null]
+  ).some((id) => (effectivePolicy(input.policies, id)?.requiredTags.length ?? 0) > 0);
   const tagCoverage = [...tags.entries()].map(([tag, v]) => ({
     tag,
     ...v,
@@ -98,5 +104,26 @@ export function summarizeGovernance(input: {
     unowned,
     clientsWithBudget,
     totalClients: activeClients.length,
+    requiredTagsConfigured,
   };
+}
+
+/**
+ * Why required tag coverage has no rows (UI-3): required tags configured but no taggable
+ * resource discovered yet is not the same as no required tags.
+ */
+export function tagCoverageEmptyLabel(
+  s: Pick<GovernanceSummary, "totalResources" | "requiredTagsConfigured">,
+): string {
+  if (!s.requiredTagsConfigured) return "No required tags configured.";
+  return s.totalResources === 0
+    ? "Required tags are configured; no taggable resources have been discovered yet."
+    : "No resource in scope falls under a policy with required tags.";
+}
+
+/** Empty state of the missing-tags list: with no resources there is nothing compliant. */
+export function missingTagsEmptyLabel(s: Pick<GovernanceSummary, "totalResources">): string {
+  return s.totalResources === 0
+    ? "No taggable resources have been discovered yet."
+    : "Every taggable resource has its required tags.";
 }

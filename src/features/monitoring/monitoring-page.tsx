@@ -19,6 +19,7 @@ import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
 import { expectsMetrics, hasHealthData, summarizeHealth } from "@/lib/domain/health";
+import { readCoverage } from "@/lib/domain/read-coverage";
 import { typeLabel } from "@/lib/domain/resource-types";
 import type { Connection, HealthEvent, Resource } from "@/lib/domain/types";
 
@@ -271,19 +272,28 @@ export function MonitoringPage() {
 /**
  * Which health sources actually delivered data (F-14): Resource Health and Service Health are
  * separate reads, and a source that was not collected for a connection is said so, never
- * implied by an empty event list.
+ * implied by an empty event list. Collection is judged from the persisted synchronization result
+ * (UI-2): the connect-time check proves access, not collection, and an incomplete or failed
+ * read is named as such.
  */
 export function SourceCoverage({ connections }: { connections: readonly Connection[] }) {
   const live = connections.filter((c) => c.status !== "disabled");
   if (live.length === 0) return null;
   const line = (cap: "resource_health" | "service_health", label: string) => {
-    const ok = live.filter((c) => {
-      const s = c.capabilities[cap]?.status;
-      return s === "available" || s === "partial";
-    }).length;
-    return ok === live.length
-      ? `${label}: collected for every connection`
-      : `${label}: collected for ${ok} of ${live.length} connection${live.length === 1 ? "" : "s"}`;
+    // Freshness is shown elsewhere; this line states only whether the source was collected.
+    const c = readCoverage(live, cap, new Date(), Number.POSITIVE_INFINITY);
+    if (c.counts.complete === c.total && c.latestIncomplete === 0)
+      return `${label}: collected for every connection`;
+    const detail = [
+      c.counts.not_collected ? `${c.counts.not_collected} not collected yet` : null,
+      c.counts.failed ? `${c.counts.failed} failed` : null,
+      c.counts.incomplete ? `${c.counts.incomplete} incomplete` : null,
+      c.counts.unavailable ? `${c.counts.unavailable} unavailable` : null,
+      c.latestIncomplete ? `${c.latestIncomplete} with an incomplete latest read` : null,
+    ].filter(Boolean);
+    return `${label}: complete read for ${c.counts.complete} of ${c.total} connection${
+      c.total === 1 ? "" : "s"
+    } (${detail.join(", ")})`;
   };
   return (
     <p className="-mt-2 mb-4 text-xs text-muted-foreground" data-testid="health-source-coverage">

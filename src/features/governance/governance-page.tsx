@@ -33,7 +33,12 @@ import { resourceScopeQuery } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { formatNumber, formatPercent } from "@/lib/domain/format";
-import { effectivePolicy, summarizeGovernance } from "@/lib/domain/governance";
+import {
+  effectivePolicy,
+  missingTagsEmptyLabel,
+  summarizeGovernance,
+  tagCoverageEmptyLabel,
+} from "@/lib/domain/governance";
 import { typeLabel } from "@/lib/domain/resource-types";
 import type { GovernancePolicy, Resource } from "@/lib/domain/types";
 import {
@@ -132,7 +137,7 @@ export function GovernancePage() {
                     hint: `${t.covered}/${t.total}`,
                   }))}
                   format={(v) => `${Math.round(v)}%`}
-                  emptyLabel="No required tags configured."
+                  emptyLabel={tagCoverageEmptyLabel(s)}
                 />
               </CardContent>
             </Card>
@@ -170,7 +175,7 @@ export function GovernancePage() {
                 data={s.missingTagResources}
                 getRowId={(x) => x.resource.id}
                 dense
-                empty="Every taggable resource has its required tags."
+                empty={missingTagsEmptyLabel(s)}
                 columns={[
                   {
                     id: "name",

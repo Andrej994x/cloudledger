@@ -34,6 +34,7 @@ import { useClientMap, useConnections, useRepoQuery } from "@/lib/data/hooks";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { BUDGET_STATE_LABELS } from "@/lib/domain/budgets";
 import { totalsByCurrency } from "@/lib/domain/costs";
+import { countLabel, readCoverageNote } from "@/lib/domain/read-coverage";
 import { addDays, startOfMonth } from "@/lib/domain/dates";
 import {
   formatCurrency,
@@ -54,6 +55,7 @@ import { advisorSavingsValues } from "@/features/recommendations/advisor-savings
 import { useScopeFilter, type ScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { ConnectionFreshnessNote } from "@/features/connections/freshness";
+import { CountValue, useReadCoverage } from "@/features/shared/read-coverage";
 
 export function DashboardPage() {
   const { organization } = useWorkspace();
@@ -130,6 +132,9 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
   );
   const advisorRows = scope.ready ? scope.filter(advisor.data ?? []) : [];
   const withEstimate = advisorRows.filter((x) => advisorSavingsValues(x).length > 0).length;
+  // UI-1: zero only after a complete Azure Advisor read of every connection in scope.
+  const advisorCoverage = useReadCoverage("advisor", scope);
+  const advisorNote = advisorCoverage && readCoverageNote(advisorCoverage, "Azure Advisor");
   const primary = costs.overview[0];
   const loading = <Skeleton className="h-7 w-28" />;
 
@@ -164,11 +169,24 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
         label="Azure Advisor recommendations"
         icon={<Lightbulb />}
         href={href("/recommendations")}
-        value={advisor.isLoading || !scope.ready ? loading : formatNumber(advisorRows.length)}
+        value={
+          advisor.isLoading || !scope.ready || !advisorCoverage ? (
+            loading
+          ) : (
+            <CountValue count={advisorRows.length} coverage={advisorCoverage} />
+          )
+        }
         hint={
-          advisor.data
-            ? `Current in Azure Advisor · ${formatNumber(withEstimate)} with a savings estimate`
-            : null
+          !advisor.data || !advisorCoverage
+            ? null
+            : countLabel(advisorRows.length, advisorCoverage)
+              ? advisorNote
+              : [
+                  `Current in Azure Advisor · ${formatNumber(withEstimate)} with a savings estimate`,
+                  advisorNote,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
         }
       />
       {can("security.view") && (
@@ -526,13 +544,19 @@ function FindingsBySeverityCard({ scope }: { scope: ScopeFilter }) {
     count: (active ?? []).filter((f) => f.severity === s).length,
   }));
   const total = counts.reduce((s, c) => s + c.count, 0);
+  // UI-1: zero only after a complete Defender for Cloud read of every connection in scope.
+  const coverage = useReadCoverage("defender", scope);
+  const note = coverage && readCoverageNote(coverage, "Microsoft Defender for Cloud");
+  const unconfirmed = coverage ? countLabel(total, coverage) : null;
   return (
     <Card>
       <CardHeader>
         <div>
           <CardTitle>Microsoft Defender findings</CardTitle>
           <CardDescription>
-            {active ? `${formatNumber(total)} current, open in your workflow` : " "}
+            {active && coverage
+              ? (unconfirmed ?? `${formatNumber(total)} current, open in your workflow`)
+              : " "}
           </CardDescription>
         </div>
         <Button asChild variant="ghost" size="sm">
@@ -544,30 +568,41 @@ function FindingsBySeverityCard({ scope }: { scope: ScopeFilter }) {
       <CardContent>
         {q.error ? (
           <ErrorState error={q.error} onRetry={() => void q.refetch()} />
-        ) : q.isLoading ? (
+        ) : q.isLoading || !coverage ? (
           <Skeleton className="h-40" />
+        ) : unconfirmed ? (
+          <p className="text-sm text-muted-foreground" data-testid="defender-read-state">
+            {note}
+          </p>
         ) : (
-          <ul className="space-y-2">
-            {counts.map(({ severity, count }) => (
-              <li key={severity ?? "none"} className="flex items-center gap-3">
-                <span className="w-24">
-                  <SeverityBadge severity={severity} />
-                </span>
-                <span className="h-2 flex-1 rounded-full bg-muted">
-                  <span
-                    className="block h-2 rounded-full"
-                    style={{
-                      width: total ? `${(count / total) * 100}%` : 0,
-                      background: severity
-                        ? SEVERITY_META[severity].color
-                        : "var(--muted-foreground)",
-                    }}
-                  />
-                </span>
-                <span className="w-8 text-right text-sm font-medium tabular-nums">{count}</span>
-              </li>
-            ))}
-          </ul>
+          <>
+            {note && (
+              <p className="mb-2 text-xs text-muted-foreground" data-testid="defender-read-state">
+                {note}
+              </p>
+            )}
+            <ul className="space-y-2">
+              {counts.map(({ severity, count }) => (
+                <li key={severity ?? "none"} className="flex items-center gap-3">
+                  <span className="w-24">
+                    <SeverityBadge severity={severity} />
+                  </span>
+                  <span className="h-2 flex-1 rounded-full bg-muted">
+                    <span
+                      className="block h-2 rounded-full"
+                      style={{
+                        width: total ? `${(count / total) * 100}%` : 0,
+                        background: severity
+                          ? SEVERITY_META[severity].color
+                          : "var(--muted-foreground)",
+                      }}
+                    />
+                  </span>
+                  <span className="w-8 text-right text-sm font-medium tabular-nums">{count}</span>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </CardContent>
     </Card>
