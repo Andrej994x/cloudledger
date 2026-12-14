@@ -135,10 +135,15 @@ function scoresInScope(scores: SecureScore[], p: ReportParams): SecureScore[] {
 function SecureScoreList({
   scores,
   subscriptionName,
+  params,
 }: {
   scores: SecureScore[];
   subscriptionName: (id: string) => string;
+  params: ReportParams;
 }) {
+  const refine = refineOf(params);
+  if (refine.projectId || refine.environmentId)
+    return <>Not available in this scope (Microsoft reports it per subscription)</>;
   if (scores.length === 0) return <>Not read</>;
   return (
     <span className="block space-y-0.5 text-sm font-normal">
@@ -405,6 +410,7 @@ function useExecutive(p: ReportParams): Built | null {
                 value: (
                   <SecureScoreList
                     scores={scoresInScope(secureScores.data ?? [], p)}
+                    params={p}
                     subscriptionName={(id) =>
                       d.subs.find((x) => x.id === id)?.displayName ?? "Subscription"
                     }
@@ -739,6 +745,7 @@ function useSecurity(p: ReportParams): Built | null {
                 value: (
                   <SecureScoreList
                     scores={scoresInScope(secureScores.data ?? [], p)}
+                    params={p}
                     subscriptionName={(id) =>
                       subs.find((x) => x.id === id)?.displayName ?? "Subscription"
                     }

@@ -269,6 +269,7 @@ export function SecurityPage() {
       <ScopeNotice filter={scope} />
       <SecureScoreCard
         scores={scopedScores}
+        outOfScope={scope.refined && scopedScores.length === 0 && (scores.data?.length ?? 0) > 0}
         isLoading={scores.isLoading}
         error={scores.error}
         subscriptionName={(id) => subscriptionName.get(id) ?? "Subscription"}
@@ -393,8 +394,11 @@ function SecureScoreCard({
   isLoading,
   error,
   subscriptionName,
+  outOfScope = false,
 }: {
   scores: SecureScore[];
+  /** Scores exist, but the refined scope (project or environment) cannot contain one. */
+  outOfScope?: boolean;
   isLoading: boolean;
   error: unknown;
   subscriptionName: (id: string) => string;
@@ -415,6 +419,11 @@ function SecureScoreCard({
           <p className="text-sm text-muted-foreground">The Secure Score could not be loaded.</p>
         ) : isLoading ? (
           <LoadingBlock rows={2} />
+        ) : outOfScope ? (
+          <p className="text-sm text-muted-foreground">
+            Not available in this scope: Microsoft reports Secure Score per subscription, not per
+            project or environment.
+          </p>
         ) : scores.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             No Secure Score has been read yet. It appears after a synchronization that can read

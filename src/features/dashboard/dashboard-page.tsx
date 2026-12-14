@@ -179,6 +179,8 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
           value={
             secureScores.isLoading ? (
               loading
+            ) : scores.length === 0 && scope.refined && (secureScores.data?.length ?? 0) > 0 ? (
+              <span className="text-base text-muted-foreground">Not available in this scope</span>
             ) : scores.length === 0 ? (
               <span className="text-base text-muted-foreground">Not read yet</span>
             ) : (
