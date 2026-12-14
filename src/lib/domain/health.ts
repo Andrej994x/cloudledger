@@ -5,7 +5,7 @@ export interface HealthSummary {
   warning: number;
   unhealthy: number;
   unknown: number;
-  /** Resources whose type Azure Resource Health does not report on. */
+  /** Resources Azure Resource Health has returned no availability status for. */
   notReported: number;
   withoutMetrics: number;
   staleMetrics: number;
@@ -36,16 +36,12 @@ export type MetricCollectedType = (typeof METRIC_COLLECTED_TYPES)[number];
 export const METRIC_CAPABLE_TYPES: ReadonlySet<string> = new Set(METRIC_COLLECTED_TYPES);
 
 /**
- * Resource types whose availability CloudLedger reads. The source is the Resource Graph
- * `HealthResources` table, which Microsoft lists as "Resource Health (only virtual machines)"
- * (https://learn.microsoft.com/en-us/azure/service-health/azure-resource-graph-overview,
- * checked 2026-12-07). Other types are shown as not reported instead of carrying a health
- * state that no source refreshes (F-12 addendum).
+ * Whether Azure Resource Health has returned an availability status for this resource. Every
+ * resource type is read (OD-C03-13); a resource Microsoft returned no status for has no Resource
+ * Health data and is never counted with a state (F-12 addendum).
  */
-export const HEALTH_REPORTING_TYPES = new Set(["microsoft.compute/virtualmachines"]);
-
-export function reportsHealth(providerType: string): boolean {
-  return HEALTH_REPORTING_TYPES.has(providerType.toLowerCase());
+export function hasHealthData(r: Pick<Resource, "healthCheckedAt">): boolean {
+  return r.healthCheckedAt != null;
 }
 
 /**
@@ -174,7 +170,7 @@ export function summarizeHealth(
   for (const r of resources) {
     if (r.deletedAt) continue;
     s.total++;
-    if (reportsHealth(r.providerType)) s[r.healthState]++;
+    if (hasHealthData(r)) s[r.healthState]++;
     else s.notReported++;
     if (expectsMetrics(r)) {
       const latest = latestMetricAt.get(r.id);
@@ -194,10 +190,11 @@ export function latestMetricTimes(points: readonly MetricPoint[]): Map<string, s
   return out;
 }
 
+/** Azure Resource Health's own availability labels (stored keys map 1:1). */
 export const HEALTH_LABELS: Record<HealthState, string> = {
-  healthy: "Healthy",
-  warning: "Warning",
-  unhealthy: "Unhealthy",
+  healthy: "Available",
+  warning: "Degraded",
+  unhealthy: "Unavailable",
   unknown: "Unknown",
 };
 

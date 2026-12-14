@@ -5,7 +5,6 @@ import {
 } from "@/lib/cloud/normalization/azure";
 import { planClassification } from "@/lib/domain/classification";
 import { diffConfig } from "@/lib/domain/config-diff";
-import { reportsHealth } from "@/lib/domain/health";
 import { addDays, DAY_MS, eachDay, endOfMonth, startOfMonth, toISODate } from "@/lib/domain/dates";
 import {
   ADVISOR_SAVINGS_LIMITATIONS,
@@ -395,6 +394,12 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
   ];
 
   // ---------------------------------------------------------------- resources
+  // Synthetic Azure Resource Health coverage: every top-level resource has a status except a few
+  // networking types, which show "No Resource Health data returned" (OD-C03-13).
+  const NO_HEALTH_DATA =
+    /^microsoft\.network\/(networkinterfaces|networksecuritygroups|routetables|virtualnetworks)/;
+  const healthData = (n: { providerType: string; derived?: boolean }) =>
+    !n.derived && !NO_HEALTH_DATA.test(n.providerType.toLowerCase());
   interface Built {
     spec: DemoResourceSpec;
     clientKey: string;
@@ -426,7 +431,8 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
               sku: n.sku,
               kind: n.kind,
               status: n.status,
-              healthState: reportsHealth(n.providerType) ? spec.health : "unknown",
+              healthState: healthData(n) ? spec.health : "unknown",
+              healthCheckedAt: healthData(n) && !deleted ? lastSync(c.key) : null,
               tags: n.derived ? {} : n.tags,
               properties: n.properties,
               projectId: null,

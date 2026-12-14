@@ -13,6 +13,12 @@ do yet, so nothing is mistaken for a feature.
   [CLOUD_PROVIDER_EXTENSION_GUIDE.md](./CLOUD_PROVIDER_EXTENSION_GUIDE.md).
 - The sync engine consumes an Azure-specific reader interface; a provider-neutral interface is
   the first step for a second provider.
+- **Resource Health coverage (OD-C03-13).** Availability is read from the Resource Graph
+  `healthresources` table, which Microsoft documents for virtual machines only. A status is
+  recorded for any resource type the table returns; every other resource shows "No Resource
+  Health data returned", never "Available". Whether the table returns other types is not yet
+  verified live, and reading the REST availability statuses for all supported types would be a
+  new provider contract that is not implemented.
 - Service principals authenticate with client secrets only (no certificates, no workload
   identity federation).
 - Inventory reads at most 50,000 resources per connection per sync; if Azure returns more,

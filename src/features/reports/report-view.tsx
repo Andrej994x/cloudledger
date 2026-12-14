@@ -422,7 +422,7 @@ function useExecutive(p: ReportParams): Built | null {
               {
                 label: "Resources",
                 value: formatNumber(health.total),
-                hint: `${health.unhealthy} unhealthy · ${health.warning} warning`,
+                hint: `${health.unhealthy} unavailable · ${health.warning} degraded (Azure Resource Health)`,
               },
             ]}
           />
@@ -814,15 +814,15 @@ function useHealth(p: ReportParams): Built | null {
       <>
         <Section
           title="Current availability"
-          note="Health as of the latest sync. Resource types Azure Resource Health does not cover are counted separately."
+          note="Azure Resource Health availability as of the latest sync. Resources it returned no status for are counted separately, never as available."
         >
           <Kpis
             items={[
-              { label: "Healthy", value: formatNumber(s.healthy) },
-              { label: "Warning", value: formatNumber(s.warning) },
-              { label: "Unhealthy", value: formatNumber(s.unhealthy) },
+              { label: "Available", value: formatNumber(s.healthy) },
+              { label: "Degraded", value: formatNumber(s.warning) },
+              { label: "Unavailable", value: formatNumber(s.unhealthy) },
               {
-                label: "Not covered",
+                label: "No Resource Health data",
                 value: formatNumber(s.notReported),
                 hint: `${s.unknown} unknown`,
               },

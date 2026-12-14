@@ -57,6 +57,7 @@ describe("health", () => {
       id: "vm",
       providerType: "microsoft.compute/virtualmachines",
       healthState: "warning",
+      healthCheckedAt: "2026-12-03T00:00:00Z",
     });
     const stale = resource({ id: "app", providerType: "microsoft.web/sites" });
     const nic = resource({
@@ -70,9 +71,9 @@ describe("health", () => {
     ]);
     expect(latest.get("app")).toBe("2026-11-01T00:00:00.000Z");
     const s = summarizeHealth([vm, stale, nic], latest, new Date("2026-12-04T00:00:00Z"), 48);
-    // Only virtual machines get a health state from CloudLedger's source (Resource Graph
-    // HealthResources: "only virtual machines"); App Service and NICs are "not reported"
-    // rather than counted with a state nothing refreshes (B2-W1, F-12 addendum).
+    // A state is counted only where Azure Resource Health returned a status, for any type
+    // (OD-C03-13); resources it returned none for have no Resource Health data and are never
+    // counted with a state (B2-W1, F-12 addendum).
     expect(s).toMatchObject({
       total: 3,
       warning: 1,
@@ -82,6 +83,22 @@ describe("health", () => {
       withoutMetrics: 1,
       staleMetrics: 1,
     });
+  });
+
+  it("counts the Microsoft state of any resource type with Resource Health data", () => {
+    const app = resource({
+      providerType: "microsoft.web/sites",
+      healthState: "healthy",
+      healthCheckedAt: "2026-12-03T00:00:00Z",
+    });
+    const sql = resource({
+      providerType: "microsoft.sql/servers/databases",
+      healthState: "unhealthy",
+      healthCheckedAt: "2026-12-03T00:00:00Z",
+    });
+    const neverReturned = resource({ providerType: "microsoft.web/sites", healthState: "healthy" });
+    const s = summarizeHealth([app, sql, neverReturned], new Map(), new Date("2026-12-04"), 48);
+    expect(s).toMatchObject({ healthy: 1, unhealthy: 1, notReported: 1 });
   });
 
   it("does not expect metrics from stopped VMs or consumption plans", () => {

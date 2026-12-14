@@ -217,8 +217,8 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
         hint={
           facets.data ? (
             <span className="inline-flex flex-wrap gap-x-2">
-              <span>{formatNumber(health("unhealthy"))} unhealthy</span>
-              <span>{formatNumber(health("warning"))} warning</span>
+              <span>{formatNumber(health("unhealthy"))} unavailable</span>
+              <span>{formatNumber(health("warning"))} degraded</span>
             </span>
           ) : null
         }

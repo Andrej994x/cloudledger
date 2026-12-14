@@ -74,18 +74,18 @@ product contract (CBD-28); they are no longer read and are kept here as history.
 
 ## 3. Dependencies and limitations
 
-| ID                 | Downstream modules                                                                  | Known limitations                                                                         |
-| ------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| P-03, P-04         | Every module; changes; governance; map; finding resolution                          | Resource Graph can lag ARM and silently omits what the caller may not read                |
-| P-05, P-06         | Monitoring, Action Center, resource-health notifications                            | Resource Health documented for VMs only; emerging Service Health issues not available     |
-| P-07               | Security, Action Center, security notifications                                     | Defender alerts and Secure Score not read; absence never resolves                         |
-| P-08               | Recommendations, Action Center, savings                                             | One known count difference (CB-16)                                                        |
-| P-09, P-13 to P-15 | Security rules (evidence is evaluated, not stored)                                  | At most 600 HTTP requests per run (retries and pages count); a skipped read gives unknown |
-| P-17, P-18         | Security rules (`vm.public_ip_exposure`; evaluated, not stored)                     | At most 200 of the 600 requests per run (retries count); a skipped read gives unknown     |
-| P-10               | Costs, budgets, forecasts, anomalies, savings, reports, governance, notifications   | Provider latency and rerating; storage precision `numeric(18,6)`                          |
-| P-11               | Changes (counts and correlation)                                                    | Caller identities are personal data                                                       |
-| P-12               | Monitoring; underutilized VM, oversized plan and no-monitoring-data recommendations | At most 200 resources per run, oldest attempt first                                       |
-| P-19               | Security (Secure Score), dashboard, reports                                         | Observation time only; Microsoft recalculates every eight hours                           |
+| ID                 | Downstream modules                                                                  | Known limitations                                                                                                                                                                |
+| ------------------ | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P-03, P-04         | Every module; changes; governance; map; finding resolution                          | Resource Graph can lag ARM and silently omits what the caller may not read                                                                                                       |
+| P-05, P-06         | Monitoring, Action Center, resource-health notifications                            | Resource Graph table documented for VMs only (other returned types are recorded; REST coverage of all supported types is not read); emerging Service Health issues not available |
+| P-07               | Security, Action Center, security notifications                                     | Defender alerts and Secure Score not read; absence never resolves                                                                                                                |
+| P-08               | Recommendations, Action Center, savings                                             | One known count difference (CB-16)                                                                                                                                               |
+| P-09, P-13 to P-15 | Security rules (evidence is evaluated, not stored)                                  | At most 600 HTTP requests per run (retries and pages count); a skipped read gives unknown                                                                                        |
+| P-17, P-18         | Security rules (`vm.public_ip_exposure`; evaluated, not stored)                     | At most 200 of the 600 requests per run (retries count); a skipped read gives unknown                                                                                            |
+| P-10               | Costs, budgets, forecasts, anomalies, savings, reports, governance, notifications   | Provider latency and rerating; storage precision `numeric(18,6)`                                                                                                                 |
+| P-11               | Changes (counts and correlation)                                                    | Caller identities are personal data                                                                                                                                              |
+| P-12               | Monitoring; underutilized VM, oversized plan and no-monitoring-data recommendations | At most 200 resources per run, oldest attempt first                                                                                                                              |
+| P-19               | Security (Secure Score), dashboard, reports                                         | Observation time only; Microsoft recalculates every eight hours                                                                                                                  |
 
 ## 4. Microsoft references
 

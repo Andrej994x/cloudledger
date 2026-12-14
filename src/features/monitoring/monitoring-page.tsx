@@ -18,7 +18,7 @@ import { resourceScopeQuery, useScopeFilter } from "@/features/shared/scope-filt
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
-import { expectsMetrics, reportsHealth, summarizeHealth } from "@/lib/domain/health";
+import { expectsMetrics, hasHealthData, summarizeHealth } from "@/lib/domain/health";
 import { typeLabel } from "@/lib/domain/resource-types";
 import type { Connection, HealthEvent, Resource } from "@/lib/domain/types";
 
@@ -65,7 +65,7 @@ export function MonitoringPage() {
     .filter(
       (r) =>
         !r.deletedAt &&
-        reportsHealth(r.providerType) &&
+        hasHealthData(r) &&
         (r.healthState === "unhealthy" || r.healthState === "warning"),
     )
     .sort((a, b) =>
@@ -87,7 +87,7 @@ export function MonitoringPage() {
     <>
       <PageHeader
         title="Monitoring"
-        description="Availability from Azure Resource Health, Azure Service Health events for the connected subscriptions, and whether platform metrics are arriving. Resource types Azure does not report on are counted separately, never as healthy."
+        description="Availability from Azure Resource Health, Azure Service Health events for the connected subscriptions, and whether platform metrics are arriving. Resources without Resource Health data are counted separately, never as available."
       />
       <ScopeNotice filter={scope} />
       {data.data && (
@@ -103,19 +103,19 @@ export function MonitoringPage() {
         <>
           <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
             <StatTile
-              label="Healthy"
+              label="Available"
               value={formatNumber(summary.healthy)}
               icon={<CheckCircle2 />}
               tone="success"
             />
             <StatTile
-              label="Warning"
+              label="Degraded"
               value={formatNumber(summary.warning)}
               icon={<TriangleAlert />}
               tone={summary.warning ? "warning" : "default"}
             />
             <StatTile
-              label="Unhealthy"
+              label="Unavailable"
               value={formatNumber(summary.unhealthy)}
               icon={<XCircle />}
               tone={summary.unhealthy ? "danger" : "default"}
@@ -124,10 +124,10 @@ export function MonitoringPage() {
               label="Unknown"
               value={formatNumber(summary.unknown)}
               icon={<CircleHelp />}
-              hint="Health not yet reported"
+              hint="As reported by Azure Resource Health"
             />
             <StatTile
-              label="Not covered by Resource Health"
+              label="No Resource Health data returned"
               value={formatNumber(summary.notReported)}
               hint={`of ${formatNumber(summary.total)} resources`}
             />

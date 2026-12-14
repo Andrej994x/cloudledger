@@ -183,7 +183,11 @@ Secure Score contract P-19 ([PRODUCT_CONTRACT.md](./PRODUCT_CONTRACT.md)).
 - **Azure data:** Resource Graph `healthresources` and `servicehealthresources`.
 - **Microsoft:** the health states and events.
 - **CloudLedger:** state mapping only. Health is never inferred from absence: no signal is
-  "unknown", not "healthy". Resource Health is documented for virtual machines only.
+  "unknown", not "healthy". A status is recorded for every resource type the source returns,
+  with Microsoft's labels (Available, Degraded, Unavailable, Unknown); a resource without one
+  shows "No Resource Health data returned" (OD-C03-13). Microsoft documents the Resource Graph
+  table for virtual machines only; reading the REST availability statuses for every supported
+  type would be a new provider contract (not implemented).
 - **Tested by:** contract fixtures; comparison with the portal.
 - **Phase:** C1 for collection, C5 for views.
 

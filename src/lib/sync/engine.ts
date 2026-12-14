@@ -24,7 +24,7 @@ import { classifyResource, sortRules } from "@/lib/domain/classification";
 import { compareSnapshots } from "@/lib/domain/config-diff";
 import { costCoverage, denseDailySeries } from "@/lib/domain/costs";
 import { addDays, toISODate } from "@/lib/domain/dates";
-import { reportsHealth } from "@/lib/domain/health";
+import { hasHealthData } from "@/lib/domain/health";
 import { notReturnedSince, withNotReturned, withoutNotReturned } from "@/lib/domain/not-returned";
 import {
   ADVISOR_SAVINGS_LIMITATIONS,
@@ -1303,9 +1303,10 @@ class SyncRun {
             ? "unhealthy"
             : "unknown";
 
-    // Only an actual signal refreshes a resource's health and its check time. Resources
-    // without a signal keep their last state and timestamp (so their age stays visible), and
-    // types the source does not cover are "unknown" (F-12 addendum).
+    // Only an actual signal refreshes a resource's health and its check time, for every resource
+    // type (OD-C03-13). Resources without a signal keep their last Microsoft state and timestamp
+    // (so their age stays visible); one Microsoft never returned a status for is "unknown"
+    // (F-12 addendum).
     const byState = new Map<HealthState, string[]>();
     const notCovered: string[] = [];
     const newlyUnhealthy: Resource[] = [];
@@ -1314,7 +1315,7 @@ class SyncRun {
     for (const r of this.resources) {
       const sig = this.healthByResource.get(this.provider.resourceKey(r.externalId));
       if (!sig) {
-        if (!reportsHealth(r.providerType)) {
+        if (!hasHealthData(r)) {
           if (r.healthState !== "unknown") notCovered.push(r.id);
           r.healthState = "unknown";
         } else expectedWithoutSignal++;
@@ -1427,7 +1428,7 @@ class SyncRun {
       partial: graph.reason
         ? `${partialText("The Resource Health result", graph.reason)}; resources without a signal keep their last known state`
         : expectedWithoutSignal > 0
-          ? `Resource Health reported no status for ${expectedWithoutSignal} resource(s) it covers; they keep their last known state`
+          ? `Resource Health returned no status for ${expectedWithoutSignal} resource(s) it reported on earlier; they keep their last known state`
           : undefined,
       // CB-14: access worked, but an empty answer is not "healthy".
       ...(this.healthByResource.size === 0 && !graph.reason

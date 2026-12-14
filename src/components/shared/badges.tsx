@@ -138,9 +138,9 @@ export const RECOMMENDATION_STATUS_LABELS = Object.fromEntries(
 ) as Record<RecommendationStatus, string>;
 
 const HEALTH: Record<HealthState, [string, LucideIcon, Variant]> = {
-  healthy: ["Healthy", CheckCircle2, "success"],
-  warning: ["Warning", AlertTriangle, "warning"],
-  unhealthy: ["Unhealthy", AlertOctagon, "danger"],
+  healthy: ["Available", CheckCircle2, "success"],
+  warning: ["Degraded", AlertTriangle, "warning"],
+  unhealthy: ["Unavailable", AlertOctagon, "danger"],
   unknown: ["Unknown", CircleHelp, "muted"],
 };
 

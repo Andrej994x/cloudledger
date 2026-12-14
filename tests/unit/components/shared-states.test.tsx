@@ -47,8 +47,9 @@ describe("status is conveyed by text, not colour alone", () => {
 
   it("HealthBadge renders a text label for every state", () => {
     for (const [state, label] of [
-      ["healthy", "Healthy"],
-      ["unhealthy", "Unhealthy"],
+      ["healthy", "Available"],
+      ["warning", "Degraded"],
+      ["unhealthy", "Unavailable"],
       ["unknown", "Unknown"],
     ] as const) {
       const { unmount } = render(<HealthBadge state={state} />);

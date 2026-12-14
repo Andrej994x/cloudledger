@@ -222,6 +222,11 @@ export interface Resource {
   kind: string | null;
   status: string | null;
   healthState: HealthState;
+  /**
+   * When Azure Resource Health last returned an availability status for this resource. Null or
+   * absent when none was ever returned: the resource has no Resource Health data (OD-C03-13).
+   */
+  healthCheckedAt?: string | null;
   tags: Tags;
   properties: Record<string, unknown>;
   projectId: string | null;

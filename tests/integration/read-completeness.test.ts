@@ -590,6 +590,30 @@ describe("B2-W1: provider read completeness", () => {
       expect(events).toHaveLength(1);
       expect(events![0]!.resolved_at).toBeNull();
     });
+
+    it("records Resource Health for every resource type it returns (OD-C03-13)", async () => {
+      const c = await connection();
+      const storage: ArmResource = {
+        ...vm("st"),
+        id: `${rg("rg-app")}/providers/Microsoft.Storage/storageAccounts/st2`,
+        name: "st2",
+        type: "Microsoft.Storage/storageAccounts",
+      };
+      c.reader.graph = [vm("a"), storage];
+      c.reader.health = [availability(storage, "Degraded")];
+      await c.sync();
+      const before = await c.resource(storage);
+      expect(before.health_state).toBe("warning");
+      expect(before.health_checked_at).not.toBeNull();
+      // The VM Microsoft returned no status for has no Resource Health data.
+      expect((await c.resource(vm("a"))).health_checked_at).toBeNull();
+      // Not returned again: the storage account keeps its last Microsoft state and its age.
+      c.reader.health = [];
+      await c.sync();
+      const after = await c.resource(storage);
+      expect(after.health_state).toBe("warning");
+      expect(after.health_checked_at).toBe(before.health_checked_at);
+    });
   });
 
   // CX-R3-02: stored documents the latest inventory read did not return are history; CX-R3-03:

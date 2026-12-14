@@ -215,11 +215,12 @@ recorded against its capability and the next stage still runs.
      `missing_since` set; if ARM cannot be asked (403, network) the inventory is partial.
    - **Classification** rules assign projects and environments on every sync; manual
      assignments made by users always win and are never overwritten.
-4. **Resource health** — `healthresources` availability status. Microsoft documents this
-   table as covering virtual machines only, so other types are shown as "not reported". A
-   resource's state and `health_checked_at` change only when a signal for it arrives; open
-   health events are resolved only by a current "Available" signal. VMs without a signal and
-   incomplete results make the capability partial. When the read works but Azure published
+4. **Resource health** — `healthresources` availability status, recorded for every resource
+   type the table returns (OD-C03-13; Microsoft documents the table for virtual machines only).
+   A resource's state and `health_checked_at` change only when a signal for it arrives; one
+   Microsoft never returned a status for has no Resource Health data and stays "unknown". Open
+   health events are resolved only by a current "Available" signal. Resources that had a
+   status but got none this time, and incomplete results, make the capability partial. When the read works but Azure published
    no status at all, the capability is `available` with the message "Access works, but Azure
    published no Resource Health status for these resources; their health is shown as
    unknown, not as healthy" (C1, CB-14): provider access and signal coverage are separate.
