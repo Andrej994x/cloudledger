@@ -219,7 +219,7 @@ const ATTEMPT_TEXT: Record<NonNullable<ConnectionCostRead["latestAttempt"]>, str
 const STATE_SENTENCE: Record<Exclude<CostReadState, "complete">, string> = {
   never_collected: "Azure Cost Management not read yet",
   failed: "Azure Cost Management read failed; no complete cost read yet",
-  throttled: "Azure Cost Management throttled the read (HTTP 429); no complete cost read yet",
+  throttled: "Azure Cost Management limited the requests (throttling); no complete cost read yet",
   partial: "Azure Cost Management read incomplete; no complete cost read yet",
   unavailable:
     "Azure Cost Management unavailable (missing permission or not available for this subscription)",

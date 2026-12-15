@@ -86,7 +86,7 @@ test("a throttled cost read is named on every cost surface, never shown as no sp
   for (const path of ["/app/costs", "/app/budgets", "/app/projects"]) {
     await page.goto(path);
     await expect(page.getByTestId("cost-coverage-notice"), path).toContainText(
-      "throttled by Azure (HTTP 429)",
+      "throttled by Azure (request limit)",
     );
     await expectNoFalseZero(page);
   }

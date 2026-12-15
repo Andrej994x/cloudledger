@@ -77,7 +77,10 @@ describe("cost read state (F-01, CBD-31)", () => {
     expect(s.complete).toBe(false);
     expect(costEmptyLabel(s)).toBe("Cost read throttled by Azure");
     const text = costEmptyText(s);
-    expect(text).toContain("throttled the read (HTTP 429)");
+    expect(text).toContain("limited the requests (throttling)");
+    // The transport's prefix covers HTTP 429 and 529: CloudLedger's own sentence names no status
+    // code (CX-31-02); only the stored transport message, quoted after it, may.
+    expect(text.split(" — ")[0]).not.toMatch(/HTTP 429|HTTP 529/);
     expect(text).not.toMatch(/no spend|free|returned no costs/i);
   });
 

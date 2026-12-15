@@ -9,7 +9,7 @@ import { useCostRead } from "./cost-read";
 const STATE_TEXT: Record<CostReadState, string | null> = {
   never_collected: "not read yet",
   failed: "could not be read",
-  throttled: "throttled by Azure (HTTP 429)",
+  throttled: "throttled by Azure (request limit)",
   partial: "incomplete",
   unavailable: "unavailable (missing permission or not available for this subscription)",
   complete: null,

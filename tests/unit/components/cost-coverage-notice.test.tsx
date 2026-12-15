@@ -54,7 +54,7 @@ describe("CostCoverageNotice (F-503, F-504, F-01)", () => {
       "Contoso: costs incomplete — Costs could not be read for 1 of 2",
     );
     expect(note).toHaveTextContent("Fabrikam: costs unavailable");
-    expect(note).toHaveTextContent("Lab: costs throttled by Azure (HTTP 429)");
+    expect(note).toHaveTextContent("Lab: costs throttled by Azure (request limit)");
     expect(note).toHaveTextContent("Never: costs not read yet");
     expect(note).not.toHaveTextContent("Northwind");
   });
@@ -68,7 +68,7 @@ describe("CostCoverageNotice (F-503, F-504, F-01)", () => {
     const note = screen.getByTestId("cost-coverage-notice");
     expect(note).toHaveTextContent("Old: last complete cost read is stale");
     expect(note).toHaveTextContent(
-      "Retry: latest cost read throttled by Azure (HTTP 429); amounts are as of the last complete read",
+      "Retry: latest cost read throttled by Azure (request limit); amounts are as of the last complete read",
     );
   });
 });
