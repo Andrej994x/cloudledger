@@ -18,10 +18,18 @@ import { resourceScopeQuery, useScopeFilter } from "@/features/shared/scope-filt
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
-import { expectsMetrics, hasHealthData, summarizeHealth } from "@/lib/domain/health";
+import {
+  hasHealthData,
+  METRIC_ARRIVAL_EMPTY,
+  METRIC_ARRIVAL_LABELS,
+  metricArrivalHint,
+  metricArrivalSummary,
+  summarizeHealth,
+  type MetricArrivalSummary,
+} from "@/lib/domain/health";
 import { readCoverage } from "@/lib/domain/read-coverage";
 import { typeLabel } from "@/lib/domain/resource-types";
-import type { Connection, HealthEvent, Resource } from "@/lib/domain/types";
+import type { Connection, HealthEvent } from "@/lib/domain/types";
 
 const EVENT_STATE: Record<
   HealthEvent["healthState"],
@@ -76,10 +84,15 @@ export function MonitoringPage() {
           ? -1
           : 1,
     );
-  const gaps = resources
-    .filter((r) => !r.deletedAt && expectsMetrics(r))
-    .map((r) => ({ resource: r, latest: latest.get(r.id) ?? null }))
-    .filter((g) => !g.latest || now.getTime() - new Date(g.latest).getTime() > 48 * 3_600_000);
+  // F-03: one metric-arrival definition (domain/health.ts) with the organization's threshold.
+  const staleHours = organization.settings.stale_after_hours;
+  const arrival = metricArrivalSummary(resources, latest, now, staleHours);
+  const gaps = arrival.gaps;
+  // F-07: availability counts state how many resources Resource Health reported on.
+  const reported = summary ? summary.total - summary.notReported : 0;
+  const coverageHint = summary
+    ? `of ${formatNumber(reported)} resource${reported === 1 ? "" : "s"} with Resource Health data (${formatNumber(summary.total)} in scope)`
+    : undefined;
   // Events of resources (or, for a subscription scope, of the subscription) in scope (G-01).
   const events = scope.ready ? scope.filter(data.data?.events ?? []) : [];
   const active = events.filter((e) => !e.resolvedAt);
@@ -108,18 +121,21 @@ export function MonitoringPage() {
               value={formatNumber(summary.healthy)}
               icon={<CheckCircle2 />}
               tone="success"
+              hint={coverageHint}
             />
             <StatTile
               label="Degraded"
               value={formatNumber(summary.warning)}
               icon={<TriangleAlert />}
               tone={summary.warning ? "warning" : "default"}
+              hint={coverageHint}
             />
             <StatTile
               label="Unavailable"
               value={formatNumber(summary.unhealthy)}
               icon={<XCircle />}
               tone={summary.unhealthy ? "danger" : "default"}
+              hint={coverageHint}
             />
             <StatTile
               label="Unknown"
@@ -133,11 +149,11 @@ export function MonitoringPage() {
               hint={`of ${formatNumber(summary.total)} resources`}
             />
             <StatTile
-              label="Metrics not collected"
-              value={formatNumber(summary.withoutMetrics + summary.staleMetrics)}
+              label="Without recent metric points"
+              value={`${formatNumber(gaps.length)} of ${formatNumber(arrival.eligible)}`}
               icon={<Gauge />}
-              tone={summary.withoutMetrics + summary.staleMetrics ? "warning" : "default"}
-              hint={`${summary.withoutMetrics} none · ${summary.staleMetrics} older than 48 h`}
+              tone={gaps.length ? "warning" : "default"}
+              hint={metricArrivalHint(arrival, staleHours)}
             />
           </div>
           <TruncationNotice notice={data.data?.truncated ? truncationNotice(data.data) : null} />
@@ -172,8 +188,10 @@ export function MonitoringPage() {
               </CardHeader>
               <CardContent>
                 {attention.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">
-                    Every reporting resource is healthy or unknown.
+                  <p className="text-sm text-muted-foreground" data-testid="health-attention-empty">
+                    {reported === 0
+                      ? "Azure Resource Health returned no status for any resource in scope; their availability is unknown, not healthy."
+                      : `None of the ${formatNumber(reported)} resources with Resource Health data is reported unavailable or degraded; ${formatNumber(summary.notReported)} have no Resource Health data.`}
                   </p>
                 ) : (
                   <ul className="divide-y">
@@ -198,17 +216,17 @@ export function MonitoringPage() {
           </div>
           <Tabs defaultValue="gaps" className="mt-6">
             <TabsList>
-              <TabsTrigger value="gaps">Metrics not collected ({gaps.length})</TabsTrigger>
+              <TabsTrigger value="gaps">Without recent metric points ({gaps.length})</TabsTrigger>
               <TabsTrigger value="history">Event history ({events.length})</TabsTrigger>
             </TabsList>
             <TabsContent value="gaps" className="mt-4">
               <Card>
                 <CardContent className="pt-6">
-                  <DataTable<{ resource: Resource; latest: string | null }>
+                  <DataTable<MetricArrivalSummary["gaps"][number]>
                     data={gaps}
                     getRowId={(g) => g.resource.id}
                     dense
-                    empty="Metrics are arriving for every resource that should emit them."
+                    empty={METRIC_ARRIVAL_EMPTY}
                     columns={[
                       {
                         id: "name",
@@ -234,17 +252,34 @@ export function MonitoringPage() {
                         accessorFn: (g) => g.resource.status ?? "—",
                       },
                       {
-                        id: "latest",
-                        header: "Latest metric",
-                        accessorFn: (g) => g.latest ?? "",
-                        cell: ({ row }) =>
-                          row.original.latest ? (
-                            <span className="text-warning">
-                              {relativeTime(row.original.latest, now)}
+                        id: "arrival",
+                        header: "Metric points",
+                        accessorFn: (g) => g.arrival.state,
+                        cell: ({ row }) => {
+                          const a = row.original.arrival;
+                          return (
+                            <span className="text-sm">
+                              {a.state === "stale" && a.latestAt ? (
+                                <span className="text-warning">
+                                  Stale: newest point {relativeTime(a.latestAt, now)}
+                                </span>
+                              ) : (
+                                <Badge variant="muted">
+                                  {
+                                    METRIC_ARRIVAL_LABELS[
+                                      a.state as Exclude<typeof a.state, "excluded">
+                                    ]
+                                  }
+                                </Badge>
+                              )}
+                              {a.incomplete && (
+                                <span className="ml-2 text-xs text-muted-foreground">
+                                  latest read incomplete
+                                </span>
+                              )}
                             </span>
-                          ) : (
-                            <Badge variant="muted">None received</Badge>
-                          ),
+                          );
+                        },
                       },
                     ]}
                   />

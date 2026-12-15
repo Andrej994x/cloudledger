@@ -25,7 +25,7 @@ describe("ConnectionFreshnessNote", () => {
     );
   });
 
-  it("renders nothing for fresh data or a disabled connection, and 'Not yet collected' when nothing completed", () => {
+  it("renders nothing for fresh data or a disabled connection, and 'No complete read yet' when a read ran but none completed (F-02)", () => {
     const { container, rerender } = render(
       <ConnectionFreshnessNote
         connection={{
@@ -52,7 +52,8 @@ describe("ConnectionFreshnessNote", () => {
         staleAfterHours={48}
       />,
     );
-    expect(screen.getByText(/Not yet collected/)).toBeInTheDocument();
+    expect(screen.getByText(/No complete read yet/)).toBeInTheDocument();
+    expect(screen.queryByText(/Not yet collected/)).toBeNull();
   });
 });
 
@@ -102,22 +103,65 @@ describe("never checked vs never collected", () => {
     const { rerender } = render(
       <CapabilityFreshnessLine f={capabilityFreshness("defender", undefined, now, 48)!} />,
     );
-    expect(screen.getByText("Not yet collected: never checked")).toBeInTheDocument();
+    expect(screen.getByText("Not read yet")).toBeInTheDocument();
     rerender(
       <CapabilityFreshnessLine
         f={capabilityFreshness("defender", { status: "error" }, now, 48)!}
       />,
     );
-    expect(screen.getByText("Not yet collected")).toBeInTheDocument();
+    expect(screen.getByText("Latest read failed; no complete read yet")).toBeInTheDocument();
   });
 
-  it("the connection note says 'Not checked yet' when nothing was ever checked", () => {
+  // F-02 (CBD-31): a partial read is never "not yet collected"; no timestamp is invented.
+  it("names a partial read, a not-permitted read and the connect-time check apart", () => {
+    const now = new Date();
+    const { rerender } = render(
+      <CapabilityFreshnessLine
+        f={capabilityFreshness(
+          "metrics",
+          { status: "partial", checkedAt: "2026-12-15T09:15:09Z" },
+          now,
+          48,
+        )!}
+      />,
+    );
+    const line = screen.getByTestId("capability-no-complete-read");
+    expect(line).toHaveTextContent("Partial read; data from it is stored; no complete read yet");
+    expect(line).toHaveTextContent("latest attempt");
+    rerender(
+      <CapabilityFreshnessLine
+        f={capabilityFreshness("metrics", { status: "partial" }, now, 48)!}
+      />,
+    );
+    expect(screen.getByTestId("capability-no-complete-read")).not.toHaveTextContent(
+      "latest attempt",
+    );
+    rerender(
+      <CapabilityFreshnessLine
+        f={capabilityFreshness("defender", { status: "missing_permission" }, now, 48)!}
+      />,
+    );
+    expect(screen.getByText("Latest read not permitted; no complete read yet")).toBeInTheDocument();
+    rerender(
+      <CapabilityFreshnessLine
+        f={capabilityFreshness(
+          "defender",
+          { status: "available", source: "connection_check" },
+          now,
+          48,
+        )!}
+      />,
+    );
+    expect(screen.getByText("Not read yet")).toBeInTheDocument();
+  });
+
+  it("the connection note says 'Not read yet' when nothing was ever checked", () => {
     render(
       <ConnectionFreshnessNote
         connection={{ status: "active", capabilities: {} }}
         staleAfterHours={48}
       />,
     );
-    expect(screen.getByText(/Not checked yet/)).toBeInTheDocument();
+    expect(screen.getByText(/Not read yet/)).toBeInTheDocument();
   });
 });

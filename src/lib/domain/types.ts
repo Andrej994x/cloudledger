@@ -635,15 +635,23 @@ export type NotificationCategory =
   | "infrastructure_change"
   | "recommendation";
 /**
- * Categories that can still be produced, and so have delivery preferences. `cost_anomaly`
- * remains only on earlier notifications: anomaly detection was retired by the V1 product
- * contract (PC-1).
+ * Categories CloudLedger produces today (the synchronization's `notify`), and so the only ones
+ * offered as delivery preferences (F-04, OD-30-7). `cost_anomaly` remains only on earlier
+ * notifications: anomaly detection was retired by the V1 product contract (PC-1).
  */
 export const NOTIFICATION_CATEGORIES: NotificationCategory[] = [
   "budget_threshold",
   "security_finding",
   "resource_health",
   "sync_failed",
+];
+
+/**
+ * Categories without a producer in V1 (F-04, OD-30-7): hidden from the preferences, deferred.
+ * Preferences already stored for them are kept unchanged (saving upserts only the categories
+ * shown), and any notification of these categories stays in the inbox and its filter.
+ */
+export const DEFERRED_NOTIFICATION_CATEGORIES: NotificationCategory[] = [
   "credential_expiring",
   "infrastructure_change",
   "recommendation",

@@ -19,6 +19,7 @@ import { useClientMap, useRepoQuery } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useRepository } from "@/lib/data/workspace-context";
 import { formatDate } from "@/lib/domain/format";
+import { REPORT_REQUEST_LABELS } from "@/features/reports/report-types";
 import type { AuditEntry } from "@/lib/domain/types";
 
 const PAGE_SIZE = 50;
@@ -54,7 +55,17 @@ export const AUDIT_ACTIONS = [
 ].sort();
 
 /** Metadata is shown as compact key/value text; it never contains secrets (see SECURITY.md). */
-function describeMetadata(m: Record<string, unknown>): string {
+function describeMetadata(m: Record<string, unknown>, action?: string): string {
+  // OD-30-5: a report record is a request (opened from Reports, CSV download requested, print
+  // or PDF requested), never a completed download or print.
+  if (action === "report.generated" && typeof m.format === "string") {
+    const request = REPORT_REQUEST_LABELS[m.format as keyof typeof REPORT_REQUEST_LABELS];
+    const rest = Object.entries(m)
+      .filter(([k, v]) => k !== "format" && v !== null && v !== undefined && typeof v !== "object")
+      .slice(0, 3)
+      .map(([k, v]) => `${k}: ${String(v)}`);
+    return [request ?? `format: ${m.format}`, ...rest].join(" · ");
+  }
   const changes = m.changes;
   if (changes && typeof changes === "object" && !Array.isArray(changes)) {
     return `Changed: ${Object.keys(changes).join(", ")}`;
@@ -113,7 +124,7 @@ export function AuditPage() {
         enableSorting: false,
         cell: ({ row }) => (
           <span className="line-clamp-2 max-w-md text-xs text-muted-foreground">
-            {describeMetadata(row.original.metadata)}
+            {describeMetadata(row.original.metadata, row.original.action)}
           </span>
         ),
       },
@@ -184,7 +195,7 @@ export function AuditPage() {
                 header: "Client",
                 value: (a) => (a.clientId ? (clients.get(a.clientId)?.name ?? "") : ""),
               },
-              { header: "Details", value: (a) => describeMetadata(a.metadata) },
+              { header: "Details", value: (a) => describeMetadata(a.metadata, a.action) },
             ]}
           />
         </div>

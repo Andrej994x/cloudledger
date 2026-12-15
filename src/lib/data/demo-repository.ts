@@ -274,6 +274,7 @@ export class DemoRepository implements EstateRepository {
       if (q.resourceGroups?.length && !q.resourceGroups.includes(norm(r.resourceGroup) || "(none)"))
         return false;
       if (q.healthStates?.length && !q.healthStates.includes(r.healthState)) return false;
+      if (q.healthReported && r.healthCheckedAt == null) return false;
       if (!inSet(q.environmentIds, r.environmentId)) return false;
       if (!inSet(q.projectIds, r.projectId)) return false;
       if (q.tag?.key) {

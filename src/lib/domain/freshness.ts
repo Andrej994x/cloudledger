@@ -10,7 +10,7 @@ import { CAPABILITIES, type Capability, type CapabilityStatus, type Connection }
  *
  * It is one dimension of a value and is never folded into the others: a stale capability still
  * has its stored data (never shown as zero or unavailable), and a capability that never completed
- * is "not yet collected", never stale. The latest attempt's outcome (partial, failed, waiting,
+ * has no complete read (named by `noCompleteRead`), never stale. The latest attempt's outcome (partial, failed, waiting,
  * subscription not read) is reported beside the state and never refreshes it: only a complete
  * result moves `lastCompleteAt` (see `stage()` in the sync engine).
  *
@@ -36,6 +36,13 @@ export interface CapabilityFreshness {
   /** The latest attempt's status when it did not complete (partial, error, …); else null. */
   latestAttempt: Exclude<CapabilityStatus["status"], "available"> | null;
   latestMessage: string | null;
+  /**
+   * A synchronization read this capability at least once (F-02, CBD-31). False when nothing is
+   * recorded, the status is "unknown", or only the connect-time check (`connection_check`) ran.
+   */
+  attempted: boolean;
+  /** When the latest recorded attempt finished (`checkedAt`), as stored; never invented. */
+  latestAttemptAt: string | null;
 }
 
 /**
@@ -59,6 +66,8 @@ export function capabilityFreshness(
       ageHours: null,
       latestAttempt: null,
       latestMessage: null,
+      attempted: false,
+      latestAttemptAt: null,
     };
   const last = status.lastCompleteAt ?? null;
   const parsed = last ? Date.parse(last) : Number.NaN;
@@ -79,8 +88,34 @@ export function capabilityFreshness(
     ageHours,
     latestAttempt,
     latestMessage: latestAttempt ? (status.message ?? null) : null,
+    attempted: status.status !== "unknown" && status.source !== "connection_check",
+    latestAttemptAt: status.checkedAt ?? null,
   };
 }
+
+/**
+ * What a capability without a complete result has (F-02, CBD-31), never "not yet collected"
+ * when a read ran: a partial read stores what it obtained, and a failed attempt is reported as
+ * failed. Null when a complete result exists (fresh or stale).
+ */
+export type NoCompleteRead = "not_read" | "partial" | "failed" | "not_permitted" | "no_complete";
+
+export function noCompleteRead(f: CapabilityFreshness): NoCompleteRead | null {
+  if (f.state === "fresh" || f.state === "stale") return null;
+  if (!f.attempted) return "not_read";
+  if (f.latestAttempt === "partial") return "partial";
+  if (f.latestAttempt === "error") return "failed";
+  if (f.latestAttempt === "missing_permission") return "not_permitted";
+  return "no_complete";
+}
+
+export const NO_COMPLETE_READ_TEXT: Record<NoCompleteRead, string> = {
+  not_read: "Not read yet",
+  partial: "Partial read; data from it is stored; no complete read yet",
+  failed: "Latest read failed; no complete read yet",
+  not_permitted: "Latest read not permitted; no complete read yet",
+  no_complete: "No complete read yet",
+};
 
 export interface ConnectionFreshness {
   /**

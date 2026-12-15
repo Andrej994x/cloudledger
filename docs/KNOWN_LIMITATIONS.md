@@ -108,12 +108,24 @@ do yet, so nothing is mistaken for a feature.
   (CX-R1-05).
 - **Freshness (C1-13, C1-16).** Freshness is evaluated per capability at read time against the
   organization's `stale_after_hours`, from the last complete result, and open pages re-evaluate
-  it every minute. A capability without any status is "never checked"; one that was checked but
-  never completed is "not yet collected"; unsupported ones are excluded (CX-R1-06, CX-R1-07).
+  it every minute. A capability that no synchronization read is "Not read yet"; one that was read
+  without a complete result names its latest attempt (partial, failed, not permitted) and is
+  never "not yet collected" (F-02, CBD-31); unsupported ones are excluded (CX-R1-06, CX-R1-07).
   The C1 surfaces are the connections pages, the dashboard connection tile and the Action
   Center; other pages adopt it in their own phases.
 - Resource relationships are derived from configuration (verified) and naming/placement
   (inferred, labelled); network flow data is not used.
+
+- **Change history and the Activity Log (CBD-31, OD-30-2).** Change history is detected by
+  comparing the inventory snapshots of successive synchronizations; a change made and reverted
+  between two synchronizations is not seen. Azure Activity Log events are collected but not yet
+  presented; they are planned for C2 beside Resource Graph change history, kept distinct from
+  snapshot differences, after caller-identity privacy, retention and access control are
+  documented. The public demo's synthetic changes still include Activity Log examples.
+- **Microsoft subscription state (CBD-31, OD-30-4).** The state Azure Resource Manager returned
+  at the last subscription read (for example Warned, PastDue, Disabled or an unknown value) is
+  shown unchanged per subscription on Connections, Inventory and the Dashboard. It is context
+  only: it is never inferred from failed reads and never presented as their cause.
 
 ## FinOps
 
@@ -200,6 +212,16 @@ do yet, so nothing is mistaken for a feature.
 - Emailed one-time links can be consumed by link scanners that open them first
   ([EMAIL.md](./EMAIL.md#known-limitations)).
 - No external penetration test or certification.
+
+- **Notification categories without a producer (CBD-31, OD-30-7).** Expiring credentials,
+  infrastructure changes and new recommendations have no producer in V1, so their delivery
+  preferences are hidden. Preferences already stored for them are kept, and any notification
+  of these categories stays in the inbox. No producer is planned in C1.
+- **Report records are requests (CBD-31, OD-30-5).** Opening a report link, refreshing it or
+  following it from the history is a read-only preview and records nothing. "Open report",
+  "Download CSV" and "Print or save as PDF" are recorded before they are carried out, as
+  requests: CloudLedger cannot observe whether a download or print completed. Records written
+  before CBD-31 for report views opened by link are kept unchanged.
 
 ## Quality
 

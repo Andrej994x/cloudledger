@@ -49,6 +49,7 @@ import { useScope } from "@/lib/data/scope-context";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { denseDailySeries, totalsByCurrency } from "@/lib/domain/costs";
 import { useCostCoverage } from "@/features/shared/insights";
+import { CostEmpty, CostIncompleteNote, useCostRead } from "@/features/shared/cost-read";
 import { addDays, todayISO } from "@/lib/domain/dates";
 import { formatCurrency, formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
 import type { Client, Project, Subscription } from "@/lib/domain/types";
@@ -136,7 +137,20 @@ function ClientDetail({ client: c }: { client: Client }) {
       <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile
           label="Spend this month"
-          value={s ? <CurrencyAmounts totals={s.monthToDate} empty="No cost data" /> : "…"}
+          value={
+            !s ? (
+              "…"
+            ) : Object.keys(s.monthToDate).length === 0 ? (
+              <CostEmpty read={s.costRead} compact />
+            ) : (
+              <CurrencyAmounts totals={s.monthToDate} />
+            )
+          }
+          hint={
+            s && Object.keys(s.monthToDate).length > 0 ? (
+              <CostIncompleteNote read={s.costRead} />
+            ) : undefined
+          }
           href={href("/costs")}
         />
         <StatTile
@@ -201,6 +215,7 @@ function SpendCard({ clientId }: { clientId: string }) {
     r.costSummary({ from, to, groupBy: "day", clientId }),
   );
   const coverage = useCostCoverage(clientId).data ?? null;
+  const costRead = useCostRead(clientId);
   const totals = totalsByCurrency(q.data ?? []);
   const currencies = Object.keys(totals).sort((a, b) => totals[b]! - totals[a]!);
   return (
@@ -212,11 +227,11 @@ function SpendCard({ clientId }: { clientId: string }) {
         </div>
       </CardHeader>
       <CardContent className="grid gap-6">
-        {q.isLoading || !coverage ? (
+        {q.isLoading || !coverage || !costRead ? (
           <LoadingBlock rows={4} />
         ) : currencies.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            No cost data has been collected for this client yet.
+          <p className="text-sm">
+            <CostEmpty read={costRead} />.
           </p>
         ) : (
           currencies.map((cur) => (
@@ -238,6 +253,7 @@ function SpendCard({ clientId }: { clientId: string }) {
             </div>
           ))
         )}
+        {currencies.length > 0 && <CostIncompleteNote read={costRead} />}
       </CardContent>
     </Card>
   );

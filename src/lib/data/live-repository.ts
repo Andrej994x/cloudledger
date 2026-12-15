@@ -214,6 +214,7 @@ export class LiveRepository implements EstateRepository {
     if (query.categories?.length) q = q.in("category", [...query.categories]);
     if (query.providerTypes?.length) q = q.in("provider_type", [...query.providerTypes]);
     if (query.healthStates?.length) q = q.in("health_state", [...query.healthStates]);
+    if (query.healthReported) q = q.not("health_checked_at", "is", null);
     if (query.regions?.length) {
       const regions = query.regions.filter((r) => r !== "(none)");
       q = query.regions.includes("(none)")

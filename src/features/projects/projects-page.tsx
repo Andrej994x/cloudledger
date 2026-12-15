@@ -42,12 +42,19 @@ import { planClassification, sortRules } from "@/lib/domain/classification";
 import { startOfMonth, todayISO } from "@/lib/domain/dates";
 import { formatCurrency, formatNumber, pluralize } from "@/lib/domain/format";
 import type { ClassificationRule, CostRow, Project } from "@/lib/domain/types";
+import { costEmptyLabel } from "@/lib/domain/cost-read";
+import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
+import { useCostRead } from "@/features/shared/cost-read";
 import { ProjectDialog } from "./project-dialog";
 import { MATCH_TYPE_LABELS, RuleDialog } from "./rule-dialog";
 
-function amounts(rows: readonly CostRow[] | undefined, key: string): string {
+/**
+ * Month-to-date amounts of one project or environment, per currency (never summed). Without
+ * records, `empty` says why (F-01): "None returned" only after a complete cost read.
+ */
+function amounts(rows: readonly CostRow[] | undefined, key: string, empty: string): string {
   const mine = (rows ?? []).filter((r) => r.key === key);
-  if (!mine.length) return "—";
+  if (!mine.length) return empty;
   return mine
     .sort((a, b) => b.amount - a.amount)
     .map((r) => formatCurrency(r.amount, r.currency))
@@ -56,6 +63,8 @@ function amounts(rows: readonly CostRow[] | undefined, key: string): string {
 
 export function ProjectsPage() {
   const { clientId } = useScope();
+  const costRead = useCostRead(clientId);
+  const emptyCost = costRead ? costEmptyLabel(costRead) : "—";
   const can = useCan();
   const href = useHref();
   const clients = useClientMap();
@@ -107,7 +116,9 @@ export function ProjectsPage() {
         id: "mtd",
         header: "Spend this month",
         cell: ({ row }) => (
-          <span className="tabular-nums">{amounts(projectCosts.data, row.original.id)}</span>
+          <span className="tabular-nums">
+            {amounts(projectCosts.data, row.original.id, emptyCost)}
+          </span>
         ),
       },
       {
@@ -122,7 +133,7 @@ export function ProjectsPage() {
         meta: { className: "w-16 text-right" },
       },
     ],
-    [clients, href, can, projectCosts.data],
+    [clients, href, can, projectCosts.data, emptyCost],
   );
 
   return (
@@ -139,6 +150,7 @@ export function ProjectsPage() {
           )
         }
       />
+      <CostCoverageNotice clientId={clientId} />
       <div className="mb-6 grid gap-4 sm:grid-cols-3">
         <StatTile
           label="Resources"
@@ -201,7 +213,7 @@ export function ProjectsPage() {
                     {e.name}
                   </Link>
                   <span className="text-muted-foreground tabular-nums">
-                    {amounts(envCosts.data, e.id)}
+                    {amounts(envCosts.data, e.id, emptyCost)}
                   </span>
                 </li>
               ))}

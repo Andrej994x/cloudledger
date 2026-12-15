@@ -17,7 +17,14 @@ import { PageHeader } from "@/components/shared/page-header";
 import { ErrorState } from "@/components/shared/states";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
-import { useClientMap, useEnvironments, useProjects, useRepoQuery } from "@/lib/data/hooks";
+import {
+  useClientMap,
+  useEnvironments,
+  useProjects,
+  useRepoQuery,
+  useSubscriptions,
+} from "@/lib/data/hooks";
+import { SubscriptionStates } from "@/features/shared/subscription-state";
 import { fetchAllResources, truncationNotice } from "@/lib/data/fetch-all";
 import { UNASSIGNED, type ResourceQuery, type ResourceSortField } from "@/lib/data/repository";
 import { resourceScopeQuery } from "@/features/shared/scope-filter";
@@ -89,6 +96,8 @@ export function InventoryPage() {
   const href = useHref();
   const repo = useRepository();
   const clients = useClientMap();
+  // F-08: Microsoft's state of each subscription in scope (context only).
+  const subscriptions = useSubscriptions(clientId);
   const params = useSearchParams();
   const [filters, setFilters] = useState<Filters>(() => filtersFromParams(params));
   const [page, setPage] = useState(1);
@@ -329,6 +338,14 @@ export function InventoryPage() {
           </>
         }
       />
+      <p className="-mt-2 mb-3 empty:hidden">
+        <SubscriptionStates
+          subscriptions={(subscriptions.data ?? []).filter(
+            (s) => !scope.subscriptionId || s.id === scope.subscriptionId,
+          )}
+          compact
+        />
+      </p>
       <FilterBar>
         <SearchInput
           value={filters.search}
@@ -364,7 +381,12 @@ export function InventoryPage() {
         />
         <MultiFilter
           label="Health"
-          options={facet("health_state", (v) => HEALTH_LABELS[v as HealthState] ?? v)}
+          // F-07: resources without Resource Health data are stored as "unknown"; the option says so.
+          options={facet("health_state", (v) =>
+            v === "unknown"
+              ? "Unknown or no Resource Health data"
+              : (HEALTH_LABELS[v as HealthState] ?? v),
+          )}
           selected={filters.healthStates}
           onChange={(healthStates) => update({ healthStates })}
         />

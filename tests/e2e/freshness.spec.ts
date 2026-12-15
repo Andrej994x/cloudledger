@@ -11,7 +11,8 @@ import {
  * C1-13 / AC-C1-05: with no synchronization job and no worker, a Viewer sees a connection whose
  * last complete costs result is older than the organization's threshold as stale, with the
  * last complete time and age, on the connection list, its details, the dashboard tile and the
- * Action Center. A capability that never completed reads "not yet collected", never stale.
+ * Action Center. A capability that never completed is never stale; an attempted read without a
+ * complete result names its latest outcome (F-02, CBD-31).
  */
 test("a Viewer sees stale data on every C1 surface with no worker running (C1-13)", async ({
   page,
@@ -39,7 +40,9 @@ test("a Viewer sees stale data on every C1 surface with no worker running (C1-13
   await page.goto(`/app/connections?connection=${connectionId}`);
   await expect(page.getByText(/Last complete result .* \(5 days ago\)$/)).toBeVisible();
   await expect(page.getByText("Stale", { exact: true }).first()).toBeVisible();
-  await expect(page.getByText("Not yet collected").first()).toBeVisible();
+  // F-02 (CBD-31): an attempted read without a complete result is named, never "not yet collected".
+  await expect(page.getByText("Latest read failed; no complete read yet").first()).toBeVisible();
+  await expect(page.getByText("Not yet collected")).toHaveCount(0);
 
   await page.goto("/app");
   await expect(page.getByTestId("connection-freshness")).toContainText("Stale data: costs");

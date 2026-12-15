@@ -103,6 +103,8 @@ export interface ResourceQuery {
   environmentIds?: readonly string[];
   projectIds?: readonly string[];
   healthStates?: readonly HealthState[];
+  /** Only resources Azure Resource Health returned a status for (F-07 coverage counts). */
+  healthReported?: boolean;
   tag?: { key: string; value?: string } | null;
   includeDeleted?: boolean;
   sort?: { field: ResourceSortField; direction: "asc" | "desc" };

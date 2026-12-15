@@ -49,6 +49,8 @@ import { CATEGORY_LABELS } from "@/lib/domain/resource-types";
 import type { CostGroupBy, CostRow, ResourceCategory } from "@/lib/domain/types";
 import { useCostCoverage, useCostOverview } from "@/features/shared/insights";
 import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
+import { CostEmpty, useCostRead } from "@/features/shared/cost-read";
+import { costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
 
 const GROUPS: { value: CostGroupBy; label: string; clientOnly?: boolean }[] = [
   { value: "service", label: "Service" },
@@ -92,6 +94,8 @@ export function CostsPage() {
     r.costSummary({ ...range, groupBy: "day", ...filters }),
   );
   const coverage = useCostCoverage(clientId, filters.subscriptionId).data ?? null;
+  // F-01: the cost read state of the selected scope decides what an empty result means.
+  const costRead = useCostRead(clientId, filters.subscriptionId);
   const previous = useRepoQuery(["costs", "previous", range, filters], (r) => {
     const days = Math.round((Date.parse(range.to) - Date.parse(range.from)) / 86_400_000) + 1;
     return r.costSummary({
@@ -203,11 +207,13 @@ export function CostsPage() {
           <ExportCsvButton<CostRow>
             name={`costs-by-${groupBy}`}
             disabled={!breakdown.data?.length}
-            load={() =>
-              (breakdown.data ?? [])
+            load={() => ({
+              rows: (breakdown.data ?? [])
                 .slice()
-                .sort((a, b) => a.currency.localeCompare(b.currency) || b.amount - a.amount)
-            }
+                .sort((a, b) => a.currency.localeCompare(b.currency) || b.amount - a.amount),
+              // F-01: amounts of an incompletely read scope are exported as partial.
+              partial: costRead ? costReadNote(costRead) : null,
+            })}
             columns={[
               { header: "Group", value: (r) => label(r) },
               { header: "Key", value: (r) => r.key },
@@ -274,14 +280,16 @@ export function CostsPage() {
           </Segmented>
         )}
       </FilterBar>
-      <CostCoverageNotice clientId={clientId} />
+      <CostCoverageNotice clientId={clientId} subscriptionId={filters.subscriptionId} />
 
       <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile
           label={RANGE_PRESET_LABELS[preset]}
           value={
-            daily.isLoading ? (
+            daily.isLoading || !costRead ? (
               <Skeleton className="h-7 w-28" />
+            ) : Object.keys(totals).length === 0 ? (
+              <CostEmpty read={costRead} compact />
             ) : (
               <CurrencyAmounts totals={totals} compact />
             )
@@ -304,7 +312,13 @@ export function CostsPage() {
         <StatTile
           label="Month to date"
           value={
-            primary ? formatCurrency(primary.monthToDate, primary.currency, { compact: true }) : "—"
+            primary ? (
+              formatCurrency(primary.monthToDate, primary.currency, { compact: true })
+            ) : costRead ? (
+              <CostEmpty read={costRead} compact />
+            ) : (
+              "—"
+            )
           }
           hint={
             primary?.dataThrough
@@ -315,9 +329,14 @@ export function CostsPage() {
         <StatTile
           label="Last month"
           value={
-            primary?.mom
-              ? formatCurrency(primary.mom.previousFullMonth, primary.currency, { compact: true })
-              : "—"
+            primary?.mom ? (
+              formatCurrency(primary.mom.previousFullMonth, primary.currency, { compact: true })
+            ) : costRead && !primary ? (
+              // F-01: no amount without a complete read is never a dash that reads as zero.
+              <CostEmpty read={costRead} compact />
+            ) : (
+              "—"
+            )
           }
           hint={
             primary?.mom?.change != null
@@ -344,7 +363,12 @@ export function CostsPage() {
             ) : daily.isLoading ? (
               <Skeleton className="h-[280px]" />
             ) : !cur ? (
-              <DataUnavailable title="No cost data for this period and scope" />
+              <DataUnavailable
+                title={
+                  costRead ? costEmptyLabel(costRead) : "No cost data for this period and scope"
+                }
+                reason={costRead ? costEmptyText(costRead) : undefined}
+              />
             ) : (
               <TimeSeriesChart
                 kind={series.length > 45 ? "area" : "bar"}
@@ -393,7 +417,7 @@ export function CostsPage() {
             isLoading={breakdown.isLoading}
             getRowId={(r) => `${r.key}|${r.currency}`}
             rowHref={rowHref}
-            empty="No costs for this period and scope."
+            empty={costRead ? `${costEmptyText(costRead)}.` : "No costs for this period and scope."}
             pageSize={20}
           />
         )}

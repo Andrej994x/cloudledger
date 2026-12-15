@@ -44,6 +44,8 @@ import {
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { sanitizeConfig } from "@/lib/domain/config-diff";
 import { costCoverage, denseDailySeries, totalsByCurrency } from "@/lib/domain/costs";
+import { costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
+import { CostIncompleteNote, useCostRead } from "@/features/shared/cost-read";
 import { addDays, todayISO } from "@/lib/domain/dates";
 import {
   formatBytes,
@@ -62,6 +64,7 @@ import {
 } from "@/lib/domain/metrics";
 import { CATEGORY_LABELS, portalUrl, typeLabel } from "@/lib/domain/resource-types";
 import type { MetricName, Resource } from "@/lib/domain/types";
+import { SubscriptionStateBadge } from "@/features/shared/subscription-state";
 
 const NONE = "__none__";
 
@@ -190,7 +193,13 @@ function Overview({ resource: r }: { resource: Resource }) {
         </CardHeader>
         <CardContent>
           <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <Field label="Subscription">{sub?.displayName}</Field>
+            <Field label="Subscription">
+              {sub ? (
+                <>
+                  {sub.displayName} <SubscriptionStateBadge state={sub.state} />
+                </>
+              ) : undefined}
+            </Field>
             <Field label="Resource group">
               <span className="font-mono text-xs">{r.resourceGroup}</span>
             </Field>
@@ -388,6 +397,8 @@ function Costs({ resource: r }: { resource: Resource }) {
   const to = todayISO();
   const from = addDays(to, -29);
   const can = useCan();
+  // F-01: the subscription's cost read decides whether "no records" means anything.
+  const costRead = useCostRead(r.clientId, r.subscriptionId);
   const q = useRepoQuery(
     ["resource-costs", r.id, from],
     async (repo) => {
@@ -404,15 +415,23 @@ function Costs({ resource: r }: { resource: Resource }) {
   if (!can("costs.view"))
     return <DataUnavailable title="Cost data is not available for your role" />;
   if (q.error) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
-  if (q.isLoading) return <LoadingBlock />;
+  if (q.isLoading || !costRead) return <LoadingBlock />;
   const rows = q.data?.rows ?? [];
   const coverage = q.data?.coverage ?? { from: null, settledThrough: null };
   const currencies = [...new Set(rows.map((x) => x.currency))];
   if (!currencies.length)
     return (
       <DataUnavailable
-        title="No cost records for this resource in the last 30 days"
-        reason="Some resources are free, billed at a parent level, or cost data is not yet available."
+        title={
+          costRead.complete
+            ? "Azure Cost Management returned no cost records for this resource in the last 30 days"
+            : costEmptyLabel(costRead)
+        }
+        reason={
+          costRead.complete
+            ? costReadNote(costRead)
+            : `${costEmptyText(costRead)}. Whether this resource has costs is unknown.`
+        }
       />
     );
   return (
@@ -423,6 +442,7 @@ function Costs({ resource: r }: { resource: Resource }) {
           <CardDescription>
             Total <CurrencyAmounts totals={totalsByCurrency(rows)} />
           </CardDescription>
+          <CostIncompleteNote read={costRead} />
         </div>
       </CardHeader>
       <CardContent className="space-y-6">

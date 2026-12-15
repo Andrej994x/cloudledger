@@ -146,6 +146,113 @@ export function noMetricsReason(
 }
 
 /**
+ * Arrival of platform metrics for one resource (F-03, CBD-31): the single definition used by
+ * Monitoring, the Operational health report and their exports. It says only whether CloudLedger
+ * holds recent points; it is never a health statement.
+ *
+ * - `excluded`: outside the collection scope, or a state in which CloudLedger expects no metrics
+ *   (stopped VM, consumption plan); not part of the denominator;
+ * - `never_attempted`: no metric read recorded yet;
+ * - `failed`: the latest read failed, was postponed or returned nothing usable, and no point is stored;
+ * - `no_points`: the latest read completed and Azure Monitor returned no data points;
+ * - `stale`: points are stored, the newest is older than the organization's `stale_after_hours`;
+ * - `recent`: the newest stored point is within the threshold.
+ * `incomplete` marks a latest read in which some metrics could not be read or used (for example
+ * a metric Azure rejected as not valid for the resource).
+ */
+export type MetricArrivalState =
+  "excluded" | "never_attempted" | "failed" | "no_points" | "stale" | "recent";
+
+export interface MetricArrival {
+  state: MetricArrivalState;
+  latestAt: string | null;
+  incomplete: boolean;
+}
+
+export function metricArrival(
+  r: Pick<
+    Resource,
+    "providerType" | "status" | "sku" | "deletedAt" | "metricsStatus" | "metricsAttemptedAt"
+  >,
+  latestAt: string | null | undefined,
+  now: Date,
+  staleAfterHours: number,
+): MetricArrival {
+  const latest = latestAt ?? null;
+  const incomplete = r.metricsStatus === "partial";
+  if (r.deletedAt || !expectsMetrics(r)) return { state: "excluded", latestAt: latest, incomplete };
+  if (latest) {
+    const age = now.getTime() - Date.parse(latest);
+    return {
+      state: age > staleAfterHours * 3_600_000 ? "stale" : "recent",
+      latestAt: latest,
+      incomplete,
+    };
+  }
+  if (!r.metricsStatus) return { state: "never_attempted", latestAt: null, incomplete };
+  if (r.metricsStatus === "no_data") return { state: "no_points", latestAt: null, incomplete };
+  if (r.metricsStatus === "collected" || r.metricsStatus === "partial")
+    // Points were stored and have since aged out of the retained window.
+    return { state: "no_points", latestAt: null, incomplete };
+  return { state: "failed", latestAt: null, incomplete };
+}
+
+export const METRIC_ARRIVAL_LABELS: Record<Exclude<MetricArrivalState, "excluded">, string> = {
+  never_attempted: "Not read yet",
+  failed: "Latest read failed or returned nothing usable",
+  no_points: "No data points returned",
+  stale: "Stale: newest point older than the threshold",
+  recent: "Recent points",
+};
+
+export interface MetricArrivalSummary {
+  /** Resources for which CloudLedger expects platform metrics (the denominator). */
+  eligible: number;
+  counts: Record<Exclude<MetricArrivalState, "excluded">, number>;
+  /** Eligible resources whose latest read was incomplete (some metrics not read or not usable). */
+  incomplete: number;
+  /** Eligible resources without recent points, with their state. */
+  gaps: { resource: Resource; arrival: MetricArrival }[];
+}
+
+export function metricArrivalSummary(
+  resources: readonly Resource[],
+  latestMetricAt: ReadonlyMap<string, string>,
+  now: Date,
+  staleAfterHours: number,
+): MetricArrivalSummary {
+  const counts = { never_attempted: 0, failed: 0, no_points: 0, stale: 0, recent: 0 };
+  const gaps: MetricArrivalSummary["gaps"] = [];
+  let eligible = 0;
+  let incomplete = 0;
+  for (const r of resources) {
+    const a = metricArrival(r, latestMetricAt.get(r.id), now, staleAfterHours);
+    if (a.state === "excluded") continue;
+    eligible++;
+    counts[a.state]++;
+    if (a.incomplete) incomplete++;
+    if (a.state !== "recent") gaps.push({ resource: r, arrival: a });
+  }
+  return { eligible, counts, incomplete, gaps };
+}
+
+/** Breakdown of the resources without recent points, with the threshold in force. */
+export function metricArrivalHint(s: MetricArrivalSummary, staleAfterHours: number): string {
+  const parts = [
+    `${s.counts.stale} stale (older than ${staleAfterHours} h)`,
+    `${s.counts.no_points} no points returned`,
+    s.counts.failed ? `${s.counts.failed} read failed` : null,
+    s.counts.never_attempted ? `${s.counts.never_attempted} not read yet` : null,
+    s.incomplete ? `${s.incomplete} with an incomplete latest read` : null,
+  ].filter(Boolean);
+  return parts.join(" · ");
+}
+
+/** Empty state of the list of resources without recent points (page, report and CSV). */
+export const METRIC_ARRIVAL_EMPTY =
+  "Every resource CloudLedger reads platform metrics for has recent data points.";
+
+/**
  * @param latestMetricAt latest metric timestamp per resource id
  * @param staleAfterHours the organization's freshness threshold (`stale_after_hours`, C1-16);
  *   metrics whose latest point is older are counted as stale
@@ -156,7 +263,6 @@ export function summarizeHealth(
   now: Date,
   staleAfterHours: number,
 ): HealthSummary {
-  const staleAfterMs = staleAfterHours * 3_600_000;
   const s: HealthSummary = {
     healthy: 0,
     warning: 0,
@@ -172,11 +278,10 @@ export function summarizeHealth(
     s.total++;
     if (hasHealthData(r)) s[r.healthState]++;
     else s.notReported++;
-    if (expectsMetrics(r)) {
-      const latest = latestMetricAt.get(r.id);
-      if (!latest) s.withoutMetrics++;
-      else if (now.getTime() - new Date(latest).getTime() > staleAfterMs) s.staleMetrics++;
-    }
+    // Same definition as metricArrival (F-03): stale points are not "without metrics".
+    const a = metricArrival(r, latestMetricAt.get(r.id), now, staleAfterHours);
+    if (a.state === "stale") s.staleMetrics++;
+    else if (a.state !== "excluded" && a.state !== "recent") s.withoutMetrics++;
   }
   return s;
 }

@@ -186,3 +186,65 @@ export async function createConnectionWithCapabilities(
   if (error) throw error;
   return data.id as string;
 }
+
+/**
+ * A synthetic subscription of a connection and one resource in it (local admin API), for
+ * surfaces that need an estate without any provider read (CBD-31).
+ */
+export async function createSubscriptionWithResource(
+  organizationId: string,
+  clientId: string,
+  connectionId: string,
+  opts: {
+    state?: string | null;
+    costCompleteAt?: string | null;
+    costHistoryFrom?: string | null;
+  } = {},
+) {
+  const db = admin();
+  const sub = await db
+    .from("cloud_subscriptions")
+    .insert({
+      organization_id: organizationId,
+      client_id: clientId,
+      connection_id: connectionId,
+      provider: "azure",
+      external_id: randomUUID(),
+      display_name: "Synthetic subscription",
+      state: opts.state ?? "Enabled",
+      cost_complete_at: opts.costCompleteAt ?? null,
+      cost_history_from: opts.costHistoryFrom ?? null,
+    })
+    .select("id")
+    .single();
+  if (sub.error) throw sub.error;
+  const res = await db
+    .from("resources")
+    .insert({
+      organization_id: organizationId,
+      client_id: clientId,
+      connection_id: connectionId,
+      subscription_id: sub.data.id,
+      provider: "azure",
+      external_id: `/subscriptions/${randomUUID()}/resourceGroups/rg-synthetic/providers/Microsoft.Web/sites/app-${randomUUID().slice(0, 6)}`,
+      name: "synthetic-app",
+      provider_type: "microsoft.web/sites",
+      category: "app_hosting",
+      region: "westeurope",
+      resource_group: "rg-synthetic",
+    })
+    .select("id")
+    .single();
+  if (res.error) throw res.error;
+  return { subscriptionId: sub.data.id as string, resourceId: res.data.id as string };
+}
+
+/** Rows of `reports` of one organization (local admin API). */
+export async function reportRows(organizationId: string) {
+  const { data, error } = await admin()
+    .from("reports")
+    .select("format")
+    .eq("organization_id", organizationId);
+  if (error) throw error;
+  return data ?? [];
+}

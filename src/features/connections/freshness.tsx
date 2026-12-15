@@ -8,6 +8,8 @@ import {
   connectionFreshness,
   formatAge,
   listCapabilities,
+  NO_COMPLETE_READ_TEXT,
+  noCompleteRead,
   type CapabilityFreshness,
 } from "@/lib/domain/freshness";
 import type { Connection } from "@/lib/domain/types";
@@ -35,7 +37,11 @@ export function ConnectionFreshnessNote({
     return (
       <p className="flex items-center gap-1 text-xs text-muted-foreground">
         <Clock aria-hidden className="size-3 shrink-0" />{" "}
-        {f.state === "never_checked" ? "Not checked yet" : "Not yet collected"}
+        {f.state === "never_checked"
+          ? "Not read yet"
+          : Object.values(f.byCapability).some((c) => c.attempted)
+            ? "No complete read yet"
+            : "Not read yet"}
       </p>
     );
   const caps = listCapabilities(f.stale.map((x) => x.capability));
@@ -60,10 +66,16 @@ export function ConnectionFreshnessNote({
 /** One capability's freshness in the connection details. */
 export function CapabilityFreshnessLine({ f }: { f: CapabilityFreshness | undefined }) {
   if (!f) return null;
-  if (f.state === "never_collected")
-    return <p className="text-xs text-muted-foreground">Not yet collected</p>;
-  if (f.state === "never_checked")
-    return <p className="text-xs text-muted-foreground">Not yet collected: never checked</p>;
+  const none = noCompleteRead(f);
+  if (none)
+    return (
+      <p className="text-xs text-muted-foreground" data-testid="capability-no-complete-read">
+        {NO_COMPLETE_READ_TEXT[none]}
+        {none !== "not_read" && f.latestAttemptAt
+          ? ` (latest attempt ${formatDate(f.latestAttemptAt, { time: true })})`
+          : ""}
+      </p>
+    );
   return (
     <p className={`text-xs ${f.state === "stale" ? "text-warning" : "text-muted-foreground"}`}>
       {f.state === "stale" ? (

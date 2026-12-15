@@ -2,6 +2,16 @@ import { z } from "zod";
 import type { Permission } from "@/lib/permissions";
 import type { ReportType } from "@/lib/domain/types";
 
+/**
+ * What a report record stands for (OD-30-5): the request the user made, not a completed
+ * download or print, which happen in the browser and are not observed.
+ */
+export const REPORT_REQUEST_LABELS: Record<"html" | "csv" | "pdf", string> = {
+  html: "Report opened",
+  csv: "CSV download requested",
+  pdf: "Print or PDF requested",
+};
+
 export const REPORT_TYPES: Record<
   ReportType,
   { label: string; description: string; permission: Permission; usesPeriod: boolean }

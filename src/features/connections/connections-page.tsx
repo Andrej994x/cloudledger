@@ -52,6 +52,7 @@ import {
 import { CapabilityFreshnessLine, ConnectionFreshnessNote } from "./freshness";
 import { useNow } from "@/lib/data/use-now";
 import { activeJobOf, syncStateOf } from "./job-state";
+import { SubscriptionStateBadge, SubscriptionStates } from "@/features/shared/subscription-state";
 
 const AUTH_LABEL: Record<Connection["authMethod"], string> = {
   service_principal: "Service principal",
@@ -66,6 +67,7 @@ export function ConnectionsPage() {
   const href = useHref();
   const clients = useClientMap();
   const connections = useConnections(clientId);
+  const allSubs = useSubscriptions(clientId);
   // Exact per-connection state from the database, polled fast while a job is queued or running
   // and otherwise once a minute, so a scheduled or automatic job that starts and finishes
   // between two looks is noticed (CX-C1-R-04, CX-C1-R2-03). The history list below is a
@@ -156,6 +158,10 @@ export function ConnectionsPage() {
                     <p className="text-xs text-muted-foreground">
                       {clients.get(c.clientId)?.name} · {AUTH_LABEL[c.authMethod]}
                     </p>
+                    <SubscriptionStates
+                      subscriptions={(allSubs.data ?? []).filter((s) => s.connectionId === c.id)}
+                      compact
+                    />
                   </div>
                   <div className="flex items-center gap-1.5">
                     {c.isSynthetic && <Badge variant="muted">Synthetic</Badge>}
@@ -497,6 +503,7 @@ function SubscriptionToggle({ subscription: s }: { subscription: Subscription })
       <label htmlFor={id} className="shrink-0 font-medium">
         {s.displayName}
       </label>
+      <SubscriptionStateBadge state={s.state} />
       {!s.isSelected && <Badge variant="muted">Excluded</Badge>}
       <code className="min-w-0 truncate text-xs text-muted-foreground" title={s.externalId}>
         {s.externalId}

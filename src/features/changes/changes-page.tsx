@@ -131,7 +131,7 @@ export function ChangesPage() {
     <>
       <PageHeader
         title="Change history"
-        description="What changed in your estate: resources created or deleted, configuration, tags and status. Detected by comparing sync snapshots and, where available, the Azure Activity Log."
+        description="What changed in your estate: resources created or deleted, configuration, tags and status. Detected by comparing the inventory snapshots of successive synchronizations; a change made and reverted between two synchronizations is not seen."
       />
       <ScopeNotice
         filter={{

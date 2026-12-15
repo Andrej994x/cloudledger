@@ -1,53 +1,114 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
-import type { CapabilityStatus } from "@/lib/domain/types";
+import { CostEmpty, CostIncompleteNote } from "@/features/shared/cost-read";
+import { costReadSummary } from "@/lib/domain/cost-read";
+import type { CapabilityStatus, Connection, Subscription } from "@/lib/domain/types";
+import { connection } from "../factories";
 
-const connections: {
-  id: string;
-  displayName: string;
-  capabilities: Record<string, CapabilityStatus>;
-}[] = [];
-vi.mock("@/lib/data/hooks", () => ({ useConnections: () => ({ data: connections }) }));
-vi.mock("@/lib/data/workspace-context", () => ({ useHref: () => (p: string) => `/app${p}` }));
+const NOW = new Date("2026-12-15T12:00:00Z");
+const connections: Connection[] = [];
+const subscriptions: Subscription[] = [];
+vi.mock("@/lib/data/hooks", () => ({
+  useConnections: () => ({ data: connections }),
+  useSubscriptions: () => ({ data: subscriptions }),
+}));
+vi.mock("@/lib/data/use-now", () => ({ useNow: () => NOW }));
+vi.mock("@/lib/data/workspace-context", () => ({
+  useHref: () => (p: string) => `/app${p}`,
+  useWorkspace: () => ({ organization: { settings: { stale_after_hours: 48 } } }),
+}));
 
-describe("CostCoverageNotice (F-503, F-504)", () => {
-  it("renders nothing when every connection's costs are available", () => {
-    connections.splice(0, connections.length, {
-      id: "a",
-      displayName: "Contoso",
-      capabilities: { costs: { status: "available" } },
-    });
+const COMPLETE: CapabilityStatus = { status: "available", lastCompleteAt: "2026-12-15T08:00:00Z" };
+const THROTTLED: CapabilityStatus = {
+  status: "error",
+  message: "Azure is limiting requests (throttling, HTTP 429). CloudLedger waited and retried",
+  checkedAt: "2026-12-15T09:15:09Z",
+};
+const conn = (id: string, name: string, costs?: CapabilityStatus) =>
+  connection({ id, displayName: name, capabilities: costs ? { costs } : {} });
+const set = (...cs: Connection[]) => connections.splice(0, connections.length, ...cs);
+
+describe("CostCoverageNotice (F-503, F-504, F-01)", () => {
+  it("renders nothing when every connection's costs were completely and recently read", () => {
+    set(conn("a", "Contoso", COMPLETE));
     const { container } = render(<CostCoverageNotice clientId={null} />);
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("names each connection whose cost data is incomplete or unavailable", () => {
-    connections.splice(
-      0,
-      connections.length,
-      {
-        id: "a",
-        displayName: "Contoso",
-        capabilities: {
-          costs: { status: "partial", message: "Costs could not be read for 1 of 2 subscriptions" },
-        },
-      },
-      {
-        id: "b",
-        displayName: "Fabrikam",
-        capabilities: { costs: { status: "missing_permission" } },
-      },
-      { id: "c", displayName: "Northwind", capabilities: { costs: { status: "available" } } },
+  it("names each connection whose cost read is incomplete, failed, throttled or unavailable", () => {
+    set(
+      conn("a", "Contoso", {
+        status: "partial",
+        message: "Costs could not be read for 1 of 2 subscriptions",
+      }),
+      conn("b", "Fabrikam", { status: "missing_permission" }),
+      conn("c", "Northwind", COMPLETE),
+      conn("d", "Lab", THROTTLED),
+      conn("e", "Never"),
     );
     render(<CostCoverageNotice clientId={null} />);
-    const note = screen.getByRole("status");
+    const note = screen.getByTestId("cost-coverage-notice");
     expect(note).toHaveTextContent("Cost data is incomplete");
-    expect(note).toHaveTextContent("these 2 connections");
     expect(note).toHaveTextContent(
       "Contoso: costs incomplete — Costs could not be read for 1 of 2",
     );
-    expect(note).toHaveTextContent("Fabrikam: costs missing permission");
+    expect(note).toHaveTextContent("Fabrikam: costs unavailable");
+    expect(note).toHaveTextContent("Lab: costs throttled by Azure (HTTP 429)");
+    expect(note).toHaveTextContent("Never: costs not read yet");
     expect(note).not.toHaveTextContent("Northwind");
+  });
+
+  it("names a stale complete read and a failed latest attempt after a complete read", () => {
+    set(
+      conn("a", "Old", { status: "available", lastCompleteAt: "2026-12-10T08:00:00Z" }),
+      conn("b", "Retry", { ...THROTTLED, lastCompleteAt: "2026-12-15T07:00:00Z" }),
+    );
+    render(<CostCoverageNotice clientId={null} />);
+    const note = screen.getByTestId("cost-coverage-notice");
+    expect(note).toHaveTextContent("Old: last complete cost read is stale");
+    expect(note).toHaveTextContent(
+      "Retry: latest cost read throttled by Azure (HTTP 429); amounts are as of the last complete read",
+    );
+  });
+});
+
+describe("CostEmpty and CostIncompleteNote (F-01)", () => {
+  const summary = (...cs: Connection[]) => costReadSummary(cs, { uncovered: 0 }, NOW, 48);
+
+  it("an empty complete read is 'None returned'; every other empty state names its reason", () => {
+    const cases: [Connection[], string][] = [
+      [[conn("a", "A", COMPLETE)], "None returned"],
+      [[conn("a", "A", THROTTLED)], "Cost read throttled by Azure"],
+      [[conn("a", "A", { status: "error", message: "boom" })], "Cost read failed"],
+      [[conn("a", "A", { status: "partial" })], "Cost read incomplete"],
+      [[conn("a", "A", { status: "missing_permission" })], "Costs unavailable"],
+      [[conn("a", "A")], "Costs not read yet"],
+      [[conn("a", "A", COMPLETE), conn("b", "B")], "Incomplete cost data"],
+      [[], "No cloud connection"],
+    ];
+    for (const [cs, label] of cases) {
+      const { unmount } = render(<CostEmpty read={summary(...cs)} compact />);
+      const el = screen.getByTestId("cost-empty");
+      expect(el).toHaveTextContent(label);
+      expect(el).not.toHaveTextContent(/no spend|\b0\.00\b|free/i);
+      unmount();
+    }
+  });
+
+  it("the full empty text never claims no costs unless the read was complete", () => {
+    render(<CostEmpty read={summary(conn("a", "A", THROTTLED))} />);
+    expect(screen.getByTestId("cost-empty")).not.toHaveTextContent("returned no costs");
+  });
+
+  it("amounts of an incompletely read scope carry a note; a complete read carries none", () => {
+    const { container, rerender } = render(
+      <CostIncompleteNote read={summary(conn("a", "A", COMPLETE))} />,
+    );
+    expect(container).toBeEmptyDOMElement();
+    rerender(<CostIncompleteNote read={summary(conn("a", "A", COMPLETE), conn("b", "B"))} />);
+    expect(screen.getByTestId("cost-read-note")).toHaveTextContent(
+      "Complete Azure Cost Management read for 1 of 2 connections",
+    );
   });
 });

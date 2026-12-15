@@ -1,6 +1,6 @@
 "use client";
 
-import { hasHealthData } from "@/lib/domain/health";
+import { HEALTH_LABELS, hasHealthData, healthLabel } from "@/lib/domain/health";
 import "@xyflow/react/dist/style.css";
 import {
   Background,
@@ -109,7 +109,7 @@ const ResourceNode = memo(function ResourceNode({
         data.dimmed && "opacity-30",
       )}
       style={{ borderLeftColor: HEALTH_COLOR[r.healthState] }}
-      title={`${r.name} · ${typeLabel(r.providerType, r.kind)} · ${r.healthState}`}
+      title={`${r.name} · ${typeLabel(r.providerType, r.kind)} · ${healthLabel(r)}`}
     >
       <Handle type="target" position={Position.Left} className="!size-1.5 !border-0 !bg-border" />
       {/* Extra handles so same-column and right-to-left edges do not loop around nodes. */}
@@ -124,7 +124,7 @@ const ResourceNode = memo(function ResourceNode({
         {typeLabel(r.providerType, r.kind)}
       </span>
       {/* The name is the visible text plus the health state, never a different wording (F-16). */}
-      <span className="sr-only">, health {r.healthState}</span>
+      <span className="sr-only">, health {healthLabel(r)}</span>
       <Handle type="source" position={Position.Right} className="!size-1.5 !border-0 !bg-border" />
       <Handle
         id="in-right"
@@ -664,7 +664,7 @@ function MapLegend() {
               className="h-3 w-1 rounded-sm"
               style={{ background: HEALTH_COLOR[h] }}
             />
-            {h === "unknown" ? "Unknown" : h[0]!.toUpperCase() + h.slice(1)}
+            {h === "unknown" ? "Unknown or no data" : HEALTH_LABELS[h]}
           </span>
         ))}
       </div>

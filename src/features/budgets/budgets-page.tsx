@@ -114,7 +114,7 @@ export function BudgetsPage() {
         filter={scope}
         message="Showing budgets defined on exactly the selected subscription, project or environment. Organization and client budgets cover more than this scope and are not shown."
       />
-      <CostCoverageNotice clientId={clientId} />
+      <CostCoverageNotice clientId={clientId} subscriptionId={scope.scope.subscriptionId} />
       {budgets.error ? (
         <ErrorState error={budgets.error} onRetry={() => void budgets.refetch()} />
       ) : budgets.isLoading ? (

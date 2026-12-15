@@ -195,12 +195,36 @@ Before a module is accepted (see [DEVELOPMENT_FRAMEWORK.md](./DEVELOPMENT_FRAMEW
 | Cost precision: Microsoft sources disagree (8 or 15 decimals); storage keeps 6                                                                             | C3                                                                                                         |
 | Rule versions: rules record sources and a verification date but no version number                                                                          | C4 (see provider contract register §4)                                                                     |
 
+**Cost read state (F-01, CBD-31).** Every cost surface (Dashboard tiles, daily spend and spend
+by client; Clients and client details; a resource's Costs tab; Projects & Environments; Costs;
+Budgets; the Cost and Executive reports; cost CSV exports) uses one cost read model
+(`src/lib/domain/cost-read.ts`) for the scope shown (organization, client, connection,
+subscription; project and environment scopes stand on the client's connections). It
+distinguishes never read, failed, throttled (HTTP 429), partial, unavailable and complete
+reads, stale complete reads and a failed latest attempt after a complete read. An empty result
+is "None returned" only after a complete read of every connection in scope with every selected
+subscription's cost history complete; otherwise the surface names the read state and never
+shows zero, "no spend" or a free resource. Amounts of an incompletely read scope carry a note,
+and their exports are marked partial. Currencies are never combined.
+
+**Metric arrival (F-03, CBD-31).** Monitoring, the Operational health report and its export use
+one definition (`metricArrival` in `src/lib/domain/health.ts`) for the resources CloudLedger
+reads platform metrics for: not read yet, latest read failed or returned nothing usable, no
+data points returned, stale (newest point older than the organization's `stale_after_hours`)
+and recent, with an incomplete latest read noted. Resources outside the collection scope or in
+a state that emits no metrics are excluded from the denominator. Missing or stale metrics say
+nothing about health. Resource Health counts state how many resources Resource Health
+reported on (F-07).
+
 **Freshness contract (C1, approved CBD-22).** Freshness is evaluated per capability at read
 time, from the time of that capability's last complete result, against the organization's
 configurable `stale_after_hours`, at the time of evaluation. It does not depend on a running
-worker or sync. A capability that was never checked, or checked but never completed, is shown as
-such ("never checked", "not yet collected"), never stale and never zero; an unsupported one is
-not applicable. Partial or failed
+worker or sync. A capability without a complete result is never stale and never zero, and is
+shown by what happened (F-02, CBD-31): "Not read yet" when no synchronization read it (the
+connect-time check is not a read); otherwise the latest attempt is named ("Partial read; data
+from it is stored", "Latest read failed", "Latest read not permitted", or "No complete read
+yet"), with the stored time of that attempt when one exists and never an invented one. An
+unsupported capability is not applicable. Partial or failed
 attempts do not refresh freshness. A subscription that was not read (for example Disabled)
 makes the capability partial, and its stored data ages normally. Provider data latency sets
 the coverage end ("data through"), which is completeness, not freshness. C1 owns the state

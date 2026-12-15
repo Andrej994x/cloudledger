@@ -15,6 +15,7 @@ import { useClientMap, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
 import { useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { formatDate, relativeTime } from "@/lib/domain/format";
 import {
+  DEFERRED_NOTIFICATION_CATEGORIES,
   NOTIFICATION_CATEGORIES,
   type AppNotification,
   type NotificationCategory,
@@ -74,10 +75,12 @@ export function NotificationsPage() {
             <div className="flex flex-wrap items-center gap-3">
               <MultiFilter
                 label="Category"
-                options={NOTIFICATION_CATEGORIES.map((c) => ({
-                  value: c,
-                  label: NOTIFICATION_CATEGORY_LABELS[c],
-                }))}
+                options={[...NOTIFICATION_CATEGORIES, ...DEFERRED_NOTIFICATION_CATEGORIES].map(
+                  (c) => ({
+                    value: c,
+                    label: NOTIFICATION_CATEGORY_LABELS[c],
+                  }),
+                )}
                 selected={categories}
                 onChange={setCategories}
               />

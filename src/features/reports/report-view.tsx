@@ -43,12 +43,23 @@ import {
 } from "@/lib/domain/format";
 import { connectionStatusMessage } from "@/lib/domain/connection-state";
 import { emptyValueLabel, readCoverage, type ReadCoverage } from "@/lib/domain/read-coverage";
+import { costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
+import { costReadForScope } from "@/features/shared/cost-read";
+import { useNow } from "@/lib/data/use-now";
 import {
   missingTagsEmptyLabel,
   summarizeGovernance,
   tagCoverageEmptyLabel,
 } from "@/lib/domain/governance";
-import { expectsMetrics, healthLabel, summarizeHealth } from "@/lib/domain/health";
+import {
+  healthLabel,
+  METRIC_ARRIVAL_EMPTY,
+  METRIC_ARRIVAL_LABELS,
+  metricArrival,
+  metricArrivalHint,
+  metricArrivalSummary,
+  summarizeHealth,
+} from "@/lib/domain/health";
 import { CATEGORY_LABELS, typeLabel } from "@/lib/domain/resource-types";
 import {
   type Change,
@@ -385,6 +396,7 @@ function useExecutive(p: ReportParams): Built | null {
       res,
       latest,
       connections: connections.filter((c) => connectionInScope(c.id, refine, subConnection)),
+      allConnections: connections,
       subs,
       partial: partialOf(res) ?? partialOf(scoped),
     };
@@ -405,13 +417,38 @@ function useExecutive(p: ReportParams): Built | null {
   );
   const topRecs = [...d.recs].sort(byImpactThenDate).slice(0, 10);
   const change = primary && prev[primary] ? compare(totals[primary]!, prev[primary]!) : null;
+  // F-01: an empty or partial cost result is disclosed with the scope's cost read state.
+  const costRead = costReadForScope(
+    d.allConnections,
+    d.subs,
+    p.subscription ?? null,
+    new Date(),
+    organization.settings.stale_after_hours,
+  );
+  const costNote = costReadNote(costRead);
   return {
     partial: d.partial,
-    csv: csv("executive-summary", Object.entries(totals), [
-      { header: "Currency", value: ([c]) => c },
-      { header: "Spend in period", value: ([, a]) => a.toFixed(2) },
-      { header: "Previous period", value: ([c]) => (prev[c] != null ? prev[c].toFixed(2) : "") },
-    ]),
+    csv: csv(
+      "executive-summary",
+      Object.entries(totals).length
+        ? Object.entries(totals)
+        : [["", Number.NaN] as [string, number]],
+      [
+        { header: "Currency", value: ([c]) => c },
+        {
+          header: "Spend in period",
+          value: ([, a]) => (Number.isNaN(a) ? "" : a.toFixed(2)),
+        },
+        {
+          header: "Previous period",
+          value: ([c]) => (prev[c] != null ? prev[c].toFixed(2) : ""),
+        },
+        {
+          header: "Cost data",
+          value: ([c]) => (c ? (costNote ?? "Complete") : costEmptyText(costRead)),
+        },
+      ],
+    ),
     body: (
       <>
         <Section
@@ -422,11 +459,17 @@ function useExecutive(p: ReportParams): Built | null {
             items={[
               {
                 label: "Spend in period",
-                value: money(totals),
-                hint:
-                  change?.change != null
-                    ? `${formatSignedPercent(change.change)} vs previous ${days} days (${primary})`
-                    : "No comparable previous period",
+                value: Object.keys(totals).length ? money(totals) : costEmptyLabel(costRead),
+                hint: !Object.keys(totals).length
+                  ? costEmptyText(costRead)
+                  : [
+                      change?.change != null
+                        ? `${formatSignedPercent(change.change)} vs previous ${days} days (${primary})`
+                        : "No comparable previous period",
+                      costNote,
+                    ]
+                      .filter(Boolean)
+                      .join(" · "),
               },
               {
                 label: "Microsoft Secure Score",
@@ -457,7 +500,7 @@ function useExecutive(p: ReportParams): Built | null {
               {
                 label: "Resources",
                 value: formatNumber(health.total),
-                hint: `${health.unhealthy} unavailable · ${health.warning} degraded (Azure Resource Health)`,
+                hint: `${health.unhealthy} unavailable · ${health.warning} degraded of ${formatNumber(health.total - health.notReported)} with Azure Resource Health data; ${formatNumber(health.notReported)} without`,
               },
             ]}
           />
@@ -637,24 +680,29 @@ function useInfrastructure(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- costs
 function useCostReport(p: ReportParams): Built | null {
+  const { organization } = useWorkspace();
   const clientId = p.client;
   const q = useRepoQuery(["report", "costs", p], async (r) => {
     const g = (groupBy: CostGroupBy) =>
       r.costSummary({ from: p.from, to: p.to, groupBy, ...costScope(p) });
-    const [day, service, subscription, rg, resource, subscriptions] = await Promise.all([
-      g("day"),
-      g("service"),
-      g("subscription"),
-      g("resource_group"),
-      g("resource"),
-      r.listSubscriptions(clientId),
-    ]);
+    const [day, service, subscription, rg, resource, subscriptions, connections] =
+      await Promise.all([
+        g("day"),
+        g("service"),
+        g("subscription"),
+        g("resource_group"),
+        g("resource"),
+        r.listSubscriptions(clientId),
+        r.listConnections(clientId),
+      ]);
     return {
       day,
       service,
       subscription,
       rg,
       resource,
+      subscriptions,
+      connections,
       coverage: costCoverage(subscriptions, p.subscription ?? null),
     };
   });
@@ -662,24 +710,38 @@ function useCostReport(p: ReportParams): Built | null {
   const d = q.data;
   const totals = totalsByCurrency(d.day);
   const currencies = Object.keys(totals).sort((a, b) => totals[b]! - totals[a]!);
+  // F-01: the cost read state of the report scope.
+  const costRead = costReadForScope(
+    d.connections,
+    d.subscriptions,
+    p.subscription ?? null,
+    new Date(),
+    organization.settings.stale_after_hours,
+  );
+  const costNote = costReadNote(costRead);
   return {
-    csv: csv("costs-by-resource", d.resource, [
-      { header: "Resource", value: (r) => r.label ?? r.key },
-      { header: "Currency", value: (r) => r.currency },
-      { header: "Amount", value: (r) => r.amount.toFixed(2) },
+    partial: currencies.length > 0 ? costNote : null,
+    csv: csv("costs-by-resource", d.resource.length ? d.resource : [null], [
+      { header: "Resource", value: (r) => (r ? (r.label ?? r.key) : "") },
+      { header: "Currency", value: (r) => r?.currency ?? "" },
+      { header: "Amount", value: (r) => (r ? r.amount.toFixed(2) : "") },
+      {
+        header: "Cost data",
+        value: (r) => (r ? (costNote ?? "Complete") : costEmptyText(costRead)),
+      },
     ]),
     body:
       currencies.length === 0 ? (
         <Section title="Spend">
-          <p className="text-sm text-muted-foreground">
-            No cost data is available for this period.
+          <p className="text-sm text-muted-foreground" data-testid="cost-empty">
+            {costEmptyLabel(costRead)}: {costEmptyText(costRead)}.
           </p>
         </Section>
       ) : (
         <>
           <Section
             title="Spend in period"
-            note="Currencies are reported separately and never converted."
+            note={`Currencies are reported separately and never converted.${costNote ? ` ${costNote}.` : ""}`}
           >
             <Kpis
               items={currencies.map((c) => ({ label: c, value: formatCurrency(totals[c]!, c) }))}
@@ -833,6 +895,7 @@ function useSecurity(p: ReportParams): Built | null {
 // ---------------------------------------------------------------- health
 function useHealth(p: ReportParams): Built | null {
   const { organization } = useWorkspace();
+  const now = useNow();
   const q = useRepoQuery(["report", "health", p], async (r) => {
     const [res, latest, events, scoped] = await Promise.all([
       fetchAllResources(r, resourceScope(p)),
@@ -844,17 +907,18 @@ function useHealth(p: ReportParams): Built | null {
   });
   if (!q.data) return null;
   const { res, latest } = q.data;
-  const s = summarizeHealth(
-    res.rows,
-    latest,
-    new Date(`${p.to}T23:59:59Z`),
-    organization.settings.stale_after_hours,
-  );
+  // F-03: the same metric-arrival definition and threshold as Monitoring, judged at the end of
+  // the period (or now, for a period that has not ended).
+  const staleHours = organization.settings.stale_after_hours;
+  const asOf = new Date(Math.min(Date.parse(`${p.to}T23:59:59Z`), now.getTime()));
+  const s = summarizeHealth(res.rows, latest, asOf, staleHours);
+  const arrival = metricArrivalSummary(res.rows, latest, asOf, staleHours);
+  const reported = s.total - s.notReported;
   const events = q.data.events.filter(
     (e) =>
       e.startedAt.slice(0, 10) <= p.to && (!e.resolvedAt || e.resolvedAt.slice(0, 10) >= p.from),
   );
-  const gaps = res.rows.filter((r) => expectsMetrics(r) && !latest.has(r.id));
+  const gaps = arrival.gaps;
   return {
     partial: partialOf(res) ?? partialOf(q.data.scoped),
     csv: csv("resource-health", res.rows, [
@@ -862,18 +926,38 @@ function useHealth(p: ReportParams): Built | null {
       { header: "Type", value: (r) => r.providerType },
       { header: "Health (Azure Resource Health)", value: (r) => healthLabel(r) },
       { header: "Latest metric", value: (r) => latest.get(r.id) ?? "" },
+      {
+        header: "Metric points",
+        value: (r) => {
+          const a = metricArrival(r, latest.get(r.id), asOf, staleHours);
+          if (a.state === "excluded") return "Not expected";
+          return `${METRIC_ARRIVAL_LABELS[a.state]}${a.incomplete ? " (latest read incomplete)" : ""}`;
+        },
+      },
     ]),
     body: (
       <>
         <Section
           title="Current availability"
-          note="Azure Resource Health availability as of the latest sync. Resources it returned no status for are counted separately, never as available."
+          note={`Azure Resource Health availability as of the latest sync, for ${formatNumber(reported)} of ${formatNumber(s.total)} resources with Resource Health data. Resources it returned no status for are counted separately, never as available.`}
         >
           <Kpis
             items={[
-              { label: "Available", value: formatNumber(s.healthy) },
-              { label: "Degraded", value: formatNumber(s.warning) },
-              { label: "Unavailable", value: formatNumber(s.unhealthy) },
+              {
+                label: "Available",
+                value: formatNumber(s.healthy),
+                hint: `of ${formatNumber(reported)} reported`,
+              },
+              {
+                label: "Degraded",
+                value: formatNumber(s.warning),
+                hint: `of ${formatNumber(reported)} reported`,
+              },
+              {
+                label: "Unavailable",
+                value: formatNumber(s.unhealthy),
+                hint: `of ${formatNumber(reported)} reported`,
+              },
               {
                 label: "No Resource Health data",
                 value: formatNumber(s.notReported),
@@ -904,16 +988,21 @@ function useHealth(p: ReportParams): Built | null {
           />
         </Section>
         <Section
-          title="Platform metrics not collected"
-          note="Only resources that should emit platform metrics in their current state are listed."
+          title="Without recent metric points"
+          note={`${formatNumber(gaps.length)} of ${formatNumber(arrival.eligible)} resources CloudLedger reads platform metrics for: ${metricArrivalHint(arrival, staleHours)}. Missing or stale metrics say nothing about a resource's health.`}
         >
           <SimpleTable
             rows={gaps}
-            empty="Metrics arrive for every resource that should emit them."
+            empty={METRIC_ARRIVAL_EMPTY}
             columns={[
-              { header: "Resource", cell: (r) => r.name },
-              { header: "Type", cell: (r) => typeLabel(r.providerType, r.kind) },
-              { header: "Status", cell: (r) => r.status ?? "—" },
+              { header: "Resource", cell: (g) => g.resource.name },
+              { header: "Type", cell: (g) => typeLabel(g.resource.providerType, g.resource.kind) },
+              { header: "Status", cell: (g) => g.resource.status ?? "—" },
+              {
+                header: "Metric points",
+                cell: (g) =>
+                  `${g.arrival.state === "excluded" ? "" : METRIC_ARRIVAL_LABELS[g.arrival.state]}${g.arrival.latestAt ? ` (newest ${formatDate(g.arrival.latestAt, { time: true })})` : ""}`,
+              },
             ]}
           />
         </Section>
