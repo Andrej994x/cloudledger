@@ -146,3 +146,28 @@ export function readCoverageNote(c: ReadCoverage, provider: string): string | nu
     detail.length ? ` (${detail.join(", ")})` : ""
   }`;
 }
+
+/**
+ * Short value for a source with no stored record (S-1, CBD-29): "None returned" only when every
+ * connection in scope has a complete read, so Microsoft confirmed there is nothing; otherwise why
+ * there is no value ("Not read yet", "Read failed", …). Never a number.
+ */
+export function emptyValueLabel(c: ReadCoverage): string {
+  return countLabel(0, c) ?? "None returned";
+}
+
+/**
+ * Sentence for a source with no stored record. `noneReturned` states Microsoft's empty answer
+ * (for example "Microsoft Defender for Cloud returned no Secure Score in the latest complete
+ * read") and is used only after a complete read of every connection in scope.
+ */
+export function emptyReadText(c: ReadCoverage, provider: string, noneReturned: string): string {
+  const note = readCoverageNote(c, provider);
+  if (c.zeroConfirmed) return note ? `${noneReturned} (${note})` : noneReturned;
+  return note ?? noneReturned;
+}
+
+/** Secure Score as a read source (S-1): its name in read-state notes and its empty answer. */
+export const SECURE_SCORE_SOURCE = "Microsoft Secure Score";
+export const SECURE_SCORE_NONE_RETURNED =
+  "Microsoft Defender for Cloud returned no Secure Score in the latest complete read";

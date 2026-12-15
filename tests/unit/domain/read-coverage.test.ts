@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   connectionRead,
   countLabel,
+  emptyReadText,
+  emptyValueLabel,
   readCoverage,
   readCoverageNote,
+  SECURE_SCORE_NONE_RETURNED,
+  SECURE_SCORE_SOURCE,
 } from "@/lib/domain/read-coverage";
 import type { CapabilityStatus } from "@/lib/domain/types";
 import { connection } from "../factories";
@@ -153,5 +157,56 @@ describe("read coverage (UI-1, UI-2; I-5)", () => {
       "Complete Microsoft Defender for Cloud read for 1 of 3 connections (1 not read yet, 1 failed)",
     );
     expect(readCoverageNote(cover(), p)).toBe("No cloud connection in scope");
+  });
+});
+
+describe("Secure Score with no stored score (S-1, CBD-29 Step A)", () => {
+  const score = (s: CapabilityStatus | undefined) =>
+    readCoverage(
+      [connection({ id: "lab2", capabilities: s ? { secure_score: s } : {} })],
+      "secure_score",
+      NOW,
+      HOURS,
+    );
+  const text = (s: CapabilityStatus | undefined) =>
+    emptyReadText(score(s), SECURE_SCORE_SOURCE, SECURE_SCORE_NONE_RETURNED);
+
+  it("says Microsoft returned none after a complete read, never 'not read yet' or zero", () => {
+    const complete = {
+      status: "available",
+      checkedAt: "2026-12-15T08:58:44Z",
+      lastCompleteAt: "2026-12-15T08:58:44Z",
+    } as const;
+    expect(emptyValueLabel(score(complete))).toBe("None returned");
+    expect(text(complete)).toBe(
+      "Microsoft Defender for Cloud returned no Secure Score in the latest complete read",
+    );
+  });
+
+  it("names a source that was never read, failed or is unavailable", () => {
+    expect(emptyValueLabel(score(undefined))).toBe("Not read yet");
+    expect(text(undefined)).toBe("Microsoft Secure Score not read yet");
+    expect(
+      emptyValueLabel(
+        score({
+          status: "available",
+          checkedAt: "2026-12-11T14:12:53Z",
+          source: "connection_check",
+        }),
+      ),
+    ).toBe("Not read yet");
+    expect(emptyValueLabel(score({ status: "error", checkedAt: "2026-12-15T08:58:44Z" }))).toBe(
+      "Read failed",
+    );
+    expect(text({ status: "missing_permission", checkedAt: "2026-12-15T08:58:44Z" })).toMatch(
+      /^Microsoft Secure Score unavailable/,
+    );
+  });
+
+  it("keeps the read state beside a confirmed empty answer that is stale", () => {
+    const old = { status: "available", lastCompleteAt: "2026-12-01T08:00:00Z" } as const;
+    expect(text(old)).toBe(
+      "Microsoft Defender for Cloud returned no Secure Score in the latest complete read (As of the last complete read: stale (older than the organization's threshold))",
+    );
   });
 });

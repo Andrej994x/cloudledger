@@ -41,6 +41,8 @@ import {
   formatSignedPercent,
   titleCase,
 } from "@/lib/domain/format";
+import { connectionStatusMessage } from "@/lib/domain/connection-state";
+import { emptyValueLabel, readCoverage, type ReadCoverage } from "@/lib/domain/read-coverage";
 import {
   missingTagsEmptyLabel,
   summarizeGovernance,
@@ -140,15 +142,19 @@ function SecureScoreList({
   scores,
   subscriptionName,
   params,
+  coverage,
 }: {
   scores: SecureScore[];
   subscriptionName: (id: string) => string;
   params: ReportParams;
+  /** Secure Score read state of the connections in the report's scope (S-1). */
+  coverage: ReadCoverage;
 }) {
   const refine = refineOf(params);
   if (refine.projectId || refine.environmentId)
     return <>Not available in this scope (Microsoft reports it per subscription)</>;
-  if (scores.length === 0) return <>Not read</>;
+  // S-1: "None returned" only after a complete read; otherwise why there is no score.
+  if (scores.length === 0) return <>{emptyValueLabel(coverage)}</>;
   return (
     <span className="block space-y-0.5 text-sm font-normal">
       {scores.map((x) => (
@@ -431,6 +437,12 @@ function useExecutive(p: ReportParams): Built | null {
                     subscriptionName={(id) =>
                       d.subs.find((x) => x.id === id)?.displayName ?? "Subscription"
                     }
+                    coverage={readCoverage(
+                      d.connections,
+                      "secure_score",
+                      new Date(),
+                      organization.settings.stale_after_hours,
+                    )}
                   />
                 ),
                 hint: `${d.findings.length} current Defender findings open in your workflow`,
@@ -512,7 +524,7 @@ function useExecutive(p: ReportParams): Built | null {
                 header: "Last successful sync",
                 cell: (c) => formatDate(c.lastSuccessfulSyncAt, { time: true }),
               },
-              { header: "Note", cell: (c) => c.statusMessage ?? "" },
+              { header: "Note", cell: (c) => connectionStatusMessage(c) ?? "" },
             ]}
           />
         </Section>
@@ -723,13 +735,24 @@ function useCostReport(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- security
 function useSecurity(p: ReportParams): Built | null {
+  const { organization } = useWorkspace();
   const q = useRepoQuery(["report", "security", p], async (r) => {
-    const [findings, scoped, subs] = await Promise.all([
+    const [findings, scoped, subs, connections] = await Promise.all([
       r.listFindings({ clientId: p.client, view: "current", statuses: ACTIVE_FINDING_STATUSES }),
       scopeResources(r, p),
       r.listSubscriptions(p.client),
+      r.listConnections(p.client),
     ]);
-    return { rows: inReportScope(findings, p, scoped), partial: partialOf(scoped), subs };
+    const refine = refineOf(p);
+    const subConnection = refine.subscriptionId
+      ? (subs.find((x) => x.id === refine.subscriptionId)?.connectionId ?? null)
+      : null;
+    return {
+      rows: inReportScope(findings, p, scoped),
+      partial: partialOf(scoped),
+      subs,
+      connections: connections.filter((c) => connectionInScope(c.id, refine, subConnection)),
+    };
   });
   const secureScores = useSecureScores(p.client);
   if (!q.data || secureScores.isLoading) return null;
@@ -766,6 +789,12 @@ function useSecurity(p: ReportParams): Built | null {
                     subscriptionName={(id) =>
                       subs.find((x) => x.id === id)?.displayName ?? "Subscription"
                     }
+                    coverage={readCoverage(
+                      q.data.connections,
+                      "secure_score",
+                      new Date(),
+                      organization.settings.stale_after_hours,
+                    )}
                   />
                 ),
               },

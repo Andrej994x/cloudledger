@@ -91,6 +91,46 @@ export const METRIC_SPECS: Record<MetricCollectedType, readonly MetricSpec[]> = 
   ],
 };
 
+/**
+ * Azure SQL Database service tiers of the vCore purchasing model, as `sku.tier` values. Microsoft
+ * ("Compare vCore and DTU-based purchasing models"): the vCore model has the General Purpose,
+ * Business Critical and Hyperscale tiers; the DTU model has Basic, Standard and Premium.
+ */
+const SQL_VCORE_TIERS = new Set(["generalpurpose", "businesscritical", "hyperscale"]);
+
+/** Microsoft documents `dtu_consumption_percent` as "Applies to DTU-based databases". */
+const SQL_DTU_METRIC = "dtu_consumption_percent";
+
+/**
+ * The SKU tier Azure Resource Manager reported for a database (stored with its properties), or
+ * null when it reported none.
+ */
+function sqlTierOf(properties: Record<string, unknown> | null | undefined): string | null {
+  const tier = (o: unknown) =>
+    o && typeof o === "object" ? (o as { tier?: unknown }).tier : undefined;
+  const t = tier(properties?.sku) ?? tier(properties?.currentSku);
+  return typeof t === "string" ? t.toLowerCase() : null;
+}
+
+/**
+ * Azure Monitor metrics to read for one resource. A database Microsoft reports in a vCore tier is
+ * not asked for the DTU metric, which Microsoft documents for DTU-based databases only (Step A:
+ * Azure rejected it for a General Purpose serverless database). Without a reported tier nothing
+ * is assumed: every metric of the type is asked and a rejected name is recorded as before (CB-11).
+ */
+export function metricSpecsFor(
+  providerType: string,
+  properties?: Record<string, unknown> | null,
+): readonly MetricSpec[] {
+  const type = providerType.toLowerCase();
+  const specs = (METRIC_SPECS as Record<string, readonly MetricSpec[] | undefined>)[type] ?? [];
+  if (type !== "microsoft.sql/servers/databases") return specs;
+  const tier = sqlTierOf(properties);
+  return tier !== null && SQL_VCORE_TIERS.has(tier)
+    ? specs.filter((s) => s.providerName !== SQL_DTU_METRIC)
+    : specs;
+}
+
 export function availabilityState(value: unknown): AvailabilityState {
   switch (String(value ?? "").toLowerCase()) {
     case "available":

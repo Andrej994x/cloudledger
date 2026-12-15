@@ -423,8 +423,14 @@ export interface CloudProvider {
   readSecureScores(subscriptionIds: readonly string[]): Promise<ReadResult<SecureScoreSignal>>;
   /** Daily actual cost of one subscription; complete or throwing (F-02). */
   readDailyCosts(subscriptionId: string, from: string, to: string): Promise<CostQueryRow[]>;
-  /** Metrics collected for a provider resource type (empty when none). */
-  metricSpecs(providerType: string): readonly MetricSpec[];
+  /**
+   * Metrics collected for a resource (empty when none). The resource's stored provider
+   * properties may narrow them to what the provider documents for that resource.
+   */
+  metricSpecs(
+    providerType: string,
+    properties?: Record<string, unknown> | null,
+  ): readonly MetricSpec[];
   readMetrics(
     resourceExternalId: string,
     providerMetricNames: readonly string[],

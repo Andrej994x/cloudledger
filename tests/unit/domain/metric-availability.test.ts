@@ -129,3 +129,39 @@ describe("metricAvailability", () => {
     });
   });
 });
+
+describe("SQL database metrics by purchasing model (CBD-29 Step A)", () => {
+  const provider = new AzureProvider({} as never);
+  const names = (properties?: Record<string, unknown> | null) =>
+    provider.metricSpecs("Microsoft.Sql/servers/databases", properties).map((s) => s.providerName);
+
+  it("does not ask a vCore database for the DTU metric (Microsoft: DTU-based databases only)", () => {
+    // As Azure returned the Lab2 General Purpose serverless database (GP_S_Gen5_2).
+    const serverless = {
+      sku: { name: "GP_S_Gen5", tier: "GeneralPurpose", family: "Gen5", capacity: 2 },
+      currentSku: { name: "GP_S_Gen5", tier: "GeneralPurpose", family: "Gen5", capacity: 2 },
+      currentServiceObjectiveName: "GP_S_Gen5_2",
+    };
+    expect(names(serverless)).toEqual(["cpu_percent", "storage_percent"]);
+    for (const tier of ["BusinessCritical", "Hyperscale", "generalpurpose"])
+      expect(names({ sku: { tier } }), tier).not.toContain("dtu_consumption_percent");
+  });
+
+  it("keeps the DTU metric for DTU tiers and assumes nothing without a reported tier", () => {
+    const all = ["cpu_percent", "dtu_consumption_percent", "storage_percent"];
+    for (const tier of ["Basic", "Standard", "Premium"])
+      expect(names({ sku: { name: "S0", tier } }), tier).toEqual(all);
+    expect(names({ currentSku: { name: "Standard", tier: "Standard" } })).toEqual(all);
+    // A system database or one without a SKU: no mapping is guessed (CB-11 records rejections).
+    expect(names({ sku: { name: "GP_SYSTEM", tier: "System" } })).toEqual(all);
+    expect(names({})).toEqual(all);
+    expect(names(null)).toEqual(all);
+    expect(names()).toEqual(all);
+  });
+
+  it("applies only to SQL databases", () => {
+    expect(
+      provider.metricSpecs("microsoft.web/serverfarms", { sku: { tier: "GeneralPurpose" } }),
+    ).toEqual(provider.metricSpecs("microsoft.web/serverfarms"));
+  });
+});

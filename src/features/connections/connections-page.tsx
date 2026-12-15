@@ -32,6 +32,8 @@ import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { formatDate, relativeTime } from "@/lib/domain/format";
 import { connectionFreshness } from "@/lib/domain/freshness";
+import { connectionStatusMessage } from "@/lib/domain/connection-state";
+import { StartedCell } from "./started-cell";
 import { ConnectionManagement } from "./connection-management";
 import {
   CAPABILITIES,
@@ -138,6 +140,8 @@ export function ConnectionsPage() {
             const caps = CAPABILITIES.map((k) => c.capabilities[k]?.status ?? "unknown");
             const ok = caps.filter((s) => s === "available").length;
             const incomplete = caps.filter((s) => s === "partial").length;
+            // S-3: the state of all capabilities, not only the latest job's message.
+            const statusMessage = connectionStatusMessage(c);
             return (
               <Card key={c.id} className="p-5">
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -158,10 +162,9 @@ export function ConnectionsPage() {
                     <ConnectionStatusBadge status={c.status} />
                   </div>
                 </div>
-                {c.statusMessage && (
+                {statusMessage && (
                   <p className="mt-2 flex items-start gap-1.5 text-sm text-warning">
-                    <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" />{" "}
-                    {c.statusMessage}
+                    <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" /> {statusMessage}
                   </p>
                 )}
                 <div className="mt-2">
@@ -279,11 +282,9 @@ function JobsTable({
         {
           accessorKey: "createdAt",
           header: "Started",
-          cell: ({ row }) => (
-            <span className="whitespace-nowrap">
-              {formatDate(row.original.startedAt ?? row.original.createdAt, { time: true })}
-            </span>
-          ),
+          // A job that has not started shows no start time (CBD-29); a queued one says when it
+          // may run.
+          cell: ({ row }) => <StartedCell job={row.original} />,
         },
         {
           id: "connection",

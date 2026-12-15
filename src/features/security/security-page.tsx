@@ -54,7 +54,13 @@ import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
 import { notReturnedSince } from "@/lib/domain/not-returned";
-import { countLabel, readCoverageNote } from "@/lib/domain/read-coverage";
+import {
+  countLabel,
+  emptyReadText,
+  readCoverageNote,
+  SECURE_SCORE_NONE_RETURNED,
+  SECURE_SCORE_SOURCE,
+} from "@/lib/domain/read-coverage";
 import { RECORD_VIEW_LABEL, recordView } from "@/lib/domain/provider-state";
 import {
   FINDING_STATUSES,
@@ -158,6 +164,7 @@ export function SecurityPage() {
   // UI-1: a count is zero only after a complete Defender for Cloud read of every connection in
   // scope; otherwise the tile says why there is no number (I-5).
   const coverage = useReadCoverage("defender", scope);
+  const secureCoverage = useReadCoverage("secure_score", scope);
   const readNote = coverage && readCoverageNote(coverage, "Microsoft Defender for Cloud");
   const rows = all
     .filter(
@@ -282,6 +289,10 @@ export function SecurityPage() {
         isLoading={scores.isLoading}
         error={scores.error}
         subscriptionName={(id) => subscriptionName.get(id) ?? "Subscription"}
+        emptyText={
+          secureCoverage &&
+          emptyReadText(secureCoverage, SECURE_SCORE_SOURCE, SECURE_SCORE_NONE_RETURNED)
+        }
       />
       <CapabilityReadState
         capability="defender"
@@ -413,10 +424,13 @@ function SecureScoreCard({
   error,
   subscriptionName,
   outOfScope = false,
+  emptyText,
 }: {
   scores: SecureScore[];
   /** Scores exist, but the refined scope (project or environment) cannot contain one. */
   outOfScope?: boolean;
+  /** Why no score is shown, from the Secure Score read state; null while it loads. */
+  emptyText: string | null;
   isLoading: boolean;
   error: unknown;
   subscriptionName: (id: string) => string;
@@ -443,10 +457,14 @@ function SecureScoreCard({
             project or environment.
           </p>
         ) : scores.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            No Secure Score has been read yet. It appears after a synchronization that can read
-            Microsoft Defender for Cloud.
-          </p>
+          // S-1: a complete read in which Microsoft returned no score is not "not read yet".
+          emptyText === null ? (
+            <LoadingBlock rows={1} />
+          ) : (
+            <p className="text-sm text-muted-foreground" data-testid="secure-score-empty">
+              {emptyText}.
+            </p>
+          )
         ) : (
           <ul className="divide-y">
             {scores.map((s) => (

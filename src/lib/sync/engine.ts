@@ -21,6 +21,7 @@ import * as m from "@/lib/data/mappers";
 import { readAll } from "@/lib/data/read-all";
 import { budgetSpend, evaluateBudget, newlyCrossed } from "@/lib/domain/budgets";
 import { classifyResource, sortRules } from "@/lib/domain/classification";
+import { capabilitySummary, PROVIDER_UNSUPPORTED_MESSAGE } from "@/lib/domain/connection-state";
 import { compareSnapshots } from "@/lib/domain/config-diff";
 import { costCoverage, denseDailySeries } from "@/lib/domain/costs";
 import { addDays, toISODate } from "@/lib/domain/dates";
@@ -492,7 +493,7 @@ class SyncRun {
       if (!this.provider.capabilities.includes(cap)) {
         this.capabilities[cap] = {
           status: "unsupported",
-          message: "This provider does not offer this capability.",
+          message: PROVIDER_UNSUPPORTED_MESSAGE,
           checkedAt: this.now.toISOString(),
         };
         continue;
@@ -627,16 +628,29 @@ class SyncRun {
     const incomplete = Object.entries(this.results).filter(
       ([, r]) => r.status === "partial" || r.status === "skipped",
     );
-    const inventoryFailed = this.results.inventory?.status === "failed";
+    const attempted = Object.values(this.results);
+    // S-2 (CBD-29): a run in which every capability it attempted failed is a failed run, whatever
+    // its kind; before, only a failed inventory could fail a run, so a costs-only retry whose
+    // one capability failed was "partial" and counted as a successful synchronization.
     const status: SyncOutcome["status"] =
       failed.length === 0 && incomplete.length === 0
         ? "succeeded"
-        : inventoryFailed && failed.length === Object.keys(this.results).length
+        : failed.length === attempted.length
           ? "failed"
           : "partial";
+    // The last successful synchronization is the last run that read something: a run with no
+    // capability stages (validation) or with at least one succeeded or partial capability. A run
+    // whose capabilities all failed or were skipped for a provider wait read nothing.
+    const readSomething =
+      attempted.length === 0 ||
+      attempted.some((r) => r.status === "succeeded" || r.status === "partial");
     this.stats.api_requests = this.provider.requestCount;
-    const connStatus =
-      status === "succeeded" ? "active" : status === "partial" ? "degraded" : "error";
+    // S-3 (CBD-29): the connection reflects the persisted state of all its capabilities, not only
+    // the capabilities this job read (a narrow retry must not hide an earlier incomplete read).
+    const connection = capabilitySummary({
+      ...((this.connection.capabilities ?? {}) as Partial<Record<Capability, CapabilityStatus>>),
+      ...this.capabilities,
+    });
     const parts: string[] = [];
     if (failed.length > 0)
       parts.push(
@@ -654,7 +668,11 @@ class SyncRun {
           .join(", ")}`,
       );
     const message = parts.length === 0 ? null : parts.join("; ");
-    await this.finishConnection(connStatus, message, status !== "failed");
+    await this.finishConnection(
+      connection.status,
+      connection.message,
+      status !== "failed" && readSomething,
+    );
     if (status === "failed")
       await this.notify(
         "sync_failed",
@@ -2131,7 +2149,7 @@ class SyncRun {
     let notReadAfterWait = 0;
     for (const [index, r] of candidates.entries()) {
       this.assertLease();
-      const specs = this.provider.metricSpecs(r.providerType);
+      const specs = this.provider.metricSpecs(r.providerType, r.properties);
       const rows = new Map<string, TablesInsert<"metric_records">>();
       const metricErrors = new Map<string, MetricErrorCode>();
       // Per metric: points Azure returned with a value, and how many of them were usable.

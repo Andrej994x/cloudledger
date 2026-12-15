@@ -172,6 +172,7 @@ async function makeJob(
   clientId: string,
   connectionId: string,
   status = "running",
+  kind: "full" | "costs" = "full",
 ) {
   const { data, error } = await db
     .from("sync_jobs")
@@ -179,7 +180,7 @@ async function makeJob(
       organization_id: orgId,
       client_id: clientId,
       connection_id: connectionId,
-      kind: "full",
+      kind,
       trigger: "manual",
       status,
       attempts: status === "running" ? 1 : 0,
@@ -458,6 +459,67 @@ describe("sync engine", () => {
     expect(queried.flat().map((s) => s.toLowerCase())).not.toContain(excluded);
     // Not queried means not reconciled: nothing is reported as deleted.
     expect(await liveIn()).toBe(before);
+  });
+
+  it("a costs-only run whose capability failed is failed and does not count as a successful sync (S-2, S-3)", async () => {
+    // The previous test left Advisor and Costs without permission; a full sync restores both.
+    const full = await sync();
+    expect(full.outcome.status).toBe("succeeded");
+    const { data: before } = await db
+      .from("cloud_connections")
+      .select("status, status_message, last_successful_sync_at, capabilities")
+      .eq("id", connectionId)
+      .single();
+    expect(before!.status).toBe("active");
+    expect(before!.status_message).toBeNull();
+    // An earlier incomplete capability the costs retry does not read (CBD-29 Step A: metrics).
+    const metrics = { status: "partial", message: "One metric was rejected", checkedAt: TODAY };
+    await db
+      .from("cloud_connections")
+      .update({
+        status: "degraded",
+        capabilities: { ...(before!.capabilities as object), metrics },
+      })
+      .eq("id", connectionId);
+
+    reader.failCosts = new AzureApiError(429, "TooManyRequests");
+    const job = await makeJob(db, orgId, clientId, connectionId, "running", "costs");
+    const outcome = await runSyncJob(job, { db, provider: new AzureProvider(reader) });
+    await finishJob(db, job.id);
+    reader.failCosts = null;
+
+    expect(Object.keys(outcome.capabilityResults)).toEqual(["costs"]);
+    expect(outcome.capabilityResults.costs!.status).toBe("failed");
+    expect(outcome.status).toBe("failed");
+    const { data: after } = await db
+      .from("cloud_connections")
+      .select("status, status_message, last_successful_sync_at, last_sync_at")
+      .eq("id", connectionId)
+      .single();
+    // Nothing was read: the last successful synchronization is unchanged.
+    expect(after!.last_successful_sync_at).toBe(before!.last_successful_sync_at);
+    expect(after!.last_sync_at).not.toBe(before!.last_successful_sync_at);
+    // The connection names every persisted problem, not only this job's.
+    expect(after!.status).toBe("degraded");
+    expect(after!.status_message).toBe(
+      "1 capability unavailable: costs; 1 capability incomplete: metrics",
+    );
+
+    // A run that reads something is partial and counts as successful.
+    reader.failAdvisor = new AzureApiError(403, "AuthorizationFailed");
+    const partial = await sync();
+    reader.failAdvisor = null;
+    expect(partial.outcome.status).toBe("partial");
+    const { data: last } = await db
+      .from("cloud_connections")
+      .select("status, status_message, last_successful_sync_at")
+      .eq("id", connectionId)
+      .single();
+    expect(last!.last_successful_sync_at).not.toBe(before!.last_successful_sync_at);
+    expect(last!.status).toBe("degraded");
+    expect(last!.status_message).toBe("1 capability unavailable: advisor");
+    // The next complete run clears the state.
+    expect((await sync()).outcome.status).toBe("succeeded");
   });
 
   it("never writes into another organization", async () => {

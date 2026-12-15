@@ -34,7 +34,14 @@ import { useClientMap, useConnections, useRepoQuery } from "@/lib/data/hooks";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { BUDGET_STATE_LABELS } from "@/lib/domain/budgets";
 import { totalsByCurrency } from "@/lib/domain/costs";
-import { countLabel, readCoverageNote } from "@/lib/domain/read-coverage";
+import {
+  countLabel,
+  emptyReadText,
+  emptyValueLabel,
+  readCoverageNote,
+  SECURE_SCORE_NONE_RETURNED,
+  SECURE_SCORE_SOURCE,
+} from "@/lib/domain/read-coverage";
 import { addDays, startOfMonth } from "@/lib/domain/dates";
 import {
   formatCurrency,
@@ -43,6 +50,7 @@ import {
   formatSignedPercent,
   relativeTime,
 } from "@/lib/domain/format";
+import { connectionStatusMessage } from "@/lib/domain/connection-state";
 import type { HealthState } from "@/lib/domain/types";
 import {
   ACTIVE_FINDING_STATUSES,
@@ -134,6 +142,7 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
   const withEstimate = advisorRows.filter((x) => advisorSavingsValues(x).length > 0).length;
   // UI-1: zero only after a complete Azure Advisor read of every connection in scope.
   const advisorCoverage = useReadCoverage("advisor", scope);
+  const secureCoverage = useReadCoverage("secure_score", scope);
   const advisorNote = advisorCoverage && readCoverageNote(advisorCoverage, "Azure Advisor");
   const primary = costs.overview[0];
   const loading = <Skeleton className="h-7 w-28" />;
@@ -200,7 +209,10 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
             ) : scores.length === 0 && scope.refined && (secureScores.data?.length ?? 0) > 0 ? (
               <span className="text-base text-muted-foreground">Not available in this scope</span>
             ) : scores.length === 0 ? (
-              <span className="text-base text-muted-foreground">Not read yet</span>
+              // S-1: a complete read with no score is not "not read yet".
+              <span className="text-base text-muted-foreground" data-testid="secure-score-empty">
+                {secureCoverage ? emptyValueLabel(secureCoverage) : "…"}
+              </span>
             ) : (
               <span className="block space-y-0.5 text-base">
                 {scores.slice(0, 3).map((x) => (
@@ -225,7 +237,9 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
           hint={
             scores.length > 3
               ? `${scores.length - 3} more on the security page · per subscription, never averaged`
-              : "As reported by Microsoft Defender for Cloud, per subscription"
+              : scores.length === 0 && !scope.refined && secureCoverage
+                ? emptyReadText(secureCoverage, SECURE_SCORE_SOURCE, SECURE_SCORE_NONE_RETURNED)
+                : "As reported by Microsoft Defender for Cloud, per subscription"
           }
         />
       )}
@@ -724,10 +738,10 @@ function ConnectionsCard({ scope }: { scope: ScopeFilter }) {
                       {clients.get(c.clientId)?.name} · synced{" "}
                       {relativeTime(c.lastSuccessfulSyncAt)}
                     </span>
-                    {c.status === "degraded" && c.statusMessage && (
+                    {c.status === "degraded" && connectionStatusMessage(c) && (
                       <span className="mt-0.5 flex items-start gap-1 text-xs text-warning">
                         <AlertTriangle aria-hidden className="mt-0.5 size-3 shrink-0" />
-                        <span className="line-clamp-2">{c.statusMessage}</span>
+                        <span className="line-clamp-2">{connectionStatusMessage(c)}</span>
                       </span>
                     )}
                     <ConnectionFreshnessNote
