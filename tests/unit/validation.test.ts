@@ -23,6 +23,18 @@ const base = {
 };
 
 describe("budgetFormSchema", () => {
+  it.each(["0, invalid", "201", "50, 2.5", "-1", "abc", "Infinity"])(
+    "reports %s at the visible thresholds field",
+    (thresholds) => {
+      const result = budgetFormSchema.safeParse({ ...base, thresholds });
+      expect(result.success).toBe(false);
+      if (!result.success)
+        expect(result.error.issues[0]).toMatchObject({
+          path: ["thresholds"],
+          message: "Enter whole percentages from 1 to 200.",
+        });
+    },
+  );
   it("parses amounts and threshold lists", () => {
     const v = budgetFormSchema.parse(base);
     expect(v.amount).toBe(1500);

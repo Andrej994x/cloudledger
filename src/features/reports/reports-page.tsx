@@ -41,6 +41,10 @@ import {
   REPORT_REQUEST_LABELS,
   REPORT_TYPES,
   reportParamsSchema,
+  reportScopeKey,
+  reportRange,
+  reportPeriod,
+  reportExportSuffix,
   reportQueryString,
   type ReportParams,
 } from "./report-types";
@@ -62,6 +66,7 @@ function useReportRecorder() {
   const ns = useWorkspaceKey();
   return useCallback(
     async (p: ReportParams, format: ReportFormat) => {
+      const dates = reportRange(p.type, p);
       await repo.recordReport({
         clientId: p.client,
         scope: {
@@ -70,8 +75,8 @@ function useReportRecorder() {
           environmentId: p.environment,
         },
         reportType: p.type,
-        dateFrom: p.from,
-        dateTo: p.to,
+        dateFrom: dates.from,
+        dateTo: dates.to,
         format,
       });
       await qc.invalidateQueries({ queryKey: [...ns, "reports"] });
@@ -87,7 +92,7 @@ function useReportRecorder() {
  */
 function useReportScope(p: ReportParams | null) {
   const refined = !!(p && (p.subscription || p.project || p.environment));
-  const q = useRepoQuery(["report-scope", p?.client ?? null, refined], async (r) => {
+  const q = useRepoQuery(reportScopeKey(p), async (r) => {
     if (!p || !refined) return { subscriptions: [], projects: [], environments: [] };
     const [subscriptions, projects, environments] = await Promise.all([
       p.subscription && p.client ? r.listSubscriptions(p.client) : Promise.resolve([]),
@@ -177,7 +182,7 @@ export function ReportsPage() {
       subscription: reportClient && subscription !== ALL ? subscription : null,
       project: reportClient && project !== ALL ? project : null,
       environment: environment !== ALL ? environment : null,
-      ...range,
+      ...reportRange(type, range),
     });
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message ?? "Invalid report settings");
@@ -400,8 +405,7 @@ export function ReportsPage() {
                   subscription: r.subscriptionId,
                   project: r.projectId,
                   environment: r.environmentId,
-                  from: r.dateFrom,
-                  to: r.dateTo,
+                  ...reportRange(r.reportType, { from: r.dateFrom, to: r.dateTo }),
                 })}`,
               )
             }
@@ -437,7 +441,7 @@ export function ReportsPage() {
               {
                 id: "period",
                 header: "Period",
-                accessorFn: (r) => `${r.dateFrom} – ${r.dateTo}`,
+                accessorFn: (r) => reportPeriod(r.reportType, r.dateFrom, r.dateTo),
               },
               {
                 accessorKey: "format",
@@ -546,7 +550,7 @@ export function ReportViewPage() {
                     void exportAs(p, "csv", () =>
                       downloadText(
                         csvFilename(
-                          `${csv.name}${csv.partial ? "-partial" : ""}-${p.from}-${p.to}`,
+                          `${csv.name}${csv.partial ? "-partial" : ""}-${reportExportSuffix(p)}`,
                         ),
                         toCsv(csv.rows, csv.columns),
                       ),

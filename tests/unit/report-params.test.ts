@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { reportParamsSchema, reportQueryString } from "@/features/reports/report-types";
+import {
+  reportParamsSchema,
+  reportQueryString,
+  reportScopeKey,
+  reportRange,
+  reportPeriod,
+  reportExportSuffix,
+} from "@/features/reports/report-types";
 
 /** F-404: report subscription, project and environment scopes. */
 
@@ -10,6 +17,34 @@ const E = "44444444-4444-4444-8444-444444444444";
 const base = { type: "security_posture", from: "2026-11-01", to: "2026-11-30" };
 
 describe("report scope parameters", () => {
+  it("keeps conditional lookup lists separate for each dimension and client", () => {
+    const key = (scope: object) =>
+      reportScopeKey(reportParamsSchema.parse({ ...base, client: C, ...scope }));
+    const keys = [
+      { project: P },
+      { project: P, environment: E },
+      { environment: E },
+      { subscription: S },
+      { subscription: S, project: P },
+      { project: P, client: S },
+    ].map((s) => JSON.stringify(key(s)));
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+  it.each(["client_infrastructure", "governance", "security_posture", "optimization"] as const)(
+    "uses request-day bounds for %s even from a legacy link",
+    (type) => {
+      const p = reportParamsSchema.parse({ ...base, type, client: C });
+      expect(reportRange(type, p, "2026-12-18")).toEqual({ from: "2026-12-18", to: "2026-12-18" });
+      expect(reportPeriod(type, p.from, p.to)).toBe("Current state");
+      expect(reportExportSuffix(p)).toBe("current-state");
+    },
+  );
+  it("retains selected dates for period reports", () => {
+    const p = reportParamsSchema.parse({ ...base, type: "monthly_cost", client: C });
+    expect(reportRange(p.type, p, "2026-12-18")).toMatchObject({ from: base.from, to: base.to });
+    expect(reportPeriod(p.type, p.from, p.to)).toContain(base.from);
+    expect(reportExportSuffix(p)).toBe("2026-11-01-2026-11-30");
+  });
   it("accepts every scope combination and round-trips through the link", () => {
     for (const scope of [
       { client: null, environment: E },

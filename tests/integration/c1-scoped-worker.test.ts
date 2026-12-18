@@ -3,7 +3,7 @@ import type postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AzureThrottledError } from "@/lib/cloud/providers/azure/transport";
 import { resolveWorkerScope, runScopedMaintenance } from "@/lib/sync/scoped-worker";
-import { processNextJob } from "@/lib/sync/worker";
+import { processNextJob, processControlledFullSync } from "@/lib/sync/worker";
 import {
   admin,
   createOrg,
@@ -305,6 +305,101 @@ describe("C1: development-only scoped worker", () => {
     await finish(b.connectionId);
   });
 
+  it("controlled full accepts only the exact job and preserves due retries and unrelated jobs", async () => {
+    const a = await soleConnection();
+    const b = await soleConnection();
+    const other = await job(b, { priority: 0 });
+    const retry = await job(a, {
+      kind: "costs",
+      trigger: "retry",
+      retry_capabilities: ["costs"],
+      priority: 5,
+    });
+    const target = await job(a, { priority: 2 });
+    setSubscription(randomUUID());
+    const reader = new ScriptedReader();
+    reader.graph = [vm("vm-controlled")];
+    reader.costs = new AzureThrottledError(429, 41000);
+    let runs = 0;
+    const opts = {
+      db,
+      sql,
+      leaseClient,
+      workerId: "controlled-test",
+      scopeConnectionId: a.connectionId,
+      expectedJobId: target.id,
+      readerFactory: async () => {
+        runs++;
+        return reader;
+      },
+    };
+    const verify = async () => {
+      expect(await jobById(retry.id)).toEqual(retry);
+      expect(await jobById(other.id)).toEqual(other);
+    };
+    try {
+      await expect(processControlledFullSync({ ...opts, expectedJobId: other.id })).rejects.toThrow(
+        /not first/,
+      );
+      await sql.begin(async (tx) => {
+        await tx`select id from public.sync_jobs where id=${target.id} for update`;
+        await expect(processControlledFullSync(opts)).rejects.toMatchObject({ code: "55P03" });
+      });
+      expect(runs).toBe(0);
+      await verify();
+      expect(await jobById(target.id)).toEqual(target);
+      const result = await processControlledFullSync(opts);
+      expect(result).toMatchObject({
+        jobId: target.id,
+        recorded: true,
+        outcome: { status: "partial" },
+      });
+      expect(await jobById(target.id)).toMatchObject({
+        status: "partial",
+        attempts: 1,
+        scoped: true,
+        follow_up_state: "pending",
+        follow_up_capabilities: ["costs"],
+      });
+      await expect(processControlledFullSync(opts)).rejects.toThrow(/not first/);
+      await expect(processControlledFullSync({ ...opts, expectedJobId: retry.id })).rejects.toThrow(
+        /untouched manual/,
+      );
+      await verify();
+      expect(runs).toBe(1);
+    } finally {
+      await finish(a.connectionId);
+      await finish(b.connectionId);
+    }
+  });
+  it("controlled failure before collection cannot requeue or claim a different job", async () => {
+    const a = await soleConnection();
+    const retry = await job(a, {
+      kind: "costs",
+      trigger: "retry",
+      priority: 5,
+      retry_capabilities: ["costs"],
+    });
+    const target = await job(a, { priority: 2 });
+    try {
+      const result = await processControlledFullSync({
+        sql,
+        db,
+        leaseClient,
+        scopeConnectionId: a.connectionId,
+        expectedJobId: target.id,
+        workerId: "controlled-failure",
+        readerFactory: async () => {
+          throw new AzureThrottledError(429, 41000);
+        },
+      });
+      expect(result.outcome.status).toBe("failed");
+      expect(await jobById(target.id)).toMatchObject({ status: "failed", attempts: 1 });
+      expect(await jobById(retry.id)).toEqual(retry);
+    } finally {
+      await finish(a.connectionId);
+    }
+  });
   it("runs and retries the scoped connection end to end, leaving everything else alone", async () => {
     const a = await soleConnection({ status: "pending" });
     // B would be synchronized by the global scheduler: eligible, never synchronized.

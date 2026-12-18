@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { todayISO } from "@/lib/domain/dates";
 import type { Permission } from "@/lib/permissions";
 import type { ReportType } from "@/lib/domain/types";
 
@@ -102,6 +103,29 @@ export const reportParamsSchema = z
 export type ReportParams = z.output<typeof reportParamsSchema>;
 /** Parameters as written by callers: the refinements may be left out. */
 export type ReportParamsInput = z.input<typeof reportParamsSchema>;
+
+// The lookup fetches whole lists, but only for dimensions present in this scope.
+export function reportScopeKey(p: ReportParams | null) {
+  return ["report-scope", p?.client ?? null, !!p?.subscription, !!p?.project, !!p?.environment];
+}
+
+// Snapshot requests still require two dates in the audit schema. Record the UTC
+// request day, even when exporting from a previously saved link.
+export function reportRange(
+  type: ReportType,
+  range: { from: string; to: string },
+  day = todayISO(),
+) {
+  return REPORT_TYPES[type].usesPeriod ? range : { from: day, to: day };
+}
+
+export function reportPeriod(type: ReportType, from: string, to: string) {
+  return REPORT_TYPES[type].usesPeriod ? `${from} – ${to}` : "Current state";
+}
+
+export function reportExportSuffix(p: ReportParams) {
+  return REPORT_TYPES[p.type].usesPeriod ? `${p.from}-${p.to}` : "current-state";
+}
 
 export function reportQueryString(p: ReportParamsInput): string {
   const q = new URLSearchParams({ type: p.type, from: p.from, to: p.to });

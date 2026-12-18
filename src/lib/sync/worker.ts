@@ -1,4 +1,7 @@
 import "server-only";
+import type postgres from "postgres";
+import { scopedWorkerEnvironment } from "./worker-runtime";
+import { resolveWorkerScope } from "./scoped-worker";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { AzureAuthError, clientSecretTokenProvider } from "@/lib/cloud/providers/azure/auth";
 import { AzureReadClient, type AzureReader } from "@/lib/cloud/providers/azure/client";
@@ -190,13 +193,65 @@ function startHeartbeat(
   };
 }
 
+// Development acceptance only. Never enter the polling/maintenance loop. The
+// existing scoped RPC still owns eligibility, contract checks and lease creation.
+export async function processControlledFullSync(
+  opts: WorkerOptions & { scopeConnectionId: string; expectedJobId: string; sql: postgres.Sql },
+): Promise<JobRunResult> {
+  scopedWorkerEnvironment();
+  const { sql, scopeConnectionId: scope, expectedJobId: id, workerId } = opts;
+  if (
+    !sql.options.host.length ||
+    sql.options.host.some((host) => !["localhost", "127.0.0.1", "::1"].includes(host))
+  )
+    throw new WorkerDbError("Controlled claim requires a local database");
+  if (opts.readerFactory && process.env.NODE_ENV !== "test")
+    throw new WorkerDbError("Controlled reads require the single-attempt reader");
+  const connection = await resolveWorkerScope(opts.db, scope);
+  const job = await sql.begin(async (tx) => {
+    // Hold the intended row so SKIP LOCKED cannot fall through to the due
+    // retry. Abort BEFORE committing if a different candidate wins a race.
+    const candidates = await tx<{ id: string }[]>`
+      select id from public.sync_jobs
+      where connection_id=${scope} and organization_id=${connection.organizationId}
+        and status='queued' and run_after<=now()
+      order by priority,run_after limit 1 for update nowait`;
+    if (candidates[0]?.id !== id)
+      throw new WorkerDbError("Expected Full Sync is not first in scope");
+    const eligible = await tx`select id from public.sync_jobs where id=${id}
+      and kind='full' and trigger='manual' and attempts=0 and follow_up_of is null`;
+    if (!eligible.length) throw new WorkerDbError("Expected an untouched manual Full Sync");
+    const claimed = await tx<{ job: Job }[]>`select to_jsonb(j) as job
+      from public.claim_sync_job_scoped(${workerId},${scope},${WORKER_CONTRACT}) j`;
+    const row = claimed[0]?.job;
+    if (
+      claimed.length !== 1 ||
+      !row ||
+      row.id !== id ||
+      row.connection_id !== scope ||
+      row.organization_id !== connection.organizationId ||
+      !row.scoped ||
+      row.kind !== "full" ||
+      row.trigger !== "manual" ||
+      row.attempts !== 1 ||
+      row.status !== "running"
+    )
+      throw new WorkerDbError("Unexpected scoped claim; rolling back");
+    return row;
+  });
+  return runClaimedJob(
+    { ...opts, readerFactory: opts.readerFactory ?? singleAttemptAzureReaderFactory },
+    job,
+    true,
+  );
+}
+
 /**
  * Claims and runs at most one job. Returns the job id and outcome, or null when the queue
  * was empty. Every read and write of the job goes through a client fenced by the job's lease.
  */
 export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult | null> {
   const { db, workerId } = opts;
-  const log = opts.log ?? (() => {});
   const scope = opts.scopeConnectionId;
   const { data, error } =
     scope === undefined
@@ -214,6 +269,16 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
   if (scope !== undefined && job.connection_id !== scope)
     throw new WorkerDbError(`job ${job.id}: claimed outside the worker's scope; not run`);
 
+  return runClaimedJob(opts, job, false);
+}
+
+async function runClaimedJob(
+  opts: WorkerOptions,
+  job: Job,
+  controlled: boolean,
+): Promise<JobRunResult> {
+  const { db } = opts;
+  const log = opts.log ?? (() => {});
   const fence = new AbortController();
   const jobDb = opts.leaseClient(`${job.id}:${job.claim_generation}`, fencedFetch(fence));
   const heartbeat = startHeartbeat(jobDb, job, opts.heartbeatMs ?? 30_000, fence, log);
@@ -303,6 +368,8 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
   // before the follow-up is queued (CX-C1-04). An earlier obligation for a capability this job
   // failed temporarily again waits while this one is open and acts itself if this one ends
   // outside its own chain (CX-C1-R2-01, CX-C1-R3-01).
+  // A controlled acceptance attempt is terminal even on a pre-collection failure.
+  if (controlled) retry = false;
   const followUp = !retry && outcome.followUp?.capabilities.length ? outcome.followUp : null;
   const update = retry
     ? {
@@ -356,7 +423,9 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
   // Queue the follow-up now. The database bounds the chain and the delay and records the
   // outcome on the job; the job is no longer running, so the call carries no lease. If this
   // fails, worker maintenance queues the pending intent later.
-  if (followUp) {
+  // Persist the obligation above, but do not coalesce it into an existing
+  // queued retry or advance its run_after in controlled mode.
+  if (followUp && !controlled) {
     const { data: queued, error: followUpError } = await db.rpc("schedule_sync_follow_up", {
       p_job_id: job.id,
     });

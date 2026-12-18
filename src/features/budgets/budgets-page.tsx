@@ -528,6 +528,7 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
               id="b-thresholds"
               {...form.register("thresholds")}
               aria-invalid={!!err.thresholds}
+              aria-describedby={err.thresholds ? "b-thresholds-error" : "b-thresholds-hint"}
             />
           </FormField>
           <Controller
