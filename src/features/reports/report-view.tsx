@@ -1,4 +1,5 @@
 "use client";
+import { eventClosed, overlapsPeriod, serviceWindowLabel } from "@/lib/domain/health-event";
 
 import type { ReactNode } from "react";
 import { SeverityBadge } from "@/components/shared/badges";
@@ -914,10 +915,7 @@ function useHealth(p: ReportParams): Built | null {
   const s = summarizeHealth(res.rows, latest, asOf, staleHours);
   const arrival = metricArrivalSummary(res.rows, latest, asOf, staleHours);
   const reported = s.total - s.notReported;
-  const events = q.data.events.filter(
-    (e) =>
-      e.startedAt.slice(0, 10) <= p.to && (!e.resolvedAt || e.resolvedAt.slice(0, 10) >= p.from),
-  );
+  const events = q.data.events.filter((e) => overlapsPeriod(e, p.from, p.to));
   const gaps = arrival.gaps;
   return {
     partial: partialOf(res) ?? partialOf(q.data.scoped),
@@ -972,15 +970,24 @@ function useHealth(p: ReportParams): Built | null {
             empty="No health events in this period."
             columns={[
               { header: "Event", cell: (e) => <span className="font-medium">{e.title}</span> },
-              { header: "State", cell: (e) => titleCase(e.healthState) },
+              {
+                header: "State",
+                cell: (e) =>
+                  e.source === "service_health" ? serviceWindowLabel(e) : titleCase(e.healthState),
+              },
               {
                 header: "Started",
                 cell: (e) => formatDate(e.startedAt, { time: true }),
                 className: "whitespace-nowrap",
               },
               {
-                header: "Resolved",
-                cell: (e) => (e.resolvedAt ? formatDate(e.resolvedAt, { time: true }) : "Ongoing"),
+                header: "End time",
+                cell: (e) =>
+                  e.resolvedAt
+                    ? formatDate(e.resolvedAt, { time: true })
+                    : eventClosed(e)
+                      ? "Unavailable"
+                      : "Ongoing",
                 className: "whitespace-nowrap",
               },
               { header: "Summary", cell: (e) => e.summary ?? "" },

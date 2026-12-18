@@ -91,6 +91,43 @@ describe("read-only enforcement", () => {
 });
 
 describe("retries and errors", () => {
+  it.each([400, 429, 503])("makes one cost attempt at zero retries for HTTP %i", async (status) => {
+    const sleep = vi.fn(async () => {});
+    const send = vi.fn(async () =>
+      json(
+        { error: { code: "BadRequest" } },
+        {
+          status,
+          headers: {
+            "retry-after": "2",
+            "x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after": "41",
+          },
+        },
+      ),
+    );
+    const reader = new AzureReadClient(
+      new ArmTransport(async () => "test", { fetch: send, sleep, maxRetries: 0 }),
+    );
+    const error = await reader.dailyCosts(SUB, "2026-12-01", "2026-12-01").catch((e) => e);
+    expect(error).toMatchObject({
+      status,
+      transient: status !== 400,
+      invalidRequest: status === 400,
+      retryAfterMs: status === 400 ? null : 41000,
+    });
+    expect(error.message).not.toMatch(/retried/);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+  it("retains the final cost delay after four default retries", async () => {
+    const { t, fetchMock } = transport(() =>
+      json({}, { status: 429, headers: { "retry-after": "41" } }),
+    );
+    await expect(
+      new AzureReadClient(t).dailyCosts(SUB, "2026-12-01", "2026-12-01"),
+    ).rejects.toMatchObject({ status: 429, retryAfterMs: 41000 });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
   it("retries throttled requests honouring Retry-After", async () => {
     let n = 0;
     const sleeps: number[] = [];

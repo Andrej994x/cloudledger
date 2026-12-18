@@ -1549,7 +1549,11 @@ class SyncRun {
         impacted_service: sig.services.join(", ").slice(0, 300) || null,
         impacted_region: sig.regions.join(", ").slice(0, 300) || null,
         started_at: sig.startedAt,
-        resolved_at: open ? null : (sig.mitigatedAt ?? sig.lastUpdatedAt ?? nowIso),
+        // Neither an update nor our read is a provider mitigation timestamp.
+        resolved_at:
+          !open && sig.mitigatedAt && Date.parse(sig.mitigatedAt) <= this.now.getTime()
+            ? sig.mitigatedAt
+            : null,
         last_observed_at: nowIso,
       });
     }
@@ -1577,6 +1581,7 @@ class SyncRun {
               this.subscriptions.map((s) => s.id),
             )
             .is("resolved_at", null)
+            .neq("health_state", "available")
             .order("id")
             .range(from, to),
         "Loading Service Health events",
@@ -1587,7 +1592,7 @@ class SyncRun {
         must(
           await this.db
             .from("health_events")
-            .update({ resolved_at: nowIso, health_state: "available" })
+            .update({ health_state: "available" })
             .eq("organization_id", this.job.organization_id)
             .eq("client_id", this.job.client_id)
             .in("id", part),

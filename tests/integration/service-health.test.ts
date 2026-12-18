@@ -117,6 +117,7 @@ describe("F-14: Service Health through the worker", () => {
       event("HA-1", {
         eventType: "HealthAdvisory",
         title: "Advisory over",
+        impactStart: "2025-12-31T00:00:00Z",
         impactMitigation: "2026-01-01T00:00:00Z",
       }),
       event("SI-2", {
@@ -170,9 +171,9 @@ describe("F-14: Service Health through the worker", () => {
       /1 Service Health event\(s\) had no readable start time/,
     );
     const rows = await c.events();
-    expect(rows.map((e) => [e.title, e.resolved_at === null])).toEqual([
-      ["Service issue: Issue SI-3", true],
-      ["Service issue: Issue SI-4", false],
+    expect(rows.map((e) => [e.title, e.health_state, e.resolved_at])).toEqual([
+      ["Service issue: Issue SI-3", "degraded", null],
+      ["Service issue: Issue SI-4", "available", null],
     ]);
   });
 

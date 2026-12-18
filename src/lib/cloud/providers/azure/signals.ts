@@ -1,3 +1,4 @@
+import { serviceEnd } from "@/lib/domain/health-event";
 import {
   SERVICE_HEALTH_TYPES,
   type AdvisorSignal,
@@ -348,6 +349,8 @@ export function parseServiceHealthRow(row: Record<string, unknown>): ServiceHeal
         if (typeof name === "string" && name) regions.add(name);
       }
   }
+  const start = isoOrNull(row.impactStart);
+  const startedAt = start?.startsWith("0001-") ? null : start;
   const title = typeof row.title === "string" && row.title.trim() ? row.title.trim() : null;
   return {
     externalId: id.toLowerCase(),
@@ -367,8 +370,8 @@ export function parseServiceHealthRow(row: Record<string, unknown>): ServiceHeal
         : null,
     services: [...services].sort(),
     regions: [...regions].sort(),
-    startedAt: isoOrNull(row.impactStart),
-    mitigatedAt: isoOrNull(row.impactMitigation),
+    startedAt,
+    mitigatedAt: serviceEnd(startedAt, isoOrNull(row.impactMitigation)),
     lastUpdatedAt: isoOrNull(row.lastUpdate),
   };
 }

@@ -1,4 +1,5 @@
 "use client";
+import { eventClosed, serviceWindowLabel } from "@/lib/domain/health-event";
 
 import { Activity, CheckCircle2, CircleHelp, Gauge, TriangleAlert, XCircle } from "lucide-react";
 import Link from "next/link";
@@ -95,7 +96,7 @@ export function MonitoringPage() {
     : undefined;
   // Events of resources (or, for a subscription scope, of the subscription) in scope (G-01).
   const events = scope.ready ? scope.filter(data.data?.events ?? []) : [];
-  const active = events.filter((e) => !e.resolvedAt);
+  const active = events.filter((e) => !eventClosed(e));
 
   return (
     <>
@@ -354,8 +355,8 @@ function EventList({
       {events.map((e) => {
         // Maintenance and advisories have no health state of their own (F-14).
         const state =
-          e.source === "service_health" && e.healthState === "unknown"
-            ? { label: "In effect", variant: "muted" as const }
+          e.source === "service_health"
+            ? { label: serviceWindowLabel(e), variant: "muted" as const }
             : EVENT_STATE[e.healthState];
         return (
           <li key={e.id} className="grid gap-1 py-3 text-sm">
@@ -363,7 +364,9 @@ function EventList({
               <Activity aria-hidden className="size-4 text-muted-foreground" />
               <span className="font-medium">{e.title}</span>
               <Badge variant={state.variant}>{state.label}</Badge>
-              {showResolved && e.resolvedAt && <Badge variant="outline">Resolved</Badge>}
+              {showResolved && e.source !== "service_health" && e.resolvedAt && (
+                <Badge variant="outline">Resolved</Badge>
+              )}
             </div>
             {e.summary && <p className="text-muted-foreground">{e.summary}</p>}
             <p className="text-xs text-muted-foreground">
@@ -371,7 +374,9 @@ function EventList({
               {e.impactedService && ` · ${e.impactedService}`}
               {e.impactedRegion && ` · ${e.impactedRegion}`} · started{" "}
               {formatDate(e.startedAt, { time: true })}
-              {e.resolvedAt && ` · resolved ${formatDate(e.resolvedAt, { time: true })}`}
+              {e.resolvedAt &&
+                ` · ${e.source === "service_health" ? "ended" : "resolved"} ${formatDate(e.resolvedAt, { time: true })}`}
+              {eventClosed(e) && !e.resolvedAt && " (end time unavailable)"}
               {e.resourceId && (
                 <>
                   {" · "}

@@ -58,9 +58,11 @@ export class AzureApiError extends ProviderReadError {
   constructor(
     readonly status: number,
     rawCode: string | null,
+    override readonly retryAfterMs: number | null = null,
+    retried = true,
   ) {
     const code = safeAzureCode(rawCode);
-    super(azureErrorMessage(status, code));
+    super(azureErrorMessage(status, code, retried));
     this.name = "AzureApiError";
     this.code = code;
     this.capabilityStatus = classify(status, typeof rawCode === "string" ? rawCode : "");
@@ -77,8 +79,12 @@ export class AzureApiError extends ProviderReadError {
  * the allowlisted code, never from response text (F-240). An unrecognized code ("Other") is
  * left out because it tells the reader nothing.
  */
-export function azureErrorMessage(status: number, code: string | null): string {
+export function azureErrorMessage(status: number, code: string | null, retried = true): string {
   if (status === 204) return "Azure reported that no data is available for this scope";
+  if (status === 0 && !retried)
+    return code === "Timeout"
+      ? "Azure did not respond in time"
+      : "Azure could not be reached (network error)";
   if (status === 0)
     return code === "Timeout"
       ? "Azure did not respond in time, also after CloudLedger retried"
@@ -93,6 +99,8 @@ export function azureErrorMessage(status: number, code: string | null): string {
   if (status === 400)
     return `Azure rejected the request as not valid for this scope or resource (${ref})`;
   // Only the statuses in RETRYABLE are retried by this transport; the text says so only then.
+  if (!retried && status === 429) return `Azure is limiting requests (throttling, ${ref})`;
+  if (!retried && RETRYABLE.has(status)) return `Azure had a temporary service problem (${ref})`;
   if (status === 429)
     return `Azure is limiting requests (throttling, ${ref}). CloudLedger waited and retried, but the limit persisted`;
   if (status === 529) return `Azure is limiting requests (throttling, ${ref})`;
@@ -232,7 +240,7 @@ export class ArmTransport {
           await this.sleep(backoff(attempt));
           continue;
         }
-        throw new AzureApiError(0, networkCode(e));
+        throw new AzureApiError(0, networkCode(e), null, attempt > 0);
       }
       // 204 No Content carries no body; callers interpret it (e.g. cost data unavailable).
       if (res.status === 204) return null as T;
@@ -257,7 +265,7 @@ export class ArmTransport {
           continue;
         }
       }
-      throw await toApiError(res);
+      throw await toApiError(res, attempt > 0);
     }
   }
 
@@ -356,7 +364,7 @@ function networkCode(e: unknown): string {
 }
 
 /** Reads only the error code of the response body; its message is discarded unread. */
-async function toApiError(res: Response): Promise<AzureApiError> {
+async function toApiError(res: Response, retried: boolean): Promise<AzureApiError> {
   let code: string | null = null;
   try {
     const body = (await res.json()) as { error?: { code?: unknown } };
@@ -364,5 +372,10 @@ async function toApiError(res: Response): Promise<AzureApiError> {
   } catch {
     // non-JSON error body
   }
-  return new AzureApiError(res.status, code);
+  return new AzureApiError(
+    res.status,
+    code,
+    RETRYABLE.has(res.status) ? retryAfter(res) : null,
+    retried,
+  );
 }

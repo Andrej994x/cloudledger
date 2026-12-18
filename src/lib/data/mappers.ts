@@ -1,3 +1,5 @@
+import { decodeHTMLStrict } from "entities";
+import { serviceEnd } from "@/lib/domain/health-event";
 import type {
   AppNotification,
   AuditEntry,
@@ -381,11 +383,16 @@ export function toHealthEvent(r: Row<"health_events">): HealthEvent {
     source: r.source as HealthEvent["source"],
     healthState: r.health_state as HealthEvent["healthState"],
     title: r.title,
-    summary: r.summary,
+    // Decode once at read time, including existing rows. React renders only text.
+    summary:
+      r.source === "service_health" && r.summary
+        ? decodeHTMLStrict(r.summary).replace(/\s+/g, " ").trim() || null
+        : r.summary,
     impactedService: r.impacted_service,
     impactedRegion: r.impacted_region,
     startedAt: r.started_at,
-    resolvedAt: r.resolved_at,
+    resolvedAt:
+      r.source === "service_health" ? serviceEnd(r.started_at, r.resolved_at) : r.resolved_at,
   };
 }
 

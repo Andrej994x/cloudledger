@@ -46,7 +46,13 @@ export class ConnectionConfigError extends Error {
 }
 
 /** Builds a read-only Azure client from the connection's encrypted credential. */
-export const azureReaderFactory: ReaderFactory = async (connection) => {
+export const azureReaderFactory: ReaderFactory = (connection) => buildAzureReader(connection);
+// Opt in through processNextJob({ readerFactory: singleAttemptAzureReaderFactory, ... }).
+// One attempt per ARM request. Claim count and job scheduling are separate controls.
+export const singleAttemptAzureReaderFactory: ReaderFactory = (connection) =>
+  buildAzureReader(connection, 0);
+
+async function buildAzureReader(connection: Tables<"cloud_connections">, maxRetries?: number) {
   if (connection.provider !== "azure") throw new ConnectionConfigError("Unsupported provider");
   const tenantId = connection.external_tenant_id;
   if (!tenantId) throw new ConnectionConfigError("The connection has no directory (tenant) ID");
@@ -73,8 +79,8 @@ export const azureReaderFactory: ReaderFactory = async (connection) => {
     throw new ConnectionConfigError("Synthetic connections are never synchronized");
   }
   const getToken = clientSecretTokenProvider({ tenantId, clientId, clientSecret });
-  return new AzureReadClient(new ArmTransport(getToken));
-};
+  return new AzureReadClient(new ArmTransport(getToken, { maxRetries }));
+}
 
 /**
  * Builds the client used for every write of one claimed job. It must send the lease as the

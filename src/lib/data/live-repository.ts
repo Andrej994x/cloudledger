@@ -678,7 +678,10 @@ export class LiveRepository implements EstateRepository {
       .limit(q.limit ?? 200);
     if (q.clientId) query = query.eq("client_id", q.clientId);
     if (q.resourceId) query = query.eq("resource_id", q.resourceId);
-    if (q.activeOnly) query = query.is("resolved_at", null);
+    if (q.activeOnly)
+      query = query
+        .is("resolved_at", null)
+        .or("source.neq.service_health,health_state.neq.available");
     return check(await query).map(m.toHealthEvent);
   }
 

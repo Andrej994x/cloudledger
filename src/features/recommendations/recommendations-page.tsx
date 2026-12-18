@@ -115,6 +115,10 @@ export function RecommendationsPage() {
   const [categories, setCategories] = useState<string[]>([]);
   const [statuses, setStatuses] = useState<string[]>([...ACTIVE_RECOMMENDATION_STATUSES]);
   const [impacts, setImpacts] = useState<string[]>([]);
+  const connections = useRepoQuery(["connections", "read-state", clientId], (r) =>
+    r.listConnections(clientId),
+  );
+  const noSource = connections.data?.every((c) => c.status === "disabled") && !connections.error;
   const recs = useRepoQuery(["recommendations", view, clientId], (r) =>
     r.listRecommendations({ clientId, view }),
   );
@@ -274,27 +278,47 @@ export function RecommendationsPage() {
         }
       />
       <ScopeNotice filter={scope} />
-      <CapabilityReadState capability="advisor" provider="Azure Advisor" clientId={clientId} />
-      <div className="mb-5 grid gap-4 sm:grid-cols-3">
-        <StatTile
-          label={view === "current" ? "Current Advisor recommendations" : RECORD_VIEW_LABEL[view]}
-          icon={<Lightbulb />}
-          value={formatNumber(all.length)}
-          hint={`${formatNumber(open.length)} open in your workflow`}
-        />
-        <StatTile
-          label="With a savings estimate"
-          icon={<PiggyBank />}
-          value={formatNumber(all.filter((x) => advisorSavingsValues(x).length > 0).length)}
-          hint="Estimates are shown per recommendation, never added together (Microsoft guidance)."
-        />
-        <StatTile
-          label="High impact"
-          tone="warning"
-          value={formatNumber(all.filter((x) => x.impact === "high").length)}
-          hint="Impact as provided by Azure Advisor"
-        />
-      </div>
+      <CapabilityReadState
+        capability="advisor"
+        provider="Azure Advisor"
+        clientId={clientId}
+        connections={connections.data}
+      />
+      {noSource && (
+        <p role="status" className="mb-4 text-sm">
+          No enabled Azure connection in this scope. Current Advisor coverage is unavailable. Any
+          saved records remain accessible.
+        </p>
+      )}
+      {(!noSource || all.length > 0) &&
+        connections.data &&
+        !connections.error &&
+        recs.data &&
+        !recs.error &&
+        scope.ready && (
+          <div className="mb-5 grid gap-4 sm:grid-cols-3">
+            <StatTile
+              label={
+                view === "current" ? "Current Advisor recommendations" : RECORD_VIEW_LABEL[view]
+              }
+              icon={<Lightbulb />}
+              value={formatNumber(all.length)}
+              hint={`${formatNumber(open.length)} open in your workflow`}
+            />
+            <StatTile
+              label="With a savings estimate"
+              icon={<PiggyBank />}
+              value={formatNumber(all.filter((x) => advisorSavingsValues(x).length > 0).length)}
+              hint="Estimates are shown per recommendation, never added together (Microsoft guidance)."
+            />
+            <StatTile
+              label="High impact"
+              tone="warning"
+              value={formatNumber(all.filter((x) => x.impact === "high").length)}
+              hint="Impact as provided by Azure Advisor"
+            />
+          </div>
+        )}
       <FilterBar>
         <div className="flex items-center gap-2">
           <Label htmlFor="recommendation-view" className="text-sm">
@@ -377,7 +401,11 @@ export function RecommendationsPage() {
           columns={columns}
           isLoading={recs.isLoading || !scope.ready}
           getRowId={(x) => x.id}
-          empty="No recommendations match these filters."
+          empty={
+            noSource && !all.length
+              ? "No saved recommendations in this view."
+              : "No recommendations match these filters."
+          }
         />
       )}
       <RecommendationSheet
