@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeJobOf, syncStateOf } from "@/features/connections/job-state";
+import { activeJobOf, fullSyncBlocked, syncStateOf } from "@/features/connections/job-state";
 import { toSyncStateOverview } from "@/lib/data/mappers";
 import { syncStatesOf } from "@/lib/data/sync-states";
 import type { SyncJob } from "@/lib/domain/types";
@@ -33,6 +33,13 @@ const job = (over: Partial<SyncJob>): SyncJob => ({
 const stateOf = (jobs: SyncJob[], id = "conn") => syncStateOf(syncStatesOf([id], jobs), id);
 
 describe("per-connection synchronization state", () => {
+  it("allows a full request alongside a queued cost retry and protects running and full jobs", () => {
+    const retry = job({ kind: "costs", trigger: "retry", status: "queued" });
+    expect(fullSyncBlocked(stateOf([retry]))).toBe(false);
+    expect(fullSyncBlocked(stateOf([{ ...retry, status: "running" }]))).toBe(true);
+    expect(fullSyncBlocked(stateOf([retry, job({ id: "full", status: "queued" })]))).toBe(true);
+  });
+
   it("shows a queued retry only next to the capabilities it was queued for", () => {
     const s = stateOf([
       job({

@@ -51,7 +51,7 @@ import {
 } from "./capability-status";
 import { CapabilityFreshnessLine, ConnectionFreshnessNote } from "./freshness";
 import { useNow } from "@/lib/data/use-now";
-import { activeJobOf, syncStateOf } from "./job-state";
+import { activeJobOf, fullSyncBlocked, syncStateOf } from "./job-state";
 import { SubscriptionStateBadge, SubscriptionStates } from "@/features/shared/subscription-state";
 
 const AUTH_LABEL: Record<Connection["authMethod"], string> = {
@@ -137,8 +137,8 @@ export function ConnectionsPage() {
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           {connections.data.map((c) => {
-            const job = activeJobOf(syncStateOf(states.data, c.id));
-            const active = !!job;
+            const state = syncStateOf(states.data, c.id);
+            const job = activeJobOf(state);
             const caps = CAPABILITIES.map((k) => c.capabilities[k]?.status ?? "unknown");
             const ok = caps.filter((s) => s === "available").length;
             const incomplete = caps.filter((s) => s === "partial").length;
@@ -220,11 +220,19 @@ export function ConnectionsPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={!!active || sync.isPending || c.status === "disabled"}
+                      disabled={
+                        !states.data ||
+                        fullSyncBlocked(state) ||
+                        sync.isPending ||
+                        c.status === "disabled"
+                      }
                       onClick={() => sync.mutate(c.id)}
                     >
-                      <RefreshCw aria-hidden className={active ? "animate-spin" : undefined} /> Sync
-                      now
+                      <RefreshCw
+                        aria-hidden
+                        className={job?.status === "running" ? "animate-spin" : undefined}
+                      />{" "}
+                      Sync now
                     </Button>
                   )}
                 </div>

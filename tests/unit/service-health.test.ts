@@ -47,8 +47,10 @@ describe("parseServiceHealthRow", () => {
       started_at: sig.startedAt!,
       resolved_at: end,
       health_state: "available",
+      title: "A &amp; B &#38; &lt;b&gt; &amp;lt;",
       summary: "First&nbsp;&#160;second &amp; &lt;b&gt; &amp;lt;",
     } as Parameters<typeof toHealthEvent>[0]);
+    expect(event.title).toBe("A & B & <b> &lt;");
     expect(event.summary).toBe("First second & <b> &lt;");
     expect(event.resolvedAt).toBeNull();
     expect(eventClosed(event)).toBe(true);

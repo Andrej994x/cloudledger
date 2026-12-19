@@ -382,7 +382,7 @@ export function toHealthEvent(r: Row<"health_events">): HealthEvent {
     resourceId: r.resource_id,
     source: r.source as HealthEvent["source"],
     healthState: r.health_state as HealthEvent["healthState"],
-    title: r.title,
+    title: r.source === "service_health" ? decodeHTMLStrict(r.title) : r.title,
     // Decode once at read time, including existing rows. React renders only text.
     summary:
       r.source === "service_health" && r.summary
