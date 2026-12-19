@@ -91,6 +91,23 @@ describe("read-only enforcement", () => {
 });
 
 describe("retries and errors", () => {
+  it.each([
+    [401, "InvalidAuthenticationToken", "error", /access token/i],
+    [403, "AuthorizationFailed", "missing_permission", /not allowed/i],
+  ] as const)(
+    "classifies HTTP %i and stops after one send",
+    async (status, code, classification, message) => {
+      const { t, fetchMock } = transport(() => json({ error: { code } }, { status }));
+      await expect(t.request("GET", ArmTransport.url("/subscriptions"))).rejects.toMatchObject({
+        status,
+        capabilityStatus: classification,
+        transient: false,
+        message: expect.stringMatching(message),
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each([400, 429, 503])("makes one cost attempt at zero retries for HTTP %i", async (status) => {
     const sleep = vi.fn(async () => {});
     const send = vi.fn(async () =>

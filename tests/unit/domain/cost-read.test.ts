@@ -11,6 +11,7 @@ import {
 } from "@/lib/domain/cost-read";
 import type { CapabilityStatus, Subscription } from "@/lib/domain/types";
 import { costReadForScope } from "@/features/shared/cost-read";
+import { toConnection } from "@/lib/data/mappers";
 import { connection } from "../factories";
 
 const NOW = new Date("2026-12-15T12:00:00Z");
@@ -26,6 +27,24 @@ const sum = (cs: ReturnType<typeof withCosts>[], uncovered = 0) =>
   costReadSummary(cs, { uncovered }, NOW, H);
 
 describe("cost read state (F-01, CBD-31)", () => {
+  it("presents a stored legacy 401 as a failed read and keeps its last complete time", () => {
+    const costs = {
+      status: "missing_permission",
+      lastCompleteAt: "2026-12-14T08:00:00Z",
+      message:
+        "Azure did not accept the connection's credential (HTTP 401, InvalidAuthenticationToken).",
+    };
+    const mapped = toConnection({ capabilities: { costs } } as unknown as Parameters<
+      typeof toConnection
+    >[0]);
+    expect(mapped.capabilities.costs).toMatchObject({
+      status: "error",
+      lastCompleteAt: costs.lastCompleteAt,
+    });
+    expect(connectionCostRead(mapped.capabilities.costs, NOW, H).latestAttempt).toBe("failed");
+    expect(costs.status).toBe("missing_permission");
+  });
+
   it("recognizes CloudLedger's own throttling messages", () => {
     expect(azureErrorMessage(429, null).startsWith(THROTTLING_MESSAGE_PREFIX)).toBe(true);
     expect(azureErrorMessage(529, null).startsWith(THROTTLING_MESSAGE_PREFIX)).toBe(true);

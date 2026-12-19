@@ -10,7 +10,6 @@ import type {
   CapabilityRun,
   CapabilityRunResult,
   ConnectionSyncState,
-  CapabilityStatus,
   Change,
   ClassificationRule,
   Client,
@@ -90,6 +89,21 @@ export function toClient(r: Row<"clients">): Client {
 }
 
 export function toConnection(r: Row<"cloud_connections">): Connection {
+  const capabilities = { ...obj(r.capabilities) } as Connection["capabilities"];
+  // Older checks stored rejected ARM tokens as permission failures.
+  for (const [key, entry] of Object.entries(capabilities)) {
+    if (
+      entry?.status === "missing_permission" &&
+      entry.message?.startsWith("Azure did not accept the connection's credential (HTTP 401")
+    ) {
+      capabilities[key as Capability] = {
+        ...entry,
+        status: "error",
+        message:
+          "Azure rejected the access token (HTTP 401). Check the connection's authentication settings.",
+      };
+    }
+  }
   return {
     id: r.id,
     clientId: r.client_id,
@@ -101,7 +115,7 @@ export function toConnection(r: Row<"cloud_connections">): Connection {
     applicationId: r.application_id,
     status: r.status as Connection["status"],
     statusMessage: r.status_message,
-    capabilities: obj(r.capabilities) as Partial<Record<Capability, CapabilityStatus>>,
+    capabilities,
     isSynthetic: r.is_synthetic,
     credentialExpiresAt: r.credential_expires_at,
     lastValidatedAt: r.last_validated_at,

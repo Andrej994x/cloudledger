@@ -91,7 +91,7 @@ export function azureErrorMessage(status: number, code: string | null, retried =
       : "Azure could not be reached (network error), also after CloudLedger retried";
   const ref = `HTTP ${status}${code && code !== "Other" ? `, ${code}` : ""}`;
   if (status === 401)
-    return `Azure did not accept the connection's credential (${ref}). Check that the client secret or certificate is valid and not expired.`;
+    return `Azure rejected the access token (${ref}). Check the connection's authentication settings.`;
   if (status === 403)
     return `The connection's identity is not allowed to read this (${ref}). Grant the read-only role listed in the Azure connection guide.`;
   if (status === 404)
@@ -116,7 +116,8 @@ function waitText(ms: number): string {
 }
 
 function classify(status: number, rawCode: string): CapabilityStatus {
-  if (status === 401 || status === 403) return "missing_permission";
+  if (status === 401) return "error";
+  if (status === 403) return "missing_permission";
   // Documented 204 of Cost Management Query: "Resource is not available" (F-156).
   if (status === 204) return "unsupported";
   if (

@@ -13,7 +13,9 @@ const ACTIVITY_PROBE_MS = 60 * 60 * 1000;
 
 export type ConnectionCheck = Record<Capability, CapabilityStatus>;
 
-type Outcome = { ok: true } | { ok: false; status: CapabilityState; message: string };
+type Outcome =
+  | { ok: true }
+  | { ok: false; status: CapabilityState; message: string; authenticationFailed?: boolean };
 
 const ROLE_HINT: Partial<Record<Capability, string>> = {
   costs: "Assign the Cost Management Reader role on the subscription.",
@@ -35,7 +37,12 @@ function outcomeOf(e: unknown): Outcome {
   // An incomplete result still proves the read is permitted.
   if (e instanceof IncompleteResultError) return { ok: true };
   if (e instanceof AzureApiError)
-    return { ok: false, status: e.capabilityStatus, message: e.message };
+    return {
+      ok: false,
+      status: e.capabilityStatus,
+      message: e.message,
+      authenticationFailed: e.status === 401,
+    };
   return { ok: false, status: "error", message: "The check could not be completed" };
 }
 
@@ -140,7 +147,9 @@ export async function probeCapabilities(
     : null;
   const metrics: CapabilityStatus = !metricOutcome
     ? unknown("No resource is visible yet; metric access is checked during synchronization.")
-    : metricOutcome.ok || metricOutcome.status === "missing_permission"
+    : metricOutcome.ok ||
+        metricOutcome.authenticationFailed ||
+        metricOutcome.status === "missing_permission"
       ? combine("metrics", [metricOutcome], checkedAt)
       : unknown(
           "Metric access could not be confirmed on a sample resource; it is checked during synchronization.",
