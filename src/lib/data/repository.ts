@@ -12,6 +12,8 @@ import type {
   CostRow,
   Environment,
   Finding,
+  RecordView,
+  SecureScore,
   FindingSource,
   FindingStatus,
   GovernancePolicy,
@@ -40,6 +42,7 @@ import type {
   Severity,
   Subscription,
   SyncJob,
+  SyncStateOverview,
 } from "@/lib/domain/types";
 import type { Permission, Role } from "@/lib/permissions";
 
@@ -100,6 +103,8 @@ export interface ResourceQuery {
   environmentIds?: readonly string[];
   projectIds?: readonly string[];
   healthStates?: readonly HealthState[];
+  /** Only resources Azure Resource Health returned a status for (F-07 coverage counts). */
+  healthReported?: boolean;
   tag?: { key: string; value?: string } | null;
   includeDeleted?: boolean;
   sort?: { field: ResourceSortField; direction: "asc" | "desc" };
@@ -133,6 +138,8 @@ export interface FindingQuery {
   statuses?: readonly FindingStatus[];
   severities?: readonly Severity[];
   sources?: readonly FindingSource[];
+  /** Which records to list (default "current": Microsoft currently reports them). */
+  view?: RecordView;
 }
 
 export interface RecommendationQuery {
@@ -140,7 +147,12 @@ export interface RecommendationQuery {
   resourceId?: string | null;
   statuses?: readonly RecommendationStatus[];
   categories?: readonly RecommendationCategory[];
-  priorities?: readonly Priority[];
+  /** Advisor impact. */
+  impacts?: readonly Priority[];
+  /** Which records, from Advisor's state (default: current). */
+  view?: RecordView;
+  /** Records of the same Advisor recommendation (current and archived), by its identity. */
+  providerIdentity?: string;
 }
 
 export interface ChangeQuery {
@@ -174,6 +186,7 @@ export interface HealthEventQuery {
 export interface SyncJobQuery {
   clientId?: string | null;
   connectionId?: string | null;
+  /** Newest jobs by creation time. */
   limit?: number;
 }
 
@@ -269,6 +282,8 @@ export interface EstateRepository {
 
   // security
   listFindings(query: FindingQuery): Promise<Finding[]>;
+  /** Microsoft Secure Score items as last read, per subscription (P-19). */
+  listSecureScores(clientId: string | null): Promise<SecureScore[]>;
   getFindingHistory(findingId: string): Promise<HistoryEntry[]>;
   updateFinding(findingId: string, update: FindingUpdate): Promise<void>;
 
@@ -287,6 +302,8 @@ export interface EstateRepository {
 
   // synchronization
   listSyncJobs(query: SyncJobQuery): Promise<SyncJob[]>;
+  /** Per-connection synchronization state, exact for every connection in scope. */
+  getSyncStates(clientId?: string | null): Promise<SyncStateOverview>;
   requestSync(connectionId: string): Promise<string>;
   /** Includes or excludes a subscription from synchronization (`connections.manage`). */
   setSubscriptionSelected(subscriptionId: string, selected: boolean): Promise<void>;

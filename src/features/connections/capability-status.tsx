@@ -12,6 +12,7 @@ import {
   type Capability,
   type CapabilityState,
   type CapabilityStatus,
+  type SyncKind,
 } from "@/lib/domain/types";
 
 export const CAPABILITY_LABELS: Record<Capability, string> = {
@@ -19,11 +20,35 @@ export const CAPABILITY_LABELS: Record<Capability, string> = {
   costs: "Costs (Cost Management)",
   metrics: "Metrics (Azure Monitor)",
   advisor: "Recommendations (Advisor)",
-  security: "Security configuration rules (CloudLedger)",
+  secure_score: "Secure Score (Defender for Cloud)",
   defender: "Microsoft Defender for Cloud",
   activity: "Activity Log",
   resource_health: "Resource Health",
   service_health: "Service Health",
+};
+
+/** Short names of synchronization job kinds. */
+export const SYNC_KIND_LABEL: Record<SyncKind, string> = {
+  full: "full sync",
+  inventory: "inventory sync",
+  costs: "cost sync",
+  security: "security sync",
+  metrics: "metrics sync",
+  activity: "Activity Log sync",
+  validate: "connection check",
+};
+
+/** What a capability's run count counts (CB-15: Activity Log rows are events, not operations). */
+export const CAPABILITY_COUNT_UNIT: Record<Capability, string> = {
+  inventory: "resources",
+  costs: "cost rows",
+  metrics: "metric points stored",
+  advisor: "recommendations",
+  secure_score: "Secure Score items",
+  defender: "unhealthy assessments",
+  activity: "Activity Log events (individual events, not grouped operations)",
+  resource_health: "health signals",
+  service_health: "Service Health events",
 };
 
 export const CAPABILITY_STATE: Record<CapabilityState, [string, LucideIcon, string]> = {

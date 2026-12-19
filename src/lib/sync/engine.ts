@@ -1,15 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
-  advisorInactive,
   IncompleteResultError,
   incompleteText,
   ProviderReadError,
   serviceHealthOpen,
-  type AdvisorStatus,
   type CloudProvider,
   type HealthSignal,
   type IncompleteReason,
+  type MetricErrorCode,
+  type MetricQuery,
+  type MetricSeries,
+  safeMetricErrorCode,
   type NormalizedResource,
   type RelationshipRef,
   type ServiceHealthType,
@@ -19,38 +21,26 @@ import * as m from "@/lib/data/mappers";
 import { readAll } from "@/lib/data/read-all";
 import { budgetSpend, evaluateBudget, newlyCrossed } from "@/lib/domain/budgets";
 import { classifyResource, sortRules } from "@/lib/domain/classification";
+import { capabilitySummary, PROVIDER_UNSUPPORTED_MESSAGE } from "@/lib/domain/connection-state";
 import { compareSnapshots } from "@/lib/domain/config-diff";
-import { costCoverage, detectAnomalies, denseDailySeries } from "@/lib/domain/costs";
+import { costCoverage, denseDailySeries } from "@/lib/domain/costs";
 import { addDays, toISODate } from "@/lib/domain/dates";
-import { reportsHealth } from "@/lib/domain/health";
+import { hasHealthData } from "@/lib/domain/health";
+import { notReturnedSince, withNotReturned, withoutNotReturned } from "@/lib/domain/not-returned";
 import {
-  advisorCategory,
-  advisorConcern,
-  CPU_EVIDENCE_RULES,
-  cpuEvidenceResources,
-  dedupeRecommendations,
-  evaluateRecommendations,
-  RECOMMENDATION_RULES,
-  recommendationKey,
-  staleRecommendationIds,
-  type RecommendationDraft,
-  type ResourceCost,
-} from "@/lib/domain/recommendations";
-import {
-  evaluateResources,
-  postureStats,
-  reconcileFindings,
-  type Evaluation,
-} from "@/lib/domain/security-rules";
+  ADVISOR_SAVINGS_LIMITATIONS,
+  advisorCategoryOf,
+  advisorRuleId,
+} from "@/lib/domain/advisor";
+import { advisorIdentity, advisorIdentityKey } from "@/lib/domain/advisor-identity";
 import type {
   Capability,
   CapabilityStatus,
   HealthState,
-  MetricPoint,
   Relationship,
   Resource,
 } from "@/lib/domain/types";
-import type { Database, Json, Tables, TablesInsert } from "@/types/database";
+import type { Database, Json, Tables, TablesInsert, TablesUpdate } from "@/types/database";
 
 /**
  * Synchronization engine: runs one claimed `sync_jobs` row for one cloud connection.
@@ -94,6 +84,12 @@ export interface SyncOutcome {
   >;
   stats: Record<string, number>;
   errorSummary: string | null;
+  /**
+   * Capabilities that failed, or are incomplete, for a temporary reason such as Azure
+   * throttling, and the longest wait Azure asked for. The worker queues a bounded follow-up
+   * for them (CB-12).
+   */
+  followUp?: { capabilities: Capability[]; retryAfterMs: number | null };
 }
 
 const COST_DAYS_INITIAL = 90;
@@ -111,8 +107,8 @@ const KIND_CAPABILITIES: Record<string, readonly Capability[]> = {
     "inventory",
     "resource_health",
     "service_health",
-    "security",
     "defender",
+    "secure_score",
     "costs",
     "metrics",
     "activity",
@@ -120,7 +116,7 @@ const KIND_CAPABILITIES: Record<string, readonly Capability[]> = {
   ],
   inventory: ["inventory", "resource_health", "service_health"],
   costs: ["costs"],
-  security: ["security", "defender"],
+  security: ["defender", "secure_score"],
   metrics: ["metrics"],
   activity: ["activity"],
   validate: [],
@@ -135,6 +131,98 @@ class StageError extends Error {}
 interface StageResult {
   count: number;
   partial?: string;
+  /** The incompleteness is temporary (for example throttling); see SyncOutcome.followUp. */
+  transient?: { retryAfterMs: number | null };
+  /** Shown with a complete result, e.g. that Azure published no signal at all (CB-14). */
+  note?: string;
+}
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+/** One metric query window: complete UTC buckets only (CB-10). */
+interface MetricWindow {
+  interval: "P1D" | "PT1H";
+  sizeMs: number;
+  from: string;
+  to: string;
+  fromMs: number;
+  toMs: number;
+}
+
+/**
+ * The daily window (the last `days` complete UTC days) and the hourly window (the last 48
+ * complete UTC hours). Both start and end on a bucket boundary, so the bucket still in
+ * progress is never requested (CB-10).
+ */
+export function metricWindows(now: Date, days: number): MetricWindow[] {
+  const hourEnd = Math.floor(now.getTime() / HOUR_MS) * HOUR_MS;
+  const dayEnd = Math.floor(now.getTime() / DAY_MS) * DAY_MS;
+  const w = (interval: MetricWindow["interval"], sizeMs: number, toMs: number, n: number) => {
+    const fromMs = toMs - n * sizeMs;
+    return {
+      interval,
+      sizeMs,
+      fromMs,
+      toMs,
+      from: new Date(fromMs).toISOString(),
+      to: new Date(toMs).toISOString(),
+    };
+  };
+  return [w("P1D", DAY_MS, dayEnd, days), w("PT1H", HOUR_MS, hourEnd, 48)];
+}
+
+interface MetricOutcome {
+  resource: Resource;
+  status: "collected" | "no_data" | "rejected" | "partial" | "deferred" | "failed";
+  points: number;
+  failure: unknown;
+  metricErrors: { metric: string; code: MetricErrorCode }[];
+  /** Metrics for which Azure returned points but none could be used (CX-C1-03). */
+  rejectedMetrics: string[];
+}
+
+/** Plain words for each metric error code (CB-70); the codes themselves are allowlisted. */
+const METRIC_ERROR_TEXT: Record<MetricErrorCode, string> = {
+  ProviderError: "Azure reported an error",
+  NotReturned: "not returned",
+  InvalidRequest: "rejected as not valid",
+  IntervalAdjusted: "returned in another time grain",
+};
+
+/** A short, safe class of a failed read for messages and job events (CB-11, CB-70). */
+function errorClass(e: unknown): string {
+  if (e instanceof ProviderReadError) {
+    if (e.transient) return "temporary error or throttling";
+    if (e.capabilityStatus === "missing_permission") return "missing permission";
+    if (e.capabilityStatus === "unsupported") return "not available";
+    if (e.invalidRequest) return "request rejected as not valid";
+    return "provider error";
+  }
+  if (e instanceof IncompleteResultError) return "incomplete response";
+  if (e instanceof Error && e.name === "AzureAuthError") return "authentication failed";
+  return "unexpected error";
+}
+
+/**
+ * The failure to report for several failed reads: the temporary one with the longest wait
+ * Azure asked for, so a follow-up never runs before any of those waits (CX-C1-05).
+ */
+function longestWait(failed: readonly { failure: unknown }[]): ProviderReadError {
+  const errors = failed
+    .map((o) => o.failure)
+    .filter((e): e is ProviderReadError => e instanceof ProviderReadError);
+  const transient = errors.filter((e) => e.transient);
+  const pool = transient.length ? transient : errors;
+  if (pool.length === 0) throw failed[0]?.failure;
+  return pool.reduce((a, b) => ((b.retryAfterMs ?? -1) > (a.retryAfterMs ?? -1) ? b : a));
+}
+
+/** At most three names, then a count of the rest. */
+function nameList(names: string[]): string {
+  return names.length <= 3
+    ? names.join(", ")
+    : `${names.slice(0, 3).join(", ")} and ${names.length - 3} more`;
 }
 const SERVICE_HEALTH_LABEL: Record<ServiceHealthType, string> = {
   ServiceIssue: "Service issue",
@@ -180,12 +268,84 @@ export function fenceErrorFromDb(error: { code?: string } | null | undefined) {
  * state can never be saved without its event (N-02). The engine only supplies the note of a
  * transition through `status_note`.
  */
-function withStatusNotes<T extends { id?: string; status_note?: string | null }>(
-  upserts: T[],
-  transitions: [string, string | null | undefined][],
-) {
-  const notes = new Map(transitions.map(([id, note]) => [id, note ?? null]));
-  for (const u of upserts) if (u.id && notes.has(u.id)) u.status_note = notes.get(u.id)!;
+/**
+ * Longest Microsoft id stored as a record's identity (the `provider_identity` checks of the V1
+ * migrations, in characters). A longer id is not stored: it is counted and named in the stage's
+ * result, and the rest of the stage is saved (CX-V1T3-01).
+ */
+const MAX_DEFENDER_IDENTITY = 1000;
+const MAX_ADVISOR_IDENTITY = 2000;
+const tooLong = (identity: string, max: number) => [...identity].length > max;
+const tooLongNote = (count: number, what: string, max: number) =>
+  `${count} ${what} not stored: the Microsoft identifier is longer than ${max.toLocaleString("en-US")} characters`;
+
+/**
+ * Record key of a new Defender finding: `defender:<lower-cased assessment id>` when shorter
+ * than 300 UTF-16 code units, otherwise a SHA-256 of the id. A prefix is never used, so two
+ * distinct long ids cannot share a key (CX-V1-05). Keys stored before that fix were cut with
+ * `slice(0, 300)`, to exactly 300 UTF-16 code units; a new plain key is always shorter in the
+ * same unit, so it can never equal one of them, whatever characters the id contains
+ * (CX-V1T-02, CX-V1T2-01).
+ */
+function defenderKey(externalId: string) {
+  const lower = externalId.toLowerCase();
+  const key = `defender:${lower}`;
+  return key.length < 300
+    ? key
+    : `defender:sha256:${createHash("sha256").update(lower, "utf8").digest("hex")}`;
+}
+
+/**
+ * The identity a Defender finding is matched by: its full assessment id, lower-cased. Rows
+ * stored before CX-V1-05 may carry a truncated key, so the key is not used for matching.
+ */
+function defenderIdentity(f: { external_id: string | null; dedupe_key: string }) {
+  return f.external_id ? f.external_id.toLowerCase() : f.dedupe_key;
+}
+
+/** A stored row without its generated columns, ready to be written back. */
+function writable<T extends { is_current?: unknown }>(row: T): Omit<T, "is_current"> {
+  const { is_current: _generated, ...rest } = row;
+  return rest;
+}
+
+/** A stored recommendation with its Advisor savings read as exact text (`numeric::text`). */
+type StoredRecommendation = Tables<"recommendations"> & {
+  savings_text: string | null;
+  annual_savings_text: string | null;
+};
+const STORED_RECOMMENDATION =
+  "*, savings_text:advisor_savings_amount::text, annual_savings_text:advisor_annual_savings_amount::text";
+
+/**
+ * A stored recommendation ready to be written back. The Advisor savings keep their exact stored
+ * text: read as a JSON number they could lose digits on the way back (CX-V1-01, CBD-28a).
+ */
+function writableRecommendation(x: StoredRecommendation) {
+  const { savings_text, annual_savings_text, ...row } = writable(x);
+  return {
+    ...row,
+    advisor_savings_amount: savings_text as unknown as number | null,
+    advisor_annual_savings_amount: annual_savings_text as unknown as number | null,
+  };
+}
+function writableScore(row: Tables<"secure_scores">): TablesInsert<"secure_scores"> {
+  return { ...row };
+}
+
+function asRecord(evidence: unknown): Record<string, unknown> {
+  return evidence && typeof evidence === "object" && !Array.isArray(evidence)
+    ? (evidence as Record<string, unknown>)
+    : {};
+}
+function deletedAt(evidence: unknown): string | null {
+  const v = asRecord(evidence).resourceDeletedAt;
+  return typeof v === "string" ? v : null;
+}
+/** Positive provider evidence clears the not-returned and resource-deleted markers. */
+function withoutMarkers(evidence: unknown): unknown {
+  const { resourceDeletedAt: _deleted, ...rest } = asRecord(withoutNotReturned(evidence));
+  return rest;
 }
 
 function chunk<T>(items: readonly T[], size: number): T[][] {
@@ -234,10 +394,19 @@ class SyncRun {
   private subscriptions: Tables<"cloud_subscriptions">[] = [];
   /** Active resources of this connection after inventory (domain model). */
   private resources: Resource[] = [];
+  /**
+   * Stored, undeleted resources of the read subscriptions that Azure did not return in this
+   * run's inventory (complete or not), with `missingSince` set. Not current evidence: never
+   * evaluated, but visible to rules that look up related resources (CX-R1-01).
+   */
+  private notReturned: Resource[] = [];
   private relationships: Relationship[] = [];
   private inventoryComplete = false;
+  /** Why the run did not read every selected subscription (C1-14); null when it did. */
+  private scopeNote: string | null = null;
   private healthByResource = new Map<string, HealthSignal>();
-  private evaluations: Evaluation[] = [];
+  /** Capabilities that failed or are incomplete for a temporary reason (CB-12). */
+  private readonly transient = new Map<Capability, number | null>();
 
   constructor(
     private readonly job: JobRow,
@@ -274,7 +443,20 @@ class SyncRun {
       if (isFenceError(e)) throw e;
       return this.fail(describe(e));
     }
-    const caps = KIND_CAPABILITIES[this.job.kind] ?? [];
+    // Checked before any Azure request, so a superseded follow-up costs none.
+    if (await this.supersededFollowUp()) {
+      await this.log(
+        "info",
+        "Nothing to retry: a later synchronization already read these capabilities",
+        { console: "retry superseded by a later read; nothing to do" },
+      );
+      return {
+        status: "succeeded",
+        capabilityResults: {},
+        stats: { api_requests: this.provider.requestCount },
+        errorSummary: "Nothing to retry: a later synchronization already refreshed this data",
+      };
+    }
 
     // Credentials and subscription discovery gate everything else.
     await this.progress(5, "subscriptions");
@@ -284,18 +466,21 @@ class SyncRun {
       if (isFenceError(e)) throw e;
       this.assertLease();
       const message = describe(e);
-      await this.log("error", `Could not list subscriptions: ${message}`);
+      await this.log("error", `Could not list subscriptions: ${message}`, {
+        console: `subscriptions: failed (${errorClass(e)})`,
+      });
       await this.finishConnection("error", message);
       return this.fail(message);
     }
     if (this.job.kind === "validate") return this.complete();
 
+    const caps = KIND_CAPABILITIES[this.job.kind] ?? [];
     const stages: [Capability, number, () => Promise<number | void | StageResult>][] = [
       ["inventory", 15, () => this.syncInventory()],
       ["resource_health", 35, () => this.syncHealth()],
       ["service_health", 40, () => this.syncServiceHealth()],
-      ["security", 45, () => this.syncSecurity()],
-      ["defender", 50, () => this.syncDefender()],
+      ["defender", 45, () => this.syncDefender()],
+      ["secure_score", 50, () => this.syncSecureScore()],
       ["costs", 55, () => this.syncCosts()],
       ["metrics", 70, () => this.syncMetrics()],
       ["activity", 82, () => this.syncActivity()],
@@ -308,7 +493,7 @@ class SyncRun {
       if (!this.provider.capabilities.includes(cap)) {
         this.capabilities[cap] = {
           status: "unsupported",
-          message: "This provider does not offer this capability.",
+          message: PROVIDER_UNSUPPORTED_MESSAGE,
           checkedAt: this.now.toISOString(),
         };
         continue;
@@ -322,9 +507,11 @@ class SyncRun {
     }
     if (caps.includes("costs")) {
       await this.progress(94, "budgets");
-      await this.evaluateBudgetsAndAnomalies().catch((e) => {
+      await this.evaluateBudgets().catch((e) => {
         if (isFenceError(e)) throw e;
-        return this.log("warn", `Budget evaluation failed: ${describe(e)}`);
+        return this.log("warn", `Budget evaluation failed: ${describe(e)}`, {
+          console: `budgets: evaluation failed (${errorClass(e)})`,
+        });
       });
     }
     if (caps.includes("inventory") && this.results.inventory?.status === "failed") {
@@ -333,59 +520,137 @@ class SyncRun {
     return this.complete();
   }
 
+  /**
+   * Whether this automatic retry (CB-12) has nothing left to do. The database decides, with the
+   * same rule that settles retry obligations: every capability the retry was queued for got a
+   * definitive result from a later job that has finalized. A connection check, a cancelled job,
+   * a job still running or a later temporary failure never counts (CX-C1-R2-04, CX-C1-R3-01).
+   * If the question cannot be answered, the retry runs.
+   */
+  private async supersededFollowUp(): Promise<boolean> {
+    if (this.job.trigger !== "retry" || !this.job.follow_up_of) return false;
+    const { data, error } = await this.db.rpc("sync_retry_superseded", { p_job_id: this.job.id });
+    if (error) {
+      await this.log("warn", "Could not check whether this retry is still needed; running it", {
+        console: "retry: supersession check failed; running it",
+      });
+      return false;
+    }
+    return data === true;
+  }
+
   private async stage(cap: Capability, fn: () => Promise<number | void | StageResult>) {
     const checkedAt = this.now.toISOString();
     const previous = (this.connection.capabilities ?? {}) as Partial<
       Record<Capability, CapabilityStatus>
     >;
     const lastCompleteAt = previous[cap]?.lastCompleteAt;
+    // Azure asked to wait before this capability is read again (Retry-After). No job reads it
+    // earlier, a manual one included; its last result and data are kept, and a follow-up is
+    // planned for the end of the wait (CX-C1-05). Real time: the wait is wall-clock time.
+    const waitUntil = previous[cap]?.waitUntil;
+    const waitMs = waitUntil ? Date.parse(waitUntil) - Date.now() : 0;
+    if (waitMs > 0) {
+      const wait = `Not read in this run: Azure asked CloudLedger to wait until ${waitUntil}`;
+      // CX-R1-05: a wait does not hide that this run did not read every selected subscription.
+      // The capability is then recorded as partial with both reasons; its last complete time
+      // and the wait are kept.
+      const message = this.scopeNote ? `${wait}; ${this.scopeNote}` : wait;
+      this.transient.set(cap, waitMs);
+      this.results[cap] = { status: "skipped", message };
+      if (this.scopeNote)
+        this.capabilities[cap] = { ...previous[cap]!, status: "partial", message };
+      await this.log("info", `${cap}: ${message}`, {
+        console: `${cap}: skipped, provider wait until ${new Date(Date.now() + waitMs).toISOString()}`,
+      });
+      return;
+    }
+    // The wait Azure asked for after a temporary failure in this run, as an absolute time.
+    const waitFrom = (retryAfterMs: number | null) =>
+      retryAfterMs !== null ? { waitUntil: new Date(Date.now() + retryAfterMs).toISOString() } : {};
     try {
       const out = await fn();
       const result: StageResult | null =
         typeof out === "number" ? { count: out } : out ? out : null;
-      if (result?.partial) {
-        this.results[cap] = { status: "partial", count: result.count, message: result.partial };
+      // C1-14: a run that did not read every selected subscription is never complete.
+      const partial =
+        [this.scopeNote, result?.partial].filter((p): p is string => !!p).join("; ") || null;
+      if (partial) {
+        if (result?.transient) this.transient.set(cap, result.transient.retryAfterMs);
+        this.results[cap] = { status: "partial", count: result?.count ?? 0, message: partial };
         this.capabilities[cap] = {
           status: "partial",
-          message: result.partial,
+          message: partial,
           checkedAt,
           ...(lastCompleteAt ? { lastCompleteAt } : {}),
+          ...(result?.transient ? waitFrom(result.transient.retryAfterMs) : {}),
         };
-        await this.log("warn", `${cap}: ${result.partial}`);
+        await this.log("warn", `${cap}: ${partial}`, {
+          console: `${cap}: partial${result?.transient ? " (temporary)" : ""}`,
+        });
         return;
       }
-      this.results[cap] = { status: "succeeded", ...(result ? { count: result.count } : {}) };
-      this.capabilities[cap] = { status: "available", checkedAt, lastCompleteAt: checkedAt };
+      this.results[cap] = {
+        status: "succeeded",
+        ...(result ? { count: result.count } : {}),
+        ...(result?.note ? { message: result.note } : {}),
+      };
+      this.capabilities[cap] = {
+        status: "available",
+        checkedAt,
+        lastCompleteAt: checkedAt,
+        ...(result?.note ? { message: result.note } : {}),
+      };
     } catch (e) {
       if (isFenceError(e)) throw e;
       this.assertLease();
       const message = describe(e);
       const status = e instanceof ProviderReadError ? e.capabilityStatus : "error";
+      const transient = e instanceof ProviderReadError && e.transient;
+      if (transient) this.transient.set(cap, e.retryAfterMs);
       this.results[cap] = { status: "failed", message };
       this.capabilities[cap] = {
         status,
         message,
         checkedAt,
         ...(lastCompleteAt ? { lastCompleteAt } : {}),
+        ...(transient ? waitFrom(e.retryAfterMs) : {}),
       };
-      await this.log(status === "error" ? "error" : "warn", `${cap}: ${message}`);
+      await this.log(status === "error" ? "error" : "warn", `${cap}: ${message}`, {
+        console: `${cap}: ${status} (${errorClass(e)})`,
+      });
     }
   }
 
   private async complete(): Promise<SyncOutcome> {
     this.assertLease();
     const failed = Object.values(this.results).filter((r) => r.status === "failed");
-    const incomplete = Object.entries(this.results).filter(([, r]) => r.status === "partial");
-    const inventoryFailed = this.results.inventory?.status === "failed";
+    const incomplete = Object.entries(this.results).filter(
+      ([, r]) => r.status === "partial" || r.status === "skipped",
+    );
+    const attempted = Object.values(this.results);
+    // S-2 (CBD-29): a run in which every capability it attempted failed is a failed run, whatever
+    // its kind; before, only a failed inventory could fail a run, so a costs-only retry whose
+    // one capability failed was "partial" and counted as a successful synchronization.
     const status: SyncOutcome["status"] =
       failed.length === 0 && incomplete.length === 0
         ? "succeeded"
-        : inventoryFailed && failed.length === Object.keys(this.results).length
+        : failed.length === attempted.length
           ? "failed"
           : "partial";
+    // The last successful synchronization is the last run that read something: a run with no
+    // capability stages (validation) or with at least one succeeded or partial capability. A run
+    // whose capabilities all failed or were skipped for a provider wait read nothing.
+    const readSomething =
+      attempted.length === 0 ||
+      attempted.some((r) => r.status === "succeeded" || r.status === "partial");
     this.stats.api_requests = this.provider.requestCount;
-    const connStatus =
-      status === "succeeded" ? "active" : status === "partial" ? "degraded" : "error";
+    // S-3 (CBD-29): the connection reflects the persisted state of all its capabilities, not only
+    // the capabilities this job read (a narrow retry must not hide an earlier incomplete read).
+    const connection = capabilitySummary({
+      ...((this.connection.capabilities ?? {}) as Partial<Record<Capability, CapabilityStatus>>),
+      ...this.capabilities,
+    });
     const parts: string[] = [];
     if (failed.length > 0)
       parts.push(
@@ -403,7 +668,11 @@ class SyncRun {
           .join(", ")}`,
       );
     const message = parts.length === 0 ? null : parts.join("; ");
-    await this.finishConnection(connStatus, message, status !== "failed");
+    await this.finishConnection(
+      connection.status,
+      connection.message,
+      status !== "failed" && readSomething,
+    );
     if (status === "failed")
       await this.notify(
         "sync_failed",
@@ -414,8 +683,22 @@ class SyncRun {
         "connections.view",
         "/connections",
       );
-    await this.log("info", `Sync finished: ${status}`);
-    return { status, capabilityResults: this.results, stats: this.stats, errorSummary: message };
+    await this.log("info", `Sync finished: ${status}`, { console: `finished: ${status}` });
+    const waits = [...this.transient.values()].filter((v): v is number => v !== null);
+    return {
+      status,
+      capabilityResults: this.results,
+      stats: this.stats,
+      errorSummary: message,
+      ...(this.transient.size > 0
+        ? {
+            followUp: {
+              capabilities: [...this.transient.keys()],
+              retryAfterMs: waits.length ? Math.max(...waits) : null,
+            },
+          }
+        : {}),
+    };
   }
 
   private async fail(message: string): Promise<SyncOutcome> {
@@ -504,7 +787,33 @@ class SyncRun {
         !/^disabled$/i.test(s.state ?? ""),
     );
     this.stats.subscriptions = this.subscriptions.length;
-    this.capabilities.inventory ??= { status: "unknown" };
+    // C1-14: a selected subscription that is not read in this run (Disabled in Azure, or no
+    // longer returned by discovery: access removed, moved or deleted) makes every capability of
+    // the run partial. Nothing of it is requested, deleted, resolved or retired.
+    const selected = all.filter((s) => s.is_selected);
+    const excluded = selected.filter((s) => !this.subscriptions.includes(s));
+    this.stats.subscriptions_not_read = excluded.length;
+    if (selected.length === 0)
+      this.scopeNote = "No subscription is selected for this connection, so nothing was read";
+    else if (excluded.length > 0) {
+      const why = (s: Tables<"cloud_subscriptions">) =>
+        !seen.has(s.external_id.toLowerCase())
+          ? `"${s.display_name}" was not returned by Azure's subscription list (for example access removed, moved or deleted)`
+          : `"${s.display_name}" is Disabled in Azure`;
+      this.scopeNote =
+        `${excluded.length} of ${selected.length} selected subscriptions not read: ` +
+        `${excluded.slice(0, 5).map(why).join("; ")}${excluded.length > 5 ? "; …" : ""}. ` +
+        "Stored data is kept unchanged";
+    }
+    // Only a connection whose inventory was never recorded starts as "unknown". A run that does
+    // not read inventory keeps the last inventory record: it carries the time of the latest
+    // inventory read, which decides what stored evidence is current (CX-R2-02), and the
+    // inventory's last complete time (freshness).
+    if (
+      !(this.connection.capabilities as Partial<Record<Capability, CapabilityStatus>> | null)
+        ?.inventory
+    )
+      this.capabilities.inventory ??= { status: "unknown" };
     await this.db
       .from("cloud_connections")
       .update({ last_validated_at: this.now.toISOString() })
@@ -514,6 +823,7 @@ class SyncRun {
       await this.log(
         "warn",
         "The service principal can sign in but has no access to any subscription. Assign the Reader role.",
+        { console: "subscriptions: none visible to the service principal" },
       );
   }
 
@@ -521,19 +831,77 @@ class SyncRun {
     return new Map(this.subscriptions.map((s) => [s.external_id.toLowerCase(), s]));
   }
 
+  /**
+   * Which of these resources Azure Resource Manager confirmed deleted (`deleted_at` is only set
+   * from ARM evidence, see confirmDeletions). Affirmative evidence for closing their findings and
+   * recommendations (F-12).
+   */
+  private async confirmedDeletedIds(ids: readonly (string | null)[]): Promise<Set<string>> {
+    const wanted = [...new Set(ids.filter((id): id is string => id != null))];
+    const out = new Set<string>();
+    for (const part of chunk(wanted, 200))
+      for (const row of must(
+        await this.db
+          .from("resources")
+          .select("id")
+          .eq("organization_id", this.job.organization_id)
+          .not("deleted_at", "is", null)
+          .in("id", part),
+        "Loading deleted resources failed",
+      ))
+        out.add(row.id);
+    return out;
+  }
+
   private async loadStoredResources() {
-    const rows = await this.selectAll<Tables<"resources">>((from, to) =>
-      this.db
-        .from("resources")
-        .select("*")
-        .eq("organization_id", this.job.organization_id)
-        .eq("connection_id", this.connection.id)
-        .is("deleted_at", null)
-        .order("id")
-        .range(from, to),
-    );
-    this.resources = rows.map((r) => m.toResource(r));
+    // C1-14: only resources of subscriptions read in this run. Those of a subscription that is
+    // not read (Disabled, no longer visible) are neither requested from Azure nor re-evaluated.
+    const inScope = this.subscriptions.map((s) => s.id);
+    const rows = inScope.length
+      ? await this.selectAll<Tables<"resources">>((from, to) =>
+          this.db
+            .from("resources")
+            .select("*")
+            .eq("organization_id", this.job.organization_id)
+            .eq("connection_id", this.connection.id)
+            .in("subscription_id", inScope)
+            .is("deleted_at", null)
+            .order("id")
+            .range(from, to),
+        )
+      : [];
+    // CX-R2-02: stored documents are history. One is current evidence only if the connection's
+    // most recent inventory read returned it (`last_seen_at` is stamped with that read's time,
+    // complete or not). One that read did not return, because it was incomplete, failed or
+    // Azure omitted it, is treated as not returned since that read: never evaluated, its
+    // evidence not requested. Nothing stored changes, and nothing is deleted, resolved or passed.
+    const previous = (this.connection.capabilities ?? {}) as Partial<
+      Record<Capability, CapabilityStatus>
+    >;
+    const inventory = this.capabilities.inventory ?? previous.inventory;
+    const lastRead =
+      inventory?.source === "connection_check" || !inventory?.checkedAt
+        ? null
+        : Date.parse(inventory.checkedAt);
+    this.resources = rows.map((r) => {
+      const x = m.toResource(r);
+      const seen = Date.parse(x.lastSeenAt);
+      if (x.missingSince || lastRead === null || Number.isNaN(lastRead)) return x;
+      if (Number.isNaN(seen) || seen < lastRead)
+        return { ...x, missingSince: new Date(lastRead).toISOString() };
+      return x;
+    });
     await this.loadRelationships();
+  }
+
+  /**
+   * Resources that are current evidence in this run (CX-R2-02, CX-R3-02): returned by the
+   * latest inventory read. One kept but not returned (`missingSince`) is history: no rule
+   * evaluates it, no evidence is requested for it, and nothing is resolved from its absence.
+   * Security and recommendations decide this here, the same way.
+   */
+  private currentResources(): Resource[] {
+    return this.resources.filter((r) => !r.missingSince);
   }
 
   private async loadRelationships() {
@@ -788,6 +1156,20 @@ class SyncRun {
     await this.commitInventory(upserts, changes, gone, firstMissing, nowIso);
     this.stats.changes = changes.length;
 
+    // CX-R1-01: what Azure did not return is kept, and security rules must know it was not
+    // returned, whether or not the inventory was complete.
+    const read = new Set(this.subscriptions.map((s) => s.id));
+    const goneIds = new Set(gone.map((r) => r.id));
+    this.notReturned = existingRows
+      .filter(
+        (r) =>
+          !r.deleted_at &&
+          !goneIds.has(r.id) &&
+          read.has(r.subscription_id) &&
+          !seenKeys.has(r.external_id_key ?? r.external_id.toLowerCase()),
+      )
+      .map((r) => m.toResource({ ...r, missing_since: r.missing_since ?? nowIso }));
+
     this.resources = upserts.map((r) =>
       m.toResource({
         ...r,
@@ -847,8 +1229,10 @@ class SyncRun {
    * - resource group answered "not found" → every resource in it is deleted;
    * - a top-level resource ARM no longer lists in its group → deleted;
    * - a child resource whose top-level parent is no longer listed → deleted;
-   * - a child resource whose parent is still listed → deleted when absent from two
-   *   consecutive complete snapshots (ARM listings need not include child resources).
+   * - a child resource whose parent is still listed, and a subscription-level resource → kept
+   *   with `missing_since` ("not returned since"), never deleted: ARM listings need not include
+   *   child resources, and Resource Graph's absence is not evidence (F-12, CX-VREM2-01). Repeated
+   *   absence is not evidence either.
    */
   private async confirmDeletions(missing: Tables<"resources">[]) {
     const gone: Tables<"resources">[] = [];
@@ -865,8 +1249,8 @@ class SyncRun {
       const first = rows[0]!;
       const sub = externalBySub.get(first.subscription_id);
       if (!sub || !first.resource_group) {
-        // Subscription-level resources: two consecutive complete observations.
-        for (const r of rows) (r.missing_since ? gone : pending).push(r);
+        // Subscription-level resources: no ARM listing confirms their absence (F-12).
+        pending.push(...rows);
         continue;
       }
       let listed: Set<string> | null;
@@ -883,7 +1267,7 @@ class SyncRun {
         if (listed === null) gone.push(r);
         else if (listed.has(key)) pending.push(r);
         else if (key === top || !listed.has(top)) gone.push(r);
-        else (r.missing_since ? gone : pending).push(r);
+        else pending.push(r);
       }
     }
     return { gone, pending, uncertain };
@@ -985,9 +1369,10 @@ class SyncRun {
             ? "unhealthy"
             : "unknown";
 
-    // Only an actual signal refreshes a resource's health and its check time. Resources
-    // without a signal keep their last state and timestamp (so their age stays visible), and
-    // types the source does not cover are "unknown" (F-12 addendum).
+    // Only an actual signal refreshes a resource's health and its check time, for every resource
+    // type (OD-C03-13). Resources without a signal keep their last Microsoft state and timestamp
+    // (so their age stays visible); one Microsoft never returned a status for is "unknown"
+    // (F-12 addendum).
     const byState = new Map<HealthState, string[]>();
     const notCovered: string[] = [];
     const newlyUnhealthy: Resource[] = [];
@@ -996,7 +1381,7 @@ class SyncRun {
     for (const r of this.resources) {
       const sig = this.healthByResource.get(this.provider.resourceKey(r.externalId));
       if (!sig) {
-        if (!reportsHealth(r.providerType)) {
+        if (!hasHealthData(r)) {
           if (r.healthState !== "unknown") notCovered.push(r.id);
           r.healthState = "unknown";
         } else expectedWithoutSignal++;
@@ -1109,8 +1494,14 @@ class SyncRun {
       partial: graph.reason
         ? `${partialText("The Resource Health result", graph.reason)}; resources without a signal keep their last known state`
         : expectedWithoutSignal > 0
-          ? `Resource Health reported no status for ${expectedWithoutSignal} resource(s) it covers; they keep their last known state`
+          ? `Resource Health returned no status for ${expectedWithoutSignal} resource(s) it reported on earlier; they keep their last known state`
           : undefined,
+      // CB-14: access worked, but an empty answer is not "healthy".
+      ...(this.healthByResource.size === 0 && !graph.reason
+        ? {
+            note: "Access works, but Azure published no Resource Health status for these resources; their health is shown as unknown, not as healthy",
+          }
+        : {}),
     };
   }
 
@@ -1158,7 +1549,11 @@ class SyncRun {
         impacted_service: sig.services.join(", ").slice(0, 300) || null,
         impacted_region: sig.regions.join(", ").slice(0, 300) || null,
         started_at: sig.startedAt,
-        resolved_at: open ? null : (sig.mitigatedAt ?? sig.lastUpdatedAt ?? nowIso),
+        // Neither an update nor our read is a provider mitigation timestamp.
+        resolved_at:
+          !open && sig.mitigatedAt && Date.parse(sig.mitigatedAt) <= this.now.getTime()
+            ? sig.mitigatedAt
+            : null,
         last_observed_at: nowIso,
       });
     }
@@ -1179,7 +1574,14 @@ class SyncRun {
             .eq("organization_id", this.job.organization_id)
             .eq("client_id", this.job.client_id)
             .eq("source", "service_health")
+            // CX-R1-03: only events of subscriptions read in this run; those of a subscription
+            // not read, or of another connection of the client, are not closed by absence.
+            .in(
+              "subscription_id",
+              this.subscriptions.map((s) => s.id),
+            )
             .is("resolved_at", null)
+            .neq("health_state", "available")
             .order("id")
             .range(from, to),
         "Loading Service Health events",
@@ -1190,7 +1592,7 @@ class SyncRun {
         must(
           await this.db
             .from("health_events")
-            .update({ resolved_at: nowIso, health_state: "available" })
+            .update({ health_state: "available" })
             .eq("organization_id", this.job.organization_id)
             .eq("client_id", this.job.client_id)
             .in("id", part),
@@ -1206,156 +1608,26 @@ class SyncRun {
         : withoutStart > 0
           ? `${withoutStart} Service Health event(s) had no readable start time and were not recorded`
           : undefined,
+      ...(events.length === 0 && !graph.reason
+        ? {
+            note: "Azure Resource Graph reported no active Service Health event for these subscriptions (emerging issues are not listed there)",
+          }
+        : {}),
     };
   }
 
   // ---------------------------------------------------------------------------------------
-  // Security posture (CloudLedger rules + Defender for Cloud)
+  // Microsoft Defender for Cloud and Secure Score (OD-C03-02, OD-C03-03, OD-C03-18)
   // ---------------------------------------------------------------------------------------
 
-  private async syncSecurity(): Promise<number | StageResult> {
-    const nowIso = this.now.toISOString();
-    let opened = 0;
-
-    // Evidence Resource Graph does not return (SQL firewall rules and auditing, App Service
-    // configuration, diagnostic settings, VM backup items) is read first; a failed read makes
-    // the affected checks unknown and the stage partial (F-15).
-    const evidence = await this.provider.collectSecurityEvidence(
-      this.resources,
-      this.subscriptions.map((s) => s.external_id),
-      { check: () => this.assertLease() },
-    );
-    this.stats.security_evidence_reads = evidence.reads;
-
-    // CloudLedger configuration rules need a complete inventory to resolve anything.
-    this.evaluations = evaluateResources(evidence.resources, this.relationships);
-    // The evaluation instant matches the last observation stamped on each failing finding
-    // below, which lets an acceptance be credited to this snapshot only (F-102).
-    Object.assign(this.stats, postureStats(this.evaluations, nowIso));
-    if (this.inventoryComplete || this.results.inventory === undefined) {
-      const existing = await this.selectAll<Tables<"security_findings">>(
-        (from, to) =>
-          this.db
-            .from("security_findings")
-            .select("*")
-            .eq("organization_id", this.job.organization_id)
-            .eq("client_id", this.job.client_id)
-            .eq("source", "cloudledger")
-            .order("id")
-            .range(from, to),
-        "Loading findings",
-      );
-      const byKey = new Map(existing.map((f) => [f.dedupe_key, f]));
-      const actions = reconcileFindings(
-        this.evaluations,
-        new Map(existing.map((f) => [f.dedupe_key, { id: f.id, status: f.status as never }])),
-        this.connection.external_tenant_id,
-      );
-      const byId = new Map(existing.map((f) => [f.id, f]));
-      const upserts: TablesInsert<"security_findings">[] = [];
-      const history: TablesInsert<"security_finding_history">[] = [];
-      const newSevere: { id: string; title: string; resource: string | null }[] = [];
-      for (const a of actions) {
-        if (a.kind === "create") {
-          const id = randomUUID();
-          const d = a.draft;
-          upserts.push({
-            id,
-            ...this.scope,
-            subscription_id: d.subscriptionId,
-            resource_id: d.resourceId,
-            rule_id: d.ruleId,
-            source: "cloudledger",
-            dedupe_key: d.dedupeKey,
-            title: d.title,
-            severity: d.severity,
-            description: d.description,
-            evidence: d.evidence as JsonValue,
-            risk: d.risk,
-            remediation: d.remediation,
-            portal_url: d.portalUrl,
-            status: "open",
-            first_detected_at: nowIso,
-            last_observed_at: nowIso,
-          });
-          history.push({
-            ...this.scope,
-            finding_id: id,
-            event_type: "detected",
-            to_status: "open",
-          });
-          opened++;
-          if (d.severity === "critical" || d.severity === "high")
-            newSevere.push({
-              id,
-              title: d.title,
-              resource: this.resources.find((r) => r.id === d.resourceId)?.name ?? null,
-            });
-        } else {
-          const cur = byId.get(a.id);
-          if (!cur) continue;
-          if (a.kind === "observe")
-            upserts.push({ ...cur, evidence: a.evidence as JsonValue, last_observed_at: nowIso });
-          else if (a.kind === "reopen") {
-            upserts.push({
-              ...cur,
-              evidence: a.evidence as JsonValue,
-              last_observed_at: nowIso,
-              status: "open",
-              resolved_at: null,
-            });
-            history.push({
-              ...this.scope,
-              finding_id: cur.id,
-              event_type: "reopened",
-              from_status: cur.status,
-              to_status: "open",
-            });
-          } else if (a.kind === "resolve") {
-            upserts.push({ ...cur, status: "resolved", resolved_at: nowIso });
-            history.push({
-              ...this.scope,
-              finding_id: cur.id,
-              event_type: "auto_resolved",
-              from_status: cur.status,
-              to_status: "resolved",
-              note: "Configuration now passes the check.",
-            });
-          }
-        }
-      }
-      void byKey;
-      withStatusNotes(
-        upserts,
-        history.map((h) => [h.finding_id, h.note]),
-      );
-      for (const part of chunk(upserts, 200))
-        must(
-          await this.db
-            .from("security_findings")
-            .upsert(part, { onConflict: "id", defaultToNull: false }),
-          "Saving findings failed",
-        );
-      for (const f of newSevere.slice(0, 20))
-        await this.notify(
-          "security_finding",
-          "high",
-          f.title,
-          f.resource ? `Detected on ${f.resource}.` : null,
-          `finding:${f.id}`,
-          "security.view",
-          "/security",
-        );
-    }
-
-    // Microsoft Defender for Cloud is its own capability (stage "defender"): its failure is
-    // shown as such and never hidden behind this successful local evaluation (F-188).
-    this.stats.findings_opened = opened;
-    return evidence.notes.length
-      ? { count: this.evaluations.length, partial: evidence.notes.join("; ") }
-      : this.evaluations.length;
-  }
-
+  /**
+   * Defender for Cloud assessments. Microsoft's state is stored in `provider_status`; the
+   * customer's workflow (status, assignee, notes, history of decisions) is never changed by
+   * synchronization. Unhealthy and Healthy observations match every non-archived record with
+   * the same identity, whether current or marked not returned; positive evidence clears the
+   * not-returned and resource-deleted markers. Absence from a complete read marks a record
+   * "not returned since"; an incomplete or failed read infers nothing (I-7).
+   */
   private async syncDefender(): Promise<number | StageResult> {
     if (this.subscriptions.length === 0) return 0;
     const nowIso = this.now.toISOString();
@@ -1374,32 +1646,51 @@ class SyncRun {
           .eq("organization_id", this.job.organization_id)
           .eq("client_id", this.job.client_id)
           .eq("source", "defender")
+          .is("retired_at", null)
           .order("id")
           .range(from, to),
       "Loading Defender findings",
     );
-    const byKey = new Map(existing.map((f) => [f.dedupe_key, f]));
+    const byIdentity = new Map(existing.map((f) => [defenderIdentity(f), f]));
     const seen = new Set<string>();
-    const upserts: TablesInsert<"security_findings">[] = [];
-    const history: TablesInsert<"security_finding_history">[] = [];
+    const upserts = new Map<string, TablesInsert<"security_findings">>();
+    // History is written by the table trigger with each change (N-02): "detected" on insert,
+    // "provider_state" when Microsoft's state changes or a deletion is confirmed.
+    const put = (row: TablesInsert<"security_findings">) => upserts.set(row.id!, row);
     let opened = 0;
+    let overLong = 0;
     for (const sig of graph.rows) {
-      const key = `defender:${sig.externalId.toLowerCase()}`.slice(0, 300);
-      seen.add(key);
+      const identity = sig.externalId.toLowerCase();
+      // Not stored, so this read is not complete for absence: no record is marked not returned
+      // in this run (I-7, CX-V1T4-01).
+      if (tooLong(identity, MAX_DEFENDER_IDENTITY)) {
+        overLong++;
+        continue;
+      }
+      seen.add(identity);
       const r = sig.resourceId
         ? resourceByKey.get(this.provider.resourceKey(sig.resourceId))
         : undefined;
       const subExt = this.provider.subscriptionOf(sig.externalId);
       const sub = subExt ? subs.get(subExt) : undefined;
       if (!sub) continue;
-      const cur = byKey.get(key);
+      const cur = byIdentity.get(identity);
       const portal =
         sig.portalUrl && /^https:\/\/portal\.azure\.com\//.test(sig.portalUrl)
           ? sig.portalUrl
           : null;
+      const provider = {
+        title: sig.title,
+        severity: sig.severity,
+        description: sig.description,
+        remediation: sig.remediation,
+        portal_url: portal,
+        provider_status: "Unhealthy",
+        last_observed_at: nowIso,
+      } as const;
       if (!cur) {
         const id = randomUUID();
-        upserts.push({
+        put({
           id,
           ...this.scope,
           subscription_id: sub.id,
@@ -1411,61 +1702,75 @@ class SyncRun {
             ),
           source: "defender",
           external_id: sig.externalId,
-          dedupe_key: key,
-          title: sig.title,
-          severity: sig.severity,
-          description: sig.description,
-          remediation: sig.remediation,
-          portal_url: portal,
+          provider_identity: identity,
+          dedupe_key: defenderKey(sig.externalId),
           evidence: { source: "Microsoft Defender for Cloud" },
           status: "open",
           first_detected_at: nowIso,
-          last_observed_at: nowIso,
+          provider_status_at: nowIso,
+          ...provider,
         });
-        history.push({ ...this.scope, finding_id: id, event_type: "detected", to_status: "open" });
+        // The "detected" history event is written by the insert trigger (N-02).
         opened++;
-      } else if (cur.status === "resolved") {
-        upserts.push({ ...cur, status: "open", resolved_at: null, last_observed_at: nowIso });
-        history.push({
-          ...this.scope,
-          finding_id: cur.id,
-          event_type: "reopened",
-          from_status: "resolved",
-          to_status: "open",
-        });
       } else {
-        upserts.push({
-          ...cur,
-          last_observed_at: nowIso,
-          title: sig.title,
-          severity: sig.severity,
+        put({
+          ...writable(cur),
+          ...provider,
+          provider_status_at: cur.provider_status === "Unhealthy" ? cur.provider_status_at : nowIso,
+          evidence: withoutMarkers(cur.evidence) as JsonValue,
         });
       }
     }
-    // Absence resolves a Defender finding only when the Defender result was complete.
-    const queried = new Set(graph.complete ? this.subscriptions.map((s) => s.id) : []);
-    for (const f of existing)
-      if (
-        !seen.has(f.dedupe_key) &&
-        f.subscription_id &&
-        queried.has(f.subscription_id) &&
-        ["open", "acknowledged", "in_progress"].includes(f.status)
-      ) {
-        upserts.push({ ...f, status: "resolved", resolved_at: nowIso });
-        history.push({
-          ...this.scope,
-          finding_id: f.id,
-          event_type: "auto_resolved",
-          from_status: f.status,
-          to_status: "resolved",
-          note: "No longer reported by Defender for Cloud.",
-        });
-      }
-    withStatusNotes(
-      upserts,
-      history.map((h) => [h.finding_id, h.note]),
+    // Records Microsoft did not return as Unhealthy in a read subscription: ask whether it now
+    // reports them Healthy, whether or not they are already marked not returned.
+    const read = new Set(this.subscriptions.map((s) => s.id));
+    const unreturned = existing.filter(
+      (f) =>
+        !seen.has(defenderIdentity(f)) &&
+        f.provider_status !== "Healthy" &&
+        f.subscription_id != null &&
+        read.has(f.subscription_id),
     );
-    for (const part of chunk(upserts, 200))
+    let closedNote: string | undefined;
+    const healthy = new Set<string>();
+    if (unreturned.length > 0) {
+      try {
+        const closed = await this.provider.readClosedSecurityAssessments(
+          this.subscriptions.map((s) => s.external_id),
+        );
+        for (const c of closed.rows) healthy.add(c.externalId.toLowerCase());
+        if (closed.reason)
+          closedNote = `${partialText("The Defender for Cloud healthy-assessment result", closed.reason)}; assessments it did not return keep their state`;
+      } catch (e) {
+        if (isFenceError(e)) throw e;
+        this.assertLease();
+        closedNote = `Defender for Cloud healthy assessments could not be read (${errorClass(e)}); no state was changed from them`;
+      }
+    }
+    const deleted = await this.confirmedDeletedIds(unreturned.map((f) => f.resource_id));
+    let notReturned = 0;
+    for (const f of unreturned) {
+      if (healthy.has(defenderIdentity(f))) {
+        put({
+          ...writable(f),
+          provider_status: "Healthy",
+          provider_status_at: nowIso,
+          evidence: withoutMarkers(f.evidence) as JsonValue,
+        });
+      } else if (f.resource_id != null && deleted.has(f.resource_id)) {
+        if (!deletedAt(f.evidence)) {
+          put({
+            ...writable(f),
+            evidence: { ...asRecord(f.evidence), resourceDeletedAt: nowIso } as JsonValue,
+          });
+        }
+      } else if (graph.complete && overLong === 0 && !notReturnedSince(f.evidence)) {
+        notReturned++;
+        put({ ...writable(f), evidence: withNotReturned(f.evidence, nowIso) as JsonValue });
+      }
+    }
+    this.stats.defender_not_returned = notReturned;
+    for (const part of chunk([...upserts.values()], 200))
       must(
         await this.db
           .from("security_findings")
@@ -1474,17 +1779,169 @@ class SyncRun {
       );
     this.stats.defender_findings = seen.size;
     this.stats.defender_opened = opened;
+    // A new current Defender finding that Microsoft rates High (Defender has no Critical); none
+    // when Microsoft provided no severity (OD-C03-02).
+    const newHigh = [...upserts.values()].filter(
+      (u) => u.first_detected_at === nowIso && u.severity === "high",
+    );
+    for (const f of newHigh.slice(0, 20))
+      await this.notify(
+        "security_finding",
+        "high",
+        f.title!,
+        "Microsoft Defender for Cloud reports this assessment as unhealthy (severity High).",
+        `finding:${f.id}`,
+        "security.view",
+        "/security",
+      );
+    const notes = [
+      graph.reason
+        ? `${partialText("The Defender for Cloud result", graph.reason)}; findings it did not return are kept`
+        : null,
+      closedNote ?? null,
+      overLong
+        ? tooLongNote(overLong, "Defender for Cloud assessment(s) were", MAX_DEFENDER_IDENTITY)
+        : null,
+    ].filter((n): n is string => n !== null);
+    this.stats.defender_identity_too_long = overLong;
+    return { count: seen.size, partial: notes.length ? notes.join("; ") : undefined };
+  }
+
+  /**
+   * Microsoft Secure Score items and their controls (P-19), stored as returned. Controls merge
+   * by identity with their own observation time: a complete read of a subscription replaces its
+   * controls with the returned set; an incomplete read updates what it returned and keeps the
+   * rest as last observed. Nothing is computed, averaged or summed.
+   */
+  private async syncSecureScore(): Promise<number | StageResult> {
+    if (this.subscriptions.length === 0) return 0;
+    const nowIso = this.now.toISOString();
+    const graph = await this.provider.readSecureScores(
+      this.subscriptions.map((s) => s.external_id),
+    );
+    const subs = this.subByExternal();
+    const stored = await this.selectAll<Tables<"secure_scores">>(
+      (from, to) =>
+        this.db
+          .from("secure_scores")
+          .select("*")
+          .eq("organization_id", this.job.organization_id)
+          .eq("client_id", this.job.client_id)
+          .order("id")
+          .range(from, to),
+      "Loading Secure Scores",
+    );
+    const key = (subscriptionId: string, name: string) => `${subscriptionId}|${name.toLowerCase()}`;
+    const storedByKey = new Map(stored.map((s) => [key(s.subscription_id, s.score_name), s]));
+    const storedByExternal = new Map(stored.map((s) => [s.external_id.toLowerCase(), s]));
+    type Row = TablesInsert<"secure_scores">;
+    const rows = new Map<string, Row>();
+    const controlsOf = new Map<string, Map<string, Record<string, unknown>>>();
+    for (const sig of graph.rows) {
+      if (sig.kind !== "score") continue;
+      const sub = subs.get(sig.subscriptionId.toLowerCase());
+      if (!sub) continue;
+      const k = key(sub.id, sig.name);
+      const prev = storedByKey.get(k);
+      rows.set(sig.externalId.toLowerCase(), {
+        ...(prev ? { id: prev.id } : {}),
+        ...this.scope,
+        subscription_id: sub.id,
+        external_id: sig.externalId,
+        score_name: sig.name,
+        display_name: sig.displayName,
+        score_current: sig.current,
+        score_max: sig.max,
+        percentage: sig.percentage,
+        weight: sig.weight,
+        observed_at: nowIso,
+        not_returned_since: null,
+        controls: prev?.controls ?? [],
+        controls_complete: false,
+      });
+    }
+    let unplaced = 0;
+    for (const sig of graph.rows) {
+      if (sig.kind !== "control") continue;
+      const parentKey = sig.scoreExternalId.toLowerCase();
+      let parent = rows.get(parentKey);
+      if (!parent) {
+        const prev = storedByExternal.get(parentKey);
+        if (!prev) {
+          unplaced++;
+          continue;
+        }
+        parent = { ...writableScore(prev) };
+        rows.set(parentKey, parent);
+      }
+      const list = controlsOf.get(parentKey) ?? new Map<string, Record<string, unknown>>();
+      list.set(sig.externalId.toLowerCase(), {
+        externalId: sig.externalId,
+        name: sig.name,
+        displayName: sig.displayName,
+        current: sig.current,
+        max: sig.max,
+        percentage: sig.percentage,
+        weight: sig.weight,
+        healthy: sig.healthy,
+        unhealthy: sig.unhealthy,
+        notApplicable: sig.notApplicable,
+        observedAt: nowIso,
+      });
+      controlsOf.set(parentKey, list);
+    }
+    for (const [parentKey, row] of rows) {
+      const returned = controlsOf.get(parentKey) ?? new Map<string, Record<string, unknown>>();
+      if (graph.complete && row.observed_at === nowIso) {
+        // A complete read: the controls are exactly what Microsoft returned now.
+        row.controls = [...returned.values()] as JsonValue;
+        row.controls_complete = true;
+      } else {
+        const merged = new Map<string, Record<string, unknown>>();
+        for (const c of (Array.isArray(row.controls) ? row.controls : []) as Record<
+          string,
+          unknown
+        >[])
+          merged.set(String(c.externalId ?? "").toLowerCase(), c);
+        for (const [id, c] of returned) merged.set(id, c);
+        row.controls = [...merged.values()] as JsonValue;
+        row.controls_complete = false;
+      }
+    }
+    // A complete read that no longer returns a stored item of a read subscription.
+    if (graph.complete) {
+      const read = new Set(this.subscriptions.map((s) => s.id));
+      for (const s of stored)
+        if (
+          read.has(s.subscription_id) &&
+          !rows.has(s.external_id.toLowerCase()) &&
+          s.not_returned_since == null
+        )
+          rows.set(s.external_id.toLowerCase(), {
+            ...writableScore(s),
+            not_returned_since: nowIso,
+          });
+    }
+    this.stats.secure_score_items = [...rows.values()].filter(
+      (r) => r.observed_at === nowIso,
+    ).length;
+    this.stats.secure_score_unplaced_controls = unplaced;
+    const toWrite = [...rows.values()];
+    for (const part of chunk(toWrite, 200))
+      must(
+        await this.db.from("secure_scores").upsert(part, {
+          onConflict: "client_id,subscription_id,score_name",
+          defaultToNull: false,
+        }),
+        "Saving Secure Scores failed",
+      );
     return {
-      count: seen.size,
+      count: this.stats.secure_score_items,
       partial: graph.reason
-        ? `${partialText("The Defender for Cloud result", graph.reason)}; no finding was resolved`
+        ? `${partialText("The Secure Score result", graph.reason)}; stored scores and controls it did not return are kept as last observed`
         : undefined,
     };
   }
-
-  // ---------------------------------------------------------------------------------------
-  // Costs
-  // ---------------------------------------------------------------------------------------
 
   /**
    * The cost window of one subscription (F-504). A subscription whose complete history does
@@ -1513,7 +1970,8 @@ class SyncRun {
     return { from, historyFrom: history < from ? history : from, backfill: false };
   }
 
-  private async syncCosts(): Promise<StageResult> {
+  private async syncCosts(): Promise<number | StageResult> {
+    if (this.subscriptions.length === 0) return 0;
     const to = this.today;
     const resourceByKey = new Map<string, { id: string; region: string | null }>();
     const clientResources = await this.selectAll<
@@ -1542,7 +2000,9 @@ class SyncRun {
       } catch (e) {
         if (isFenceError(e)) throw e;
         failed.push({ name: sub.display_name, error: e });
-        await this.log("warn", `Costs for ${sub.display_name}: ${describe(e)}`);
+        await this.log("warn", `Costs for ${sub.display_name}: ${describe(e)}`, {
+          console: `costs: one subscription failed (${errorClass(e)})`,
+        });
         continue;
       }
       const merged = new Map<string, TablesInsert<"cost_records">>();
@@ -1613,7 +2073,7 @@ class SyncRun {
     if (failed.length > 0 && failed.length === this.subscriptions.length)
       throw failed[failed.length - 1]!.error;
     // F-503: some subscriptions failed. Their previous rows are kept, and the capability (and
-    // with it budgets and anomaly detection, which need complete costs) is reported partial.
+    // with it budget evaluation, which needs complete costs) is reported partial.
     if (failed.length > 0)
       return {
         count: total,
@@ -1631,15 +2091,34 @@ class SyncRun {
 
   /**
    * Collects platform metrics for at most MAX_METRIC_RESOURCES resources per run, oldest
-   * collection first, so every resource is covered over successive runs. Coverage and
-   * per-metric Azure errors are reported as a partial result instead of "available" (F-186,
-   * O-06). Empty series without an error mean Azure has no data, never zero.
+   * attempt first, so every resource is covered over successive runs (F-186, O-06).
+   *
+   * Windows (CB-10): only completed UTC buckets are requested. The hourly window ends at the
+   * start of the current hour and the daily window at the start of the current UTC day, and
+   * both start on a boundary, so Azure's buckets start on UTC hours and days. A point that does
+   * not start on its boundary (F-510), lies outside the requested window or would end after it
+   * (a bucket still in progress), or repeats a bucket already read, is not stored. Empty series
+   * mean Azure has no data, never zero.
+   *
+   * Outcome per resource (CB-71, CX-C1-03): `metrics_collected_at` changes only when points
+   * were stored. `metrics_status` tells a genuinely empty answer (`no_data`) apart from points
+   * Azure returned that could not be used (`rejected`), a temporary failure such as throttling
+   * (`deferred`), any other failure (`failed`) and a mix (`partial`). Only `no_data` is evidence
+   * of a monitoring gap.
+   *
+   * Rotation (CX-C1-02, CX-V1T-01): resources are read strictly by oldest attempt, deferred
+   * ones included, and every attempt sets `metrics_attempted_at`, so every resource gets its
+   * turn and a resource that stays throttled cannot hold back the others.
+   *
+   * Resources that failed, were rejected or returned errors for some metrics are named in the
+   * result and recorded with allowlisted codes and error classes in the job events (CB-11).
    */
   private async syncMetrics(): Promise<number | StageResult> {
+    if (this.subscriptions.length === 0) return 0;
     const eligible = this.resources.filter(
       (r) => this.provider.metricSpecs(r.providerType).length > 0,
     );
-    const lastCollected = new Map<string, string | null>();
+    const coverage = new Map<string, { attempted: string | null; status: string | null }>();
     for (const part of chunk(
       eligible.map((r) => r.id),
       200,
@@ -1647,66 +2126,87 @@ class SyncRun {
       const rows = must(
         await this.db
           .from("resources")
-          .select("id, metrics_collected_at")
+          .select("id, metrics_attempted_at, metrics_status")
           .eq("organization_id", this.job.organization_id)
           .eq("connection_id", this.connection.id)
           .in("id", part),
         "Loading metric coverage failed",
       );
-      for (const row of rows) lastCollected.set(row.id, row.metrics_collected_at);
+      for (const row of rows)
+        coverage.set(row.id, { attempted: row.metrics_attempted_at, status: row.metrics_status });
     }
-    const order = (id: string) => lastCollected.get(id) ?? "";
+    // Strictly the oldest attempt first, deferred resources included: every attempt moves a
+    // resource to the back, so one that keeps failing, with or without a provider wait, can
+    // never hold back the others (CX-C1-02, CX-V1T-01). Resources not reached keep their older
+    // attempt and come first in the next run.
+    const order = (r: Resource) => coverage.get(r.id)?.attempted ?? "";
     const candidates = [...eligible]
-      .sort((x, y) => order(x.id).localeCompare(order(y.id)) || x.id.localeCompare(y.id))
+      .sort((x, y) => order(x).localeCompare(order(y)) || x.id.localeCompare(y.id))
       .slice(0, MAX_METRIC_RESOURCES);
-    const end = this.now.toISOString();
-    const dailyFrom = new Date(this.now.getTime() - METRIC_DAYS * 86_400_000).toISOString();
-    const hourlyFrom = new Date(this.now.getTime() - 48 * 3_600_000).toISOString();
+    const windows = metricWindows(this.now, METRIC_DAYS);
+    const attemptedAt = this.now.toISOString();
     let points = 0;
-    let failures = 0;
-    let withMetricErrors = 0;
     let misaligned = 0;
-    let lastError: unknown = null;
-    const collected: string[] = [];
-    for (const r of candidates) {
+    let outside = 0;
+    let duplicates = 0;
+    const outcomes: MetricOutcome[] = [];
+    // Resources left unread because Azure asked the run to wait (CX-V1-04).
+    let notReadAfterWait = 0;
+    for (const [index, r] of candidates.entries()) {
       this.assertLease();
-      const specs = this.provider.metricSpecs(r.providerType);
-      const rows: TablesInsert<"metric_records">[] = [];
-      let metricError = false;
+      const specs = this.provider.metricSpecs(r.providerType, r.properties);
+      const rows = new Map<string, TablesInsert<"metric_records">>();
+      const metricErrors = new Map<string, MetricErrorCode>();
+      // Per metric: points Azure returned with a value, and how many of them were usable.
+      const returned = new Map<string, number>();
+      const accepted = new Map<string, number>();
+      // Names Azure rejected for this resource are not asked again in the next window.
+      const rejected = new Set<string>();
+      let failure: unknown = null;
       try {
         for (const aggregation of ["Average", "Total"] as const) {
           const group = specs.filter((s) => s.aggregation === aggregation);
           if (group.length === 0) continue;
-          for (const [interval, from] of [
-            ["P1D", dailyFrom],
-            ["PT1H", hourlyFrom],
-          ] as const) {
-            const series = await this.provider.readMetrics(
+          for (const w of windows) {
+            const series = await this.readMetricGroup(
               r.externalId,
               group.map((s) => s.providerName),
-              { from, to: end, interval, aggregation },
+              { from: w.from, to: w.to, interval: w.interval, aggregation },
+              rejected,
             );
             for (const spec of group) {
               const one = series.get(spec.providerName);
               if (!one || one.errorCode) {
-                metricError = true;
+                metricErrors.set(spec.metric, safeMetricErrorCode(one?.errorCode ?? "NotReturned"));
                 continue;
               }
+              returned.set(spec.metric, (returned.get(spec.metric) ?? 0) + one.points.length);
               for (const p of one.points) {
-                // F-510: a bucket must start on its interval boundary (UTC); overlapping or
-                // misaligned points would otherwise count as extra days or hours.
                 const ms = Date.parse(p.timeStamp);
-                if (!Number.isFinite(ms) || ms % (interval === "P1D" ? 86_400_000 : 3_600_000)) {
+                // F-510: a bucket must start on its interval boundary (UTC).
+                if (!Number.isFinite(ms) || ms % w.sizeMs !== 0) {
                   misaligned++;
                   continue;
                 }
-                rows.push({
+                // Only complete buckets inside the requested window (CB-10).
+                if (ms < w.fromMs || ms + w.sizeMs > w.toMs) {
+                  outside++;
+                  continue;
+                }
+                const bucket = new Date(ms).toISOString();
+                const key = `${spec.metric}|${w.interval}|${bucket}`;
+                if (rows.has(key)) {
+                  duplicates++;
+                  continue;
+                }
+                accepted.set(spec.metric, (accepted.get(spec.metric) ?? 0) + 1);
+                rows.set(key, {
                   ...this.scope,
                   resource_id: r.id,
                   metric: spec.metric,
                   aggregation: aggregation === "Average" ? "average" : "total",
-                  granularity: interval,
-                  bucket_start: p.timeStamp,
+                  granularity: w.interval,
+                  bucket_start: bucket,
                   value: p.value * (spec.scale ?? 1),
                 });
               }
@@ -1715,51 +2215,217 @@ class SyncRun {
         }
       } catch (e) {
         if (isFenceError(e)) throw e;
-        failures++;
-        lastError = e;
-        continue;
+        failure = e;
       }
-      if (metricError) withMetricErrors++;
-      for (const part of chunk(rows, 1000))
+      if (!failure)
+        for (const part of chunk([...rows.values()], 1000))
+          must(
+            await this.db
+              .from("metric_records")
+              .upsert(part, { onConflict: "resource_id,metric,granularity,bucket_start" }),
+            "Saving metrics failed",
+          );
+      const stored = failure ? 0 : rows.size;
+      points += stored;
+      // A metric answered in another grain, or whose returned points were all unusable, is
+      // "rejected": Azure did return something, so it is not evidence of "no data".
+      const rejectedMetrics = specs
+        .map((s) => s.metric)
+        .filter(
+          (metric) =>
+            metricErrors.get(metric) === "IntervalAdjusted" ||
+            ((returned.get(metric) ?? 0) > 0 && (accepted.get(metric) ?? 0) === 0),
+        );
+      for (const metric of rejectedMetrics) metricErrors.delete(metric);
+      const erroredAll = specs.every((s) => metricErrors.has(s.metric));
+      const transient = failure instanceof ProviderReadError && failure.transient;
+      const status: MetricOutcome["status"] = failure
+        ? transient
+          ? "deferred"
+          : "failed"
+        : metricErrors.size === 0 && rejectedMetrics.length === 0
+          ? stored > 0
+            ? "collected"
+            : "no_data"
+          : stored > 0
+            ? "partial"
+            : metricErrors.size === 0
+              ? "rejected"
+              : erroredAll
+                ? "failed"
+                : "partial";
+      outcomes.push({
+        resource: r,
+        status,
+        points: stored,
+        failure,
+        metricErrors: [...metricErrors].map(([metric, code]) => ({ metric, code })),
+        rejectedMetrics,
+      });
+      // Azure asked to wait: no further metric request in this run. The remaining resources
+      // keep their earlier status and stay in the rotation; the wait is recorded below and
+      // carried into the follow-up (CX-R4-01, CX-V1-04).
+      if (
+        failure instanceof ProviderReadError &&
+        failure.transient &&
+        failure.retryAfterMs !== null
+      ) {
+        notReadAfterWait = candidates.length - index - 1;
+        break;
+      }
+    }
+    this.stats.metric_not_read_after_wait = notReadAfterWait;
+
+    // Persist each resource's outcome; grouped by identical update. Every attempt moves the
+    // resource back in the rotation, deferred ones included (CX-C1-02).
+    const groups = new Map<string, { update: TablesUpdate<"resources">; ids: string[] }>();
+    for (const o of outcomes) {
+      const update: TablesUpdate<"resources"> = {
+        metrics_status: o.status,
+        metrics_attempted_at: attemptedAt,
+        ...(o.points > 0 ? { metrics_collected_at: attemptedAt } : {}),
+      };
+      const key = JSON.stringify(update);
+      const g = groups.get(key) ?? { update, ids: [] };
+      g.ids.push(o.resource.id);
+      groups.set(key, g);
+    }
+    for (const { update, ids } of groups.values())
+      for (const part of chunk(ids, 100))
         must(
           await this.db
-            .from("metric_records")
-            .upsert(part, { onConflict: "resource_id,metric,granularity,bucket_start" }),
-          "Saving metrics failed",
+            .from("resources")
+            .update(update)
+            .eq("organization_id", this.job.organization_id)
+            .eq("connection_id", this.connection.id)
+            .in("id", part),
+          "Saving metric coverage failed",
         );
-      points += rows.length;
-      collected.push(r.id);
-    }
-    for (const part of chunk(collected, 100))
-      must(
-        await this.db
-          .from("resources")
-          .update({ metrics_collected_at: end })
-          .eq("organization_id", this.job.organization_id)
-          .eq("connection_id", this.connection.id)
-          .in("id", part),
-        "Saving metric coverage failed",
+
+    const failed = outcomes.filter((o) => o.failure);
+    const withMetricErrors = outcomes.filter((o) => !o.failure && o.metricErrors.length > 0);
+    const withRejected = outcomes.filter((o) => !o.failure && o.rejectedMetrics.length > 0);
+    const metricText = (o: MetricOutcome) =>
+      [
+        ...o.metricErrors.map((e) => `${e.metric} (${METRIC_ERROR_TEXT[e.code]})`),
+        ...o.rejectedMetrics.map((metric) => `${metric} (points not usable)`),
+      ].join(", ");
+    // Per-resource diagnostics go to the job's events only, not to the worker's console log.
+    // They carry internal ids, the resource's own name and type (already stored as inventory)
+    // and allowlisted codes and classes; never provider response text (F-240, CX-C1-01).
+    const diagnosed = [...new Set([...failed, ...withMetricErrors, ...withRejected])];
+    for (const o of diagnosed.slice(0, 50))
+      await this.log(
+        o.failure ? "warn" : "info",
+        `metrics: ${o.resource.name}: ${o.failure ? describe(o.failure) : `some metrics could not be used: ${metricText(o)}`}`,
+        {
+          data: {
+            capability: "metrics",
+            resource_id: o.resource.id,
+            resource_name: o.resource.name,
+            resource_type: o.resource.providerType,
+            outcome: o.status,
+            points: o.points,
+            ...(o.failure ? { error_class: errorClass(o.failure) } : {}),
+            ...(o.metricErrors.length
+              ? { metric_errors: o.metricErrors.map((e) => ({ metric: e.metric, code: e.code })) }
+              : {}),
+            ...(o.rejectedMetrics.length ? { rejected_metrics: o.rejectedMetrics } : {}),
+          },
+        },
       );
-    if (candidates.length > 0 && failures === candidates.length && lastError) throw lastError;
+    if (candidates.length > 0 && failed.length === candidates.length) throw longestWait(failed);
+
     this.stats.metric_points = points;
-    this.stats.metric_resources = collected.length;
+    this.stats.metric_resources = outcomes.filter((o) => o.points > 0).length;
+    this.stats.metric_attempted = outcomes.length;
+    this.stats.metric_no_data = outcomes.filter((o) => o.status === "no_data").length;
+    this.stats.metric_rejected = outcomes.filter((o) => o.status === "rejected").length;
+    this.stats.metric_deferred = outcomes.filter((o) => o.status === "deferred").length;
+    this.stats.metric_failed = failed.length;
     this.stats.metric_eligible = eligible.length;
     const notes: string[] = [];
     if (eligible.length > candidates.length)
       notes.push(
-        `metrics were collected for ${candidates.length} of ${eligible.length} resources this run; the others are collected in later runs, oldest first`,
+        `metrics were read for ${candidates.length} of ${eligible.length} resources this run; the others are read in later runs, oldest first`,
       );
-    if (failures > 0) notes.push(`metrics could not be read for ${failures} resource(s)`);
-    if (withMetricErrors > 0)
-      notes.push(`Azure returned an error for some metrics of ${withMetricErrors} resource(s)`);
+    if (failed.length > 0)
+      notes.push(
+        `metrics could not be read for ${failed.length} resource(s): ${nameList(failed.map((o) => `${o.resource.name} (${errorClass(o.failure)})`))}`,
+      );
+    const partly = [...new Set([...withMetricErrors, ...withRejected])];
+    if (partly.length > 0)
+      notes.push(
+        `some metrics could not be used for ${partly.length} resource(s): ${nameList(partly.map((o) => `${o.resource.name}: ${metricText(o)}`))}`,
+      );
     if (misaligned > 0)
       notes.push(
         `${misaligned} metric point(s) did not start on a UTC day or hour and were ignored`,
       );
+    if (duplicates > 0)
+      notes.push(`${duplicates} repeated metric point(s) for the same bucket were ignored`);
+    if (notReadAfterWait > 0)
+      notes.push(
+        `Azure asked CloudLedger to wait, so ${notReadAfterWait} resource(s) were not read in this run`,
+      );
+    // Points outside the requested complete buckets are counted. They make a metric "rejected"
+    // when none of its points was usable; otherwise they are reported in the statistics only.
+    this.stats.metric_points_outside_window = outside;
+    const transientFailures = failed.filter(
+      (o) => o.failure instanceof ProviderReadError && o.failure.transient,
+    );
     return {
       count: points,
       partial: notes.length ? notes.join("; ").replace(/^./, (c) => c.toUpperCase()) : undefined,
+      ...(transientFailures.length
+        ? { transient: { retryAfterMs: longestWait(transientFailures).retryAfterMs } }
+        : {}),
     };
+  }
+
+  /**
+   * Reads one group of metrics. When Azure rejects the combined request as not valid (HTTP
+   * 400), for example because one metric is not supported by this resource, each metric is
+   * read on its own so the others are still collected, and the rejected ones are reported
+   * per metric (CB-11). Rejected names are remembered in `rejected` for this resource.
+   */
+  private async readMetricGroup(
+    externalId: string,
+    names: readonly string[],
+    query: MetricQuery,
+    rejected: Set<string>,
+  ): Promise<Map<string, MetricSeries>> {
+    const out = new Map<string, MetricSeries>();
+    for (const n of names)
+      if (rejected.has(n)) out.set(n, { points: [], errorCode: "InvalidRequest" });
+    const ask = names.filter((n) => !rejected.has(n));
+    if (ask.length === 0) return out;
+    try {
+      for (const [k, v] of await this.provider.readMetrics(externalId, ask, query))
+        out.set(k, {
+          points: v.points,
+          errorCode: v.errorCode && safeMetricErrorCode(v.errorCode),
+        });
+      return out;
+    } catch (e) {
+      if (!(e instanceof ProviderReadError) || !e.invalidRequest || ask.length < 2) throw e;
+    }
+    for (const n of ask) {
+      try {
+        const one = (await this.provider.readMetrics(externalId, [n], query)).get(n);
+        out.set(
+          n,
+          one
+            ? { points: one.points, errorCode: one.errorCode && safeMetricErrorCode(one.errorCode) }
+            : { points: [], errorCode: "NotReturned" },
+        );
+      } catch (e) {
+        if (!(e instanceof ProviderReadError) || !e.invalidRequest) throw e;
+        rejected.add(n);
+        out.set(n, { points: [], errorCode: "InvalidRequest" });
+      }
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------------------------------
@@ -1772,6 +2438,7 @@ class SyncRun {
    * idempotent; a partial read is reported as partial.
    */
   private async syncActivity(): Promise<number | StageResult> {
+    if (this.subscriptions.length === 0) return 0;
     const previous = (this.connection.capabilities ?? {}) as Partial<
       Record<Capability, CapabilityStatus>
     >;
@@ -1796,9 +2463,11 @@ class SyncRun {
       if (!read.complete) reason ??= read.reason;
       const events = read.rows;
       const rows: TablesInsert<"provider_activity_events">[] = events
-        // F-152: the Administrative category records create, update, delete and action
-        // operations (Microsoft, Activity Log schema). `/action` operations such as VM start,
-        // deallocate, restart or listKeys are kept; only explicit reads are skipped.
+        // F-152: create, update, delete and action operations are kept (`/action` such as VM
+        // start, deallocate, restart or listKeys); only explicit reads are skipped. The
+        // endpoint returns every category, not only Administrative: Policy and Recommendation
+        // events are stored too (C1, CB-15). Each row is one event; the events of one
+        // operation share `correlation_id`.
         .filter((e) => !/\/read$/i.test(e.operationName))
         .map((e) => ({
           ...this.scope,
@@ -1813,6 +2482,7 @@ class SyncRun {
           caller: e.caller?.slice(0, 320) ?? null,
           level: e.level,
           category: e.category,
+          correlation_id: e.correlationId,
           resource_external_id: e.resourceId,
           event_time: e.eventTimestamp,
         }));
@@ -1839,323 +2509,184 @@ class SyncRun {
   }
 
   // ---------------------------------------------------------------------------------------
-  // Recommendations (CloudLedger rules + Azure Advisor)
+  // Recommendations: Azure Advisor records (V1 product contract)
   // ---------------------------------------------------------------------------------------
 
+  /**
+   * One record per Azure Advisor recommendation id (OD-C03-04). Every returned row is stored as
+   * returned, active or not, also from an incomplete read (I-7). Advisor's state goes to its own
+   * columns and never changes the customer's workflow (OD-C03-18). Absence is recorded only
+   * after a complete read of a subscription read in this run (CBD-22), a deletion only when ARM
+   * confirms it (F-12). Savings estimates are stored individually, as the exact values Advisor
+   * returned (CBD-28a); nothing is summed.
+   */
   private async syncRecommendations(): Promise<number | StageResult> {
+    // C1-14: no subscription in scope: Advisor is not asked, and nothing is marked.
+    if (this.subscriptions.length === 0)
+      return { count: 0, partial: partialText("The Azure Advisor result", "no_subscriptions") };
     const nowIso = this.now.toISOString();
-    const [clientRow, connRows, budgetRows, policyRows] = await Promise.all([
-      this.db
-        .from("clients")
-        .select("*")
-        .eq("id", this.job.client_id)
-        .eq("organization_id", this.job.organization_id)
-        .single(),
-      this.db
-        .from("cloud_connections")
-        .select("*")
-        .eq("organization_id", this.job.organization_id)
-        .eq("client_id", this.job.client_id),
-      this.db.from("budgets").select("*").eq("organization_id", this.job.organization_id),
-      this.db
-        .from("governance_policies")
-        .select("*")
-        .eq("organization_id", this.job.organization_id),
-    ]);
-    const client = m.toClient(must(clientRow, "Loading client failed"));
-    const ids = this.resources.map((r) => r.id);
-    const metricRows: Tables<"metric_records">[] = [];
-    for (const part of chunk(ids, 100)) {
-      // 100 resources x 14 days x several metrics exceeds one 1,000-row page (F-502).
-      metricRows.push(
-        ...(await this.selectAll<Tables<"metric_records">>(
-          (from, to) =>
-            this.db
-              .from("metric_records")
-              .select("*")
-              .eq("organization_id", this.job.organization_id)
-              .eq("granularity", "P1D")
-              .gte(
-                "bucket_start",
-                new Date(this.now.getTime() - METRIC_DAYS * 86_400_000).toISOString(),
-              )
-              .in("resource_id", part)
-              .order("id")
-              .range(from, to),
-          "Loading metrics",
-        )),
-      );
-    }
-    const metrics: MetricPoint[] = metricRows.map(m.toMetric);
-    // Per resource, currency and service (F-506: every currency is kept; F-06: the service
-    // split supports the stopped-VM estimate).
-    const breakdown = await this.selectAll(
-      (from, to) =>
-        this.db
-          .rpc("resource_cost_breakdown", {
-            p_org: this.job.organization_id,
-            p_client: this.job.client_id,
-            p_from: addDays(this.today, -30),
-            p_to: this.today,
-          })
-          .range(from, to),
-      "Loading resource costs",
+    const graph = await this.provider.readRecommendations(
+      this.subscriptions.map((s) => s.external_id),
     );
-    const resourceMonthlyCost = new Map<string, ResourceCost[]>();
-    for (const row of breakdown) {
-      const list = resourceMonthlyCost.get(row.resource_id) ?? [];
-      let entry = list.find((c) => c.currency === row.currency);
-      if (!entry) {
-        entry = { currency: row.currency, amount: 0, byService: {} };
-        list.push(entry);
-        resourceMonthlyCost.set(row.resource_id, list);
-      }
-      const amount = Number(row.amount);
-      entry.amount += amount;
-      (entry.byService as Record<string, number>)[row.service_name] =
-        (entry.byService[row.service_name] ?? 0) + amount;
-    }
-
-    const drafts: RecommendationDraft[] = evaluateRecommendations({
-      today: this.today,
-      clients: [client],
-      connections: must(connRows, "Loading connections failed").map(m.toConnection),
-      resources: this.resources,
-      relationships: this.relationships,
-      budgets: must(budgetRows, "Loading budgets failed").map(m.toBudget),
-      policies: must(policyRows, "Loading policies failed").map(m.toPolicy),
-      metrics,
-      resourceMonthlyCost,
-      staleAfterHours: m.toOrganization(this.org).settings.stale_after_hours,
-    });
-    const evaluatedRules = new Set<string>(RECOMMENDATION_RULES.inventory);
-    if (this.results.metrics?.status === "succeeded")
-      for (const r of RECOMMENDATION_RULES.metrics) evaluatedRules.add(r);
-
-    // Azure Advisor (its own capability; failures do not discard CloudLedger rules).
-    let advisorOk = false;
-    let advisorError: unknown = null;
-    let advisorReason: IncompleteReason | undefined;
-    const advisorInactiveKeys = new Map<string, AdvisorStatus>();
-    try {
-      const graph = await this.provider.readRecommendations(
-        this.subscriptions.map((s) => s.external_id),
-      );
-      advisorReason = graph.reason;
-      const resourceByKey = new Map(
-        this.resources.map((r) => [this.provider.resourceKey(r.externalId), r]),
-      );
-      const subs = this.subByExternal();
-      for (const a of graph.rows) {
-        const r = a.resourceId
-          ? resourceByKey.get(this.provider.resourceKey(a.resourceId))
-          : undefined;
-        const subExt = this.provider.subscriptionOf(a.externalId);
-        const sub = subExt ? subs.get(subExt) : undefined;
-        if (!sub) continue;
-        const concern = advisorConcern(a);
-        const dedupeKey = recommendationKey(concern, r?.externalId ?? sub.external_id);
-        // F-185: completed, postponed or dismissed in Advisor → not actionable; never created
-        // or reopened from Advisor (security recommendations excepted, see advisorInactive).
-        if (advisorInactive(a)) {
-          advisorInactiveKeys.set(dedupeKey, a.status!);
-          evaluatedRules.add(`advisor.${a.category.toLowerCase()}`.slice(0, 120));
-          continue;
-        }
-        drafts.push({
-          dedupeKey,
-          ruleId: `advisor.${a.category.toLowerCase()}`.slice(0, 120),
-          concern,
-          clientId: this.job.client_id,
-          subscriptionId: r?.subscriptionId ?? sub.id,
-          resourceId: r?.id ?? null,
-          category: advisorCategory(a.category),
-          priority: a.impact === "High" ? "high" : a.impact === "Medium" ? "medium" : "low",
-          title: a.problem,
-          explanation: `Azure Advisor: ${a.problem}.`,
-          evidence: {
-            impact: a.impact,
-            impactedField: a.impactedField,
-            advisorStatus: a.status ?? "not reported",
-          },
-          recommendedAction: a.solution,
-          estimatedMonthlySavings: a.savings,
-          savingsCurrency: a.savingsCurrency,
-          confidence: "medium",
-          limitations: a.savings ? "Savings estimated by Azure Advisor." : null,
-          sources: ["advisor"],
-          externalId: a.externalId,
-        });
-        evaluatedRules.add(`advisor.${a.category.toLowerCase()}`.slice(0, 120));
-      }
-      advisorOk = true;
-    } catch (e) {
-      if (isFenceError(e)) throw e;
-      advisorError = e;
-    }
-
-    const merged = dedupeRecommendations(drafts);
-    const existing = await this.selectAll<Tables<"recommendations">>(
+    const subs = this.subByExternal();
+    // CX-R2-04: resources kept but not returned in this run still link their Advisor records.
+    const resourceByKey = new Map(
+      [...this.resources, ...this.notReturned].map((r) => [
+        this.provider.resourceKey(r.externalId),
+        r,
+      ]),
+    );
+    const existing = await this.selectAll<StoredRecommendation>(
       (from, to) =>
         this.db
           .from("recommendations")
-          .select("*")
+          .select(STORED_RECOMMENDATION)
           .eq("organization_id", this.job.organization_id)
           .eq("client_id", this.job.client_id)
+          .is("retired_at", null)
           .order("id")
           .range(from, to),
       "Loading recommendations",
     );
     const byKey = new Map(existing.map((r) => [r.dedupe_key, r]));
-    const upserts: TablesInsert<"recommendations">[] = [];
-    const history: TablesInsert<"recommendation_history">[] = [];
-    for (const d of merged) {
-      const cur = byKey.get(d.dedupeKey);
-      const fields = {
-        subscription_id: d.subscriptionId,
-        resource_id: d.resourceId,
-        rule_id: d.ruleId,
-        category: d.category,
-        priority: d.priority,
-        title: d.title.slice(0, 300),
-        explanation: d.explanation.slice(0, 4000),
-        evidence: d.evidence as JsonValue,
-        recommended_action: d.recommendedAction.slice(0, 4000),
-        estimated_monthly_savings: d.estimatedMonthlySavings,
-        savings_currency: d.estimatedMonthlySavings == null ? null : d.savingsCurrency,
-        confidence: d.confidence,
-        limitations: d.limitations,
-        sources: d.sources,
-        external_id: d.externalId ?? null,
+    const seen = new Set<string>();
+    const upserts = new Map<string, TablesInsert<"recommendations">>();
+    // History is written by the table trigger with each change (N-02): "detected" on insert,
+    // "provider_state" when Advisor's state changes or a deletion is confirmed.
+    const put = (row: TablesInsert<"recommendations">) => upserts.set(row.id!, row);
+    let unverified = 0;
+    let unusable = 0;
+    let opened = 0;
+    let overLong = 0;
+    for (const a of graph.rows) {
+      const subExt = this.provider.subscriptionOf(a.externalId);
+      const sub = subExt ? subs.get(subExt) : undefined;
+      const identity = sub ? advisorIdentity(a.externalId, sub.external_id) : null;
+      if (!sub || !identity) {
+        unverified++;
+        continue;
+      }
+      // Not stored, so this read is not complete for absence (I-7, CX-V1T4-01).
+      if (tooLong(identity, MAX_ADVISOR_IDENTITY)) {
+        overLong++;
+        continue;
+      }
+      const key = advisorIdentityKey(identity);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unusable += a.savingsUnusable.length;
+      const r = a.resourceId
+        ? resourceByKey.get(this.provider.resourceKey(a.resourceId))
+        : undefined;
+      const cur = byKey.get(key);
+      const withSavings = a.savingsAmount !== null || a.annualSavingsAmount !== null;
+      const returned = {
+        subscription_id: sub.id,
+        // CX-R2-04: a record whose resource is not held in this run keeps its link.
+        resource_id: r?.id ?? cur?.resource_id ?? null,
+        rule_id: advisorRuleId(a.category),
+        category: advisorCategoryOf(a.category),
+        priority: a.impact ? (a.impact.toLowerCase() as "high" | "medium" | "low") : null,
+        title: (a.problem ?? "Azure Advisor recommendation").slice(0, 300),
+        explanation: a.problem,
+        recommended_action: a.solution,
+        // Exact decimal text, stored as `numeric` without passing through a number.
+        advisor_savings_amount: a.savingsAmount as unknown as number | null,
+        advisor_annual_savings_amount: a.annualSavingsAmount as unknown as number | null,
+        savings_currency: withSavings ? a.savingsCurrency : null,
+        estimated_monthly_savings: null,
+        confidence: null,
+        limitations: withSavings ? ADVISOR_SAVINGS_LIMITATIONS : null,
+        sources: ["advisor"],
+        external_id: a.externalId,
+        provider_identity: identity,
+        provider_status: a.status,
+        // Fresh evidence: returned again, so not "not returned" and not deleted.
+        evidence: {
+          source: "Azure Advisor",
+          impact: a.raw.impact,
+          category: a.raw.category,
+          recommendationStatus: a.raw.recommendationStatus,
+          impactedField: a.impactedField,
+          ...(a.savingsReturned.length ? { advisorSavings: a.savingsReturned } : {}),
+          ...(a.savingsUnusable.length ? { savingsUnusable: a.savingsUnusable } : {}),
+        } as unknown as JsonValue,
         last_evaluated_at: nowIso,
-      };
+      } satisfies Partial<TablesInsert<"recommendations">>;
       if (!cur) {
-        const id = randomUUID();
-        upserts.push({
-          id,
+        opened++;
+        put({
+          id: randomUUID(),
           ...this.scope,
-          ...fields,
-          dedupe_key: d.dedupeKey,
+          ...returned,
+          provider_status_at: nowIso,
+          dedupe_key: key,
           status: "open",
           first_detected_at: nowIso,
         });
-        history.push({
-          ...this.scope,
-          recommendation_id: id,
-          event_type: "detected",
-          to_status: "open",
-        });
-      } else if (
-        cur.status === "completed" ||
-        (cur.status === "dismissed" && cur.provider_status !== null)
-      ) {
-        // Reopened when it applies again: after a CloudLedger completion, or after Advisor
-        // had postponed or dismissed it (a dismissal made in CloudLedger is kept).
-        upserts.push({ ...cur, ...fields, status: "open", provider_status: null });
-        history.push({
-          ...this.scope,
-          recommendation_id: cur.id,
-          event_type: "reopened",
-          from_status: cur.status,
-          to_status: "open",
-          ...(cur.provider_status ? { note: "Active again in Azure Advisor." } : {}),
-        });
       } else {
-        upserts.push({ ...cur, ...fields });
+        put({
+          ...writableRecommendation(cur),
+          ...returned,
+          provider_status_at:
+            cur.provider_status === a.status ? (cur.provider_status_at ?? nowIso) : nowIso,
+        });
       }
     }
-    // Advisor recommendations are retired only when Advisor answered completely and no longer
-    // lists them (an incomplete Advisor result retires nothing, B2-W1).
-    const advisorComplete = advisorOk && !advisorReason;
-    for (const r of existing) {
-      if (!r.rule_id.startsWith("advisor.")) continue;
-      if (advisorComplete) evaluatedRules.add(r.rule_id);
-      else evaluatedRules.delete(r.rule_id);
-    }
-    // F-153: a CPU-based recommendation is retired only for a resource whose daily CPU
-    // history is sufficient to show the condition cleared; missing or partial metrics keep it.
-    const cpuEvidence = cpuEvidenceResources(metrics);
-    const stale = staleRecommendationIds(
-      existing.map((r) => ({
-        id: r.id,
-        status: r.status as never,
-        dedupeKey: r.dedupe_key,
-        ruleId: r.rule_id,
-        resourceId: r.resource_id,
-      })),
-      new Set(merged.map((d) => d.dedupeKey)),
-      evaluatedRules,
-      (r) =>
-        !CPU_EVIDENCE_RULES.has(r.ruleId) ||
-        (r.resourceId != null && cpuEvidence.has(r.resourceId)),
+    // Records of a read subscription Advisor did not return.
+    const read = new Set(this.subscriptions.map((s) => s.id));
+    const unreturned = existing.filter(
+      (x) => !seen.has(x.dedupe_key) && x.subscription_id != null && read.has(x.subscription_id),
     );
-    // F-185: an Advisor state of Completed/Postponed/Dismissed closes the matching open
-    // recommendation (unless CloudLedger's own rules still raise it), recording the provider
-    // state so a later reactivation in Advisor reopens it.
-    const providerClosed = new Set<string>();
-    const mergedKeys = new Set(merged.map((d) => d.dedupeKey));
-    for (const [key, status] of advisorInactiveKeys) {
-      const cur = byKey.get(key);
-      if (!cur || mergedKeys.has(key)) continue;
-      if (!["open", "acknowledged", "in_progress"].includes(cur.status)) continue;
-      const to = status === "Completed" ? "completed" : "dismissed";
-      providerClosed.add(cur.id);
-      upserts.push({ ...cur, status: to, provider_status: status, last_evaluated_at: nowIso });
-      history.push({
-        ...this.scope,
-        recommendation_id: cur.id,
-        event_type: "status_changed",
-        from_status: cur.status,
-        to_status: to,
-        note: `${status} in Azure Advisor.`,
-      });
+    const deleted = await this.confirmedDeletedIds(unreturned.map((x) => x.resource_id));
+    let notReturned = 0;
+    for (const x of unreturned) {
+      if (x.resource_id != null && deleted.has(x.resource_id)) {
+        if (!deletedAt(x.evidence))
+          put({
+            ...writableRecommendation(x),
+            evidence: { ...asRecord(x.evidence), resourceDeletedAt: nowIso } as JsonValue,
+          });
+      } else if (graph.complete && overLong === 0 && !notReturnedSince(x.evidence)) {
+        notReturned++;
+        put({
+          ...writableRecommendation(x),
+          evidence: withNotReturned(x.evidence, nowIso) as JsonValue,
+        });
+      }
     }
-    // Only retire recommendations whose resource belongs to this connection (or is client-wide).
-    const own = new Set(this.resources.map((r) => r.id));
-    const ownSubs = new Set(this.subscriptions.map((s) => s.id));
-    for (const id of stale) {
-      if (providerClosed.has(id)) continue;
-      const cur = existing.find((r) => r.id === id)!;
-      if (cur.resource_id && !own.has(cur.resource_id)) continue;
-      if (!cur.resource_id && cur.subscription_id && !ownSubs.has(cur.subscription_id)) continue;
-      upserts.push({ ...cur, status: "completed", last_evaluated_at: nowIso });
-      history.push({
-        ...this.scope,
-        recommendation_id: id,
-        event_type: "auto_resolved",
-        from_status: cur.status,
-        to_status: "completed",
-        note: "The condition no longer applies.",
-      });
-    }
-    withStatusNotes(
-      upserts,
-      history.map((h) => [h.recommendation_id, h.note]),
-    );
-    for (const part of chunk(upserts, 200))
+    for (const part of chunk([...upserts.values()], 200))
       must(
         await this.db
           .from("recommendations")
           .upsert(part, { onConflict: "id", defaultToNull: false }),
         "Saving recommendations failed",
       );
-    this.stats.recommendations = merged.length;
-    // Surfaces the Advisor failure (with its original status) after CloudLedger's own
-    // recommendations were saved.
-    if (!advisorOk) throw advisorError;
-    return {
-      count: merged.length,
-      partial: advisorReason
-        ? `${partialText("The Azure Advisor result", advisorReason)}; no Advisor recommendation was retired`
-        : undefined,
-    };
+    // CB-16: what Advisor returned and what was set aside, so a count that differs from the
+    // portal can be reconciled from the job statistics.
+    this.stats.advisor_rows = graph.rows.length;
+    this.stats.advisor_records = seen.size;
+    this.stats.advisor_opened = opened;
+    this.stats.advisor_unverified_identity = unverified;
+    this.stats.advisor_savings_unusable = unusable;
+    this.stats.advisor_not_returned = notReturned;
+    this.stats.advisor_identity_too_long = overLong;
+    const notes = [
+      graph.reason
+        ? `${partialText("The Azure Advisor result", graph.reason)}; recommendations it did not return keep their state`
+        : null,
+      overLong
+        ? tooLongNote(overLong, "Azure Advisor recommendation(s) were", MAX_ADVISOR_IDENTITY)
+        : null,
+    ].filter((n): n is string => n !== null);
+    return { count: seen.size, partial: notes.length ? notes.join("; ") : undefined };
   }
 
   // ---------------------------------------------------------------------------------------
-  // Budgets and anomalies
+  // Budgets (actual spend only; forecasts and anomaly detection retired, product contract PC-1, PC-10)
   // ---------------------------------------------------------------------------------------
 
-  private async evaluateBudgetsAndAnomalies() {
+  private async evaluateBudgets() {
     if (this.results.costs?.status !== "succeeded") return;
     const budgets = must(
       await this.db
@@ -2195,7 +2726,7 @@ class SyncRun {
         await this.coverageOf(b.clientId, b.subscriptionId),
       );
       const spend = budgetSpend(series, b.period, this.today);
-      const status = evaluateBudget(b, spend.spent, spend.forecast);
+      const status = evaluateBudget(b, spend.spent);
       const { data: alerted } = await this.db
         .from("budget_alerts")
         .select("threshold")
@@ -2214,7 +2745,7 @@ class SyncRun {
             period_start: spend.start,
             threshold: t,
             actual_amount: Math.round((spend.spent ?? 0) * 100) / 100,
-            forecast_amount: spend.forecast == null ? null : Math.round(spend.forecast * 100) / 100,
+            forecast_amount: null,
             currency: b.currency,
           },
           { onConflict: "budget_id,period_start,threshold", ignoreDuplicates: true },
@@ -2231,47 +2762,6 @@ class SyncRun {
             b.clientId,
           );
       }
-    }
-
-    // Client-level daily cost anomalies on the latest complete day, per currency.
-    const daily = await this.costSummary("Loading daily costs", {
-      p_org: this.job.organization_id,
-      p_from: addDays(this.today, -45),
-      p_to: this.today,
-      p_group: "day",
-      p_client: this.job.client_id,
-    });
-    const rows = daily.map((r) => ({
-      key: r.key,
-      label: null,
-      currency: r.currency,
-      amount: Number(r.amount),
-      resourceCount: 0,
-    }));
-    for (const currency of new Set(rows.map((r) => r.currency))) {
-      const last = rows
-        .filter((r) => r.currency === currency)
-        .reduce((a, p) => (p.key > a ? p.key : a), "");
-      const series = denseDailySeries(
-        rows,
-        currency,
-        addDays(last, -44),
-        last,
-        await this.coverageOf(this.job.client_id, null),
-      );
-      const anomalies = detectAnomalies(series, { key: this.job.client_id, currency }).filter(
-        (a) => a.date === last,
-      );
-      for (const a of anomalies)
-        await this.notify(
-          "cost_anomaly",
-          "medium",
-          `Unusual spend on ${a.date}`,
-          `${Math.round(a.actual)} ${currency} vs about ${Math.round(a.expected)} ${currency} expected.`,
-          `anomaly:${this.job.client_id}:${a.date}:${currency}`,
-          "costs.view",
-          "/costs",
-        );
     }
   }
 
@@ -2320,13 +2810,29 @@ class SyncRun {
       .eq("organization_id", this.job.organization_id);
   }
 
-  private async log(level: Level, message: string) {
-    this.deps.onLog?.(level, message);
+  /**
+   * Records a job event. The event's `message` and `data` are the tenant's own diagnostics,
+   * stored under the job's RLS: `data` holds only identifiers, names and allowlisted codes and
+   * error classes the engine built itself, never provider response text or secrets (F-240).
+   *
+   * The worker's console log is a different audience (operators, log storage outside tenant
+   * isolation). It receives only `console`, a line built from fixed text, capability names,
+   * statuses, error classes and engine-made times: never a resource, subscription or tenant
+   * name, nor any message text (CX-C1-R-03). Without `console` nothing is forwarded.
+   */
+  private async log(
+    level: Level,
+    message: string,
+    opts: { data?: Record<string, Json>; console?: string } = {},
+  ) {
+    const { data } = opts;
+    if (opts.console !== undefined) this.deps.onLog?.(level, opts.console);
     await this.db.from("sync_job_events").insert({
       organization_id: this.job.organization_id,
       job_id: this.job.id,
       level,
       message: message.slice(0, 2000),
+      ...(data ? { data: data as JsonValue } : {}),
     });
   }
 

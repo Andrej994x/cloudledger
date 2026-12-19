@@ -17,6 +17,7 @@ import type { Role } from "@/lib/permissions";
 import type { Database, Json } from "@/types/database";
 import * as m from "./mappers";
 import { readAll } from "./read-all";
+import { ADVISOR_CLOSED_STATUSES } from "@/lib/domain/provider-state";
 
 export { sanitizeSearch };
 import {
@@ -126,7 +127,7 @@ const SORT_COLUMNS: Record<ResourceSortField, string> = {
 };
 
 const LIST_COLUMNS =
-  "id, client_id, connection_id, subscription_id, provider, external_id, name, provider_type, category, region, resource_group, sku, kind, status, health_state, tags, project_id, project_source, environment_id, environment_source, first_seen_at, last_seen_at, last_synced_at, deleted_at";
+  "id, client_id, connection_id, subscription_id, provider, external_id, name, provider_type, category, region, resource_group, sku, kind, status, health_state, tags, project_id, project_source, environment_id, environment_source, first_seen_at, last_seen_at, last_synced_at, deleted_at, missing_since, metrics_status, metrics_attempted_at, metrics_collected_at";
 
 export class LiveRepository implements EstateRepository {
   readonly mode = "live" as const;
@@ -213,6 +214,7 @@ export class LiveRepository implements EstateRepository {
     if (query.categories?.length) q = q.in("category", [...query.categories]);
     if (query.providerTypes?.length) q = q.in("provider_type", [...query.providerTypes]);
     if (query.healthStates?.length) q = q.in("health_state", [...query.healthStates]);
+    if (query.healthReported) q = q.not("health_checked_at", "is", null);
     if (query.regions?.length) {
       const regions = query.regions.filter((r) => r !== "(none)");
       q = query.regions.includes("(none)")
@@ -465,11 +467,34 @@ export class LiveRepository implements EstateRepository {
         if (q.statuses?.length) query = query.in("status", [...q.statuses]);
         if (q.severities?.length) query = query.in("severity", [...q.severities]);
         if (q.sources?.length) query = query.in("source", [...q.sources]);
+        const view = q.view ?? "current";
+        if (view === "current") query = query.eq("is_current", true);
+        else if (view === "archived") query = query.not("retired_at", "is", null);
+        else if (view === "closed_in_microsoft")
+          query = query.is("retired_at", null).eq("provider_status", "Healthy");
+        else if (view === "not_returned")
+          query = query
+            .is("retired_at", null)
+            .eq("is_current", false)
+            .eq("provider_status", "Unhealthy");
         return query.order("last_observed_at", { ascending: false }).order("id").range(from, to);
       },
       fail,
     );
     return rows.map(m.toFinding);
+  }
+
+  async listSecureScores(clientId: string | null) {
+    const rows = await readAll(
+      "Secure Scores",
+      (from, to) => {
+        let query = this.db.from("secure_scores").select("*").eq("organization_id", this.orgId);
+        if (clientId) query = query.eq("client_id", clientId);
+        return query.order("subscription_id").order("score_name").range(from, to);
+      },
+      fail,
+    );
+    return rows.map(m.toSecureScore);
   }
 
   async getFindingHistory(findingId: string): Promise<HistoryEntry[]> {
@@ -486,7 +511,10 @@ export class LiveRepository implements EstateRepository {
         r,
         r.actor_id
           ? (labels.get(r.actor_id) ?? "Former member")
-          : r.event_type === "auto_resolved" || r.event_type === "detected"
+          : r.event_type === "auto_resolved" ||
+              r.event_type === "detected" ||
+              r.event_type === "provider_state" ||
+              r.event_type === "retired"
             ? "CloudLedger"
             : null,
       ),
@@ -533,12 +561,26 @@ export class LiveRepository implements EstateRepository {
     const rows = await readAll(
       "Recommendations",
       (from, to) => {
-        let query = this.db.from("recommendations").select("*").eq("organization_id", this.orgId);
+        let query = this.db
+          .from("recommendations")
+          .select(m.RECOMMENDATION_SELECT)
+          .eq("organization_id", this.orgId);
         if (q.clientId) query = query.eq("client_id", q.clientId);
         if (q.resourceId) query = query.eq("resource_id", q.resourceId);
         if (q.statuses?.length) query = query.in("status", [...q.statuses]);
         if (q.categories?.length) query = query.in("category", [...q.categories]);
-        if (q.priorities?.length) query = query.in("priority", [...q.priorities]);
+        if (q.impacts?.length) query = query.in("priority", [...q.impacts]);
+        if (q.providerIdentity) query = query.eq("provider_identity", q.providerIdentity);
+        const view = q.view ?? (q.providerIdentity ? "all" : "current");
+        if (view === "current") query = query.eq("is_current", true);
+        else if (view === "archived") query = query.not("retired_at", "is", null);
+        else if (view === "closed_in_microsoft")
+          query = query.is("retired_at", null).in("provider_status", [...ADVISOR_CLOSED_STATUSES]);
+        else if (view === "not_returned")
+          query = query
+            .is("retired_at", null)
+            .eq("is_current", false)
+            .or("provider_status.is.null,provider_status.in.(New,InProgress)");
         return query.order("first_detected_at", { ascending: false }).order("id").range(from, to);
       },
       fail,
@@ -636,7 +678,10 @@ export class LiveRepository implements EstateRepository {
       .limit(q.limit ?? 200);
     if (q.clientId) query = query.eq("client_id", q.clientId);
     if (q.resourceId) query = query.eq("resource_id", q.resourceId);
-    if (q.activeOnly) query = query.is("resolved_at", null);
+    if (q.activeOnly)
+      query = query
+        .is("resolved_at", null)
+        .or("source.neq.service_health,health_state.neq.available");
     return check(await query).map(m.toHealthEvent);
   }
 
@@ -680,15 +725,23 @@ export class LiveRepository implements EstateRepository {
 
   // ------------------------------------------------------------------ synchronization
   async listSyncJobs(q: SyncJobQuery) {
-    let query = this.db
-      .from("sync_jobs")
-      .select("*")
-      .eq("organization_id", this.orgId)
-      .order("created_at", { ascending: false })
-      .limit(q.limit ?? 50);
+    let query = this.db.from("sync_jobs").select("*").eq("organization_id", this.orgId);
     if (q.clientId) query = query.eq("client_id", q.clientId);
     if (q.connectionId) query = query.eq("connection_id", q.connectionId);
-    return check(await query).map(m.toSyncJob);
+    return check(await query.order("created_at", { ascending: false }).limit(q.limit ?? 50)).map(
+      m.toSyncJob,
+    );
+  }
+
+  async getSyncStates(clientId?: string | null) {
+    return m.toSyncStateOverview(
+      check(
+        await this.db.rpc("connection_sync_states", {
+          p_org: this.orgId,
+          ...(clientId ? { p_client: clientId } : {}),
+        }),
+      ),
+    );
   }
 
   async requestSync(connectionId: string) {

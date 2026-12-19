@@ -12,6 +12,7 @@ import { Card } from "@/components/ui/card";
 import { Switch } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { useClients } from "@/lib/data/hooks";
+import { CostEmpty, CostIncompleteNote } from "@/features/shared/cost-read";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { formatNumber, pluralize } from "@/lib/domain/format";
 import type { Client } from "@/lib/domain/types";
@@ -120,13 +121,20 @@ function ClientCard({
         <p className="mt-4 text-xs text-muted-foreground">Spend this month</p>
         <p className="text-xl font-semibold">
           {stats ? (
-            <CurrencyAmounts totals={stats.monthToDate} empty="No cost data yet" />
+            Object.keys(stats.monthToDate).length === 0 ? (
+              <CostEmpty read={stats.costRead} compact />
+            ) : (
+              <CurrencyAmounts totals={stats.monthToDate} />
+            )
           ) : loading ? (
             "…"
           ) : (
             "—"
           )}
         </p>
+        {stats && Object.keys(stats.monthToDate).length > 0 && (
+          <CostIncompleteNote read={stats.costRead} />
+        )}
         <dl className="mt-4 grid grid-cols-3 gap-2 text-xs">
           <div className="flex items-center gap-1.5">
             <Server aria-hidden className="size-3.5 text-muted-foreground" />
@@ -153,7 +161,7 @@ function ClientCard({
               }
             />
             <dt className="sr-only">Open findings</dt>
-            <dd>{stats ? `${formatNumber(stats.openFindings)} open findings` : "—"}</dd>
+            <dd>{stats ? `${formatNumber(stats.openFindings)} open Defender findings` : "—"}</dd>
           </div>
         </dl>
         {c.tags.length > 0 && (

@@ -230,7 +230,7 @@ function Scene() {
           </svg>
           <div>
             <p className="text-[11px] font-medium tracking-wide text-sidebar-muted uppercase">
-              Security posture
+              Microsoft Secure Score
             </p>
             <p className="tabular text-lg font-semibold">
               81<span className="text-sm font-normal text-sidebar-muted"> / 100</span>

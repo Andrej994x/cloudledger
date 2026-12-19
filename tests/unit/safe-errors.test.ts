@@ -47,7 +47,9 @@ describe("AzureApiError", () => {
       .request("GET", ArmTransport.url("/subscriptions"))
       .catch((e) => e)) as AzureApiError;
     expect(err).toBeInstanceOf(AzureApiError);
-    expect(err.message).toBe("Azure returned HTTP 400 (Other)");
+    expect(err.message).toBe(
+      "Azure rejected the request as not valid for this scope or resource (HTTP 400)",
+    );
     expect(JSON.stringify({ ...err, message: err.message, stack: err.stack })).not.toContain(
       MARKER,
     );

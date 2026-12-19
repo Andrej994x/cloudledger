@@ -4,8 +4,6 @@ import {
   COST_SETTLE_DAYS,
   costCoverage,
   denseDailySeries,
-  detectAnomalies,
-  forecastMonthEnd,
   lastDataDate,
   monthOverMonth,
   FULL_COVERAGE,
@@ -13,7 +11,7 @@ import {
   totalsByCurrency,
   type DailyPoint,
 } from "@/lib/domain/costs";
-import { addDays, eachDay } from "@/lib/domain/dates";
+import { addDays } from "@/lib/domain/dates";
 
 const series = (from: string, values: (number | null)[]): DailyPoint[] =>
   values.map((amount, i) => ({ date: addDays(from, i), amount }));
@@ -89,54 +87,6 @@ describe("costCoverage", () => {
   });
 });
 
-describe("forecastMonthEnd", () => {
-  it("projects month-to-date plus the trailing 7-day run rate", () => {
-    // 10/day from Nov 20 through Dec 3; Dec 4 and 5 are not reported yet (unknown, not zero).
-    const s = series("2026-11-20", Array(14).fill(10));
-    const f = forecastMonthEnd(
-      [...s, { date: "2026-12-04", amount: null }, { date: "2026-12-05", amount: null }],
-      "2026-12-05",
-    );
-    expect(f).not.toBeNull();
-    expect(f!.dataThrough).toBe("2026-12-03");
-    expect(f!.monthToDate).toBe(30);
-    expect(f!.dailyRunRate).toBe(10);
-    expect(f!.remainingDays).toBe(28);
-    expect(f!.forecast).toBe(310);
-    expect(f!.unknownDays).toBe(0);
-    expect(f!.isEstimate).toBe(true);
-  });
-
-  it("returns null without any known day", () => {
-    expect(forecastMonthEnd(series("2026-12-01", [null, null, null]), "2026-12-03")).toBeNull();
-  });
-
-  it("treats confirmed zero days as data (F-13)", () => {
-    const f = forecastMonthEnd(series("2026-12-01", [10, 0, 0]), "2026-12-03");
-    expect(f).toMatchObject({ dataThrough: "2026-12-03", monthToDate: 10, basisDays: 3 });
-    expect(f!.dailyRunRate).toBeCloseTo(10 / 3);
-    expect(forecastMonthEnd(series("2026-12-01", [0, 0, 0]), "2026-12-03")).toMatchObject({
-      monthToDate: 0,
-      forecast: 0,
-    });
-  });
-
-  it("never counts an unknown interior day as zero (F-24)", () => {
-    // $10 on Dec 1 and 3, Dec 2 unknown: run rate 10 over two known days, and Dec 2 is
-    // projected at that rate instead of diluting it.
-    const f = forecastMonthEnd(series("2026-12-01", [10, null, 10]), "2026-12-03");
-    expect(f).toMatchObject({ monthToDate: 20, basisDays: 2, dailyRunRate: 10, unknownDays: 1 });
-    expect(f!.forecast).toBe(20 + 10 * (28 + 1));
-  });
-
-  it("handles a month with no data yet by projecting the whole month", () => {
-    const f = forecastMonthEnd(series("2026-11-24", Array(7).fill(5)), "2026-12-01");
-    expect(f!.monthToDate).toBe(0);
-    expect(f!.remainingDays).toBe(31);
-    expect(f!.forecast).toBe(155);
-  });
-});
-
 describe("comparisons", () => {
   it("reports null change when the previous period is zero", () => {
     expect(compare(10, 0).change).toBeNull();
@@ -160,38 +110,5 @@ describe("comparisons", () => {
     expect(lastDataDate(series("2026-12-01", [1, 2, 0]))).toBe("2026-12-03");
     expect(lastDataDate(series("2026-12-01", [1, 2, null]))).toBe("2026-12-02");
     expect(lastDataDate([])).toBeNull();
-  });
-});
-
-describe("detectAnomalies", () => {
-  const days = eachDay("2026-11-01", "2026-11-30");
-  const base = days.map((date, i) => ({ date, amount: 100 + (i % 3) }));
-
-  it("flags a clear spike with its expected baseline", () => {
-    const s = base.map((p) => (p.date === "2026-11-25" ? { ...p, amount: 400 } : p));
-    const anomalies = detectAnomalies(s, { key: "total", currency: "EUR" });
-    expect(anomalies).toHaveLength(1);
-    expect(anomalies[0]).toMatchObject({ date: "2026-11-25", currency: "EUR" });
-    expect(anomalies[0]!.expected).toBeGreaterThan(99);
-    expect(anomalies[0]!.deviation).toBeGreaterThan(2);
-  });
-
-  it("ignores normal noise and small absolute changes", () => {
-    expect(detectAnomalies(base, { key: "total", currency: "EUR" })).toEqual([]);
-    const tiny = days.map((date, i) => ({ date, amount: i === 25 ? 3 : 1 }));
-    expect(detectAnomalies(tiny, { key: "t", currency: "EUR", minAbsolute: 10 })).toEqual([]);
-  });
-
-  it("leaves unknown days out of the baseline and never flags them (F-24)", () => {
-    // Unknown days instead of zeros: still no anomaly, and the spike is still found.
-    const gaps = base.map((p, i) => (i % 4 === 1 ? { ...p, amount: null } : p));
-    expect(detectAnomalies(gaps, { key: "total", currency: "EUR" })).toEqual([]);
-    const spike = gaps.map((p) => (p.date === "2026-11-28" ? { ...p, amount: 400 } : p));
-    expect(detectAnomalies(spike, { key: "total", currency: "EUR" })).toHaveLength(1);
-  });
-
-  it("needs at least 10 days of history", () => {
-    const short = series("2026-11-01", [10, 10, 10, 10, 10, 10, 10, 10, 500]);
-    expect(detectAnomalies(short, { key: "t", currency: "EUR" })).toEqual([]);
   });
 });

@@ -1,16 +1,22 @@
+import { decodeHTMLStrict } from "entities";
+import { serviceEnd } from "@/lib/domain/health-event";
 import type {
   AppNotification,
   AuditEntry,
   Budget,
   BudgetAlert,
+  ActiveSyncJob,
   Capability,
-  CapabilityStatus,
+  CapabilityRun,
+  CapabilityRunResult,
+  ConnectionSyncState,
   Change,
   ClassificationRule,
   Client,
   Connection,
   Environment,
   Finding,
+  SecureScore,
   GovernancePolicy,
   HealthEvent,
   HistoryEntry,
@@ -28,8 +34,10 @@ import type {
   Resource,
   Subscription,
   SyncJob,
+  SyncStateOverview,
 } from "@/lib/domain/types";
-import type { Database, Tables } from "@/types/database";
+import { CAPABILITIES } from "@/lib/domain/types";
+import type { Database, Json, Tables } from "@/types/database";
 
 /** Database row → domain model mappers. Narrowing casts mirror the SQL check constraints. */
 
@@ -81,6 +89,21 @@ export function toClient(r: Row<"clients">): Client {
 }
 
 export function toConnection(r: Row<"cloud_connections">): Connection {
+  const capabilities = { ...obj(r.capabilities) } as Connection["capabilities"];
+  // Older checks stored rejected ARM tokens as permission failures.
+  for (const [key, entry] of Object.entries(capabilities)) {
+    if (
+      entry?.status === "missing_permission" &&
+      entry.message?.startsWith("Azure did not accept the connection's credential (HTTP 401")
+    ) {
+      capabilities[key as Capability] = {
+        ...entry,
+        status: "error",
+        message:
+          "Azure rejected the access token (HTTP 401). Check the connection's authentication settings.",
+      };
+    }
+  }
   return {
     id: r.id,
     clientId: r.client_id,
@@ -92,7 +115,7 @@ export function toConnection(r: Row<"cloud_connections">): Connection {
     applicationId: r.application_id,
     status: r.status as Connection["status"],
     statusMessage: r.status_message,
-    capabilities: obj(r.capabilities) as Partial<Record<Capability, CapabilityStatus>>,
+    capabilities,
     isSynthetic: r.is_synthetic,
     credentialExpiresAt: r.credential_expires_at,
     lastValidatedAt: r.last_validated_at,
@@ -157,6 +180,7 @@ export function toResource(r: Partial<Row<"resources">> & Pick<Row<"resources">,
     kind: r.kind ?? null,
     status: r.status ?? null,
     healthState: (r.health_state ?? "unknown") as Resource["healthState"],
+    healthCheckedAt: r.health_checked_at ?? null,
     tags: (obj(r.tags) as Record<string, string>) ?? {},
     properties: obj(r.properties),
     projectId: r.project_id ?? null,
@@ -167,6 +191,10 @@ export function toResource(r: Partial<Row<"resources">> & Pick<Row<"resources">,
     lastSeenAt: r.last_seen_at ?? "",
     lastSyncedAt: r.last_synced_at ?? "",
     deletedAt: r.deleted_at ?? null,
+    missingSince: r.missing_since ?? null,
+    metricsStatus: (r.metrics_status ?? null) as Resource["metricsStatus"],
+    metricsAttemptedAt: r.metrics_attempted_at ?? null,
+    metricsCollectedAt: r.metrics_collected_at ?? null,
   };
 }
 
@@ -222,7 +250,7 @@ export function toFinding(r: Row<"security_findings">): Finding {
     ruleId: r.rule_id,
     source: r.source as Finding["source"],
     title: r.title,
-    severity: r.severity as Finding["severity"],
+    severity: (r.severity ?? null) as Finding["severity"],
     description: r.description,
     evidence: obj(r.evidence),
     risk: r.risk,
@@ -233,6 +261,47 @@ export function toFinding(r: Row<"security_findings">): Finding {
     firstDetectedAt: r.first_detected_at,
     lastObservedAt: r.last_observed_at,
     resolvedAt: r.resolved_at,
+    providerStatus: (r.provider_status ?? null) as Finding["providerStatus"],
+    providerStatusAt: r.provider_status_at,
+    providerIdentity: r.provider_identity,
+    isCurrent: r.is_current ?? false,
+    retiredAt: r.retired_at,
+    retiredReason: r.retired_reason,
+  };
+}
+
+const numOrNull = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) ? v : null;
+
+export function toSecureScore(r: Row<"secure_scores">): SecureScore {
+  const controls = Array.isArray(r.controls) ? (r.controls as Record<string, unknown>[]) : [];
+  return {
+    id: r.id,
+    clientId: r.client_id,
+    subscriptionId: r.subscription_id,
+    externalId: r.external_id,
+    scoreName: r.score_name,
+    displayName: r.display_name,
+    current: r.score_current == null ? null : Number(r.score_current),
+    max: r.score_max == null ? null : Number(r.score_max),
+    percentage: r.percentage == null ? null : Number(r.percentage),
+    weight: r.weight == null ? null : Number(r.weight),
+    controls: controls.map((c) => ({
+      externalId: String(c.externalId ?? ""),
+      name: typeof c.name === "string" ? c.name : null,
+      displayName: typeof c.displayName === "string" ? c.displayName : null,
+      current: numOrNull(c.current),
+      max: numOrNull(c.max),
+      percentage: numOrNull(c.percentage),
+      weight: numOrNull(c.weight),
+      healthy: numOrNull(c.healthy),
+      unhealthy: numOrNull(c.unhealthy),
+      notApplicable: numOrNull(c.notApplicable),
+      observedAt: String(c.observedAt ?? r.observed_at),
+    })),
+    controlsComplete: r.controls_complete,
+    observedAt: r.observed_at,
+    notReturnedSince: r.not_returned_since,
   };
 }
 
@@ -254,7 +323,24 @@ export function toHistory(
   };
 }
 
-export function toRecommendation(r: Row<"recommendations">): Recommendation {
+/**
+ * The savings columns as exact text: selected with `::text` (RECOMMENDATION_SELECT), never
+ * through a JavaScript number (CBD-28a).
+ */
+export const RECOMMENDATION_SELECT =
+  "*, advisor_savings_text:advisor_savings_amount::text, advisor_annual_savings_text:advisor_annual_savings_amount::text";
+
+export function toRecommendation(
+  r: Row<"recommendations"> & {
+    advisor_savings_text?: string | null;
+    advisor_annual_savings_text?: string | null;
+  },
+): Recommendation {
+  const evidence = obj(r.evidence);
+  // Archived records keep their earlier values; current records hold only Advisor's.
+  const exact = (text: string | null | undefined) => (r.retired_at ? null : (text ?? null));
+  const savings = exact(r.advisor_savings_text);
+  const annual = exact(r.advisor_annual_savings_text);
   return {
     id: r.id,
     clientId: r.client_id,
@@ -262,20 +348,28 @@ export function toRecommendation(r: Row<"recommendations">): Recommendation {
     resourceId: r.resource_id,
     ruleId: r.rule_id,
     category: r.category as Recommendation["category"],
-    priority: r.priority as Recommendation["priority"],
+    impact: r.priority as Recommendation["impact"],
     title: r.title,
     explanation: r.explanation,
-    evidence: obj(r.evidence),
+    evidence,
     recommendedAction: r.recommended_action,
-    estimatedMonthlySavings: num(r.estimated_monthly_savings),
-    savingsCurrency: r.savings_currency,
-    confidence: r.confidence as Recommendation["confidence"],
+    advisorSavingsAmount: savings,
+    advisorAnnualSavingsAmount: annual,
+    savingsCurrency: savings !== null || annual !== null ? r.savings_currency : null,
     limitations: r.limitations,
     sources: r.sources ?? [],
     status: r.status as Recommendation["status"],
     assignedTo: r.assigned_to,
     firstDetectedAt: r.first_detected_at,
     lastEvaluatedAt: r.last_evaluated_at,
+    externalId: r.external_id,
+    providerStatus: r.provider_status,
+    providerStatusAt: r.provider_status_at,
+    providerIdentity: r.provider_identity,
+    isCurrent: r.is_current ?? false,
+    retiredAt: r.retired_at,
+    retiredReason: r.retired_reason,
+    notYetReread: evidence.migratedFromV0 === true,
   };
 }
 
@@ -302,12 +396,17 @@ export function toHealthEvent(r: Row<"health_events">): HealthEvent {
     resourceId: r.resource_id,
     source: r.source as HealthEvent["source"],
     healthState: r.health_state as HealthEvent["healthState"],
-    title: r.title,
-    summary: r.summary,
+    title: r.source === "service_health" ? decodeHTMLStrict(r.title) : r.title,
+    // Decode once at read time, including existing rows. React renders only text.
+    summary:
+      r.source === "service_health" && r.summary
+        ? decodeHTMLStrict(r.summary).replace(/\s+/g, " ").trim() || null
+        : r.summary,
     impactedService: r.impacted_service,
     impactedRegion: r.impacted_region,
     startedAt: r.started_at,
-    resolvedAt: r.resolved_at,
+    resolvedAt:
+      r.source === "service_health" ? serviceEnd(r.started_at, r.resolved_at) : r.resolved_at,
   };
 }
 
@@ -343,8 +442,79 @@ export function toSyncJob(r: Row<"sync_jobs">): SyncJob {
     stats: obj(r.stats) as SyncJob["stats"],
     errorSummary: r.error_summary,
     createdAt: r.created_at,
+    runAfter: r.run_after,
+    retryCapabilities: r.retry_capabilities ? r.retry_capabilities.filter(isCapability) : null,
     startedAt: r.started_at,
     finishedAt: r.finished_at,
+  };
+}
+
+const isCapability = (c: unknown): c is Capability =>
+  typeof c === "string" && (CAPABILITIES as readonly string[]).includes(c);
+const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
+function toCapabilityRun(v: unknown): CapabilityRun | undefined {
+  const r = v as { job_id?: unknown; finished_at?: unknown; result?: unknown } | null;
+  const result = r?.result as CapabilityRunResult | undefined;
+  if (!str(r?.job_id) || !str(r?.finished_at) || typeof result?.status !== "string")
+    return undefined;
+  return { jobId: r!.job_id as string, finishedAt: r!.finished_at as string, result };
+}
+
+/** The database's per-connection synchronization state (connection_sync_states). */
+export function toSyncStateOverview(v: Json): SyncStateOverview {
+  const root = (v ?? {}) as { cursor?: unknown; connections?: unknown };
+  const connections = Array.isArray(root.connections) ? root.connections : [];
+  return {
+    cursor: typeof root.cursor === "number" ? root.cursor : 0,
+    connections: connections.map((raw) => {
+      const c = raw as {
+        connection_id: string;
+        active?: Record<string, unknown>[];
+        last_finished?: Record<string, unknown> | null;
+        capabilities?: Record<string, Record<string, unknown>> | null;
+      };
+      const capabilities: ConnectionSyncState["capabilities"] = {};
+      for (const [k, s] of Object.entries(c.capabilities ?? {})) {
+        if (!isCapability(k) || !s) continue;
+        const retry = s.retry as { job_id?: unknown; run_after?: unknown } | undefined;
+        capabilities[k] = {
+          lastRead: toCapabilityRun(s.last_read),
+          skipped: toCapabilityRun(s.skipped),
+          retry:
+            str(retry?.job_id) && str(retry?.run_after)
+              ? { jobId: retry!.job_id as string, runAfter: retry!.run_after as string }
+              : undefined,
+        };
+      }
+      const last = c.last_finished;
+      return {
+        connectionId: c.connection_id,
+        active: (c.active ?? []).map((j) => ({
+          id: j.id as string,
+          kind: j.kind as ActiveSyncJob["kind"],
+          trigger: j.trigger as ActiveSyncJob["trigger"],
+          status: j.status as ActiveSyncJob["status"],
+          runAfter: j.run_after as string,
+          stage: str(j.stage),
+          progress: typeof j.progress === "number" ? j.progress : 0,
+          retryCapabilities: Array.isArray(j.retry_capabilities)
+            ? j.retry_capabilities.filter(isCapability)
+            : null,
+        })),
+        lastFinished:
+          last && str(last.id) && str(last.finished_at)
+            ? {
+                id: last.id as string,
+                kind: last.kind as SyncJob["kind"],
+                status: last.status as SyncJob["status"],
+                finishedAt: last.finished_at as string,
+                errorSummary: str(last.error_summary),
+              }
+            : null,
+        capabilities,
+      };
+    }),
   };
 }
 

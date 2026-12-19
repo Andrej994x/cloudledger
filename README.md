@@ -151,15 +151,22 @@ roles, step-by-step instructions, error messages and the live validation plan ar
 
 ```powershell
 corepack pnpm check              # format, lint, types, 933 unit and component tests
-corepack pnpm test:integration   # 333 database, RLS, MFA, email and sync-engine tests (local Supabase)
+corepack pnpm test:stack up; corepack pnpm test:integration:isolated   # database, RLS, MFA, email and sync-engine tests (separate disposable local stack)
 npx supabase test db             # 392 pgTAP assertions (security and data invariants)
-corepack pnpm build; corepack pnpm test:e2e   # 105 Playwright end-to-end tests
+node scripts/test-stack.mjs run corepack pnpm build   # build for the disposable test stack
+node scripts/test-stack.mjs run corepack pnpm test:e2e   # Playwright end-to-end tests
 ```
 
 All suites run in CI on every pull request. What each suite proves:
 [docs/TESTING.md](docs/TESTING.md). Manual checklist:
 [docs/MANUAL_TESTING.md](docs/MANUAL_TESTING.md). Requirement-by-requirement evidence:
 [docs/REQUIREMENTS_TRACEABILITY.md](docs/REQUIREMENTS_TRACEABILITY.md).
+
+How CloudLedger is developed, verified and accepted (phases C0–C10, finding ownership,
+readiness levels): [docs/DEVELOPMENT_FRAMEWORK.md](docs/DEVELOPMENT_FRAMEWORK.md). Binding data
+rules: [docs/DATA_INTEGRITY_CONTRACT.md](docs/DATA_INTEGRITY_CONTRACT.md). Module methodology:
+[docs/CORE_BUSINESS_METHODOLOGY.md](docs/CORE_BUSINESS_METHODOLOGY.md). Azure sources:
+[docs/AZURE_PROVIDER_CONTRACTS.md](docs/AZURE_PROVIDER_CONTRACTS.md).
 
 ## Current limitations
 

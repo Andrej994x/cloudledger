@@ -4,17 +4,19 @@ begin;
 create extension if not exists pgtap with schema extensions;
 select plan(4);
 
+-- V1 (CBD-28): unique among records that are not archived, so an archived record keeps its key
+-- beside the current one.
 select is(
-  (select pg_get_constraintdef(oid) from pg_constraint
-    where conrelid = 'public.security_findings'::regclass and conname = 'security_findings_client_dedupe_key_key'),
-  'UNIQUE (organization_id, client_id, dedupe_key)',
-  'N-01: findings are unique per client');
+  (select indexdef from pg_indexes
+    where schemaname = 'public' and indexname = 'security_findings_client_dedupe_key_uidx'),
+  'CREATE UNIQUE INDEX security_findings_client_dedupe_key_uidx ON public.security_findings USING btree (organization_id, client_id, dedupe_key) WHERE (retired_at IS NULL)',
+  'N-01: findings are unique per client among records not archived');
 
 select is(
-  (select pg_get_constraintdef(oid) from pg_constraint
-    where conrelid = 'public.recommendations'::regclass and conname = 'recommendations_client_dedupe_key_key'),
-  'UNIQUE (organization_id, client_id, dedupe_key)',
-  'N-01: recommendations are unique per client');
+  (select indexdef from pg_indexes
+    where schemaname = 'public' and indexname = 'recommendations_client_dedupe_key_uidx'),
+  'CREATE UNIQUE INDEX recommendations_client_dedupe_key_uidx ON public.recommendations USING btree (organization_id, client_id, dedupe_key) WHERE (retired_at IS NULL)',
+  'N-01: recommendations are unique per client among records not archived');
 
 select is(
   (select pg_get_constraintdef(oid) from pg_constraint

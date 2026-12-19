@@ -12,6 +12,7 @@ import type {
   SavedView,
   SavedViewPage,
   Resource,
+  SyncStateOverview,
 } from "@/lib/domain/types";
 import type { DemoDataset } from "@/lib/demo";
 import {
@@ -33,6 +34,8 @@ import {
   type ResourceQuery,
   type SyncJobQuery,
 } from "./repository";
+import { syncStatesOf } from "./sync-states";
+import { inView } from "@/lib/domain/provider-state";
 
 /**
  * Browser-local, read-mostly repository for the public demo.
@@ -271,6 +274,7 @@ export class DemoRepository implements EstateRepository {
       if (q.resourceGroups?.length && !q.resourceGroups.includes(norm(r.resourceGroup) || "(none)"))
         return false;
       if (q.healthStates?.length && !q.healthStates.includes(r.healthState)) return false;
+      if (q.healthReported && r.healthCheckedAt == null) return false;
       if (!inSet(q.environmentIds, r.environmentId)) return false;
       if (!inSet(q.projectIds, r.projectId)) return false;
       if (q.tag?.key) {
@@ -422,9 +426,14 @@ export class DemoRepository implements EstateRepository {
           (!q.clientId || f.clientId === q.clientId) &&
           (!q.resourceId || f.resourceId === q.resourceId) &&
           (!q.statuses?.length || q.statuses.includes(f.status)) &&
-          (!q.severities?.length || q.severities.includes(f.severity)) &&
-          (!q.sources?.length || q.sources.includes(f.source)),
+          (!q.severities?.length || (f.severity !== null && q.severities.includes(f.severity))) &&
+          (!q.sources?.length || q.sources.includes(f.source)) &&
+          inView(f, q.view ?? "current"),
       );
+  }
+
+  async listSecureScores(clientId: string | null) {
+    return this.data.secureScores.filter((s) => !clientId || s.clientId === clientId);
   }
 
   async getFindingHistory(findingId: string) {
@@ -502,8 +511,10 @@ export class DemoRepository implements EstateRepository {
           (!q.clientId || r.clientId === q.clientId) &&
           (!q.resourceId || r.resourceId === q.resourceId) &&
           (!q.statuses?.length || q.statuses.includes(r.status)) &&
-          (!q.categories?.length || q.categories.includes(r.category)) &&
-          (!q.priorities?.length || q.priorities.includes(r.priority)),
+          (!q.categories?.length || (r.category !== null && q.categories.includes(r.category))) &&
+          (!q.impacts?.length || (r.impact !== null && q.impacts.includes(r.impact))) &&
+          (!q.providerIdentity || r.providerIdentity === q.providerIdentity) &&
+          inView(r, q.view ?? (q.providerIdentity ? "all" : "current")),
       );
   }
 
@@ -616,6 +627,14 @@ export class DemoRepository implements EstateRepository {
       )
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, q.limit ?? 50);
+  }
+
+  /** The same rules as connection_sync_states, over the in-memory jobs. */
+  async getSyncStates(clientId?: string | null): Promise<SyncStateOverview> {
+    return syncStatesOf(
+      this.data.connections.filter((c) => !clientId || c.clientId === clientId).map((c) => c.id),
+      this.data.syncJobs,
+    );
   }
 
   async requestSync(): Promise<string> {

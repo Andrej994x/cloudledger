@@ -12,9 +12,23 @@
  * With WORKER_HEALTH_PORT set it serves `GET /health` for the host's health check (G-05; see
  * docs/WORKER_OPERATIONS.md).
  *
+ *   pnpm worker --scope-connection <id> --preflight
+ *                                     # development only: check the configuration and the
+ *                                     # scope, report what a scoped run would touch, and exit
+ *   pnpm worker --scope-connection <id> [--once] [--max-seconds N]
+ *                                     # development only: work on one connection; no scheduled
+ *                                     # syncs, retention or global clean-up (WORKER_OPERATIONS.md)
+ *
+ * Scoped mode delivers no email: queued emails stay in the outbox. It refuses to start with
+ * NODE_ENV=production, a non-local Supabase API, application or Mailpit URL, an unknown email
+ * transport, or a missing, unknown or synthetic connection, or one whose organization's data
+ * cannot be attributed to it alone (check_worker_scope). Invalid or unknown arguments, and
+ * every refusal, exit with code 2.
+ *
  * Requires NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
  * SUPABASE_SECRET_KEY and CREDENTIAL_ENCRYPTION_KEYS (see .env.example).
  */
+import { exactJsonSupported } from "@/lib/cloud/providers/azure/transport";
 import { hostname } from "node:os";
 import type { Server } from "node:http";
 import { createAdminClient, createSyncLeaseClient } from "@/lib/supabase/admin";
@@ -22,19 +36,44 @@ import { emailTransport } from "@/lib/email";
 import { deliverNotificationEmails } from "@/lib/email/delivery";
 import { appUrl } from "@/lib/env/public";
 import { safeErrorName } from "@/lib/errors/safe";
+import {
+  refusalError,
+  resolveWorkerScope,
+  runScopedMaintenance,
+  scopedPreflight,
+  type WorkerScope,
+} from "@/lib/sync/scoped-worker";
 import { processNextJob, runMaintenance, WorkerDbError } from "@/lib/sync/worker";
 import {
   parseWorkerArgs,
   runWorkerLoop,
+  scopedWorkerEnvironment,
+  type ScopedWorkerEnvironment,
   startHealthServer,
   WorkerHealth,
+  type WorkerArgs,
   workerRuntimeConfig,
 } from "@/lib/sync/worker-runtime";
 
-const { once, maxSeconds } = parseWorkerArgs(process.argv.slice(2));
+const log = (m: string) => console.log(`[worker ${new Date().toISOString()}] ${m}`);
+
+/** Refuses to start: the message only, exit code 2, before any database call. */
+function refuse(e: unknown): never {
+  console.error(`[worker] refused to start: ${e instanceof Error ? e.message : String(e)}`);
+  process.exit(2);
+}
+
+let args: WorkerArgs;
+let scopedEnv: ScopedWorkerEnvironment | null = null;
+try {
+  args = parseWorkerArgs(process.argv.slice(2));
+  if (args.scopeConnectionId !== null) scopedEnv = scopedWorkerEnvironment();
+} catch (e) {
+  refuse(e);
+}
+const { once, maxSeconds, scopeConnectionId, preflight } = args;
 const config = workerRuntimeConfig();
 const workerId = `${hostname()}:${process.pid}`;
-const log = (m: string) => console.log(`[worker ${new Date().toISOString()}] ${m}`);
 const health = new WorkerHealth(config);
 
 let stopping = false;
@@ -49,6 +88,29 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
 
 async function main() {
   const db = createAdminClient();
+  let scope: WorkerScope | null = null;
+  if (scopeConnectionId !== null) {
+    try {
+      scope = await resolveWorkerScope(db, scopeConnectionId);
+    } catch (e) {
+      refuse(refusalError(e));
+    }
+    log(
+      `SCOPED MODE (development only): connection "${scope.connectionName}" ` +
+        `(status ${scope.connectionStatus}) in "${scope.organizationName}"; ` +
+        `Supabase ${scopedEnv!.supabase}; email delivery off (queued emails stay in the outbox); ` +
+        "no scheduled syncs, retention or global clean-up",
+    );
+    if (preflight) {
+      const report = await scopedPreflight(db, scope).catch((e) => refuse(refusalError(e)));
+      log(`preflight: ${report.scopedJobs.length} queued or running job(s) of this connection`);
+      for (const j of report.scopedJobs)
+        log(`preflight:   ${j.status} ${j.kind} (${j.trigger}), run after ${j.runAfter}`);
+      log(`preflight: ${report.otherActiveJobs} job(s) of other connections are left untouched`);
+      log("preflight: nothing was claimed, run or changed");
+      return;
+    }
+  }
   let server: Server | null = null;
   if (config.healthPort !== null) {
     server = await startHealthServer(health, { port: config.healthPort, host: config.healthHost });
@@ -58,6 +120,12 @@ async function main() {
     .filter(Boolean)
     .join(", ");
   log(`started as ${workerId}${mode ? ` (${mode})` : ""}`);
+  // N8: Azure Advisor savings estimates are captured exactly from the response text. A runtime
+  // without `JSON.parse` source-text access records them as unavailable, never approximated.
+  if (!exactJsonSupported())
+    log(
+      "warning: this runtime cannot read exact JSON number text; Azure Advisor savings estimates will be recorded as unavailable",
+    );
 
   const { jobs } = await runWorkerLoop(
     {
@@ -74,6 +142,8 @@ async function main() {
           };
         }),
       deliverEmails: async () => {
+        // Scoped mode never sends email (CX-C1-SW-R1-03): nothing is claimed or changed.
+        if (scope) return;
         const r = await deliverNotificationEmails(db, emailTransport(), {
           appUrl: appUrl(),
         }).catch((e) => ({ sent: 0, failed: 0, error: safeErrorName(e) }));
@@ -81,7 +151,9 @@ async function main() {
         else if (r.sent || r.failed) log(`emails: ${r.sent} sent, ${r.failed} not sent`);
       },
       maintenance: () =>
-        runMaintenance(db, log).catch((e) => log(`maintenance failed (${safeErrorName(e)})`)),
+        (scope ? runScopedMaintenance(db, scope.connectionId, log) : runMaintenance(db, log)).catch(
+          (e) => log(`maintenance failed (${safeErrorName(e)})`),
+        ),
       processNext: async () => {
         try {
           const result = await processNextJob({
@@ -89,6 +161,7 @@ async function main() {
             leaseClient: createSyncLeaseClient,
             workerId,
             log,
+            ...(scope ? { scopeConnectionId: scope.connectionId } : {}),
           });
           if (!result) return { ran: false, ok: true };
           log(

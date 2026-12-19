@@ -127,7 +127,7 @@ Live Azure steps: [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-a
 
 - ☐ Dashboard KPIs match the Costs and Security pages for the same scope.
 - ☐ Costs: currency toggle shows one currency at a time; multi-currency totals never summed;
-  forecast labelled as estimate; "billing data through" date shown.
+  no forecast shown; "billing data through" date shown.
 - ☐ Budgets: create per scope; thresholds; status colours plus text labels.
 - ☐ Security: filter by severity/status/client; acknowledge, accept risk with a note, false
   positive; history recorded.

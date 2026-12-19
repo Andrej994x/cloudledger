@@ -13,21 +13,127 @@ do yet, so nothing is mistaken for a feature.
   [CLOUD_PROVIDER_EXTENSION_GUIDE.md](./CLOUD_PROVIDER_EXTENSION_GUIDE.md).
 - The sync engine consumes an Azure-specific reader interface; a provider-neutral interface is
   the first step for a second provider.
+- **Resource Health coverage (OD-C03-13).** Availability is read from the Resource Graph
+  `healthresources` table, which Microsoft documents for virtual machines only. A status is
+  recorded for any resource type the table returns; every other resource shows "No Resource
+  Health data returned", never "Available". Whether the table returns other types is not yet
+  verified live, and reading the REST availability statuses for all supported types would be a
+  new provider contract that is not implemented.
 - Service principals authenticate with client secrets only (no certificates, no workload
   identity federation).
 - Inventory reads at most 50,000 resources per connection per sync; if Azure returns more,
   the sync records truncation and does **not** infer deletions.
-- Metrics are collected for at most 200 resources per sync (14 days daily, 48 hours hourly).
-- Activity log: administrative (management-plane) events only.
+- Metrics are collected for at most 200 resources per sync (the 14 complete UTC days before
+  today, daily, and the 48 complete hours before the current hour, hourly). Today's day and
+  the current hour are not stored until they are complete. Microsoft does not document how
+  Azure Monitor aligns buckets to the requested start; CloudLedger requests aligned windows
+  and rejects any point that does not start on its boundary (F-510, C1).
+- A metric that a resource does not support (for example one DTU metric on a vCore database)
+  can make Azure reject the combined request; CloudLedger then reads each metric on its own,
+  which costs a few extra requests for that resource.
+- Activity log: management-plane events of every category Azure returns for the subscription
+  (Administrative, Policy, Recommendation, …). CloudLedger counts individual events; the Azure
+  portal groups the events of one operation, so its counts are lower. Events stored before C1
+  have no correlation id. An event that becomes visible more than one hour after its
+  timestamp (Microsoft documents 3–20 minutes as typical) is not read by the next run's
+  overlap.
+- Automatic follow-up of throttled or temporarily failing capabilities is bounded (three
+  follow-ups per chain and three retry rounds per intent; 15/30/60 minutes or Azure's longer
+  wait; nothing when Azure asks for more than 24 hours, no new retry more than 24 hours after
+  the job, and an open intent expires after 48 hours). Advisor has no narrower job and waits
+  for the next scheduled full sync. While Azure's wait lasts, a capability is not read by any
+  job, a manual sync included. Intents are acted on and re-checked by worker maintenance
+  (every 5 minutes, at most 100 per run), so follow-ups exist only while a worker runs.
+- Retry obligations are settled by database time and finalized job results only. Worker
+  clocks still set a job's own attempt back-off and the end of Azure's wait recorded on a
+  capability; a worker whose clock is far off (`pnpm check-clock`) can read a capability a
+  little early or late, but never settles or loses an obligation.
+- A job whose worker stops is retried by stale-job recovery up to `max_attempts`; what it had
+  observed before stopping is not an obligation. Earlier obligations that waited for it stay
+  open and are acted on again.
+- When a retry chain ends (for example at depth 3), its earlier obligations settle one
+  maintenance run (5 minutes) per level, so their state may show `scheduled` for up to about
+  15 minutes after nothing more will be queued.
+- A Defender for Cloud assessment id longer than 1,000 characters, or an Azure Advisor id
+  longer than 2,000, is not stored (the identity limits of the V1 schema). The read is
+  `partial` and names how many were not stored; the other records are saved (CX-V1T3-01). Such
+  a read counts as incomplete: it does not update the last complete read, and it marks no
+  existing record as not returned (CX-V1T4-01). Ids are never truncated. Microsoft is not known
+  to return ids of that length, but it does not guarantee a maximum; this is an accepted V1
+  limitation (owner decision CBD-28d).
+- Metric resources are read by oldest attempt, at most 200 per run, and a provider wait ends the
+  run's metric reads (CX-V1-04, CX-V1T-01). A throttled resource is therefore not retried ahead
+  of the others: with more than 200 resources, or repeated waits, a resource may be read less
+  often than every run.
+- Azure's per-metric `errorCode` is reduced to "Azure reported an error" (`ProviderError`):
+  the exact Azure code is not kept, so it is not shown for diagnosis.
 - Defender for Cloud and Advisor data appear only when the tenant produces them (for example,
   Defender plans enabled).
+- **Absence is never evidence (F-12, CBD-22).** Azure Resource Graph returns only what the
+  connection may read, without marking a result as partial. A Defender finding therefore
+  resolves only when Defender reports the same assessment Healthy or Azure Resource Manager
+  confirms the resource's deletion; NotApplicable does not resolve it. An Advisor
+  recommendation that is no longer returned by a complete read is kept and marked "not returned
+  since"; absence never changes the customer's workflow, so a fixed Advisor item stays in the
+  team's status until someone changes it (V1, OD-C03-18).
+  Subscription-level resources and child resources whose parent is still listed are never
+  deleted on absence; they stay marked "not returned by Azure". Absence is reconciled only for
+  items of subscriptions read in that run: Defender findings, Advisor items and Service Health
+  events of a subscription that was not read are left as they are (CX-R1-03, CX-R1-04).
+- **Microsoft's state beside the workflow (V1, OD-C03-18).** Defender for Cloud and Azure
+  Advisor states are stored as Microsoft reports them and shown beside the team's status;
+  synchronization never opens, closes or reopens a finding or recommendation. A recommendation
+  Advisor reports Completed, Postponed or Dismissed is no longer current but keeps the team's
+  status until the team changes it.
+- **Azure Advisor values as returned (V1, OD-C03-04).** Impact, category, problem and solution
+  are Advisor's, or shown as "Not provided"; nothing is defaulted. A recommendation is stored
+  only when its Advisor id lies under the subscription it was read from.
+- **Advisor savings estimates (OD-C03-15 as amended, CBD-28a).** Each estimate is shown
+  individually, exactly as Advisor returned it, with its field name and currency, and with
+  "Period not specified by Microsoft": Microsoft does not document the period of
+  `savingsAmount` or `annualSavingsAmount`, and CloudLedger does not infer one from the field
+  name. Estimates are never added together, converted or compared across currencies, and no
+  total is shown anywhere. A value that is not a positive decimal, or has no three-letter
+  currency, is shown as unavailable and kept in the evidence with its reason. Values below 0.01
+  are shown as "< 0.01"; the exact value is in the export.
+- **Earlier CloudLedger records (V1 migration).** Recommendations from CloudLedger's retired
+  rules, records that merged CloudLedger and Advisor items, and security findings from
+  CloudLedger's retired checks are archived with their workflow and history; they are never
+  current and never shown as Microsoft records. Kept Advisor records show "Not provided" for
+  values the earlier parser derived until Advisor is read again.
+- **Selected subscriptions that are not read (C1-14).** A selected subscription that Azure
+  reports Disabled, or no longer lists, is not read; its stored data is kept unchanged, and
+  every capability of that synchronization is partial, so its freshness does not advance. A
+  capability waiting for a provider-requested delay is recorded partial with both reasons
+  (CX-R1-05).
+- **Freshness (C1-13, C1-16).** Freshness is evaluated per capability at read time against the
+  organization's `stale_after_hours`, from the last complete result, and open pages re-evaluate
+  it every minute. A capability that no synchronization read is "Not read yet"; one that was read
+  without a complete result names its latest attempt (partial, failed, not permitted) and is
+  never "not yet collected" (F-02, CBD-31); unsupported ones are excluded (CX-R1-06, CX-R1-07).
+  The C1 surfaces are the connections pages, the dashboard connection tile and the Action
+  Center; other pages adopt it in their own phases.
 - Resource relationships are derived from configuration (verified) and naming/placement
   (inferred, labelled); network flow data is not used.
+
+- **Change history and the Activity Log (CBD-31, OD-30-2).** Change history is detected by
+  comparing the inventory snapshots of successive synchronizations; a change made and reverted
+  between two synchronizations is not seen. Azure Activity Log events are collected but not yet
+  presented; they are planned for C2 beside Resource Graph change history, kept distinct from
+  snapshot differences, after caller-identity privacy, retention and access control are
+  documented. The public demo's synthetic changes still include Activity Log examples.
+- **Microsoft subscription state (CBD-31, OD-30-4).** The state Azure Resource Manager returned
+  at the last subscription read (for example Warned, PastDue, Disabled or an unknown value) is
+  shown unchanged per subscription on Connections, Inventory and the Dashboard. It is context
+  only: it is never inferred from failed reads and never presented as their cause.
 
 ## FinOps
 
 - **No currency conversion.** Multi-currency estates show one total per currency.
-- Forecasts are a simple, explainable run-rate estimate, not a seasonal model.
+- **No forecasts or anomaly detection (V1 product contract PC-1, PC-10).** CloudLedger shows
+  actual costs and budgets only. A Microsoft Cost Management forecast is a later capability
+  with its own provider contract (P-21). Earlier "Cost anomaly" notifications are kept and
+  labelled as a retired CloudLedger check.
 - Budgets are internal to CloudLedger; Azure budgets are neither read nor created.
 - Amortized cost, reservations utilization and savings-plan coverage are not shown
   (`ActualCost` only).
@@ -107,6 +213,16 @@ do yet, so nothing is mistaken for a feature.
   ([EMAIL.md](./EMAIL.md#known-limitations)).
 - No external penetration test or certification.
 
+- **Notification categories without a producer (CBD-31, OD-30-7).** Expiring credentials,
+  infrastructure changes and new recommendations have no producer in V1, so their delivery
+  preferences are hidden. Preferences already stored for them are kept, and any notification
+  of these categories stays in the inbox. No producer is planned in C1.
+- **Report records are requests (CBD-31, OD-30-5).** Opening a report link, refreshing it or
+  following it from the history is a read-only preview and records nothing. "Open report",
+  "Download CSV" and "Print or save as PDF" are recorded before they are carried out, as
+  requests: CloudLedger cannot observe whether a download or print completed. Records written
+  before CBD-31 for report views opened by link are kept unchanged.
+
 ## Quality
 
 - Accessibility: CI runs an automated axe scan (`tests/e2e/accessibility.spec.ts`, part of
@@ -114,5 +230,10 @@ do yet, so nothing is mistaken for a feature.
   not prove conformance; keyboard-only and screen-reader passes are manual
   ([MANUAL_TESTING.md](./MANUAL_TESTING.md#8-accessibility)).
 - No load or performance test suite.
+- **E2E build check is a pattern scan (CX-VREM-R2-04).** Playwright's global setup refuses a
+  non-disposable stack, `E2E_BASE_URL` and reused servers, and requires every
+  `supabaseUrl:"…"` inlined in `.next` to be the test stack's. The scan reads only that
+  serialization in `.js` files and tolerates unreadable directories, so it is not a complete
+  proof of the build's target; the database label and API pairing checks still apply.
 - Visual QA was done at 1440, 1280, 768 and 390 px in Chromium; other browsers were not
   systematically tested.

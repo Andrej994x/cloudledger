@@ -1,5 +1,11 @@
 "use client";
 
+import { hasHealthData } from "@/lib/domain/health";
+import { CapabilityReadState } from "@/features/shared/capability-read-state";
+import {
+  AdvisorSavingsCell,
+  advisorSavingsValues,
+} from "@/features/recommendations/advisor-savings";
 import { ArrowLeft, ExternalLink, Link2, Lock } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -38,6 +44,8 @@ import {
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { sanitizeConfig } from "@/lib/domain/config-diff";
 import { costCoverage, denseDailySeries, totalsByCurrency } from "@/lib/domain/costs";
+import { costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
+import { CostIncompleteNote, useCostRead } from "@/features/shared/cost-read";
 import { addDays, todayISO } from "@/lib/domain/dates";
 import {
   formatBytes,
@@ -46,7 +54,7 @@ import {
   formatNumber,
   relativeTime,
 } from "@/lib/domain/format";
-import { expectsMetrics } from "@/lib/domain/health";
+import { metricAvailability, noMetricsReason } from "@/lib/domain/health";
 import {
   METRIC_META,
   metricLabel,
@@ -56,6 +64,7 @@ import {
 } from "@/lib/domain/metrics";
 import { CATEGORY_LABELS, portalUrl, typeLabel } from "@/lib/domain/resource-types";
 import type { MetricName, Resource } from "@/lib/domain/types";
+import { SubscriptionStateBadge } from "@/features/shared/subscription-state";
 
 const NONE = "__none__";
 
@@ -105,10 +114,18 @@ function ResourceDetail({ resource: r }: { resource: Resource }) {
           </p>
           <h1 className="truncate text-xl font-semibold tracking-tight sm:text-2xl">{r.name}</h1>
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <HealthBadge state={r.healthState} />
+            <HealthBadge state={r.healthState} noData={!hasHealthData(r)} />
             <Badge variant="outline">{CATEGORY_LABELS[r.category]}</Badge>
             {r.status && <Badge variant="muted">{r.status}</Badge>}
             {r.deletedAt && <Badge variant="danger">Deleted {relativeTime(r.deletedAt)}</Badge>}
+            {!r.deletedAt && r.missingSince && (
+              <Badge
+                variant="warning"
+                title="Azure stopped returning this resource, and Azure Resource Manager has not confirmed a deletion. It is kept until it does."
+              >
+                Not returned by Azure since {relativeTime(r.missingSince)}
+              </Badge>
+            )}
           </div>
         </div>
         {portal && (
@@ -176,7 +193,13 @@ function Overview({ resource: r }: { resource: Resource }) {
         </CardHeader>
         <CardContent>
           <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <Field label="Subscription">{sub?.displayName}</Field>
+            <Field label="Subscription">
+              {sub ? (
+                <>
+                  {sub.displayName} <SubscriptionStateBadge state={sub.state} />
+                </>
+              ) : undefined}
+            </Field>
             <Field label="Resource group">
               <span className="font-mono text-xs">{r.resourceGroup}</span>
             </Field>
@@ -374,6 +397,8 @@ function Costs({ resource: r }: { resource: Resource }) {
   const to = todayISO();
   const from = addDays(to, -29);
   const can = useCan();
+  // F-01: the subscription's cost read decides whether "no records" means anything.
+  const costRead = useCostRead(r.clientId, r.subscriptionId);
   const q = useRepoQuery(
     ["resource-costs", r.id, from],
     async (repo) => {
@@ -390,15 +415,23 @@ function Costs({ resource: r }: { resource: Resource }) {
   if (!can("costs.view"))
     return <DataUnavailable title="Cost data is not available for your role" />;
   if (q.error) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
-  if (q.isLoading) return <LoadingBlock />;
+  if (q.isLoading || !costRead) return <LoadingBlock />;
   const rows = q.data?.rows ?? [];
   const coverage = q.data?.coverage ?? { from: null, settledThrough: null };
   const currencies = [...new Set(rows.map((x) => x.currency))];
   if (!currencies.length)
     return (
       <DataUnavailable
-        title="No cost records for this resource in the last 30 days"
-        reason="Some resources are free, billed at a parent level, or cost data is not yet available."
+        title={
+          costRead.complete
+            ? "Azure Cost Management returned no cost records for this resource in the last 30 days"
+            : costEmptyLabel(costRead)
+        }
+        reason={
+          costRead.complete
+            ? costReadNote(costRead)
+            : `${costEmptyText(costRead)}. Whether this resource has costs is unknown.`
+        }
       />
     );
   return (
@@ -409,6 +442,7 @@ function Costs({ resource: r }: { resource: Resource }) {
           <CardDescription>
             Total <CurrencyAmounts totals={totalsByCurrency(rows)} />
           </CardDescription>
+          <CostIncompleteNote read={costRead} />
         </div>
       </CardHeader>
       <CardContent className="space-y-6">
@@ -479,11 +513,9 @@ function Metrics({ resource: r }: { resource: Resource }) {
       ) : byMetric.size === 0 ? (
         <DataUnavailable
           title="No metrics available"
-          reason={
-            expectsMetrics(r)
-              ? "Azure Monitor returned no data points for this resource in the selected range."
-              : "This resource type or state does not emit platform metrics (for example stopped VMs or consumption plans)."
-          }
+          reason={noMetricsReason(metricAvailability(r), (t) =>
+            t ? formatDate(t, { time: true }) : "time not recorded",
+          )}
         />
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
@@ -530,7 +562,7 @@ function SecurityAndRecs({ resource: r }: { resource: Resource }) {
     <div className="grid gap-5 xl:grid-cols-2">
       <Card>
         <CardHeader>
-          <CardTitle>Security findings</CardTitle>
+          <CardTitle>Microsoft Defender for Cloud findings</CardTitle>
         </CardHeader>
         <CardContent>
           {!can("security.view") ? (
@@ -538,7 +570,9 @@ function SecurityAndRecs({ resource: r }: { resource: Resource }) {
           ) : findings.isLoading ? (
             <LoadingBlock rows={3} />
           ) : !findings.data?.length ? (
-            <p className="text-sm text-muted-foreground">No findings for this resource.</p>
+            <p className="text-sm text-muted-foreground">
+              No current Defender for Cloud findings for this resource.
+            </p>
           ) : (
             <ul className="divide-y">
               {findings.data.map((f) => (
@@ -559,29 +593,38 @@ function SecurityAndRecs({ resource: r }: { resource: Resource }) {
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle>Recommendations</CardTitle>
+          <CardTitle>Azure Advisor recommendations</CardTitle>
         </CardHeader>
         <CardContent>
+          <CapabilityReadState
+            capability="advisor"
+            provider="Azure Advisor"
+            clientId={r.clientId}
+          />
           {recs.isLoading ? (
             <LoadingBlock rows={3} />
           ) : !recs.data?.length ? (
-            <p className="text-sm text-muted-foreground">No recommendations for this resource.</p>
+            <p className="text-sm text-muted-foreground">
+              No current Azure Advisor recommendations for this resource.
+            </p>
           ) : (
             <ul className="divide-y">
               {recs.data.map((x) => (
                 <li key={x.id} className="flex items-start gap-3 py-2.5">
-                  <PriorityBadge priority={x.priority} />
-                  <Link
-                    href={href(`/recommendations?recommendation=${x.id}`)}
-                    className="min-w-0 flex-1 text-sm hover:underline"
-                  >
-                    {x.title}
-                    {x.estimatedMonthlySavings != null && x.savingsCurrency && (
-                      <span className="ml-1 text-xs text-success">
-                        save ~{formatCurrency(x.estimatedMonthlySavings, x.savingsCurrency)}/mo
-                      </span>
+                  <PriorityBadge priority={x.impact} />
+                  <div className="min-w-0 flex-1 text-sm">
+                    <Link
+                      href={href(`/recommendations?recommendation=${x.id}`)}
+                      className="hover:underline"
+                    >
+                      {x.title}
+                    </Link>
+                    {advisorSavingsValues(x).length > 0 && (
+                      <div className="text-xs">
+                        <AdvisorSavingsCell rec={x} />
+                      </div>
                     )}
-                  </Link>
+                  </div>
                   <RecommendationStatusBadge status={x.status} />
                 </li>
               ))}

@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Cable,
+  Lightbulb,
   ListChecks,
   Server,
   ShieldCheck,
@@ -29,10 +30,19 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Segmented, SegmentedItem } from "@/components/ui/segmented";
-import { useClientMap, useConnections, useRepoQuery } from "@/lib/data/hooks";
+import { useClientMap, useConnections, useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
+import { SubscriptionStates } from "@/features/shared/subscription-state";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { BUDGET_STATE_LABELS } from "@/lib/domain/budgets";
 import { totalsByCurrency } from "@/lib/domain/costs";
+import {
+  countLabel,
+  emptyReadText,
+  emptyValueLabel,
+  readCoverageNote,
+  SECURE_SCORE_NONE_RETURNED,
+  SECURE_SCORE_SOURCE,
+} from "@/lib/domain/read-coverage";
 import { addDays, startOfMonth } from "@/lib/domain/dates";
 import {
   formatCurrency,
@@ -41,18 +51,26 @@ import {
   formatSignedPercent,
   relativeTime,
 } from "@/lib/domain/format";
-import { SEVERITIES, type HealthState } from "@/lib/domain/types";
+import { connectionStatusMessage } from "@/lib/domain/connection-state";
+import type { HealthState } from "@/lib/domain/types";
 import {
   ACTIVE_FINDING_STATUSES,
-  latestJobs,
   useActionItems,
   useBudgetStatuses,
   useCostOverview,
-  usePosture,
+  useSecureScores,
 } from "@/features/shared/insights";
-import { POSTURE_REFINED, POSTURE_SHORT } from "@/features/shared/posture-provenance";
-import { useScopeFilter, type ScopeFilter } from "@/features/shared/scope-filter";
+import { advisorSavingsValues } from "@/features/recommendations/advisor-savings";
+import {
+  resourceScopeQuery,
+  useScopeFilter,
+  type ScopeFilter,
+} from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
+import { ConnectionFreshnessNote } from "@/features/connections/freshness";
+import { CountValue, useReadCoverage } from "@/features/shared/read-coverage";
+import { CostEmpty, CostIncompleteNote, useCostRead } from "@/features/shared/cost-read";
+import { costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
 
 export function DashboardPage() {
   const { organization } = useWorkspace();
@@ -99,9 +117,14 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
   const can = useCan();
   const href = useHref();
   const costs = useCostOverview(clientId, scope.scope);
-  const clientPosture = usePosture(clientId);
-  // Posture is evaluated per connection; it is not shown for a refined scope (G-01).
-  const posture = scope.refined ? { ...clientPosture, data: undefined } : clientPosture;
+  const secureScores = useSecureScores(clientId);
+  const subs = useRepoQuery(["subscriptions", clientId], (r) => r.listSubscriptions(clientId));
+  // Secure Score belongs to a subscription: a project or environment scope shows none (G-01).
+  const scores = (secureScores.data ?? []).filter(
+    (x) => !scope.refined || scope.matches({ subscriptionId: x.subscriptionId }),
+  );
+  const subName = (id: string) =>
+    subs.data?.find((x) => x.id === id)?.displayName ?? "Subscription";
   const actions = useActionItems(clientId, scope);
   const refine = {
     subscriptionId: scope.scope.subscriptionId,
@@ -117,11 +140,32 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
     .reduce((s, f) => s + f.count, 0);
   const health = (state: HealthState) =>
     facets.data?.find((f) => f.facet === "health_state" && f.value === state)?.count ?? 0;
-  const mtd = Object.fromEntries(costs.overview.map((o) => [o.currency, o.monthToDate]));
-  const forecast = Object.fromEntries(
-    costs.overview.filter((o) => o.forecast).map((o) => [o.currency, o.forecast!.forecast]),
+  // F-07: the availability counts cover only resources Azure Resource Health reported on.
+  const healthReported = useRepoQuery(["resources", "health-reported", clientId, refine], (r) =>
+    r
+      .listResources({
+        clientId,
+        ...resourceScopeQuery(scope.scope),
+        healthReported: true,
+        pageSize: 1,
+      })
+      .then((p) => p.total),
   );
+  const mtd = Object.fromEntries(costs.overview.map((o) => [o.currency, o.monthToDate]));
+  // Current Azure Advisor records: a count, never a savings total (PC-10, CBD-28a).
+  const advisor = useRepoQuery(["recommendations", "current", clientId], (r) =>
+    r.listRecommendations({ clientId, view: "current" }),
+  );
+  const advisorRows = scope.ready ? scope.filter(advisor.data ?? []) : [];
+  const withEstimate = advisorRows.filter((x) => advisorSavingsValues(x).length > 0).length;
+  // UI-1: zero only after a complete Azure Advisor read of every connection in scope.
+  const advisorCoverage = useReadCoverage("advisor", scope);
+  const secureCoverage = useReadCoverage("secure_score", scope);
+  const advisorNote = advisorCoverage && readCoverageNote(advisorCoverage, "Azure Advisor");
   const primary = costs.overview[0];
+  // F-01: an empty cost result is "no spend" only after a complete read of the whole scope.
+  const costRead = useCostRead(clientId, scope.scope.subscriptionId);
+  const costNote = costRead ? costReadNote(costRead) : null;
   const loading = <Skeleton className="h-7 w-28" />;
 
   return (
@@ -131,9 +175,21 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
           label="Spend this month"
           icon={<Wallet />}
           href={href("/costs")}
-          value={costs.isLoading ? loading : <CurrencyAmounts totals={mtd} compact />}
+          value={
+            costs.isLoading || !costRead ? (
+              loading
+            ) : Object.keys(mtd).length === 0 ? (
+              <CostEmpty read={costRead} compact />
+            ) : (
+              <CurrencyAmounts totals={mtd} compact />
+            )
+          }
           hint={
-            primary?.mom?.change != null ? (
+            costNote ? (
+              <span className="text-warning" data-testid="cost-read-note">
+                {costNote}
+              </span>
+            ) : primary?.mom?.change != null ? (
               <span className="inline-flex items-center gap-1">
                 {primary.mom.change >= 0 ? (
                   <TrendingUp aria-hidden className="size-3.5" />
@@ -145,75 +201,80 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
               </span>
             ) : primary?.dataThrough ? (
               `Billing data through ${primary.dataThrough}`
+            ) : costRead && Object.keys(mtd).length === 0 ? (
+              costEmptyText(costRead)
             ) : (
-              "No billing data yet"
+              "Billing data for this month is not settled yet"
             )
           }
         />
       )}
-      {can("costs.view") && (
-        <StatTile
-          label="Forecast month-end"
-          icon={<TrendingUp />}
-          href={href("/costs")}
-          value={
-            costs.isLoading ? (
-              loading
-            ) : Object.keys(forecast).length ? (
-              <CurrencyAmounts totals={forecast} compact />
-            ) : (
-              <span className="text-base text-muted-foreground">Not enough data</span>
-            )
-          }
-          hint={
-            costs.overview.some((o) => o.unknownDays > 0)
-              ? "Estimate: month-to-date + 7-day run rate; days not reported yet are projected"
-              : "Estimate: month-to-date + 7-day run rate"
-          }
-        />
-      )}
+      <StatTile
+        label="Azure Advisor recommendations"
+        icon={<Lightbulb />}
+        href={href("/recommendations")}
+        value={
+          advisor.isLoading || !scope.ready || !advisorCoverage ? (
+            loading
+          ) : (
+            <CountValue count={advisorRows.length} coverage={advisorCoverage} />
+          )
+        }
+        hint={
+          !advisor.data || !advisorCoverage
+            ? null
+            : countLabel(advisorRows.length, advisorCoverage)
+              ? advisorNote
+              : [
+                  `Current in Azure Advisor · ${formatNumber(withEstimate)} with a savings estimate`,
+                  advisorNote,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
+        }
+      />
       {can("security.view") && (
         <StatTile
-          label="Security posture"
+          label="Microsoft Secure Score"
           icon={<ShieldCheck />}
           href={href("/security")}
-          tone={
-            posture.data?.score == null
-              ? "default"
-              : posture.data.score >= 85
-                ? "success"
-                : posture.data.score >= 65
-                  ? "warning"
-                  : "danger"
-          }
           value={
-            scope.refined ? (
-              <span className="text-base text-muted-foreground">Not available in this scope</span>
-            ) : posture.isLoading ? (
+            secureScores.isLoading ? (
               loading
-            ) : posture.data?.score == null ? (
-              <span className="text-base text-muted-foreground">Not assessed</span>
+            ) : scores.length === 0 && scope.refined && (secureScores.data?.length ?? 0) > 0 ? (
+              <span className="text-base text-muted-foreground">Not available in this scope</span>
+            ) : scores.length === 0 ? (
+              // S-1: a complete read with no score is not "not read yet".
+              <span className="text-base text-muted-foreground" data-testid="secure-score-empty">
+                {secureCoverage ? emptyValueLabel(secureCoverage) : "…"}
+              </span>
             ) : (
-              <>
-                {posture.data.score}
-                <span className="text-sm font-normal text-muted-foreground"> / 100</span>
-              </>
+              <span className="block space-y-0.5 text-base">
+                {scores.slice(0, 3).map((x) => (
+                  <span key={x.id} className="block truncate">
+                    <span className="tabular-nums">
+                      {x.current === null
+                        ? "Not provided"
+                        : formatNumber(x.current, { maximumFractionDigits: 2 })}
+                      {x.max === null
+                        ? ""
+                        : ` / ${formatNumber(x.max, { maximumFractionDigits: 2 })}`}
+                    </span>
+                    <span className="text-sm font-normal text-muted-foreground">
+                      {" "}
+                      · {subName(x.subscriptionId)}
+                    </span>
+                  </span>
+                ))}
+              </span>
             )
           }
           hint={
-            scope.refined
-              ? POSTURE_REFINED
-              : posture.data && posture.data.score != null
-                ? `${POSTURE_SHORT} · ${formatNumber(posture.data.failed)} failing of ${formatNumber(posture.data.assessed)} assessed${
-                    posture.data.coverage != null
-                      ? ` · ${formatPercent(posture.data.coverage)} coverage`
-                      : ""
-                  }${
-                    posture.data.missingConnections
-                      ? ` · ${posture.data.missingConnections} connection(s) not assessed`
-                      : ""
-                  }`
-                : POSTURE_SHORT
+            scores.length > 3
+              ? `${scores.length - 3} more on the security page · per subscription, never averaged`
+              : scores.length === 0 && !scope.refined && secureCoverage
+                ? emptyReadText(secureCoverage, SECURE_SCORE_SOURCE, SECURE_SCORE_NONE_RETURNED)
+                : "As reported by Microsoft Defender for Cloud, per subscription"
           }
         />
       )}
@@ -223,10 +284,16 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
         href={href("/inventory")}
         value={facets.isLoading ? loading : formatNumber(resourceTotal ?? 0)}
         hint={
-          facets.data ? (
-            <span className="inline-flex flex-wrap gap-x-2">
-              <span>{formatNumber(health("unhealthy"))} unhealthy</span>
-              <span>{formatNumber(health("warning"))} warning</span>
+          facets.data && healthReported.data != null ? (
+            <span className="inline-flex flex-wrap gap-x-2" data-testid="resources-health-hint">
+              <span>{formatNumber(health("unhealthy"))} unavailable</span>
+              <span>{formatNumber(health("warning"))} degraded</span>
+              <span>
+                of {formatNumber(healthReported.data)} with Azure Resource Health data
+                {resourceTotal != null && resourceTotal > healthReported.data
+                  ? ` (${formatNumber(resourceTotal - healthReported.data)} without)`
+                  : ""}
+              </span>
             </span>
           ) : null
         }
@@ -237,7 +304,7 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
           icon={<ListChecks />}
           href={href("/actions")}
           value={actions.items ? formatNumber(actions.items.length) : loading}
-          hint="Prioritized in the Action Center"
+          hint="Open items in the Action Center"
         />
       )}
     </div>
@@ -247,6 +314,7 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
 function CostTrendCard({ scope }: { scope: ScopeFilter }) {
   const { clientId } = scope.scope;
   const { overview, isLoading, error, refetch } = useCostOverview(clientId, scope.scope);
+  const costRead = useCostRead(clientId, scope.scope.subscriptionId);
   const [selected, setSelected] = useState<string | null>(null);
   const current = overview.find((o) => o.currency === selected) ?? overview[0];
   const data = useMemo(
@@ -290,10 +358,11 @@ function CostTrendCard({ scope }: { scope: ScopeFilter }) {
         ) : isLoading ? (
           <Skeleton className="h-[260px]" />
         ) : !current ? (
-          <DataUnavailable
-            title="No cost data"
-            reason="Cost data appears after the first successful cost synchronization."
-          />
+          costRead ? (
+            <DataUnavailable title={costEmptyLabel(costRead)} reason={costEmptyText(costRead)} />
+          ) : (
+            <Skeleton className="h-[260px]" />
+          )
         ) : (
           <TimeSeriesChart
             data={data}
@@ -309,6 +378,11 @@ function CostTrendCard({ scope }: { scope: ScopeFilter }) {
         {overview.length > 1 && (
           <p className="mt-2 text-xs text-muted-foreground">
             Amounts in different currencies are shown separately and never converted.
+          </p>
+        )}
+        {current && (
+          <p className="mt-2">
+            <CostIncompleteNote read={costRead} />
           </p>
         )}
       </CardContent>
@@ -339,6 +413,7 @@ function SpendByCard({ scope }: { scope: ScopeFilter }) {
   );
   const rows = q.data ?? [];
   const totals = totalsByCurrency(rows);
+  const costRead = useCostRead(clientId, subscriptionId);
   return (
     <Card>
       <CardHeader>
@@ -353,7 +428,11 @@ function SpendByCard({ scope }: { scope: ScopeFilter }) {
         ) : q.isLoading ? (
           <Skeleton className="h-48" />
         ) : rows.length === 0 ? (
-          <DataUnavailable title="No spend this month yet" />
+          costRead ? (
+            <DataUnavailable title={costEmptyLabel(costRead)} reason={costEmptyText(costRead)} />
+          ) : (
+            <Skeleton className="h-48" />
+          )
         ) : (
           <div className="space-y-5">
             {Object.keys(totals).map((currency) => (
@@ -377,6 +456,7 @@ function SpendByCard({ scope }: { scope: ScopeFilter }) {
                 />
               </div>
             ))}
+            <CostIncompleteNote read={costRead} />
           </div>
         )}
       </CardContent>
@@ -394,7 +474,7 @@ function TopActionsCard({ scope }: { scope: ScopeFilter }) {
       <CardHeader>
         <div>
           <CardTitle>What needs attention</CardTitle>
-          <CardDescription>Highest-priority items from the Action Center</CardDescription>
+          <CardDescription>Newest items from the Action Center</CardDescription>
         </div>
         <Button asChild variant="ghost" size="sm">
           <Link href={href("/actions")}>
@@ -421,17 +501,19 @@ function TopActionsCard({ scope }: { scope: ScopeFilter }) {
                   href={href(item.href)}
                   className="flex items-start gap-3 py-2.5 hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 >
-                  <SeverityBadge
-                    severity={item.severity === "info" ? "informational" : item.severity}
-                    className="mt-0.5"
-                  />
+                  {item.severity ? (
+                    <SeverityBadge
+                      severity={item.severity === "info" ? "informational" : item.severity}
+                      className="mt-0.5"
+                    />
+                  ) : null}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium">{item.title}</span>
                     <span className="block truncate text-xs text-muted-foreground">
                       {item.clientId && !clientId
                         ? `${clients.get(item.clientId)?.name ?? ""} · `
                         : ""}
-                      {item.nextStep}
+                      {item.why}
                     </span>
                   </span>
                 </Link>
@@ -486,9 +568,7 @@ function BudgetsCard({ scope }: { scope: ScopeFilter }) {
                   ? "bg-danger"
                   : status.state === "warning"
                     ? "bg-warning"
-                    : status.state === "forecast_over"
-                      ? "bg-warning"
-                      : "bg-success";
+                    : "bg-success";
               return (
                 <li key={budget.id}>
                   <div className="flex items-baseline justify-between gap-2 text-sm">
@@ -508,8 +588,6 @@ function BudgetsCard({ scope }: { scope: ScopeFilter }) {
                   <p className="mt-1 text-xs text-muted-foreground">
                     {BUDGET_STATE_LABELS[status.state]}
                     {pct != null && ` · ${formatPercent(pct / 100)} used`}
-                    {status.forecastUtilization != null &&
-                      ` · forecast ${formatPercent(status.forecastUtilization)}`}
                   </p>
                 </li>
               );
@@ -524,21 +602,30 @@ function BudgetsCard({ scope }: { scope: ScopeFilter }) {
 function FindingsBySeverityCard({ scope }: { scope: ScopeFilter }) {
   const { clientId } = scope.scope;
   const href = useHref();
-  const q = useRepoQuery(["findings", "active", clientId], (r) =>
-    r.listFindings({ clientId, statuses: [...ACTIVE_FINDING_STATUSES] }),
+  // Current Microsoft Defender for Cloud findings still open in the customer's workflow.
+  const q = useRepoQuery(["findings", "current", "active", clientId], (r) =>
+    r.listFindings({ clientId, view: "current", statuses: [...ACTIVE_FINDING_STATUSES] }),
   );
   const active = scope.ready && q.data ? scope.filter(q.data) : null;
-  const counts = SEVERITIES.map((s) => ({
+  const counts = (["high", "medium", "low", null] as const).map((s) => ({
     severity: s,
     count: (active ?? []).filter((f) => f.severity === s).length,
   }));
   const total = counts.reduce((s, c) => s + c.count, 0);
+  // UI-1: zero only after a complete Defender for Cloud read of every connection in scope.
+  const coverage = useReadCoverage("defender", scope);
+  const note = coverage && readCoverageNote(coverage, "Microsoft Defender for Cloud");
+  const unconfirmed = coverage ? countLabel(total, coverage) : null;
   return (
     <Card>
       <CardHeader>
         <div>
-          <CardTitle>Open security findings</CardTitle>
-          <CardDescription>{active ? `${formatNumber(total)} active` : " "}</CardDescription>
+          <CardTitle>Microsoft Defender findings</CardTitle>
+          <CardDescription>
+            {active && coverage
+              ? (unconfirmed ?? `${formatNumber(total)} current, open in your workflow`)
+              : " "}
+          </CardDescription>
         </div>
         <Button asChild variant="ghost" size="sm">
           <Link href={href("/security")}>
@@ -549,28 +636,41 @@ function FindingsBySeverityCard({ scope }: { scope: ScopeFilter }) {
       <CardContent>
         {q.error ? (
           <ErrorState error={q.error} onRetry={() => void q.refetch()} />
-        ) : q.isLoading ? (
+        ) : q.isLoading || !coverage ? (
           <Skeleton className="h-40" />
+        ) : unconfirmed ? (
+          <p className="text-sm text-muted-foreground" data-testid="defender-read-state">
+            {note}
+          </p>
         ) : (
-          <ul className="space-y-2">
-            {counts.map(({ severity, count }) => (
-              <li key={severity} className="flex items-center gap-3">
-                <span className="w-24">
-                  <SeverityBadge severity={severity} />
-                </span>
-                <span className="h-2 flex-1 rounded-full bg-muted">
-                  <span
-                    className="block h-2 rounded-full"
-                    style={{
-                      width: total ? `${(count / total) * 100}%` : 0,
-                      background: SEVERITY_META[severity].color,
-                    }}
-                  />
-                </span>
-                <span className="w-8 text-right text-sm font-medium tabular-nums">{count}</span>
-              </li>
-            ))}
-          </ul>
+          <>
+            {note && (
+              <p className="mb-2 text-xs text-muted-foreground" data-testid="defender-read-state">
+                {note}
+              </p>
+            )}
+            <ul className="space-y-2">
+              {counts.map(({ severity, count }) => (
+                <li key={severity ?? "none"} className="flex items-center gap-3">
+                  <span className="w-24">
+                    <SeverityBadge severity={severity} />
+                  </span>
+                  <span className="h-2 flex-1 rounded-full bg-muted">
+                    <span
+                      className="block h-2 rounded-full"
+                      style={{
+                        width: total ? `${(count / total) * 100}%` : 0,
+                        background: severity
+                          ? SEVERITY_META[severity].color
+                          : "var(--muted-foreground)",
+                      }}
+                    />
+                  </span>
+                  <span className="w-8 text-right text-sm font-medium tabular-nums">{count}</span>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </CardContent>
     </Card>
@@ -638,6 +738,7 @@ function RecentChangesCard({ scope }: { scope: ScopeFilter }) {
 
 function ConnectionsCard({ scope }: { scope: ScopeFilter }) {
   const { clientId } = scope.scope;
+  const { organization } = useWorkspace();
   const href = useHref();
   const clients = useClientMap();
   const listed = useConnections(clientId);
@@ -649,10 +750,14 @@ function ConnectionsCard({ scope }: { scope: ScopeFilter }) {
       (c) => !scope.scope.subscriptionId || c.id === scope.subscriptionConnection,
     ),
   };
-  const jobs = useRepoQuery(["sync-jobs", clientId], (r) =>
-    r.listSyncJobs({ clientId, limit: 100 }),
+  // Each connection's last finished job, exact per connection (CX-C1-R2-03).
+  const states = useRepoQuery(["sync-states", clientId], (r) => r.getSyncStates(clientId));
+  // F-08: Microsoft's subscription state per subscription, as context.
+  const subs = useSubscriptions(clientId);
+  const latest = useMemo(
+    () => new Map((states.data?.connections ?? []).map((s) => [s.connectionId, s.lastFinished])),
+    [states.data],
   );
-  const latest = useMemo(() => latestJobs(jobs.data ?? []), [jobs.data]);
   return (
     <Card>
       <CardHeader>
@@ -689,12 +794,25 @@ function ConnectionsCard({ scope }: { scope: ScopeFilter }) {
                       {clients.get(c.clientId)?.name} · synced{" "}
                       {relativeTime(c.lastSuccessfulSyncAt)}
                     </span>
-                    {c.status === "degraded" && c.statusMessage && (
+                    <SubscriptionStates
+                      subscriptions={(subs.data ?? []).filter(
+                        (s) =>
+                          s.connectionId === c.id &&
+                          (!scope.scope.subscriptionId || s.id === scope.scope.subscriptionId),
+                      )}
+                      compact
+                    />
+                    {c.status === "degraded" && connectionStatusMessage(c) && (
                       <span className="mt-0.5 flex items-start gap-1 text-xs text-warning">
                         <AlertTriangle aria-hidden className="mt-0.5 size-3 shrink-0" />
-                        <span className="line-clamp-2">{c.statusMessage}</span>
+                        <span className="line-clamp-2">{connectionStatusMessage(c)}</span>
                       </span>
                     )}
+                    <ConnectionFreshnessNote
+                      connection={c}
+                      staleAfterHours={organization.settings.stale_after_hours}
+                      compact
+                    />
                   </span>
                   {job ? <SyncStatusBadge status={job.status} /> : <HealthBadge state="unknown" />}
                 </li>

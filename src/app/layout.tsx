@@ -15,7 +15,7 @@ export const metadata: Metadata = {
     template: "%s · CloudLedger",
   },
   description:
-    "Read-only, multi-client cloud intelligence for MSPs and IT teams: inventory, infrastructure maps, costs, security posture, monitoring and changes across every Azure tenant you manage.",
+    "Read-only, multi-client cloud intelligence for MSPs and IT teams: inventory, infrastructure maps, costs, Microsoft security and Advisor, monitoring and changes across every Azure tenant you manage.",
   applicationName: "CloudLedger",
 };
 

@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { generateDemoDataset } from "@/lib/demo";
 import { isSecretKey } from "@/lib/domain/config-diff";
-import { costCoverage, denseDailySeries, detectAnomalies } from "@/lib/domain/costs";
+import { costCoverage, denseDailySeries } from "@/lib/domain/costs";
 import { addDays, diffDays } from "@/lib/domain/dates";
 import { expectsMetrics } from "@/lib/domain/health";
-import { evaluateResources, ruleById } from "@/lib/domain/security-rules";
 
 const ANCHOR = new Date("2026-12-04T10:30:00Z");
 const d = generateDemoDataset(ANCHOR);
@@ -224,26 +223,26 @@ describe("demo dataset — synthetic and safe", () => {
 });
 
 describe("demo dataset — produced by the real engines", () => {
-  const active = d.resources.filter((r) => !r.deletedAt);
-  const evaluations = evaluateResources(active, d.relationships);
-
-  it("open CloudLedger findings fail their rule and resolved ones now pass", () => {
-    for (const f of d.findings.filter((x) => x.source === "cloudledger")) {
-      expect(ruleById(f.ruleId)).toBeDefined();
-      const e = evaluations.find((x) => x.rule.id === f.ruleId && x.resource.id === f.resourceId)!;
-      expect(e.outcome.result).toBe(f.status === "resolved" ? "pass" : "fail");
-    }
-    const failing = evaluations.filter((e) => e.outcome.result === "fail").length;
-    expect(
-      d.findings.filter((f) => f.source === "cloudledger" && f.status !== "resolved"),
-    ).toHaveLength(failing);
-  });
-
-  it("has findings in every severity band and a consistent lifecycle", () => {
+  it("holds only synthetic Microsoft Defender assessments, with provider state beside workflow", () => {
+    // V1 product contract: no CloudLedger security checks, current or archived, in the demo.
+    expect(d.findings.length).toBeGreaterThan(5);
+    expect(d.findings.every((f) => f.source === "defender")).toBe(true);
+    // Defender severities only, including one Microsoft did not provide (never defaulted).
     expect(new Set(d.findings.map((f) => f.severity))).toEqual(
-      new Set(["critical", "high", "medium", "low", "informational"]),
+      new Set(["high", "medium", "low", null]),
     );
+    expect(d.findings.some((f) => f.description === null)).toBe(true);
+    // Closed in Microsoft while the customer's workflow stays as the team left it.
+    const closed = d.findings.filter((f) => f.providerStatus === "Healthy");
+    expect(closed.length).toBeGreaterThan(0);
+    for (const f of closed) {
+      expect(f.isCurrent).toBe(false);
+      expect(f.status).not.toBe("resolved");
+    }
     for (const f of d.findings) {
+      expect(f.retiredAt).toBeNull();
+      expect(f.isCurrent).toBe(f.providerStatus === "Unhealthy");
+      expect(f.providerIdentity).toMatch(/\/providers\/microsoft\.security\/assessments\//);
       expect(d.findingHistory[f.id]?.[0]?.eventType).toBe("detected");
       expect((f.resolvedAt === null) === (f.status !== "resolved")).toBe(true);
       expect(f.firstDetectedAt <= f.lastObservedAt).toBe(true);
@@ -251,17 +250,43 @@ describe("demo dataset — produced by the real engines", () => {
     }
   });
 
-  it("estimates savings only from attributed costs in the client's currency", () => {
-    for (const r of d.recommendations) {
-      if (r.estimatedMonthlySavings == null) continue;
-      expect(r.estimatedMonthlySavings).toBeGreaterThan(0);
-      const currency = d.costs.find((c) => c.clientId === r.clientId)!.currency;
-      expect(r.savingsCurrency).toBe(currency);
+  it("has one synthetic Secure Score per subscription, stored as returned", () => {
+    expect(d.secureScores).toHaveLength(d.subscriptions.length);
+    for (const s of d.secureScores) {
+      expect(d.subscriptions.some((x) => x.id === s.subscriptionId)).toBe(true);
+      expect(s.current).not.toBeNull();
+      expect(s.controls.length).toBeGreaterThan(0);
     }
-    expect(d.recommendations.some((r) => r.sources.length > 1)).toBe(true);
   });
 
-  it("tells a consistent cost story: the database scale-up is a detectable anomaly", () => {
+  it("has only synthetic Advisor recommendations, with fixed individual savings values", () => {
+    const current = d.recommendations.filter((r) => !r.retiredAt);
+    for (const r of current) {
+      expect(r.sources).toEqual(["advisor"]);
+      expect(r.providerIdentity).toBe(r.externalId!.toLowerCase());
+      expect(r.evidence.synthetic).toBe(true);
+      if (r.savingsCurrency === null) {
+        expect(r.advisorSavingsAmount).toBeNull();
+        expect(r.advisorAnnualSavingsAmount).toBeNull();
+        continue;
+      }
+      const currency = d.costs.find((c) => c.clientId === r.clientId)!.currency;
+      expect(r.savingsCurrency).toBe(currency);
+      for (const v of [r.advisorSavingsAmount, r.advisorAnnualSavingsAmount])
+        if (v !== null) expect(v).toMatch(/^\d+(\.\d+)?$/);
+    }
+    // States, an annual-only estimate, an impact not provided and an archived earlier record.
+    expect(new Set(current.map((r) => r.providerStatus))).toEqual(
+      new Set(["New", "InProgress", "Postponed", "Completed"]),
+    );
+    expect(
+      current.some((r) => r.advisorSavingsAmount === null && r.advisorAnnualSavingsAmount),
+    ).toBe(true);
+    expect(current.some((r) => r.impact === null)).toBe(true);
+    expect(d.recommendations.filter((r) => r.retiredAt)).toHaveLength(1);
+  });
+
+  it("tells a consistent cost story: the temporary database scale-up raises its daily cost", () => {
     const db = d.resources.find((r) => r.name === "sqldb-orders")!;
     const rows = d.costs
       .filter((c) => c.resourceId === db.id)
@@ -279,9 +304,15 @@ describe("demo dataset — produced by the real engines", () => {
       addDays(d.today, -1),
       costCoverage(d.subscriptions.filter((s) => s.id === db.subscriptionId)),
     );
-    const anomalies = detectAnomalies(series, { key: db.id, currency: "EUR" });
-    expect(anomalies.length).toBeGreaterThan(0);
-    for (const a of anomalies) expect(diffDays(d.today, a.date)).toBeGreaterThanOrEqual(6);
+    // Actual daily costs only (no anomaly detection, PC-1): the days of the temporary P4
+    // scale-up (6–9 days ago) cost clearly more than the days well before it.
+    const avg = (from: number, to: number) => {
+      const days = series.filter(
+        (p) => diffDays(d.today, p.date) >= from && diffDays(d.today, p.date) <= to,
+      );
+      return days.reduce((t, p) => t + (p.amount ?? 0), 0) / days.length;
+    };
+    expect(avg(6, 9)).toBeGreaterThan(2 * avg(20, 35));
     expect(d.changes.some((c) => c.resourceId === db.id && c.summary.includes("P4"))).toBe(true);
   });
 

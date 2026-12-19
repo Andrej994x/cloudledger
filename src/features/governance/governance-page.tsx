@@ -1,7 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Pencil, ShieldCheck } from "lucide-react";
+import { Pencil } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { Controller, useForm } from "react-hook-form";
@@ -33,7 +33,12 @@ import { resourceScopeQuery } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { formatNumber, formatPercent } from "@/lib/domain/format";
-import { effectivePolicy, summarizeGovernance } from "@/lib/domain/governance";
+import {
+  effectivePolicy,
+  missingTagsEmptyLabel,
+  summarizeGovernance,
+  tagCoverageEmptyLabel,
+} from "@/lib/domain/governance";
 import { typeLabel } from "@/lib/domain/resource-types";
 import type { GovernancePolicy, Resource } from "@/lib/domain/types";
 import {
@@ -75,7 +80,7 @@ export function GovernancePage() {
     <>
       <PageHeader
         title="Governance"
-        description="Tagging, ownership, classification and budget coverage against your policies. Untaggable child resources (such as subnets) are governed through their parent."
+        description="Your organization's requirements: tagging, ownership, classification and budget coverage against your own policies, as factual percentages. Untaggable child resources (such as subnets) are governed through their parent."
       />
       <ScopeNotice
         filter={{
@@ -90,22 +95,7 @@ export function GovernancePage() {
         <LoadingBlock rows={8} />
       ) : (
         <>
-          <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-            <StatTile
-              label="Governance score"
-              value={s.score === null ? "—" : `${s.score}/100`}
-              icon={<ShieldCheck />}
-              tone={
-                s.score === null
-                  ? "default"
-                  : s.score >= 80
-                    ? "success"
-                    : s.score >= 50
-                      ? "warning"
-                      : "danger"
-              }
-              hint="Tags, environment, ownership and budgets"
-            />
+          <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <StatTile
               label="Fully tagged"
               value={pct(s.fullyTagged)}
@@ -147,7 +137,7 @@ export function GovernancePage() {
                     hint: `${t.covered}/${t.total}`,
                   }))}
                   format={(v) => `${Math.round(v)}%`}
-                  emptyLabel="No required tags configured."
+                  emptyLabel={tagCoverageEmptyLabel(s)}
                 />
               </CardContent>
             </Card>
@@ -185,7 +175,7 @@ export function GovernancePage() {
                 data={s.missingTagResources}
                 getRowId={(x) => x.resource.id}
                 dense
-                empty="Every taggable resource has its required tags."
+                empty={missingTagsEmptyLabel(s)}
                 columns={[
                   {
                     id: "name",

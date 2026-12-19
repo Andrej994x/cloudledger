@@ -20,11 +20,11 @@ export const budgetFormSchema = z
           .filter(Boolean)
           .map(Number),
       )
-      .pipe(
-        z
-          .array(z.number().int("Whole percentages").gt(0).lte(200))
-          .min(1, "At least one threshold")
-          .max(8, "At most 8 thresholds"),
+      .refine((values) => values.length > 0, "At least one threshold")
+      .refine((values) => values.length <= 8, "At most 8 thresholds")
+      .refine(
+        (values) => values.every((v) => Number.isInteger(v) && v >= 1 && v <= 200),
+        "Enter whole percentages from 1 to 200.",
       ),
     active: z.boolean(),
   })

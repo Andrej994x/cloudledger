@@ -91,6 +91,60 @@ describe("read-only enforcement", () => {
 });
 
 describe("retries and errors", () => {
+  it.each([
+    [401, "InvalidAuthenticationToken", "error", /access token/i],
+    [403, "AuthorizationFailed", "missing_permission", /not allowed/i],
+  ] as const)(
+    "classifies HTTP %i and stops after one send",
+    async (status, code, classification, message) => {
+      const { t, fetchMock } = transport(() => json({ error: { code } }, { status }));
+      await expect(t.request("GET", ArmTransport.url("/subscriptions"))).rejects.toMatchObject({
+        status,
+        capabilityStatus: classification,
+        transient: false,
+        message: expect.stringMatching(message),
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([400, 429, 503])("makes one cost attempt at zero retries for HTTP %i", async (status) => {
+    const sleep = vi.fn(async () => {});
+    const send = vi.fn(async () =>
+      json(
+        { error: { code: "BadRequest" } },
+        {
+          status,
+          headers: {
+            "retry-after": "2",
+            "x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after": "41",
+          },
+        },
+      ),
+    );
+    const reader = new AzureReadClient(
+      new ArmTransport(async () => "test", { fetch: send, sleep, maxRetries: 0 }),
+    );
+    const error = await reader.dailyCosts(SUB, "2026-12-01", "2026-12-01").catch((e) => e);
+    expect(error).toMatchObject({
+      status,
+      transient: status !== 400,
+      invalidRequest: status === 400,
+      retryAfterMs: status === 400 ? null : 41000,
+    });
+    expect(error.message).not.toMatch(/retried/);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+  it("retains the final cost delay after four default retries", async () => {
+    const { t, fetchMock } = transport(() =>
+      json({}, { status: 429, headers: { "retry-after": "41" } }),
+    );
+    await expect(
+      new AzureReadClient(t).dailyCosts(SUB, "2026-12-01", "2026-12-01"),
+    ).rejects.toMatchObject({ status: 429, retryAfterMs: 41000 });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
   it("retries throttled requests honouring Retry-After", async () => {
     let n = 0;
     const sleeps: number[] = [];
@@ -174,7 +228,9 @@ describe("retries and errors", () => {
       const err = await t.request("GET", ArmTransport.url("/subscriptions")).catch((e) => e);
       expect(err).toBeInstanceOf(AzureThrottledError);
       expect(err).toBeInstanceOf(AzureApiError);
-      expect((err as Error).message).toMatch(/wait 301 seconds.*deferred to the next run/);
+      expect((err as Error).message).toMatch(
+        /asked CloudLedger to wait 6 minutes; this read was postponed/,
+      );
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(sleeps).toEqual([]);
     });
@@ -279,6 +335,16 @@ describe("read completeness", () => {
     });
     return { client: new AzureReadClient(t), bodies };
   };
+
+  it("never answers a request without subscriptions as complete, and sends nothing (C1-14)", async () => {
+    const { client, bodies } = graph(() => ({ data: [{ id: "a" }] }));
+    await expect(client.resourceGraph("q", [])).resolves.toEqual({
+      rows: [],
+      complete: false,
+      reason: "no_subscriptions",
+    });
+    expect(bodies).toEqual([]);
+  });
 
   it("flags resultTruncated without a skip token (F-12)", async () => {
     for (const flag of [true, "true"]) {
@@ -396,7 +462,12 @@ describe("read completeness", () => {
             errorCode: "Success",
             timeseries: [{ data: [{ timeStamp: "2026-12-01T00:00:00Z", average: 1 }] }],
           },
-          { name: { value: "Disk Read Bytes" }, errorCode: "InvalidSamplingType", timeseries: [] },
+          {
+            name: { value: "Disk Read Bytes" },
+            // Provider text, here with a canary, is never passed on (CX-C1-01).
+            errorCode: "InvalidSamplingType TEST_ONLY_CANARY Bearer abc",
+            timeseries: [],
+          },
         ],
       }),
     );
@@ -406,7 +477,8 @@ describe("read completeness", () => {
       { from: "a", to: "b", interval: "P1D", aggregation: "Average" },
     );
     expect(res.get("Percentage CPU")?.errorCode).toBeNull();
-    expect(res.get("Disk Read Bytes")).toEqual({ points: [], errorCode: "InvalidSamplingType" });
+    expect(res.get("Disk Read Bytes")).toEqual({ points: [], errorCode: "ProviderError" });
+    expect(JSON.stringify([...res])).not.toContain("TEST_ONLY_CANARY");
     expect(res.get("Network In Total")).toEqual({ points: [], errorCode: "NotReturned" });
   });
 

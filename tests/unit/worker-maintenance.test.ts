@@ -44,6 +44,7 @@ describe("runMaintenance", () => {
     ).toEqual([
       "recover_stale_sync_jobs",
       "enqueue_scheduled_syncs",
+      "schedule_pending_sync_follow_ups",
       "apply_retention",
       "avatar_orphans",
     ]);

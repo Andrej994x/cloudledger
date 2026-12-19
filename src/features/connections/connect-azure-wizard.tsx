@@ -84,7 +84,7 @@ const ROLES = [
   {
     role: AZURE_ROLES.costManagementReader.role,
     scope: "each subscription",
-    unlocks: "Daily costs, budgets and anomalies",
+    unlocks: "Daily costs and budgets",
     required: false,
     note: `Only if cost data stays unavailable with Reader alone. ${nonReadDisclosure(AZURE_ROLES.costManagementReader)}`,
   },

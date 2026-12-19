@@ -39,10 +39,6 @@ class FakeReader implements AzureReader {
     this.requestCount++;
     return { properties: {} } as T;
   }
-  async armList<T>(): Promise<T[]> {
-    this.requestCount++;
-    return [];
-  }
   docs = estateDocs();
   costs: CostQueryRow[] = [];
   failAdvisor: AzureApiError | null = null;
@@ -104,7 +100,7 @@ class FakeReader implements AzureReader {
               solution: "Resize",
             },
             resourceMetadata: { resourceId: this.docs[0]!.id },
-            extendedProperties: { savingsAmount: "42.5", savingsCurrency: "eur" },
+            extendedProperties: { savingsAmount: "42.5", savingsCurrency: "EUR" },
           },
         },
       ];
@@ -147,6 +143,7 @@ class FakeReader implements AzureReader {
           caller: "engineer@example.test",
           level: "Informational",
           category: "Administrative",
+          correlationId: "corr-1",
           resourceId: this.docs[0]!.id,
           eventTimestamp: new Date().toISOString(),
         },
@@ -175,6 +172,7 @@ async function makeJob(
   clientId: string,
   connectionId: string,
   status = "running",
+  kind: "full" | "costs" = "full",
 ) {
   const { data, error } = await db
     .from("sync_jobs")
@@ -182,7 +180,7 @@ async function makeJob(
       organization_id: orgId,
       client_id: clientId,
       connection_id: connectionId,
-      kind: "full",
+      kind,
       trigger: "manual",
       status,
       attempts: status === "running" ? 1 : 0,
@@ -333,11 +331,11 @@ describe("sync engine", () => {
 
     const { data: advisor } = await db
       .from("recommendations")
-      .select("estimated_monthly_savings, savings_currency, sources")
+      .select("savings:advisor_savings_amount::text, savings_currency, sources")
       .eq("organization_id", orgId)
       .contains("sources", ["advisor"]);
     expect(advisor!.length).toBeGreaterThanOrEqual(1);
-    expect(advisor![0]!.savings_currency).toBe("EUR");
+    expect(advisor![0]).toMatchObject({ savings: "42.5", savings_currency: "EUR" });
 
     const { count: activity } = await db
       .from("provider_activity_events")
@@ -463,6 +461,67 @@ describe("sync engine", () => {
     expect(await liveIn()).toBe(before);
   });
 
+  it("a costs-only run whose capability failed is failed and does not count as a successful sync (S-2, S-3)", async () => {
+    // The previous test left Advisor and Costs without permission; a full sync restores both.
+    const full = await sync();
+    expect(full.outcome.status).toBe("succeeded");
+    const { data: before } = await db
+      .from("cloud_connections")
+      .select("status, status_message, last_successful_sync_at, capabilities")
+      .eq("id", connectionId)
+      .single();
+    expect(before!.status).toBe("active");
+    expect(before!.status_message).toBeNull();
+    // An earlier incomplete capability the costs retry does not read (CBD-29 Step A: metrics).
+    const metrics = { status: "partial", message: "One metric was rejected", checkedAt: TODAY };
+    await db
+      .from("cloud_connections")
+      .update({
+        status: "degraded",
+        capabilities: { ...(before!.capabilities as object), metrics },
+      })
+      .eq("id", connectionId);
+
+    reader.failCosts = new AzureApiError(429, "TooManyRequests");
+    const job = await makeJob(db, orgId, clientId, connectionId, "running", "costs");
+    const outcome = await runSyncJob(job, { db, provider: new AzureProvider(reader) });
+    await finishJob(db, job.id);
+    reader.failCosts = null;
+
+    expect(Object.keys(outcome.capabilityResults)).toEqual(["costs"]);
+    expect(outcome.capabilityResults.costs!.status).toBe("failed");
+    expect(outcome.status).toBe("failed");
+    const { data: after } = await db
+      .from("cloud_connections")
+      .select("status, status_message, last_successful_sync_at, last_sync_at")
+      .eq("id", connectionId)
+      .single();
+    // Nothing was read: the last successful synchronization is unchanged.
+    expect(after!.last_successful_sync_at).toBe(before!.last_successful_sync_at);
+    expect(after!.last_sync_at).not.toBe(before!.last_successful_sync_at);
+    // The connection names every persisted problem, not only this job's.
+    expect(after!.status).toBe("degraded");
+    expect(after!.status_message).toBe(
+      "1 capability unavailable: costs; 1 capability incomplete: metrics",
+    );
+
+    // A run that reads something is partial and counts as successful.
+    reader.failAdvisor = new AzureApiError(403, "AuthorizationFailed");
+    const partial = await sync();
+    reader.failAdvisor = null;
+    expect(partial.outcome.status).toBe("partial");
+    const { data: last } = await db
+      .from("cloud_connections")
+      .select("status, status_message, last_successful_sync_at")
+      .eq("id", connectionId)
+      .single();
+    expect(last!.last_successful_sync_at).not.toBe(before!.last_successful_sync_at);
+    expect(last!.status).toBe("degraded");
+    expect(last!.status_message).toBe("1 capability unavailable: advisor");
+    // The next complete run clears the state.
+    expect((await sync()).outcome.status).toBe("succeeded");
+  });
+
   it("never writes into another organization", async () => {
     for (const table of [
       "resources",
@@ -492,8 +551,13 @@ describe("sync engine", () => {
 
   it("worker claims a queued job, runs it and records the result", async () => {
     const job = await makeJob(db, orgId, clientId, connectionId, "queued");
-    // Other queued jobs left by parallel suites could be claimed first; loop until ours ran.
-    for (let i = 0; i < 10; i++) {
+    // Other queued jobs left by parallel suites (for example follow-up retries whose wait has
+    // passed) could be claimed first; loop until ours ran, bounded by the queue's length.
+    const { count: queued } = await db
+      .from("sync_jobs")
+      .select("id", { count: "exact", head: true })
+      .eq("status", "queued");
+    for (let i = 0; i < (queued ?? 0) + 10; i++) {
       const res = await processNextJob({
         db,
         leaseClient,

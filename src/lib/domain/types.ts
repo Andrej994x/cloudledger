@@ -82,7 +82,7 @@ export const CAPABILITIES = [
   "costs",
   "metrics",
   "advisor",
-  "security",
+  "secure_score",
   "defender",
   "activity",
   "resource_health",
@@ -98,6 +98,12 @@ export interface CapabilityStatus {
   checkedAt?: string;
   /** When this capability last completed with a complete result. */
   lastCompleteAt?: string;
+  /**
+   * Azure asked CloudLedger to wait (Retry-After) until this time before reading this
+   * capability again (CX-C1-05). Until then no job reads it; the next read of the capability
+   * replaces it. Whether an automatic retry is queued is shown from the queued jobs themselves.
+   */
+  waitUntil?: string;
   /**
    * `connection_check`: recorded by the read-only check when the connection was made (G-02),
    * before any synchronization; a synchronization replaces it. Absent for sync results.
@@ -216,6 +222,11 @@ export interface Resource {
   kind: string | null;
   status: string | null;
   healthState: HealthState;
+  /**
+   * When Azure Resource Health last returned an availability status for this resource. Null or
+   * absent when none was ever returned: the resource has no Resource Health data (OD-C03-13).
+   */
+  healthCheckedAt?: string | null;
   tags: Tags;
   properties: Record<string, unknown>;
   projectId: string | null;
@@ -226,7 +237,20 @@ export interface Resource {
   lastSeenAt: string;
   lastSyncedAt: string;
   deletedAt: string | null;
+  /**
+   * First complete inventory read that no longer returned this resource, while Azure Resource
+   * Manager has not confirmed its deletion (F-12). Null or absent while it is returned.
+   */
+  missingSince?: string | null;
+  /** Outcome of the last metric read for this resource (C1-15); null when never attempted. */
+  metricsStatus?: MetricsCollectionStatus | null;
+  metricsAttemptedAt?: string | null;
+  metricsCollectedAt?: string | null;
 }
+
+/** `resources.metrics_status`, written by the sync for every metric read (CB-10, CB-46). */
+export type MetricsCollectionStatus =
+  "collected" | "no_data" | "rejected" | "partial" | "deferred" | "failed";
 
 export interface Relationship {
   id: string;
@@ -312,22 +336,77 @@ export interface Finding {
   ruleId: string;
   source: FindingSource;
   title: string;
-  severity: Severity;
-  description: string;
+  /** Microsoft's severity; null when Microsoft did not provide one (never defaulted). */
+  severity: Severity | null;
+  description: string | null;
   evidence: Record<string, unknown>;
   risk: string | null;
   remediation: string | null;
   portalUrl: string | null;
+  /** The customer's workflow status. Synchronization never changes it (OD-C03-18). */
   status: FindingStatus;
   assignedTo: string | null;
   firstDetectedAt: string;
   lastObservedAt: string;
   resolvedAt: string | null;
+  /** Microsoft's own state (Defender: Unhealthy or Healthy), separate from the workflow. */
+  providerStatus: "Unhealthy" | "Healthy" | null;
+  providerStatusAt: string | null;
+  providerIdentity: string | null;
+  /** Current Microsoft finding: not archived, not closed in Microsoft, not unreturned or deleted. */
+  isCurrent: boolean;
+  /** Archived CloudLedger record (retired by the V1 product contract), or null. */
+  retiredAt: string | null;
+  retiredReason: string | null;
+}
+
+/** Which findings or recommendations a list shows (`docs/PRODUCT_CONTRACT.md` §3). */
+export type RecordView = "current" | "closed_in_microsoft" | "not_returned" | "archived" | "all";
+
+/** Microsoft Secure Score of one subscription, as Microsoft returned it (P-19). */
+export interface SecureScoreControl {
+  externalId: string;
+  name: string | null;
+  displayName: string | null;
+  current: number | null;
+  max: number | null;
+  percentage: number | null;
+  weight: number | null;
+  healthy: number | null;
+  unhealthy: number | null;
+  notApplicable: number | null;
+  observedAt: string;
+}
+export interface SecureScore {
+  id: string;
+  clientId: string;
+  subscriptionId: string;
+  /** Microsoft's id of the score item. */
+  externalId: string;
+  scoreName: string;
+  displayName: string | null;
+  current: number | null;
+  max: number | null;
+  /** Microsoft's ratio (0–1) as returned; never computed by CloudLedger. */
+  percentage: number | null;
+  weight: number | null;
+  controls: SecureScoreControl[];
+  controlsComplete: boolean;
+  observedAt: string;
+  notReturnedSince: string | null;
 }
 
 export interface HistoryEntry {
   id: string;
-  eventType: "detected" | "status_changed" | "note" | "reopened" | "auto_resolved" | "assigned";
+  eventType:
+    | "detected"
+    | "status_changed"
+    | "note"
+    | "reopened"
+    | "auto_resolved"
+    | "assigned"
+    | "provider_state"
+    | "retired";
   fromStatus: string | null;
   toStatus: string | null;
   note: string | null;
@@ -335,27 +414,46 @@ export interface HistoryEntry {
   createdAt: string;
 }
 
+/**
+ * An Azure Advisor recommendation (V1 product contract), or an archived earlier record. Values
+ * are Microsoft's, unchanged; null means Microsoft provided none. `status` and `assignedTo` are
+ * the customer's workflow; Advisor's own state is `providerStatus`.
+ */
 export interface Recommendation {
   id: string;
   clientId: string;
   subscriptionId: string | null;
   resourceId: string | null;
   ruleId: string;
-  category: RecommendationCategory;
-  priority: Priority;
+  /** Advisor category; null when not provided or not documented. */
+  category: RecommendationCategory | null;
+  /** Advisor impact (High, Medium, Low); null when not provided. */
+  impact: Priority | null;
   title: string;
-  explanation: string;
+  explanation: string | null;
   evidence: Record<string, unknown>;
-  recommendedAction: string;
-  estimatedMonthlySavings: number | null;
+  recommendedAction: string | null;
+  /** Exact decimal text of Advisor's `savingsAmount` (CBD-28a); period not specified. */
+  advisorSavingsAmount: string | null;
+  /** Exact decimal text of Advisor's `annualSavingsAmount`; period not specified. */
+  advisorAnnualSavingsAmount: string | null;
   savingsCurrency: string | null;
-  confidence: "high" | "medium" | "low";
   limitations: string | null;
   sources: string[];
   status: RecommendationStatus;
   assignedTo: string | null;
   firstDetectedAt: string;
   lastEvaluatedAt: string;
+  externalId: string | null;
+  /** Advisor's state (New, InProgress, Completed, Postponed, Dismissed); null when not reported. */
+  providerStatus: string | null;
+  providerStatusAt: string | null;
+  providerIdentity: string | null;
+  isCurrent: boolean;
+  retiredAt: string | null;
+  retiredReason: string | null;
+  /** Migrated record whose values were not read again from Advisor since the V1 update. */
+  notYetReread: boolean;
 }
 
 export type MetricName =
@@ -444,8 +542,77 @@ export interface SyncJob {
   stats: Record<string, number>;
   errorSummary: string | null;
   createdAt: string;
+  /** Earliest time a queued job may run (for an automatic retry: Azure's wait included). */
+  runAfter: string;
+  /**
+   * For an automatic retry (trigger "retry"): the capabilities it was queued to read again.
+   * Null for other jobs and for retries queued before this was recorded (CX-C1-R-04).
+   */
+  retryCapabilities: Capability[] | null;
   startedAt: string | null;
   finishedAt: string | null;
+}
+
+/** A capability's result in one job. */
+export type CapabilityRunResult = NonNullable<SyncJob["capabilityResults"][Capability]>;
+
+/** A queued or running job of a connection (at most one per kind). */
+export interface ActiveSyncJob {
+  id: string;
+  kind: SyncKind;
+  trigger: SyncJob["trigger"];
+  status: "queued" | "running";
+  runAfter: string;
+  stage: string | null;
+  progress: number;
+  retryCapabilities: Capability[] | null;
+}
+
+/** A capability's result in a finished job, with the job it belongs to. */
+export interface CapabilityRun {
+  jobId: string;
+  finishedAt: string;
+  result: CapabilityRunResult;
+}
+
+/**
+ * What one connection's synchronization looks like now, computed per connection by the
+ * database (connection_sync_states) without global row limits (CX-C1-R2-03).
+ */
+export interface ConnectionSyncState {
+  connectionId: string;
+  /** Every queued or running job of the connection. */
+  active: ActiveSyncJob[];
+  /** The most recently finished job (succeeded, partial or failed). */
+  lastFinished: {
+    id: string;
+    kind: SyncKind;
+    status: SyncStatus;
+    finishedAt: string;
+    errorSummary: string | null;
+  } | null;
+  capabilities: Partial<
+    Record<
+      Capability,
+      {
+        /** The latest finished job that read the capability; a skip is never a read. */
+        lastRead?: CapabilityRun;
+        /** Set when the latest finished job that held the capability skipped it. */
+        skipped?: CapabilityRun;
+        /** The automatic retry queued for this capability. */
+        retry?: { jobId: string; runAfter: string };
+      }
+    >
+  >;
+}
+
+export interface SyncStateOverview {
+  /**
+   * Changes whenever a job in scope reaches a final state (the organization's finish sequence),
+   * so a refresh is never missed, however many jobs finish between two looks.
+   */
+  cursor: number;
+  connections: ConnectionSyncState[];
 }
 
 export interface GovernancePolicy {
@@ -467,12 +634,24 @@ export type NotificationCategory =
   | "credential_expiring"
   | "infrastructure_change"
   | "recommendation";
+/**
+ * Categories CloudLedger produces today (the synchronization's `notify`), and so the only ones
+ * offered as delivery preferences (F-04, OD-30-7). `cost_anomaly` remains only on earlier
+ * notifications: anomaly detection was retired by the V1 product contract (PC-1).
+ */
 export const NOTIFICATION_CATEGORIES: NotificationCategory[] = [
   "budget_threshold",
-  "cost_anomaly",
   "security_finding",
   "resource_health",
   "sync_failed",
+];
+
+/**
+ * Categories without a producer in V1 (F-04, OD-30-7): hidden from the preferences, deferred.
+ * Preferences already stored for them are kept unchanged (saving upserts only the categories
+ * shown), and any notification of these categories stays in the inbox and its filter.
+ */
+export const DEFERRED_NOTIFICATION_CATEGORIES: NotificationCategory[] = [
   "credential_expiring",
   "infrastructure_change",
   "recommendation",

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { classifyAuthError } from "@/lib/cloud/providers/azure/auth";
 import { AzureReadClient, type AzureReader } from "@/lib/cloud/providers/azure/client";
 import { ArmTransport } from "@/lib/cloud/providers/azure/transport";
 import { processNextJob } from "@/lib/sync/worker";
@@ -7,8 +8,10 @@ import { admin, createOrg, createTestUser, leaseClient } from "./helpers";
 
 /**
  * F-240 regression: a synthetic marker placed in provider error messages, error codes, nested
- * causes and unexpected exceptions never reaches worker logs, the console, job events, the
- * job's error summary, the connection status or notifications. The real transport, engine and
+ * causes, token-endpoint errors, throttling responses and unexpected exceptions never reaches
+ * worker logs, the console, job events, any column of the job (error summary, capability
+ * results), any column of the connection (status message, capabilities), the organization's
+ * audit log or notifications. The real transport, engine and
  * worker run against the local database; only Azure is replaced by a scripted fetch.
  */
 
@@ -35,11 +38,14 @@ const subscriptions = () =>
     value: [{ subscriptionId: SUB, displayName: "Sub", state: "Enabled", tenantId: TENANT }],
   });
 
-function readerFor(handler: Handler): AzureReader {
+function readerFor(
+  handler: Handler,
+  getToken: () => Promise<string> = async () => "TEST_ONLY_token",
+): AzureReader {
   const fetchImpl = (async (input: URL | RequestInfo) =>
     handler(new URL(String(input)))) as typeof fetch;
   return new AzureReadClient(
-    new ArmTransport(async () => "TEST_ONLY_token", {
+    new ArmTransport(getToken, {
       fetch: fetchImpl,
       maxRetries: 0,
       sleep: async () => {},
@@ -112,6 +118,7 @@ describe("F-240: errors are redacted before every sink", () => {
   /** Runs the queued job and returns everything a marker could have reached. */
   async function runAndCollect(readerFactory: () => Promise<AzureReader>) {
     const { connectionId, jobId } = await queuedJob();
+    const started = new Date().toISOString();
     const logs: string[] = [];
     const res = await processNextJob({
       db,
@@ -122,12 +129,15 @@ describe("F-240: errors are redacted before every sink", () => {
       log: (m) => logs.push(m),
     });
     expect(res?.jobId).toBe(jobId);
-    const [events, job, conn, notes] = await Promise.all([
-      db.from("sync_job_events").select("message, data").eq("job_id", jobId),
-      db.from("sync_jobs").select("error_summary, status").eq("id", jobId).single(),
-      db.from("cloud_connections").select("status_message").eq("id", connectionId).single(),
-      db.from("notifications").select("title, body").eq("organization_id", orgId),
+    const [events, job, conn, notes, audit] = await Promise.all([
+      db.from("sync_job_events").select("*").eq("job_id", jobId),
+      db.from("sync_jobs").select("*").eq("id", jobId).single(),
+      db.from("cloud_connections").select("*").eq("id", connectionId).single(),
+      db.from("notifications").select("*").eq("organization_id", orgId),
+      db.from("audit_logs").select("*").eq("organization_id", orgId).gte("created_at", started),
     ]);
+    // Every column is collected, so a new sink cannot be missed by an outdated select.
+    expect(job.data?.capability_results).toBeTruthy();
     return {
       result: res,
       sinks: JSON.stringify({
@@ -137,6 +147,7 @@ describe("F-240: errors are redacted before every sink", () => {
         job: job.data,
         conn: conn.data,
         notes: notes.data,
+        audit: audit.data,
         outcome: res?.outcome,
       }),
       job: job.data,
@@ -149,8 +160,12 @@ describe("F-240: errors are redacted before every sink", () => {
       readerFor(() => providerError(403)),
     );
     expect(sinks).not.toContain(MARKER);
-    expect(job?.error_summary).toBe("Azure returned HTTP 403 (Other)");
-    expect(conn?.status_message).toBe("Azure returned HTTP 403 (Other)");
+    expect(job?.error_summary).toBe(
+      "The connection's identity is not allowed to read this (HTTP 403). Grant the read-only role listed in the Azure connection guide.",
+    );
+    expect(conn?.status_message).toBe(
+      "The connection's identity is not allowed to read this (HTTP 403). Grant the read-only role listed in the Azure connection guide.",
+    );
   });
 
   it("a provider error in a later capability", async () => {
@@ -160,7 +175,7 @@ describe("F-240: errors are redacted before every sink", () => {
       ),
     );
     expect(sinks).not.toContain(MARKER);
-    expect(sinks).toContain("Azure returned HTTP 500 (Other)");
+    expect(sinks).toContain("Azure had a temporary service problem (HTTP 500)");
   });
 
   it("a known Azure error code is kept for diagnosis", async () => {
@@ -170,7 +185,7 @@ describe("F-240: errors are redacted before every sink", () => {
       ),
     );
     expect(sinks).not.toContain(MARKER);
-    expect(sinks).toContain("Azure returned HTTP 403 (AuthorizationFailed)");
+    expect(sinks).toContain("(HTTP 403, AuthorizationFailed)");
   });
 
   it("a network failure whose exception carries the marker", async () => {
@@ -181,6 +196,46 @@ describe("F-240: errors are redacted before every sink", () => {
     );
     expect(sinks).not.toContain(MARKER);
     expect(sinks).toContain("Azure could not be reached");
+  });
+
+  it("a throttled (429) later capability whose body carries the marker", async () => {
+    const { sinks } = await runAndCollect(async () =>
+      readerFor((url) =>
+        url.pathname === "/subscriptions"
+          ? subscriptions()
+          : new Response(
+              JSON.stringify({ error: { code: `Throttled_${MARKER}`, message: MARKER } }),
+              { status: 429, headers: { "content-type": "application/json", "retry-after": "1" } },
+            ),
+      ),
+    );
+    expect(sinks).not.toContain(MARKER);
+    expect(sinks).toContain("HTTP 429");
+  });
+
+  it("a rejected (400) query in a later capability, including Cost Management", async () => {
+    const { sinks } = await runAndCollect(async () =>
+      readerFor((url) =>
+        url.pathname === "/subscriptions" ? subscriptions() : providerError(400),
+      ),
+    );
+    expect(sinks).not.toContain(MARKER);
+  });
+
+  it("a token-endpoint failure, classified as the worker classifies it", async () => {
+    for (const text of [
+      `AADSTS7000215: Invalid client secret provided. Trace ID: ${MARKER}`,
+      `AADSTS90002: Tenant '${MARKER}' not found.`,
+      `unclassified token failure ${MARKER}`,
+    ]) {
+      const { sinks, job } = await runAndCollect(async () =>
+        readerFor(subscriptions, async () => {
+          throw classifyAuthError(new Error(text, { cause: new Error(MARKER) }));
+        }),
+      );
+      expect(sinks).not.toContain(MARKER);
+      expect(job?.error_summary).toBeTruthy();
+    }
   });
 
   it("an unexpected exception inside the engine", async () => {

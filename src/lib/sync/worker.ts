@@ -1,4 +1,7 @@
 import "server-only";
+import type postgres from "postgres";
+import { scopedWorkerEnvironment } from "./worker-runtime";
+import { resolveWorkerScope } from "./scoped-worker";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { AzureAuthError, clientSecretTokenProvider } from "@/lib/cloud/providers/azure/auth";
 import { AzureReadClient, type AzureReader } from "@/lib/cloud/providers/azure/client";
@@ -30,6 +33,12 @@ import {
 
 type Db = SupabaseClient<Database>;
 type Job = Tables<"sync_jobs">;
+/**
+ * Version of what this worker writes (V1 product contract, CBD-28). The database refuses claims
+ * from any other version, so a worker built before the V1 migration cannot write retired data.
+ */
+export const WORKER_CONTRACT = 2;
+
 export type ReaderFactory = (connection: Tables<"cloud_connections">) => Promise<AzureReader>;
 
 export class ConnectionConfigError extends Error {
@@ -40,7 +49,13 @@ export class ConnectionConfigError extends Error {
 }
 
 /** Builds a read-only Azure client from the connection's encrypted credential. */
-export const azureReaderFactory: ReaderFactory = async (connection) => {
+export const azureReaderFactory: ReaderFactory = (connection) => buildAzureReader(connection);
+// Opt in through processNextJob({ readerFactory: singleAttemptAzureReaderFactory, ... }).
+// One attempt per ARM request. Claim count and job scheduling are separate controls.
+export const singleAttemptAzureReaderFactory: ReaderFactory = (connection) =>
+  buildAzureReader(connection, 0);
+
+async function buildAzureReader(connection: Tables<"cloud_connections">, maxRetries?: number) {
   if (connection.provider !== "azure") throw new ConnectionConfigError("Unsupported provider");
   const tenantId = connection.external_tenant_id;
   if (!tenantId) throw new ConnectionConfigError("The connection has no directory (tenant) ID");
@@ -67,8 +82,8 @@ export const azureReaderFactory: ReaderFactory = async (connection) => {
     throw new ConnectionConfigError("Synthetic connections are never synchronized");
   }
   const getToken = clientSecretTokenProvider({ tenantId, clientId, clientSecret });
-  return new AzureReadClient(new ArmTransport(getToken));
-};
+  return new AzureReadClient(new ArmTransport(getToken, { maxRetries }));
+}
 
 /**
  * Builds the client used for every write of one claimed job. It must send the lease as the
@@ -86,6 +101,11 @@ export interface WorkerOptions {
   readerFactory?: ReaderFactory;
   heartbeatMs?: number;
   log?: (message: string) => void;
+  /**
+   * Development-only scoped mode (`./scoped-worker`): claim only this connection's jobs.
+   * Absent in normal operation, where any queued job may be claimed.
+   */
+  scopeConnectionId?: string;
 }
 
 export interface JobRunResult {
@@ -173,18 +193,92 @@ function startHeartbeat(
   };
 }
 
+// Development acceptance only. Never enter the polling/maintenance loop. The
+// existing scoped RPC still owns eligibility, contract checks and lease creation.
+export async function processControlledFullSync(
+  opts: WorkerOptions & { scopeConnectionId: string; expectedJobId: string; sql: postgres.Sql },
+): Promise<JobRunResult> {
+  scopedWorkerEnvironment();
+  const { sql, scopeConnectionId: scope, expectedJobId: id, workerId } = opts;
+  if (
+    !sql.options.host.length ||
+    sql.options.host.some((host) => !["localhost", "127.0.0.1", "::1"].includes(host))
+  )
+    throw new WorkerDbError("Controlled claim requires a local database");
+  if (opts.readerFactory && process.env.NODE_ENV !== "test")
+    throw new WorkerDbError("Controlled reads require the single-attempt reader");
+  const connection = await resolveWorkerScope(opts.db, scope);
+  const job = await sql.begin(async (tx) => {
+    // Hold the intended row so SKIP LOCKED cannot fall through to the due
+    // retry. Abort BEFORE committing if a different candidate wins a race.
+    const candidates = await tx<{ id: string }[]>`
+      select id from public.sync_jobs
+      where connection_id=${scope} and organization_id=${connection.organizationId}
+        and status='queued' and run_after<=now()
+      order by priority,run_after limit 1 for update nowait`;
+    if (candidates[0]?.id !== id)
+      throw new WorkerDbError("Expected Full Sync is not first in scope");
+    const eligible = await tx`select id from public.sync_jobs where id=${id}
+      and kind='full' and trigger='manual' and attempts=0 and follow_up_of is null`;
+    if (!eligible.length) throw new WorkerDbError("Expected an untouched manual Full Sync");
+    const claimed = await tx<{ job: Job }[]>`select to_jsonb(j) as job
+      from public.claim_sync_job_scoped(${workerId},${scope},${WORKER_CONTRACT}) j`;
+    const row = claimed[0]?.job;
+    if (
+      claimed.length !== 1 ||
+      !row ||
+      row.id !== id ||
+      row.connection_id !== scope ||
+      row.organization_id !== connection.organizationId ||
+      !row.scoped ||
+      row.kind !== "full" ||
+      row.trigger !== "manual" ||
+      row.attempts !== 1 ||
+      row.status !== "running"
+    )
+      throw new WorkerDbError("Unexpected scoped claim; rolling back");
+    return row;
+  });
+  return runClaimedJob(
+    { ...opts, readerFactory: opts.readerFactory ?? singleAttemptAzureReaderFactory },
+    job,
+    true,
+  );
+}
+
 /**
  * Claims and runs at most one job. Returns the job id and outcome, or null when the queue
  * was empty. Every read and write of the job goes through a client fenced by the job's lease.
  */
 export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult | null> {
   const { db, workerId } = opts;
-  const log = opts.log ?? (() => {});
-  const { data, error } = await db.rpc("claim_sync_job", { p_worker: workerId });
+  const scope = opts.scopeConnectionId;
+  const { data, error } =
+    scope === undefined
+      ? await db.rpc("claim_sync_job", { p_worker: workerId, p_contract: WORKER_CONTRACT })
+      : await db.rpc("claim_sync_job_scoped", {
+          p_worker: workerId,
+          p_connection_id: scope,
+          p_contract: WORKER_CONTRACT,
+        });
   if (error) throw new WorkerDbError(`Claiming a job failed (database error ${safeDbCode(error)})`);
   const job = (data ?? [])[0] as Job | undefined;
   if (!job) return null;
+  // The database already filters by the scope; a job of another connection here would be a
+  // defect, so it is neither run nor finished (stale recovery returns it to the queue).
+  if (scope !== undefined && job.connection_id !== scope)
+    throw new WorkerDbError(`job ${job.id}: claimed outside the worker's scope; not run`);
 
+  return runClaimedJob(opts, job, false);
+}
+
+async function runClaimedJob(
+  opts: WorkerOptions,
+  job: Job,
+  controlled: boolean,
+): Promise<JobRunResult> {
+  const { db } = opts;
+  const log = opts.log ?? (() => {});
   const fence = new AbortController();
   const jobDb = opts.leaseClient(`${job.id}:${job.claim_generation}`, fencedFetch(fence));
   const heartbeat = startHeartbeat(jobDb, job, opts.heartbeatMs ?? 30_000, fence, log);
@@ -268,6 +362,15 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
   }
 
   const now = new Date();
+  // Capabilities that failed for a temporary reason (throttling, timeouts) get a narrower,
+  // delayed follow-up job instead of waiting for the next scheduled run (CB-12). The obligation
+  // is written in the same fenced update as the result, so it cannot be lost if this worker stops
+  // before the follow-up is queued (CX-C1-04). An earlier obligation for a capability this job
+  // failed temporarily again waits while this one is open and acts itself if this one ends
+  // outside its own chain (CX-C1-R2-01, CX-C1-R3-01).
+  // A controlled acceptance attempt is terminal even on a pre-collection failure.
+  if (controlled) retry = false;
+  const followUp = !retry && outcome.followUp?.capabilities.length ? outcome.followUp : null;
   const update = retry
     ? {
         status: "queued",
@@ -280,8 +383,9 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
         stage: "retry scheduled",
       }
     : {
+        // finished_at and finish_seq are set by the database as the job becomes final, so
+        // lifecycle comparisons use one clock (sync_jobs_finalized trigger).
         status: outcome.status,
-        finished_at: now.toISOString(),
         progress: 100,
         stage: "finished",
         locked_by: null,
@@ -289,6 +393,14 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
         capability_results: outcome.capabilityResults as Json as NonNullable<Json>,
         stats: outcome.stats as NonNullable<Json>,
         error_summary: outcome.errorSummary?.slice(0, 2000) ?? null,
+        ...(followUp
+          ? {
+              follow_up_capabilities: followUp.capabilities,
+              follow_up_wait_seconds:
+                followUp.retryAfterMs !== null ? Math.ceil(followUp.retryAfterMs / 1000) : null,
+              follow_up_state: "pending",
+            }
+          : {}),
       };
   const { data: finished, error: finishError } = await jobDb
     .from("sync_jobs")
@@ -308,6 +420,21 @@ export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult 
     throw new WorkerDbError(
       `Recording the job result failed (database error ${safeDbCode(finishError)})`,
     );
+  // Queue the follow-up now. The database bounds the chain and the delay and records the
+  // outcome on the job; the job is no longer running, so the call carries no lease. If this
+  // fails, worker maintenance queues the pending intent later.
+  // Persist the obligation above, but do not coalesce it into an existing
+  // queued retry or advance its run_after in controlled mode.
+  if (followUp && !controlled) {
+    const { data: queued, error: followUpError } = await db.rpc("schedule_sync_follow_up", {
+      p_job_id: job.id,
+    });
+    if (followUpError)
+      log(
+        `job ${job.id}: queuing the follow-up failed (database error ${safeDbCode(followUpError)}); maintenance retries it`,
+      );
+    else if (queued) log(`job ${job.id}: ${queued} follow-up job(s) queued`);
+  }
   return { jobId: job.id, outcome, recorded: true };
 }
 
@@ -346,6 +473,11 @@ export async function runMaintenance(db: Db, log: (m: string) => void = () => {}
   const enqueued = await db.rpc("enqueue_scheduled_syncs");
   if (enqueued.error) log(`enqueue_scheduled_syncs failed (${safeDbCode(enqueued.error)})`);
   else if (enqueued.data) log(`enqueued ${enqueued.data} scheduled sync(s)`);
+  // Follow-ups a worker recorded but could not queue (it stopped, or the call failed) (CX-C1-04).
+  const followUps = await db.rpc("schedule_pending_sync_follow_ups", { p_limit: 100 });
+  if (followUps.error)
+    log(`schedule_pending_sync_follow_ups failed (${safeDbCode(followUps.error)})`);
+  else if (followUps.data) log(`queued ${followUps.data} pending follow-up job(s)`);
   const retention = await db.rpc("apply_retention");
   if (retention.error) log(`apply_retention failed (${safeDbCode(retention.error)})`);
   else {

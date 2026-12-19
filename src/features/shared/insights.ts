@@ -3,29 +3,22 @@
 import { useMemo } from "react";
 import { useRepoQuery } from "@/lib/data/hooks";
 import type { Refinement } from "@/lib/data/scope-context";
+import { useNow } from "@/lib/data/use-now";
 import { useWorkspace } from "@/lib/data/workspace-context";
 import { buildActionItems, type ActionItem } from "@/lib/domain/action-center";
 import { budgetSpend, evaluateBudget, type BudgetStatus } from "@/lib/domain/budgets";
 import {
   costCoverage,
   denseDailySeries,
-  forecastMonthEnd,
   knownSum,
   lastDataDate,
   monthOverMonth,
   unknownDays,
   type DailyPoint,
-  type MonthForecast,
   type PeriodComparison,
 } from "@/lib/domain/costs";
 import { addDays, startOfMonth, todayISO } from "@/lib/domain/dates";
-import {
-  combinePosture,
-  hasPostureStats,
-  type CombinedPosture,
-  type PostureSnapshot,
-} from "@/lib/domain/security-rules";
-import type { Budget, CostRow, SyncJob } from "@/lib/domain/types";
+import type { Budget, CostRow } from "@/lib/domain/types";
 
 /** Composite read models shared by the dashboard, Action Center and client pages. */
 
@@ -36,7 +29,6 @@ export interface CurrencyOverview {
   currency: string;
   series: DailyPoint[];
   monthToDate: number;
-  forecast: MonthForecast | null;
   mom: (PeriodComparison & { previousFullMonth: number; incomplete: boolean }) | null;
   dataThrough: string | null;
   /** Days of this month whose cost is unknown (shown as gaps, never as zero). */
@@ -93,7 +85,6 @@ export function useCostOverview(clientId: string | null, refine: Partial<Refinem
           currency,
           series,
           monthToDate: knownSum(month),
-          forecast: forecastMonthEnd(series, today),
           mom: dataThrough ? monthOverMonth(series, dataThrough) : null,
           dataThrough,
           unknownDays: unknownDays(month.filter((p) => !dataThrough || p.date <= dataThrough)),
@@ -110,7 +101,7 @@ export interface BudgetWithStatus {
   period: { start: string; end: string };
   /** Spend in other currencies within the budget scope (excluded from utilization). */
   otherCurrencies: string[];
-  /** Days of the period whose cost is unknown (projected at the run rate, never zero). */
+  /** Days of the period whose cost is unknown (never counted as zero). */
   unknownDays: number;
 }
 
@@ -141,7 +132,7 @@ export function useBudgetStatuses(clientId: string | null) {
         const spend = budgetSpend(series, budget.period, today);
         return {
           budget,
-          status: evaluateBudget(budget, spend.spent, spend.forecast),
+          status: evaluateBudget(budget, spend.spent),
           period: { start: spend.start, end: spend.end },
           unknownDays: spend.unknownDays,
           otherCurrencies: [
@@ -153,57 +144,12 @@ export function useBudgetStatuses(clientId: string | null) {
   });
 }
 
-/** Latest completed sync per connection. */
-export function latestJobs(jobs: readonly SyncJob[]): Map<string, SyncJob> {
-  const out = new Map<string, SyncJob>();
-  for (const j of jobs) {
-    if (!["succeeded", "partial", "failed"].includes(j.status)) continue;
-    const prev = out.get(j.connectionId);
-    if (!prev || (j.finishedAt ?? j.createdAt) > (prev.finishedAt ?? prev.createdAt))
-      out.set(j.connectionId, j);
-  }
-  return out;
-}
-
-export interface PostureView extends CombinedPosture {
-  /** Oldest evaluation used, so the UI can say "as of". */
-  asOf: string | null;
-  /** Connections without any security evaluation yet. */
-  missingConnections: number;
-}
-
-export function usePosture(clientId: string | null) {
-  return useRepoQuery(["posture", clientId], async (r) => {
-    const [jobs, connections, accepted] = await Promise.all([
-      r.listSyncJobs({ clientId, limit: 500 }),
-      r.listConnections(clientId),
-      r.listFindings({
-        clientId,
-        statuses: ["accepted_risk", "false_positive"],
-        sources: ["cloudledger"],
-      }),
-    ]);
-    const snapshots: PostureSnapshot[] = [];
-    let asOf: string | null = null;
-    let missing = 0;
-    for (const c of connections) {
-      const evaluated = jobs
-        .filter((j) => j.connectionId === c.id && hasPostureStats(j.stats))
-        .sort((a, b) => (b.finishedAt ?? "").localeCompare(a.finishedAt ?? ""))[0];
-      if (!evaluated) {
-        missing++;
-        continue;
-      }
-      snapshots.push({ clientId: evaluated.clientId, stats: evaluated.stats });
-      if (evaluated.finishedAt && (!asOf || evaluated.finishedAt < asOf))
-        asOf = evaluated.finishedAt;
-    }
-    return {
-      ...combinePosture(snapshots, accepted),
-      asOf,
-      missingConnections: missing,
-    } satisfies PostureView;
-  });
+/**
+ * Microsoft Secure Score items as last read, one per subscription and score (P-19). Each is
+ * shown on its own: scores of different subscriptions are never averaged or combined.
+ */
+export function useSecureScores(clientId: string | null) {
+  return useRepoQuery(["secure-scores", clientId], (r) => r.listSecureScores(clientId));
 }
 
 /** Narrowing applied to action items in a refined scope (see `useScopeFilter`). */
@@ -217,13 +163,15 @@ export interface ActionScope {
 
 export function useActionItems(clientId: string | null, scope?: ActionScope) {
   const { organization } = useWorkspace();
+  // CX-R1-06: Action Center freshness items advance with time on an open page.
+  const now = useNow();
   const budgets = useBudgetStatuses(clientId);
   const base = useRepoQuery(["actions", clientId], async (r) => {
-    const [findings, recommendations, connections, syncJobs, healthEvents] = await Promise.all([
+    const [findings, recommendations, connections, syncStates, healthEvents] = await Promise.all([
       r.listFindings({ clientId, statuses: [...ACTIVE_FINDING_STATUSES] }),
       r.listRecommendations({ clientId, statuses: [...ACTIVE_RECOMMENDATION_STATUSES] }),
       r.listConnections(clientId),
-      r.listSyncJobs({ clientId, limit: 200 }),
+      r.getSyncStates(clientId),
       r.listHealthEvents({ clientId, activeOnly: true }),
     ]);
     const ids = [
@@ -236,7 +184,14 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
     const resources = ids.length
       ? (await r.listResources({ ids, pageSize: 500, includeDeleted: true })).rows
       : [];
-    return { findings, recommendations, connections, syncJobs, healthEvents, resources };
+    return {
+      findings,
+      recommendations,
+      connections,
+      syncStates: syncStates.connections,
+      healthEvents,
+      resources,
+    };
   });
 
   const items = useMemo<ActionItem[] | undefined>(() => {
@@ -245,7 +200,7 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
     // A refined scope (G-01) keeps items of its resources, its budgets and its connection.
     const keep = scope?.refined ? scope : null;
     return buildActionItems({
-      now: new Date(),
+      now,
       findings: keep ? base.data.findings.filter(keep.matches) : base.data.findings,
       recommendations: keep
         ? base.data.recommendations.filter(keep.matches)
@@ -256,14 +211,14 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
       connections: keep
         ? base.data.connections.filter((c) => keep.connection(c.id))
         : base.data.connections,
-      syncJobs: keep
-        ? base.data.syncJobs.filter((j) => keep.connection(j.connectionId))
-        : base.data.syncJobs,
+      syncStates: keep
+        ? base.data.syncStates.filter((s) => keep.connection(s.connectionId))
+        : base.data.syncStates,
       healthEvents: keep ? base.data.healthEvents.filter(keep.matches) : base.data.healthEvents,
       resources: new Map(base.data.resources.map((r) => [r.id, r])),
       staleAfterHours: organization.settings.stale_after_hours,
     });
-  }, [base.data, budgets.data, organization.settings.stale_after_hours, scope]);
+  }, [base.data, budgets.data, organization.settings.stale_after_hours, scope, now]);
 
   return {
     items,

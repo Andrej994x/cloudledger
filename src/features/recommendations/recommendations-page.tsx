@@ -18,7 +18,6 @@ import {
   SearchInput,
 } from "@/components/shared/filters";
 import { HistoryTimeline } from "@/components/shared/history";
-import { CurrencyAmounts } from "@/components/shared/money";
 import { PageHeader } from "@/components/shared/page-header";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { StatTile } from "@/components/shared/stat-tile";
@@ -50,45 +49,95 @@ import {
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useQueryParam } from "@/lib/data/use-query-param";
-import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
-import {
-  formatCurrency,
-  formatDate,
-  formatNumber,
-  relativeTime,
-  titleCase,
-} from "@/lib/domain/format";
+import { useCan, useHref } from "@/lib/data/workspace-context";
+import { formatDate, formatNumber, relativeTime, titleCase } from "@/lib/domain/format";
 import {
   RECOMMENDATION_CATEGORIES,
   RECOMMENDATION_STATUSES,
   type Priority,
   type Recommendation,
   type RecommendationStatus,
+  type RecordView,
 } from "@/lib/domain/types";
 import { ACTIVE_RECOMMENDATION_STATUSES } from "@/features/shared/insights";
 import { useScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
-import { overlapNote, recommendationOrigin, savingsSummary } from "@/lib/domain/recommendations";
+import { CapabilityReadState } from "@/features/shared/capability-read-state";
+import { notReturnedSince } from "@/lib/domain/not-returned";
+import { RECORD_VIEW_LABEL, recordView } from "@/lib/domain/provider-state";
+import {
+  ADVISOR_SAVINGS_GUIDANCE_URL,
+  ADVISOR_STATUS_LABEL,
+  SAVINGS_PERIOD_LABEL,
+  type AdvisorProviderStatus,
+} from "@/lib/domain/advisor";
+import { compareDecimal } from "@/lib/domain/decimal";
+import { AdvisorSavingsCell, advisorSavingsValues } from "./advisor-savings";
 
-const PRIORITY_RANK: Record<Priority, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+const IMPACT_RANK: Record<Priority, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+const impactRank = (x: Recommendation) => (x.impact ? IMPACT_RANK[x.impact] : 4);
+const NOT_PROVIDED = "not_provided";
+const VIEWS: readonly RecordView[] = [
+  "current",
+  "closed_in_microsoft",
+  "not_returned",
+  "archived",
+  "all",
+];
+
+/** Advisor's state as shown; "Not reported" when Advisor returned none. */
+export function advisorStateLabel(x: Pick<Recommendation, "providerStatus">): string {
+  return x.providerStatus
+    ? (ADVISOR_STATUS_LABEL[x.providerStatus as AdvisorProviderStatus] ?? x.providerStatus)
+    : "Not reported";
+}
+
+/**
+ * Exact order of savings estimates within one currency (I-8): records are grouped by currency
+ * and never ranked across currencies; records without an estimate come last.
+ */
+export function compareSavings(a: Recommendation, b: Recommendation): number {
+  const va = a.advisorSavingsAmount ?? a.advisorAnnualSavingsAmount;
+  const vb = b.advisorSavingsAmount ?? b.advisorAnnualSavingsAmount;
+  if (!va || !vb || !a.savingsCurrency || !b.savingsCurrency) return (va ? 0 : 1) - (vb ? 0 : 1);
+  if (a.savingsCurrency !== b.savingsCurrency)
+    return a.savingsCurrency.localeCompare(b.savingsCurrency);
+  return compareDecimal(va, vb);
+}
 
 export function RecommendationsPage() {
   const { clientId } = useScope();
-  const { organization } = useWorkspace();
   const href = useHref();
   const clients = useClientMap();
   const [selectedId, setSelectedId] = useQueryParam("recommendation");
+  const [view, setView] = useState<RecordView>("current");
   const [search, setSearch] = useState("");
   const [categories, setCategories] = useState<string[]>([]);
   const [statuses, setStatuses] = useState<string[]>([...ACTIVE_RECOMMENDATION_STATUSES]);
-  const [priorities, setPriorities] = useState<string[]>([]);
-  const recs = useRepoQuery(["recommendations", "all", clientId], (r) =>
-    r.listRecommendations({ clientId }),
+  const [impacts, setImpacts] = useState<string[]>([]);
+  const connections = useRepoQuery(["connections", "read-state", clientId], (r) =>
+    r.listConnections(clientId),
+  );
+  const noSource = connections.data?.every((c) => c.status === "disabled") && !connections.error;
+  const recs = useRepoQuery(["recommendations", view, clientId], (r) =>
+    r.listRecommendations({ clientId, view }),
+  );
+  // The record a link opens, whatever list it belongs to.
+  const linked = useRepoQuery(
+    ["recommendations", "all", clientId],
+    (r) => r.listRecommendations({ clientId, view: "all" }),
+    { enabled: !!selectedId },
   );
   const scope = useScopeFilter();
   const ids = useMemo(
-    () => [...new Set((recs.data ?? []).map((x) => x.resourceId).filter((x): x is string => !!x))],
-    [recs.data],
+    () => [
+      ...new Set(
+        [...(recs.data ?? []), ...(linked.data ?? [])]
+          .map((x) => x.resourceId)
+          .filter((x): x is string => !!x),
+      ),
+    ],
+    [recs.data, linked.data],
   );
   const resources = useRepoQuery(["resources", "names", ids], async (r) =>
     ids.length ? (await r.listResources({ ids, pageSize: 500, includeDeleted: true })).rows : [],
@@ -102,33 +151,30 @@ export function RecommendationsPage() {
   const rows = all
     .filter(
       (x) =>
-        (!categories.length || categories.includes(x.category)) &&
+        (!categories.length || categories.includes(x.category ?? NOT_PROVIDED)) &&
         (!statuses.length || statuses.includes(x.status)) &&
-        (!priorities.length || priorities.includes(x.priority)) &&
+        (!impacts.length || impacts.includes(x.impact ?? NOT_PROVIDED)) &&
         (!search ||
           `${x.title} ${resourceName.get(x.resourceId ?? "") ?? ""}`
             .toLowerCase()
             .includes(search.toLowerCase())),
     )
     .sort(
-      (a, b) =>
-        PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] ||
-        (b.estimatedMonthlySavings ?? 0) - (a.estimatedMonthlySavings ?? 0),
+      (a, b) => impactRank(a) - impactRank(b) || b.firstDetectedAt.localeCompare(a.firstDetectedAt),
     );
   const open = all.filter((x) =>
     (ACTIVE_RECOMMENDATION_STATUSES as readonly string[]).includes(x.status),
   );
-  // Overlapping estimates on the same resource are counted once (F-06).
-  const { totals: savings, overlapping } = savingsSummary(open);
-  const selected = (recs.data ?? []).find((x) => x.id === selectedId) ?? null;
+  const selected =
+    [...(recs.data ?? []), ...(linked.data ?? [])].find((x) => x.id === selectedId) ?? null;
 
   const columns = useMemo<ColumnDef<Recommendation>[]>(
     () => [
       {
-        id: "priority",
-        header: "Priority",
-        accessorFn: (x) => PRIORITY_RANK[x.priority],
-        cell: ({ row }) => <PriorityBadge priority={row.original.priority} />,
+        id: "impact",
+        header: "Impact (Azure Advisor)",
+        accessorFn: (x) => impactRank(x),
+        cell: ({ row }) => <PriorityBadge priority={row.original.impact} />,
       },
       {
         id: "title",
@@ -155,27 +201,32 @@ export function RecommendationsPage() {
       {
         id: "category",
         header: "Category",
-        accessorKey: "category",
-        cell: ({ row }) => titleCase(row.original.category),
+        accessorFn: (x) => x.category ?? "",
+        cell: ({ row }) =>
+          row.original.category ? (
+            titleCase(row.original.category)
+          ) : (
+            <span className="text-muted-foreground">Not provided</span>
+          ),
         meta: { className: "hidden whitespace-nowrap md:table-cell" },
       },
       {
         id: "savings",
-        header: "Est. savings / month",
-        accessorFn: (x) => x.estimatedMonthlySavings ?? -1,
-        cell: ({ row }) =>
-          row.original.estimatedMonthlySavings != null && row.original.savingsCurrency ? (
-            <span className="whitespace-nowrap tabular-nums">
-              {formatCurrency(row.original.estimatedMonthlySavings, row.original.savingsCurrency)}
-            </span>
-          ) : (
-            <span className="text-muted-foreground">—</span>
-          ),
+        header: "Savings estimate (Azure Advisor)",
+        accessorFn: (x) => x,
+        sortingFn: (a, b) => compareSavings(a.original, b.original),
+        cell: ({ row }) => <AdvisorSavingsCell rec={row.original} />,
         meta: { className: "hidden lg:table-cell" },
       },
       {
+        id: "advisor",
+        header: "Advisor state",
+        accessorFn: (x) => advisorStateLabel(x),
+        meta: { className: "hidden whitespace-nowrap xl:table-cell" },
+      },
+      {
         id: "status",
-        header: "Status",
+        header: "Your status",
         accessorKey: "status",
         cell: ({ row }) => <RecommendationStatusBadge status={row.original.status} />,
       },
@@ -187,62 +238,105 @@ export function RecommendationsPage() {
     <>
       <PageHeader
         title="Recommendations"
-        description="Cost, security, reliability and operational improvements from CloudLedger's rules and Azure Advisor, deduplicated."
+        description="Azure Advisor recommendations, as Microsoft returns them, with your team's workflow."
         actions={
           <ExportCsvButton<Recommendation>
             name="recommendations"
             disabled={!rows.length}
             load={() => rows}
             columns={[
-              { header: "Priority", value: (x) => x.priority },
+              { header: "Impact (Azure Advisor)", value: (x) => x.impact ?? "Not provided" },
               { header: "Title", value: (x) => x.title },
-              { header: "Category", value: (x) => x.category },
-              { header: "Status", value: (x) => RECOMMENDATION_STATUS_LABELS[x.status] },
+              { header: "Category", value: (x) => x.category ?? "Not provided" },
+              { header: "Advisor state", value: (x) => advisorStateLabel(x) },
+              { header: "Record", value: (x) => RECORD_VIEW_LABEL[recordView(x)] },
+              { header: "Your status", value: (x) => RECOMMENDATION_STATUS_LABELS[x.status] },
               { header: "Client", value: (x) => clients.get(x.clientId)?.name },
               {
                 header: "Resource",
                 value: (x) => (x.resourceId ? resourceName.get(x.resourceId) : ""),
               },
-              { header: "Estimated monthly savings", value: (x) => x.estimatedMonthlySavings },
-              { header: "Currency", value: (x) => x.savingsCurrency },
-              { header: "Confidence", value: (x) => x.confidence },
-              { header: "Recommended action", value: (x) => x.recommendedAction },
+              // Exact text as Advisor returned it; never summed (CBD-28a).
+              { header: "savingsAmount (Azure Advisor)", value: (x) => x.advisorSavingsAmount },
               {
-                header: "Source",
-                value: (x) => recommendationOrigin(x, { demo: organization.isDemo }),
+                header: "annualSavingsAmount (Azure Advisor)",
+                value: (x) => x.advisorAnnualSavingsAmount,
               },
+              { header: "Savings currency", value: (x) => x.savingsCurrency },
+              {
+                header: "Savings period",
+                value: (x) => (advisorSavingsValues(x).length ? SAVINGS_PERIOD_LABEL : ""),
+              },
+              { header: "Savings limitations", value: (x) => x.limitations ?? "" },
+              {
+                header: "Recommended action (Azure Advisor)",
+                value: (x) => x.recommendedAction ?? "Not provided",
+              },
+              { header: "Azure Advisor id", value: (x) => x.externalId },
             ]}
           />
         }
       />
       <ScopeNotice filter={scope} />
-      <div className="mb-5 grid gap-4 sm:grid-cols-3">
-        <StatTile
-          label="Open recommendations"
-          icon={<Lightbulb />}
-          value={formatNumber(open.length)}
-        />
-        <StatTile
-          label="Estimated savings / month"
-          icon={<PiggyBank />}
-          tone="success"
-          value={<CurrencyAmounts totals={savings} compact empty="—" />}
-          hint={[
-            "Estimates, not guarantees — see each item's assumptions.",
-            overlapNote(overlapping),
-          ]
-            .filter(Boolean)
-            .join(" ")}
-        />
-        <StatTile
-          label="High priority"
-          tone="warning"
-          value={formatNumber(
-            open.filter((x) => x.priority === "critical" || x.priority === "high").length,
-          )}
-        />
-      </div>
+      <CapabilityReadState
+        capability="advisor"
+        provider="Azure Advisor"
+        clientId={clientId}
+        connections={connections.data}
+      />
+      {noSource && (
+        <p role="status" className="mb-4 text-sm">
+          No enabled Azure connection in this scope. Current Advisor coverage is unavailable. Any
+          saved records remain accessible.
+        </p>
+      )}
+      {(!noSource || all.length > 0) &&
+        connections.data &&
+        !connections.error &&
+        recs.data &&
+        !recs.error &&
+        scope.ready && (
+          <div className="mb-5 grid gap-4 sm:grid-cols-3">
+            <StatTile
+              label={
+                view === "current" ? "Current Advisor recommendations" : RECORD_VIEW_LABEL[view]
+              }
+              icon={<Lightbulb />}
+              value={formatNumber(all.length)}
+              hint={`${formatNumber(open.length)} open in your workflow`}
+            />
+            <StatTile
+              label="With a savings estimate"
+              icon={<PiggyBank />}
+              value={formatNumber(all.filter((x) => advisorSavingsValues(x).length > 0).length)}
+              hint="Estimates are shown per recommendation, never added together (Microsoft guidance)."
+            />
+            <StatTile
+              label="High impact"
+              tone="warning"
+              value={formatNumber(all.filter((x) => x.impact === "high").length)}
+              hint="Impact as provided by Azure Advisor"
+            />
+          </div>
+        )}
       <FilterBar>
+        <div className="flex items-center gap-2">
+          <Label htmlFor="recommendation-view" className="text-sm">
+            Show
+          </Label>
+          <Select value={view} onValueChange={(v) => setView(v as RecordView)}>
+            <SelectTrigger id="recommendation-view" className="w-60">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {VIEWS.map((v) => (
+                <SelectItem key={v} value={v}>
+                  {RECORD_VIEW_LABEL[v]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
         <SearchInput
           value={search}
           onChange={setSearch}
@@ -251,26 +345,26 @@ export function RecommendationsPage() {
         />
         <MultiFilter
           label="Category"
-          options={RECOMMENDATION_CATEGORIES.map((c) => ({
+          options={[...RECOMMENDATION_CATEGORIES, NOT_PROVIDED].map((c) => ({
             value: c,
-            label: titleCase(c),
-            count: all.filter((x) => x.category === c).length,
+            label: c === NOT_PROVIDED ? "Not provided" : titleCase(c),
+            count: all.filter((x) => (x.category ?? NOT_PROVIDED) === c).length,
           }))}
           selected={categories}
           onChange={setCategories}
         />
         <MultiFilter
-          label="Priority"
-          options={(["critical", "high", "medium", "low"] as const).map((p) => ({
+          label="Impact"
+          options={(["high", "medium", "low", NOT_PROVIDED] as const).map((p) => ({
             value: p,
-            label: titleCase(p),
-            count: all.filter((x) => x.priority === p).length,
+            label: p === NOT_PROVIDED ? "Not provided" : titleCase(p),
+            count: all.filter((x) => (x.impact ?? NOT_PROVIDED) === p).length,
           }))}
-          selected={priorities}
-          onChange={setPriorities}
+          selected={impacts}
+          onChange={setImpacts}
         />
         <MultiFilter
-          label="Status"
+          label="Your status"
           options={RECOMMENDATION_STATUSES.map((s) => ({
             value: s,
             label: RECOMMENDATION_STATUS_LABELS[s],
@@ -282,16 +376,18 @@ export function RecommendationsPage() {
         <ClearFilters
           active={
             !!(
+              view !== "current" ||
               search ||
               categories.length ||
-              priorities.length ||
+              impacts.length ||
               statuses.join() !== ACTIVE_RECOMMENDATION_STATUSES.join()
             )
           }
           onClear={() => {
+            setView("current");
             setSearch("");
             setCategories([]);
-            setPriorities([]);
+            setImpacts([]);
             setStatuses([...ACTIVE_RECOMMENDATION_STATUSES]);
           }}
         />
@@ -305,7 +401,11 @@ export function RecommendationsPage() {
           columns={columns}
           isLoading={recs.isLoading || !scope.ready}
           getRowId={(x) => x.id}
-          empty="No recommendations match these filters."
+          empty={
+            noSource && !all.length
+              ? "No saved recommendations in this view."
+              : "No recommendations match these filters."
+          }
         />
       )}
       <RecommendationSheet
@@ -314,6 +414,7 @@ export function RecommendationsPage() {
         resourceHref={selected?.resourceId ? href(`/inventory/${selected.resourceId}`) : null}
         clientName={selected ? (clients.get(selected.clientId)?.name ?? "") : ""}
         onClose={() => setSelectedId(null)}
+        onOpen={setSelectedId}
       />
     </>
   );
@@ -325,15 +426,16 @@ function RecommendationSheet({
   resourceHref,
   clientName,
   onClose,
+  onOpen,
 }: {
   rec: Recommendation | null;
   resourceName: string | null;
   resourceHref: string | null;
   clientName: string;
   onClose: () => void;
+  onOpen: (id: string) => void;
 }) {
   const can = useCan();
-  const { organization } = useWorkspace();
   const memberName = useMemberName();
   const { data: members = [] } = useMembers();
   const [status, setStatus] = useState<RecommendationStatus | "">("");
@@ -345,6 +447,14 @@ function RecommendationSheet({
       enabled: !!x,
     },
   );
+  // D4: other records of the same Advisor recommendation (earlier, archived ones).
+  const related = useRepoQuery(
+    ["recommendations", "related", x?.providerIdentity],
+    (r) => r.listRecommendations({ providerIdentity: x!.providerIdentity!, view: "all" }),
+    { enabled: !!x?.providerIdentity },
+  );
+  const others = (related.data ?? []).filter((o) => o.id !== x?.id);
+  const archived = !!x?.retiredAt;
   const update = useRepoMutation(
     (
       r,
@@ -366,9 +476,12 @@ function RecommendationSheet({
           <>
             <SheetHeader>
               <div className="flex flex-wrap items-center gap-2">
-                <PriorityBadge priority={x.priority} />
+                <PriorityBadge priority={x.impact} />
                 <RecommendationStatusBadge status={x.status} />
-                <Badge variant="outline">{titleCase(x.category)}</Badge>
+                <Badge variant="outline">
+                  {x.category ? titleCase(x.category) : "Category not provided"}
+                </Badge>
+                <Badge variant="outline">Azure Advisor: {advisorStateLabel(x)}</Badge>
               </div>
               <SheetTitle className="mt-2">{x.title}</SheetTitle>
               <SheetDescription>
@@ -388,32 +501,85 @@ function RecommendationSheet({
               </SheetDescription>
             </SheetHeader>
             <SheetBody className="space-y-6">
+              <RecommendationStateNotice rec={x} />
+              {x.notYetReread && !archived && (
+                <p className="rounded-md border px-3 py-2 text-sm text-muted-foreground">
+                  Values not yet re-read from Azure Advisor since the V1 update: impact, solution
+                  and savings show as not provided until the next Advisor read.
+                </p>
+              )}
+              {x.explanation && x.explanation !== x.title && (
+                <section>
+                  <h3 className="text-sm font-semibold">Problem (Azure Advisor)</h3>
+                  <p className="mt-1 text-sm">{x.explanation}</p>
+                </section>
+              )}
               <section>
-                <h3 className="text-sm font-semibold">Why</h3>
-                <p className="mt-1 text-sm">{x.explanation}</p>
-              </section>
-              <section>
-                <h3 className="text-sm font-semibold">Recommended action</h3>
-                <p className="mt-1 text-sm whitespace-pre-wrap">{x.recommendedAction}</p>
+                <h3 className="text-sm font-semibold">Solution (Azure Advisor)</h3>
+                <p className="mt-1 text-sm whitespace-pre-wrap">
+                  {x.recommendedAction ?? (
+                    <span className="text-muted-foreground">Not provided</span>
+                  )}
+                </p>
               </section>
               <section className="rounded-lg border bg-surface-muted p-3 text-sm">
-                <p>
-                  <span className="text-muted-foreground">Estimated savings: </span>
-                  {x.estimatedMonthlySavings != null && x.savingsCurrency
-                    ? `${formatCurrency(x.estimatedMonthlySavings, x.savingsCurrency)} per month`
-                    : "Not quantified"}
-                </p>
-                <p>
-                  <span className="text-muted-foreground">Confidence: </span>
-                  {titleCase(x.confidence)}
-                </p>
-                {x.limitations && (
-                  <p className="mt-1 text-xs text-muted-foreground">{x.limitations}</p>
+                <h3 className="text-sm font-semibold">Savings estimate (Azure Advisor)</h3>
+                {advisorSavingsValues(x).length ? (
+                  <ul className="mt-1 space-y-1" data-testid="advisor-savings">
+                    {advisorSavingsValues(x).map((v) => (
+                      <li key={v.field}>
+                        <span className="font-medium tabular-nums">{v.shown}</span>{" "}
+                        <span className="text-muted-foreground">
+                          ({v.field}, exact value {v.exact} {x.savingsCurrency};{" "}
+                          {SAVINGS_PERIOD_LABEL})
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-1 text-muted-foreground">Not provided</p>
                 )}
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Source: {recommendationOrigin(x, { demo: organization.isDemo })}
-                </p>
+                {x.limitations && (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    {x.limitations}{" "}
+                    <a
+                      href={ADVISOR_SAVINGS_GUIDANCE_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="underline"
+                    >
+                      Microsoft guidance
+                    </a>
+                  </p>
+                )}
               </section>
+              {others.length > 0 && (
+                <section>
+                  <h3 className="text-sm font-semibold">
+                    Other records of this Advisor recommendation
+                  </h3>
+                  <ul className="mt-1 space-y-1 text-sm">
+                    {others.map((o) => (
+                      <li key={o.id}>
+                        <button
+                          type="button"
+                          className="text-left underline"
+                          onClick={() => onOpen(o.id)}
+                        >
+                          {o.retiredAt
+                            ? "Earlier CloudLedger record for this Advisor recommendation (archived)"
+                            : "Current record"}
+                        </button>{" "}
+                        <span className="text-muted-foreground">
+                          · {RECOMMENDATION_STATUS_LABELS[o.status]} ·{" "}
+                          {memberName(o.assignedTo) ?? "Unassigned"} · last change{" "}
+                          {formatDate(o.lastEvaluatedAt)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
               {Object.keys(x.evidence).length > 0 && (
                 <section>
                   <h3 className="text-sm font-semibold">Evidence</h3>
@@ -428,7 +594,7 @@ function RecommendationSheet({
                   <dd>{formatDate(x.firstDetectedAt)}</dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-muted-foreground">Last evaluated</dt>
+                  <dt className="text-xs text-muted-foreground">Last returned by Azure Advisor</dt>
                   <dd>{relativeTime(x.lastEvaluatedAt)}</dd>
                 </div>
                 <div>
@@ -436,7 +602,7 @@ function RecommendationSheet({
                   <dd>{memberName(x.assignedTo) ?? "Unassigned"}</dd>
                 </div>
               </dl>
-              {can("recommendations.manage") && (
+              {can("recommendations.manage") && !archived && (
                 <section className="space-y-3 rounded-lg border p-4">
                   <h3 className="text-sm font-semibold">Update</h3>
                   <div className="grid gap-3 sm:grid-cols-2">
@@ -527,4 +693,42 @@ function RecommendationSheet({
       </SheetContent>
     </Sheet>
   );
+}
+
+/** Where the record stands in Azure Advisor, separate from the customer's workflow. */
+function RecommendationStateNotice({ rec: x }: { rec: Recommendation }) {
+  const box = "rounded-md border px-3 py-2 text-sm";
+  const state = recordView(x);
+  if (state === "archived")
+    return (
+      <p className={`${box} border-muted bg-muted/40`} data-testid="archived-notice">
+        Archived {x.retiredAt ? formatDate(x.retiredAt) : ""}: CloudLedger no longer evaluates its
+        own recommendation rules and keeps each Azure Advisor recommendation as its own record (V1
+        product contract). This record is kept as history of your team&apos;s work; it is not a
+        current recommendation.
+      </p>
+    );
+  if (state === "closed_in_microsoft")
+    return (
+      <p className={`${box} border-success/40 bg-success-soft`}>
+        Azure Advisor reports this recommendation as {advisorStateLabel(x).toLowerCase()}
+        {x.providerStatusAt ? ` (recorded ${formatDate(x.providerStatusAt, { time: true })})` : ""}.
+        Your workflow status is unchanged; update it when your team has confirmed the change.
+      </p>
+    );
+  if (state === "not_returned") {
+    const deleted =
+      typeof x.evidence.resourceDeletedAt === "string" ? x.evidence.resourceDeletedAt : null;
+    const since = notReturnedSince(x.evidence);
+    return (
+      <p className={`${box} border-warning/40 bg-warning-soft`}>
+        {deleted
+          ? `Azure Resource Manager confirmed the resource was deleted (${formatDate(deleted, { time: true })}).`
+          : `Not returned by Azure Advisor since ${since ? formatDate(since, { time: true }) : "the last complete read"}.`}{" "}
+        It is kept as it is: a recommendation Azure stops returning is not evidence that it was
+        resolved, because Azure omits what this connection may not read.
+      </p>
+    );
+  }
+  return null;
 }

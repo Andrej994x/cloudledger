@@ -7,7 +7,7 @@ import {
   type MetricSeries,
   type ReadResult,
 } from "@/lib/cloud/providers/azure/client";
-import type { IncompleteReason } from "@/lib/cloud/providers/azure/transport";
+import type { IncompleteReason, RequestOptions } from "@/lib/cloud/providers/azure/transport";
 import { addDays, toISODate } from "@/lib/domain/dates";
 
 /**
@@ -55,6 +55,11 @@ export const availability = (d: ArmResource, state = "Available") => ({
   id: `${d.id}/providers/Microsoft.ResourceHealth/availabilityStatuses/current`,
   properties: { availabilityState: state },
 });
+/** A row of the Healthy/NotApplicable assessment query for `assessment(d, n)` (F-12). */
+export const closedAssessment = (d: ArmResource, n: string, code = "Healthy") => ({
+  id: `${d.id}/providers/Microsoft.Security/assessments/${n}`,
+  code,
+});
 export const assessment = (d: ArmResource, n: string) => ({
   id: `${d.id}/providers/Microsoft.Security/assessments/${n}`,
   properties: {
@@ -78,13 +83,22 @@ export class ScriptedReader implements AzureReader {
   /** What Resource Graph returns for the inventory query. */
   graph: ArmResource[] = [];
   graphReason: IncompleteReason | null = null;
+  /** Thrown by the inventory query instead of answering (a failed inventory read). */
+  graphError: Error | null = null;
   /** What ARM lists per resource group (null = group not found; Error = thrown). */
   arm = new Map<string, ArmResource[] | null | Error>();
   health: unknown[] | null = null;
   healthReason: IncompleteReason | null = null;
   defender: unknown[] | Error = [];
   defenderReason: IncompleteReason | null = null;
-  advisor: unknown[] = [];
+  /** Rows of the Healthy/NotApplicable assessment query (F-12), or an Error. */
+  defenderClosed: unknown[] | Error = [];
+  defenderClosedReason: IncompleteReason | null = null;
+  /** Secure Score rows (`securityresources`: id, type, name, subscriptionId, properties). */
+  secureScores: unknown[] | Error = [];
+  secureScoresReason: IncompleteReason | null = null;
+  /** Advisor rows, or an Error thrown instead of answering (a failed read). */
+  advisor: unknown[] | Error = [];
   advisorReason: IncompleteReason | null = null;
   /** Rows of the Service Health query (F-14); an Error is thrown. */
   serviceHealth: unknown[] | Error = [];
@@ -97,6 +111,17 @@ export class ScriptedReader implements AzureReader {
 
   /** Further subscriptions discovered besides the current one (cost tests). */
   extraSubscriptions: string[] = [];
+  /** Azure's `state` per subscription id (C1-14); "Enabled" when not set. */
+  subscriptionStates = new Map<string, string>();
+  /** Subscriptions subscription discovery no longer returns (access removed, moved). */
+  hiddenSubscriptions = new Set<string>();
+  /**
+   * C1-14: Resource Graph answers only for the subscriptions in the request, like Azure. Off by
+   * default so earlier tests keep their fixtures. An empty request then returns no rows.
+   */
+  scopeFilter = false;
+  /** Every Resource Graph request: [query, subscriptions]. */
+  graphCalls: [string, string[]][] = [];
   /** Per-subscription cost answers; falls back to `costs`. */
   costsBySub = new Map<string, CostQueryRow[] | Error>();
   /** Every cost window requested: [subscription, from, to]. */
@@ -104,22 +129,42 @@ export class ScriptedReader implements AzureReader {
 
   async listSubscriptions() {
     this.requestCount++;
-    return [SUB, ...this.extraSubscriptions].map((id, i) => ({
-      subscriptionId: id,
-      displayName: i === 0 ? "Sub" : `Sub ${i + 1}`,
-      state: "Enabled",
-      offerType: null,
-      tenantId: TENANT,
-    }));
+    return [SUB, ...this.extraSubscriptions]
+      .map((id, i) => ({
+        subscriptionId: id,
+        displayName: i === 0 ? "Sub" : `Sub ${i + 1}`,
+        state: this.subscriptionStates.get(id) ?? "Enabled",
+        offerType: null,
+        tenantId: TENANT,
+      }))
+      .filter((s) => !this.hiddenSubscriptions.has(s.subscriptionId));
   }
 
-  async resourceGraph<T>(query: string): Promise<ReadResult<T>> {
+  async resourceGraph<T>(
+    query: string,
+    subs: readonly string[] = [],
+    _maxRows?: number,
+    _maxPages?: number,
+    _opts?: RequestOptions,
+  ): Promise<ReadResult<T>> {
     this.requestCount++;
-    const pick = (rows: unknown[], reason: IncompleteReason | null): ReadResult<T> =>
-      reason
-        ? { rows: rows as T[], complete: false, reason }
-        : { rows: rows as T[], complete: true };
-    if (query === RG_QUERIES.resources) return pick(this.graph, this.graphReason);
+    this.graphCalls.push([query, [...subs]]);
+    const inScope = (row: unknown) => {
+      if (!this.scopeFilter) return true;
+      const id = (row as { id?: unknown }).id;
+      return (
+        typeof id === "string" &&
+        subs.some((s) => id.toLowerCase().startsWith(`/subscriptions/${s.toLowerCase()}/`))
+      );
+    };
+    const pick = (rows: unknown[], reason: IncompleteReason | null): ReadResult<T> => {
+      const scoped = rows.filter(inScope) as T[];
+      return reason ? { rows: scoped, complete: false, reason } : { rows: scoped, complete: true };
+    };
+    if (query === RG_QUERIES.resources) {
+      if (this.graphError) throw this.graphError;
+      return pick(this.graph, this.graphReason);
+    }
     if (query === RG_QUERIES.health)
       return pick(
         this.health ??
@@ -128,9 +173,9 @@ export class ScriptedReader implements AzureReader {
             .map((d) => availability(d)),
         this.healthReason,
       );
-    if (query === RG_QUERIES.backupItems) {
-      if (this.backupItems instanceof Error) throw this.backupItems;
-      return pick(this.backupItems, null);
+    if (query === RG_QUERIES.secureScores) {
+      if (this.secureScores instanceof Error) throw this.secureScores;
+      return pick(this.secureScores, this.secureScoresReason);
     }
     if (query === RG_QUERIES.serviceHealth) {
       if (this.serviceHealth instanceof Error) throw this.serviceHealth;
@@ -140,32 +185,31 @@ export class ScriptedReader implements AzureReader {
       if (this.defender instanceof Error) throw this.defender;
       return pick(this.defender, this.defenderReason);
     }
+    if (query === RG_QUERIES.defenderClosed) {
+      if (this.defenderClosed instanceof Error) throw this.defenderClosed;
+      return pick(this.defenderClosed, this.defenderClosedReason);
+    }
+    if (this.advisor instanceof Error) throw this.advisor;
     return pick(this.advisor, this.advisorReason);
   }
 
   /**
    * Configuration evidence by lower-cased ARM path (without query): an object or array is
-   * returned, an Error thrown. Unlisted paths answer like an empty configuration.
+   * returned, an Error thrown. An unlisted path that is a resource Resource Graph returns
+   * answers with that document (ARM and Resource Graph agree unless a test says otherwise,
+   * CX-R2-01); other unlisted paths answer like an empty configuration.
    */
   config = new Map<string, unknown>();
-  /** Backup items Resource Graph returns ({ sourceResourceId, state }), or an Error. */
-  backupItems: unknown[] | Error = [];
   configCalls: string[] = [];
 
-  async armGet<T>(path: string): Promise<T> {
+  async armGet<T>(path: string, _apiVersion?: string, _opts?: RequestOptions): Promise<T> {
     this.requestCount++;
     this.configCalls.push(path.toLowerCase());
     const v = this.config.get(path.toLowerCase());
     if (v instanceof Error) throw v;
-    return (v ?? { properties: {} }) as T;
-  }
-
-  async armList<T>(path: string): Promise<T[]> {
-    this.requestCount++;
-    this.configCalls.push(path.toLowerCase());
-    const v = this.config.get(path.toLowerCase());
-    if (v instanceof Error) throw v;
-    return (v ?? []) as T[];
+    if (v !== undefined) return v as T;
+    const doc = this.graph.find((d) => d.id.toLowerCase() === path.toLowerCase());
+    return (doc ? structuredClone(doc) : { properties: {} }) as T;
   }
 
   async resourceGroupResourceIds(_sub: string, group: string) {
@@ -203,7 +247,9 @@ export class ScriptedReader implements AzureReader {
       out.set(
         n,
         this.metricError && i === 0
-          ? { points: [], errorCode: this.metricError }
+          ? // Deliberately any string, as a misbehaving adapter could pass on: the engine must
+            // reduce it to an allowlisted code (CX-C1-01).
+            { points: [], errorCode: this.metricError as MetricSeries["errorCode"] }
           : {
               points:
                 opts.interval === "P1D"

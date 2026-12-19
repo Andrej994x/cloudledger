@@ -21,10 +21,6 @@ class ScriptedReader implements AzureReader {
     this.requestCount++;
     return { properties: {} } as T;
   }
-  async armList<T>(): Promise<T[]> {
-    this.requestCount++;
-    return [];
-  }
   constructor(private readonly onListSubscriptions: () => Promise<void>) {}
   async listSubscriptions(): Promise<AzureSubscription[]> {
     this.requestCount++;

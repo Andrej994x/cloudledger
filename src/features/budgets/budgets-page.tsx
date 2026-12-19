@@ -72,7 +72,6 @@ import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
 
 const STATE_VARIANT: Record<BudgetState, "success" | "warning" | "danger" | "muted"> = {
   on_track: "success",
-  forecast_over: "warning",
   warning: "warning",
   exceeded: "danger",
   no_data: "muted",
@@ -115,7 +114,7 @@ export function BudgetsPage() {
         filter={scope}
         message="Showing budgets defined on exactly the selected subscription, project or environment. Organization and client budgets cover more than this scope and are not shown."
       />
-      <CostCoverageNotice clientId={clientId} />
+      <CostCoverageNotice clientId={clientId} subscriptionId={scope.scope.subscriptionId} />
       {budgets.error ? (
         <ErrorState error={budgets.error} onRetry={() => void budgets.refetch()} />
       ) : budgets.isLoading ? (
@@ -285,7 +284,7 @@ function BudgetCard({
           indicatorClassName={
             s?.state === "exceeded"
               ? "bg-danger"
-              : s?.state === "warning" || s?.state === "forecast_over"
+              : s?.state === "warning"
                 ? "bg-warning"
                 : "bg-success"
           }
@@ -311,9 +310,9 @@ function BudgetCard({
           </dd>
         </div>
         <div>
-          <dt className="text-muted-foreground">Forecast</dt>
+          <dt className="text-muted-foreground">Spent</dt>
           <dd className="font-medium tabular-nums">
-            {s?.forecast != null ? formatCurrency(s.forecast, b.currency, { compact: true }) : "—"}
+            {s?.spent != null ? formatCurrency(s.spent, b.currency, { compact: true }) : "—"}
           </dd>
         </div>
         <div>
@@ -323,8 +322,8 @@ function BudgetCard({
       </dl>
       {status && status.unknownDays > 0 && (
         <p className="mt-2 text-xs text-muted-foreground">
-          The cost of {status.unknownDays} day(s) in this period is not reported yet; the forecast
-          projects them at the recent daily rate instead of counting them as zero.
+          The cost of {status.unknownDays} day(s) in this period is not reported yet; spend covers
+          the known days only and never counts unknown days as zero.
         </p>
       )}
       {status && status.otherCurrencies.length > 0 && (
@@ -529,6 +528,7 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
               id="b-thresholds"
               {...form.register("thresholds")}
               aria-invalid={!!err.thresholds}
+              aria-describedby={err.thresholds ? "b-thresholds-error" : "b-thresholds-hint"}
             />
           </FormField>
           <Controller

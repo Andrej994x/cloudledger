@@ -122,6 +122,7 @@ class TestOnlyProvider implements CloudProvider {
           caller: null,
           level: "Informational",
           category: "Administrative",
+          correlationId: null,
           resourceId: "acct-1:instance/web-1",
           eventTimestamp: new Date().toISOString(),
         },
@@ -135,8 +136,9 @@ class TestOnlyProvider implements CloudProvider {
   readResourceHealth = () => this.unsupported("readResourceHealth");
   readServiceHealth = () => this.unsupported("readServiceHealth");
   readSecurityAssessments = () => this.unsupported("readSecurityAssessments");
+  readClosedSecurityAssessments = () => this.unsupported("readClosedSecurityAssessments");
   readRecommendations = () => this.unsupported("readRecommendations");
-  collectSecurityEvidence = () => this.unsupported("collectSecurityEvidence");
+  readSecureScores = () => this.unsupported("readSecureScores");
   readMetrics = () => this.unsupported("readMetrics");
 }
 
@@ -240,7 +242,7 @@ describe("G-04: provider-neutral synchronization", () => {
     for (const c of [
       "metrics",
       "advisor",
-      "security",
+      "secure_score",
       "defender",
       "resource_health",
       "service_health",

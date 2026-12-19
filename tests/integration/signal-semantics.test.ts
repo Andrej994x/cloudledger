@@ -4,12 +4,21 @@ import type { ArmResource } from "@/lib/cloud/normalization/azure";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { runSyncJob } from "@/lib/sync/engine";
 import { admin, createOrg, createTestUser, rawDb, type TestUser } from "./helpers";
-import { advice, assessment, ScriptedReader, setSubscription, TENANT, vm } from "./scripted-reader";
+import {
+  advice,
+  assessment,
+  closedAssessment,
+  ScriptedReader,
+  setSubscription,
+  TENANT,
+  vm,
+} from "./scripted-reader";
 
 /**
  * B2-W4/B2-W5 regression tests through the real engine and database: Activity Log action
- * operations are kept (F-152), Azure Advisor lifecycle states are respected (F-185), and the
- * F-07 data migration removes injected defaults without emitting change events.
+ * operations are kept (F-152), Azure Advisor states are recorded beside the customer's workflow
+ * (OD-C03-18), and the F-07 data migration removes injected defaults without emitting change
+ * events.
  */
 
 const advisorRow = (d: ArmResource, n: string, status?: string, category = "HighAvailability") => {
@@ -83,7 +92,7 @@ describe("B2-W4/W5: provider signal semantics", () => {
       (
         await db
           .from("recommendations")
-          .select("id, status, provider_status, evidence")
+          .select("id, status, provider_status, is_current, evidence")
           .eq("client_id", clientId)
           .eq("external_id", externalId)
           .maybeSingle()
@@ -120,6 +129,7 @@ describe("B2-W4/W5: provider signal semantics", () => {
         caller: "ops@contoso.test",
         level: "Informational",
         category: "Administrative",
+        correlationId: null,
         resourceId: vm("a").id,
         eventTimestamp: new Date(Date.now() - (i + 1) * 60_000).toISOString(),
       })),
@@ -132,95 +142,78 @@ describe("B2-W4/W5: provider signal semantics", () => {
     expect(new Set(data!.map((e) => e.operation_name))).toEqual(new Set(ops.slice(0, 7)));
   });
 
-  describe("Azure Advisor lifecycle (F-185)", () => {
-    it("closes on Dismissed/Postponed/Completed in Advisor and reopens when Advisor reactivates", async () => {
+  describe("Azure Advisor state beside the workflow (F-185 replaced by OD-C03-18)", () => {
+    it("records Advisor's state changes and never changes the workflow", async () => {
       const c = await connection();
       const row = (status?: string) => advisorRow(vm("a"), "r1", status);
       const id = row().id;
       c.reader.advisor = [row("New")];
       await c.sync();
       const opened = (await c.recommendation(id))!;
-      expect(opened).toMatchObject({ status: "open", provider_status: null });
-      expect(opened.evidence).toMatchObject({ advisorStatus: "New" });
-
-      c.reader.advisor = [row("Dismissed")];
-      await c.sync();
-      expect(await c.recommendation(id)).toMatchObject({
-        status: "dismissed",
-        provider_status: "Dismissed",
-      });
-
-      c.reader.advisor = [row("InProgress")];
-      await c.sync();
-      expect(await c.recommendation(id)).toMatchObject({ status: "open", provider_status: null });
-
-      c.reader.advisor = [row("Postponed")];
-      await c.sync();
-      expect(await c.recommendation(id)).toMatchObject({
-        status: "dismissed",
-        provider_status: "Postponed",
-      });
-
-      c.reader.advisor = [row("New")];
-      await c.sync();
-      c.reader.advisor = [row("Completed")];
-      await c.sync();
-      expect(await c.recommendation(id)).toMatchObject({
-        status: "completed",
-        provider_status: "Completed",
-      });
+      expect(opened).toMatchObject({ status: "open", provider_status: "New", is_current: true });
+      for (const state of ["Dismissed", "InProgress", "Postponed", "New", "Completed"]) {
+        c.reader.advisor = [row(state)];
+        await c.sync();
+        expect(await c.recommendation(id)).toMatchObject({
+          status: "open",
+          provider_status: state,
+          is_current: state === "New" || state === "InProgress",
+        });
+      }
       expect((await c.history(opened.id)).map((h) => [h.event_type, h.to_status, h.note])).toEqual([
         ["detected", "open", null],
-        ["status_changed", "dismissed", "Dismissed in Azure Advisor."],
-        ["reopened", "open", "Active again in Azure Advisor."],
-        ["status_changed", "dismissed", "Postponed in Azure Advisor."],
-        ["reopened", "open", "Active again in Azure Advisor."],
-        ["auto_resolved", "completed", "Completed in Azure Advisor."],
+        ["provider_state", null, "Azure Advisor: New → Dismissed."],
+        ["provider_state", null, "Azure Advisor: Dismissed → InProgress."],
+        ["provider_state", null, "Azure Advisor: InProgress → Postponed."],
+        ["provider_state", null, "Azure Advisor: Postponed → New."],
+        ["provider_state", null, "Azure Advisor: New → Completed."],
       ]);
     });
 
-    it("never creates an item from an inactive Advisor state", async () => {
+    it("records a recommendation first returned in an inactive state, not as current", async () => {
       const c = await connection();
       c.reader.advisor = ["Completed", "Postponed", "Dismissed"].map((s, i) =>
         advisorRow(vm("a"), `x${i}`, s, ["HighAvailability", "Cost", "Performance"][i]),
       );
       await c.sync();
-      for (const r of c.reader.advisor as { id: string }[])
-        expect(await c.recommendation(r.id)).toBeNull();
+      for (const r of c.reader.advisor as { id: string; properties: Record<string, unknown> }[])
+        expect(await c.recommendation(r.id)).toMatchObject({
+          status: "open",
+          provider_status: r.properties.recommendationStatus,
+          is_current: false,
+        });
     });
 
-    it("treats security recommendations as active whatever their state (Microsoft caveat)", async () => {
-      const c = await connection();
-      const row = advisorRow(vm("a"), "sec", "Completed", "Security");
-      c.reader.advisor = [row];
-      await c.sync();
-      expect(await c.recommendation(row.id)).toMatchObject({ status: "open" });
-    });
-
-    it("treats a missing or undocumented state as active and says so", async () => {
+    it("stores a missing or undocumented state as not reported, and keeps the raw value", async () => {
       const c = await connection();
       const missing = advisorRow(vm("a"), "m1");
       const future = advisorRow(vm("a"), "m2", "Snoozed", "Cost");
       c.reader.advisor = [missing, future];
       await c.sync();
-      for (const r of [missing, future]) {
-        const rec = (await c.recommendation(r.id))!;
-        expect(rec.status).toBe("open");
-        expect(rec.evidence).toMatchObject({ advisorStatus: "not reported" });
-      }
+      expect(await c.recommendation(missing.id)).toMatchObject({
+        provider_status: null,
+        is_current: true,
+      });
+      const rec = (await c.recommendation(future.id))!;
+      expect(rec).toMatchObject({ provider_status: null, is_current: true });
+      expect(rec.evidence).toMatchObject({ recommendationStatus: "Snoozed" });
     });
 
-    it("keeps a dismissal made in CloudLedger even while Advisor lists it as new", async () => {
+    it("a user's dismissal neither changes nor clears Advisor's state", async () => {
       const c = await connection();
       const row = advisorRow(vm("a"), "local", "New");
       c.reader.advisor = [row];
       await c.sync();
       const rec = (await c.recommendation(row.id))!;
-      await db.from("recommendations").update({ status: "dismissed" }).eq("id", rec.id);
+      const { error } = await owner.client
+        .from("recommendations")
+        .update({ status: "dismissed" })
+        .eq("id", rec.id);
+      expect(error).toBeNull();
       await c.sync();
       expect(await c.recommendation(row.id)).toMatchObject({
         status: "dismissed",
-        provider_status: null,
+        provider_status: "New",
       });
     });
   });
@@ -235,9 +228,13 @@ describe("B2-W4/W5: provider signal semantics", () => {
       .eq("client_id", c.clientId)
       .neq("source", "cloudledger")
       .single();
+    // F-12 (CBD-22): closed in Microsoft on Defender's own Healthy status, not on absence; the
+    // workflow is never changed by synchronization (V1 product contract, OD-C03-18).
     c.reader.defender = [];
+    c.reader.defenderClosed = [closedAssessment(vm("a"), "d1")];
     await c.sync();
     c.reader.defender = [assessment(vm("a"), "d1")];
+    c.reader.defenderClosed = [];
     await c.sync();
     const { data: events } = await db
       .from("security_finding_history")
@@ -246,9 +243,15 @@ describe("B2-W4/W5: provider signal semantics", () => {
       .order("created_at");
     expect(events!.map((e) => [e.event_type, e.to_status, e.note])).toEqual([
       ["detected", "open", null],
-      ["auto_resolved", "resolved", "No longer reported by Defender for Cloud."],
-      ["reopened", "open", null],
+      ["provider_state", null, "Microsoft Defender for Cloud: Unhealthy → Healthy."],
+      ["provider_state", null, "Microsoft Defender for Cloud: Healthy → Unhealthy."],
     ]);
+    const { data: after } = await db
+      .from("security_findings")
+      .select("status, provider_status")
+      .eq("id", f!.id)
+      .single();
+    expect(after).toEqual({ status: "open", provider_status: "Unhealthy" });
   });
 
   it("rolls a recommendation back with its failed history event, and records it once on retry (F-508)", async () => {

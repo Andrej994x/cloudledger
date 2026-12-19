@@ -16,6 +16,15 @@ Start with these documents:
 - `docs/REQUIREMENTS_TRACEABILITY.md` — requirement → implementation → tests → status.
 - `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, `docs/DATABASE.md` — design and threat model.
 - `docs/PROGRESS.md` — implementation tracker and known gaps.
+- `docs/DEVELOPMENT_FRAMEWORK.md` — readiness levels, finding classes, phase lifecycle,
+  roadmap C0–C10, acceptance criteria and finding ownership (the source-of-truth map).
+- `docs/PRODUCT_CONTRACT.md` — the binding V1 product contract: Microsoft provides the technical
+  intelligence; CloudLedger provides organization, visibility and workflow.
+- `docs/DATA_INTEGRITY_CONTRACT.md` — the binding data and recommendation integrity rules.
+- `docs/CORE_BUSINESS_METHODOLOGY.md` — what each module derives and how correctness is shown.
+- `docs/AZURE_PROVIDER_CONTRACTS.md` — every Azure source, its contract, verification status
+  and review cycle.
+- `docs/TESTING.md` — test types, when each is required, and functional acceptance.
 
 Ground rules that every change must respect:
 
@@ -32,7 +41,15 @@ Ground rules that every change must respect:
 4. **Demo isolation.** The public `/demo` runs entirely in the browser on deterministic
    synthetic fixtures (`src/lib/demo`). It never calls authenticated APIs.
 5. **Never fabricate data.** Missing provider data is shown as unavailable, never as zero.
-   Amounts in different currencies are never summed.
+   Amounts in different currencies are never summed. This rule summarizes
+   `docs/DATA_INTEGRITY_CONTRACT.md`, which is binding for every module.
+6. **No CloudLedger technical conclusions.** CloudLedger does not generate security verdicts,
+   recommendations, scores, forecasts, anomalies or savings estimates; Microsoft is the source
+   of technical intelligence, attributed and unchanged, and provider state never overwrites the
+   customer's workflow (`docs/PRODUCT_CONTRACT.md`).
 
-Commands: `pnpm check` (format, lint, types, unit tests), `pnpm test:integration` (requires
-`pnpm db:start`), `pnpm test:e2e`, `pnpm build`.
+Commands: `pnpm check` (format, lint, types, unit tests), `pnpm test:integration:isolated`
+(integration tests on a separate disposable stack, `pnpm test:stack up` first; plain
+`pnpm test:integration` refuses any database not labelled disposable with the run's token),
+`pnpm test:e2e`,
+`pnpm build`.

@@ -88,16 +88,16 @@ synthetic and are never queued. See [SYNCHRONIZATION.md](./SYNCHRONIZATION.md) a
 
 ## Everyday commands
 
-| Command                           | Purpose                                                                                                            |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `pnpm check`                      | Format check, lint, typecheck, unit and component tests                                                            |
-| `pnpm test:integration`           | Database, RLS and sync-engine tests against the local stack                                                        |
-| `pnpm build` then `pnpm test:e2e` | Production build and Playwright end-to-end tests                                                                   |
-| `pnpm screenshots`                | Regenerates `public/screenshots` from the public demo (after a build)                                              |
-| `pnpm db:reset`                   | Recreates the **local** database from migrations                                                                   |
-| `pnpm db:types`                   | Regenerates `src/types/database.ts` after a migration                                                              |
-| `pnpm credentials:rotate`         | Re-encrypts stored credentials with the current key version                                                        |
-| `pnpm check:clock`                | Checks this computer's and local Supabase's clock against internet time (two-step verification needs < 30 s drift) |
+| Command                                                                                           | Purpose                                                                                                                   |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm check`                                                                                      | Format check, lint, typecheck, unit and component tests                                                                   |
+| `pnpm test:integration:isolated`                                                                  | Database, RLS and sync-engine tests on a separate disposable stack (`pnpm test:stack up` first)                           |
+| `node scripts/test-stack.mjs run pnpm build` then `node scripts/test-stack.mjs run pnpm test:e2e` | Production build for the disposable test stack and Playwright end-to-end tests (refused against any other stack or build) |
+| `pnpm screenshots`                                                                                | Regenerates `public/screenshots` from the public demo (after a build)                                                     |
+| `pnpm db:reset`                                                                                   | Recreates the **local** database from migrations                                                                          |
+| `pnpm db:types`                                                                                   | Regenerates `src/types/database.ts` after a migration                                                                     |
+| `pnpm credentials:rotate`                                                                         | Re-encrypts stored credentials with the current key version                                                               |
+| `pnpm check:clock`                                                                                | Checks this computer's and local Supabase's clock against internet time (two-step verification needs < 30 s drift)        |
 
 See [TESTING.md](./TESTING.md) for details.
 

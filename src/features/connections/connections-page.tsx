@@ -22,6 +22,7 @@ import {
 import {
   useClientMap,
   useConnections,
+  useRefreshOnSyncFinished,
   useRepoMutation,
   useRepoQuery,
   useSubscriptions,
@@ -30,9 +31,28 @@ import { useScope } from "@/lib/data/scope-context";
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { formatDate, relativeTime } from "@/lib/domain/format";
+import { connectionFreshness } from "@/lib/domain/freshness";
+import { connectionStatusMessage } from "@/lib/domain/connection-state";
+import { StartedCell } from "./started-cell";
 import { ConnectionManagement } from "./connection-management";
-import { CAPABILITIES, type Connection, type Subscription, type SyncJob } from "@/lib/domain/types";
-import { CAPABILITY_LABELS, CAPABILITY_STATE, CONNECTION_CHECK_NOTE } from "./capability-status";
+import {
+  CAPABILITIES,
+  type Connection,
+  type ConnectionSyncState,
+  type Subscription,
+  type SyncJob,
+} from "@/lib/domain/types";
+import {
+  CAPABILITY_COUNT_UNIT,
+  CAPABILITY_LABELS,
+  CAPABILITY_STATE,
+  CONNECTION_CHECK_NOTE,
+  SYNC_KIND_LABEL,
+} from "./capability-status";
+import { CapabilityFreshnessLine, ConnectionFreshnessNote } from "./freshness";
+import { useNow } from "@/lib/data/use-now";
+import { activeJobOf, fullSyncBlocked, syncStateOf } from "./job-state";
+import { SubscriptionStateBadge, SubscriptionStates } from "@/features/shared/subscription-state";
 
 const AUTH_LABEL: Record<Connection["authMethod"], string> = {
   service_principal: "Service principal",
@@ -42,25 +62,29 @@ const AUTH_LABEL: Record<Connection["authMethod"], string> = {
 
 export function ConnectionsPage() {
   const { clientId } = useScope();
-  const { mode } = useWorkspace();
+  const { mode, organization } = useWorkspace();
   const can = useCan();
   const href = useHref();
   const clients = useClientMap();
   const connections = useConnections(clientId);
-  const jobs = useRepoQuery(
-    ["sync-jobs", clientId],
-    (r) => r.listSyncJobs({ clientId, limit: 200 }),
-    {
-      refetchInterval: (q) =>
-        q.state.data?.some((j) => j.status === "queued" || j.status === "running") ? 5_000 : false,
-    },
+  const allSubs = useSubscriptions(clientId);
+  // Exact per-connection state from the database, polled fast while a job is queued or running
+  // and otherwise once a minute, so a scheduled or automatic job that starts and finishes
+  // between two looks is noticed (CX-C1-R-04, CX-C1-R2-03). The history list below is a
+  // display of the newest jobs only; nothing on this page is derived from it.
+  const states = useRepoQuery(["sync-states", clientId], (r) => r.getSyncStates(clientId), {
+    refetchInterval: (q) =>
+      q.state.data?.connections.some((c) => c.active.length > 0) ? 5_000 : 60_000,
+  });
+  const jobs = useRepoQuery(["sync-jobs", clientId], (r) =>
+    r.listSyncJobs({ clientId, limit: 200 }),
   );
+  useRefreshOnSyncFinished(states.data);
   const [selected, setSelected] = useQueryParam("connection");
   const sync = useRepoMutation((r, id: string) => r.requestSync(id), {
     success: "Synchronization queued",
-    invalidate: ["sync-jobs", "connections"],
+    invalidate: ["sync-jobs", "sync-states", "connections"],
   });
-  const latestJob = (id: string) => jobs.data?.find((j) => j.connectionId === id);
   const current = connections.data?.find((c) => c.id === selected) ?? null;
 
   return (
@@ -113,11 +137,13 @@ export function ConnectionsPage() {
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           {connections.data.map((c) => {
-            const job = latestJob(c.id);
-            const active = job && (job.status === "queued" || job.status === "running");
+            const state = syncStateOf(states.data, c.id);
+            const job = activeJobOf(state);
             const caps = CAPABILITIES.map((k) => c.capabilities[k]?.status ?? "unknown");
             const ok = caps.filter((s) => s === "available").length;
             const incomplete = caps.filter((s) => s === "partial").length;
+            // S-3: the state of all capabilities, not only the latest job's message.
+            const statusMessage = connectionStatusMessage(c);
             return (
               <Card key={c.id} className="p-5">
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -132,18 +158,27 @@ export function ConnectionsPage() {
                     <p className="text-xs text-muted-foreground">
                       {clients.get(c.clientId)?.name} · {AUTH_LABEL[c.authMethod]}
                     </p>
+                    <SubscriptionStates
+                      subscriptions={(allSubs.data ?? []).filter((s) => s.connectionId === c.id)}
+                      compact
+                    />
                   </div>
                   <div className="flex items-center gap-1.5">
                     {c.isSynthetic && <Badge variant="muted">Synthetic</Badge>}
                     <ConnectionStatusBadge status={c.status} />
                   </div>
                 </div>
-                {c.statusMessage && (
+                {statusMessage && (
                   <p className="mt-2 flex items-start gap-1.5 text-sm text-warning">
-                    <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" />{" "}
-                    {c.statusMessage}
+                    <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" /> {statusMessage}
                   </p>
                 )}
+                <div className="mt-2">
+                  <ConnectionFreshnessNote
+                    connection={c}
+                    staleAfterHours={organization.settings.stale_after_hours}
+                  />
+                </div>
                 <dl className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
                   <div>
                     <dt className="text-muted-foreground">Last successful sync</dt>
@@ -167,7 +202,7 @@ export function ConnectionsPage() {
                     </dd>
                   </div>
                 </dl>
-                {active && (
+                {job && (
                   <div className="mt-4">
                     <p className="mb-1 text-xs text-muted-foreground">
                       {job.status === "queued"
@@ -185,11 +220,19 @@ export function ConnectionsPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={!!active || sync.isPending || c.status === "disabled"}
+                      disabled={
+                        !states.data ||
+                        fullSyncBlocked(state) ||
+                        sync.isPending ||
+                        c.status === "disabled"
+                      }
                       onClick={() => sync.mutate(c.id)}
                     >
-                      <RefreshCw aria-hidden className={active ? "animate-spin" : undefined} /> Sync
-                      now
+                      <RefreshCw
+                        aria-hidden
+                        className={job?.status === "running" ? "animate-spin" : undefined}
+                      />{" "}
+                      Sync now
                     </Button>
                   )}
                 </div>
@@ -220,7 +263,7 @@ export function ConnectionsPage() {
           {current && (
             <ConnectionDetail
               connection={current}
-              jobs={(jobs.data ?? []).filter((j) => j.connectionId === current.id)}
+              state={syncStateOf(states.data, current.id)}
               manageable={mode === "live" && can("connections.manage") && !current.isSynthetic}
               onRemoved={() => setSelected(null)}
             />
@@ -253,11 +296,9 @@ function JobsTable({
         {
           accessorKey: "createdAt",
           header: "Started",
-          cell: ({ row }) => (
-            <span className="whitespace-nowrap">
-              {formatDate(row.original.startedAt ?? row.original.createdAt, { time: true })}
-            </span>
-          ),
+          // A job that has not started shows no start time (CBD-29); a queued one says when it
+          // may run.
+          cell: ({ row }) => <StartedCell job={row.original} />,
         },
         {
           id: "connection",
@@ -310,18 +351,22 @@ function JobsTable({
 
 function ConnectionDetail({
   connection: c,
-  jobs,
+  state,
   manageable,
   onRemoved,
 }: {
   connection: Connection;
-  jobs: SyncJob[];
+  state: ConnectionSyncState;
   manageable: boolean;
   onRemoved: () => void;
 }) {
   const subs = useSubscriptions(c.clientId);
+  const { organization } = useWorkspace();
+  const staleAfterHours = organization.settings.stale_after_hours;
+  const now = useNow();
+  const freshness = connectionFreshness(c, now, staleAfterHours);
   const mine = (subs.data ?? []).filter((s) => s.connectionId === c.id);
-  const last = jobs.find((j) => ["succeeded", "partial", "failed"].includes(j.status));
+  const last = state.lastFinished;
   return (
     <>
       <SheetHeader>
@@ -338,16 +383,42 @@ function ConnectionDetail({
           />
           <Detail label="Application (client) ID" value={c.applicationId ?? "—"} mono />
           <Detail label="Last validated" value={formatDate(c.lastValidatedAt, { time: true })} />
-          <Detail label="Last sync" value={formatDate(c.lastSyncAt, { time: true })} />
+          <Detail
+            label="Last sync finished"
+            value={
+              last ? (
+                <>
+                  {formatDate(last.finishedAt, { time: true })}
+                  <span className="text-muted-foreground">
+                    {" "}
+                    · {SYNC_KIND_LABEL[last.kind]} · {last.status}
+                  </span>
+                </>
+              ) : (
+                formatDate(c.lastSyncAt, { time: true })
+              )
+            }
+          />
+          <Detail
+            label="Last successful sync"
+            value={formatDate(c.lastSuccessfulSyncAt, { time: true })}
+            hint="Complete or partial; see each capability's last complete result"
+          />
           <Detail label="Connected" value={formatDate(c.createdAt)} />
         </dl>
         <section>
           <h3 className="mb-2 font-medium">Capabilities</h3>
+          <p className="mb-2 text-xs text-muted-foreground">
+            Freshness: a capability is stale when its last complete result is older than{" "}
+            {staleAfterHours} hours (organization setting), whether or not a synchronization runs.
+          </p>
           <ul className="grid gap-2">
             {CAPABILITIES.map((k) => {
               const cap = c.capabilities[k];
               const [label, Icon, color] = CAPABILITY_STATE[cap?.status ?? "unknown"];
-              const run = last?.capabilityResults[k];
+              const run = state.capabilities[k]?.lastRead?.result;
+              const skipped = state.capabilities[k]?.skipped?.result;
+              const retry = cap?.status !== "available" ? state.capabilities[k]?.retry : undefined;
               return (
                 <li key={k} className="flex items-start gap-2">
                   <Icon aria-hidden className={`mt-0.5 size-4 shrink-0 ${color}`} />
@@ -360,22 +431,23 @@ function ConnectionDetail({
                     {cap?.source === "connection_check" && (
                       <p className="text-xs text-muted-foreground">{CONNECTION_CHECK_NOTE}</p>
                     )}
-                    {cap &&
-                      cap.source !== "connection_check" &&
-                      cap.status !== "available" &&
-                      cap.status !== "unknown" && (
-                        <p className="text-xs text-muted-foreground">
-                          Last complete result:{" "}
-                          {cap.lastCompleteAt
-                            ? formatDate(cap.lastCompleteAt, { time: true })
-                            : "never"}
-                        </p>
-                      )}
+                    <CapabilityFreshnessLine f={freshness.byCapability[k]} />
                     {run && (
                       <p className="text-xs text-muted-foreground">
-                        Last run: {run.status}
-                        {run.count != null && ` · ${run.count} items`}
-                        {run.message && ` · ${run.message}`}
+                        Last read: {run.status}
+                        {run.count != null && ` · ${run.count} ${CAPABILITY_COUNT_UNIT[k]}`}
+                        {run.message && run.message !== cap?.message && ` · ${run.message}`}
+                      </p>
+                    )}
+                    {skipped && (
+                      <p className="text-xs text-muted-foreground">
+                        Not read in the latest run{skipped.message ? ` · ${skipped.message}` : ""}
+                      </p>
+                    )}
+                    {retry && (
+                      <p className="text-xs text-muted-foreground">
+                        Automatic retry queued, not before{" "}
+                        {formatDate(retry.runAfter, { time: true })}
                       </p>
                     )}
                   </div>
@@ -439,6 +511,7 @@ function SubscriptionToggle({ subscription: s }: { subscription: Subscription })
       <label htmlFor={id} className="shrink-0 font-medium">
         {s.displayName}
       </label>
+      <SubscriptionStateBadge state={s.state} />
       {!s.isSelected && <Badge variant="muted">Excluded</Badge>}
       <code className="min-w-0 truncate text-xs text-muted-foreground" title={s.externalId}>
         {s.externalId}
@@ -447,10 +520,22 @@ function SubscriptionToggle({ subscription: s }: { subscription: Subscription })
   );
 }
 
-function Detail({ label, value, mono }: { label: string; value: React.ReactNode; mono?: boolean }) {
+function Detail({
+  label,
+  value,
+  mono,
+  hint,
+}: {
+  label: string;
+  value: React.ReactNode;
+  mono?: boolean;
+  hint?: string;
+}) {
   return (
     <div className="min-w-0">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dt className="text-xs text-muted-foreground" title={hint}>
+        {label}
+      </dt>
       <dd className={mono ? "truncate font-mono text-xs" : "truncate"}>{value}</dd>
     </div>
   );
