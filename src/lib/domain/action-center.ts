@@ -131,8 +131,9 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
       id: `alert:${a.id}`,
       kind: "alert",
       severity: alertSeverity(a.severity),
+      // The target is shown beside the title (resourceId) or named here when not in inventory.
       title: `${a.severity ? `${a.severity}: ` : ""}${a.name ?? "Azure Monitor alert"}${
-        a.targetResourceName ? ` on ${a.targetResourceName}` : ""
+        !a.resourceId && a.targetResourceName ? ` (target ${a.targetResourceName})` : ""
       }`,
       why: `Azure Monitor: monitor condition ${a.monitorCondition ?? "not reported"}, alert state ${
         a.alertState ?? "not reported"

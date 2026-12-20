@@ -521,7 +521,7 @@ describe("C2–C6 synchronization", () => {
     expect(gone.not_returned_since).not.toBeNull();
   });
 
-  it("a forecast failure keeps actual costs and the last forecast; 204 is unsupported", async () => {
+  it("the forecast is read once a day; a failure keeps actual costs and the last forecast; 204 is unsupported", async () => {
     const c = await connection();
     c.reader.costs = [
       {
@@ -536,8 +536,18 @@ describe("C2–C6 synchronization", () => {
     await c.sync();
     const costsBefore = (await db.from("cost_records").select("id").eq("client_id", c.clientId))
       .data!.length;
+    // A later sync the same day does not read the forecast again (at most once a day, P-21).
+    c.reader.forecastWindows.length = 0;
+    const sameDay = await c.sync();
+    expect(c.reader.forecastWindows).toHaveLength(0);
+    expect(sameDay.capabilityResults.cost_forecast?.status).toBe("succeeded");
+    expect(sameDay.capabilityResults.cost_forecast?.message ?? "").toMatch(/already read today/);
+    // The next day (the stored forecast is from yesterday) it is read again.
+    await sql`update public.cost_forecasts set retrieved_at = retrieved_at - interval '1 day'
+               where client_id = ${c.clientId}`;
     c.reader.forecast = new AzureApiError(204, "NoContent");
     const outcome = await c.sync();
+    expect(c.reader.forecastWindows).toHaveLength(1);
     expect(outcome.capabilityResults.cost_forecast?.status).toBe("failed");
     expect(outcome.capabilityResults.costs?.status).not.toBe("failed");
     expect((await c.capabilities()).cost_forecast?.status).toBe("unsupported");

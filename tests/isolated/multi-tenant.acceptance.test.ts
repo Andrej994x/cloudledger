@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { sealCredential } from "@/lib/encryption/vault";
 import { admin, rawDb, TEST_PASSWORD, type Db } from "../integration/helpers";
 import { ALL_CONNECTIONS, ALL_SUBSCRIPTIONS, ORGANIZATIONS } from "./azure-fixtures";
 import {
@@ -105,6 +106,9 @@ async function leakedMarkers(orgKey: "t1" | "t2" | "t3") {
     "secure_scores",
     "health_events",
     "provider_activity_events",
+    "provider_records",
+    "cost_forecasts",
+    "monitor_alerts",
     "clients",
   ]) {
     const rows = await sql.unsafe<{ j: string }[]>(
@@ -124,6 +128,8 @@ beforeAll(async () => {
   // Disposable stack only: jobs left queued by other suites would be claimed by these workers.
   await sql`update public.sync_jobs set status = 'cancelled'
              where status in ('queued','running')`;
+  // Waits recorded by an earlier run for the same synthetic identities (C2–C6 shared waits).
+  await sql`delete from private.provider_quota_waits`;
   mock = startMockAzure();
   mockUrl = `http://127.0.0.1:${await mock.ready}`;
   control = mockControl(mockUrl);
@@ -443,7 +449,7 @@ describe("MT-C: per-tenant failures, SubscriptionCostDisabled lifecycle, configu
     // 429 on one of two subscriptions: costs partial, and a costs follow-up for that
     // connection only (MT-F1, remediated).
     expect(outcome.t1c1!.results?.costs).toBe("partial");
-    expect(outcome.t1c1!.followUp).toEqual(["costs"]);
+    expect(outcome.t1c1!.followUp).toEqual(["costs", "cost_forecast"]);
     expect(outcome.t1c1!.results?.inventory).toBe("succeeded");
     // Revoked secret: that connection fails, nothing else, and the job is not retried
     // (MT-F2, remediated).
@@ -551,5 +557,223 @@ describe("MT-D: token expiry, refresh and rejected tokens", () => {
     expect(byJob.get(ids[2]!)).toBe("succeeded");
     expect(expired.every((t) => t === "t1c2")).toBe(true);
     expect(calls.filter((c) => c.crossTenant)).toEqual([]);
+  }, 300_000);
+});
+
+const C2_C6 = [
+  "change_history",
+  "locks",
+  "rbac",
+  "cost_forecast",
+  "defender_plans",
+  "policy",
+  "monitor_alerts",
+  "backup_items",
+  "backup_jobs",
+  "patch_assessment",
+  "impacted_resources",
+  "maintenance",
+] as const;
+
+/** Records per subscription the fixtures return for each provider_records source. */
+const RECORDS_PER_SUB: Record<string, number> = {
+  resource_change: 2,
+  lock: 1,
+  role_assignment: 1,
+  role_definition: 1,
+  defender_plan: 1,
+  policy_assignment: 1,
+  policy_state: 1,
+  backup_item: 1,
+  backup_job: 1,
+  patch_assessment: 1,
+  impacted_resource: 1,
+  maintenance_update: 1,
+};
+
+describe("MT-E: C2–C6 Microsoft records across three organizations", () => {
+  /** A new UTC day for the forecast: Microsoft asks for at most one read a day (P-21). */
+  const nextDay = () =>
+    sql`update public.cost_forecasts set retrieved_at = retrieved_at - interval '1 day'
+         where organization_id = any(${orgIds()}::uuid[])`;
+
+  it("a Full Sync of every connection reads all C2–C6 sources, read-only, in its own tenant", async () => {
+    await control.reset();
+    await nextDay();
+    const ids = [];
+    for (const c of ALL_CONNECTIONS)
+      ids.push(await queueJob(conn(c.connection.key), "full", "manual", 2));
+    const run = await runWorkers(3, mockUrl);
+    expect(run.codes).toEqual([0, 0, 0]);
+    const rows = await jobRows(ids);
+    expect(rows.every((r) => r.status === "succeeded")).toBe(true);
+    for (const c of ALL_CONNECTIONS)
+      for (const cap of C2_C6) {
+        const { cap: state } = await capability(conn(c.connection.key), cap);
+        expect([c.connection.key, cap, state?.status]).toEqual([
+          c.connection.key,
+          cap,
+          "available",
+        ]);
+      }
+    const calls = await control.calls();
+    const perKind: Record<string, number> = {};
+    for (const call of calls) perKind[call.kind] = (perKind[call.kind] ?? 0) + 1;
+    note("MT-E.requestsPerKind", perKind);
+    expect(calls.filter((c) => c.crossTenant)).toEqual([]);
+    expect(calls.filter((c) => c.kind === "unknown")).toEqual([]);
+    // Only GETs, and POSTs to the documented read endpoints (Resource Graph, query, forecast).
+    const armLists = [
+      "subscriptions",
+      "arm",
+      "activity",
+      "metrics",
+      "locks",
+      "roleAssignments",
+      "roleDefinitions",
+      "pricings",
+    ];
+    expect(
+      calls.filter((c) => c.kind !== "token" && c.method === "POST" && armLists.includes(c.kind)),
+    ).toEqual([]);
+    expect(calls.filter((c) => c.kind !== "token" && !["GET", "POST"].includes(c.method))).toEqual(
+      [],
+    );
+    // One forecast POST per subscription per sync.
+    expect(perKind.forecast).toBe(ALL_SUBSCRIPTIONS.length);
+  }, 300_000);
+
+  it("each organization holds exactly its fixtures' records, forecasts and alerts", async () => {
+    for (const o of ORGANIZATIONS) {
+      const org = orgOf(o.key);
+      for (const c of org.connections) {
+        const n = c.fixture.subscriptions.length;
+        const bySource = await sql<{ source: string; n: number }[]>`
+          select source, count(*)::int as n from public.provider_records
+           where client_id = ${c.clientId} and not_returned_since is null group by source`;
+        expect(Object.fromEntries(bySource.map((r) => [r.source, r.n]))).toEqual(
+          Object.fromEntries(Object.entries(RECORDS_PER_SUB).map(([k, v]) => [k, v * n])),
+        );
+        // Forecast: the connection's own currency and Microsoft's values, never summed.
+        const fc = await sql<{ currency: string; cost: string }[]>`
+          select distinct currency, cost::text from public.cost_forecasts where client_id = ${c.clientId}`;
+        expect([...new Set(fc.map((r) => r.currency))]).toEqual([c.fixture.currency]);
+        expect([...new Set(fc.map((r) => Number(r.cost)))].sort()).toEqual(
+          c.fixture.subscriptions.map((s) => s.cost + 0.5).sort(),
+        );
+        const alerts = await sql<{ n: number }[]>`
+          select count(*)::int as n from public.monitor_alerts where client_id = ${c.clientId}`;
+        expect(alerts[0]!.n).toBe(n);
+      }
+      expect(await leakedMarkers(o.key)).toEqual([]);
+    }
+    expect(await crossOrgReferences()).toEqual({});
+  });
+
+  it("alert workflow is per organization and survives a re-sync; other orgs cannot change it", async () => {
+    const t1 = orgOf("t1");
+    const [alert] = await sql<{ id: string }[]>`
+      select id from public.monitor_alerts where client_id = ${conn("t1c1").clientId} limit 1`;
+    const own = await t1.owner.client
+      .from("monitor_alerts")
+      .update({ status: "acknowledged" })
+      .eq("id", alert!.id)
+      .select("id");
+    expect(own.error).toBeNull();
+    expect(own.data).toHaveLength(1);
+    const foreign = await orgOf("t2")
+      .owner.client.from("monitor_alerts")
+      .update({ status: "dismissed" })
+      .eq("id", alert!.id)
+      .select("id");
+    expect(foreign.data ?? []).toHaveLength(0);
+    // A viewer of another org and the restricted member of another client see nothing of it.
+    const seen = await seeded.viewer.client.from("monitor_alerts").select("id").eq("id", alert!.id);
+    expect(seen.data ?? []).toHaveLength(0);
+    await control.reset();
+    await queueJob(conn("t1c1"), "full", "manual", 2);
+    expect((await runWorkers(1, mockUrl)).codes).toEqual([0]);
+    // The same day, the forecast is not requested again.
+    expect((await control.calls()).filter((c) => c.kind === "forecast")).toEqual([]);
+    const [after] = await sql<{ status: string }[]>`
+      select status from public.monitor_alerts where id = ${alert!.id}`;
+    expect(after!.status).toBe("acknowledged");
+  }, 300_000);
+
+  it("a Cost Management wait of one identity is honoured by its other connection only", async () => {
+    // A second connection of T1 that uses the same Entra tenant and app registration as T1c1
+    // (one service principal for two clients), with its own sealed copy of the mock secret.
+    const t1 = orgOf("t1");
+    const base = conn("t1c1");
+    const client = await db
+      .from("clients")
+      .insert({ organization_id: t1.id, name: "T1 Client Shared" })
+      .select("id")
+      .single();
+    const shared = await db
+      .from("cloud_connections")
+      .insert({
+        organization_id: t1.id,
+        client_id: client.data!.id,
+        provider: "azure",
+        display_name: "T1C1 shared identity",
+        auth_method: "service_principal",
+        external_tenant_id: base.fixture.tenantId,
+        application_id: base.fixture.appId,
+        status: "active",
+      })
+      .select("id")
+      .single();
+    const sealed = sealCredential(shared.data!.id, {
+      type: "client_secret",
+      clientSecret: base.fixture.secret,
+    });
+    await sql`insert into private.cloud_credentials
+                (connection_id, organization_id, key_version, iv, auth_tag, ciphertext)
+              values (${shared.data!.id}, ${t1.id}, ${sealed.keyVersion}, ${sealed.iv},
+                      ${sealed.authTag}, ${sealed.ciphertext})`;
+    const sharedConn: SeededConnection = {
+      fixture: base.fixture,
+      orgKey: "t1",
+      orgId: t1.id,
+      clientId: client.data!.id,
+      connectionId: shared.data!.id,
+    };
+
+    await control.reset();
+    await control.scenario({
+      faults: { "t1s1:costs": { status: 429, code: "TooManyRequests", retryAfterSeconds: 900 } },
+    });
+    const first = await queueJob(base, "full", "manual", 2);
+    const run1 = await runWorkers(1, mockUrl);
+    const r1 = run1.jobs.find((j) => j.jobId === first)!;
+    note("MT-E.sharedFirst", r1);
+    expect(r1.results?.costs).not.toBe("succeeded");
+    // Inside the run the forecast is not attempted during Cost Management's wait.
+    expect(r1.results?.cost_forecast).toBe("skipped");
+    const waits = await sql<{ scope: string }[]>`select scope from private.provider_quota_waits`;
+    expect(waits.map((w) => w.scope)).toContain("cost_management");
+
+    await control.reset();
+    await nextDay();
+    const sharedJob = await queueJob(sharedConn, "full", "initial", 2);
+    const otherJob = await queueJob(conn("t2c1"), "full", "manual", 2);
+    const run2 = await runWorkers(2, mockUrl);
+    const s = run2.jobs.find((j) => j.jobId === sharedJob)!;
+    const o = run2.jobs.find((j) => j.jobId === otherJob)!;
+    note("MT-E.sharedIdentity", { shared: s, other: o });
+    expect(s.results?.costs).toBe("skipped");
+    expect(s.results?.cost_forecast).toBe("skipped");
+    expect(s.results?.inventory).toBe("succeeded");
+    expect(o.results?.costs).toBe("succeeded");
+    expect(o.results?.cost_forecast).toBe("succeeded");
+    const calls = await control.calls();
+    // The shared identity made no Cost Management request while the wait lasted.
+    expect(
+      calls.filter((c) => c.tenant === "t1c1" && (c.kind === "costs" || c.kind === "forecast")),
+    ).toEqual([]);
+    expect(calls.filter((c) => c.tenant === "t2c1" && c.kind === "forecast").length).toBe(1);
+    await control.reset();
+    await sql`delete from private.provider_quota_waits`;
   }, 300_000);
 });

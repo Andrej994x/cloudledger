@@ -1,8 +1,14 @@
 import http from "node:http";
 import { once } from "node:events";
 import { RG_QUERIES } from "@/lib/cloud/providers/azure/client";
+import { SOURCE_QUERIES } from "@/lib/cloud/providers/azure/sources";
 import {
   activityRows,
+  c2c6ArmRows,
+  c2c6GraphRows,
+  forecastResponse,
+  type C2C6ArmList,
+  type C2C6GraphSource,
   advisorRows,
   ALL_CONNECTIONS,
   ALL_SUBSCRIPTIONS,
@@ -41,7 +47,11 @@ export type MockCapability =
   | "costs"
   | "activity"
   | "metrics"
-  | "arm";
+  | "arm"
+  // C2–C6 (Resource Graph sources by SOURCE_QUERIES name, ARM lists, forecast POST).
+  | C2C6GraphSource
+  | C2C6ArmList
+  | "forecast";
 
 export interface Fault {
   status: number;
@@ -76,12 +86,20 @@ export interface Call {
   method: string;
 }
 
-const RG_KEY = new Map<string, MockCapability>(
-  Object.entries(RG_QUERIES).map(([k, q]) => [
-    q,
-    (k === "resources" ? "inventory" : k) as MockCapability,
-  ]),
-);
+const RG_KEY = new Map<string, MockCapability>([
+  ...Object.entries(RG_QUERIES).map(
+    ([k, q]) => [q, (k === "resources" ? "inventory" : k) as MockCapability] as const,
+  ),
+  ...Object.entries(SOURCE_QUERIES).map(([k, q]) => [q, k as MockCapability] as const),
+]);
+
+const ARM_LISTS: [RegExp, C2C6ArmList][] = [
+  [/\/providers\/microsoft\.authorization\/locks$/i, "locks"],
+  [/\/providers\/microsoft\.authorization\/roleassignments$/i, "roleAssignments"],
+  [/\/providers\/microsoft\.authorization\/roledefinitions$/i, "roleDefinitions"],
+  [/\/providers\/microsoft\.security\/pricings$/i, "pricings"],
+];
+const GRAPH_SOURCES = new Set<string>(Object.keys(SOURCE_QUERIES));
 
 export function startMockAzure(port = 0) {
   let scenario: Scenario = {};
@@ -168,6 +186,9 @@ export function startMockAzure(port = 0) {
       kind = RG_KEY.get(String(body.query)) ?? "unknown";
       subs = ((body.subscriptions as string[]) ?? []).map((s) => s.toLowerCase());
     } else if (path.endsWith("/providers/Microsoft.CostManagement/query")) kind = "costs";
+    else if (path.endsWith("/providers/Microsoft.CostManagement/forecast")) kind = "forecast";
+    else if (ARM_LISTS.some(([re]) => re.test(path)))
+      kind = ARM_LISTS.find(([re]) => re.test(path))![1];
     else if (path.endsWith("/eventtypes/management/values")) kind = "activity";
     else if (path.endsWith("/providers/Microsoft.Insights/metrics")) kind = "metrics";
     else if (subInPath) kind = "arm";
@@ -296,7 +317,31 @@ export function startMockAzure(port = 0) {
         log(200);
         return send(res, 200, doc ?? { properties: {} });
       }
+      case "forecast": {
+        const x = fixtures[0]!;
+        const period = body.timePeriod as { from: string; to: string };
+        if (method !== "POST" || body.includeActualCost !== false) {
+          log(400);
+          return send(res, 400, { error: { code: "BadRequest" } });
+        }
+        log(200);
+        return send(
+          res,
+          200,
+          forecastResponse(x.sub, x.connection.currency, period.from, period.to),
+        );
+      }
+      case "locks":
+      case "roleAssignments":
+      case "roleDefinitions":
+      case "pricings":
+        log(200);
+        return send(res, 200, {
+          value: fixtures.flatMap((x) => c2c6ArmRows(x.sub, kind as C2C6ArmList)),
+        });
       default:
+        if (GRAPH_SOURCES.has(kind))
+          return rg(fixtures.flatMap((x) => c2c6GraphRows(x.sub, kind as C2C6GraphSource)));
         log(404);
         return send(res, 404, { error: { code: "NotFound" } });
     }

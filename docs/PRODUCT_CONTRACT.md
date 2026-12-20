@@ -92,19 +92,32 @@ OD-C03-15 as amended, CBD-28a).
 
 ## 5. Microsoft sources in V1
 
-| Source                                               | Phase            | Provider contract                        |
-| ---------------------------------------------------- | ---------------- | ---------------------------------------- |
-| Resource Graph inventory, ARM deletion confirmation  | C1 (implemented) | `AZURE_PROVIDER_CONTRACTS.md` P-03, P-04 |
-| Cost Management actual costs                         | C1 (implemented) | P-10                                     |
-| Azure Advisor recommendations                        | C1 (implemented) | P-08                                     |
-| Defender for Cloud assessments                       | C1 (implemented) | P-07                                     |
-| **Microsoft Secure Score and Secure Score controls** | C1 (S1)          | P-19                                     |
-| Resource Health, every type Microsoft returns        | C1 (S4)          | P-05                                     |
-| Service Health, Activity Log, Azure Monitor metrics  | C1 (implemented) | P-06, P-11, P-12                         |
-| **Resource Graph change history**                    | C2               | P-20 (contract before implementation)    |
-| **Cost Management Forecast**                         | C3               | P-21 (contract before implementation)    |
-| **Defender plan coverage**                           | C4               | P-22 (contract before implementation)    |
-| **Azure Policy compliance (through Resource Graph)** | C5               | P-23 (contract before implementation)    |
+| Source                                                                                               | Phase                                         | Provider contract                        |
+| ---------------------------------------------------------------------------------------------------- | --------------------------------------------- | ---------------------------------------- |
+| Resource Graph inventory, ARM deletion confirmation                                                  | C1 (implemented)                              | `AZURE_PROVIDER_CONTRACTS.md` P-03, P-04 |
+| Cost Management actual costs                                                                         | C1 (implemented)                              | P-10                                     |
+| Azure Advisor recommendations                                                                        | C1 (implemented)                              | P-08                                     |
+| Defender for Cloud assessments                                                                       | C1 (implemented)                              | P-07                                     |
+| **Microsoft Secure Score and Secure Score controls**                                                 | C1 (S1)                                       | P-19                                     |
+| Resource Health, every type Microsoft returns                                                        | C1 (S4)                                       | P-05                                     |
+| Service Health, Activity Log, Azure Monitor metrics                                                  | C1 (implemented)                              | P-06, P-11, P-12                         |
+| Resource Graph change history, Activity Log presentation, typed inventory views                      | C2 (implemented; synthetic-tested; LIVE open) | P-20, P-11, P-03                         |
+| Azure RBAC role assignments (principal ids and types; not effective access)                          | C2 (implemented; synthetic-tested; LIVE open) | P-24                                     |
+| Management locks (where defined; no child-scope claim)                                               | C2 (implemented; synthetic-tested; LIVE open) | P-25                                     |
+| Cost Management Forecast (subscription level, once a day, apart from actual cost)                    | C3 (implemented; synthetic-tested; LIVE open) | P-21                                     |
+| Defender plan settings (subscription level; configuration, not protection)                           | C4 (implemented; synthetic-tested; LIVE open) | P-22                                     |
+| Azure Policy compliance (assignment summaries; NonCompliant, Error, Conflicting states; counts only) | C5 (implemented; synthetic-tested; LIVE open) | P-23                                     |
+| Azure Monitor fired alerts (Microsoft condition and state beside the customer's workflow)            | C5 (implemented; synthetic-tested; LIVE open) | P-26                                     |
+| Azure Backup items and jobs (Recovery Services and Backup vaults)                                    | C5 (implemented; synthetic-tested; LIVE open) | P-27                                     |
+| Update Manager patch assessment (latest summary)                                                     | C5 (implemented; synthetic-tested; LIVE open) | P-28                                     |
+| Service Health impacted resources and planned maintenance                                            | C5 (implemented; synthetic-tested; LIVE open) | P-06, P-29, P-30                         |
+
+C2–C6 sources (OD-AZ-01..18): Reader is the only mandatory role; Reader sufficiency of each
+source is confirmed only by the live acceptance (§16 of the C2–C6 brief, not yet run). No
+Microsoft Graph lookup (principals stay ids), no Retail Prices, no CloudLedger estimate,
+anomaly or score, and no percentage computed over Microsoft's records. Absence of a Microsoft record is never shown as healthy,
+compliant, protected, up to date, unaffected or resolved. Provider state never overwrites the
+customer's workflow (alerts keep their own status and assignee).
 
 Deferred to V2:
 

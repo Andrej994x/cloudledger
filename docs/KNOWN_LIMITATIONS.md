@@ -118,14 +118,37 @@ do yet, so nothing is mistaken for a feature.
 
 - **Change history and the Activity Log (CBD-31, OD-30-2).** Change history is detected by
   comparing the inventory snapshots of successive synchronizations; a change made and reverted
-  between two synchronizations is not seen. Azure Activity Log events are collected but not yet
-  presented; they are planned for C2 beside Resource Graph change history, kept distinct from
-  snapshot differences, after caller-identity privacy, retention and access control are
-  documented. The public demo's synthetic changes still include Activity Log examples.
+  between two synchronizations is not seen. Since C2 the Changes page also shows Azure
+  Resource Graph change history (14 days at Microsoft) and the Azure Activity Log (90 days) in
+  separate tabs; the three are never merged, and a shared correlation id is not shown as cause.
 - **Microsoft subscription state (CBD-31, OD-30-4).** The state Azure Resource Manager returned
   at the last subscription read (for example Warned, PastDue, Disabled or an unknown value) is
   shown unchanged per subscription on Connections, Inventory and the Dashboard. It is context
   only: it is never inferred from failed reads and never presented as their cause.
+
+### C2–C6 Microsoft records (implemented, synthetic-tested, not live-verified)
+
+- **No C2–C6 source has been read from a live tenant.** Response shapes, Reader sufficiency
+  (P-21, P-26 to P-29 name other roles), `correlationId` matching between change history and
+  the Activity Log, and child-scope lock coverage stay LIVE items for the real Azure acceptance.
+- **Forecast.** Read once per subscription and UTC day (Microsoft asks for at most one call a
+  day), so a manual sync later the same day keeps the morning's forecast. When Cost Management
+  asks to wait during a run, the forecast is not attempted in that run. A forecast exists per
+  subscription only: none is shown for a project or environment scope or budget.
+- **Shared Microsoft identity.** A Resource Graph or Cost Management wait is shared between
+  connections that use the same tenant and app registration. Cost Management's per-tenant
+  quota across different app registrations of one tenant is not coordinated; each identity
+  honours only its own 429 answers.
+- **Scale.** Each Resource Graph source is one paged query per connection per Full Sync; each
+  ARM list (locks, RBAC, Defender plans) and the forecast are one call per subscription.
+  Measurements are synthetic (isolated mock); live latency and throttling are not measured.
+- **Coverage boundaries.** Defender plans are read at subscription level only (no per-resource
+  plan reads). RBAC lists assignments at and above each subscription by principal id and type;
+  it is not effective access. Policy lists NonCompliant, Error and Conflicting state records
+  and per-assignment counts; no percentage. Backup jobs cover 14 days, patch assessments the
+  latest summary, alerts 30 days. Planned-maintenance scheduled events (preview) are not read.
+- **Typed inventory views** filter stored inventory rows by Microsoft resource type; they add
+  no new properties.
 
 ## FinOps
 

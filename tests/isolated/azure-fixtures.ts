@@ -243,3 +243,250 @@ export function costResponse(
     },
   };
 }
+
+// ---------------------------------------------------------------- C2–C6 sources
+// Documented shapes (docs/analysis/azure-api-coverage/10), synthetic and per-subscription
+// distinguishable. Keys are SOURCE_QUERIES names (Resource Graph) or ARM list names.
+
+export type C2C6GraphSource =
+  | "changes"
+  | "policyAssignments"
+  | "policySummary"
+  | "policyStates"
+  | "alerts"
+  | "backupItems"
+  | "backupJobs"
+  | "patchAssessment"
+  | "impactedResources"
+  | "maintenance";
+
+export function c2c6GraphRows(s: FixtureSubscription, source: C2C6GraphSource): unknown[] {
+  const vm = resources(s)[0]!;
+  const st = resources(s)[1]!;
+  const assignment = `${root(s)}/providers/Microsoft.Authorization/policyAssignments/${s.key}-tags`;
+  const now = Date.now();
+  const ago = (h: number) => new Date(now - h * 3_600_000).toISOString();
+  switch (source) {
+    case "changes":
+      return [
+        {
+          id: `${vm.id}/providers/Microsoft.Resources/changes/${s.key}-chg1`,
+          subscriptionId: s.id,
+          changeTime: ago(5),
+          targetResourceId: vm.id,
+          targetResourceType: "microsoft.compute/virtualmachines",
+          changeType: "Update",
+          changedBy: `${s.key}-operator@example.test`,
+          changedByType: "User",
+          clientType: "Azure Portal",
+          changes: {
+            "tags.owner": {
+              propertyChangeType: "Update",
+              previousValue: "none",
+              newValue: `${s.key}-owner`,
+            },
+          },
+        },
+        {
+          // A deleted resource that never was in the inventory.
+          id: `${group(s)}/providers/Microsoft.Storage/storageAccounts/${s.key}gone/providers/Microsoft.Resources/changes/${s.key}-chg2`,
+          subscriptionId: s.id,
+          changeTime: ago(30),
+          targetResourceId: `${group(s)}/providers/Microsoft.Storage/storageAccounts/${s.key}gone`,
+          changeType: "Delete",
+        },
+      ];
+    case "policyAssignments":
+      return [
+        {
+          id: assignment,
+          name: `${s.key}-tags`,
+          subscriptionId: s.id,
+          displayName: `${s.key.toUpperCase()} require tags`,
+          enforcementMode: "Default",
+          scope: root(s),
+        },
+      ];
+    case "policySummary":
+      return [
+        {
+          subscriptionId: s.id,
+          assignmentId: assignment.toLowerCase(),
+          complianceState: "NonCompliant",
+          records: 1,
+        },
+        {
+          subscriptionId: s.id,
+          assignmentId: assignment.toLowerCase(),
+          complianceState: "Compliant",
+          records: 1,
+        },
+      ];
+    case "policyStates":
+      return [
+        {
+          subscriptionId: s.id,
+          complianceState: "NonCompliant",
+          resourceId: st.id,
+          assignmentId: assignment,
+          definitionId: "/providers/Microsoft.Authorization/policyDefinitions/require-tag",
+          timestamp: ago(6),
+        },
+      ];
+    case "alerts":
+      return [
+        {
+          id: `${root(s)}/providers/Microsoft.AlertsManagement/alerts/${s.key}-alert`,
+          name: `${s.key.toUpperCase()} CPU alert`,
+          subscriptionId: s.id,
+          essentials: {
+            severity: "Sev2",
+            signalType: "Metric",
+            monitorCondition: "Fired",
+            alertState: "New",
+            targetResource: vm.id,
+            startDateTime: ago(2),
+          },
+        },
+      ];
+    case "backupItems":
+      return [
+        {
+          id: `${group(s)}/providers/Microsoft.RecoveryServices/vaults/${s.key}-rsv/backupFabrics/Azure/protectionContainers/c/protectedItems/vm;${s.key}`,
+          type: "microsoft.recoveryservices/vaults/backupfabrics/protectioncontainers/protecteditems",
+          subscriptionId: s.id,
+          properties: {
+            friendlyName: `${s.key}-vm`,
+            sourceResourceId: vm.id,
+            protectionState: "Protected",
+            lastBackupStatus: "Completed",
+            lastBackupTime: ago(10),
+          },
+        },
+      ];
+    case "backupJobs":
+      return [
+        {
+          id: `${group(s)}/providers/Microsoft.RecoveryServices/vaults/${s.key}-rsv/backupJobs/${s.key}-job`,
+          type: "microsoft.recoveryservices/vaults/backupjobs",
+          subscriptionId: s.id,
+          properties: {
+            status: "Failed",
+            operation: "Backup",
+            startTime: ago(12),
+            entityFriendlyName: `${s.key}-vm`,
+          },
+        },
+      ];
+    case "patchAssessment":
+      return [
+        {
+          id: `${vm.id}/patchAssessmentResults/latest`,
+          type: "microsoft.compute/virtualmachines/patchassessmentresults",
+          subscriptionId: s.id,
+          properties: { status: "Succeeded", availablePatchCountByClassification: { security: 1 } },
+        },
+      ];
+    case "impactedResources":
+      return [
+        {
+          id: `${root(s)}/providers/Microsoft.ResourceHealth/events/${s.key.toUpperCase()}EV/impactedResources/${s.key}-ir`,
+          subscriptionId: s.id,
+          properties: { targetResourceId: vm.id, targetRegion: "westeurope" },
+        },
+      ];
+    case "maintenance":
+      return [
+        {
+          id: `${root(s)}/providers/Microsoft.Maintenance/updates/${s.key}-upd`,
+          subscriptionId: s.id,
+          properties: {
+            resourceId: vm.id,
+            status: "Pending",
+            impactType: "Freeze",
+            notBefore: new Date(now + 3 * 86_400_000).toISOString(),
+          },
+        },
+      ];
+  }
+}
+
+export type C2C6ArmList = "locks" | "roleAssignments" | "roleDefinitions" | "pricings";
+
+const READER_ROLE = "acdd72a7-3385-48ef-bd42-f606fba81ae7";
+
+export function c2c6ArmRows(s: FixtureSubscription, list: C2C6ArmList): unknown[] {
+  switch (list) {
+    case "locks":
+      return [
+        {
+          id: `${group(s)}/providers/Microsoft.Authorization/locks/${s.key}-keep`,
+          name: `${s.key}-keep`,
+          properties: { level: "CanNotDelete", notes: `${s.key} lock` },
+        },
+      ];
+    case "roleAssignments":
+      return [
+        {
+          id: `${root(s)}/providers/Microsoft.Authorization/roleAssignments/${s.key}-ra`,
+          name: `${s.key}-ra`,
+          properties: {
+            roleDefinitionId: `${root(s)}/providers/Microsoft.Authorization/roleDefinitions/${READER_ROLE}`,
+            principalId: `${s.id.slice(0, 8)}-0000-4000-8000-000000000001`,
+            principalType: "ServicePrincipal",
+            scope: root(s),
+          },
+        },
+      ];
+    case "roleDefinitions":
+      return [
+        {
+          id: `${root(s)}/providers/Microsoft.Authorization/roleDefinitions/${READER_ROLE}`,
+          name: READER_ROLE,
+          properties: {
+            roleName: "Reader",
+            type: "BuiltInRole",
+            permissions: [{ actions: ["*/read"] }],
+          },
+        },
+      ];
+    case "pricings":
+      return [
+        {
+          id: `${root(s)}/providers/Microsoft.Security/pricings/VirtualMachines`,
+          name: "VirtualMachines",
+          properties: {
+            pricingTier: s.scoreCurrent % 2 ? "Standard" : "Free",
+            subPlan: s.scoreCurrent % 2 ? "P2" : null,
+          },
+        },
+      ];
+  }
+}
+
+/** Microsoft's forecast for the rest of the month: one row per remaining day, in the connection currency. */
+export function forecastResponse(
+  s: FixtureSubscription,
+  currency: string,
+  from: string,
+  to: string,
+) {
+  const rows: unknown[][] = [];
+  for (
+    let d = new Date(`${from.slice(0, 10)}T00:00:00Z`);
+    d <= new Date(`${to.slice(0, 10)}T00:00:00Z`);
+    d = new Date(d.getTime() + 86_400_000)
+  )
+    rows.push([
+      s.cost + 0.5,
+      Number(d.toISOString().slice(0, 10).replaceAll("-", "")),
+      "Forecast",
+      currency,
+    ]);
+  return {
+    properties: {
+      columns: ["Cost", "UsageDate", "CostStatus", "Currency"].map((name) => ({ name })),
+      rows,
+    },
+  };
+}

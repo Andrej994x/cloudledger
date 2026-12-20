@@ -54,10 +54,10 @@
 ### Data + UI
 
 - [x] Repository (live, demo), mappers, domain types
-- [ ] C2 UI: Changes (Azure change history, Activity Log), Inventory typed views, Security Access, Governance Locks
-- [ ] C3 UI: Costs forecast, Budgets, Dashboard, Reports
-- [ ] C4 UI: Security Defender plans
-- [ ] C5 UI: Governance Policy; Monitoring alerts, Backup, Updates, impacted resources, maintenance; Action Center
+- [x] C2 UI: Changes (Azure change history, Activity Log), Inventory typed views, Security Access, Governance Locks
+- [x] C3 UI: Costs forecast, Budgets, Dashboard, Reports
+- [x] C4 UI: Security Defender plans
+- [x] C5 UI: Governance Policy; Monitoring alerts, Backup, Updates, impacted resources, maintenance; Action Center
 - [ ] C6: Dashboard, Clients, Map, Projects, Reports, Notifications, Connections, Resource detail, Settings, Audit
 - [x] Demo data
 
@@ -65,9 +65,9 @@
 
 - [x] Unit + contract + guard tests
 - [x] Integration (disposable stack)
-- [ ] Isolated fixtures + multi-tenant acceptance (shared identity, concurrency)
-- [ ] Isolated Playwright functional acceptance (18 modules)
-- [ ] C1 → C2–C6 upgrade test
+- [x] Isolated fixtures + multi-tenant acceptance (shared identity, concurrency)
+- [x] Isolated Playwright functional acceptance (18 modules)
+- [x] C1 → C2–C6 upgrade test
 - [ ] `pnpm check`, build, CI
 
 ### Docs
@@ -101,7 +101,22 @@
 
 All LIVE items of `docs/analysis/azure-api-coverage/10` §1–13 stay open.
 
-## Continuation point
+## Continuation point (2026-12-20, usage limit)
+
+Done since the backend checkpoint: all C2–C5 UI tabs, forecast in Costs/Dashboard/Budgets/
+Reports, Action Center alerts, resource detail "Microsoft records", typed inventory views,
+report sections; isolated mock serves every C2–C6 source; isolated acceptance 13/13 (MT-E new)
+and isolated Playwright 11/11 (28 routes); upgrade test 3/3 (`test-stack upgrade`); forecast
+read once per subscription and UTC day (P-21); alert notification link fixed; docs updated:
+PRODUCT_CONTRACT, AZURE_PROVIDER_CONTRACTS (P-20..P-30), PRIVACY, ROLE_PERMISSIONS,
+KNOWN_LIMITATIONS. Evidence: `docs/audit/c2-c6/` (local, git-excluded).
+
+Remaining: confirm the full integration + pgTAP run; C6 Clients/Map/Projects (optional
+badges); docs TESTING, PROGRESS, DEVELOPMENT_FRAMEWORK, SYNCHRONIZATION, DATABASE,
+ISOLATED_TESTING; `pnpm check` + `pnpm build`; real Azure acceptance plan; Codex handover;
+push, draft PR, CI; final report.
+
+## Earlier continuation point
 
 Full integration run, checkpoint commit, then UI (C2 first): Changes tabs, Inventory typed
 views, Security Access/Defender plans, Governance Locks/Policy, Monitoring tabs, Action Center

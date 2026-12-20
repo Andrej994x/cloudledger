@@ -12,6 +12,7 @@ import {
   MsValue,
   NotReturnedBadge,
   RecordViewSelect,
+  armName,
   RecordsEmpty,
   ResourceRef,
   recordCsvBase,
@@ -78,6 +79,11 @@ export function AzureLocks({ clientId }: { clientId: string | null }) {
             <p>{LEVEL_LABEL[level] ?? "Scope"}</p>
             {level === "subscription" ? (
               <p className="text-muted-foreground">{subName.get(r.subscriptionId)}</p>
+            ) : level === "resource_group" ? (
+              // Resource groups are containers, not inventory rows: name only.
+              <p className="font-medium" title={r.resourceKey ?? undefined}>
+                {r.resourceKey ? armName(r.resourceKey) : "Not reported"}
+              </p>
             ) : (
               <ResourceRef resourceKey={r.resourceKey} resources={resources} />
             )}

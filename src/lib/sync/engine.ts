@@ -2311,8 +2311,25 @@ class SyncRun {
     let total = 0;
     let empty = 0;
     const failed: { key: string; name: string; error: unknown }[] = [];
+    // Microsoft asks callers to read a forecast at most once a day (P-21): a subscription whose
+    // forecast was already read today (UTC) is not read again; its stored forecast, with its own
+    // retrieval time, stays as it is.
+    const readToday = new Set<string>();
+    {
+      const { data, error } = await this.db
+        .from("cost_forecasts")
+        .select("subscription_id")
+        .eq("client_id", this.job.client_id)
+        .gte("retrieved_at", `${this.today}T00:00:00Z`)
+        .in(
+          "subscription_id",
+          this.subscriptions.map((x) => x.id),
+        );
+      if (!error) for (const r of data ?? []) readToday.add(r.subscription_id);
+    }
     for (const sub of this.subscriptions) {
       this.assertLease();
+      if (readToday.has(sub.id)) continue;
       let rows;
       try {
         rows = await this.provider.readCostForecast(sub.external_id, from, to);
@@ -2372,14 +2389,15 @@ class SyncRun {
           .map((f) => `${f.name}: ${describe(f.error)}`)
           .join("; ")}${failed.length > 5 ? "; …" : ""}); their previous forecast is kept`,
       };
-    return {
-      count: total,
-      ...(empty > 0
-        ? {
-            note: `Microsoft returned no forecast rows for ${empty} of ${this.subscriptions.length} subscriptions`,
-          }
-        : {}),
-    };
+    const notes = [
+      empty > 0
+        ? `Microsoft returned no forecast rows for ${empty} of ${this.subscriptions.length} subscriptions`
+        : null,
+      readToday.size > 0
+        ? `the forecast of ${readToday.size} of ${this.subscriptions.length} subscriptions was already read today and is kept (Microsoft asks for at most one read a day)`
+        : null,
+    ].filter((x): x is string => !!x);
+    return { count: total, ...(notes.length ? { note: notes.join("; ") } : {}) };
   }
 
   // ---------------------------------------------------------------------------------------
@@ -2633,10 +2651,10 @@ class SyncRun {
         "monitor_alert",
         a.severity === "Sev0" ? "critical" : "high",
         `Azure Monitor alert fired: ${a.name}`,
-        `Microsoft severity ${a.severity}. Review it in the Action Center.`,
+        `Microsoft severity ${a.severity}. Review it in Monitoring or the Action Center.`,
         `monitor_alert:${sha(a.key)}`,
         "monitoring.view",
-        "/action-center",
+        "/monitoring?tab=alerts",
       ).catch((e) => {
         if (isFenceError(e)) throw e;
       });

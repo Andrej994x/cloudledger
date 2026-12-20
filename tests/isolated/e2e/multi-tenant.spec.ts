@@ -30,7 +30,16 @@ function markersOf(connectionKeys: string[]) {
       if (!connectionKeys.includes(c.key)) continue;
       out.push(c.client, `${c.key.toUpperCase()} connection`);
       for (const s of c.subscriptions)
-        out.push(`${s.key.toUpperCase()} subscription`, `${s.key}-vm`);
+        out.push(
+          `${s.key.toUpperCase()} subscription`,
+          `${s.key}-vm`,
+          // C2–C6 Microsoft records (tests/isolated/azure-fixtures.ts).
+          `${s.key.toUpperCase()} CPU alert`,
+          `${s.key.toUpperCase()} require tags`,
+          `${s.key}-keep`,
+          `${s.key}-operator@example.test`,
+          `${s.key}gone`,
+        );
     }
   return out;
 }
@@ -72,6 +81,17 @@ const MODULES = [
   "/app/notifications",
   "/app/audit",
   "/app/settings",
+  // C2–C6 tabs of the same modules.
+  "/app/changes?tab=azure",
+  "/app/changes?tab=activity",
+  "/app/security?tab=plans",
+  "/app/security?tab=access",
+  "/app/governance?tab=policy",
+  "/app/governance?tab=locks",
+  "/app/monitoring?tab=alerts",
+  "/app/monitoring?tab=backup",
+  "/app/monitoring?tab=updates",
+  "/app/monitoring?tab=maintenance",
 ];
 
 async function pageText(page: Page) {
@@ -99,7 +119,7 @@ async function signInAs(page: Page, name: string) {
 }
 
 for (const subject of SUBJECTS) {
-  test(`${subject.name}: all ${MODULES.length} module pages show only permitted organizations and clients`, async ({
+  test(`${subject.name}: all ${MODULES.length} module pages and tabs show only permitted organizations and clients`, async ({
     page,
   }) => {
     test.setTimeout(240_000);
@@ -115,6 +135,18 @@ for (const subject of SUBJECTS) {
     await page.goto("/app/inventory");
     const own = markersOf(subject.allowed).filter((m) => m.endsWith("-vm"));
     expect(leaks(await pageText(page), own).length).toBeGreaterThan(0);
+    // C2–C6 positive controls: Microsoft records of the user's own estate are rendered.
+    if (subject.name !== "t2Finance") {
+      await page.goto("/app/monitoring?tab=alerts");
+      const alerts = markersOf(subject.allowed).filter((m) => m.endsWith("CPU alert"));
+      expect(leaks(await pageText(page), alerts).length).toBeGreaterThan(0);
+      await page.goto("/app/changes?tab=azure");
+      const changes = markersOf(subject.allowed).filter((m) => m.endsWith("@example.test"));
+      expect(leaks(await pageText(page), changes).length).toBeGreaterThan(0);
+    }
+    await page.goto("/app/governance?tab=policy");
+    const policy = markersOf(subject.allowed).filter((m) => m.endsWith("require tags"));
+    expect(leaks(await pageText(page), policy).length).toBeGreaterThan(0);
     expect(found).toEqual({});
   });
 }
