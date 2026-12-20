@@ -17,6 +17,14 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 class ScriptedReader implements AzureReader {
   requestCount = 0;
+  async armList<T>(): Promise<{ rows: T[]; complete: true }> {
+    this.requestCount++;
+    return { rows: [], complete: true };
+  }
+  async costForecast() {
+    this.requestCount++;
+    return [];
+  }
   async armGet<T>(): Promise<T> {
     this.requestCount++;
     return { properties: {} } as T;

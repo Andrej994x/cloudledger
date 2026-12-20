@@ -225,6 +225,32 @@ isOneToOne: false
       referencedColumns: ["organization_id","id"]
     }
                   ]
+                },"cost_forecasts": {
+                  Row: {
+                    "client_id": string,"cost": number,"cost_status": string | null,"created_at": string,"currency": string,"id": string,"organization_id": string,"retrieved_at": string,"subscription_id": string,"usage_date": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "client_id": string,"cost": number,"cost_status"?: string | null,"created_at"?: string,"currency": string,"id"?: string,"organization_id": string,"retrieved_at": string,"subscription_id": string,"usage_date": string
+                  }
+                  Update: {
+                    "client_id"?: string,"cost"?: number,"cost_status"?: string | null,"created_at"?: string,"currency"?: string,"id"?: string,"organization_id"?: string,"retrieved_at"?: string,"subscription_id"?: string,"usage_date"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "cost_forecasts_client_id_subscription_id_fkey"
+      columns: ["client_id","subscription_id"]
+isOneToOne: false
+      referencedRelation: "cloud_subscriptions"
+      referencedColumns: ["client_id","id"]
+    },{
+      foreignKeyName: "cost_forecasts_organization_id_client_id_fkey"
+      columns: ["organization_id","client_id"]
+isOneToOne: false
+      referencedRelation: "clients"
+      referencedColumns: ["organization_id","id"]
+    }
+                  ]
                 },"cost_records": {
                   Row: {
                     "charge_type": string,"client_id": string,"cost": number,"currency": string,"dedupe_key": string,"id": number,"ingested_at": string,"meter_category": string | null,"organization_id": string,"region": string | null,"resource_external_id": string | null,"resource_group": string | null,"resource_id": string | null,"service_name": string,"source": string,"subscription_id": string,"usage_date": string
@@ -305,14 +331,14 @@ isOneToOne: false
                   ]
                 },"health_events": {
                   Row: {
-                    "client_id": string,"external_id": string,"health_state": string,"id": string,"impacted_region": string | null,"impacted_service": string | null,"last_observed_at": string,"organization_id": string,"resolved_at": string | null,"resource_id": string | null,"source": string,"started_at": string,"subscription_id": string | null,"summary": string | null,"title": string
+                    "client_id": string,"event_type": string | null,"external_id": string,"health_state": string,"id": string,"impact_end_at": string | null,"impacted_region": string | null,"impacted_service": string | null,"last_observed_at": string,"organization_id": string,"provider_status": string | null,"provider_updated_at": string | null,"resolved_at": string | null,"resource_id": string | null,"source": string,"started_at": string,"subscription_id": string | null,"summary": string | null,"title": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "client_id": string,"external_id": string,"health_state": string,"id"?: string,"impacted_region"?: string | null,"impacted_service"?: string | null,"last_observed_at"?: string,"organization_id": string,"resolved_at"?: string | null,"resource_id"?: string | null,"source": string,"started_at": string,"subscription_id"?: string | null,"summary"?: string | null,"title": string
+                    "client_id": string,"event_type"?: string | null,"external_id": string,"health_state": string,"id"?: string,"impact_end_at"?: string | null,"impacted_region"?: string | null,"impacted_service"?: string | null,"last_observed_at"?: string,"organization_id": string,"provider_status"?: string | null,"provider_updated_at"?: string | null,"resolved_at"?: string | null,"resource_id"?: string | null,"source": string,"started_at": string,"subscription_id"?: string | null,"summary"?: string | null,"title": string
                   }
                   Update: {
-                    "client_id"?: string,"external_id"?: string,"health_state"?: string,"id"?: string,"impacted_region"?: string | null,"impacted_service"?: string | null,"last_observed_at"?: string,"organization_id"?: string,"resolved_at"?: string | null,"resource_id"?: string | null,"source"?: string,"started_at"?: string,"subscription_id"?: string | null,"summary"?: string | null,"title"?: string
+                    "client_id"?: string,"event_type"?: string | null,"external_id"?: string,"health_state"?: string,"id"?: string,"impact_end_at"?: string | null,"impacted_region"?: string | null,"impacted_service"?: string | null,"last_observed_at"?: string,"organization_id"?: string,"provider_status"?: string | null,"provider_updated_at"?: string | null,"resolved_at"?: string | null,"resource_id"?: string | null,"source"?: string,"started_at"?: string,"subscription_id"?: string | null,"summary"?: string | null,"title"?: string
                   }
                   Relationships: [
                     {
@@ -355,6 +381,58 @@ isOneToOne: false
       referencedColumns: ["client_id","id"]
     },{
       foreignKeyName: "metric_records_organization_id_client_id_fkey"
+      columns: ["organization_id","client_id"]
+isOneToOne: false
+      referencedRelation: "clients"
+      referencedColumns: ["organization_id","id"]
+    }
+                  ]
+                },"monitor_alert_history": {
+                  Row: {
+                    "actor_id": string | null,"alert_id": string,"client_id": string,"created_at": string,"event_type": string,"from_status": string | null,"id": string,"note": string | null,"organization_id": string,"to_status": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "actor_id"?: string | null,"alert_id": string,"client_id": string,"created_at"?: string,"event_type": string,"from_status"?: string | null,"id"?: string,"note"?: string | null,"organization_id": string,"to_status"?: string | null
+                  }
+                  Update: {
+                    "actor_id"?: string | null,"alert_id"?: string,"client_id"?: string,"created_at"?: string,"event_type"?: string,"from_status"?: string | null,"id"?: string,"note"?: string | null,"organization_id"?: string,"to_status"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "monitor_alert_history_client_id_alert_id_fkey"
+      columns: ["client_id","alert_id"]
+isOneToOne: false
+      referencedRelation: "monitor_alerts"
+      referencedColumns: ["client_id","id"]
+    },{
+      foreignKeyName: "monitor_alert_history_organization_id_client_id_fkey"
+      columns: ["organization_id","client_id"]
+isOneToOne: false
+      referencedRelation: "clients"
+      referencedColumns: ["organization_id","id"]
+    }
+                  ]
+                },"monitor_alerts": {
+                  Row: {
+                    "alert_rule": string | null,"alert_state": string | null,"assigned_to": string | null,"client_id": string,"condition_resolved_at": string | null,"created_at": string,"description": string | null,"external_id": string,"external_key": string,"first_observed_at": string,"id": string,"last_modified_at": string | null,"last_modified_by": string | null,"monitor_condition": string | null,"monitor_service": string | null,"name": string | null,"not_returned_since": string | null,"observed_at": string,"organization_id": string,"severity": string | null,"signal_type": string | null,"started_at": string | null,"status": string,"status_changed_at": string | null,"subscription_id": string,"target_resource_group": string | null,"target_resource_key": string | null,"target_resource_name": string | null,"target_resource_type": string | null,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "alert_rule"?: string | null,"alert_state"?: string | null,"assigned_to"?: string | null,"client_id": string,"condition_resolved_at"?: string | null,"created_at"?: string,"description"?: string | null,"external_id": string,"external_key": string,"first_observed_at": string,"id"?: string,"last_modified_at"?: string | null,"last_modified_by"?: string | null,"monitor_condition"?: string | null,"monitor_service"?: string | null,"name"?: string | null,"not_returned_since"?: string | null,"observed_at": string,"organization_id": string,"severity"?: string | null,"signal_type"?: string | null,"started_at"?: string | null,"status"?: string,"status_changed_at"?: string | null,"subscription_id": string,"target_resource_group"?: string | null,"target_resource_key"?: string | null,"target_resource_name"?: string | null,"target_resource_type"?: string | null,"updated_at"?: string
+                  }
+                  Update: {
+                    "alert_rule"?: string | null,"alert_state"?: string | null,"assigned_to"?: string | null,"client_id"?: string,"condition_resolved_at"?: string | null,"created_at"?: string,"description"?: string | null,"external_id"?: string,"external_key"?: string,"first_observed_at"?: string,"id"?: string,"last_modified_at"?: string | null,"last_modified_by"?: string | null,"monitor_condition"?: string | null,"monitor_service"?: string | null,"name"?: string | null,"not_returned_since"?: string | null,"observed_at"?: string,"organization_id"?: string,"severity"?: string | null,"signal_type"?: string | null,"started_at"?: string | null,"status"?: string,"status_changed_at"?: string | null,"subscription_id"?: string,"target_resource_group"?: string | null,"target_resource_key"?: string | null,"target_resource_name"?: string | null,"target_resource_type"?: string | null,"updated_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "monitor_alerts_client_id_subscription_id_fkey"
+      columns: ["client_id","subscription_id"]
+isOneToOne: false
+      referencedRelation: "cloud_subscriptions"
+      referencedColumns: ["client_id","id"]
+    },{
+      foreignKeyName: "monitor_alerts_organization_id_client_id_fkey"
       columns: ["organization_id","client_id"]
 isOneToOne: false
       referencedRelation: "clients"
@@ -527,6 +605,32 @@ isOneToOne: false
       referencedColumns: ["client_id","id"]
     },{
       foreignKeyName: "provider_activity_events_organization_id_client_id_fkey"
+      columns: ["organization_id","client_id"]
+isOneToOne: false
+      referencedRelation: "clients"
+      referencedColumns: ["organization_id","id"]
+    }
+                  ]
+                },"provider_records": {
+                  Row: {
+                    "client_id": string,"created_at": string,"data": NonNullable<Json>,"external_id": string,"external_key": string,"first_observed_at": string,"id": string,"not_returned_since": string | null,"observed_at": string,"organization_id": string,"provider_time": string | null,"resource_key": string | null,"source": string,"state": string | null,"subscription_id": string,"title": string | null,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "client_id": string,"created_at"?: string,"data"?: NonNullable<Json>,"external_id": string,"external_key": string,"first_observed_at": string,"id"?: string,"not_returned_since"?: string | null,"observed_at": string,"organization_id": string,"provider_time"?: string | null,"resource_key"?: string | null,"source": string,"state"?: string | null,"subscription_id": string,"title"?: string | null,"updated_at"?: string
+                  }
+                  Update: {
+                    "client_id"?: string,"created_at"?: string,"data"?: NonNullable<Json>,"external_id"?: string,"external_key"?: string,"first_observed_at"?: string,"id"?: string,"not_returned_since"?: string | null,"observed_at"?: string,"organization_id"?: string,"provider_time"?: string | null,"resource_key"?: string | null,"source"?: string,"state"?: string | null,"subscription_id"?: string,"title"?: string | null,"updated_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "provider_records_client_id_subscription_id_fkey"
+      columns: ["client_id","subscription_id"]
+isOneToOne: false
+      referencedRelation: "cloud_subscriptions"
+      referencedColumns: ["client_id","id"]
+    },{
+      foreignKeyName: "provider_records_organization_id_client_id_fkey"
       columns: ["organization_id","client_id"]
 isOneToOne: false
       referencedRelation: "clients"
@@ -1167,6 +1271,9 @@ isOneToOne: false
 "start_consent_connection":
 { Args: { "p_application_id": string,"p_client": string,"p_display_name": string }; Returns: string
                            },
+"sync_commit_cost_forecast":
+{ Args: { "p_job_id": string,"p_now": string,"p_subscription_id": string }; Returns: number
+                           },
 "sync_commit_costs":
 { Args: { "p_from": string,"p_history_from": string,"p_job_id": string,"p_now": string,"p_subscription_id": string,"p_to": string }; Returns: number
                            },
@@ -1174,6 +1281,18 @@ isOneToOne: false
 { Args: { "p_deleted": (string)[],"p_job_id": string,"p_missing": (string)[],"p_now": string }; Returns: {
               "changes": number,"deleted": number,"missing": number,"resources": number
             }[]
+                           },
+"sync_commit_monitor_alerts":
+{ Args: { "p_complete": boolean,"p_job_id": string,"p_now": string,"p_subscription_ids": (string)[] }; Returns: Json
+                           },
+"sync_commit_provider_records":
+{ Args: { "p_complete": boolean,"p_job_id": string,"p_now": string,"p_source": string,"p_subscription_ids": (string)[] }; Returns: Json
+                           },
+"sync_quota_waits":
+{ Args: { "p_job_id": string }; Returns: Json
+                           },
+"sync_record_quota_wait":
+{ Args: { "p_job_id": string,"p_scope": string,"p_until": string }; Returns: undefined
                            },
 "sync_retry_superseded":
 { Args: { "p_job_id": string }; Returns: boolean

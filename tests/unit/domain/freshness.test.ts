@@ -139,6 +139,19 @@ describe("connectionFreshness", () => {
       "defender",
       "resource_health",
       "service_health",
+      // C2–C6 capabilities of a connection that was not synchronized since the upgrade.
+      "change_history",
+      "locks",
+      "rbac",
+      "cost_forecast",
+      "defender_plans",
+      "policy",
+      "monitor_alerts",
+      "backup_items",
+      "backup_jobs",
+      "patch_assessment",
+      "impacted_resources",
+      "maintenance",
     ]);
     expect(f.byCapability.secure_score?.state).toBe("never_checked");
   });

@@ -441,4 +441,110 @@ export interface CloudProvider {
     from: string,
     to: string,
   ): Promise<ReadResult<ActivityEvent>>;
+  /**
+   * C2–C6 record sources. `recordReadScope` tells whether the provider reads a capability for
+   * many subscriptions at once ("batch", Azure Resource Graph) or one subscription per request
+   * ("subscription", ARM lists); the engine reads per subscription in the second case so one
+   * refused subscription does not hide the others.
+   */
+  recordReadScope(capability: RecordCapability): "batch" | "subscription";
+  readProviderRecords(
+    capability: RecordCapability,
+    subscriptionIds: readonly string[],
+  ): Promise<RecordRead>;
+  /** Azure Monitor fired alerts (Alerts Management). */
+  readMonitorAlerts(
+    subscriptionIds: readonly string[],
+  ): Promise<ReadResult<MonitorAlertSignal> & { skipped: number }>;
+  /** Microsoft Cost Management forecast of one subscription; complete or throwing. */
+  readCostForecast(subscriptionId: string, from: string, to: string): Promise<ForecastRow[]>;
+}
+
+// ------------------------------------------------------------------------------------------
+// C2–C6 sources (docs/analysis/azure-api-coverage/10_PROVIDER_CONTRACT_DRAFTS.md)
+// ------------------------------------------------------------------------------------------
+
+/**
+ * Microsoft record sources stored in `provider_records`. Every value is Microsoft's, as
+ * returned; CloudLedger adds no verdict, score or inference.
+ */
+export { PROVIDER_RECORD_SOURCES } from "@/lib/domain/types";
+export type { ProviderRecordSource } from "@/lib/domain/types";
+import type { ProviderRecordSource } from "@/lib/domain/types";
+
+/** Sources that are events: absence from a later read never marks them (history). */
+export const EVENT_SOURCES: ReadonlySet<ProviderRecordSource> = new Set([
+  "resource_change",
+  "backup_job",
+]);
+
+/** One Microsoft record of a C2–C6 source. */
+export interface ProviderRecordSignal {
+  source: ProviderRecordSource;
+  /** Lower-cased subscription id the record belongs to. */
+  subscriptionId: string;
+  /** Microsoft's identifier as returned. */
+  externalId: string;
+  /** Comparison key (lower-cased identifier, or a composite of Microsoft identifiers). */
+  externalKey: string;
+  /** Azure resource the record concerns (as returned), if any. */
+  resourceId: string | null;
+  title: string | null;
+  /** Microsoft's primary state value, verbatim. */
+  state: string | null;
+  /** Microsoft's time of the record, ISO 8601. */
+  providerTime: string | null;
+  /** Further Microsoft fields, verbatim (bounded). */
+  data: Record<string, unknown>;
+}
+
+/** Azure Monitor fired alert (Alerts Management `essentials`), values as returned. */
+export interface MonitorAlertSignal {
+  subscriptionId: string;
+  externalId: string;
+  name: string | null;
+  severity: string | null;
+  signalType: string | null;
+  monitorCondition: string | null;
+  alertState: string | null;
+  monitorService: string | null;
+  targetResourceId: string | null;
+  targetResourceName: string | null;
+  targetResourceType: string | null;
+  targetResourceGroup: string | null;
+  alertRule: string | null;
+  description: string | null;
+  startedAt: string | null;
+  lastModifiedAt: string | null;
+  conditionResolvedAt: string | null;
+  lastModifiedBy: string | null;
+}
+
+/** One Microsoft Cost Management forecast row (daily), values as returned. */
+export interface ForecastRow {
+  usageDate: string;
+  cost: number;
+  currency: string;
+  /** Microsoft's CostStatus column ("Forecast" documented), or null when not returned. */
+  costStatus: string | null;
+}
+
+/** Capabilities stored as `provider_records`, and the record sources each one writes. */
+export const RECORD_CAPABILITY_SOURCES = {
+  change_history: ["resource_change"],
+  locks: ["lock"],
+  rbac: ["role_assignment", "role_definition"],
+  defender_plans: ["defender_plan"],
+  policy: ["policy_assignment", "policy_state"],
+  backup_items: ["backup_item"],
+  backup_jobs: ["backup_job"],
+  patch_assessment: ["patch_assessment"],
+  impacted_resources: ["impacted_resource"],
+  maintenance: ["maintenance_update"],
+} as const satisfies Record<string, readonly ProviderRecordSource[]>;
+export type RecordCapability = keyof typeof RECORD_CAPABILITY_SOURCES;
+
+/** A read of one record capability: `skipped` rows were returned but not recognizable. */
+export interface RecordRead extends ReadResult<ProviderRecordSignal> {
+  skipped: number;
 }

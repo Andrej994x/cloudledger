@@ -466,7 +466,8 @@ describe("C1: Azure synchronization reliability", () => {
             .single()
         ).data!;
         expect(parent).toEqual({
-          follow_up_capabilities: ["costs"],
+          // C3: the forecast is not requested during the Cost Management wait.
+          follow_up_capabilities: ["costs", "cost_forecast"],
           follow_up_wait_seconds: 400,
           follow_up_state: "scheduled",
         });
@@ -1785,7 +1786,7 @@ describe("C1: Azure synchronization reliability", () => {
         let claimed: string | null = null;
         await sql
           .begin(async (tx) => {
-            const rows = await tx`select id from public.claim_sync_job('c1-claim-test', 2)`;
+            const rows = await tx`select id from public.claim_sync_job('c1-claim-test', 3)`;
             claimed = (rows[0]?.id as string | undefined) ?? null;
             throw new Rollback();
           })
@@ -1840,14 +1841,14 @@ describe("C1: Azure synchronization reliability", () => {
       try {
         // The first claim stays uncommitted while the second one runs.
         const first = sql.begin(async (tx) => {
-          const rows = await tx`select id from public.claim_sync_job('c1-race-1', 2)`;
+          const rows = await tx`select id from public.claim_sync_job('c1-race-1', 3)`;
           firstClaimed();
           await gate;
           return rows.map((r) => r.id as string);
         });
         await claimedFirst;
         const second = sql.begin(async (tx) =>
-          (await tx`select id from public.claim_sync_job('c1-race-2', 2)`).map(
+          (await tx`select id from public.claim_sync_job('c1-race-2', 3)`).map(
             (r) => r.id as string,
           ),
         );

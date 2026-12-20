@@ -87,6 +87,19 @@ export const CAPABILITIES = [
   "activity",
   "resource_health",
   "service_health",
+  // C2–C6 (each with its own status, freshness and coverage)
+  "change_history",
+  "locks",
+  "rbac",
+  "cost_forecast",
+  "defender_plans",
+  "policy",
+  "monitor_alerts",
+  "backup_items",
+  "backup_jobs",
+  "patch_assessment",
+  "impacted_resources",
+  "maintenance",
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 /** `partial`: the capability ran but its result is known to be incomplete (B2-W1). */
@@ -114,7 +127,16 @@ export interface CapabilityStatus {
 export type ConnectionStatus = "pending" | "active" | "degraded" | "error" | "disabled";
 export type SyncStatus = "queued" | "running" | "succeeded" | "partial" | "failed" | "cancelled";
 export type SyncKind =
-  "full" | "inventory" | "costs" | "security" | "metrics" | "activity" | "validate";
+  | "full"
+  | "inventory"
+  | "costs"
+  | "security"
+  | "metrics"
+  | "activity"
+  | "validate"
+  | "changes"
+  | "governance"
+  | "monitoring";
 
 export type OrganizationType = "msp" | "consulting" | "internal_it" | "other";
 
@@ -490,6 +512,14 @@ export interface HealthEvent {
   impactedRegion: string | null;
   startedAt: string;
   resolvedAt: string | null;
+  /** Microsoft's identifier (lower-cased ARM id of a Service Health event). */
+  externalId?: string;
+  /** Service Health only, as Microsoft returned them (C5): event type, status, impact end. */
+  eventType?: string | null;
+  providerStatus?: string | null;
+  /** Microsoft's ImpactMitigationTime; for planned maintenance the end of the window. */
+  impactEndAt?: string | null;
+  providerUpdatedAt?: string | null;
 }
 
 export type ChangeType =
@@ -633,7 +663,8 @@ export type NotificationCategory =
   | "sync_failed"
   | "credential_expiring"
   | "infrastructure_change"
-  | "recommendation";
+  | "recommendation"
+  | "monitor_alert";
 /**
  * Categories CloudLedger produces today (the synchronization's `notify`), and so the only ones
  * offered as delivery preferences (F-04, OD-30-7). `cost_anomaly` remains only on earlier
@@ -643,6 +674,7 @@ export const NOTIFICATION_CATEGORIES: NotificationCategory[] = [
   "budget_threshold",
   "security_finding",
   "resource_health",
+  "monitor_alert",
   "sync_failed",
 ];
 
@@ -760,4 +792,113 @@ export type ReportType =
 export interface Page<T> {
   rows: T[];
   total: number;
+}
+
+// ------------------------------------------------------------------------------------------
+// C2–C6: Microsoft records (stored as returned; docs/analysis/azure-api-coverage)
+// ------------------------------------------------------------------------------------------
+
+export const PROVIDER_RECORD_SOURCES = [
+  "resource_change",
+  "lock",
+  "role_assignment",
+  "role_definition",
+  "defender_plan",
+  "policy_assignment",
+  "policy_state",
+  "backup_item",
+  "backup_job",
+  "patch_assessment",
+  "impacted_resource",
+  "maintenance_update",
+] as const;
+export type ProviderRecordSource = (typeof PROVIDER_RECORD_SOURCES)[number];
+
+/**
+ * One Microsoft record of a C2–C6 source. `state` and `data` are Microsoft's values verbatim;
+ * `notReturnedSince` means a later complete read did not return the record, which is never
+ * deletion, resolution, recovery or protection.
+ */
+export interface ProviderRecord {
+  id: string;
+  clientId: string;
+  subscriptionId: string;
+  source: ProviderRecordSource;
+  externalId: string;
+  /** Lower-cased ARM id of the resource concerned, if any (may be absent from inventory). */
+  resourceKey: string | null;
+  title: string | null;
+  state: string | null;
+  providerTime: string | null;
+  data: Record<string, unknown>;
+  firstObservedAt: string;
+  observedAt: string;
+  notReturnedSince: string | null;
+}
+
+/** Which Microsoft records to list: still returned, no longer returned, or both. */
+export type ProviderRecordView = "current" | "not_returned" | "all";
+
+/** Microsoft Cost Management forecast, one day of one subscription (never actual cost). */
+export interface ForecastPoint {
+  clientId: string;
+  subscriptionId: string;
+  usageDate: string;
+  cost: number;
+  currency: string;
+  /** Microsoft's CostStatus as returned ("Forecast" documented); null when not returned. */
+  costStatus: string | null;
+  retrievedAt: string;
+}
+
+export type AlertWorkflowStatus =
+  "open" | "acknowledged" | "in_progress" | "resolved" | "dismissed";
+
+/**
+ * Azure Monitor fired alert. Microsoft's monitor condition and alert state are kept apart
+ * from the customer's workflow status (CloudLedger); neither changes the other.
+ */
+export interface MonitorAlert {
+  id: string;
+  clientId: string;
+  subscriptionId: string;
+  externalId: string;
+  name: string | null;
+  severity: string | null;
+  signalType: string | null;
+  monitorCondition: string | null;
+  alertState: string | null;
+  monitorService: string | null;
+  targetResourceKey: string | null;
+  targetResourceName: string | null;
+  targetResourceType: string | null;
+  targetResourceGroup: string | null;
+  alertRule: string | null;
+  description: string | null;
+  startedAt: string | null;
+  lastModifiedAt: string | null;
+  conditionResolvedAt: string | null;
+  lastModifiedBy: string | null;
+  firstObservedAt: string;
+  observedAt: string;
+  notReturnedSince: string | null;
+  status: AlertWorkflowStatus;
+  assignedTo: string | null;
+  statusChangedAt: string | null;
+}
+
+/** One Azure Activity Log event as stored (C1 collection, C2 presentation). */
+export interface ActivityLogEntry {
+  id: string;
+  clientId: string;
+  subscriptionId: string;
+  resourceId: string | null;
+  resourceExternalId: string | null;
+  operationName: string;
+  status: string | null;
+  caller: string | null;
+  level: string | null;
+  category: string | null;
+  correlationId: string | null;
+  eventTime: string;
 }

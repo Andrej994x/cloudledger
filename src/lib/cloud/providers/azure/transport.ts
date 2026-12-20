@@ -2,8 +2,8 @@
  * Read-only HTTP transport for Azure Resource Manager.
  *
  * Guarantees enforced here (not by convention at call sites):
- * - Only GET requests, plus POST to the two documented *query* endpoints (Azure Resource
- *   Graph and Cost Management), which read data. Anything else throws before a request is
+ * - Only GET requests, plus POST to the documented *query* endpoints (Azure Resource Graph,
+ *   Cost Management Query and the subscription-scope Cost Management Forecast), which read data. Anything else throws before a request is
  *   made, so a coding mistake cannot create, modify or delete customer resources.
  * - Requests (including pagination `nextLink`s returned by Azure) only go to the ARM host, so
  *   the bearer token can never be sent to another origin.
@@ -28,6 +28,8 @@ export const ARM_ORIGIN = "https://management.azure.com";
 const POST_QUERY_ENDPOINTS: readonly RegExp[] = [
   /^\/providers\/microsoft\.resourcegraph\/resources$/i,
   /^\/subscriptions\/[0-9a-f-]{36}\/providers\/microsoft\.costmanagement\/query$/i,
+  // OD-AZ-14: exactly the subscription-scope forecast (a read; Microsoft "Forecast - Usage").
+  /^\/subscriptions\/[0-9a-f-]{36}\/providers\/microsoft\.costmanagement\/forecast$/i,
 ];
 
 export type ArmMethod = "GET" | "POST";

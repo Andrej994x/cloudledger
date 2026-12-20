@@ -136,7 +136,8 @@ describe("MT-F1/MT-F2: cost follow-ups and rejected credentials", () => {
     await c.queue("full", "initial", 2);
     const r = await c.run();
     expect(r?.outcome.capabilityResults.costs?.status).toBe("partial");
-    expect(r?.outcome.followUp?.capabilities).toEqual(["costs"]);
+    // C3: the forecast shares Cost Management's quota and waits with actual cost.
+    expect(r?.outcome.followUp?.capabilities).toEqual(["costs", "cost_forecast"]);
     expect(r?.outcome.followUp?.retryAfterMs).toBeGreaterThanOrEqual(30_000);
     expect(await c.costRows()).toEqual([{ cost: 12.25, currency: "EUR" }]);
     const follow = (await c.jobs()).filter((j) => j.trigger === "retry");
@@ -212,7 +213,7 @@ describe("MT-F1/MT-F2: cost follow-ups and rejected credentials", () => {
     ] as [Error, Error][]) {
       const { r, cap, jobs } = await allFailed(pair);
       expect(r?.outcome.capabilityResults.costs?.status).toBe("failed");
-      expect(r?.outcome.followUp?.capabilities).toEqual(["costs"]);
+      expect(r?.outcome.followUp?.capabilities).toEqual(["costs", "cost_forecast"]);
       expect(r?.outcome.followUp?.retryAfterMs).toBeGreaterThanOrEqual(30_000);
       expect(cap.status).toBe("error");
       expect(jobs.filter((j) => j.trigger === "retry")).toHaveLength(1);
@@ -225,7 +226,7 @@ describe("MT-F1/MT-F2: cost follow-ups and rejected credentials", () => {
       [costDisabled(), throttled(30_000)],
     ] as [Error, Error][]) {
       const { r } = await allFailed(pair);
-      expect(r?.outcome.followUp?.capabilities).toEqual(["costs"]);
+      expect(r?.outcome.followUp?.capabilities).toEqual(["costs", "cost_forecast"]);
     }
   });
 

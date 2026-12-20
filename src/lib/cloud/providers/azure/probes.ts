@@ -157,6 +157,9 @@ export async function probeCapabilities(
 
   const out = Object.fromEntries([...graphResults, costs, activity]) as Partial<ConnectionCheck>;
   out.metrics = metrics;
+  // C2–C6 capabilities are not probed (no extra requests at connect time; Reader sufficiency is
+  // confirmed by the first synchronization, D-09).
+  for (const cap of CAPABILITIES) out[cap] ??= unknown("Checked during the first synchronization.");
   for (const cap of CAPABILITIES) {
     const entry = out[cap]!;
     if (sampled && entry.status !== "unknown") entry.message = `${entry.message}${sampled}`;

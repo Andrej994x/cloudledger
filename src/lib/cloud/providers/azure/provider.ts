@@ -8,7 +8,11 @@ import type {
   HealthSignal,
   InventoryRead,
   MetricQuery,
+  MonitorAlertSignal,
+  ProviderRecordSignal,
   ReadResult,
+  RecordCapability,
+  RecordRead,
   ServiceHealthSignal,
 } from "@/lib/cloud/contract";
 import {
@@ -30,6 +34,48 @@ import {
   parseSecureScoreRow,
   parseServiceHealthRow,
 } from "./signals";
+import {
+  SOURCE_API_VERSIONS,
+  SOURCE_QUERIES,
+  parseAlertRow,
+  parseAll,
+  parseBackupItemRow,
+  parseBackupJobRow,
+  parseChangeRow,
+  parseImpactedResourceRow,
+  parseLockRow,
+  parseMaintenanceUpdateRow,
+  parsePatchAssessmentRow,
+  parsePolicyStateRow,
+  parsePricingRow,
+  parseRoleAssignmentRow,
+  parseRoleDefinitionRow,
+  policyAssignmentRecords,
+} from "./sources";
+
+type Row = Record<string, unknown>;
+
+/** Joins reads: complete only when every part is complete (the first reason is kept). */
+function joinReads(
+  parts: readonly { complete: boolean; reason?: ReadResult<unknown>["reason"] }[],
+) {
+  const incomplete = parts.find((p) => !p.complete);
+  return incomplete
+    ? { complete: false as const, reason: incomplete.reason }
+    : { complete: true as const };
+}
+
+/** Resource Graph record capabilities: query and row parser. */
+const GRAPH_RECORDS: Partial<
+  Record<RecordCapability, [string, (r: Row) => ProviderRecordSignal | null]>
+> = {
+  change_history: [SOURCE_QUERIES.changes, parseChangeRow],
+  backup_items: [SOURCE_QUERIES.backupItems, parseBackupItemRow],
+  backup_jobs: [SOURCE_QUERIES.backupJobs, parseBackupJobRow],
+  patch_assessment: [SOURCE_QUERIES.patchAssessment, parsePatchAssessmentRow],
+  impacted_resources: [SOURCE_QUERIES.impactedResources, parseImpactedResourceRow],
+  maintenance: [SOURCE_QUERIES.maintenance, parseMaintenanceUpdateRow],
+};
 
 /** Rows of a Resource Graph read mapped by `parse`; unparseable rows are skipped. */
 function mapRows<R, T>(read: ReadResult<R>, parse: (row: R) => T | null): ReadResult<T> {
@@ -185,5 +231,105 @@ export class AzureProvider implements CloudProvider {
 
   readActivity(subscriptionId: string, from: string, to: string) {
     return this.reader.activityLog(subscriptionId, from, to);
+  }
+
+  recordReadScope(capability: RecordCapability): "batch" | "subscription" {
+    return capability === "locks" || capability === "rbac" || capability === "defender_plans"
+      ? "subscription"
+      : "batch";
+  }
+
+  async readProviderRecords(
+    capability: RecordCapability,
+    subscriptionIds: readonly string[],
+  ): Promise<RecordRead> {
+    const graph = GRAPH_RECORDS[capability];
+    if (graph) {
+      const read = await this.reader.resourceGraph<Row>(graph[0], subscriptionIds);
+      const parsed = parseAll(read.rows, graph[1]);
+      return { ...joinReads([read]), rows: parsed.rows, skipped: parsed.skipped };
+    }
+    if (capability === "policy") {
+      const assignments = await this.reader.resourceGraph<Row>(
+        SOURCE_QUERIES.policyAssignments,
+        subscriptionIds,
+      );
+      const summary = await this.reader.resourceGraph<Row>(
+        SOURCE_QUERIES.policySummary,
+        subscriptionIds,
+      );
+      const states = await this.reader.resourceGraph<Row>(
+        SOURCE_QUERIES.policyStates,
+        subscriptionIds,
+      );
+      const parsed = parseAll(states.rows, parsePolicyStateRow);
+      return {
+        ...joinReads([assignments, summary, states]),
+        rows: [...policyAssignmentRecords(assignments.rows, summary.rows), ...parsed.rows],
+        skipped: parsed.skipped,
+      };
+    }
+    // ARM lists: one subscription per call (recordReadScope "subscription").
+    if (subscriptionIds.length !== 1)
+      throw new Error(`${capability} is read one subscription at a time`);
+    const sub = subscriptionIds[0]!;
+    const root = `/subscriptions/${sub}`;
+    if (capability === "locks") {
+      const read = await this.reader.armList<Row>(
+        `${root}/providers/Microsoft.Authorization/locks`,
+        SOURCE_API_VERSIONS.locks,
+        "management locks",
+      );
+      const parsed = parseAll(read.rows, (r) => parseLockRow(r, sub));
+      return { ...joinReads([read]), rows: parsed.rows, skipped: parsed.skipped };
+    }
+    if (capability === "defender_plans") {
+      const read = await this.reader.armList<Row>(
+        `${root}/providers/Microsoft.Security/pricings`,
+        SOURCE_API_VERSIONS.pricings,
+        "Defender plans",
+      );
+      const parsed = parseAll(read.rows, (r) => parsePricingRow(r, sub));
+      return { ...joinReads([read]), rows: parsed.rows, skipped: parsed.skipped };
+    }
+    // rbac: role assignments, and the definitions of the roles they reference (built-in and
+    // custom). Principals stay ids and types: no directory (Microsoft Graph) lookup (OD-AZ-03).
+    const assignments = await this.reader.armList<Row>(
+      `${root}/providers/Microsoft.Authorization/roleAssignments`,
+      SOURCE_API_VERSIONS.authorization,
+      "role assignments",
+    );
+    const a = parseAll(assignments.rows, (r) => parseRoleAssignmentRow(r, sub));
+    const referenced = new Set(
+      a.rows.map((r) => (r.data.roleDefinitionName as string | null) ?? "").filter(Boolean),
+    );
+    const definitions = await this.reader.armList<Row>(
+      `${root}/providers/Microsoft.Authorization/roleDefinitions`,
+      SOURCE_API_VERSIONS.authorization,
+      "role definitions",
+    );
+    const d = parseAll(
+      definitions.rows.filter(
+        (r) => typeof r.name === "string" && referenced.has(r.name.toLowerCase()),
+      ),
+      (r) => parseRoleDefinitionRow(r, sub),
+    );
+    return {
+      ...joinReads([assignments, definitions]),
+      rows: [...a.rows, ...d.rows],
+      skipped: a.skipped + d.skipped,
+    };
+  }
+
+  async readMonitorAlerts(
+    subscriptionIds: readonly string[],
+  ): Promise<ReadResult<MonitorAlertSignal> & { skipped: number }> {
+    const read = await this.reader.resourceGraph<Row>(SOURCE_QUERIES.alerts, subscriptionIds);
+    const parsed = parseAll(read.rows, parseAlertRow);
+    return { ...joinReads([read]), rows: parsed.rows, skipped: parsed.skipped };
+  }
+
+  readCostForecast(subscriptionId: string, from: string, to: string) {
+    return this.reader.costForecast(subscriptionId, from, to);
   }
 }

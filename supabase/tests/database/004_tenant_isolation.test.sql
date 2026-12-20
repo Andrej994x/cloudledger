@@ -35,6 +35,6 @@ select ok(
 
 select is(
   (select count(*)::int from pg_trigger where tgname = 'check_assignee'),
-  2, 'F-243: findings and recommendations validate assignees');
+  3, 'F-243: findings, recommendations and Azure Monitor alerts validate assignees');
 
 rollback;
