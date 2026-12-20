@@ -16,6 +16,16 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 
 ## Current state (2026-12-09)
 
+- **C1 closed (2026-12-20):** the owner accepted C1 (Azure integration and synchronization)
+  and PR #54 was merged into `main`. The remaining live-provider limitations are accepted and
+  open: no successful live cost ingestion or financial acceptance; no populated live Defender,
+  Secure Score or Resource Health data; real Azure Identity token refresh not exercised;
+  per-organization queue fairness as an observation. None is live-verified. Credential
+  rotation is an outstanding owner action and is required before the next live Azure
+  connection test. The next phase, Azure API Coverage & Business Value Analysis, needs
+  separate owner approval; C2 has not started. Details:
+  [C1 closure](./remediation/C1-B3.md#c1-closure).
+
 - **V1 product contract (CBD-28, 2026-12-14):** on the C1 branch (draft PR #54), S1–S4 are
   implemented and locally tested: Microsoft Defender for Cloud and Secure Score only (CloudLedger
   checks and posture score retired and archived), Azure Advisor records only with individual,
