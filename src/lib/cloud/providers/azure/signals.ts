@@ -1,16 +1,22 @@
+import { serviceEnd } from "@/lib/domain/health-event";
 import {
   SERVICE_HEALTH_TYPES,
   type AdvisorSignal,
   type AdvisorStatus,
   type AvailabilityState,
+  type DefenderClosedSignal,
   type DefenderSignal,
   type HealthSignal,
   type MetricSpec,
+  type SecureScoreSignal,
   type ServiceHealthSignal,
   type ServiceHealthType,
 } from "@/lib/cloud/contract";
+import type { MetricCollectedType } from "@/lib/domain/health";
+import { checkPositiveDecimal } from "@/lib/domain/decimal";
+import { INEXACT_NUMBER } from "./transport";
 
-export { advisorInactive, serviceHealthOpen, SERVICE_HEALTH_TYPES } from "@/lib/cloud/contract";
+export { serviceHealthOpen, SERVICE_HEALTH_TYPES } from "@/lib/cloud/contract";
 export type {
   AdvisorSignal,
   AdvisorStatus,
@@ -27,7 +33,12 @@ export type {
  * Monitor metric names) to CloudLedger's provider-independent model. Pure functions.
  */
 
-export const METRIC_SPECS: Record<string, readonly MetricSpec[]> = {
+/**
+ * Azure Monitor metrics read per resource type. Typed to cover exactly the domain's collection
+ * scope (`METRIC_COLLECTED_TYPES`, C1-15): a type added on one side and not the other does not
+ * compile.
+ */
+export const METRIC_SPECS: Record<MetricCollectedType, readonly MetricSpec[]> = {
   "microsoft.compute/virtualmachines": [
     { providerName: "Percentage CPU", metric: "cpu_percent", aggregation: "Average" },
     { providerName: "Network In Total", metric: "network_in_bytes", aggregation: "Total" },
@@ -80,6 +91,46 @@ export const METRIC_SPECS: Record<string, readonly MetricSpec[]> = {
     { providerName: "VipAvailability", metric: "availability_percent", aggregation: "Average" },
   ],
 };
+
+/**
+ * Azure SQL Database service tiers of the vCore purchasing model, as `sku.tier` values. Microsoft
+ * ("Compare vCore and DTU-based purchasing models"): the vCore model has the General Purpose,
+ * Business Critical and Hyperscale tiers; the DTU model has Basic, Standard and Premium.
+ */
+const SQL_VCORE_TIERS = new Set(["generalpurpose", "businesscritical", "hyperscale"]);
+
+/** Microsoft documents `dtu_consumption_percent` as "Applies to DTU-based databases". */
+const SQL_DTU_METRIC = "dtu_consumption_percent";
+
+/**
+ * The SKU tier Azure Resource Manager reported for a database (stored with its properties), or
+ * null when it reported none.
+ */
+function sqlTierOf(properties: Record<string, unknown> | null | undefined): string | null {
+  const tier = (o: unknown) =>
+    o && typeof o === "object" ? (o as { tier?: unknown }).tier : undefined;
+  const t = tier(properties?.sku) ?? tier(properties?.currentSku);
+  return typeof t === "string" ? t.toLowerCase() : null;
+}
+
+/**
+ * Azure Monitor metrics to read for one resource. A database Microsoft reports in a vCore tier is
+ * not asked for the DTU metric, which Microsoft documents for DTU-based databases only (Step A:
+ * Azure rejected it for a General Purpose serverless database). Without a reported tier nothing
+ * is assumed: every metric of the type is asked and a rejected name is recorded as before (CB-11).
+ */
+export function metricSpecsFor(
+  providerType: string,
+  properties?: Record<string, unknown> | null,
+): readonly MetricSpec[] {
+  const type = providerType.toLowerCase();
+  const specs = (METRIC_SPECS as Record<string, readonly MetricSpec[] | undefined>)[type] ?? [];
+  if (type !== "microsoft.sql/servers/databases") return specs;
+  const tier = sqlTierOf(properties);
+  return tier !== null && SQL_VCORE_TIERS.has(tier)
+    ? specs.filter((s) => s.providerName !== SQL_DTU_METRIC)
+    : specs;
+}
 
 export function availabilityState(value: unknown): AvailabilityState {
   switch (String(value ?? "").toLowerCase()) {
@@ -146,9 +197,12 @@ export function parseDefenderRow(row: {
       0,
       300,
     ),
-    severity: sev === "high" ? "high" : sev === "low" ? "low" : "medium",
+    // Microsoft's severity only; anything else is "not provided", never a default (OD-C03-02).
+    severity: sev === "high" || sev === "medium" || sev === "low" ? sev : null,
     description:
-      String(meta.description ?? p.displayName ?? "").slice(0, 4000) || "See Defender for Cloud.",
+      typeof meta.description === "string" && meta.description.trim()
+        ? meta.description.slice(0, 4000)
+        : null,
     remediation:
       typeof meta.remediationDescription === "string"
         ? meta.remediationDescription.slice(0, 4000)
@@ -159,6 +213,21 @@ export function parseDefenderRow(row: {
         : `https://${portal.replace(/^\/+/, "")}`
       : null,
   };
+}
+
+/**
+ * Resource Graph `securityresources` assessment reported healthy (F-12): `code` is the
+ * assessment's `properties.status.code` (Microsoft Defender for Cloud Assessments REST API,
+ * AssessmentStatusCode). Any other value, NotApplicable included ("did not happen"), is
+ * ignored: never a resolution.
+ */
+export function parseDefenderClosedRow(row: {
+  id?: unknown;
+  code?: unknown;
+}): DefenderClosedSignal | null {
+  if (typeof row.id !== "string" || typeof row.code !== "string") return null;
+  const code = row.code.toLowerCase();
+  return code === "healthy" ? { externalId: row.id, status: "Healthy" } : null;
 }
 
 /**
@@ -176,32 +245,76 @@ const ADVISOR_STATUSES: readonly AdvisorStatus[] = [
 
 /** Resource Graph `advisorresources` recommendation row. */
 export function parseAdvisorRow(row: { id?: unknown; properties?: unknown }): AdvisorSignal | null {
-  const p = (row.properties ?? {}) as Record<string, unknown>;
-  const short = (p.shortDescription ?? {}) as Record<string, unknown>;
-  const meta = (p.resourceMetadata ?? {}) as Record<string, unknown>;
-  const ext = (p.extendedProperties ?? {}) as Record<string, unknown>;
-  if (typeof row.id !== "string" || typeof short.problem !== "string") return null;
-  const impact = String(p.impact ?? "Medium");
-  const savings = Number(ext.savingsAmount ?? (Number(ext.annualSavingsAmount) / 12 || NaN));
-  const currency =
-    typeof ext.savingsCurrency === "string" ? ext.savingsCurrency.toUpperCase() : null;
-  const hasSavings =
-    Number.isFinite(savings) && savings > 0 && !!currency && /^[A-Z]{3}$/.test(currency);
-  const rawStatus = typeof p.recommendationStatus === "string" ? p.recommendationStatus : "";
+  if (typeof row.id !== "string" || !row.id) return null;
+  const p = asObject(row.properties);
+  const short = asObject(p.shortDescription);
+  const meta = asObject(p.resourceMetadata);
+  const ext = asObject(p.extendedProperties);
+  const rawImpact = text(p.impact);
+  const impact = IMPACTS.find((i) => i.toLowerCase() === rawImpact?.trim().toLowerCase()) ?? null;
+  const rawStatus = text(p.recommendationStatus);
   const status =
-    ADVISOR_STATUSES.find((s) => s.toLowerCase() === rawStatus.trim().toLowerCase()) ?? null;
+    ADVISOR_STATUSES.find((s) => s.toLowerCase() === rawStatus?.trim().toLowerCase()) ?? null;
+  const rawCurrency = text(ext.savingsCurrency);
+  const currency =
+    rawCurrency !== null && /^[A-Z]{3}$/.test(rawCurrency.trim()) ? rawCurrency.trim() : null;
+  const savings: Pick<
+    AdvisorSignal,
+    "savingsAmount" | "annualSavingsAmount" | "savingsReturned" | "savingsUnusable"
+  > = { savingsAmount: null, annualSavingsAmount: null, savingsReturned: [], savingsUnusable: [] };
+  for (const field of ["savingsAmount", "annualSavingsAmount"] as const) {
+    const v = ext[field];
+    if (v === undefined || v === null) continue;
+    const unusable = (source: string, reason: string) =>
+      savings.savingsUnusable.push({ field, source: source.slice(0, 200), reason });
+    if (v === INEXACT_NUMBER) {
+      unusable("", "exact capture not supported by this runtime");
+      continue;
+    }
+    if (typeof v === "number") {
+      // Only the exact-text reader may deliver an Advisor amount (N8).
+      unusable(String(v), "not captured exactly");
+      continue;
+    }
+    if (typeof v !== "string") {
+      unusable(JSON.stringify(v) ?? "", "not a decimal number");
+      continue;
+    }
+    savings.savingsReturned.push({ field, source: v.slice(0, 200), currency: rawCurrency });
+    const check = checkPositiveDecimal(v);
+    if (!check.ok) unusable(v, check.reason);
+    else if (!currency)
+      unusable(
+        v,
+        "Azure Advisor returned a savings amount without a usable currency; not shown as a value",
+      );
+    else savings[field] = check.text;
+  }
+  const stored = savings.savingsAmount !== null || savings.annualSavingsAmount !== null;
   return {
     externalId: row.id,
     status,
-    category: String(p.category ?? "OperationalExcellence"),
-    impact: impact === "High" || impact === "Low" ? impact : "Medium",
-    impactedField: String(p.impactedField ?? ""),
-    resourceId: typeof meta.resourceId === "string" ? meta.resourceId : null,
-    problem: short.problem.slice(0, 300),
-    solution: String(short.solution ?? short.problem).slice(0, 4000),
-    savings: hasSavings ? Math.round(savings * 100) / 100 : null,
-    savingsCurrency: hasSavings ? currency : null,
+    category: text(p.category),
+    impact,
+    impactedField: text(p.impactedField),
+    resourceId: text(meta.resourceId),
+    problem: text(short.problem)?.slice(0, 300) ?? null,
+    solution: text(short.solution)?.slice(0, 4000) ?? null,
+    ...savings,
+    savingsCurrency: stored ? currency : null,
+    raw: { impact: rawImpact, category: text(p.category), recommendationStatus: rawStatus },
   };
+}
+
+const IMPACTS = ["High", "Medium", "Low"] as const;
+
+function asObject(v: unknown): Record<string, unknown> {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+/** A non-empty string value, or null. */
+function text(v: unknown): string | null {
+  return typeof v === "string" && v.trim() !== "" ? v : null;
 }
 
 const isoOrNull = (v: unknown): string | null => {
@@ -236,6 +349,8 @@ export function parseServiceHealthRow(row: Record<string, unknown>): ServiceHeal
         if (typeof name === "string" && name) regions.add(name);
       }
   }
+  const start = isoOrNull(row.impactStart);
+  const startedAt = start?.startsWith("0001-") ? null : start;
   const title = typeof row.title === "string" && row.title.trim() ? row.title.trim() : null;
   return {
     externalId: id.toLowerCase(),
@@ -255,8 +370,60 @@ export function parseServiceHealthRow(row: Record<string, unknown>): ServiceHeal
         : null,
     services: [...services].sort(),
     regions: [...regions].sort(),
-    startedAt: isoOrNull(row.impactStart),
-    mitigatedAt: isoOrNull(row.impactMitigation),
+    startedAt,
+    mitigatedAt: serviceEnd(startedAt, isoOrNull(row.impactMitigation)),
     lastUpdatedAt: isoOrNull(row.lastUpdate),
   };
+}
+
+const finiteOrNull = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) ? v : null;
+const textOrNull = (v: unknown): string | null =>
+  typeof v === "string" && v.trim() ? v.slice(0, 300) : null;
+
+/**
+ * A Secure Score item or control row (Resource Graph `securityresources`, P-19). Values are
+ * taken as Microsoft returned them; an absent or non-numeric value is null. Nothing is computed.
+ */
+export function parseSecureScoreRow(row: {
+  id?: unknown;
+  type?: unknown;
+  name?: unknown;
+  subscriptionId?: unknown;
+  properties?: unknown;
+}): SecureScoreSignal | null {
+  if (typeof row.id !== "string" || typeof row.subscriptionId !== "string") return null;
+  const p = (row.properties ?? {}) as Record<string, unknown>;
+  const score = (p.score ?? {}) as Record<string, unknown>;
+  const type = String(row.type ?? "").toLowerCase();
+  const common = {
+    externalId: row.id,
+    subscriptionId: row.subscriptionId,
+    displayName: textOrNull(p.displayName),
+    current: finiteOrNull(score.current),
+    max: finiteOrNull(score.max),
+    percentage: finiteOrNull(score.percentage),
+    weight: finiteOrNull(p.weight),
+  };
+  if (type === "microsoft.security/securescores") {
+    const name = textOrNull(row.name);
+    return name ? { kind: "score", name, ...common } : null;
+  }
+  if (type === "microsoft.security/securescores/securescorecontrols") {
+    const m =
+      /^(.*\/providers\/microsoft\.security\/securescores\/[^/]+)\/securescorecontrols\/[^/]+$/i.exec(
+        row.id,
+      );
+    if (!m) return null;
+    return {
+      kind: "control",
+      scoreExternalId: m[1],
+      name: textOrNull(row.name),
+      healthy: finiteOrNull(p.healthyResourceCount),
+      unhealthy: finiteOrNull(p.unhealthyResourceCount),
+      notApplicable: finiteOrNull(p.notApplicableResourceCount),
+      ...common,
+    };
+  }
+  return null;
 }

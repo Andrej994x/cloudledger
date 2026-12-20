@@ -1,6 +1,8 @@
 "use client";
 
 import { useRepoQuery } from "@/lib/data/hooks";
+import { useWorkspace } from "@/lib/data/workspace-context";
+import type { CostReadSummary } from "@/lib/domain/cost-read";
 import { startOfMonth, todayISO } from "@/lib/domain/dates";
 import type { CurrencyTotals } from "@/lib/domain/costs";
 import type { Client } from "@/lib/domain/types";
@@ -8,6 +10,7 @@ import {
   ACTIVE_FINDING_STATUSES,
   ACTIVE_RECOMMENDATION_STATUSES,
 } from "@/features/shared/insights";
+import { costReadForScope } from "@/features/shared/cost-read";
 
 export interface ClientStats {
   resources: number;
@@ -18,18 +21,23 @@ export interface ClientStats {
   openRecommendations: number;
   /** Month-to-date spend per currency; empty when no cost data exists. */
   monthToDate: CurrencyTotals;
+  /** Whether the client's costs were completely read (F-01): an empty total is not "no spend". */
+  costRead: CostReadSummary;
 }
 
 /** Per-client rollups for the client list and client detail pages. */
 export function useClientStats(clients: readonly Client[] | undefined) {
   const today = todayISO();
+  const { organization } = useWorkspace();
+  const staleAfterHours = organization.settings.stale_after_hours;
   const ids = (clients ?? []).map((c) => c.id);
   return useRepoQuery(
-    ["clients", "stats", ids.join(","), today],
+    ["clients", "stats", ids.join(","), today, staleAfterHours],
     async (r) => {
-      const [costs, connections, findings, recs, counts] = await Promise.all([
+      const [costs, connections, subscriptions, findings, recs, counts] = await Promise.all([
         r.costSummary({ from: startOfMonth(today), to: today, groupBy: "client" }),
         r.listConnections(),
+        r.listSubscriptions(),
         r.listFindings({ statuses: ACTIVE_FINDING_STATUSES }),
         r.listRecommendations({ statuses: ACTIVE_RECOMMENDATION_STATUSES }),
         Promise.all(
@@ -52,10 +60,17 @@ export function useClientStats(clients: readonly Client[] | undefined) {
           connections: conns.length,
           degradedConnections: conns.filter((c) => c.status !== "active").length,
           openFindings: f.length,
-          criticalFindings: f.filter((x) => x.severity === "critical" || x.severity === "high")
-            .length,
+          criticalFindings: f.filter((x) => x.severity === "high").length,
           openRecommendations: recs.filter((x) => x.clientId === id).length,
           monthToDate: totals,
+          costRead: costReadForScope(
+            connections,
+            subscriptions,
+            null,
+            new Date(),
+            staleAfterHours,
+            id,
+          ),
         });
       }
       return out;

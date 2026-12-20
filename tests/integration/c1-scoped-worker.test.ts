@@ -1,0 +1,562 @@
+import { randomUUID } from "node:crypto";
+import type postgres from "postgres";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { AzureThrottledError } from "@/lib/cloud/providers/azure/transport";
+import { resolveWorkerScope, runScopedMaintenance } from "@/lib/sync/scoped-worker";
+import { processNextJob, processControlledFullSync } from "@/lib/sync/worker";
+import {
+  admin,
+  createOrg,
+  createTestUser,
+  leaseClient,
+  rawDb,
+  storeFixtureCredential,
+  type TestUser,
+} from "./helpers";
+import { ScriptedReader, setSubscription, TENANT, vm } from "./scripted-reader";
+
+/**
+ * The development-only scoped worker (C1 manual acceptance, migrations 20261222000600-800):
+ * with `--scope-connection` the worker claims, recovers and retries for one connection only,
+ * runs none of the global housekeeping, sends no email, and refuses a missing, unknown or
+ * synthetic scope, a connection that is not alone in its client and organization, and an
+ * organization whose data may come from another connection. While a scoped job runs, no
+ * connection can join its organization. Azure is a scripted reader; nothing here contacts a
+ * provider.
+ */
+describe("C1: development-only scoped worker", () => {
+  const db = admin();
+  const sql = rawDb();
+  let ownerA: TestUser;
+  let ownerB: TestUser;
+  let orgA: string;
+  let orgB: string;
+
+  beforeAll(async () => {
+    ownerA = await createTestUser("scoped-a");
+    ownerB = await createTestUser("scoped-b");
+    orgA = await createOrg(ownerA, "Scoped Worker Org A");
+    orgB = await createOrg(ownerB, "Scoped Worker Org B");
+  }, 120_000);
+  afterAll(async () => {
+    // Leaves no active job behind: other suites claim from the global queue.
+    await db
+      .from("sync_jobs")
+      .update({ status: "cancelled" })
+      .in("organization_id", [...orgs])
+      .in("status", ["queued", "running"]);
+    await sql.end();
+  });
+  const orgs = new Set<string>();
+
+  async function connection(
+    orgId: string,
+    opts: { status?: "pending" | "active"; credential?: boolean; synthetic?: boolean } = {},
+  ) {
+    orgs.add(orgId);
+    const client = await db
+      .from("clients")
+      .insert({ organization_id: orgId, name: `Client ${randomUUID().slice(0, 6)}` })
+      .select("id")
+      .single();
+    if (client.error) throw client.error;
+    const conn = await db
+      .from("cloud_connections")
+      .insert({
+        organization_id: orgId,
+        client_id: client.data.id,
+        provider: "azure",
+        display_name: `Scoped ${randomUUID().slice(0, 6)}`,
+        auth_method: opts.synthetic ? "synthetic" : "service_principal",
+        is_synthetic: opts.synthetic ?? false,
+        external_tenant_id: TENANT,
+        application_id: randomUUID(),
+        status: opts.status ?? "active",
+      })
+      .select("id")
+      .single();
+    if (conn.error) throw conn.error;
+    if (opts.credential !== false && !opts.synthetic)
+      await storeFixtureCredential(orgId, conn.data.id);
+    return { orgId, clientId: client.data.id, connectionId: conn.data.id };
+  }
+  type Conn = Awaited<ReturnType<typeof connection>>;
+  /**
+   * A new organization, created directly: the user-facing creation is rate-limited per user,
+   * and this file needs more organizations than that limit allows.
+   */
+  async function newOrg(name: string) {
+    const [row] = await sql<{ id: string }[]>`
+      insert into public.organizations (name) values (${name}) returning id`;
+    return row!.id;
+  }
+  /** A connection alone in a new organization of its own, as scoped mode requires (SW-01). */
+  async function soleConnection(opts: Parameters<typeof connection>[1] = {}) {
+    return connection(await newOrg(`Scoped Sole ${randomUUID().slice(0, 6)}`), opts);
+  }
+
+  async function job(c: Conn, fields: Record<string, unknown> = {}) {
+    const row = await db
+      .from("sync_jobs")
+      .insert({
+        organization_id: c.orgId,
+        client_id: c.clientId,
+        connection_id: c.connectionId,
+        kind: "full",
+        trigger: "manual",
+        status: "queued",
+        priority: 5,
+        run_after: "2000-01-01T00:00:00Z",
+        ...fields,
+      })
+      .select("*")
+      .single();
+    if (row.error) throw row.error;
+    return row.data;
+  }
+  const jobById = async (id: string) =>
+    (await db.from("sync_jobs").select("*").eq("id", id).single()).data!;
+  const finish = (connectionId: string) =>
+    db
+      .from("sync_jobs")
+      .update({ status: "cancelled" })
+      .eq("connection_id", connectionId)
+      .in("status", ["queued", "running"]);
+
+  it("claims only the scoped connection's jobs, even when another job comes first", async () => {
+    const a = await soleConnection();
+    const b = await connection(orgB);
+    // B's job would be claimed first by the global queue: higher priority, older.
+    const other = await job(b, { priority: 0, run_after: "1999-01-01T00:00:00Z" });
+    const own = await job(a, { priority: 9 });
+
+    const first = await db.rpc("claim_sync_job_scoped", {
+      p_worker: "scoped-test",
+      p_connection_id: a.connectionId,
+      p_contract: 2,
+    });
+    expect(first.error).toBeNull();
+    expect(first.data!.map((j) => j.id)).toEqual([own.id]);
+    // One running job per connection; the other connection's job is never a fallback.
+    const second = await db.rpc("claim_sync_job_scoped", {
+      p_worker: "scoped-test",
+      p_connection_id: a.connectionId,
+      p_contract: 2,
+    });
+    expect(second.error).toBeNull();
+    expect(second.data).toEqual([]);
+    expect(await jobById(other.id)).toMatchObject({ status: "queued", attempts: 0 });
+    await finish(a.connectionId);
+    await finish(b.connectionId);
+  });
+
+  it("fails closed without a valid scope and changes nothing", async () => {
+    // Synthetic connections exist only in demo organizations.
+    const demoOrg = await createOrg(ownerA, "Scoped Worker Demo", true);
+    const synthetic = await connection(demoOrg, { synthetic: true });
+    const b = await connection(orgB);
+    const other = await job(b, { priority: 0 });
+    const scopes: [string | null, string][] = [
+      [null, "22004"],
+      [randomUUID(), "P0002"],
+      [synthetic.connectionId, "22023"],
+    ];
+    for (const [scope, code] of scopes) {
+      const p = scope as string;
+      const calls = [
+        db.rpc("claim_sync_job_scoped", {
+          p_worker: "scoped-test",
+          p_connection_id: p,
+          p_contract: 2,
+        }),
+        db.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: p }),
+        db.rpc("schedule_pending_sync_follow_ups_scoped", { p_connection_id: p }),
+        db.rpc("check_worker_scope", { p_connection_id: p }),
+      ];
+      for (const r of await Promise.all(calls)) {
+        expect(r.error?.code).toBe(code);
+        expect(r.data).toBeNull();
+      }
+      await expect(resolveWorkerScope(db, scope ?? randomUUID())).rejects.toThrow(
+        /does not exist|synthetic/,
+      );
+    }
+    expect(await jobById(other.id)).toMatchObject({ status: "queued", attempts: 0 });
+    await finish(b.connectionId);
+  });
+
+  it("refuses a connection that shares its client or organization (CX-C1-SW-01)", async () => {
+    // Two connections in one organization, in different clients ...
+    const first = await connection(orgA);
+    const second = await connection(orgA);
+    // ... and two connections in one client of another organization.
+    const shared = await soleConnection();
+    const sameClient = await db
+      .from("cloud_connections")
+      .insert({
+        organization_id: shared.orgId,
+        client_id: shared.clientId,
+        provider: "azure",
+        display_name: `Scoped ${randomUUID().slice(0, 6)}`,
+        auth_method: "service_principal",
+        external_tenant_id: TENANT,
+        application_id: randomUUID(),
+        status: "active",
+      })
+      .select("id")
+      .single();
+    if (sameClient.error) throw sameClient.error;
+    const queued = await job(first);
+    for (const id of [first.connectionId, second.connectionId, shared.connectionId]) {
+      const calls = [
+        db.rpc("claim_sync_job_scoped", {
+          p_worker: "scoped-test",
+          p_connection_id: id,
+          p_contract: 2,
+        }),
+        db.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: id }),
+        db.rpc("schedule_pending_sync_follow_ups_scoped", { p_connection_id: id }),
+        db.rpc("check_worker_scope", { p_connection_id: id }),
+      ];
+      for (const r of await Promise.all(calls)) {
+        expect(r.error?.code).toBe("55000");
+        expect(r.data).toBeNull();
+      }
+      await expect(resolveWorkerScope(db, id)).rejects.toThrow(
+        /only connection in its client and organization/,
+      );
+    }
+    expect(await jobById(queued.id)).toMatchObject({ status: "queued", attempts: 0 });
+    // A connection alone in its organization is accepted.
+    const alone = await soleConnection();
+    const ok = await db.rpc("claim_sync_job_scoped", {
+      p_worker: "scoped-test",
+      p_connection_id: alone.connectionId,
+      p_contract: 2,
+    });
+    expect(ok.error).toBeNull();
+    await expect(resolveWorkerScope(db, alone.connectionId)).resolves.toMatchObject({
+      connectionId: alone.connectionId,
+    });
+    await finish(first.connectionId);
+  });
+
+  it("is reserved to the worker: client roles cannot call the scoped functions", async () => {
+    const a = await soleConnection();
+    const id = a.connectionId;
+    const calls = [
+      ownerA.client.rpc("claim_sync_job_scoped", {
+        p_worker: "evil",
+        p_connection_id: id,
+        p_contract: 2,
+      }),
+      ownerA.client.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: id }),
+      ownerA.client.rpc("schedule_pending_sync_follow_ups_scoped", { p_connection_id: id }),
+      ownerA.client.rpc("check_worker_scope", { p_connection_id: id }),
+    ];
+    for (const r of await Promise.all(calls)) {
+      expect(r.error?.code).toBe("42501");
+      expect(r.data).toBeNull();
+    }
+  });
+
+  it("recovers only the scoped connection's stale jobs", async () => {
+    const a = await soleConnection();
+    const b = await connection(orgB);
+    const old = new Date(Date.now() - 3_600_000).toISOString();
+    const stale = { status: "running", attempts: 1, locked_at: old, heartbeat_at: old };
+    const own = await job(a, stale);
+    const other = await job(b, stale);
+    const r = await db.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: a.connectionId });
+    expect(r.error).toBeNull();
+    expect(r.data).toBe(1);
+    expect((await jobById(own.id)).status).toBe("queued");
+    expect((await jobById(other.id)).status).toBe("running");
+    await finish(a.connectionId);
+    await finish(b.connectionId);
+  });
+
+  it("revisits only the scoped connection's retry obligations", async () => {
+    const a = await soleConnection();
+    const b = await connection(orgB);
+    const intent = {
+      kind: "full",
+      status: "partial",
+      finished_at: new Date().toISOString(),
+      follow_up_capabilities: ["costs"],
+      follow_up_state: "pending",
+    };
+    const ownParent = await job(a, intent);
+    const otherParent = await job(b, intent);
+    const r = await db.rpc("schedule_pending_sync_follow_ups_scoped", {
+      p_connection_id: a.connectionId,
+    });
+    expect(r.error).toBeNull();
+    expect(r.data).toBe(1);
+    const retries = async (parent: string) =>
+      (await db.from("sync_jobs").select("kind, trigger, status").eq("follow_up_of", parent)).data!;
+    expect(await retries(ownParent.id)).toEqual([
+      { kind: "costs", trigger: "retry", status: "queued" },
+    ]);
+    expect((await jobById(ownParent.id)).follow_up_state).toBe("scheduled");
+    expect(await retries(otherParent.id)).toEqual([]);
+    expect((await jobById(otherParent.id)).follow_up_state).toBe("pending");
+    await finish(a.connectionId);
+    await finish(b.connectionId);
+  });
+
+  it("controlled full accepts only the exact job and preserves due retries and unrelated jobs", async () => {
+    const a = await soleConnection();
+    const b = await soleConnection();
+    const other = await job(b, { priority: 0 });
+    const retry = await job(a, {
+      kind: "costs",
+      trigger: "retry",
+      retry_capabilities: ["costs"],
+      priority: 5,
+    });
+    const target = await job(a, { priority: 2 });
+    setSubscription(randomUUID());
+    const reader = new ScriptedReader();
+    reader.graph = [vm("vm-controlled")];
+    reader.costs = new AzureThrottledError(429, 41000);
+    let runs = 0;
+    const opts = {
+      db,
+      sql,
+      leaseClient,
+      workerId: "controlled-test",
+      scopeConnectionId: a.connectionId,
+      expectedJobId: target.id,
+      readerFactory: async () => {
+        runs++;
+        return reader;
+      },
+    };
+    const verify = async () => {
+      expect(await jobById(retry.id)).toEqual(retry);
+      expect(await jobById(other.id)).toEqual(other);
+    };
+    try {
+      await expect(processControlledFullSync({ ...opts, expectedJobId: other.id })).rejects.toThrow(
+        /not first/,
+      );
+      await sql.begin(async (tx) => {
+        await tx`select id from public.sync_jobs where id=${target.id} for update`;
+        await expect(processControlledFullSync(opts)).rejects.toMatchObject({ code: "55P03" });
+      });
+      expect(runs).toBe(0);
+      await verify();
+      expect(await jobById(target.id)).toEqual(target);
+      const result = await processControlledFullSync(opts);
+      expect(result).toMatchObject({
+        jobId: target.id,
+        recorded: true,
+        outcome: { status: "partial" },
+      });
+      expect(await jobById(target.id)).toMatchObject({
+        status: "partial",
+        attempts: 1,
+        scoped: true,
+        follow_up_state: "pending",
+        follow_up_capabilities: ["costs"],
+      });
+      await expect(processControlledFullSync(opts)).rejects.toThrow(/not first/);
+      await expect(processControlledFullSync({ ...opts, expectedJobId: retry.id })).rejects.toThrow(
+        /untouched manual/,
+      );
+      await verify();
+      expect(runs).toBe(1);
+    } finally {
+      await finish(a.connectionId);
+      await finish(b.connectionId);
+    }
+  });
+  it("controlled failure before collection cannot requeue or claim a different job", async () => {
+    const a = await soleConnection();
+    const retry = await job(a, {
+      kind: "costs",
+      trigger: "retry",
+      priority: 5,
+      retry_capabilities: ["costs"],
+    });
+    const target = await job(a, { priority: 2 });
+    try {
+      const result = await processControlledFullSync({
+        sql,
+        db,
+        leaseClient,
+        scopeConnectionId: a.connectionId,
+        expectedJobId: target.id,
+        workerId: "controlled-failure",
+        readerFactory: async () => {
+          throw new AzureThrottledError(429, 41000);
+        },
+      });
+      expect(result.outcome.status).toBe("failed");
+      expect(await jobById(target.id)).toMatchObject({ status: "failed", attempts: 1 });
+      expect(await jobById(retry.id)).toEqual(retry);
+    } finally {
+      await finish(a.connectionId);
+    }
+  });
+  it("runs and retries the scoped connection end to end, leaving everything else alone", async () => {
+    const a = await soleConnection({ status: "pending" });
+    // B would be synchronized by the global scheduler: eligible, never synchronized.
+    const b = await connection(orgB);
+    // C would be marked failed by the global scheduler: no stored credential.
+    const c = await connection(orgB, { credential: false });
+    const before = async (id: string) =>
+      (
+        await db
+          .from("cloud_connections")
+          .select("status, status_message, last_sync_at, capabilities")
+          .eq("id", id)
+          .single()
+      ).data!;
+    const bBefore = await before(b.connectionId);
+    const cBefore = await before(c.connectionId);
+    const otherJob = await job(b, { priority: 0, run_after: "1999-01-01T00:00:00Z" });
+
+    setSubscription(randomUUID());
+    const reader = new ScriptedReader();
+    reader.graph = [vm("vm-scoped")];
+    reader.costs = new AzureThrottledError(429, 60);
+    const initial = await job(a, { trigger: "initial", priority: 2 });
+    const opts = {
+      db,
+      leaseClient,
+      workerId: "scoped-test",
+      readerFactory: async () => reader,
+      scopeConnectionId: a.connectionId,
+    };
+
+    const run = await processNextJob(opts);
+    expect(run?.jobId).toBe(initial.id);
+    expect(run?.outcome.status).toBe("partial");
+    const retry = (await db.from("sync_jobs").select("*").eq("follow_up_of", initial.id).single())
+      .data!;
+    expect(retry).toMatchObject({ kind: "costs", trigger: "retry", status: "queued" });
+
+    // Scoped maintenance: no scheduled syncs, no failure marking, no retention.
+    await runScopedMaintenance(db, a.connectionId);
+    // Nothing else is due for A, and B's job is never a fallback.
+    expect(await processNextJob(opts)).toBeNull();
+
+    // The retry becomes due and is the next job the scoped worker runs.
+    await db.from("sync_jobs").update({ run_after: "2000-01-01T00:00:00Z" }).eq("id", retry.id);
+    reader.costs = [];
+    const second = await processNextJob(opts);
+    expect(second?.jobId).toBe(retry.id);
+
+    expect(await jobById(otherJob.id)).toMatchObject({ status: "queued", attempts: 0 });
+    expect(await before(b.connectionId)).toEqual(bBefore);
+    expect(await before(c.connectionId)).toEqual(cBefore);
+    const scheduled = await db
+      .from("sync_jobs")
+      .select("id")
+      .in("connection_id", [b.connectionId, c.connectionId])
+      .eq("trigger", "scheduled");
+    expect(scheduled.data).toEqual([]);
+    await finish(a.connectionId);
+    await finish(b.connectionId);
+  }, 60_000);
+
+  /** Inserts a connection into an organization through the direct database connection. */
+  const insertConnection = (q: postgres.Sql | postgres.ReservedSql, c: Conn) =>
+    q`insert into public.cloud_connections ${q({
+      organization_id: c.orgId,
+      client_id: c.clientId,
+      provider: "azure",
+      display_name: `Scoped ${randomUUID().slice(0, 6)}`,
+      auth_method: "service_principal",
+      external_tenant_id: TENANT,
+      application_id: randomUUID(),
+      status: "active",
+    })}`;
+
+  it("keeps the organization closed to new connections while a scoped job runs (CX-C1-SW-R1-01)", async () => {
+    const a = await soleConnection();
+    await job(a);
+    const claimed = await db.rpc("claim_sync_job_scoped", {
+      p_worker: "scoped-test",
+      p_connection_id: a.connectionId,
+      p_contract: 2,
+    });
+    expect(claimed.error).toBeNull();
+    expect(claimed.data).toMatchObject([{ connection_id: a.connectionId, scoped: true }]);
+    await expect(insertConnection(sql, a)).rejects.toMatchObject({ code: "55000" });
+    // Other organizations, and an organization whose running job is not scoped, are open.
+    await connection(orgB);
+    const d = await soleConnection();
+    await job(d, { status: "running", attempts: 1 });
+    await insertConnection(sql, d);
+    // Once the scoped job has ended a connection can join; the scope is then refused.
+    await finish(a.connectionId);
+    await insertConnection(sql, a);
+    const check = await db.rpc("check_worker_scope", { p_connection_id: a.connectionId });
+    expect(check.error?.code).toBe("55000");
+    await finish(d.connectionId);
+  });
+
+  it("serializes a scoped claim and a concurrent new connection (CX-C1-SW-R1-01)", async () => {
+    const first = await sql.reserve();
+    const second = await sql.reserve();
+    try {
+      // Claim first: the insert waits for the claim, then sees the running scoped job.
+      const a = await soleConnection();
+      await job(a);
+      await first`begin`;
+      await first`select id from public.claim_sync_job_scoped('scoped-test', ${a.connectionId}, 2)`;
+      await second`set lock_timeout = '500ms'`;
+      await expect(insertConnection(second, a)).rejects.toMatchObject({ code: "55P03" });
+      await first`commit`;
+      await expect(insertConnection(second, a)).rejects.toMatchObject({ code: "55000" });
+      await finish(a.connectionId);
+
+      // Insert first: the claim waits for the insert, then sees the other connection.
+      const b = await soleConnection();
+      const queued = await job(b);
+      await second`begin`;
+      await insertConnection(second, b);
+      await first`set lock_timeout = '500ms'`;
+      await expect(
+        first`select id from public.claim_sync_job_scoped('scoped-test', ${b.connectionId}, 2)`,
+      ).rejects.toMatchObject({ code: "55P03" });
+      await second`commit`;
+      await expect(
+        first`select id from public.claim_sync_job_scoped('scoped-test', ${b.connectionId}, 2)`,
+      ).rejects.toMatchObject({ code: "55000" });
+      expect(await jobById(queued.id)).toMatchObject({ status: "queued", attempts: 0 });
+      await finish(b.connectionId);
+    } finally {
+      await first`reset lock_timeout`.catch(() => {});
+      await second`reset lock_timeout`.catch(() => {});
+      first.release();
+      second.release();
+    }
+  });
+
+  it("refuses an organization whose data may come from an earlier connection (CX-C1-SW-R1-02)", async () => {
+    const org = await newOrg(`Scoped History ${randomUUID().slice(0, 6)}`);
+    const earlier = await connection(org);
+    await sql`delete from public.cloud_connections where id = ${earlier.connectionId}`;
+    const now = await connection(org);
+    const queued = await job(now);
+    for (const r of await Promise.all([
+      db.rpc("check_worker_scope", { p_connection_id: now.connectionId }),
+      db.rpc("claim_sync_job_scoped", {
+        p_worker: "scoped-test",
+        p_connection_id: now.connectionId,
+        p_contract: 2,
+      }),
+    ])) {
+      expect(r.error?.code).toBe("55000");
+      expect(r.error?.message).toMatch(/cannot be attributed to the scoped connection alone/);
+    }
+    await expect(resolveWorkerScope(db, now.connectionId)).rejects.toThrow(
+      /cannot be attributed to the scoped connection alone/,
+    );
+    expect(await jobById(queued.id)).toMatchObject({ status: "queued", attempts: 0 });
+  });
+});

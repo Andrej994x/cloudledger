@@ -57,14 +57,14 @@ export function ActionCenterPage() {
   const rows = all.filter(
     (i) =>
       (!kinds.length || kinds.includes(i.kind)) &&
-      (!severities.length || severities.includes(i.severity)),
+      (!severities.length || (i.severity !== null && severities.includes(i.severity))),
   );
 
   return (
     <>
       <PageHeader
         title="Action Center"
-        description="Everything that needs attention across security, cost, budgets, health and connections, ranked by severity and recency."
+        description="Current Microsoft records still open in your workflow, budget thresholds crossed, health issues and connection problems, newest first."
       />
       <ScopeNotice
         filter={scope}
@@ -82,7 +82,7 @@ export function ActionCenterPage() {
           onChange={setKinds}
         />
         <MultiFilter
-          label="Severity"
+          label="Microsoft severity or impact"
           options={(Object.keys(SEVERITY_LABEL) as (keyof typeof SEVERITY_LABEL)[]).map((s) => ({
             value: s,
             label: SEVERITY_LABEL[s],
@@ -106,7 +106,7 @@ export function ActionCenterPage() {
           description={
             all.length
               ? undefined
-              : "No open findings, budget risks, failing syncs or expiring credentials."
+              : "No open Microsoft records, crossed budget thresholds, failing syncs or expiring credentials."
           }
         />
       ) : (
@@ -118,9 +118,11 @@ export function ActionCenterPage() {
               <li key={item.id}>
                 <Card className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start">
                   <div className="flex items-center gap-2 sm:w-44 sm:shrink-0 sm:flex-col sm:items-start">
-                    <SeverityBadge
-                      severity={item.severity === "info" ? "informational" : item.severity}
-                    />
+                    {item.severity ? (
+                      <SeverityBadge
+                        severity={item.severity === "info" ? "informational" : item.severity}
+                      />
+                    ) : null}
                     <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
                       <Icon aria-hidden className="size-3.5" />
                       {Kind.label}
@@ -129,10 +131,6 @@ export function ActionCenterPage() {
                   <div className="min-w-0 flex-1">
                     <p className="font-medium">{item.title}</p>
                     <p className="mt-0.5 text-sm text-muted-foreground">{item.why}</p>
-                    <p className="mt-2 text-sm">
-                      <span className="font-medium">Next step: </span>
-                      {item.nextStep}
-                    </p>
                     <p className="mt-1 text-xs text-muted-foreground">
                       {item.clientId && !clientId
                         ? `${clients.get(item.clientId)?.name ?? ""} · `

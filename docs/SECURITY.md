@@ -42,16 +42,14 @@ issue).
   POSTs), `tests/unit/azure-evidence-client.test.ts` (evidence reads are GET-only, at the
   documented paths and API versions, with complete paging).
 
-### Security posture rules
+### Microsoft security data
 
-The 20 CloudLedger checks, their Microsoft sources, evidence, exceptions and severity
-rationale are in [SECURITY_RULES.md](./SECURITY_RULES.md), generated from the rule definitions
-and checked by `tests/unit/domain/security-rule-catalog.test.ts`. Missing or unreadable
-evidence is **unknown**, never pass or fail; a missing value yields a verdict only where
-Microsoft documents what absence means and the resource document is complete. The posture
-score is CloudLedger's own severity-weighted measure — not Microsoft Secure Score — and every
-place that shows it states its method, coverage, unknown and not-applicable counts, unassessed
-connections and evaluation time (F-103).
+CloudLedger does not evaluate security configuration itself (V1 product contract,
+[PRODUCT_CONTRACT.md](./PRODUCT_CONTRACT.md)). It shows Microsoft Defender for Cloud
+assessments and Microsoft Secure Score as Microsoft returns them, attributed and unchanged,
+with the customer's workflow beside them. The former CloudLedger checks and posture score are
+retired; their findings are archived history and are never shown as current or as Microsoft
+findings.
 
 ## 2. Tenant isolation and authorization
 
@@ -187,6 +185,40 @@ sequenceDiagram
   or returned. `src/lib/errors/safe.ts` reduces them to the HTTP status, an allowlisted Azure
   error code, a SQLSTATE/PostgREST code or an exception class name; jobs and connections are
   correlated by id.
+- **Worker console log (C1, CX-C1-R-03):** the sync engine forwards only lines built from fixed
+  words, capability names, statuses, error classes and engine-made times; resource,
+  subscription and tenant names and all message text stay in the tenant's job events (RLS).
+- **CI failure artifact (C1, CX-C1-R-02, CX-C1-R2-02):** `scripts/ci/service-log-digest.mjs`
+  copies nothing from the log, neither text nor values that merely have the right format.
+  Each error, warning or HTTP 5xx event of the CI stack's Auth, database and REST services is
+  rebuilt from values chosen from finite lists approved in the script: level, a standard HTTP
+  status, method, a path made of API words and the migrations' table, view and function names
+  (other segments become `:uuid`, `:n` or `:x`), a known SQLSTATE (else `other`) and a fixed
+  message class (else `other`), plus Docker's own timestamp to the second when it lies within
+  an hour of the digest. Request ids and every other identifier are dropped. The residual
+  information is which approved values occurred, when, and how many lines were kept and
+  dropped. Kept 3 days.
+- **Integration-test isolation (C1-17, CX-C1-R2-05, CX-C1-R3-02):** integration tests run
+  only against a database labelled disposable with the random token the test run holds
+  (`tests/integration/disposable-guard.ts`); the label is written only by
+  `scripts/test-stack.mjs` on its own stack and by CI on its ephemeral stack. The REST API the
+  tests call must serve that same database: a random value the labelled database holds (one
+  row, written through the database connection) must come back through the API
+  (`tests/integration/setup.ts`); ports are checked as well but are not the proof.
+  `scripts/test-stack.mjs` refuses the repository, any folder containing it or inside it
+  (except `.test-stack`), links to them, a non-empty folder it did not create (ownership
+  marker), a stack folder that contains any symbolic link or junction, and the developer
+  stack's project id. Every path it writes, replaces or removes is checked immediately before
+  use (inside the folder, no part of it and nothing below it a link). `run` and `reset`
+  identify the running stack (`supabase status` for that folder, on the offset local ports)
+  before anything is copied into the folder or the database is reset or labelled; `up` starts
+  a stack in a folder it has just checked and identifies it before labelling. These checks
+  prevent mistakes and redirection on a developer machine; they are not a defence against a
+  hostile local user changing the folder while the script runs.
+- **Synchronization state (C1, CX-C1-R2-03):** `connection_sync_states` runs with the caller's
+  rights (row-level security) and is not callable anonymously; `sync_retry_superseded` and the
+  obligation helpers are for the worker only; `finish_seq` is numbered per organization, so it
+  reveals nothing about other tenants' activity.
 - **Session refresh (O-02):** the proxy copies rotated session cookies and Supabase's cache
   headers onto every response it builds itself, including redirects.
 - **Revocation:** _Revoke credential_ deletes the ciphertext and disables the connection;
@@ -346,7 +378,8 @@ Fixes made during the V1.0 work and covered by regression tests:
 - Invitation token hashes were selectable by administrators → column-level grants
   (`20261204000500_invitation_token_privacy.sql`).
 - Integration tests could, in principle, run against a hosted project → the helpers now refuse
-  non-local Supabase URLs.
+  non-local Supabase URLs. They also ran against the developer database by default (C1-17) →
+  they now require a database labelled disposable with the run's token (CX-C1-R2-05).
 - Changing monitored subscriptions was not audited → a database trigger records
   `connection.subscriptions_selected` for every member change
   (`20261204000800_subscription_selection_audit.sql`, `tests/integration/connections.test.ts`).

@@ -3,7 +3,6 @@ import type {
   MetricName,
   RelationshipOrigin,
   RelationshipType,
-  Resource,
   ResourceCategory,
   Tags,
 } from "@/lib/domain/types";
@@ -25,7 +24,13 @@ import type {
 
 /** Why a provider read could not be shown to be complete (F-12, F-150, F-256, F-02). */
 export type IncompleteReason =
-  "page_limit" | "repeated_token" | "result_truncated" | "row_limit" | "malformed" | "inconsistent";
+  | "page_limit"
+  | "repeated_token"
+  | "result_truncated"
+  | "row_limit"
+  | "malformed"
+  | "inconsistent"
+  | "no_subscriptions";
 
 const INCOMPLETE_TEXT: Record<IncompleteReason, string> = {
   page_limit: "the page limit was reached with more results outstanding",
@@ -34,6 +39,7 @@ const INCOMPLETE_TEXT: Record<IncompleteReason, string> = {
   row_limit: "the row limit was reached",
   malformed: "the response did not have the documented shape",
   inconsistent: "the queried breakdowns did not add up to the same total",
+  no_subscriptions: "no subscription was in scope, so nothing was read",
 };
 
 /**
@@ -64,6 +70,18 @@ export type ReadErrorStatus = "available" | "missing_permission" | "unsupported"
  */
 export class ProviderReadError extends Error {
   readonly capabilityStatus: ReadErrorStatus = "error";
+  /**
+   * The failure may go away on its own (throttling, timeout, a provider-side 5xx) after the
+   * adapter's own retries were used up, so a later attempt is worthwhile (CB-12).
+   */
+  readonly transient: boolean = false;
+  /** How long the provider asked to wait before the next attempt, when it said so (CB-12). */
+  readonly retryAfterMs: number | null = null;
+  /**
+   * The provider rejected the request itself as invalid (Azure: HTTP 400), for example one
+   * unsupported name in a combined metric request, so narrower requests may succeed (CB-11).
+   */
+  readonly invalidRequest: boolean = false;
 }
 
 export interface ReadResult<T> {
@@ -118,6 +136,8 @@ export interface ActivityEvent {
   caller: string | null;
   level: string | null;
   category: string | null;
+  /** Shared by the events of one operation (Activity Log schema); null when absent. */
+  correlationId: string | null;
   resourceId: string | null;
   eventTimestamp: string;
 }
@@ -128,13 +148,36 @@ export interface MetricSeriesPoint {
 }
 
 /**
- * One requested metric. `errorCode` is Azure's per-metric error (Azure can answer HTTP 200
- * with an error for a single metric, F-186); `"NotReturned"` when the metric was missing from
- * the response. Empty `points` with no error means Azure has no data for the window.
+ * Why one requested metric has no usable series. A fixed set of codes the adapter assigns
+ * itself: provider response text, including Azure's own per-metric `errorCode`, never reaches
+ * diagnostics, messages or logs (F-240, CX-C1-01).
+ *
+ * - `ProviderError`: Azure answered HTTP 200 with an error for this metric (F-186).
+ * - `NotReturned`: the metric was missing from the response.
+ * - `InvalidRequest`: Azure rejected the request for this metric as not valid (HTTP 400).
+ * - `IntervalAdjusted`: Azure answered in a different time grain than requested.
+ */
+export const METRIC_ERROR_CODES = [
+  "ProviderError",
+  "NotReturned",
+  "InvalidRequest",
+  "IntervalAdjusted",
+] as const;
+export type MetricErrorCode = (typeof METRIC_ERROR_CODES)[number];
+
+/** Maps any value to a known metric error code; anything unknown is `ProviderError`. */
+export function safeMetricErrorCode(code: unknown): MetricErrorCode {
+  return (METRIC_ERROR_CODES as readonly unknown[]).includes(code)
+    ? (code as MetricErrorCode)
+    : "ProviderError";
+}
+
+/**
+ * One requested metric. Empty `points` with no error means Azure has no data for the window.
  */
 export interface MetricSeries {
   points: MetricSeriesPoint[];
-  errorCode: string | null;
+  errorCode: MetricErrorCode | null;
 }
 
 // ------------------------------------------------------------------------------------------
@@ -165,37 +208,98 @@ export interface DefenderSignal {
   externalId: string;
   resourceId: string | null;
   title: string;
-  severity: "high" | "medium" | "low";
-  description: string;
+  /** Microsoft's severity; null when absent or not one of High, Medium, Low (never defaulted). */
+  severity: "high" | "medium" | "low" | null;
+  description: string | null;
   remediation: string | null;
   portalUrl: string | null;
 }
 
-export type AdvisorStatus = "New" | "InProgress" | "Completed" | "Postponed" | "Dismissed";
+/**
+ * One Secure Score item or one of its controls, as Microsoft returned it (P-19). Values that are
+ * absent or not numeric are null; nothing is computed.
+ */
+export type SecureScoreSignal =
+  | {
+      kind: "score";
+      externalId: string;
+      subscriptionId: string;
+      name: string;
+      displayName: string | null;
+      current: number | null;
+      max: number | null;
+      percentage: number | null;
+      weight: number | null;
+    }
+  | {
+      kind: "control";
+      externalId: string;
+      subscriptionId: string;
+      /** Id of the score item the control belongs to (the id prefix before /secureScoreControls/). */
+      scoreExternalId: string;
+      name: string | null;
+      displayName: string | null;
+      current: number | null;
+      max: number | null;
+      percentage: number | null;
+      weight: number | null;
+      healthy: number | null;
+      unhealthy: number | null;
+      notApplicable: number | null;
+    };
 
 /**
- * Whether an Advisor state means "not currently actionable" (F-185). Security
- * recommendations are exempt: Microsoft supports only the Active state for that category and
- * notes their Completed state "may not reflect the current status".
+ * A provider security assessment the provider reports as healthy (Azure: Defender for Cloud
+ * assessment status code Healthy). Affirmative evidence for resolving a finding; absence never
+ * is, and neither is NotApplicable, which Microsoft documents as an assessment that did not
+ * happen (F-12, CBD-22).
  */
-export function advisorInactive(a: Pick<AdvisorSignal, "status" | "category">): boolean {
-  return (
-    (a.status === "Completed" || a.status === "Postponed" || a.status === "Dismissed") &&
-    a.category.toLowerCase() !== "security"
-  );
+export interface DefenderClosedSignal {
+  externalId: string;
+  status: "Healthy";
 }
 
+export type AdvisorStatus = "New" | "InProgress" | "Completed" | "Postponed" | "Dismissed";
+
+/** A savings field Advisor returned, as returned (P-08). */
+export interface AdvisorSavingsReturned {
+  field: "savingsAmount" | "annualSavingsAmount";
+  /** The exact text Microsoft returned (a number's source text, or the string). */
+  source: string;
+  /** `savingsCurrency` as returned, or null. */
+  currency: string | null;
+}
+
+/** A savings value not stored, with the reason; its text is kept as evidence (N7, N8). */
+export interface AdvisorSavingsUnusable {
+  field: "savingsAmount" | "annualSavingsAmount";
+  source: string;
+  reason: string;
+}
+
+/**
+ * One Azure Advisor recommendation as returned. Nothing is defaulted: a value Microsoft did not
+ * return, or returned in an undocumented form, is null (V1 product contract).
+ */
 export interface AdvisorSignal {
   externalId: string;
   status: AdvisorStatus | null;
-  category: string;
-  impact: "High" | "Medium" | "Low";
-  impactedField: string;
+  /** Category as returned. */
+  category: string | null;
+  impact: "High" | "Medium" | "Low" | null;
+  impactedField: string | null;
   resourceId: string | null;
-  problem: string;
-  solution: string;
-  savings: number | null;
+  problem: string | null;
+  solution: string | null;
+  /** Exact positive decimal texts with a usable currency (CBD-28a). */
+  savingsAmount: string | null;
+  annualSavingsAmount: string | null;
+  /** The currency of the stored amounts; null when none is stored. */
   savingsCurrency: string | null;
+  savingsReturned: AdvisorSavingsReturned[];
+  savingsUnusable: AdvisorSavingsUnusable[];
+  /** Raw values kept as evidence. */
+  raw: { impact: string | null; category: string | null; recommendationStatus: string | null };
 }
 
 /** Azure Service Health event kinds CloudLedger records (F-14). */
@@ -236,14 +340,6 @@ export function serviceHealthOpen(s: ServiceHealthSignal, now: Date): boolean {
   if (s.eventType === "ServiceIssue") return true;
   if (s.mitigatedAt) return Date.parse(s.mitigatedAt) > now.getTime();
   return true;
-}
-
-export interface EvidenceOutcome {
-  resources: Resource[];
-  /** Reads attempted (ARM requests and the one Resource Graph query). */
-  reads: number;
-  /** One line per evidence kind that could not be collected everywhere. */
-  notes: string[];
 }
 
 // ------------------------------------------------------------------------------------------
@@ -317,18 +413,24 @@ export interface CloudProvider {
   readServiceHealth(subscriptionIds: readonly string[]): Promise<ReadResult<ServiceHealthSignal>>;
   /** Provider security assessments (Azure: Microsoft Defender for Cloud). */
   readSecurityAssessments(subscriptionIds: readonly string[]): Promise<ReadResult<DefenderSignal>>;
+  /** Provider security assessments reported as healthy (F-12). */
+  readClosedSecurityAssessments(
+    subscriptionIds: readonly string[],
+  ): Promise<ReadResult<DefenderClosedSignal>>;
   /** Provider operational recommendations (Azure: Advisor). */
   readRecommendations(subscriptionIds: readonly string[]): Promise<ReadResult<AdvisorSignal>>;
-  /** Configuration evidence the security rules need beyond the inventory (F-15). */
-  collectSecurityEvidence(
-    resources: readonly Resource[],
-    subscriptionIds: readonly string[],
-    opts?: { check?: () => void; max?: number },
-  ): Promise<EvidenceOutcome>;
+  /** Microsoft Secure Score items and their controls (Azure: Defender for Cloud, P-19). */
+  readSecureScores(subscriptionIds: readonly string[]): Promise<ReadResult<SecureScoreSignal>>;
   /** Daily actual cost of one subscription; complete or throwing (F-02). */
   readDailyCosts(subscriptionId: string, from: string, to: string): Promise<CostQueryRow[]>;
-  /** Metrics collected for a provider resource type (empty when none). */
-  metricSpecs(providerType: string): readonly MetricSpec[];
+  /**
+   * Metrics collected for a resource (empty when none). The resource's stored provider
+   * properties may narrow them to what the provider documents for that resource.
+   */
+  metricSpecs(
+    providerType: string,
+    properties?: Record<string, unknown> | null,
+  ): readonly MetricSpec[];
   readMetrics(
     resourceExternalId: string,
     providerMetricNames: readonly string[],

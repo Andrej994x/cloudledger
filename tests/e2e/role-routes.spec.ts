@@ -18,7 +18,7 @@ const ROUTES: [string, string][] = [
   ["/app", "Dashboard"],
   ["/app/inventory", "Inventory"],
   ["/app/costs", "Costs"],
-  ["/app/security", "Security posture"],
+  ["/app/security", "Microsoft security"],
   ["/app/recommendations", "Recommendations"],
   ["/app/governance", "Governance"],
   ["/app/connections", "Cloud connections"],

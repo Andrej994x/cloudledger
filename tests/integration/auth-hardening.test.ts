@@ -74,48 +74,53 @@ function asToken(accessToken: string): Db {
   });
 }
 
-describe("CAPTCHA is enforced by Supabase Auth on the server", () => {
-  const email = () => `captcha-${randomUUID().slice(0, 8)}@cloudledger.test`;
+// The network-isolated fixture runs Auth without CAPTCHA (it cannot reach Cloudflare there;
+// docs/ISOLATED_TESTING.md). These checks run on the normal disposable stack and in CI.
+describe.skipIf(process.env.CLOUDLEDGER_ISOLATED === "1")(
+  "CAPTCHA is enforced by Supabase Auth on the server",
+  () => {
+    const email = () => `captcha-${randomUUID().slice(0, 8)}@cloudledger.test`;
 
-  it.each([
-    ["sign-up", "/signup", () => ({ email: email(), password: TEST_PASSWORD })],
-    [
-      "password sign-in",
-      "/token?grant_type=password",
-      () => ({ email: email(), password: TEST_PASSWORD }),
-    ],
-    ["password reset", "/recover", () => ({ email: email() })],
-    ["verification resend", "/resend", () => ({ type: "signup", email: email() })],
-    ["email one-time code / magic link", "/otp", () => ({ email: email() })],
-  ])("refuses %s without a token (direct API call)", async (_name, path, body) => {
-    const res = await authApi(path, body());
-    expect(res.status).toBe(400);
-    expect(JSON.parse(res.body)).toMatchObject({ error_code: "captcha_failed" });
-  });
-
-  it("accepts the same requests with a token Cloudflare verified", async () => {
-    // Local and CI stacks use Cloudflare's always-pass test secret.
-    expect((await authApi("/recover", withToken({ email: email() }))).status).toBe(200);
-    const user = await createTestUser("captcha-ok", { mfa: false });
-    expect((await passwordGrant(user.email, TEST_PASSWORD)).status).toBe(200);
-  });
-
-  it("never asks for a token to refresh a session or exchange a PKCE code", async () => {
-    const user = await createTestUser("captcha-refresh", { mfa: false });
-    const { data } = await user.client.auth.getSession();
-    const res = await authApi("/token?grant_type=refresh_token", {
-      refresh_token: data.session!.refresh_token,
+    it.each([
+      ["sign-up", "/signup", () => ({ email: email(), password: TEST_PASSWORD })],
+      [
+        "password sign-in",
+        "/token?grant_type=password",
+        () => ({ email: email(), password: TEST_PASSWORD }),
+      ],
+      ["password reset", "/recover", () => ({ email: email() })],
+      ["verification resend", "/resend", () => ({ type: "signup", email: email() })],
+      ["email one-time code / magic link", "/otp", () => ({ email: email() })],
+    ])("refuses %s without a token (direct API call)", async (_name, path, body) => {
+      const res = await authApi(path, body());
+      expect(res.status).toBe(400);
+      expect(JSON.parse(res.body)).toMatchObject({ error_code: "captcha_failed" });
     });
-    expect(res.status).toBe(200);
-  });
 
-  it("does not protect calls that need a signed-in session anyway", async () => {
-    const user = await createTestUser("captcha-session", { mfa: false });
-    // Changing the display name goes to /user with the session; no CAPTCHA involved.
-    const { error } = await user.client.auth.updateUser({ data: { full_name: "Renamed" } });
-    expect(error).toBeNull();
-  });
-});
+    it("accepts the same requests with a token Cloudflare verified", async () => {
+      // Local and CI stacks use Cloudflare's always-pass test secret.
+      expect((await authApi("/recover", withToken({ email: email() }))).status).toBe(200);
+      const user = await createTestUser("captcha-ok", { mfa: false });
+      expect((await passwordGrant(user.email, TEST_PASSWORD)).status).toBe(200);
+    });
+
+    it("never asks for a token to refresh a session or exchange a PKCE code", async () => {
+      const user = await createTestUser("captcha-refresh", { mfa: false });
+      const { data } = await user.client.auth.getSession();
+      const res = await authApi("/token?grant_type=refresh_token", {
+        refresh_token: data.session!.refresh_token,
+      });
+      expect(res.status).toBe(200);
+    });
+
+    it("does not protect calls that need a signed-in session anyway", async () => {
+      const user = await createTestUser("captcha-session", { mfa: false });
+      // Changing the display name goes to /user with the session; no CAPTCHA involved.
+      const { error } = await user.client.auth.updateUser({ data: { full_name: "Renamed" } });
+      expect(error).toBeNull();
+    });
+  },
+);
 
 describe("per-account password throttling (Password Verification Attempt hook)", () => {
   it("pauses password sign-in after ten wrong passwords, then lifts the pause", async () => {

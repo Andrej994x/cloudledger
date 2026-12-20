@@ -545,7 +545,7 @@ describe("invitations", () => {
 
 describe("worker and system functions", () => {
   it("are not callable by authenticated users", async () => {
-    const claim = await ownerA.client.rpc("claim_sync_job", { p_worker: "evil" });
+    const claim = await ownerA.client.rpc("claim_sync_job", { p_worker: "evil", p_contract: 2 });
     const notify = await ownerA.client.rpc("create_notification", {
       p_org: orgA,
       p_client: a1.clientId,

@@ -83,24 +83,21 @@ describe("B3-W1: complete reads beyond the 1,000-row Data API cap", () => {
   it("lists every recommendation and finding (F-531)", async () => {
     await sql`
       insert into public.recommendations (organization_id, client_id, rule_id, category, priority,
-        title, explanation, recommended_action, dedupe_key, estimated_monthly_savings, savings_currency)
-      select ${orgId}, ${estate.clientId}, 'cost.bulk', 'cost', 'low', 'Rec ' || g, 'x', 'y',
-        'bulk:' || g, 1, 'EUR'
+        title, explanation, recommended_action, dedupe_key, sources, provider_identity,
+        advisor_savings_amount, savings_currency)
+      select ${orgId}, ${estate.clientId}, 'advisor.cost', 'cost', 'low', 'Rec ' || g, 'x', 'y',
+        'bulk:' || g, '{advisor}', 'bulk:' || g, 1, 'EUR'
         from generate_series(1, 1500) g`;
     await sql`
       insert into public.security_findings (organization_id, client_id, rule_id, source,
         dedupe_key, title, severity, description)
-      select ${orgId}, ${estate.clientId}, 'bulk.rule', 'cloudledger', 'bulk:' || g,
+      select ${orgId}, ${estate.clientId}, 'bulk.rule', 'defender', 'bulk:' || g,
         'Finding ' || g, 'low', 'x'
         from generate_series(1, 1200) g`;
     const recs = await repo.listRecommendations({ clientId: estate.clientId, statuses: ["open"] });
     expect(recs).toHaveLength(1501); // 1,500 + the seeded estate's recommendation
     expect(new Set(recs.map((r) => r.id)).size).toBe(1501);
-    expect(
-      recs
-        .filter((r) => r.ruleId === "cost.bulk")
-        .reduce((a, r) => a + (r.estimatedMonthlySavings ?? 0), 0),
-    ).toBe(1500);
+    expect(recs.filter((r) => r.advisorSavingsAmount === "1")).toHaveLength(1500);
     const findings = await repo.listFindings({ clientId: estate.clientId });
     expect(findings).toHaveLength(1201);
   });

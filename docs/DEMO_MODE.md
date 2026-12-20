@@ -19,10 +19,13 @@ with three clients — Northstar Technologies, Meridian Commerce and Horizon Dig
 - 5–6 subscriptions and roughly 120 Azure resources across networking, compute, app hosting,
   data, containers, identity and monitoring, with typed relationships for the map;
 - projects and environments (production, staging, development, …) assigned by tags and rules;
-- 60+ days of daily costs in each client's own currency (EUR and USD), with a spike for
-  anomaly detection and budgets at different utilizations;
-- security findings from CloudLedger's rules, health states, metrics, changes with diffs,
-  recommendations with estimated savings, governance results, notifications and audit events.
+- 60+ days of daily costs in each client's own currency (EUR and USD), including a temporary
+  database scale-up, and budgets at different utilizations;
+- fixed synthetic Microsoft records marked `synthetic`: Defender for Cloud findings, Secure
+  Score per subscription and Azure Advisor recommendations (states New, InProgress, Postponed,
+  Completed; individual savings estimates including an annual-only one; an impact not
+  provided), one archived earlier CloudLedger recommendation, health states, metrics,
+  changes with diffs, governance results, notifications and audit events. No savings total.
 
 The generator uses a seeded PRNG (FNV-1a hash + mulberry32) anchored to the current hour, so the
 estate is identical for every visitor at a given time while dates stay recent. Entity IDs are

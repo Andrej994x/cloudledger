@@ -1,7 +1,7 @@
 "use client";
 
 import type { ColumnDef } from "@tanstack/react-table";
-import { AlertTriangle, TrendingDown, TrendingUp } from "lucide-react";
+import { TrendingDown, TrendingUp } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { TimeSeriesChart } from "@/components/shared/charts";
@@ -9,7 +9,7 @@ import { DataTable } from "@/components/shared/data-table";
 import { ExportCsvButton, FilterBar } from "@/components/shared/filters";
 import { CurrencyAmounts } from "@/components/shared/money";
 import { PageHeader } from "@/components/shared/page-header";
-import { DataUnavailable, ErrorState, LoadingBlock } from "@/components/shared/states";
+import { DataUnavailable, ErrorState } from "@/components/shared/states";
 import { StatTile } from "@/components/shared/stat-tile";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
@@ -31,15 +31,7 @@ import {
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useHref } from "@/lib/data/workspace-context";
-import {
-  denseDailySeries,
-  detectAnomalies,
-  share,
-  totalsByCurrency,
-  type Anomaly,
-  costCoverage,
-  unknownDays,
-} from "@/lib/domain/costs";
+import { denseDailySeries, share, totalsByCurrency, unknownDays } from "@/lib/domain/costs";
 import {
   addDays,
   rangeFromPreset,
@@ -57,6 +49,8 @@ import { CATEGORY_LABELS } from "@/lib/domain/resource-types";
 import type { CostGroupBy, CostRow, ResourceCategory } from "@/lib/domain/types";
 import { useCostCoverage, useCostOverview } from "@/features/shared/insights";
 import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
+import { CostEmpty, useCostRead } from "@/features/shared/cost-read";
+import { costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
 
 const GROUPS: { value: CostGroupBy; label: string; clientOnly?: boolean }[] = [
   { value: "service", label: "Service" },
@@ -100,6 +94,8 @@ export function CostsPage() {
     r.costSummary({ ...range, groupBy: "day", ...filters }),
   );
   const coverage = useCostCoverage(clientId, filters.subscriptionId).data ?? null;
+  // F-01: the cost read state of the selected scope decides what an empty result means.
+  const costRead = useCostRead(clientId, filters.subscriptionId);
   const previous = useRepoQuery(["costs", "previous", range, filters], (r) => {
     const days = Math.round((Date.parse(range.to) - Date.parse(range.from)) / 86_400_000) + 1;
     return r.costSummary({
@@ -211,11 +207,13 @@ export function CostsPage() {
           <ExportCsvButton<CostRow>
             name={`costs-by-${groupBy}`}
             disabled={!breakdown.data?.length}
-            load={() =>
-              (breakdown.data ?? [])
+            load={() => ({
+              rows: (breakdown.data ?? [])
                 .slice()
-                .sort((a, b) => a.currency.localeCompare(b.currency) || b.amount - a.amount)
-            }
+                .sort((a, b) => a.currency.localeCompare(b.currency) || b.amount - a.amount),
+              // F-01: amounts of an incompletely read scope are exported as partial.
+              partial: costRead ? costReadNote(costRead) : null,
+            })}
             columns={[
               { header: "Group", value: (r) => label(r) },
               { header: "Key", value: (r) => r.key },
@@ -282,14 +280,16 @@ export function CostsPage() {
           </Segmented>
         )}
       </FilterBar>
-      <CostCoverageNotice clientId={clientId} />
+      <CostCoverageNotice clientId={clientId} subscriptionId={filters.subscriptionId} />
 
       <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile
           label={RANGE_PRESET_LABELS[preset]}
           value={
-            daily.isLoading ? (
+            daily.isLoading || !costRead ? (
               <Skeleton className="h-7 w-28" />
+            ) : Object.keys(totals).length === 0 ? (
+              <CostEmpty read={costRead} compact />
             ) : (
               <CurrencyAmounts totals={totals} compact />
             )
@@ -312,7 +312,13 @@ export function CostsPage() {
         <StatTile
           label="Month to date"
           value={
-            primary ? formatCurrency(primary.monthToDate, primary.currency, { compact: true }) : "—"
+            primary ? (
+              formatCurrency(primary.monthToDate, primary.currency, { compact: true })
+            ) : costRead ? (
+              <CostEmpty read={costRead} compact />
+            ) : (
+              "—"
+            )
           }
           hint={
             primary?.dataThrough
@@ -321,24 +327,16 @@ export function CostsPage() {
           }
         />
         <StatTile
-          label="Forecast month-end"
-          value={
-            primary?.forecast
-              ? formatCurrency(primary.forecast.forecast, primary.currency, { compact: true })
-              : "Not enough data"
-          }
-          hint={
-            primary?.forecast
-              ? `Run rate ${formatCurrency(primary.forecast.dailyRunRate, primary.currency)}/day (7-day average)${primary.forecast.unknownDays ? `; ${primary.forecast.unknownDays} day(s) not reported yet are projected at it` : ""}`
-              : undefined
-          }
-        />
-        <StatTile
           label="Last month"
           value={
-            primary?.mom
-              ? formatCurrency(primary.mom.previousFullMonth, primary.currency, { compact: true })
-              : "—"
+            primary?.mom ? (
+              formatCurrency(primary.mom.previousFullMonth, primary.currency, { compact: true })
+            ) : costRead && !primary ? (
+              // F-01: no amount without a complete read is never a dash that reads as zero.
+              <CostEmpty read={costRead} compact />
+            ) : (
+              "—"
+            )
           }
           hint={
             primary?.mom?.change != null
@@ -348,8 +346,8 @@ export function CostsPage() {
         />
       </div>
 
-      <div className="grid gap-5 xl:grid-cols-3">
-        <Card className="xl:col-span-2">
+      <div className="grid gap-5">
+        <Card>
           <CardHeader>
             <div>
               <CardTitle>Daily cost</CardTitle>
@@ -365,7 +363,12 @@ export function CostsPage() {
             ) : daily.isLoading ? (
               <Skeleton className="h-[280px]" />
             ) : !cur ? (
-              <DataUnavailable title="No cost data for this period and scope" />
+              <DataUnavailable
+                title={
+                  costRead ? costEmptyLabel(costRead) : "No cost data for this period and scope"
+                }
+                reason={costRead ? costEmptyText(costRead) : undefined}
+              />
             ) : (
               <TimeSeriesChart
                 kind={series.length > 45 ? "area" : "bar"}
@@ -381,7 +384,6 @@ export function CostsPage() {
             )}
           </CardContent>
         </Card>
-        <AnomaliesCard clientId={clientId} currency={cur ?? null} />
       </div>
 
       <div className="mt-5">
@@ -415,7 +417,7 @@ export function CostsPage() {
             isLoading={breakdown.isLoading}
             getRowId={(r) => `${r.key}|${r.currency}`}
             rowHref={rowHref}
-            empty="No costs for this period and scope."
+            empty={costRead ? `${costEmptyText(costRead)}.` : "No costs for this period and scope."}
             pageSize={20}
           />
         )}
@@ -451,99 +453,5 @@ function ScopeSelect({
         ))}
       </SelectContent>
     </Select>
-  );
-}
-
-/** Spikes in total daily spend and in the 8 most expensive resources (last 30 days). */
-function AnomaliesCard({
-  clientId,
-  currency,
-}: {
-  clientId: string | null;
-  currency: string | null;
-}) {
-  const href = useHref();
-  const to = new Date().toISOString().slice(0, 10);
-  const from = addDays(to, -44);
-  const q = useRepoQuery(["costs", "anomalies", clientId, from], async (r) => {
-    const [daily, top, subscriptions] = await Promise.all([
-      r.costSummary({ from, to, groupBy: "day", clientId }),
-      r.costSummary({ from: addDays(to, -29), to, groupBy: "resource", clientId }),
-      r.listSubscriptions(clientId),
-    ]);
-    const coverage = costCoverage(subscriptions);
-    const found: (Anomaly & { resourceId?: string })[] = [];
-    for (const c of new Set(daily.map((d) => d.currency))) {
-      found.push(
-        ...detectAnomalies(denseDailySeries(daily, c, from, to, coverage), {
-          key: "total",
-          label: "Total spend",
-          currency: c,
-          minAbsolute: 25,
-        }),
-      );
-    }
-    const candidates = top
-      .filter((t) => !t.key.startsWith("("))
-      .sort((a, b) => b.amount - a.amount)
-      .slice(0, 8);
-    const perResource = await Promise.all(
-      candidates.map(async (t) => {
-        const rows = await r.resourceDailyCosts(t.key, from, to);
-        return detectAnomalies(denseDailySeries(rows, t.currency, from, to, coverage), {
-          key: t.key,
-          label: t.label,
-          currency: t.currency,
-        }).map((a) => ({ ...a, resourceId: t.key }));
-      }),
-    );
-    found.push(...perResource.flat());
-    return found.sort((a, b) => b.date.localeCompare(a.date) || b.deviation - a.deviation);
-  });
-  const list = (q.data ?? []).filter((a) => !currency || a.currency === currency).slice(0, 6);
-  return (
-    <Card>
-      <CardHeader>
-        <div>
-          <CardTitle>Anomalies</CardTitle>
-          <CardDescription>Unusual daily spikes, last 30 days</CardDescription>
-        </div>
-      </CardHeader>
-      <CardContent>
-        {q.error ? (
-          <ErrorState error={q.error} onRetry={() => void q.refetch()} />
-        ) : q.isLoading ? (
-          <LoadingBlock rows={4} />
-        ) : list.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No unusual spikes detected.</p>
-        ) : (
-          <ul className="space-y-3">
-            {list.map((a) => (
-              <li key={`${a.key}-${a.date}`} className="flex items-start gap-2.5 text-sm">
-                <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
-                <div className="min-w-0">
-                  <p className="truncate font-medium">
-                    {a.resourceId ? (
-                      <Link href={href(`/inventory/${a.resourceId}`)} className="hover:underline">
-                        {a.label ?? "Resource"}
-                      </Link>
-                    ) : (
-                      a.label
-                    )}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {formatShortDate(a.date)}: {formatCurrency(a.actual, a.currency)} vs. typical{" "}
-                    {formatCurrency(a.expected, a.currency)} ({formatSignedPercent(a.deviation, 0)})
-                  </p>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-        <p className="mt-4 text-xs text-muted-foreground">
-          Detected when a day exceeds the trailing 14-day median by a robust margin.
-        </p>
-      </CardContent>
-    </Card>
   );
 }

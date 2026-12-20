@@ -1,7 +1,9 @@
 import type {
   AdvisorSignal,
   CloudProvider,
+  DefenderClosedSignal,
   DefenderSignal,
+  SecureScoreSignal,
   DiscoveredSubscription,
   HealthSignal,
   InventoryRead,
@@ -17,14 +19,15 @@ import {
   type NormalizedResource,
   type RelationshipRef,
 } from "@/lib/cloud/normalization/azure";
-import { CAPABILITIES, type Resource } from "@/lib/domain/types";
+import { CAPABILITIES } from "@/lib/domain/types";
 import { RG_QUERIES, type AzureReader } from "./client";
-import { collectSecurityEvidence } from "./security-evidence";
 import {
-  METRIC_SPECS,
+  metricSpecsFor,
   parseAdvisorRow,
+  parseDefenderClosedRow,
   parseDefenderRow,
   parseHealthRow,
+  parseSecureScoreRow,
   parseServiceHealthRow,
 } from "./signals";
 
@@ -134,30 +137,46 @@ export class AzureProvider implements CloudProvider {
     return mapRows(graph, parseDefenderRow);
   }
 
+  async readClosedSecurityAssessments(
+    subscriptionIds: readonly string[],
+  ): Promise<ReadResult<DefenderClosedSignal>> {
+    const graph = await this.reader.resourceGraph<{ id?: unknown; code?: unknown }>(
+      RG_QUERIES.defenderClosed,
+      subscriptionIds,
+    );
+    return mapRows(graph, parseDefenderClosedRow);
+  }
+
   async readRecommendations(
     subscriptionIds: readonly string[],
   ): Promise<ReadResult<AdvisorSignal>> {
     const graph = await this.reader.resourceGraph<{ id?: unknown; properties?: unknown }>(
       RG_QUERIES.advisor,
       subscriptionIds,
+      undefined,
+      undefined,
+      // CBD-28a: savings estimates keep the exact text Microsoft returned.
+      { exactNumberKeys: ["savingsAmount", "annualSavingsAmount"] },
     );
     return mapRows(graph, parseAdvisorRow);
   }
 
-  collectSecurityEvidence(
-    resources: readonly Resource[],
+  async readSecureScores(
     subscriptionIds: readonly string[],
-    opts?: { check?: () => void; max?: number },
-  ) {
-    return collectSecurityEvidence(resources, this.reader, subscriptionIds, opts);
+  ): Promise<ReadResult<SecureScoreSignal>> {
+    const graph = await this.reader.resourceGraph<Record<string, unknown>>(
+      RG_QUERIES.secureScores,
+      subscriptionIds,
+    );
+    return mapRows(graph, parseSecureScoreRow);
   }
 
   readDailyCosts(subscriptionId: string, from: string, to: string) {
     return this.reader.dailyCosts(subscriptionId, from, to);
   }
 
-  metricSpecs(providerType: string) {
-    return METRIC_SPECS[providerType.toLowerCase()] ?? [];
+  metricSpecs(providerType: string, properties?: Record<string, unknown> | null) {
+    return metricSpecsFor(providerType, properties);
   }
 
   readMetrics(resourceExternalId: string, names: readonly string[], query: MetricQuery) {

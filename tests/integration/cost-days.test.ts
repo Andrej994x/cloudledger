@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { CostQueryRow } from "@/lib/cloud/providers/azure/client";
-import { addDays, diffDays, endOfMonth, startOfMonth } from "@/lib/domain/dates";
+import { addDays, startOfMonth } from "@/lib/domain/dates";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { runSyncJob } from "@/lib/sync/engine";
 import { admin, createOrg, createTestUser, rawDb } from "./helpers";
@@ -15,16 +15,16 @@ import {
 } from "./scripted-reader";
 
 /**
- * B3-W3 regression tests through the real worker (F-13, F-24): a budget's spend and forecast
- * treat a covered, settled day without cost records as a confirmed zero, and a recent day
- * without records (Azure reports usage up to 72 hours late) as unknown — never as zero.
+ * B3-W3 regression tests through the real worker (F-13, F-24): a budget's spend treats a
+ * covered, settled day without cost records as a confirmed zero, and a recent day without
+ * records (Azure reports usage up to 72 hours late) as unknown — never as zero. No forecast is
+ * computed or stored (V1 product contract PC-1, PC-10).
  *
  * The run is pinned to the 20th of the previous month so the budget period has a fixed shape.
  */
 
 const RUN_DAY = addDays(startOfMonth(addDays(startOfMonth(TODAY), -1)), 19);
 const MONTH_START = startOfMonth(RUN_DAY);
-const REMAINING = diffDays(endOfMonth(RUN_DAY), RUN_DAY);
 
 describe("B3-W3: zero versus missing cost days through the worker", () => {
   const db = admin();
@@ -117,28 +117,25 @@ describe("B3-W3: zero versus missing cost days through the worker", () => {
     expect(alerts.data).toHaveLength(1);
     const a = alerts.data![0]!;
     expect(a.period_start).toBe(MONTH_START);
-    return { actual: Number(a.actual_amount), forecast: Number(a.forecast_amount) };
+    return { actual: Number(a.actual_amount), forecast: a.forecast_amount };
   }
 
   it("counts settled days without charges as zero spend, not as missing data (F-13)", async () => {
     // Billed 1st–10th, nothing since. The read covers the whole month and the 11th–17th are
-    // settled (older than 72 hours): the recent run rate is zero. It used to be taken from the
-    // 4th–10th, as if billing had stopped arriving after the 10th.
+    // settled (older than 72 hours).
     const daily = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [i + 1, 100]));
     const { actual, forecast } = await budgetAfterSync(daily);
     expect(actual).toBe(1000);
-    expect(forecast).toBe(1000);
+    expect(forecast).toBeNull();
   });
 
-  it("projects unreported recent days instead of counting them as zero (F-24)", async () => {
+  it("sums the known days only and never counts unreported recent days (F-24)", async () => {
     // Billed 1st–10th; the 11th–17th are settled zeros; the 18th and 19th are not reported
-    // yet (within 72 hours) and the 20th already has 70. The run rate is over the five known
-    // days of the last seven (0, 0, 0, 0, 70 → 14/day), and the two unknown days are
-    // projected at it. They used to count as zero days, diluting the rate to 10/day.
+    // yet (within 72 hours) and the 20th already has 70. Spend is the known days only.
     const daily = { ...Object.fromEntries(Array.from({ length: 10 }, (_, i) => [i + 1, 100])) };
     daily[20] = 70;
     const { actual, forecast } = await budgetAfterSync(daily);
     expect(actual).toBe(1070);
-    expect(forecast).toBeCloseTo(1070 + 14 * (REMAINING + 2), 2);
+    expect(forecast).toBeNull();
   });
 });

@@ -52,6 +52,8 @@ export async function checkAzureAccess(
     };
   } catch (e) {
     if (e instanceof AzureAuthError) return { ok: false, reason: e.reason, message: e.message };
+    if (e instanceof AzureApiError && e.status === 401)
+      return { ok: false, reason: "invalid_credentials", message: e.message };
     if (e instanceof AzureApiError)
       return {
         ok: false,

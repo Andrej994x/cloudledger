@@ -168,3 +168,53 @@ verified until the live two-tenant validation (V-EXT-2) has been performed.
 | O-03 | Route-render matrix shows unresolved outcomes (`H?`: heading missing or timeout) for the restricted-client use… | Observation | Unverified (needs re-run) | Awaiting Independent Verification | Re-run with styled production build. Results: (1) engineer and viewer on /app/audit — **confirmed**: the role-restriction screen rendered no `h1`, so the page had no heading; fixed: the heading stays and the restriction is explained under it. (2) Restricted cloud engineer on /app/recommendations, /app/governance, /app/connections — **not reproduced**: all render their heading without errors; the audit's S4 environment served unstyled pages from a webpack dev server with 10 s waits (its report marks it invalid for UI conclusions), so these were most likely timeouts. | `src/features/audit/audit-page.tsx` | `tests/e2e/role-routes.spec.ts`: engineer, viewer and client-restricted engineer × 11 routes: heading present, no error boundary, no page errors | #34 (merged) | Pass | V-REM-6 |
 | O-04 | 13 React Flow parent-dimension console warnings on the demo map. | Observation | Observation (low) | Awaiting Independent Verification | **Not reproduced.** React Flow warns only in development when its container measures 0 px. Replaying the audit's exact sequence on `pnpm dev` (load, 900 ms, widths 320/375/768/1024/1440 at 100 ms, twice) gives a 628 px tall container and 0 warnings; with stylesheets blocked the container is 193 px and still 0 warnings. The audit environment (S4) served pages without Tailwind utilities from a webpack dev server that cannot be recreated; its report marks UI results from it invalid. No code change: nothing to fix was found. | — | `docs/remediation/evidence/b6/o04-react-flow-replay{,-nocss}.{cjs,log}` | #34 (merged; evidence only) | Pass | V-REM-6 |
 | G-08 | R41 — Page-by-page visual review at the specified widths incomplete. | Gap | Requirement gap | Awaiting Independent Verification | Root cause: only overflow was automated (demo pages at 768 and 390 px) and no reviewed record existed for the four specified widths. Fix: `pnpm visual-review` captures the 21 public pages at 1440/1280/768/390 in both themes, scrolls each page so lazy images load, and reports text clipped without an ellipsis; overflow tests now cover all four widths. Review recorded in `docs/VISUAL_REVIEW.md`: two defects fixed (V-1 every select clipped long values mid-letter — `line-clamp` with `nowrap`; V-3 change history crushed its Change column at 390 px) and one accepted limitation (V-2 the fitted map overview is too small to read on a phone; zoom, full screen, filters and the Relationships table remain). Developer review, not independent. | `src/components/ui/select.tsx`; `src/features/changes/changes-page.tsx`; `tests/e2e/visual-review.spec.ts`; `playwright.visual-review.config.ts`; `docs/VISUAL_REVIEW.md` | `tests/e2e/demo.spec.ts` › no page overflows at 1440/1280/768/390; `tests/e2e/responsive-app.spec.ts`; clipped-text report empty at all widths in both themes after the fixes | #34 (merged) | Pass | V-REM-6 |
+
+## Independent verification V-REM-1 to V-REM-4 (2026-12-13)
+
+The first independent verification of B1–B4 ran on `31e4ffc` (four Codex sessions, read-only). It found 13 rows that did not meet their acceptance criteria and 11 new findings (`CX-VREM<n>-nn`). The failed rows reachable in a controlled, read-only first synchronization of one lab connection were fixed in a targeted round.
+
+**Not yet independently re-verified.** These rows stay **Awaiting Independent Verification** until a re-verification accepts them.
+
+| Row / finding | What failed | Fix |
+| --- | --- | --- |
+| F-04 / CX-VREM4-01 | The first internet-wide rule for a port decided the result even when it was a deny that named a destination or source port, so a later allow to another destination could pass | A deny settles a port only when it matches every destination and source port. A narrower deny before an internet-wide allow gives unknown. Regression: disjoint destinations, plural destinations, source-port ranges, missing destination, `0-65535` |
+| F-05, F-19 / CX-VREM4-02 | Missing or null purge protection, anonymous blob access and minimum TLS failed when unrelated "marker" properties were present; Key Vault access was inferred as Enabled | Missing or null is unknown. Key Vault: a Deny default action passes whatever the access setting; access not returned with Allow is unknown |
+| F-15, F-19 / CX-VREM4-03 | The diagnostic-settings collector turned a missing or malformed `enabled` flag into `false`, giving a definite fail | The collector keeps only booleans (otherwise null). A relevant entry with an unreadable flag gives unknown. Regression through the worker: no finding is created, and an open finding is neither resolved nor duplicated |
+| F-06 / CX-VREM3-02 | Savings totals added a subscription-wide estimate (for example a reservation) to resource estimates it may cover | Estimates form a client → subscription → resource tree. At each level the larger of the own estimate and the sum below counts. Regression in both orders |
+| F-08 / CX-VREM4-04 | Recommendations had no source and verification date | Each recommendation shows its basis (`src/lib/domain/recommendation-basis.ts`): Microsoft Learn sources verified 2026-12-13 for cost rules, or an explicit organization-policy, Azure Advisor or CloudLedger-notice statement |
+| F-240 (partly verified) | Coverage of sinks and error paths | The redaction test now collects every job, connection, event, notification and audit-log column. It adds throttling (429), rejected queries (400) and token-endpoint failures |
+
+**Still open, not part of this round.** Each is recorded in `docs/audit/core-business/C1/35_C1_SAFETY_GATE_V_REM_ASSESSMENT.md`, which is local:
+
+- **Not reachable in a first single-subscription synchronization:** F-12 / CX-VREM2-01/02, F-504 / CX-VREM2-03, F-24 / CX-VREM3-01. CX-VREM2-01/02 make a repeat synchronization unreliable.
+- **Non-blocking:** F-170 / CX-VREM3-03, F-103 / CX-VREM4-05.
+- **Vendor:** F-263 and F-264.
+- **Single-worker scenario:** the fencing matrix F-253, F-501, F-290.
+- **No credential entry in that run:** F-401.
+- **Owner-run:** F-155 / V-EXT-2.
+- **Not claimed:** a full 20-rule source re-review (F-08).
+
+## V-REM follow-up passes (2026-12-13)
+
+**Second targeted pass** (`fb5f552`, `c7f78f4`, `831bda4`):
+
+- NSG coverage per address family (CX-VREM-R-01);
+- missing diagnostic destination or logs give unknown, and VM public IP needs the NIC and public-IP documents to agree (CX-VREM-R-02);
+- recommendation basis texts and an explicit "unrecorded" basis (CX-VREM-R-03);
+- savings without a recorded subscription never added to subscription estimates (CX-VREM-R-04);
+- worker script output test with synthetic secrets (F-240);
+- E2E guard against non-disposable stacks and foreign builds.
+
+Independent re-verification: NO. Residual findings were CX-VREM-R2-01 to R2-04.
+
+**Bounded final pass** (owner decision: bounded scope, phased roadmap restored):
+
+| Item | Resolution |
+|---|---|
+| CX-VREM-R2-01b | NSG values that are not a documented form (Any/`*`, IP or CIDR, service tag name) give unknown, never pass |
+| CX-VREM-R2-01c | An internet-wide allow with unreadable destination or source-port fields gives unknown, not a definite fail |
+| CX-VREM-R2-02 | An enabled diagnostic log entry with neither category nor group gives unknown; covered through the finding lifecycle |
+| CX-VREM-R2-03 | Owner decision: Azure's documented omission of association properties is read as "not bound" when the documents were returned and agree. The basis is stated in the rule and in `KNOWN_LIMITATIONS.md` |
+| F-240 | The real `scripts/worker.ts` is run with synthetic secrets on the disposable stack: refusals, preflight, `--once` startup, maintenance and stop, a job result and crash (offline, on an undecryptable synthetic credential), and a top-level failure. Queue-error messages are fixed text plus a database code |
+| CX-VREM-R2-01a | Existing rule scope kept; broader public-source evaluation is a C4 review item |
+| CX-VREM-R2-01d, CX-VREM-R2-04 | Recorded as limitations in `KNOWN_LIMITATIONS.md` |

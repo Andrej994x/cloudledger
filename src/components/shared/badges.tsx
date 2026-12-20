@@ -62,7 +62,25 @@ export const SEVERITY_META: Record<Severity, { label: string; icon: LucideIcon; 
   informational: { label: "Info", icon: CircleDot, color: "var(--sev-info)" },
 };
 
-export function SeverityBadge({ severity, className }: { severity: Severity; className?: string }) {
+/** The provider's severity; null renders "Not provided" (never a default, OD-C03-02). */
+export function SeverityBadge({
+  severity,
+  className,
+}: {
+  severity: Severity | null;
+  className?: string;
+}) {
+  if (severity === null)
+    return (
+      <span
+        className={cn(
+          "inline-flex w-fit items-center rounded-md border px-1.5 py-0.5 text-xs whitespace-nowrap text-muted-foreground",
+          className,
+        )}
+      >
+        Not provided
+      </span>
+    );
   const m = SEVERITY_META[severity];
   const Icon = m.icon;
   return (
@@ -120,14 +138,25 @@ export const RECOMMENDATION_STATUS_LABELS = Object.fromEntries(
 ) as Record<RecommendationStatus, string>;
 
 const HEALTH: Record<HealthState, [string, LucideIcon, Variant]> = {
-  healthy: ["Healthy", CheckCircle2, "success"],
-  warning: ["Warning", AlertTriangle, "warning"],
-  unhealthy: ["Unhealthy", AlertOctagon, "danger"],
+  healthy: ["Available", CheckCircle2, "success"],
+  warning: ["Degraded", AlertTriangle, "warning"],
+  unhealthy: ["Unavailable", AlertOctagon, "danger"],
   unknown: ["Unknown", CircleHelp, "muted"],
 };
 
-export function HealthBadge({ state, className }: { state: HealthState; className?: string }) {
-  const [label, icon, variant] = HEALTH[state];
+export function HealthBadge({
+  state,
+  noData = false,
+  className,
+}: {
+  state: HealthState;
+  /** Azure Resource Health returned no status for this resource (not Microsoft's "Unknown"). */
+  noData?: boolean;
+  className?: string;
+}) {
+  const [label, icon, variant] = noData
+    ? (["No data", CircleHelp, "muted"] as const)
+    : HEALTH[state];
   return <StatusBadge icon={icon} label={label} variant={variant} className={className} />;
 }
 
@@ -138,7 +167,14 @@ const PRIORITY: Record<Priority, [string, LucideIcon, Variant]> = {
   low: ["Low", ArrowDown, "muted"],
 };
 
-export function PriorityBadge({ priority }: { priority: Priority }) {
+/** Azure Advisor impact; "Not provided" when Microsoft returned none. */
+export function PriorityBadge({ priority }: { priority: Priority | null }) {
+  if (priority === null)
+    return (
+      <span className="inline-flex w-fit items-center rounded-md border px-1.5 py-0.5 text-xs whitespace-nowrap text-muted-foreground">
+        Not provided
+      </span>
+    );
   const [label, icon, variant] = PRIORITY[priority];
   return <StatusBadge icon={icon} label={label} variant={variant} />;
 }

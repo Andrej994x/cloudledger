@@ -56,7 +56,7 @@ select is(
 -- 7. Worker and credential functions are not executable by client roles.
 select is(
   (select count(*)::int from unnest(array[
-      'public.claim_sync_job(text)', 'public.recover_stale_sync_jobs(integer)',
+      'public.claim_sync_job(text,integer)', 'public.recover_stale_sync_jobs(integer)',
       'public.enqueue_scheduled_syncs()', 'public.apply_retention()',
       'public.get_connection_credential(uuid)', 'public.list_credentials_for_rotation(integer)',
       'public.rotate_connection_credential(uuid,bigint,integer,text,text,text)',

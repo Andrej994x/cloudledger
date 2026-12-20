@@ -4,7 +4,7 @@ import { ArrowLeft, Download, FileBarChart, Printer } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { downloadText } from "@/components/shared/filters";
 import { FormField } from "@/components/shared/form-field";
 import { Logo } from "@/components/shared/logo";
@@ -38,8 +38,13 @@ import { formatDate } from "@/lib/domain/format";
 import type { ReportLogEntry, ReportType } from "@/lib/domain/types";
 import { ReportBody } from "./report-view";
 import {
+  REPORT_REQUEST_LABELS,
   REPORT_TYPES,
   reportParamsSchema,
+  reportScopeKey,
+  reportRange,
+  reportPeriod,
+  reportExportSuffix,
   reportQueryString,
   type ReportParams,
 } from "./report-types";
@@ -49,9 +54,11 @@ const ALL = "__all__";
 type ReportFormat = "html" | "csv" | "pdf";
 
 /**
- * Records a report generation in the report history and, through its trigger, the audit log
- * (F-403). Recording is a precondition, not best effort: callers only show, download or print
- * a report after `record` resolved.
+ * Records an explicit report request in the report history and, through its trigger, the audit
+ * log (F-403, OD-30-5): "Open report" on the Reports page (html), "Download CSV" (csv) and
+ * "Print or save as PDF" (pdf). Recording is a precondition, not best effort: the request is
+ * carried out only after `record` resolved. Viewing a report link, refreshing it, following it
+ * from the history or prefetching it records nothing: the preview is read-only.
  */
 function useReportRecorder() {
   const repo = useRepository();
@@ -59,6 +66,7 @@ function useReportRecorder() {
   const ns = useWorkspaceKey();
   return useCallback(
     async (p: ReportParams, format: ReportFormat) => {
+      const dates = reportRange(p.type, p);
       await repo.recordReport({
         clientId: p.client,
         scope: {
@@ -67,8 +75,8 @@ function useReportRecorder() {
           environmentId: p.environment,
         },
         reportType: p.type,
-        dateFrom: p.from,
-        dateTo: p.to,
+        dateFrom: dates.from,
+        dateTo: dates.to,
         format,
       });
       await qc.invalidateQueries({ queryKey: [...ns, "reports"] });
@@ -78,59 +86,30 @@ function useReportRecorder() {
 }
 
 /**
- * Records the HTML view of a report once per opened link (also for direct and history links)
- * and reports whether the report may be shown.
- */
-function useRecordedView(p: ReportParams | null) {
-  // Recorded only once the scope is known to be valid (the caller passes null until then).
-  const record = useReportRecorder();
-  const key = p ? reportQueryString(p) : null;
-  const [result, setResult] = useState<{ key: string; ok: boolean } | null>(null);
-  const [attemptNo, setAttemptNo] = useState(0);
-  const started = useRef<string | null>(null);
-  const type = p?.type;
-  const client = p?.client ?? null;
-  const subscription = p?.subscription ?? null;
-  const project = p?.project ?? null;
-  const environment = p?.environment ?? null;
-  const from = p?.from;
-  const to = p?.to;
-  useEffect(() => {
-    if (!key || !type || !from || !to) return;
-    const attemptKey = `${key}#${attemptNo}`;
-    if (started.current === attemptKey) return; // Strict Mode re-runs effects once.
-    started.current = attemptKey;
-    record({ type, client, subscription, project, environment, from, to }, "html").then(
-      () => setResult({ key: attemptKey, ok: true }),
-      () => setResult({ key: attemptKey, ok: false }),
-    );
-  }, [key, attemptNo, record, type, client, subscription, project, environment, from, to]);
-  const current = key ? `${key}#${attemptNo}` : null;
-  const status: "pending" | "recorded" | "failed" =
-    !result || result.key !== current ? "pending" : result.ok ? "recorded" : "failed";
-  return { status, retry: () => setAttemptNo((n) => n + 1) };
-}
-
-/**
- * Resolves a report's subscription, project and environment against the user's own data
- * (F-404): an id of another client, or one the user cannot access, makes the link invalid
- * instead of producing an unscoped or mislabelled report.
+ * Resolves a report's client, subscription, project and environment against the user's own
+ * data (F-404, MT-F4): an id of another client or organization, one the user cannot access,
+ * or one that does not exist makes the link invalid, the same way in every case, instead of
+ * producing an unscoped, mislabelled or empty report.
  */
 function useReportScope(p: ReportParams | null) {
   const refined = !!(p && (p.subscription || p.project || p.environment));
-  const q = useRepoQuery(["report-scope", p?.client ?? null, refined], async (r) => {
-    if (!p || !refined) return { subscriptions: [], projects: [], environments: [] };
-    const [subscriptions, projects, environments] = await Promise.all([
+  const checked = !!(p && (p.client || refined));
+  const q = useRepoQuery(reportScopeKey(p), async (r) => {
+    if (!p || !checked) return { clients: [], subscriptions: [], projects: [], environments: [] };
+    const [clients, subscriptions, projects, environments] = await Promise.all([
+      p.client ? r.listClients({ includeArchived: true }) : Promise.resolve([]),
       p.subscription && p.client ? r.listSubscriptions(p.client) : Promise.resolve([]),
       p.project && p.client ? r.listProjects(p.client) : Promise.resolve([]),
       p.environment ? r.listEnvironments() : Promise.resolve([]),
     ]);
-    return { subscriptions, projects, environments };
+    return { clients, subscriptions, projects, environments };
   });
   if (!p) return { status: "invalid" as const, labels: [] };
-  if (!refined) return { status: "valid" as const, labels: [] };
+  if (!checked) return { status: "valid" as const, labels: [] };
   if (q.error) return { status: "error" as const, labels: [], retry: () => void q.refetch() };
   if (!q.data) return { status: "pending" as const, labels: [] };
+  if (p.client && !q.data.clients.some((c) => c.id === p.client))
+    return { status: "invalid" as const, labels: [] };
   const sub = p.subscription
     ? q.data.subscriptions.find((s) => s.id === p.subscription && s.clientId === p.client)
     : null;
@@ -151,7 +130,7 @@ function useReportScope(p: ReportParams | null) {
 }
 
 const NOT_RECORDED =
-  "CloudLedger records every generated report in the audit log. Recording this one failed, so it was not created. Check your connection and permissions, then try again.";
+  "CloudLedger records every report request in the audit log. Recording this one failed, so it was not carried out. Check your connection and permissions, then try again.";
 
 export function ReportsPage() {
   const can = useCan();
@@ -194,6 +173,8 @@ export function ReportsPage() {
   const [custom, setCustom] = useState(() => rangeFromPreset("30d"));
   const [error, setError] = useState<string | null>(null);
   const history = useRepoQuery(["reports"], (r) => r.listReports());
+  const record = useReportRecorder();
+  const [opening, setOpening] = useState(false);
   const available = (Object.keys(REPORT_TYPES) as ReportType[]).filter((t) =>
     can(REPORT_TYPES[t].permission),
   );
@@ -206,15 +187,24 @@ export function ReportsPage() {
       subscription: reportClient && subscription !== ALL ? subscription : null,
       project: reportClient && project !== ALL ? project : null,
       environment: environment !== ALL ? environment : null,
-      ...range,
+      ...reportRange(type, range),
     });
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message ?? "Invalid report settings");
       return;
     }
     setError(null);
-    // The report view records the generation before showing anything (F-403).
-    router.push(href(`/reports/view?${reportQueryString(parsed.data)}`));
+    // The explicit request is recorded before the report opens (F-403, OD-30-5); a second
+    // click while it is recorded is ignored, so one request is one record.
+    if (opening) return;
+    setOpening(true);
+    record(parsed.data, "html").then(
+      () => router.push(href(`/reports/view?${reportQueryString(parsed.data)}`)),
+      () => {
+        setOpening(false);
+        setError(NOT_RECORDED);
+      },
+    );
   };
 
   return (
@@ -387,8 +377,8 @@ export function ReportsPage() {
                   {error}
                 </p>
               )}
-              <Button onClick={open}>
-                <FileBarChart aria-hidden /> Open report
+              <Button onClick={open} disabled={opening}>
+                <FileBarChart aria-hidden /> {opening ? "Opening…" : "Open report"}
               </Button>
             </CardContent>
           </Card>
@@ -397,9 +387,10 @@ export function ReportsPage() {
       <Card className="mt-6">
         <CardHeader>
           <div>
-            <CardTitle>Recently generated</CardTitle>
+            <CardTitle>Report requests</CardTitle>
             <CardDescription>
-              Every generated report is also recorded in the audit log.
+              Each request made with Open report, Download CSV or Print or save as PDF is recorded
+              here and in the audit log. Viewing a report link again records nothing.
             </CardDescription>
           </div>
         </CardHeader>
@@ -410,7 +401,7 @@ export function ReportsPage() {
             getRowId={(r) => r.id}
             dense
             pageSize={10}
-            empty="No reports generated yet."
+            empty="No report requests yet."
             rowHref={(r) =>
               href(
                 `/reports/view?${reportQueryString({
@@ -419,15 +410,14 @@ export function ReportsPage() {
                   subscription: r.subscriptionId,
                   project: r.projectId,
                   environment: r.environmentId,
-                  from: r.dateFrom,
-                  to: r.dateTo,
+                  ...reportRange(r.reportType, { from: r.dateFrom, to: r.dateTo }),
                 })}`,
               )
             }
             columns={[
               {
                 accessorKey: "generatedAt",
-                header: "Generated",
+                header: "Requested",
                 cell: ({ getValue }) => formatDate(getValue() as string, { time: true }),
               },
               {
@@ -456,12 +446,12 @@ export function ReportsPage() {
               {
                 id: "period",
                 header: "Period",
-                accessorFn: (r) => `${r.dateFrom} – ${r.dateTo}`,
+                accessorFn: (r) => reportPeriod(r.reportType, r.dateFrom, r.dateTo),
               },
               {
                 accessorKey: "format",
-                header: "Format",
-                cell: ({ getValue }) => String(getValue()).toUpperCase(),
+                header: "Request",
+                cell: ({ getValue }) => REPORT_REQUEST_LABELS[getValue() as ReportFormat],
               },
             ]}
           />
@@ -487,7 +477,6 @@ export function ReportViewPage() {
   });
   const record = useReportRecorder();
   const scope = useReportScope(parsed.success ? parsed.data : null);
-  const view = useRecordedView(parsed.success && scope.status === "valid" ? parsed.data : null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exporting, setExporting] = useState<ReportFormat | null>(null);
   const [generatedAt] = useState(() => new Date().toISOString());
@@ -534,29 +523,11 @@ export function ReportViewPage() {
         }
       />
     );
-  if (scope.status === "pending" || view.status === "pending")
+  if (scope.status === "pending")
     return (
-      <div className="mx-auto max-w-5xl" role="status" aria-label="Recording the report">
+      <div className="mx-auto max-w-5xl" role="status" aria-label="Checking the report scope">
         <LoadingBlock rows={6} />
       </div>
-    );
-  if (view.status === "failed")
-    return (
-      <EmptyState
-        icon={FileBarChart}
-        title="The report could not be opened"
-        description={NOT_RECORDED}
-        action={
-          <div className="flex gap-2">
-            <Button size="sm" onClick={view.retry}>
-              Try again
-            </Button>
-            <Button size="sm" variant="outline" asChild>
-              <Link href={href("/reports")}>Back to reports</Link>
-            </Button>
-          </div>
-        }
-      />
     );
   const meta = REPORT_TYPES[p.type];
   const clientName = p.client ? (clients.get(p.client)?.name ?? "Client") : "All clients";
@@ -584,7 +555,7 @@ export function ReportViewPage() {
                     void exportAs(p, "csv", () =>
                       downloadText(
                         csvFilename(
-                          `${csv.name}${csv.partial ? "-partial" : ""}-${p.from}-${p.to}`,
+                          `${csv.name}${csv.partial ? "-partial" : ""}-${reportExportSuffix(p)}`,
                         ),
                         toCsv(csv.rows, csv.columns),
                       ),

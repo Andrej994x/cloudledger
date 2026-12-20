@@ -17,13 +17,74 @@ three jobs: _lint, types, unit tests, build_; _migrations, RLS, integration and 
 generated types are current, then integration, build and E2E); _secret and dependency
 scanning_ (Gitleaks over the full history, `pnpm audit --prod --audit-level high`).
 
+## Testing strategy
+
+Approved by the owner on 2026-12-13 (CBD-18), as part of the
+[development framework](./DEVELOPMENT_FRAMEWORK.md). Evidence classes (EV-P, EV-N, EV-R,
+EV-S) are defined in the [integrity contract](./DATA_INTEGRITY_CONTRACT.md) (I-11).
+
+### Test types
+
+| Type                                          | Proves                                                | Required when                                             | Earlier evidence is enough when                          | Live Azure mandatory                                                              |
+| --------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Unit and component                            | Domain logic, rules, formatting, components           | Every change                                              | Never skipped                                            | —                                                                                 |
+| Integration (disposable stack)                | Engine, worker, database writes, redaction            | Changes to sync, persistence, worker or provider code     | The touched paths are unchanged since the last green run | —                                                                                 |
+| Database and tenant isolation (pgTAP, RLS)    | Grants, RLS, leases, triggers                         | Any migration or RLS-related change; every phase exit     | No schema change                                         | —                                                                                 |
+| Provider contract (EV-S; EV-R when it exists) | Client and normalizer behaviour for documented shapes | New or changed endpoint, API version or parser            | The documented shape is unchanged                        | When the behaviour is not documented (alignment, 204, permission sufficiency)     |
+| Functional browser (Playwright; walkthrough)  | User-visible flows and value states                   | UI or route changes; phase exit                           | Routes unaffected                                        | —                                                                                 |
+| Real Azure acceptance                         | The provider behaves as CloudLedger assumes           | C1-B; before release; after a new endpoint or API version | Never, for an undocumented claim                         | **Yes**, with a written per-run authorization                                     |
+| Business accuracy                             | Values match portal evidence and hand calculations    | C2–C6 exits                                               | Recorded EV-N and EV-P, if the data path is unchanged    | Only for claims about current Azure state                                         |
+| Independent verification                      | A non-implementer checks the pre-agreed criteria      | Every phase exit C1–C8; remediation of confirmed findings | Code unchanged since the verified commit                 | —                                                                                 |
+| Final release testing                         | The whole product                                     | C8 and C10                                                | —                                                        | If authorized and a subscription is available; otherwise the limitation is stated |
+
+Claude's implementation tests and functional acceptance runs are evidence, but they are
+**never independent verification**.
+
+### What to rerun
+
+| Change                  | Rerun                                                 |
+| ----------------------- | ----------------------------------------------------- |
+| Documentation only      | Formatting check                                      |
+| UI only                 | Unit and component tests, affected E2E specs          |
+| Domain logic            | Unit tests, integration tests for the touched modules |
+| Migration               | pgTAP, full integration, full E2E                     |
+| Provider or worker code | Unit, integration, contract fixtures, redaction tests |
+
+The full gates (`pnpm check`, pgTAP, integration, build, E2E, Gitleaks, CI) run at phase exit
+and before any push meant for review, not after every small iteration. Never skipped:
+tenant isolation tests for migrations, redaction tests for worker or provider changes, the
+live-run safety gate and its written authorization.
+
+### Functional acceptance
+
+How Claude runs local functional acceptance (C1-A and each later phase):
+
+1. **Preflight (read-only).** Record the commit and its CI result. Confirm which database the
+   application uses. For a disposable stack, confirm its label and API pairing. For the
+   preserved development database, take a **before** fingerprint of record counts and
+   checksums.
+2. **Plan.** List routes, the role used, the value states expected and the database query
+   that proves each expected value, **before** running anything. Each check names its
+   evidence class.
+3. **Execute.** Playwright where a spec exists; otherwise a browser walkthrough, reading page
+   text and structure, with screenshots only for visual claims. Sign in only as a dedicated
+   test identity, never with the owner's credentials.
+4. **Validate against the database.** Read-only SQL compares what each page shows with the
+   stored rows: counts, per-currency totals, states, timestamps and scope.
+5. **After.** Take an **after** fingerprint. A read-only walkthrough must leave it unchanged,
+   except for the deltas authorized in the plan (for example the test identity's own session
+   and audit rows).
+6. **Report.** One row per check: expected, observed, evidence class and outcome (PASS, FAIL
+   or NOT VERIFIED). Findings are classified as in the development framework. No synthetic
+   value is reported as Azure data.
+
 ## What each suite proves
 
 ### Unit (`pnpm test`)
 
-- **Domain engines** (`tests/unit/domain`): cost totals per currency, forecasts,
-  month-over-month, anomaly detection, aggregation; budgets and thresholds; classification
-  precedence; security rules and finding reconciliation; recommendations and savings;
+- **Domain engines** (`tests/unit/domain`): cost totals per currency, month-over-month,
+  aggregation; budgets and thresholds on actual spend; classification precedence; Advisor
+  savings capture, validation and display (`tests/unit/advisor-savings.test.ts`);
   governance, health and Action Center; topology layout; configuration diff; CSV export with
   formula-injection protection.
 - **Azure provider**: ARM normalization and relationship extraction from fixtures; the
@@ -57,11 +118,19 @@ sensitive change, forged `amr` claims, downgraded sessions and service-role exem
 `024_auth_hardening` proves the Phase 6 controls: the Auth Hook functions are executable only
 by `supabase_auth_admin`, password and code throttling (thresholds, sliding window, clearing),
 one `rate_limited` event per window, the invitation trigger, `revoke_my_session` (own sessions
-only, never the current one, `aal2`) and retention of security events.
+only, never the current one, `aal2`) and retention of security events. `033_v1_product_contract`
+proves the V1 database invariants: the migration before-image is unreachable by API roles,
+users cannot write Microsoft state, savings or Secure Score, the archive and Advisor fences and
+the savings checks exist, and the SQL identity key matches its rule.
 
-### Integration (`pnpm test:integration`)
+### Integration (`pnpm test:integration:isolated`)
 
-Requires `pnpm db:start` and `.env.local`. Users are created through the local admin API; all
+Runs on a separate, disposable local stack: `pnpm test:stack up` once (an empty folder,
+`.test-stack/` by default; its own project id, ports and data volume), then
+`pnpm test:integration:isolated`. The tests write users, organizations and jobs, so they refuse
+any database not labelled disposable with the run's token, the developer database included
+(C1-17, CX-C1-R2-05; `scripts/test-stack.mjs`, `tests/integration/disposable-guard.ts`). CI
+labels its ephemeral stack the same way. Users are created through the local admin API; all
 authorization assertions use those users' own JWTs, never the admin client. Engine suites run
 the real sync engine against the local database through `AzureProvider` with a fake reader fed
 from ARM fixtures (no network).
@@ -98,10 +167,41 @@ from ARM fixtures (no network).
   requests; signing out one session). The local stack enforces CAPTCHA with Cloudflare's
   always-pass test secret, so every suite sends the dummy token (`tests/support/captcha.ts`).
 
+**V1 product contract (CBD-28).** `v1-security` (Defender state beside the workflow,
+Microsoft severity or not provided, Secure Score as returned, the worker contract fence);
+`v1-recommendations` (one record per Advisor id under its own subscription, SQL/TypeScript
+identity-key parity at 291–301 characters, exact savings round trip through `numeric` and
+`::text`, the positivity and currency checks, the provider-state matrix for complete,
+incomplete, failed and unread subscriptions, ARM-confirmed deletion, the fence against
+current non-Advisor records, users cannot change Advisor's state); `signal-semantics` and
+`read-completeness` (provider-state history; workflow never changed by synchronization);
+`cost-days` (budgets on known days only, no forecast stored). Unit:
+`advisor-savings.test.ts` (exact JSON number capture through the real transport, the probe
+failure path, N12 positivity on the significand, exact comparison and display, parser cases)
+`v1-record-access.test.ts` (only the repository and the engine query findings and
+recommendations directly) and `v1-retired-logic.test.ts` (the retired security rules, posture
+score, recommendation rules, forecast and anomaly engines are absent and never imported again;
+the demo's current records are Microsoft's only).
+
+### Isolated multi-tenant acceptance (`scripts/isolated-fixture.mjs`)
+
+Three synthetic organizations, concurrent Worker processes, RLS through signed-in users, every
+module page, direct URLs, exports, per-tenant faults, SubscriptionCostDisabled, token expiry and
+revoked secrets. Runs on the disposable stack on an internal-only Docker network, against a
+loopback mock of Entra ID and ARM. Required for changes to tenant isolation, the shared queue,
+Worker scoping or provider failure handling. Usage and guarantees: `docs/ISOLATED_TESTING.md`.
+
 ### End-to-end (`pnpm test:e2e`)
 
-Requires a production build (`pnpm build`) and the local stack. Playwright starts
-`next start` on port 3100.
+Requires a disposable stack and a production build made for it: `next build` inlines the
+Supabase URL, so a build made with the developer settings would sign in and write against the
+developer database. Run `node scripts/test-stack.mjs run pnpm build`, then
+`node scripts/test-stack.mjs run pnpm test:e2e` (CI builds against its own labelled stack).
+Playwright's global setup (`tests/e2e/support/global-setup.ts`) refuses to run unless the
+database carries the disposable label with this run's token, the API serves that database (the
+integration tests' check), and every Supabase URL inlined in `.next` is that stack's. It also
+refuses `E2E_BASE_URL`, and an already running server is never reused. Playwright starts
+`next start` on port 3100 (`E2E_PORT`).
 
 - `landing.spec.ts`: headline and CTAs, entering the demo without an account, no overflow at
   390 px, canonical/Open Graph tags, `robots.txt`, `sitemap.xml`, Open Graph image.

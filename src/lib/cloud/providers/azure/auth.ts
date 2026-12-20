@@ -44,16 +44,64 @@ export function clientSecretTokenProvider(input: {
   };
 }
 
+/** Microsoft Entra ID error codes (AADSTS…) that definitively reject the credential. */
+const REJECTED_CREDENTIAL_CODES = new Set([7000215, 7000222, 700016]);
+/** Microsoft Entra ID error codes that definitively reject the directory (tenant). */
+const REJECTED_TENANT_CODES = new Set([90002, 900023]);
+
+/**
+ * Maps a sign-in failure to a reason (CX-B3-02). Structured evidence comes first: the
+ * `AuthenticationError` of `@azure/identity` carries Microsoft Entra ID's error codes, OAuth
+ * error and HTTP status. Without it, only an explicit AADSTS code or OAuth error in the text
+ * counts as a rejection; a word such as "tenant" alone never does. Network and service
+ * failures are `unreachable` (retried); anything else is `unknown`, never a rejection.
+ */
 export function classifyAuthError(e: unknown): AzureAuthError {
+  const response = structuredResponse(e);
   const text = e instanceof Error ? e.message : String(e);
-  if (/AADSTS7000215|AADSTS7000222|invalid_client|AADSTS700016/i.test(text))
-    return new AzureAuthError(
-      "Microsoft Entra ID rejected the application ID or client secret (wrong, expired or for another tenant).",
-      "invalid_credentials",
-    );
-  if (/AADSTS90002|AADSTS900023|tenant/i.test(text))
+  const codes = new Set<number>([
+    ...(response?.errorCodes ?? []),
+    ...[...text.matchAll(/\bAADSTS(\d{5,7})\b/g)].map((m) => Number(m[1])),
+  ]);
+  const oauthError = response?.error ?? /\binvalid_client\b/.exec(text)?.[0] ?? null;
+  if ([...codes].some((c) => REJECTED_CREDENTIAL_CODES.has(c)) || oauthError === "invalid_client")
+    return rejectedCredential();
+  if ([...codes].some((c) => REJECTED_TENANT_CODES.has(c)))
     return new AzureAuthError("The directory (tenant) ID was not found.", "tenant_not_found");
-  if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|network|fetch failed/i.test(text))
+  const status = response?.statusCode ?? null;
+  if (
+    (status !== null && (status === 429 || status >= 500)) ||
+    oauthError === "temporarily_unavailable" ||
+    oauthError === "server_error" ||
+    /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|network|fetch failed|timed? ?out/i.test(
+      text,
+    )
+  )
     return new AzureAuthError("Microsoft Entra ID could not be reached.", "unreachable");
   return new AzureAuthError("Signing in to Microsoft Entra ID failed.", "unknown");
+}
+
+function rejectedCredential() {
+  return new AzureAuthError(
+    "Microsoft Entra ID rejected the application ID or client secret (wrong, expired or for another tenant).",
+    "invalid_credentials",
+  );
+}
+
+/** The structured fields of an `@azure/identity` `AuthenticationError`, if present. */
+function structuredResponse(
+  e: unknown,
+): { statusCode: number | null; error: string | null; errorCodes: number[] } | null {
+  if (!(e instanceof Error) || e.name !== "AuthenticationError") return null;
+  const { statusCode, errorResponse } = e as {
+    statusCode?: unknown;
+    errorResponse?: { error?: unknown; errorCodes?: unknown };
+  };
+  return {
+    statusCode: typeof statusCode === "number" ? statusCode : null,
+    error: typeof errorResponse?.error === "string" ? errorResponse.error : null,
+    errorCodes: Array.isArray(errorResponse?.errorCodes)
+      ? errorResponse.errorCodes.filter((c): c is number => typeof c === "number")
+      : [],
+  };
 }

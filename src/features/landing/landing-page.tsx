@@ -232,7 +232,7 @@ function Hero() {
         <Shot
           name="dashboard"
           priority
-          alt="CloudLedger dashboard with spend this month, forecast, security posture, daily spend chart and spend by client — synthetic demo data"
+          alt="CloudLedger dashboard with spend this month, Azure Advisor recommendations, Microsoft Secure Score, daily spend chart and spend by client — synthetic demo data"
         />
       </div>
     </section>
@@ -297,7 +297,7 @@ const SHOWCASE: { shot: string; title: string; text: string; points: string[]; a
   {
     shot: "costs",
     title: "FinOps without spreadsheet gymnastics",
-    text: "Daily costs from Cost Management, month-end forecasts, budgets with threshold alerts and anomaly detection.",
+    text: "Actual daily costs from Cost Management and budgets with threshold alerts.",
     points: [
       "Breakdowns by client, service, project and environment",
       "Currencies are never mixed or silently converted",
@@ -307,25 +307,25 @@ const SHOWCASE: { shot: string; title: string; text: string; points: string[]; a
   },
   {
     shot: "security",
-    title: "Security posture you can act on",
-    text: "CloudLedger's own configuration checks combined with Microsoft Defender for Cloud assessments, with evidence and remediation.",
+    title: "Microsoft security, organized",
+    text: "Microsoft Defender for Cloud assessments and Microsoft Secure Score, attributed and unchanged, with your team's workflow beside them.",
     points: [
-      "Posture score per client",
+      "Secure Score per subscription, as Microsoft reports it",
       "Acknowledge, assign and track findings",
-      "Findings resolve automatically when fixed",
+      "Microsoft's state shown beside your status, never overwriting it",
     ],
-    alt: "Security posture page with findings by severity and posture score — synthetic data",
+    alt: "Microsoft security page with Defender for Cloud findings by severity and Secure Score — synthetic data",
   },
   {
     shot: "recommendations",
-    title: "Recommendations, prioritised",
-    text: "Idle disks, oversized plans, missing tags and Azure Advisor advice, deduplicated and ranked by impact.",
+    title: "Azure Advisor, organized",
+    text: "Azure Advisor recommendations with Microsoft's impact, category and text, organized per client and tracked by your team.",
     points: [
-      "Estimated savings in the billing currency",
+      "Each Advisor savings estimate shown individually, exactly as returned",
       "Action Center for owners and due dates",
       "Every status change is audited",
     ],
-    alt: "Recommendations list with categories, priority and estimated monthly savings — synthetic data",
+    alt: "Azure Advisor recommendations list with impact, category and individual savings estimates — synthetic data",
   },
 ];
 
@@ -353,12 +353,12 @@ const FEATURES: { icon: LucideIcon; title: string; text: string }[] = [
   {
     icon: Wallet,
     title: "FinOps and budgets",
-    text: "Costs, forecasts, budgets and anomaly detection.",
+    text: "Actual costs per currency and budgets with threshold alerts.",
   },
   {
     icon: ShieldCheck,
-    title: "Security posture",
-    text: "Configuration rules plus Defender for Cloud.",
+    title: "Microsoft security",
+    text: "Defender for Cloud assessments and Secure Score.",
   },
   {
     icon: Activity,
@@ -447,7 +447,7 @@ function HowItWorks() {
     {
       icon: Radar,
       title: "Discover and synchronize",
-      text: "CloudLedger inventories subscriptions and resources, then keeps costs, health, posture and changes up to date.",
+      text: "CloudLedger inventories subscriptions and resources, then keeps costs, health, Microsoft security and Advisor data and changes up to date.",
     },
     {
       icon: BarChart3,
@@ -603,9 +603,12 @@ function Audience() {
     },
     {
       title: "FinOps teams",
-      text: "Budgets, forecasts, anomalies and savings opportunities per project.",
+      text: "Actual costs, budgets and Azure Advisor recommendations per project.",
     },
-    { title: "Security teams", text: "Posture, findings and remediation tracking across tenants." },
+    {
+      title: "Security teams",
+      text: "Microsoft security findings and workflow tracking across tenants.",
+    },
   ];
   return (
     <section aria-labelledby="audience-title" className="py-24">

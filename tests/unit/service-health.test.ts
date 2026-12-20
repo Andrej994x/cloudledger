@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { toHealthEvent } from "@/lib/data/mappers";
+import { eventClosed, overlapsPeriod, serviceWindowLabel } from "@/lib/domain/health-event";
 import { RG_QUERIES } from "@/lib/cloud/providers/azure/client";
 import { parseServiceHealthRow, serviceHealthOpen } from "@/lib/cloud/providers/azure/signals";
 
@@ -35,6 +37,33 @@ describe("Service Health query (F-14)", () => {
 });
 
 describe("parseServiceHealthRow", () => {
+  it("keeps a closed incident with an impossible mitigation in its start period", () => {
+    const end = "0001-01-01T00:00:00Z";
+    const sig = parseServiceHealthRow(row({ status: "Resolved", impactMitigation: end }))!;
+    expect(sig.mitigatedAt).toBeNull();
+    expect(serviceHealthOpen(sig, new Date("2026-12-18"))).toBe(false);
+    const event = toHealthEvent({
+      source: "service_health",
+      started_at: sig.startedAt!,
+      resolved_at: end,
+      health_state: "available",
+      title: "A &amp; B &#38; &lt;b&gt; &amp;lt;",
+      summary: "First&nbsp;&#160;second &amp; &lt;b&gt; &amp;lt;",
+    } as Parameters<typeof toHealthEvent>[0]);
+    expect(event.title).toBe("A & B & <b> &lt;");
+    expect(event.summary).toBe("First second & <b> &lt;");
+    expect(event.resolvedAt).toBeNull();
+    expect(eventClosed(event)).toBe(true);
+    expect(serviceWindowLabel(event)).toBe("Ended");
+    expect(overlapsPeriod(event, "2026-12-01", "2026-12-18")).toBe(true);
+    expect(overlapsPeriod(event, "2026-12-08", "2026-12-18")).toBe(false);
+    const active = { ...event, healthState: "unknown" as const };
+    expect(serviceWindowLabel(active)).toBe("In effect");
+    expect(overlapsPeriod(active, "2026-12-08", "2026-12-18")).toBe(true);
+    expect(
+      overlapsPeriod({ ...event, resolvedAt: "2026-12-08T01:00:00Z" }, "2026-12-08", "2026-12-18"),
+    ).toBe(true);
+  });
   it("maps an active service issue with impacted services and regions", () => {
     const s = parseServiceHealthRow(row())!;
     expect(s).toMatchObject({
@@ -80,7 +109,8 @@ describe("parseServiceHealthRow", () => {
         now,
       );
     expect(m({ status: "Active", impactMitigation: "2026-12-08T00:00:00Z" })).toBe(true);
-    expect(m({ status: "Active", impactMitigation: "2026-12-06T00:00:00Z" })).toBe(false);
+    expect(m({ status: "Active", impactMitigation: "2026-12-07T09:30:00Z" })).toBe(false);
+    expect(m({ status: "Active", impactMitigation: "2026-12-06T00:00:00Z" })).toBe(true);
     expect(m({ status: "Resolved", impactMitigation: "2026-12-08T00:00:00Z" })).toBe(false);
     expect(m({ status: null, impactMitigation: null })).toBe(true);
     expect(serviceHealthOpen(parseServiceHealthRow(row({ status: "Resolved" }))!, now)).toBe(false);

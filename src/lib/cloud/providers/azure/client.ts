@@ -11,6 +11,7 @@ import {
   AzureApiError,
   IncompleteResultError,
   type IncompleteReason,
+  type RequestOptions,
 } from "./transport";
 
 /**
@@ -27,12 +28,6 @@ export const API_VERSIONS = {
   activityLog: "2015-04-01",
   metrics: "2023-10-01",
   resources: "2021-04-01",
-  /** SQL firewall rules and server auditing (verified 2026-12-07). */
-  sql: "2023-08-01",
-  /** App Service site configuration (`…/config/web`). */
-  web: "2023-12-01",
-  /** Diagnostic settings (the version Microsoft's REST reference documents). */
-  diagnosticSettings: "2021-05-01-preview",
 } as const;
 
 /** A provider listing with explicit completeness (F-12, F-150, F-256). */
@@ -54,6 +49,8 @@ export interface AzureReader {
     query: string,
     subscriptionIds: readonly string[],
     maxRows?: number,
+    maxPages?: number,
+    opts?: RequestOptions,
   ): Promise<ReadResult<T>>;
   /** Throws IncompleteResultError unless the full result was read and well-formed (F-02). */
   dailyCosts(subscriptionId: string, from: string, to: string): Promise<CostQueryRow[]>;
@@ -80,9 +77,11 @@ export interface AzureReader {
    * One ARM resource or sub-resource (GET only, through the read-only transport). Used for
    * configuration evidence Resource Graph does not return (F-15).
    */
-  armGet<T = Record<string, unknown>>(path: string, apiVersion: string): Promise<T>;
-  /** Every item of an ARM list (all `nextLink` pages); throws unless complete. */
-  armList<T = Record<string, unknown>>(path: string, apiVersion: string): Promise<T[]>;
+  armGet<T = Record<string, unknown>>(
+    path: string,
+    apiVersion: string,
+    opts?: RequestOptions,
+  ): Promise<T>;
   readonly requestCount: number;
 }
 
@@ -96,11 +95,27 @@ export const RG_QUERIES = {
 | where type =~ 'microsoft.security/assessments'
 | where tostring(properties.status.code) =~ 'Unhealthy'
 | project id, name, properties`,
-  /** Azure VM backup items (Azure Backup: "Query your backups using Azure Resource Graph"). */
-  backupItems: `recoveryservicesresources
-| where type =~ 'microsoft.recoveryservices/vaults/backupfabrics/protectioncontainers/protecteditems'
-| where tostring(properties.backupManagementType) =~ 'AzureIaasVM'
-| project id, sourceResourceId = tolower(tostring(properties.sourceResourceId)), state = tostring(properties.currentProtectionState)`,
+  /**
+   * Defender for Cloud assessments reported healthy (F-12, CBD-22). AssessmentStatusCode
+   * (Assessments REST API) documents Healthy ("The resource is healthy"), Unhealthy and
+   * NotApplicable ("Assessment for this resource did not happen"); only Healthy is evidence that
+   * an issue was fixed. Only the id and the code are projected.
+   */
+  defenderClosed: `securityresources
+| where type =~ 'microsoft.security/assessments'
+| extend code = tostring(properties.status.code)
+| where code =~ 'Healthy'
+| project id, code`,
+  /**
+   * Microsoft Secure Score items and their controls (P-19). Secure Scores – List and Secure
+   * Score Controls – List (REST 2020-01-01) document `score.current`, `score.max`,
+   * `score.percentage`, `weight`, `displayName` and, for controls, the healthy, unhealthy and
+   * not-applicable resource counts; the same `properties` are expected in Resource Graph
+   * (NOT VERIFIED live). Values are taken as returned.
+   */
+  secureScores: `securityresources
+| where type in~ ('microsoft.security/securescores', 'microsoft.security/securescores/securescorecontrols')
+| project id, type, name, subscriptionId, properties`,
   /**
    * Azure Service Health events of the queried subscriptions (F-14). Microsoft's Resource
    * Graph samples query ServiceHealthResources with type Microsoft.ResourceHealth/events and
@@ -153,7 +168,12 @@ export class AzureReadClient implements AzureReader {
     subscriptionIds: readonly string[],
     maxRows = 50_000,
     maxPages = 1000,
+    opts: RequestOptions = {},
   ): Promise<ReadResult<T>> {
+    // C1-14: a request without subscriptions reads nothing. Its empty answer is never a
+    // complete result (no deletion, resolution or retirement may follow from it).
+    if (subscriptionIds.length === 0)
+      return { rows: [], complete: false, reason: "no_subscriptions" };
     const rows: T[] = [];
     let reason: IncompleteReason | undefined;
     const url = ArmTransport.url("/providers/Microsoft.ResourceGraph/resources", {
@@ -177,15 +197,20 @@ export class AzureReadClient implements AzureReader {
           $skipToken?: unknown;
           resultTruncated?: unknown;
           totalRecords?: unknown;
-        } | null = await this.http.request("POST", url, {
-          subscriptions: batch,
-          query,
-          options: {
-            resultFormat: "objectArray",
-            $top: 1000,
-            ...(skipToken ? { $skipToken: skipToken } : {}),
+        } | null = await this.http.request(
+          "POST",
+          url,
+          {
+            subscriptions: batch,
+            query,
+            options: {
+              resultFormat: "objectArray",
+              $top: 1000,
+              ...(skipToken ? { $skipToken: skipToken } : {}),
+            },
           },
-        });
+          opts,
+        );
         if (!res || !Array.isArray(res.data))
           throw new IncompleteResultError("malformed", "Resource Graph");
         rows.push(...(res.data as T[]));
@@ -289,7 +314,11 @@ export class AzureReadClient implements AzureReader {
       {
         "api-version": API_VERSIONS.activityLog,
         $filter: `eventTimestamp ge '${from}' and eventTimestamp le '${to}'`,
-        $select: "eventDataId,operationName,status,caller,level,category,resourceId,eventTimestamp",
+        // `category` is not in the documented $select list ("Activity Logs - List"), but Azure
+        // returns it (stored events carry Administrative, Policy and Recommendation; C1, CB-15).
+        // `correlationId` groups the events of one operation (Activity Log schema).
+        $select:
+          "eventDataId,correlationId,operationName,status,caller,level,category,resourceId,eventTimestamp",
       },
     );
     const out: ActivityEvent[] = [];
@@ -310,6 +339,10 @@ export class AzureReadClient implements AzureReader {
             caller: typeof e.caller === "string" ? e.caller : null,
             level: typeof e.level === "string" ? e.level : null,
             category: localized(e.category),
+            correlationId:
+              typeof e.correlationId === "string" && e.correlationId.length <= 100
+                ? e.correlationId
+                : null,
             resourceId: typeof e.resourceId === "string" ? e.resourceId : null,
             eventTimestamp: e.eventTimestamp,
           });
@@ -324,15 +357,17 @@ export class AzureReadClient implements AzureReader {
     return { rows: out, complete: true };
   }
 
-  async armGet<T = Record<string, unknown>>(path: string, apiVersion: string): Promise<T> {
-    return this.http.request<T>("GET", ArmTransport.url(path, { "api-version": apiVersion }));
-  }
-
-  async armList<T = Record<string, unknown>>(path: string, apiVersion: string): Promise<T[]> {
-    const out: T[] = [];
-    const url = ArmTransport.url(path, { "api-version": apiVersion });
-    for await (const page of this.http.pages<T>(url, "configuration list")) out.push(...page);
-    return out;
+  async armGet<T = Record<string, unknown>>(
+    path: string,
+    apiVersion: string,
+    opts: RequestOptions = {},
+  ): Promise<T> {
+    return this.http.request<T>(
+      "GET",
+      ArmTransport.url(path, { "api-version": apiVersion }),
+      undefined,
+      opts,
+    );
   }
 
   async resourceGroupResourceIds(
@@ -377,6 +412,7 @@ export class AzureReadClient implements AzureReader {
       aggregation: opts.aggregation,
     });
     const res: {
+      interval?: unknown;
       value?: {
         name?: { value?: string };
         errorCode?: unknown;
@@ -386,13 +422,20 @@ export class AzureReadClient implements AzureReader {
     if (!res || !Array.isArray(res.value)) throw new IncompleteResultError("malformed", "metrics");
     const key = opts.aggregation.toLowerCase();
     const out = new Map<string, MetricSeries>();
+    // Azure adjusts the grain only when asked to (AutoAdjustTimegrain, default false: "Metrics -
+    // List"). A response in another grain would be stored as the wrong bucket size, so none of
+    // its points are used (CB-10).
+    if (typeof res.interval === "string" && !sameDuration(res.interval, opts.interval)) {
+      for (const name of metricNames) out.set(name, { points: [], errorCode: "IntervalAdjusted" });
+      return out;
+    }
     for (const m of res.value) {
       const name = m.name?.value;
       if (!name) continue;
-      // Per-metric failure inside an HTTP 200 answer (documented `errorCode`, F-186).
-      const code = typeof m.errorCode === "string" ? m.errorCode : null;
-      if (code && code !== "Success") {
-        out.set(name, { points: [], errorCode: code.slice(0, 64) });
+      // Per-metric failure inside an HTTP 200 answer (documented `errorCode`, F-186). Azure's
+      // code is provider text and is not kept: only that the metric failed (CX-C1-01).
+      if (m.errorCode !== undefined && m.errorCode !== null && m.errorCode !== "Success") {
+        out.set(name, { points: [], errorCode: "ProviderError" });
         continue;
       }
       const points: MetricSeriesPoint[] = [];
@@ -409,6 +452,27 @@ export class AzureReadClient implements AzureReader {
       if (!out.has(name)) out.set(name, { points: [], errorCode: "NotReturned" });
     return out;
   }
+}
+
+/**
+ * Whether two ISO 8601 durations of days, hours, minutes and seconds are equal, so an
+ * equivalent spelling such as PT60M for PT1H is not taken for a changed grain (C1-08). A
+ * duration that cannot be parsed is not equal.
+ */
+export function sameDuration(a: string, b: string): boolean {
+  const seconds = (d: string): number | null => {
+    const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(d);
+    if (!m || d === "P" || d.endsWith("T")) return null;
+    const [, days, hours, minutes, secs] = m;
+    return (
+      Number(days ?? 0) * 86_400 +
+      Number(hours ?? 0) * 3_600 +
+      Number(minutes ?? 0) * 60 +
+      Number(secs ?? 0)
+    );
+  };
+  const x = seconds(a);
+  return x !== null && x === seconds(b);
 }
 
 /** Parses Cost Management column/row tables by column name (column order is not fixed). */

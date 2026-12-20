@@ -45,8 +45,9 @@ test-only adapter (non-ARM identifiers, three capabilities) against the real eng
   real non-Azure connections until an adapter exists).
 - Connection wizard, connect-time capability probes and credential payloads (`client_secret`)
   are Azure-shaped.
-- CloudLedger security rules (`src/lib/domain/security-rules.ts`) inspect Azure property
-  paths.
+- Microsoft records (Defender for Cloud, Secure Score, Azure Advisor) are read through
+  Azure-specific Resource Graph queries; another provider needs its own provider contracts
+  (`docs/AZURE_PROVIDER_CONTRACTS.md` is the Azure one).
 
 ## Adding a provider
 

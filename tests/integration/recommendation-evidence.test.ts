@@ -1,54 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { ArmResource } from "@/lib/cloud/normalization/azure";
-import type { CostQueryRow, MetricSeries } from "@/lib/cloud/providers/azure/client";
+import type { MetricSeries } from "@/lib/cloud/providers/azure/client";
 import { addDays } from "@/lib/domain/dates";
-import { recommendationKey } from "@/lib/domain/recommendations";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { runSyncJob } from "@/lib/sync/engine";
 import { admin, createOrg, createTestUser, rawDb } from "./helpers";
-import {
-  currentSubscription,
-  rg,
-  ScriptedReader,
-  setSubscription,
-  TENANT,
-  TODAY,
-  vm,
-} from "./scripted-reader";
+import { ScriptedReader, setSubscription, TENANT, TODAY, vm } from "./scripted-reader";
 
 /**
- * B3-W2 regression tests through the real worker (F-506, F-06, F-153, F-510): every currency
- * of a resource's cost reaches the recommendation, the stopped-VM estimate is its compute
- * charges, a CPU-based recommendation is not retired without CPU evidence for its resource,
- * and misaligned daily metric buckets are not stored as extra days.
+ * B3-W2 regression test through the real worker (F-510): misaligned daily metric buckets are
+ * not stored as extra days. (The CloudLedger recommendation rules F-506, F-06 and F-153 covered
+ * here before were retired by the V1 product contract, CBD-28.)
  */
-
-const disk = (name: string): ArmResource => ({
-  id: `${rg("rg-app")}/providers/Microsoft.Compute/disks/${name}`,
-  name,
-  type: "Microsoft.Compute/disks",
-  location: "westeurope",
-  resourceGroup: "rg-app",
-  subscriptionId: currentSubscription(),
-  tags: {},
-  properties: { diskState: "Unattached", diskSizeGB: 32, provisioningState: "Succeeded" },
-});
-
-const charge = (
-  resourceId: string,
-  daysAgo: number,
-  cost: number,
-  currency: string,
-  serviceName = "Storage",
-): CostQueryRow => ({
-  usageDate: addDays(TODAY, -daysAgo),
-  resourceId,
-  serviceName,
-  chargeType: "usage",
-  cost,
-  currency,
-});
 
 /** Daily points as `stamp(day)` returns them (aligned by default). */
 class MetricReader extends ScriptedReader {
@@ -136,93 +99,8 @@ describe("B3-W2: recommendation evidence through the worker", () => {
           .eq("name", name)
           .single()
       ).data!;
-    const recs = async () =>
-      (
-        await db
-          .from("recommendations")
-          .select(
-            "id, rule_id, status, estimated_monthly_savings, savings_currency, evidence, limitations",
-          )
-          .eq("client_id", clientId)
-      ).data!;
-    return { clientId, reader, sync, resource, recs };
+    return { clientId, reader, sync, resource };
   }
-
-  it("keeps every currency of a resource's cost and gives no single estimate (F-506)", async () => {
-    const c = await connection();
-    const d = disk("disk-mixed");
-    c.reader.graph = [d];
-    c.reader.costs = [charge(d.id, 2, 100, "EUR"), charge(d.id, 3, 200, "USD")];
-    await c.sync();
-    const rec = (await c.recs()).find((r) => r.rule_id === "cost.unattached_disk")!;
-    expect(rec).toMatchObject({ estimated_monthly_savings: null, savings_currency: null });
-    expect(rec.evidence).toMatchObject({ monthlyCost: { EUR: 100, USD: 200 } });
-    expect(rec.limitations).toMatch(/several currencies \(EUR, USD\)/);
-  });
-
-  it("estimates a stopped VM from its own Virtual Machines charges (F-06)", async () => {
-    const c = await connection();
-    const stopped: ArmResource = {
-      ...vm("vm-stopped"),
-      properties: {
-        provisioningState: "Succeeded",
-        extended: { instanceView: { powerState: { code: "PowerState/stopped" } } },
-      },
-    };
-    c.reader.graph = [stopped];
-    c.reader.costs = [
-      charge(stopped.id, 2, 70, "EUR", "Virtual Machines"),
-      charge(stopped.id, 2, 30, "EUR", "Bandwidth"),
-    ];
-    await c.sync();
-    const rec = (await c.recs()).find((r) => r.rule_id === "cost.stopped_not_deallocated")!;
-    expect(Number(rec.estimated_monthly_savings)).toBe(70);
-    expect(rec.savings_currency).toBe("EUR");
-    expect(rec.evidence).toMatchObject({ computeMonthlyCost: { EUR: 70 } });
-  });
-
-  it("keeps a CPU-based recommendation open without CPU evidence for its VM (F-153)", async () => {
-    const c = await connection();
-    const idle = vm("vm-idle");
-    c.reader.graph = [idle];
-    await c.sync();
-    const r = await c.resource("vm-idle");
-    const inserted = await db
-      .from("recommendations")
-      .insert({
-        organization_id: orgId,
-        client_id: c.clientId,
-        resource_id: r.id,
-        rule_id: "cost.underutilized_vm",
-        category: "cost",
-        priority: "medium",
-        title: "Underutilized virtual machine vm-idle",
-        explanation: "x",
-        recommended_action: "y",
-        dedupe_key: recommendationKey("cost.rightsize_vm", r.external_id),
-      })
-      .select("id")
-      .single();
-    if (inserted.error) throw inserted.error;
-    // The metrics stage succeeds, but this VM has one day of CPU: the condition cannot be
-    // judged, so the item stays open (it used to be completed as "no longer applies").
-    const first = await c.sync();
-    expect(first.capabilityResults.metrics?.status).toBe("succeeded");
-    const status = async () =>
-      (await db.from("recommendations").select("status").eq("id", inserted.data.id).single()).data!
-        .status;
-    expect(await status()).toBe("open");
-
-    // Fourteen days of busy CPU are evidence that it cleared: now it is completed.
-    await sql`
-      insert into public.metric_records (organization_id, client_id, resource_id, metric,
-        aggregation, granularity, bucket_start, value)
-      select ${orgId}, ${c.clientId}, ${r.id}, 'cpu_percent', 'average', 'P1D',
-        date_trunc('day', now()) - d * interval '1 day', 60
-        from generate_series(2, 14) d`;
-    await c.sync();
-    expect(await status()).toBe("completed");
-  });
 
   it("does not store daily metric points that do not start on a UTC day (F-510)", async () => {
     const c = await connection();
@@ -243,6 +121,5 @@ describe("B3-W2: recommendation evidence through the worker", () => {
       .eq("granularity", "P1D");
     // Only the 00:00 point of the seven is aligned (per metric).
     expect(new Set(stored.data!.map((x) => x.bucket_start)).size).toBe(1);
-    expect((await c.recs()).some((x) => x.rule_id === "cost.underutilized_vm")).toBe(false);
   });
 });

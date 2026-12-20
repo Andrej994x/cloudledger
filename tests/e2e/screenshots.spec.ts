@@ -14,7 +14,7 @@ const PAGES = [
   { name: "inventory", path: "/demo/inventory", ready: "Inventory" },
   { name: "map", path: "/demo/map", ready: "Infrastructure map" },
   { name: "costs", path: "/demo/costs", ready: "Costs" },
-  { name: "security", path: "/demo/security", ready: "Security posture" },
+  { name: "security", path: "/demo/security", ready: "Microsoft security" },
   { name: "recommendations", path: "/demo/recommendations", ready: "Recommendations" },
 ] as const;
 

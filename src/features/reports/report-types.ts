@@ -1,6 +1,17 @@
 import { z } from "zod";
+import { todayISO } from "@/lib/domain/dates";
 import type { Permission } from "@/lib/permissions";
 import type { ReportType } from "@/lib/domain/types";
+
+/**
+ * What a report record stands for (OD-30-5): the request the user made, not a completed
+ * download or print, which happen in the browser and are not observed.
+ */
+export const REPORT_REQUEST_LABELS: Record<"html" | "csv" | "pdf", string> = {
+  html: "Report opened",
+  csv: "CSV download requested",
+  pdf: "Print or PDF requested",
+};
 
 export const REPORT_TYPES: Record<
   ReportType,
@@ -9,7 +20,7 @@ export const REPORT_TYPES: Record<
   executive: {
     label: "Executive summary",
     description:
-      "Spend, budgets, security posture, health and the most valuable actions on one page.",
+      "Spend, budgets, Microsoft security, health and the most valuable actions on one page.",
     permission: "reports.generate",
     usesPeriod: true,
   },
@@ -27,14 +38,16 @@ export const REPORT_TYPES: Record<
     usesPeriod: true,
   },
   security_posture: {
-    label: "Security posture",
-    description: "Posture score and open findings by severity with remediation guidance.",
+    label: "Microsoft security",
+    description:
+      "Microsoft Secure Score per subscription and current Defender for Cloud findings open in your workflow, with Microsoft's remediation.",
     permission: "security.view",
     usesPeriod: false,
   },
   operational_health: {
     label: "Operational health",
-    description: "Availability, health events in the period and monitoring gaps.",
+    description:
+      "Resource Health and Service Health events in the period, and where CloudLedger has not collected platform metrics.",
     permission: "monitoring.view",
     usesPeriod: true,
   },
@@ -46,7 +59,8 @@ export const REPORT_TYPES: Record<
   },
   optimization: {
     label: "Optimization",
-    description: "Open recommendations with estimated savings, confidence and next steps.",
+    description:
+      "Current Azure Advisor recommendations with Microsoft's impact, solution and individual savings estimates (no total).",
     permission: "recommendations.view",
     usesPeriod: false,
   },
@@ -89,6 +103,29 @@ export const reportParamsSchema = z
 export type ReportParams = z.output<typeof reportParamsSchema>;
 /** Parameters as written by callers: the refinements may be left out. */
 export type ReportParamsInput = z.input<typeof reportParamsSchema>;
+
+// The lookup fetches whole lists, but only for dimensions present in this scope.
+export function reportScopeKey(p: ReportParams | null) {
+  return ["report-scope", p?.client ?? null, !!p?.subscription, !!p?.project, !!p?.environment];
+}
+
+// Snapshot requests still require two dates in the audit schema. Record the UTC
+// request day, even when exporting from a previously saved link.
+export function reportRange(
+  type: ReportType,
+  range: { from: string; to: string },
+  day = todayISO(),
+) {
+  return REPORT_TYPES[type].usesPeriod ? range : { from: day, to: day };
+}
+
+export function reportPeriod(type: ReportType, from: string, to: string) {
+  return REPORT_TYPES[type].usesPeriod ? `${from} – ${to}` : "Current state";
+}
+
+export function reportExportSuffix(p: ReportParams) {
+  return REPORT_TYPES[p.type].usesPeriod ? `${p.from}-${p.to}` : "current-state";
+}
 
 export function reportQueryString(p: ReportParamsInput): string {
   const q = new URLSearchParams({ type: p.type, from: p.from, to: p.to });

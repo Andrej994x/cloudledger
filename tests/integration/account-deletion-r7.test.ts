@@ -109,14 +109,14 @@ describe("self-service deletion with an organization that outlives the account",
     const [finding] = await sql<{ id: string }[]>`
       insert into public.security_findings (organization_id, client_id, rule_id, source,
         dedupe_key, title, severity, description, assigned_to)
-      values (${org}, ${client!.id}, 'r7.rule', 'cloudledger', 'r7:1', 'R7 finding', 'low', 'x',
+      values (${org}, ${client!.id}, 'r7.rule', 'defender', 'r7:1', 'R7 finding', 'low', 'x',
         ${creator.id})
       returning id`;
     const [rec] = await sql<{ id: string }[]>`
       insert into public.recommendations (organization_id, client_id, rule_id, category, priority,
-        title, explanation, recommended_action, dedupe_key, assigned_to)
-      values (${org}, ${client!.id}, 'r7.rule', 'cost', 'low', 'R7 rec', 'x', 'y', 'r7:1',
-        ${creator.id})
+        title, explanation, recommended_action, dedupe_key, assigned_to, sources, provider_identity)
+      values (${org}, ${client!.id}, 'advisor.cost', 'cost', 'low', 'R7 rec', 'x', 'y', 'r7:1',
+        ${creator.id}, '{advisor}', 'r7:1')
       returning id`;
 
     const res = await creator.client.rpc("delete_own_account", { p_confirm_email: creator.email });

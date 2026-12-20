@@ -15,6 +15,7 @@ import { useClientMap, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
 import { useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { formatDate, relativeTime } from "@/lib/domain/format";
 import {
+  DEFERRED_NOTIFICATION_CATEGORIES,
   NOTIFICATION_CATEGORIES,
   type AppNotification,
   type NotificationCategory,
@@ -24,7 +25,7 @@ import { cn } from "@/lib/utils";
 
 export const NOTIFICATION_CATEGORY_LABELS: Record<NotificationCategory, string> = {
   budget_threshold: "Budget thresholds",
-  cost_anomaly: "Cost anomalies",
+  cost_anomaly: "Cost anomaly (retired CloudLedger check)",
   security_finding: "New critical or high security findings",
   resource_health: "Resource health incidents",
   sync_failed: "Failed synchronizations",
@@ -55,7 +56,7 @@ export function NotificationsPage() {
       <PageHeader
         scoped={false}
         title="Notifications"
-        description="Alerts about budgets, anomalies, security, health, synchronization and credentials. Only clients you can access are included."
+        description="Alerts about budgets, security, health, synchronization and credentials. Only clients you can access are included."
         actions={
           <Button
             size="sm"
@@ -74,10 +75,12 @@ export function NotificationsPage() {
             <div className="flex flex-wrap items-center gap-3">
               <MultiFilter
                 label="Category"
-                options={NOTIFICATION_CATEGORIES.map((c) => ({
-                  value: c,
-                  label: NOTIFICATION_CATEGORY_LABELS[c],
-                }))}
+                options={[...NOTIFICATION_CATEGORIES, ...DEFERRED_NOTIFICATION_CATEGORIES].map(
+                  (c) => ({
+                    value: c,
+                    label: NOTIFICATION_CATEGORY_LABELS[c],
+                  }),
+                )}
                 selected={categories}
                 onChange={setCategories}
               />
