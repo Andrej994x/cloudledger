@@ -20,6 +20,9 @@ import {
 } from "@/components/shared/filters";
 import { HistoryTimeline } from "@/components/shared/history";
 import { PageHeader } from "@/components/shared/page-header";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { AccessRbac } from "./access-rbac";
+import { DefenderPlans } from "./defender-plans";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { StatTile } from "@/components/shared/stat-tile";
 import { Badge } from "@/components/ui/badge";
@@ -112,7 +115,41 @@ function deletedAt(f: Finding): string | null {
   return typeof v === "string" ? v : null;
 }
 
+const SECURITY_TABS = ["findings", "plans", "access"] as const;
+
 export function SecurityPage() {
+  const { clientId } = useScope();
+  const [tabParam, setTab] = useQueryParam("tab");
+  const tab = (SECURITY_TABS as readonly string[]).includes(tabParam ?? "")
+    ? tabParam!
+    : "findings";
+  return (
+    <>
+      <PageHeader
+        title="Microsoft security"
+        description="Microsoft Defender for Cloud assessments, Microsoft Secure Score, Defender plan settings and Azure role assignments as Microsoft reports them, with your team's workflow beside the findings."
+      />
+      <Tabs value={tab} onValueChange={(v) => setTab(v === "findings" ? null : v)}>
+        <TabsList>
+          <TabsTrigger value="findings">Findings &amp; Secure Score</TabsTrigger>
+          <TabsTrigger value="plans">Defender plans</TabsTrigger>
+          <TabsTrigger value="access">Access (Azure RBAC)</TabsTrigger>
+        </TabsList>
+        <TabsContent value="findings">
+          <SecurityFindings />
+        </TabsContent>
+        <TabsContent value="plans">
+          <DefenderPlans clientId={clientId} />
+        </TabsContent>
+        <TabsContent value="access">
+          <AccessRbac clientId={clientId} />
+        </TabsContent>
+      </Tabs>
+    </>
+  );
+}
+
+function SecurityFindings() {
   const { clientId } = useScope();
   const href = useHref();
   const clients = useClientMap();
@@ -251,10 +288,8 @@ export function SecurityPage() {
 
   return (
     <>
-      <PageHeader
-        title="Microsoft security"
-        description="Microsoft Defender for Cloud assessments and Microsoft Secure Score as Microsoft reports them, with your team's workflow beside them."
-        actions={
+      <div className="mb-3 flex justify-end">
+        {
           <ExportCsvButton<Finding>
             name="security-findings"
             disabled={!rows.length}
@@ -281,7 +316,7 @@ export function SecurityPage() {
             ]}
           />
         }
-      />
+      </div>
       <ScopeNotice filter={scope} />
       <SecureScoreCard
         scores={scopedScores}

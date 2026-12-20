@@ -5,6 +5,7 @@ import type {
   Connection,
   Finding,
   HealthEvent,
+  MonitorAlert,
   Recommendation,
   Resource,
   Severity,
@@ -19,7 +20,14 @@ import type {
  * The list is ordered by date, newest first.
  */
 export type ActionKind =
-  "finding" | "recommendation" | "budget" | "sync" | "connection" | "health" | "credential";
+  | "finding"
+  | "recommendation"
+  | "alert"
+  | "budget"
+  | "sync"
+  | "connection"
+  | "health"
+  | "credential";
 
 export interface ActionItem {
   id: string;
@@ -39,6 +47,27 @@ function sev(s: Severity | null): ActionItem["severity"] {
   return s === "informational" ? "info" : s;
 }
 
+/**
+ * Azure Monitor severities by Microsoft's own names (Sev0 Critical, Sev1 Error, Sev2 Warning,
+ * Sev3 Informational, Sev4 Verbose), for the Action Center's severity filter. An unknown value
+ * stays without a severity.
+ */
+export function alertSeverity(s: string | null): ActionItem["severity"] {
+  switch (s) {
+    case "Sev0":
+      return "critical";
+    case "Sev1":
+      return "high";
+    case "Sev2":
+      return "medium";
+    case "Sev3":
+    case "Sev4":
+      return "info";
+    default:
+      return null;
+  }
+}
+
 const ACTIVE = ["open", "acknowledged", "in_progress"];
 
 export interface ActionInputs {
@@ -50,6 +79,8 @@ export interface ActionInputs {
   /** Per-connection synchronization state (exact per connection, CX-C1-R2-03). */
   syncStates: readonly ConnectionSyncState[];
   healthEvents: readonly HealthEvent[];
+  /** Azure Monitor alerts, with the inventory id of their target when known. */
+  alerts?: readonly (MonitorAlert & { resourceId: string | null })[];
   resources: ReadonlyMap<string, Pick<Resource, "name" | "clientId">>;
   staleAfterHours: number;
 }
@@ -88,6 +119,28 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
       resourceId: r.resourceId,
       href: `/recommendations?recommendation=${r.id}`,
       detectedAt: r.firstDetectedAt,
+    });
+  }
+
+  // Azure Monitor alerts still returned by Microsoft and open in the customer's workflow. The
+  // monitor condition is Microsoft's and shown as such; a resolved condition does not close the
+  // customer's item, and an alert no longer returned is not listed (kept on the Monitoring page).
+  for (const a of input.alerts ?? []) {
+    if (a.notReturnedSince || !ACTIVE.includes(a.status)) continue;
+    items.push({
+      id: `alert:${a.id}`,
+      kind: "alert",
+      severity: alertSeverity(a.severity),
+      title: `${a.severity ? `${a.severity}: ` : ""}${a.name ?? "Azure Monitor alert"}${
+        a.targetResourceName ? ` on ${a.targetResourceName}` : ""
+      }`,
+      why: `Azure Monitor: monitor condition ${a.monitorCondition ?? "not reported"}, alert state ${
+        a.alertState ?? "not reported"
+      }.`,
+      clientId: a.clientId,
+      resourceId: a.resourceId,
+      href: `/monitoring?tab=alerts&alert=${a.id}`,
+      detectedAt: a.startedAt ?? a.firstObservedAt,
     });
   }
 

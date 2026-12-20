@@ -1,0 +1,585 @@
+"use client";
+
+import type { ColumnDef } from "@tanstack/react-table";
+import { useMemo, useState } from "react";
+import { DataTable } from "@/components/shared/data-table";
+import { ExportCsvButton, FilterBar, MultiFilter } from "@/components/shared/filters";
+import { ErrorState } from "@/components/shared/states";
+import { Badge } from "@/components/ui/badge";
+import { CapabilityReadState } from "@/features/shared/capability-read-state";
+import {
+  MicrosoftSource,
+  MsValue,
+  NotReturnedBadge,
+  RecordViewSelect,
+  RecordsEmpty,
+  ResourceRef,
+  recordCsvBase,
+  useProviderRecords,
+  useResourcesByKey,
+} from "@/features/shared/provider-records";
+import { ScopeNotice } from "@/features/shared/scope-notice";
+import { useConnections, useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
+import { useScope } from "@/lib/data/scope-context";
+import { formatDate } from "@/lib/domain/format";
+import type { HealthEvent, ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
+
+const str = (v: unknown) => (typeof v === "string" ? v : null);
+const when = (iso: string | null) =>
+  iso ? (
+    formatDate(iso, { time: true })
+  ) : (
+    <span className="text-muted-foreground">Not reported</span>
+  );
+
+function useSubName(clientId: string | null) {
+  const { data: subscriptions = [] } = useSubscriptions(clientId);
+  return useMemo(() => new Map(subscriptions.map((s) => [s.id, s.displayName])), [subscriptions]);
+}
+
+const distinct = (values: (string | null)[]) =>
+  [...new Set(values.filter((v): v is string => !!v))].sort().map((v) => ({ value: v, label: v }));
+
+const VAULT_LABEL: Record<string, string> = {
+  recovery_services: "Recovery Services vault",
+  backup_vault: "Backup vault",
+};
+
+/**
+ * C5: Azure Backup protected items and backup jobs of both vault types, as Microsoft reports
+ * them. A resource without a backup record is "no record returned", never "unprotected"; a
+ * protection state is Microsoft's and not a CloudLedger verdict.
+ */
+export function BackupView({ clientId }: { clientId: string | null }) {
+  const [view, setView] = useState<ProviderRecordView>("current");
+  const items = useProviderRecords("backup-items", ["backup_item"], view);
+  const jobs = useProviderRecords("backup-jobs", ["backup_job"], "all");
+  const { data: connections = [] } = useConnections(clientId);
+  const subName = useSubName(clientId);
+  const resources = useResourcesByKey(items.rows.map((r) => r.resourceKey));
+  const [jobStates, setJobStates] = useState<string[]>([]);
+  const shownJobs = jobs.rows.filter((j) => !jobStates.length || jobStates.includes(j.state ?? ""));
+
+  const itemColumns: ColumnDef<ProviderRecord>[] = [
+    {
+      id: "item",
+      header: "Protected item",
+      cell: ({ row: { original: r } }) => (
+        <div className="space-y-0.5">
+          <ResourceRef resourceKey={r.resourceKey} resources={resources} fallback={r.title} />
+          <p className="text-xs text-muted-foreground">
+            {VAULT_LABEL[str(r.data.vaultType) ?? ""] ?? "Vault"} ·{" "}
+            {str(r.data.vaultId)?.split("/").pop()}
+          </p>
+          <NotReturnedBadge since={r.notReturnedSince} />
+        </div>
+      ),
+    },
+    {
+      id: "state",
+      header: "Protection state (Microsoft)",
+      cell: ({ row: { original: r } }) => (
+        <Badge variant="outline">{r.state ?? "Not reported"}</Badge>
+      ),
+    },
+    {
+      id: "health",
+      header: "Health (Microsoft)",
+      cell: ({ row: { original: r } }) => (
+        <MsValue value={r.data.healthStatus ?? r.data.protectionStatus} />
+      ),
+    },
+    {
+      id: "last",
+      header: "Last backup (Microsoft)",
+      cell: ({ row: { original: r } }) => (
+        <div className="text-xs">
+          <MsValue value={r.data.lastBackupStatus} />
+          <p className="text-muted-foreground">
+            {str(r.data.lastBackupTime)
+              ? formatDate(str(r.data.lastBackupTime), { time: true })
+              : ""}
+          </p>
+        </div>
+      ),
+    },
+    {
+      id: "policy",
+      header: "Policy",
+      cell: ({ row: { original: r } }) => <MsValue value={r.data.policyName} />,
+    },
+  ];
+  const jobColumns: ColumnDef<ProviderRecord>[] = [
+    {
+      id: "time",
+      header: "Started (Microsoft)",
+      cell: ({ row: { original: r } }) => (
+        <span className="whitespace-nowrap">{when(r.providerTime)}</span>
+      ),
+    },
+    {
+      id: "entity",
+      header: "Item",
+      cell: ({ row: { original: r } }) => <MsValue value={r.data.entityFriendlyName ?? r.title} />,
+    },
+    {
+      id: "op",
+      header: "Operation",
+      cell: ({ row: { original: r } }) => <MsValue value={r.data.operation} />,
+    },
+    {
+      id: "status",
+      header: "Status (Microsoft)",
+      cell: ({ row: { original: r } }) => (
+        <Badge
+          variant={
+            r.state === "Failed" ? "danger" : r.state === "Completed" ? "success" : "outline"
+          }
+        >
+          {r.state ?? "Not reported"}
+        </Badge>
+      ),
+    },
+    {
+      id: "vault",
+      header: "Vault",
+      cell: ({ row: { original: r } }) => (
+        <span className="text-xs">{VAULT_LABEL[str(r.data.vaultType) ?? ""] ?? "Vault"}</span>
+      ),
+    },
+  ];
+  return (
+    <section aria-label="Azure Backup">
+      <MicrosoftSource href="https://learn.microsoft.com/azure/backup/query-backups-using-azure-resource-graph">
+        Protected items and backup jobs (last 14 days) of Recovery Services vaults and Backup
+        vaults, as Microsoft reports them. A resource with no backup record returned is not thereby
+        unprotected: it may be backed up elsewhere, or the vault may be outside the subscriptions
+        read.
+      </MicrosoftSource>
+      <CapabilityReadState
+        capability="backup_items"
+        provider="Azure Backup items"
+        clientId={clientId}
+        connections={connections}
+      />
+      <CapabilityReadState
+        capability="backup_jobs"
+        provider="Azure Backup jobs"
+        clientId={clientId}
+        connections={connections}
+      />
+      <ScopeNotice filter={items.scopeFilter} />
+      <FilterBar>
+        <RecordViewSelect id="backup-view" value={view} onChange={setView} />
+        <div className="ml-auto">
+          <ExportCsvButton<ProviderRecord>
+            name="backup-items"
+            disabled={!items.rows.length}
+            load={() => items.rows}
+            columns={[
+              { header: "Item", value: (r) => r.title ?? "" },
+              { header: "Source resource", value: (r) => r.resourceKey ?? "" },
+              { header: "Vault type", value: (r) => str(r.data.vaultType) ?? "" },
+              { header: "Vault", value: (r) => str(r.data.vaultId) ?? "" },
+              { header: "Protection state", value: (r) => r.state ?? "" },
+              { header: "Last backup status", value: (r) => str(r.data.lastBackupStatus) ?? "" },
+              { header: "Last backup time", value: (r) => str(r.data.lastBackupTime) ?? "" },
+              ...recordCsvBase((id) => subName.get(id) ?? id),
+            ]}
+          />
+        </div>
+      </FilterBar>
+      {items.error ? (
+        <ErrorState error={items.error} onRetry={() => void items.refetch()} />
+      ) : !items.isLoading && items.rows.length === 0 && view === "current" ? (
+        <RecordsEmpty
+          capability="backup_items"
+          connections={connections}
+          source="Azure Backup"
+          none="No protected items returned"
+        />
+      ) : (
+        <DataTable
+          data={items.rows}
+          columns={itemColumns}
+          isLoading={items.isLoading}
+          getRowId={(r) => r.id}
+          empty="No items in this view."
+          caption="Backup protected items"
+        />
+      )}
+      <h3 className="mt-6 mb-2 text-sm font-semibold">Backup jobs</h3>
+      <FilterBar>
+        <MultiFilter
+          label="Status"
+          options={distinct(jobs.rows.map((j) => j.state))}
+          selected={jobStates}
+          onChange={setJobStates}
+        />
+        <div className="ml-auto">
+          <ExportCsvButton<ProviderRecord>
+            name="backup-jobs"
+            disabled={!shownJobs.length}
+            load={() => shownJobs}
+            columns={[
+              { header: "Started", value: (r) => r.providerTime ?? "" },
+              { header: "Item", value: (r) => str(r.data.entityFriendlyName) ?? r.title ?? "" },
+              { header: "Operation", value: (r) => str(r.data.operation) ?? "" },
+              { header: "Status", value: (r) => r.state ?? "" },
+              { header: "Vault type", value: (r) => str(r.data.vaultType) ?? "" },
+              ...recordCsvBase((id) => subName.get(id) ?? id),
+            ]}
+          />
+        </div>
+      </FilterBar>
+      {jobs.error ? (
+        <ErrorState error={jobs.error} onRetry={() => void jobs.refetch()} />
+      ) : !jobs.isLoading && jobs.rows.length === 0 ? (
+        <RecordsEmpty
+          capability="backup_jobs"
+          connections={connections}
+          source="Azure Backup jobs"
+          none="No backup jobs returned"
+        />
+      ) : (
+        <DataTable
+          data={shownJobs}
+          columns={jobColumns}
+          isLoading={jobs.isLoading}
+          getRowId={(r) => r.id}
+          empty="No jobs match these filters."
+          caption="Backup jobs"
+        />
+      )}
+    </section>
+  );
+}
+
+/**
+ * C5: the latest patch assessment Azure Update Manager recorded per machine (read only; no
+ * assessment is triggered). Counts by classification are Microsoft's.
+ */
+export function PatchView({ clientId }: { clientId: string | null }) {
+  const [view, setView] = useState<ProviderRecordView>("current");
+  const records = useProviderRecords("patch", ["patch_assessment"], view);
+  const { data: connections = [] } = useConnections(clientId);
+  const subName = useSubName(clientId);
+  const resources = useResourcesByKey(records.rows.map((r) => r.resourceKey));
+  const counts = (r: ProviderRecord) =>
+    (r.data.availablePatchCountByClassification ?? {}) as Record<string, number>;
+  const columns: ColumnDef<ProviderRecord>[] = [
+    {
+      id: "machine",
+      header: "Machine",
+      cell: ({ row: { original: r } }) => (
+        <div className="space-y-0.5">
+          <ResourceRef resourceKey={r.resourceKey} resources={resources} />
+          <NotReturnedBadge since={r.notReturnedSince} />
+        </div>
+      ),
+    },
+    {
+      id: "os",
+      header: "OS (Microsoft)",
+      cell: ({ row: { original: r } }) => <MsValue value={r.data.osType} />,
+    },
+    {
+      id: "status",
+      header: "Assessment status",
+      cell: ({ row: { original: r } }) => (
+        <Badge variant="outline">{r.state ?? "Not reported"}</Badge>
+      ),
+    },
+    {
+      id: "available",
+      header: "Available updates by classification (Microsoft)",
+      cell: ({ row: { original: r } }) => {
+        const c = Object.entries(counts(r));
+        if (!c.length) return <span className="text-muted-foreground">Not reported</span>;
+        return (
+          <div className="flex flex-wrap gap-1 text-xs">
+            {c.map(([k, n]) => (
+              <Badge
+                key={k}
+                variant={n > 0 && (k === "critical" || k === "security") ? "warning" : "outline"}
+              >
+                {k} {n}
+              </Badge>
+            ))}
+          </div>
+        );
+      },
+    },
+    {
+      id: "reboot",
+      header: "Reboot pending",
+      cell: ({ row: { original: r } }) => (
+        <MsValue
+          value={
+            typeof r.data.rebootPending === "boolean" ? (r.data.rebootPending ? "Yes" : "No") : null
+          }
+        />
+      ),
+    },
+    {
+      id: "time",
+      header: "Assessed (Microsoft)",
+      cell: ({ row: { original: r } }) => when(r.providerTime),
+    },
+  ];
+  return (
+    <section aria-label="Update assessments">
+      <MicrosoftSource href="https://learn.microsoft.com/azure/update-manager/query-logs">
+        The latest patch assessment Azure Update Manager recorded for each machine. CloudLedger
+        reads it only; it never starts an assessment or installs updates. A machine without an
+        assessment returned is not thereby up to date.
+      </MicrosoftSource>
+      <CapabilityReadState
+        capability="patch_assessment"
+        provider="Update Manager assessments"
+        clientId={clientId}
+        connections={connections}
+      />
+      <ScopeNotice filter={records.scopeFilter} />
+      <FilterBar>
+        <RecordViewSelect id="patch-view" value={view} onChange={setView} />
+        <div className="ml-auto">
+          <ExportCsvButton<ProviderRecord>
+            name="patch-assessments"
+            disabled={!records.rows.length}
+            load={() => records.rows}
+            columns={[
+              { header: "Machine", value: (r) => r.resourceKey ?? "" },
+              { header: "OS", value: (r) => str(r.data.osType) ?? "" },
+              { header: "Status", value: (r) => r.state ?? "" },
+              {
+                header: "Available by classification",
+                value: (r) =>
+                  Object.entries(counts(r))
+                    .map(([k, n]) => `${k}=${n}`)
+                    .join("; "),
+              },
+              { header: "Reboot pending", value: (r) => String(r.data.rebootPending ?? "") },
+              { header: "Assessed", value: (r) => r.providerTime ?? "" },
+              ...recordCsvBase((id) => subName.get(id) ?? id),
+            ]}
+          />
+        </div>
+      </FilterBar>
+      {records.error ? (
+        <ErrorState error={records.error} onRetry={() => void records.refetch()} />
+      ) : !records.isLoading && records.rows.length === 0 && view === "current" ? (
+        <RecordsEmpty
+          capability="patch_assessment"
+          connections={connections}
+          source="Update Manager"
+          none="No patch assessments returned"
+        />
+      ) : (
+        <DataTable
+          data={records.rows}
+          columns={columns}
+          isLoading={records.isLoading}
+          getRowId={(r) => r.id}
+          empty="No assessments in this view."
+          caption="Patch assessments"
+        />
+      )}
+    </section>
+  );
+}
+
+/**
+ * C5: planned maintenance and impact, kept apart: Service Health events (type, Microsoft status,
+ * window), the resources Microsoft lists as impacted by an event, and scheduled maintenance
+ * updates (`Microsoft.Maintenance/updates`) with their status. A resource Microsoft does not list
+ * as impacted is not thereby unaffected.
+ */
+export function MaintenanceView({ clientId }: { clientId: string | null }) {
+  const { subscriptionId } = useScope();
+  const records = useProviderRecords(
+    "maintenance",
+    ["maintenance_update", "impacted_resource"],
+    "current",
+  );
+  const { data: connections = [] } = useConnections(clientId);
+  const subName = useSubName(clientId);
+  const updates = records.rows.filter((r) => r.source === "maintenance_update");
+  const impacted = records.rows.filter((r) => r.source === "impacted_resource");
+  const resources = useResourcesByKey(records.rows.map((r) => r.resourceKey));
+  const events = useRepoQuery(["health-events", "service", clientId], (r) =>
+    r.listHealthEvents({ clientId, limit: 200 }),
+  );
+  const serviceEvents = (events.data ?? []).filter(
+    (e: HealthEvent) =>
+      e.source === "service_health" && (!subscriptionId || e.subscriptionId === subscriptionId),
+  );
+  const impactedBy = useMemo(() => {
+    const m = new Map<string, ProviderRecord[]>();
+    for (const r of impacted) {
+      const ev = (str(r.data.eventId) ?? "").toLowerCase();
+      m.set(ev, [...(m.get(ev) ?? []), r]);
+    }
+    return m;
+  }, [impacted]);
+
+  const updateColumns: ColumnDef<ProviderRecord>[] = [
+    {
+      id: "resource",
+      header: "Resource",
+      cell: ({ row: { original: r } }) => (
+        <ResourceRef resourceKey={r.resourceKey} resources={resources} />
+      ),
+    },
+    {
+      id: "scope",
+      header: "Maintenance scope",
+      cell: ({ row: { original: r } }) => <MsValue value={r.data.maintenanceScope} />,
+    },
+    {
+      id: "status",
+      header: "Status (Microsoft)",
+      cell: ({ row: { original: r } }) => (
+        <Badge variant="outline">{r.state ?? "Not reported"}</Badge>
+      ),
+    },
+    {
+      id: "impact",
+      header: "Impact (Microsoft)",
+      cell: ({ row: { original: r } }) => (
+        <span className="text-xs">
+          <MsValue value={r.data.impactType} />
+          {typeof r.data.impactDurationInSec === "number"
+            ? ` · ${r.data.impactDurationInSec} s`
+            : ""}
+        </span>
+      ),
+    },
+    {
+      id: "notBefore",
+      header: "Not before (Microsoft)",
+      cell: ({ row: { original: r } }) => when(r.providerTime),
+    },
+  ];
+
+  return (
+    <section aria-label="Maintenance and impact">
+      <MicrosoftSource href="https://learn.microsoft.com/azure/service-health/resource-graph-impacted-samples">
+        Service Health events with Microsoft&apos;s event type, status and window; the resources
+        Microsoft lists as impacted by each event; and scheduled maintenance updates per resource.
+        CloudLedger does not infer impact: a resource not listed is not thereby unaffected.
+      </MicrosoftSource>
+      <CapabilityReadState
+        capability="service_health"
+        provider="Service Health"
+        clientId={clientId}
+        connections={connections}
+      />
+      <CapabilityReadState
+        capability="impacted_resources"
+        provider="Service Health impacted resources"
+        clientId={clientId}
+        connections={connections}
+      />
+      <CapabilityReadState
+        capability="maintenance"
+        provider="Maintenance updates"
+        clientId={clientId}
+        connections={connections}
+      />
+      <ScopeNotice filter={records.scopeFilter} />
+      <h3 className="mb-2 text-sm font-semibold">Service Health events</h3>
+      {events.error ? (
+        <ErrorState error={events.error} onRetry={() => void events.refetch()} />
+      ) : serviceEvents.length === 0 ? (
+        <RecordsEmpty
+          capability="service_health"
+          connections={connections}
+          source="Service Health"
+          none="No Service Health events returned"
+        />
+      ) : (
+        <ul className="mb-6 divide-y rounded-md border">
+          {serviceEvents.map((e) => {
+            const list = impactedBy.get((e.externalId ?? "").toLowerCase()) ?? [];
+            return (
+              <li key={e.id} className="space-y-1 p-3 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium">{e.title}</span>
+                  {e.eventType && <Badge variant="outline">{e.eventType}</Badge>}
+                  {e.providerStatus && (
+                    <Badge variant="muted">Microsoft status: {e.providerStatus}</Badge>
+                  )}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {e.impactedService ?? "Service not reported"}
+                  {e.impactedRegion ? ` · ${e.impactedRegion}` : ""} ·{" "}
+                  {e.eventType === "PlannedMaintenance" ? "window starts" : "started"}{" "}
+                  {formatDate(e.startedAt, { time: true })}
+                  {e.impactEndAt
+                    ? ` · ${e.eventType === "PlannedMaintenance" ? "window ends" : "mitigated"} ${formatDate(e.impactEndAt, { time: true })}`
+                    : ""}
+                  {e.providerUpdatedAt
+                    ? ` · updated by Microsoft ${formatDate(e.providerUpdatedAt, { time: true })}`
+                    : ""}
+                </p>
+                <p className="text-xs">
+                  {list.length
+                    ? `Impacted resources listed by Microsoft: `
+                    : "Microsoft listed no impacted resources for this event (this does not mean none were affected)."}
+                  {list.map((r, i) => (
+                    <span key={r.id}>
+                      {i > 0 && ", "}
+                      <ResourceRef
+                        resourceKey={r.resourceKey}
+                        resources={resources}
+                        fallback={r.title}
+                      />
+                    </span>
+                  ))}
+                </p>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <h3 className="mb-2 text-sm font-semibold">Scheduled maintenance updates</h3>
+      {records.error ? (
+        <ErrorState error={records.error} onRetry={() => void records.refetch()} />
+      ) : !records.isLoading && updates.length === 0 ? (
+        <RecordsEmpty
+          capability="maintenance"
+          connections={connections}
+          source="Maintenance updates"
+          none="No scheduled maintenance updates returned"
+        />
+      ) : (
+        <>
+          <div className="mb-2 flex justify-end">
+            <ExportCsvButton<ProviderRecord>
+              name="maintenance-updates"
+              disabled={!updates.length}
+              load={() => updates}
+              columns={[
+                { header: "Resource", value: (r) => r.resourceKey ?? "" },
+                { header: "Scope", value: (r) => str(r.data.maintenanceScope) ?? "" },
+                { header: "Status", value: (r) => r.state ?? "" },
+                { header: "Impact type", value: (r) => str(r.data.impactType) ?? "" },
+                { header: "Not before", value: (r) => r.providerTime ?? "" },
+                ...recordCsvBase((id) => subName.get(id) ?? id),
+              ]}
+            />
+          </div>
+          <DataTable
+            data={updates}
+            columns={updateColumns}
+            isLoading={records.isLoading}
+            getRowId={(r) => r.id}
+            empty="No updates."
+            caption="Scheduled maintenance updates"
+          />
+        </>
+      )}
+    </section>
+  );
+}

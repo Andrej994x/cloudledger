@@ -67,6 +67,7 @@ import {
   type ScopeFilter,
 } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
+import { OperationsRow } from "./operations-row";
 import { ConnectionFreshnessNote } from "@/features/connections/freshness";
 import { CountValue, useReadCoverage } from "@/features/shared/read-coverage";
 import { CostEmpty, CostIncompleteNote, useCostRead } from "@/features/shared/cost-read";
@@ -94,6 +95,7 @@ export function DashboardPage() {
       <ScopeNotice filter={scope} />
       <div className="space-y-5">
         <KpiRow scope={scope} />
+        <OperationsRow clientId={scope.scope.clientId} />
         <div className="grid gap-5 xl:grid-cols-3">
           {can("costs.view") && <CostTrendCard scope={scope} />}
           {can("costs.view") && <SpendByCard scope={scope} />}

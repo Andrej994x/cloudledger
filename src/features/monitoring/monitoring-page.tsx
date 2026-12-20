@@ -12,6 +12,10 @@ import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useScope } from "@/lib/data/scope-context";
+import { useQueryParam } from "@/lib/data/use-query-param";
+import { MonitorAlerts } from "./monitor-alerts";
+import { BackupView, MaintenanceView, PatchView } from "./operations-records";
 import { fetchAllResources, truncationNotice } from "@/lib/data/fetch-all";
 import { TruncationNotice } from "@/features/shared/truncation-notice";
 import { useClientMap, useRepoQuery } from "@/lib/data/hooks";
@@ -48,7 +52,49 @@ const SOURCE_LABEL: Record<HealthEvent["source"], string> = {
   cloudledger: "CloudLedger",
 };
 
+const MONITORING_TABS = ["health", "alerts", "backup", "updates", "maintenance"] as const;
+
 export function MonitoringPage() {
+  const { clientId } = useScope();
+  const [tabParam, setTab] = useQueryParam("tab");
+  const tab = (MONITORING_TABS as readonly string[]).includes(tabParam ?? "")
+    ? tabParam!
+    : "health";
+  return (
+    <>
+      <PageHeader
+        title="Monitoring"
+        description="Availability from Azure Resource Health, Azure Service Health, Azure Monitor alerts, Azure Backup, Update Manager assessments and scheduled maintenance, as Microsoft reports them. Missing data is never shown as healthy, protected or up to date."
+      />
+      <Tabs value={tab} onValueChange={(v) => setTab(v === "health" ? null : v)}>
+        <TabsList>
+          <TabsTrigger value="health">Health</TabsTrigger>
+          <TabsTrigger value="alerts">Alerts</TabsTrigger>
+          <TabsTrigger value="backup">Backup</TabsTrigger>
+          <TabsTrigger value="updates">Updates</TabsTrigger>
+          <TabsTrigger value="maintenance">Maintenance &amp; impact</TabsTrigger>
+        </TabsList>
+        <TabsContent value="health">
+          <HealthOverview />
+        </TabsContent>
+        <TabsContent value="alerts">
+          <MonitorAlerts clientId={clientId} />
+        </TabsContent>
+        <TabsContent value="backup">
+          <BackupView clientId={clientId} />
+        </TabsContent>
+        <TabsContent value="updates">
+          <PatchView clientId={clientId} />
+        </TabsContent>
+        <TabsContent value="maintenance">
+          <MaintenanceView clientId={clientId} />
+        </TabsContent>
+      </Tabs>
+    </>
+  );
+}
+
+function HealthOverview() {
   const scope = useScopeFilter();
   const { organization } = useWorkspace();
   const { clientId } = scope.scope;
@@ -100,10 +146,11 @@ export function MonitoringPage() {
 
   return (
     <>
-      <PageHeader
-        title="Monitoring"
-        description="Availability from Azure Resource Health, Azure Service Health events for the connected subscriptions, and whether platform metrics are arriving. Resources without Resource Health data are counted separately, never as available."
-      />
+      <p className="mb-3 text-xs text-muted-foreground">
+        Availability from Azure Resource Health, Azure Service Health events for the connected
+        subscriptions, and whether platform metrics are arriving. Resources without Resource Health
+        data are counted separately, never as available.
+      </p>
       <ScopeNotice filter={scope} />
       {data.data && (
         <SourceCoverage

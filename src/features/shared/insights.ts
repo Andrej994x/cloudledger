@@ -167,13 +167,34 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
   const now = useNow();
   const budgets = useBudgetStatuses(clientId);
   const base = useRepoQuery(["actions", clientId], async (r) => {
-    const [findings, recommendations, connections, syncStates, healthEvents] = await Promise.all([
-      r.listFindings({ clientId, statuses: [...ACTIVE_FINDING_STATUSES] }),
-      r.listRecommendations({ clientId, statuses: [...ACTIVE_RECOMMENDATION_STATUSES] }),
-      r.listConnections(clientId),
-      r.getSyncStates(clientId),
-      r.listHealthEvents({ clientId, activeOnly: true }),
-    ]);
+    const [findings, recommendations, connections, syncStates, healthEvents, rawAlerts] =
+      await Promise.all([
+        r.listFindings({ clientId, statuses: [...ACTIVE_FINDING_STATUSES] }),
+        r.listRecommendations({ clientId, statuses: [...ACTIVE_RECOMMENDATION_STATUSES] }),
+        r.listConnections(clientId),
+        r.getSyncStates(clientId),
+        r.listHealthEvents({ clientId, activeOnly: true }),
+        r.listMonitorAlerts({ clientId, statuses: ["open", "acknowledged", "in_progress"] }),
+      ]);
+    // Alert targets are ARM ids: resolve them to inventory resources (scope filter, links).
+    const keys = [
+      ...new Set(rawAlerts.map((a) => a.targetResourceKey).filter((k): k is string => !!k)),
+    ];
+    const byKey = new Map<string, string>();
+    for (let i = 0; i < keys.length && i < 1000; i += 100)
+      for (const res of (
+        await r.listResources({
+          clientId,
+          externalKeys: keys.slice(i, i + 100),
+          includeDeleted: true,
+          pageSize: 100,
+        })
+      ).rows)
+        byKey.set(res.externalId.toLowerCase(), res.id);
+    const alerts = rawAlerts.map((a) => ({
+      ...a,
+      resourceId: a.targetResourceKey ? (byKey.get(a.targetResourceKey) ?? null) : null,
+    }));
     const ids = [
       ...new Set(
         [...findings, ...recommendations, ...healthEvents]
@@ -190,6 +211,7 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
       connections,
       syncStates: syncStates.connections,
       healthEvents,
+      alerts,
       resources,
     };
   });
@@ -215,6 +237,7 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
         ? base.data.syncStates.filter((s) => keep.connection(s.connectionId))
         : base.data.syncStates,
       healthEvents: keep ? base.data.healthEvents.filter(keep.matches) : base.data.healthEvents,
+      alerts: keep ? base.data.alerts.filter(keep.matches) : base.data.alerts,
       resources: new Map(base.data.resources.map((r) => [r.id, r])),
       staleAfterHours: organization.settings.stale_after_hours,
     });

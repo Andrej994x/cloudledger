@@ -8,6 +8,8 @@ const EVENT_LABEL: Record<string, string> = {
   auto_resolved: "Resolved automatically",
   assigned: "Assigned",
   note: "Note",
+  provider_state: "Microsoft state changed",
+  retired: "Archived",
 };
 
 export function HistoryTimeline({

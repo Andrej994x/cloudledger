@@ -380,7 +380,7 @@ export function buildDemoSeedRows(data: DemoDataset, target: DemoSeedTarget): De
       subscription_id: opt(h.subscriptionId),
       resource_id: opt(h.resourceId),
       source: h.source,
-      external_id: `demo:${h.id}`,
+      external_id: h.externalId ?? `demo:${h.id}`,
       health_state: h.healthState,
       title: h.title,
       summary: h.summary,

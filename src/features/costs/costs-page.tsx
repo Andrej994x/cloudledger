@@ -49,6 +49,12 @@ import { CATEGORY_LABELS } from "@/lib/domain/resource-types";
 import type { CostGroupBy, CostRow, ResourceCategory } from "@/lib/domain/types";
 import { useCostCoverage, useCostOverview } from "@/features/shared/insights";
 import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
+import {
+  ForecastChart,
+  ForecastTileValue,
+  forecastTileHint,
+  useForecast,
+} from "@/features/shared/forecast";
 import { CostEmpty, useCostRead } from "@/features/shared/cost-read";
 import { costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
 
@@ -90,6 +96,11 @@ export function CostsPage() {
     environmentId: scope.environmentId ?? (environmentId === ALL ? null : environmentId),
   };
   const overview = useCostOverview(clientId, filters);
+  const forecast = useForecast({
+    clientId,
+    subscriptionId: filters.subscriptionId,
+    narrowed: !!(filters.projectId || filters.environmentId),
+  });
   const daily = useRepoQuery(["costs", "daily", range, filters], (r) =>
     r.costSummary({ ...range, groupBy: "day", ...filters }),
   );
@@ -344,6 +355,17 @@ export function CostsPage() {
               : undefined
           }
         />
+        <StatTile
+          label="Forecast, rest of month (Microsoft)"
+          value={
+            forecast.isLoading ? (
+              <Skeleton className="h-7 w-28" />
+            ) : (
+              <ForecastTileValue forecast={forecast} />
+            )
+          }
+          hint={forecastTileHint(forecast)}
+        />
       </div>
 
       <div className="grid gap-5">
@@ -382,6 +404,20 @@ export function CostsPage() {
                 summary={`Daily cost in ${cur} from ${range.from} to ${range.to}. Total ${formatCurrency(totals[cur] ?? 0, cur)}.${unknown ? ` The cost of ${unknown} day(s) is not known yet.` : ""}`}
               />
             )}
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>Forecast (Microsoft)</CardTitle>
+              <CardDescription>
+                {forecast.range.from} – {forecast.range.to}
+                {cur ? ` · ${cur}` : ""} · shown apart from actual cost
+              </CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <ForecastChart forecast={forecast} currency={cur} />
           </CardContent>
         </Card>
       </div>

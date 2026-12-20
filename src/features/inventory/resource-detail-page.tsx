@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/select";
 import { Segmented, SegmentedItem } from "@/components/ui/segmented";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ResourceMicrosoftRecords } from "./resource-microsoft-records";
 import {
   useClientMap,
   useEnvironments,
@@ -144,6 +145,7 @@ function ResourceDetail({ resource: r }: { resource: Resource }) {
           <TabsTrigger value="metrics">Metrics</TabsTrigger>
           <TabsTrigger value="security">Security & recommendations</TabsTrigger>
           <TabsTrigger value="changes">Changes</TabsTrigger>
+          <TabsTrigger value="microsoft">Microsoft records</TabsTrigger>
           <TabsTrigger value="configuration">Configuration</TabsTrigger>
         </TabsList>
         <TabsContent value="overview">
@@ -163,6 +165,9 @@ function ResourceDetail({ resource: r }: { resource: Resource }) {
         </TabsContent>
         <TabsContent value="changes">
           <Changes resource={r} />
+        </TabsContent>
+        <TabsContent value="microsoft">
+          <ResourceMicrosoftRecords resource={r} />
         </TabsContent>
         <TabsContent value="configuration">
           <Configuration resource={r} />
