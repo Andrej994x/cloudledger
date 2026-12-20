@@ -1,6 +1,10 @@
 import { decodeHTMLStrict } from "entities";
 import { serviceEnd } from "@/lib/domain/health-event";
 import type {
+  ActivityLogEntry,
+  ForecastPoint,
+  MonitorAlert,
+  ProviderRecord,
   AppNotification,
   AuditEntry,
   Budget,
@@ -407,6 +411,11 @@ export function toHealthEvent(r: Row<"health_events">): HealthEvent {
     startedAt: r.started_at,
     resolvedAt:
       r.source === "service_health" ? serviceEnd(r.started_at, r.resolved_at) : r.resolved_at,
+    externalId: r.external_id,
+    eventType: r.event_type,
+    providerStatus: r.provider_status,
+    impactEndAt: r.impact_end_at,
+    providerUpdatedAt: r.provider_updated_at,
   };
 }
 
@@ -639,5 +648,85 @@ export function toSavedView(r: Row<"saved_views">): SavedView {
     name: r.name,
     state: r.state,
     createdAt: r.created_at,
+  };
+}
+
+// C2–C6 -----------------------------------------------------------------------------------------
+
+export function toProviderRecord(r: Row<"provider_records">): ProviderRecord {
+  return {
+    id: r.id,
+    clientId: r.client_id,
+    subscriptionId: r.subscription_id,
+    source: r.source as ProviderRecord["source"],
+    externalId: r.external_id,
+    resourceKey: r.resource_key,
+    title: r.title,
+    state: r.state,
+    providerTime: r.provider_time,
+    data: obj(r.data),
+    firstObservedAt: r.first_observed_at,
+    observedAt: r.observed_at,
+    notReturnedSince: r.not_returned_since,
+  };
+}
+
+export function toForecastPoint(r: Row<"cost_forecasts">): ForecastPoint {
+  return {
+    clientId: r.client_id,
+    subscriptionId: r.subscription_id,
+    usageDate: r.usage_date,
+    cost: Number(r.cost),
+    currency: r.currency,
+    costStatus: r.cost_status,
+    retrievedAt: r.retrieved_at,
+  };
+}
+
+export function toMonitorAlert(r: Row<"monitor_alerts">): MonitorAlert {
+  return {
+    id: r.id,
+    clientId: r.client_id,
+    subscriptionId: r.subscription_id,
+    externalId: r.external_id,
+    name: r.name,
+    severity: r.severity,
+    signalType: r.signal_type,
+    monitorCondition: r.monitor_condition,
+    alertState: r.alert_state,
+    monitorService: r.monitor_service,
+    targetResourceKey: r.target_resource_key,
+    targetResourceName: r.target_resource_name,
+    targetResourceType: r.target_resource_type,
+    targetResourceGroup: r.target_resource_group,
+    alertRule: r.alert_rule,
+    description: r.description,
+    startedAt: r.started_at,
+    lastModifiedAt: r.last_modified_at,
+    conditionResolvedAt: r.condition_resolved_at,
+    lastModifiedBy: r.last_modified_by,
+    firstObservedAt: r.first_observed_at,
+    observedAt: r.observed_at,
+    notReturnedSince: r.not_returned_since,
+    status: r.status as MonitorAlert["status"],
+    assignedTo: r.assigned_to,
+    statusChangedAt: r.status_changed_at,
+  };
+}
+
+export function toActivityLogEntry(r: Row<"provider_activity_events">): ActivityLogEntry {
+  return {
+    id: r.id,
+    clientId: r.client_id,
+    subscriptionId: r.subscription_id,
+    resourceId: r.resource_id,
+    resourceExternalId: r.resource_external_id,
+    operationName: r.operation_name,
+    status: r.status,
+    caller: r.caller,
+    level: r.level,
+    category: r.category,
+    correlationId: r.correlation_id,
+    eventTime: r.event_time,
   };
 }
