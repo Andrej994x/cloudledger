@@ -1,0 +1,102 @@
+# Network-isolated acceptance fixture
+
+`scripts/isolated-fixture.mjs` runs CloudLedger's Worker, application and Chromium with no
+route to the internet, against the disposable test stack and a loopback mock of Microsoft
+Entra ID and Azure Resource Manager. It is for multi-tenant and failure acceptance that must
+not touch Azure, Microsoft sign-in or any developer data. It replaces the local-only harness
+used in C1-B.2 (see `docs/CODEX_HANDOVER.md`).
+
+## What it guarantees
+
+- **Disposable data only.** It reuses `scripts/test-stack.mjs` (project `cloudledger-test`,
+  database labelled with the run's token). The development database is never involved, and the
+  integration and E2E guards stay active.
+- **No way out.** The stack's six containers and the runner move to the internal Docker
+  network `cloudledger-isolated` (`--internal`, isolated IPv4 gateway) and leave every other
+  network. `verify` refuses to continue unless:
+  - every container is on that network alone and the runner has no host mounts;
+  - inside the runner there is no default route;
+  - TCP to `192.0.2.1` fails with `ENETUNREACH`;
+  - `management.azure.com`, `login.microsoftonline.com` and `challenges.cloudflare.com` do not
+    resolve;
+  - the stack's Auth health endpoint answers.
+
+  `run` repeats the check before every command.
+
+- **Nothing sensitive goes in.** The runner image holds dependencies and Chromium only. It
+  receives the repository's tracked and unignored files (never `.env*`, `.test-stack/` or
+  `docs/audit/`). Only after isolation does it receive the stack's generated settings file
+  (local stack keys and a test-only encryption key).
+- **Synthetic Microsoft.** `tests/isolated/mock-azure.ts` serves documented response shapes
+  for:
+  - subscriptions;
+  - Resource Graph (inventory, health, Defender, Secure Score, Service Health, Advisor);
+  - Cost Management;
+  - Activity Log, metrics and ARM documents.
+
+  Each fixture connection is its own Entra tenant with its own secret, currency and amounts
+  (`tests/isolated/azure-fixtures.ts`), so cross-tenant reads, cross-org writes and summed
+  amounts are detectable. ARM refuses a token used for another tenant's subscription and
+  counts it.
+
+- **The production code path.** Workers run `processNextJob` with the real claim, lease,
+  engine and `ArmTransport` (read-only allowlist included). Credentials are real AES-256-GCM
+  envelopes. Only the token source (`tests/isolated/mock-entra.ts`, which uses the production
+  `classifyAuthError`) and the final fetch (redirected to the loopback mock after the transport
+  checked the `https://management.azure.com` request) are replaced, through
+  `createAzureReaderFactory` in `src/lib/sync/worker.ts`.
+
+CAPTCHA is off in this mode (`TEST_STACK_CAPTCHA=off`), because Auth cannot reach Cloudflare.
+The CAPTCHA enforcement tests therefore skip here and run on the normal stack and in CI. MFA,
+Terms acceptance and every permission stay on.
+
+## Usage
+
+Docker Desktop and the Supabase CLI are required, plus the variable the stack needs:
+`SUPABASE_AUTH_CAPTCHA_SECRET`. Any value works, because CAPTCHA is off in this mode; the
+public Turnstile test secret is the usual choice.
+
+```powershell
+node scripts/isolated-fixture.mjs up       # builds the image if needed, starts, builds the app, isolates, verifies
+node scripts/isolated-fixture.mjs run "pnpm exec vitest run --project isolated"
+node scripts/isolated-fixture.mjs run "pnpm exec playwright test -c tests/isolated/playwright.config.ts"
+node scripts/isolated-fixture.mjs down     # removes runner and network, stops the stack
+```
+
+Other commands:
+
+| Command                       | What it does                                                               |
+| ----------------------------- | -------------------------------------------------------------------------- |
+| `sync`                        | Copies changed files in again. The application build is not repeated.      |
+| `verify`                      | Repeats the isolation checks.                                              |
+| `copy-out <path> <host path>` | Retrieves evidence from the runner. In Git Bash, set `MSYS_NO_PATHCONV=1`. |
+
+`image` and `up` need network access to build the image and the application (npm, fonts).
+Nothing has network access after isolation.
+
+The Playwright spec reads the organizations that the Vitest acceptance seeded
+(`/tmp/cloudledger-isolated-state.json` in the runner), so run the Vitest acceptance first.
+Each run seeds new organizations and cancels jobs left queued in the disposable database.
+
+## Pieces
+
+| File                                                                 | Purpose                                                                                                        |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `scripts/isolated-fixture.mjs`                                       | Orchestration: image, stack, build, network isolation, verification, cleanup                                   |
+| `tests/isolated/Dockerfile`                                          | Runner image (Node 22, pnpm, Chromium; no source)                                                              |
+| `tests/isolated/forward.mjs`                                         | Keeps the stack at its 127.0.0.1 ports inside the runner (the guards require local hosts)                      |
+| `tests/isolated/verify-isolation.mjs`                                | In-runner isolation proof (JSON)                                                                               |
+| `tests/isolated/azure-fixtures.ts`, `mock-azure.ts`, `mock-entra.ts` | Synthetic Microsoft, with a scenario control: faults, revoked secrets, token lifetime, latency, cost overrides |
+| `tests/isolated/harness.ts`, `worker-process.ts`                     | Seeding of three organizations, concurrent Worker processes                                                    |
+| `tests/isolated/multi-tenant.acceptance.test.ts`                     | Worker, queue, RLS, failure and recovery acceptance (`--project isolated`)                                     |
+| `tests/isolated/e2e/multi-tenant.spec.ts`                            | Module pages, direct URLs, exports and the invitation API per user                                             |
+
+Findings that are not remediated are written as expected-to-fail tests (`it.fails`,
+`test.fail`), so a fix makes them fail loudly until the marker is removed.
+
+## Limits
+
+The mock reproduces documented shapes and the faults a test scripts. It is not evidence of how
+Azure behaves. Real-Azure claims still need the live acceptance described in `docs/TESTING.md`.
+Token caching and refresh by `@azure/identity` are not exercised; the mock token source renews
+in the last quarter of a token's life.

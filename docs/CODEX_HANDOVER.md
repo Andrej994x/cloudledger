@@ -1,4 +1,18 @@
-﻿# CloudLedger C1 acceptance handover
+# CloudLedger C1 acceptance handover
+
+> **Status 2026-12-20.** Claude resumed development and reviewed this handover against the code
+> and the local evidence (`744448e` → `197703c`, four commits, no migration, CI green). It is
+> accurate, with these additions:
+>
+> - The Second Full Sync job was requested by a direct local `request_sync` call under the owner's
+>   existing MFA session (owner-approved), because B2-S01 then blocked Sync now in the UI.
+> - The controlled-run wrapper and the isolated fixture harness were kept only in the local,
+>   Git-ignored evidence folder; the reusable harness is now tracked (`tests/isolated/`).
+> - `SubscriptionCostDisabled` was stored as `Other` and shown as a generic failed read; it is
+>   handled as a provider-reported restriction from C1-B3 on (`docs/remediation/C1-B3.md`).
+> - **Credential rotation: unconfirmed.** The preflight asked the owner to replace a credential
+>   shared in chat; no confirmation is recorded. No tester accessed or rotated it.
+> - The protected development queue still holds three queued jobs (zero running).
 
 ## Repository and next phase
 

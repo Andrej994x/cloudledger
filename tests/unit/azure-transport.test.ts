@@ -714,3 +714,48 @@ describe("joinCostQueries (F-01)", () => {
     expect(() => joinCostQueries([g("/r", "S", 10)], [])).toThrow(IncompleteResultError);
   });
 });
+
+describe("SubscriptionCostDisabled (C1-B3)", () => {
+  const costQuery = `/subscriptions/${SUB}/providers/Microsoft.CostManagement/query`;
+
+  it("is a provider-reported restriction: code kept, unsupported, not temporary, sent once", async () => {
+    const { t, fetchMock } = transport(() =>
+      json({ error: { code: "SubscriptionCostDisabled", message: "ignored" } }, { status: 400 }),
+    );
+    const err = await t
+      .request(
+        "POST",
+        new URL(`https://management.azure.com${costQuery}?api-version=2023-11-01`),
+        {},
+      )
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AzureApiError);
+    const e = err as AzureApiError;
+    expect(e.code).toBe("SubscriptionCostDisabled");
+    expect(e.capabilityStatus).toBe("unsupported");
+    expect(e.transient).toBe(false);
+    expect(e.message).toContain(
+      "Microsoft reports that cost data is disabled for this subscription",
+    );
+    expect(e.message).toContain("HTTP 400, SubscriptionCostDisabled");
+    expect(e.message).not.toMatch(/permission|role/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([429, 503])(
+    "HTTP %i is never read as the restriction, whatever code it carries",
+    (status) => {
+      const e = new AzureApiError(status, "SubscriptionCostDisabled");
+      expect(e.capabilityStatus).toBe("error");
+      expect(e.transient).toBe(true);
+      expect(e.message).not.toContain("cost data is disabled");
+    },
+  );
+
+  it("an unknown code still reaches the reader as Other, and IndirectCostDisabled is unchanged", () => {
+    expect(new AzureApiError(400, "SomethingNew").code).toBe("Other");
+    const indirect = new AzureApiError(400, "IndirectCostDisabled");
+    expect(indirect.capabilityStatus).toBe("unsupported");
+    expect(indirect.code).toBe("IndirectCostDisabled");
+  });
+});

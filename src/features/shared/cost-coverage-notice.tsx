@@ -54,11 +54,11 @@ export function CostCoverageNotice({
               </Link>
               :{" "}
               {a.state !== "complete"
-                ? `costs ${STATE_TEXT[a.state]}`
+                ? `costs ${a.state === "unavailable" && a.message ? "unavailable" : STATE_TEXT[a.state]}`
                 : [
                     a.stale ? "last complete cost read is stale" : null,
                     a.latestAttempt
-                      ? `latest cost read ${STATE_TEXT[a.latestAttempt]}; amounts are as of the last complete read`
+                      ? `latest cost read ${a.latestAttempt === "unavailable" && a.message ? "unavailable" : STATE_TEXT[a.latestAttempt]}; amounts are as of the last complete read`
                       : null,
                   ]
                     .filter(Boolean)

@@ -48,6 +48,25 @@ export default defineConfig({
           hookTimeout: 60_000,
         },
       },
+      // Network-isolated multi-tenant acceptance (docs/ISOLATED_TESTING.md): only inside the
+      // isolated runner, where CLOUDLEDGER_ISOLATED is set.
+      ...(process.env.CLOUDLEDGER_ISOLATED === "1"
+        ? [
+            {
+              extends: true as const,
+              test: {
+                name: "isolated",
+                include: ["tests/isolated/**/*.test.ts"],
+                environment: "node" as const,
+                setupFiles: ["tests/integration/setup.ts"],
+                fileParallelism: false,
+                sequence: { concurrent: false },
+                testTimeout: 300_000,
+                hookTimeout: 300_000,
+              },
+            },
+          ]
+        : []),
     ],
   },
 });

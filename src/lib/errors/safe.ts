@@ -44,6 +44,7 @@ const AZURE_CODES = new Set([
   "ResourceGroupNotFound",
   "ResourceNotFound",
   "ServiceUnavailable",
+  "SubscriptionCostDisabled",
   "SubscriptionNotFound",
   "SubscriptionNotRegistered",
   "Timeout",

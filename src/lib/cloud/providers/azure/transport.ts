@@ -69,7 +69,7 @@ export class AzureApiError extends ProviderReadError {
     // No response, or a status the transport retries in place (CB-12). 529 is also treated
     // as temporary: it was reported for Azure Monitor metrics throttling during C1 research,
     // but the source page was not re-confirmed, so nothing else depends on it.
-    this.transient = status === 0 || RETRYABLE.has(status) || status === 529;
+    this.transient = isTransientStatus(status);
     this.invalidRequest = status === 400;
   }
 }
@@ -96,6 +96,10 @@ export function azureErrorMessage(status: number, code: string | null, retried =
     return `The connection's identity is not allowed to read this (${ref}). Grant the read-only role listed in the Azure connection guide.`;
   if (status === 404)
     return `Azure reports that this scope or feature does not exist or is not available (${ref})`;
+  // Provider-reported cost restriction (C1-B3). Microsoft names the code but does not
+  // document it publicly, so the text states what Microsoft returned and no cause.
+  if (code === "SubscriptionCostDisabled" && !isTransientStatus(status))
+    return `Microsoft reports that cost data is disabled for this subscription (${ref}). Microsoft does not document a fix for this code; CloudLedger reads costs again at every synchronization and stores them once Microsoft returns them.`;
   if (status === 400)
     return `Azure rejected the request as not valid for this scope or resource (${ref})`;
   // Only the statuses in RETRYABLE are retried by this transport; the text says so only then.
@@ -120,12 +124,22 @@ function classify(status: number, rawCode: string): CapabilityStatus {
   if (status === 403) return "missing_permission";
   // Documented 204 of Cost Management Query: "Resource is not available" (F-156).
   if (status === 204) return "unsupported";
+  // A provider-reported restriction is never inferred from a temporary status: a throttled or
+  // failed response stays a temporary error whatever code it carries (C1-B3).
   if (
     status === 404 ||
-    /NotRegistered|NotSupported|Unsupported|BillingAccessDenied|IndirectCostDisabled/i.test(rawCode)
+    (!isTransientStatus(status) &&
+      /NotRegistered|NotSupported|Unsupported|BillingAccessDenied|IndirectCostDisabled|SubscriptionCostDisabled/i.test(
+        rawCode,
+      ))
   )
     return "unsupported";
   return "error";
+}
+
+/** No response, or a status the transport treats as temporary (CB-12). */
+function isTransientStatus(status: number): boolean {
+  return status === 0 || RETRYABLE.has(status) || status === 529;
 }
 
 export function assertReadOnly(method: string, url: URL): void {

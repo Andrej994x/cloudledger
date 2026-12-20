@@ -55,7 +55,7 @@ export const CAPABILITY_STATE: Record<CapabilityState, [string, LucideIcon, stri
   available: ["Available", CheckCircle2, "text-success"],
   partial: ["Incomplete", CircleDashed, "text-warning"],
   missing_permission: ["Missing permission", KeyRound, "text-warning"],
-  unsupported: ["Not available for this tenant", Ban, "text-muted-foreground"],
+  unsupported: ["Not available", Ban, "text-muted-foreground"],
   error: ["Error", XCircle, "text-danger"],
   unknown: ["Not checked yet", CircleHelp, "text-muted-foreground"],
 };

@@ -183,6 +183,14 @@ recommendations directly) and `v1-retired-logic.test.ts` (the retired security r
 score, recommendation rules, forecast and anomaly engines are absent and never imported again;
 the demo's current records are Microsoft's only).
 
+### Isolated multi-tenant acceptance (`scripts/isolated-fixture.mjs`)
+
+Three synthetic organizations, concurrent Worker processes, RLS through signed-in users, every
+module page, direct URLs, exports, per-tenant faults, SubscriptionCostDisabled, token expiry and
+revoked secrets. Runs on the disposable stack on an internal-only Docker network, against a
+loopback mock of Entra ID and ARM. Required for changes to tenant isolation, the shared queue,
+Worker scoping or provider failure handling. Usage and guarantees: `docs/ISOLATED_TESTING.md`.
+
 ### End-to-end (`pnpm test:e2e`)
 
 Requires a disposable stack and a production build made for it: `next build` inlines the

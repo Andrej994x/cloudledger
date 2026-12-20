@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { azureErrorMessage, AzureThrottledError } from "@/lib/cloud/providers/azure/transport";
+import {
+  AzureApiError,
+  azureErrorMessage,
+  AzureThrottledError,
+} from "@/lib/cloud/providers/azure/transport";
 import {
   connectionCostRead,
   costEmptyLabel,
@@ -154,5 +158,43 @@ describe("cost read state (F-01, CBD-31)", () => {
     expect(costReadForScope([a, b], subs, "sa", NOW, H).counts.throttled).toBe(1);
     expect(costReadForScope([a, b], subs, null, NOW, H, "c2").complete).toBe(true);
     expect(costReadForScope([a, b], subs, null, NOW, H).complete).toBe(false);
+  });
+});
+
+describe("SubscriptionCostDisabled in the cost read state (C1-B3)", () => {
+  const disabled = new AzureApiError(400, "SubscriptionCostDisabled");
+  const status = (lastCompleteAt?: string): CapabilityStatus => ({
+    status: disabled.capabilityStatus,
+    message: disabled.message,
+    checkedAt: "2026-12-15T09:00:00Z",
+    ...(lastCompleteAt ? { lastCompleteAt } : {}),
+  });
+
+  it("without earlier data: unavailable, never 'None returned', Microsoft's code named", () => {
+    const s = sum([withCosts("A", status())], 0);
+    expect(s.complete).toBe(false);
+    expect(costEmptyLabel(s)).toBe("Costs unavailable");
+    const text = costEmptyText(s);
+    expect(text).toContain("SubscriptionCostDisabled");
+    expect(text).not.toMatch(/None returned|no spend|permission|role/i);
+  });
+
+  it("with earlier data: amounts stay as of the last complete read and the restriction is named", () => {
+    const read = connectionCostRead(status("2026-12-14T08:00:00Z"), NOW, H);
+    expect(read).toMatchObject({ state: "complete", latestAttempt: "unavailable" });
+    expect(read.message).toContain("SubscriptionCostDisabled");
+    const note = costReadNote(sum([withCosts("A", status("2026-12-14T08:00:00Z"))]));
+    expect(note).toBeTruthy();
+  });
+
+  it("a later complete read clears the restriction (recovery)", () => {
+    const recovered: CapabilityStatus = {
+      status: "available",
+      checkedAt: "2026-12-15T11:00:00Z",
+      lastCompleteAt: "2026-12-15T11:00:00Z",
+    };
+    const s = sum([withCosts("A", recovered)]);
+    expect(s.complete).toBe(true);
+    expect(costReadNote(s)).toBeNull();
   });
 });

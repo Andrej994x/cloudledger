@@ -1,0 +1,239 @@
+import { readFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+import { admin } from "../../integration/helpers";
+import { signIn } from "../../e2e/support/sign-in";
+import { ORGANIZATIONS } from "../azure-fixtures";
+
+/**
+ * C1-B3 multi-tenant acceptance, browser part: every module page, direct URLs with another
+ * organization's or client's identifiers, CSV exports and the invitation API, as six users of
+ * three synthetic organizations. A page "leaks" when any distinguishable fixture value of an
+ * organization or client the user may not see appears in its text or in an export.
+ */
+test.skip(process.env.CLOUDLEDGER_ISOLATED !== "1", "isolated fixture only");
+
+interface StateUser {
+  id: string;
+  email: string;
+  totp: { secret: string } | null;
+}
+const state = JSON.parse(readFileSync("/tmp/cloudledger-isolated-state.json", "utf8")) as {
+  password: string;
+  users: Record<string, StateUser>;
+  orgs: { key: string; id: string; connections: { key: string; clientId: string }[] }[];
+};
+
+function markersOf(connectionKeys: string[]) {
+  const out: string[] = [];
+  for (const o of ORGANIZATIONS)
+    for (const c of o.connections) {
+      if (!connectionKeys.includes(c.key)) continue;
+      out.push(c.client, `${c.key.toUpperCase()} connection`);
+      for (const s of c.subscriptions)
+        out.push(`${s.key.toUpperCase()} subscription`, `${s.key}-vm`);
+    }
+  return out;
+}
+const conns = (org: string) =>
+  ORGANIZATIONS.find((o) => o.key === org)!.connections.map((c) => c.key);
+const ALL = ORGANIZATIONS.flatMap((o) => o.connections.map((c) => c.key));
+const others = (allowed: string[]) => ALL.filter((k) => !allowed.includes(k));
+
+// Report links need a period (the Reports page builds them the same way).
+const TO = new Date().toISOString().slice(0, 10);
+const FROM = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+const PERIOD = `from=${FROM}&to=${TO}`;
+
+const SUBJECTS: { name: string; allowed: string[] }[] = [
+  { name: "t1Owner", allowed: conns("t1") },
+  { name: "t2Owner", allowed: conns("t2") },
+  { name: "t3Owner", allowed: conns("t3") },
+  { name: "t1Restricted", allowed: ["t1c1"] },
+  { name: "t3Viewer", allowed: conns("t3") },
+  { name: "t2Finance", allowed: conns("t2") },
+];
+
+const MODULES = [
+  "/app",
+  "/app/inventory",
+  "/app/map",
+  "/app/costs",
+  "/app/budgets",
+  "/app/security",
+  "/app/recommendations",
+  "/app/governance",
+  "/app/changes",
+  "/app/monitoring",
+  "/app/actions",
+  "/app/projects",
+  "/app/clients",
+  "/app/connections",
+  "/app/reports",
+  "/app/notifications",
+  "/app/audit",
+  "/app/settings",
+];
+
+async function pageText(page: Page) {
+  await page.waitForLoadState("networkidle").catch(() => {});
+  await page.waitForTimeout(500);
+  return page.evaluate(() => {
+    const body = document.body.cloneNode(true) as HTMLElement;
+    body.querySelectorAll("script,style,noscript").forEach((n) => n.remove());
+    return body.textContent ?? "";
+  });
+}
+
+function leaks(text: string, forbidden: string[]) {
+  const lower = text.toLowerCase();
+  return forbidden.filter((m) => lower.includes(m.toLowerCase()));
+}
+
+async function signInAs(page: Page, name: string) {
+  const u = state.users[name]!;
+  await signIn(page, {
+    email: u.email,
+    password: state.password,
+    totpSecret: u.totp?.secret ?? null,
+  });
+}
+
+for (const subject of SUBJECTS) {
+  test(`${subject.name}: all ${MODULES.length} module pages show only permitted organizations and clients`, async ({
+    page,
+  }) => {
+    test.setTimeout(240_000);
+    await signInAs(page, subject.name);
+    const forbidden = markersOf(others(subject.allowed));
+    const found: Record<string, string[]> = {};
+    for (const route of MODULES) {
+      await page.goto(route);
+      const l = leaks(await pageText(page), forbidden);
+      if (l.length) found[route] = l;
+    }
+    // Positive control: the user's own data is rendered.
+    await page.goto("/app/inventory");
+    const own = markersOf(subject.allowed).filter((m) => m.endsWith("-vm"));
+    expect(leaks(await pageText(page), own).length).toBeGreaterThan(0);
+    expect(found).toEqual({});
+  });
+}
+
+test("direct URLs with another organization's and client's identifiers show nothing of them", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const t1 = state.orgs.find((o) => o.key === "t1")!;
+  const alpha = t1.connections.find((c) => c.key === "t1c1")!.clientId;
+  const beta = t1.connections.find((c) => c.key === "t1c2")!.clientId;
+  const res = await admin()
+    .from("resources")
+    .select("id, name, client_id")
+    .eq("organization_id", t1.id);
+  const alphaRes = res.data!.find((r) => r.client_id === alpha)!.id;
+  const betaRes = res.data!.find((r) => r.client_id === beta)!.id;
+  const urls = (client: string, resource: string) => [
+    `/app/clients/${client}`,
+    `/app/inventory/${resource}`,
+    `/app/map?client=${client}&focus=${resource}`,
+    `/app/reports/view?type=client_infrastructure&client=${client}&${PERIOD}`,
+    `/app/reports/view?type=monthly_cost&client=${client}&${PERIOD}`,
+    `/app/inventory?q=t1s`,
+  ];
+  const found: Record<string, string[]> = {};
+  const outcomes: Record<string, string> = {};
+  await signInAs(page, "t2Owner");
+  for (const url of urls(alpha, alphaRes)) {
+    await page.goto(url);
+    const text = await pageText(page);
+    outcomes[`t2Owner ${url}`] = /not valid|not found|not accessible|no access/i.test(text)
+      ? "refused"
+      : `rendered: ${(await page.locator("main").innerText()).replace(/\s+/g, " ").slice(0, 300)}`;
+    const l = leaks(text, markersOf(conns("t1")));
+    if (l.length) found[`t2Owner ${url}`] = l;
+  }
+  await page.context().clearCookies();
+  await signInAs(page, "t1Restricted");
+  for (const url of urls(beta, betaRes)) {
+    await page.goto(url);
+    const text = await pageText(page);
+    outcomes[`t1Restricted ${url}`] = /not valid|not found|not accessible|no access/i.test(text)
+      ? "refused"
+      : `rendered: ${(await page.locator("main").innerText()).replace(/\s+/g, " ").slice(0, 300)}`;
+    const l = leaks(text, markersOf(["t1c2"]));
+    if (l.length) found[`t1Restricted ${url}`] = l;
+  }
+  test.info().annotations.push({ type: "outcomes", description: JSON.stringify(outcomes) });
+  expect(found).toEqual({});
+});
+
+async function csv(page: Page, url: string, button: RegExp) {
+  await page.goto(url);
+  await page.waitForLoadState("networkidle").catch(() => {});
+  const pending = page.waitForEvent("download");
+  await page.getByRole("button", { name: button }).first().click({ timeout: 30_000 });
+  const file = await (await pending).path();
+  return readFileSync(file, "utf8");
+}
+
+test("CSV exports contain only the user's own organization and clients", async ({ page }) => {
+  test.setTimeout(240_000);
+  const found: Record<string, string[]> = {};
+  const alpha = state.orgs.find((o) => o.key === "t1")!.connections[0]!.clientId;
+  for (const [name, allowed, scope] of [
+    ["t2Owner", conns("t2"), ""],
+    // A client-restricted user exports reports of their client (see MT-F3 for "All clients").
+    ["t1Restricted", ["t1c1"], `&client=${alpha}`],
+  ] as const) {
+    await page.context().clearCookies();
+    await signInAs(page, name);
+    for (const [url, button] of [
+      ["/app/inventory", /Export CSV/],
+      ["/app/recommendations", /Export CSV/],
+      ["/app/security", /Export CSV/],
+      [`/app/reports/view?type=client_infrastructure&${PERIOD}${scope}`, /Download CSV/],
+      [`/app/reports/view?type=monthly_cost&${PERIOD}${scope}`, /Download CSV/],
+      [`/app/reports/view?type=executive&${PERIOD}${scope}`, /Download CSV/],
+    ] as const) {
+      const text = await csv(page, url, button);
+      const l = leaks(text, markersOf(others([...allowed])));
+      if (l.length) found[`${name} ${url}`] = l;
+      if (url === "/app/inventory")
+        expect(leaks(text, markersOf([...allowed])).length).toBeGreaterThan(0);
+    }
+  }
+  expect(found).toEqual({});
+});
+
+// MT-F3 (finding, not remediated): the report is shown for "All clients" (limited to the
+// user's clients), but recording the request is refused, so it cannot be downloaded.
+test("MT-F3: a client-restricted user can download an All clients report", async ({ page }) => {
+  test.fail();
+  test.setTimeout(60_000);
+  await signInAs(page, "t1Restricted");
+  await page.goto(`/app/reports/view?type=client_infrastructure&${PERIOD}`);
+  const pending = page.waitForEvent("download", { timeout: 15_000 });
+  await page.getByRole("button", { name: /Download CSV/ }).click();
+  await pending;
+});
+
+test("the invitation API refuses another organization's identifier", async ({ page }) => {
+  await signInAs(page, "t2Owner");
+  const t1 = state.orgs.find((o) => o.key === "t1")!;
+  const res = await page.request.post("/api/invitations", {
+    headers: { origin: new URL(page.url()).origin },
+    data: {
+      organizationId: t1.id,
+      email: "cross-tenant@cloudledger.test",
+      role: "owner",
+      clientAccess: "all",
+      clientIds: [],
+    },
+  });
+  expect(res.status()).toBeGreaterThanOrEqual(400);
+  const rows = await admin()
+    .from("organization_invitations")
+    .select("id")
+    .eq("organization_id", t1.id);
+  expect(rows.data).toEqual([]);
+});

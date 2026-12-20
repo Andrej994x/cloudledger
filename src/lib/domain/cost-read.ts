@@ -180,7 +180,10 @@ export function costReadNote(s: CostReadSummary): string | null {
       const parts = [
         c.stale ? "stale (older than the organization's threshold)" : null,
         c.latestAttempt
-          ? `latest Azure Cost Management read ${ATTEMPT_TEXT[c.latestAttempt]}`
+          ? `latest Azure Cost Management read ${ATTEMPT_TEXT[c.latestAttempt]}${
+              // A provider-reported restriction names Microsoft's own reason (C1-B3).
+              c.latestAttempt === "unavailable" && c.message ? ` — ${c.message}` : ""
+            }`
           : null,
         s.uncoveredSubscriptions
           ? `${plural(s.uncoveredSubscriptions, "subscription")} without a complete cost history`
@@ -188,7 +191,12 @@ export function costReadNote(s: CostReadSummary): string | null {
       ].filter(Boolean);
       return parts.length ? `As of the last complete cost read: ${parts.join("; ")}` : null;
     }
-    return `${STATE_SENTENCE[c.state]}${c.message ? ` — ${c.message}` : ""}`;
+    // With Microsoft's stored reason, the generic guess about the cause is left out (C1-B3).
+    const sentence =
+      c.state === "unavailable" && c.message
+        ? "Azure Cost Management unavailable"
+        : STATE_SENTENCE[c.state];
+    return `${sentence}${c.message ? ` — ${c.message}` : ""}`;
   }
   if (s.complete && !s.stale && !s.latestIncomplete) return null;
   const detail = [

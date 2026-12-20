@@ -6,7 +6,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { AzureAuthError, clientSecretTokenProvider } from "@/lib/cloud/providers/azure/auth";
 import { AzureReadClient, type AzureReader } from "@/lib/cloud/providers/azure/client";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
-import { ArmTransport } from "@/lib/cloud/providers/azure/transport";
+import { ArmTransport, type TransportOptions } from "@/lib/cloud/providers/azure/transport";
 import { AVATAR_BUCKET } from "@/lib/account/avatar";
 import { sweepOrphanAvatars } from "@/lib/account/avatar-cleanup";
 import { loadCredential } from "@/lib/encryption/vault";
@@ -48,14 +48,30 @@ export class ConnectionConfigError extends Error {
   }
 }
 
+/**
+ * How the reader reaches Microsoft. Production uses the defaults (Microsoft Entra ID and
+ * Azure Resource Manager). The isolated test fixture (tests/isolated) replaces only the token
+ * source and the transport's fetch; credential loading, decryption and checks stay the same.
+ */
+export interface AzureReaderOptions {
+  maxRetries?: number;
+  tokenProvider?: typeof clientSecretTokenProvider;
+  transport?: Omit<TransportOptions, "maxRetries">;
+}
+
+export function createAzureReaderFactory(opts: AzureReaderOptions = {}): ReaderFactory {
+  return (connection) => buildAzureReader(connection, opts);
+}
+
 /** Builds a read-only Azure client from the connection's encrypted credential. */
-export const azureReaderFactory: ReaderFactory = (connection) => buildAzureReader(connection);
+export const azureReaderFactory: ReaderFactory = createAzureReaderFactory();
 // Opt in through processNextJob({ readerFactory: singleAttemptAzureReaderFactory, ... }).
 // One attempt per ARM request. Claim count and job scheduling are separate controls.
-export const singleAttemptAzureReaderFactory: ReaderFactory = (connection) =>
-  buildAzureReader(connection, 0);
+export const singleAttemptAzureReaderFactory: ReaderFactory = createAzureReaderFactory({
+  maxRetries: 0,
+});
 
-async function buildAzureReader(connection: Tables<"cloud_connections">, maxRetries?: number) {
+async function buildAzureReader(connection: Tables<"cloud_connections">, opts: AzureReaderOptions) {
   if (connection.provider !== "azure") throw new ConnectionConfigError("Unsupported provider");
   const tenantId = connection.external_tenant_id;
   if (!tenantId) throw new ConnectionConfigError("The connection has no directory (tenant) ID");
@@ -81,8 +97,14 @@ async function buildAzureReader(connection: Tables<"cloud_connections">, maxRetr
   } else {
     throw new ConnectionConfigError("Synthetic connections are never synchronized");
   }
-  const getToken = clientSecretTokenProvider({ tenantId, clientId, clientSecret });
-  return new AzureReadClient(new ArmTransport(getToken, { maxRetries }));
+  const getToken = (opts.tokenProvider ?? clientSecretTokenProvider)({
+    tenantId,
+    clientId,
+    clientSecret,
+  });
+  return new AzureReadClient(
+    new ArmTransport(getToken, { ...opts.transport, maxRetries: opts.maxRetries }),
+  );
 }
 
 /**

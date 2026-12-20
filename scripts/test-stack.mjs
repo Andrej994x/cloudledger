@@ -18,6 +18,9 @@
 // Settings (environment): TEST_STACK_DIR (folder), TEST_STACK_PROJECT (project id, default
 // cloudledger-test), TEST_STACK_PORT_OFFSET (added to the default 543xx ports and the inspector
 // port, default 3000: API 57321, database 57322, Mailpit 57324).
+// TEST_STACK_CAPTCHA=off starts Auth without CAPTCHA and leaves the Turnstile site key empty;
+// only the network-isolated fixture uses it (scripts/isolated-fixture.mjs), because Auth there
+// cannot reach Cloudflare. MFA and application permissions stay on.
 //
 // Safety (scripts/lib/disposable-stack.mjs): the folder must be empty when the stack is created
 // and then carries an ownership marker; it can never be the repository, a folder containing it
@@ -47,6 +50,7 @@ const ROOT = resolve(import.meta.dirname, "..");
 const PROJECT = process.env.TEST_STACK_PROJECT ?? "cloudledger-test";
 const OFFSET = Number(process.env.TEST_STACK_PORT_OFFSET ?? 3000);
 const WINDOWS = process.platform === "win32";
+const CAPTCHA_OFF = process.env.TEST_STACK_CAPTCHA === "off";
 
 function fail(message) {
   console.error(`test-stack: ${message}`);
@@ -133,16 +137,20 @@ function syncProject() {
     .replace(/\b(port\s*=\s*)(54[0-9]{3})\b/g, (_, k, p) => `${k}${Number(p) + OFFSET}`)
     .replace(/:(54[0-9]{3})\b/g, (_, p) => `:${Number(p) + OFFSET}`)
     .replace(/\b(inspector_port\s*=\s*)(\d+)\b/, (_, k, p) => `${k}${Number(p) + OFFSET}`);
+  const finalConfig = CAPTCHA_OFF
+    ? config.replace(/(\[auth\.captcha\]\s*\nenabled\s*=\s*)true/, "$1false")
+    : config;
+  if (CAPTCHA_OFF && finalConfig === config) fail("could not turn CAPTCHA off in the stack config");
   try {
     checkProject({
       project: PROJECT,
       rootConfig: readFileSync(join(from, "config.toml"), "utf8"),
-      stackConfig: config,
+      stackConfig: finalConfig,
     });
   } catch (e) {
     fail(e instanceof StackSafetyError ? e.message : String(e));
   }
-  writeFileSync(writable(join(to, "config.toml")), config);
+  writeFileSync(writable(join(to, "config.toml")), finalConfig);
 }
 
 /** The variables the app and the tests read, for this stack. */
@@ -202,7 +210,7 @@ function writeEnv() {
     ...lines,
     "NEXT_PUBLIC_APP_URL=http://localhost:3000",
     // Cloudflare Turnstile's published always-pass test site key (not a credential).
-    "NEXT_PUBLIC_TURNSTILE_SITE_KEY=1x00000000000000000000AA",
+    `NEXT_PUBLIC_TURNSTILE_SITE_KEY=${CAPTCHA_OFF ? "" : "1x00000000000000000000AA"}`,
     `CREDENTIAL_ENCRYPTION_KEYS=${key}`,
     "CREDENTIAL_ENCRYPTION_KEY_VERSION=1",
     "EMAIL_TRANSPORT=mailpit",
