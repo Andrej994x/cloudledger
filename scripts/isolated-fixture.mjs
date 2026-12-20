@@ -164,7 +164,7 @@ switch (command) {
     const pub = Object.fromEntries(
       Object.entries(stackEnv()).filter(([k]) => k.startsWith("NEXT_PUBLIC_")),
     );
-    // Exits with the build's own status after printing the end of its log (CX-C1-R3).
+    // Exits with the build's own status after printing the end of its log (CX-B3-03).
     const built = inRunner(buildScript({ workdir: "/work", env: pub }));
     if (built.status !== 0) fail(`application build failed (exit ${built.status})`);
     // Isolate: the stack's six services and the runner leave every other network.

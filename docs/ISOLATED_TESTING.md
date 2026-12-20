@@ -94,7 +94,7 @@ Each run seeds new organizations and cancels jobs left queued in the disposable 
 
 Findings that are not yet remediated are written as expected-to-fail tests (`it.fails`,
 `test.fail`), so a fix makes them fail loudly until the marker is removed. MT-F1 to MT-F4 and the
-independent review findings CX-C1-R1 to CX-C1-R3 are remediated and their tests pass
+independent review findings CX-B3-01 to CX-B3-03 are remediated and their tests pass
 (`docs/remediation/C1-B3.md`).
 
 ## Limits

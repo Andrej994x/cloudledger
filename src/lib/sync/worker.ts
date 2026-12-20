@@ -143,7 +143,7 @@ export interface JobRunResult {
 /**
  * Errors that will not go away by retrying (bad credential, missing configuration). Only a
  * definitive rejection by Microsoft Entra ID counts; an unclassified sign-in failure is
- * retried like an unreachable one (CX-C1-R2).
+ * retried like an unreachable one (CX-B3-02).
  */
 function isPermanent(e: unknown) {
   return (

@@ -238,7 +238,7 @@ function isRejectedCredential(e: unknown): boolean {
 const PERMANENT_RANK: Record<string, number> = { error: 0, missing_permission: 1, unsupported: 2 };
 
 /**
- * The failure that stands for a cost read in which every subscription failed (CX-C1-R1). It
+ * The failure that stands for a cost read in which every subscription failed (CX-B3-01). It
  * does not depend on the order the subscriptions were read in: a temporary failure wins, with
  * the longest wait Azure asked for (so the follow-up never runs before any of those waits);
  * without one, the least specific permanent failure, so nothing is reported as a narrower
@@ -2113,7 +2113,7 @@ class SyncRun {
     // Reported in subscription id order, so the result does not depend on the read order.
     failed.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     // All subscriptions failed: the stage fails with the failure that keeps every retry
-    // obligation, a temporary one with the longest wait Azure asked for (CX-C1-R1).
+    // obligation, a temporary one with the longest wait Azure asked for (CX-B3-01).
     if (failed.length > 0 && failed.length === this.subscriptions.length) throw costFailure(failed);
     // F-503: some subscriptions failed. Their previous rows are kept, and the capability (and
     // with it budget evaluation, which needs complete costs) is reported partial. A temporary

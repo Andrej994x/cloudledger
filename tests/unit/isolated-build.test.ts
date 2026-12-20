@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { buildScript } from "../../scripts/lib/isolated-build.mjs";
 
-// CX-C1-R3: the isolated fixture's build step exits with the build's own status and keeps the
+// CX-B3-03: the isolated fixture's build step exits with the build's own status and keeps the
 // end of the build log for diagnosis. Runs the generated script in bash on a temporary folder.
 const dir = mkdtempSync(join(tmpdir(), "cl-isolated-build-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

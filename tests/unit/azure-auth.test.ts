@@ -22,7 +22,7 @@ describe("classifyAuthError", () => {
     expect(classifyAuthError(new Error("fetch failed: ENOTFOUND")).reason).toBe("unreachable");
   });
 
-  it("never treats the word tenant alone as a rejection (CX-C1-R2)", () => {
+  it("never treats the word tenant alone as a rejection (CX-B3-02)", () => {
     expect(classifyAuthError(new Error("network error contacting tenant")).reason).toBe(
       "unreachable",
     );
@@ -32,7 +32,7 @@ describe("classifyAuthError", () => {
     expect(classifyAuthError(new Error("unexpected tenant configuration")).reason).toBe("unknown");
   });
 
-  it("prefers the structured Microsoft Entra ID error codes (CX-C1-R2)", () => {
+  it("prefers the structured Microsoft Entra ID error codes (CX-B3-02)", () => {
     const entra = (status: number, error: string, codes?: number[]) =>
       new AuthenticationError(status, {
         error,

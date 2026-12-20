@@ -50,7 +50,7 @@ const REJECTED_CREDENTIAL_CODES = new Set([7000215, 7000222, 700016]);
 const REJECTED_TENANT_CODES = new Set([90002, 900023]);
 
 /**
- * Maps a sign-in failure to a reason (CX-C1-R2). Structured evidence comes first: the
+ * Maps a sign-in failure to a reason (CX-B3-02). Structured evidence comes first: the
  * `AuthenticationError` of `@azure/identity` carries Microsoft Entra ID's error codes, OAuth
  * error and HTTP status. Without it, only an explicit AADSTS code or OAuth error in the text
  * counts as a rejection; a word such as "tenant" alone never does. Network and service

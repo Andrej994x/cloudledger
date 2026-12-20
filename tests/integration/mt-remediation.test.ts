@@ -187,7 +187,7 @@ describe("MT-F1/MT-F2: cost follow-ups and rejected credentials", () => {
     }
   });
 
-  // CX-C1-R1: every subscription failed. The outcome must not depend on the read order, so
+  // CX-B3-01: every subscription failed. The outcome must not depend on the read order, so
   // the errors are given by read position (first read, second read), not by subscription.
   async function allFailed(errors: [Error, Error]) {
     const c = await setup();
@@ -205,7 +205,7 @@ describe("MT-F1/MT-F2: cost follow-ups and rejected credentials", () => {
   const forbidden = () => new AzureApiError(403, "AuthorizationFailed");
   const costDisabled = () => new AzureApiError(400, "SubscriptionCostDisabled");
 
-  it("CX-C1-R1: a 429 with a 403 on the other subscription keeps the costs follow-up, in both orders", async () => {
+  it("CX-B3-01: a 429 with a 403 on the other subscription keeps the costs follow-up, in both orders", async () => {
     for (const pair of [
       [throttled(30_000), forbidden()],
       [forbidden(), throttled(30_000)],
@@ -219,7 +219,7 @@ describe("MT-F1/MT-F2: cost follow-ups and rejected credentials", () => {
     }
   });
 
-  it("CX-C1-R1: a 429 with SubscriptionCostDisabled keeps the follow-up, in both orders", async () => {
+  it("CX-B3-01: a 429 with SubscriptionCostDisabled keeps the follow-up, in both orders", async () => {
     for (const pair of [
       [throttled(30_000), costDisabled()],
       [costDisabled(), throttled(30_000)],
@@ -229,7 +229,7 @@ describe("MT-F1/MT-F2: cost follow-ups and rejected credentials", () => {
     }
   });
 
-  it("CX-C1-R1: two 429s keep the longest wait Azure asked for, in both orders", async () => {
+  it("CX-B3-01: two 429s keep the longest wait Azure asked for, in both orders", async () => {
     for (const pair of [
       [throttled(90_000), throttled(30_000)],
       [throttled(30_000), throttled(90_000)],
@@ -242,7 +242,7 @@ describe("MT-F1/MT-F2: cost follow-ups and rejected credentials", () => {
     }
   });
 
-  it("CX-C1-R1: only permanent failures queue no follow-up, the same way in both orders", async () => {
+  it("CX-B3-01: only permanent failures queue no follow-up, the same way in both orders", async () => {
     const seen = new Set<string>();
     for (const pair of [
       [forbidden(), costDisabled()],
@@ -257,13 +257,13 @@ describe("MT-F1/MT-F2: cost follow-ups and rejected credentials", () => {
     expect([...seen][0]!.startsWith("missing_permission|")).toBe(true);
   });
 
-  it("CX-C1-R1: SubscriptionCostDisabled alone stays a provider-reported restriction", async () => {
+  it("CX-B3-01: SubscriptionCostDisabled alone stays a provider-reported restriction", async () => {
     const { r, cap } = await allFailed([costDisabled(), costDisabled()]);
     expect(cap.status).toBe("unsupported");
     expect(r?.outcome.followUp ?? null).toBeNull();
   });
 
-  // CX-C1-R2: raw sign-in errors go through the production classifier, the real ARM transport
+  // CX-B3-02: raw sign-in errors go through the production classifier, the real ARM transport
   // and provider, the engine and the worker's retry decision (as clientSecretTokenProvider
   // classifies them). The transport never sends a request: the token is refused first.
   async function rawSignIn(raw: unknown) {
@@ -297,7 +297,7 @@ describe("MT-F1/MT-F2: cost follow-ups and rejected credentials", () => {
       error_codes: [code],
     });
 
-  it("CX-C1-R2: transient or unclassified raw sign-in errors are retried", async () => {
+  it("CX-B3-02: transient or unclassified raw sign-in errors are retried", async () => {
     for (const raw of [
       new Error("network error contacting tenant"),
       new Error("request to the tenant endpoint timed out"),
@@ -312,7 +312,7 @@ describe("MT-F1/MT-F2: cost follow-ups and rejected credentials", () => {
     }
   });
 
-  it("CX-C1-R2: definitive raw rejections are not retried", async () => {
+  it("CX-B3-02: definitive raw rejections are not retried", async () => {
     for (const raw of [
       entraError(401, "invalid_client", 7000215),
       entraError(400, "invalid_request", 90002),

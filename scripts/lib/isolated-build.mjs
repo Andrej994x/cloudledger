@@ -1,7 +1,7 @@
 // The application build step of the isolated fixture (scripts/isolated-fixture.mjs).
 //
 // The build output goes to a log file whose last lines are printed for diagnosis; the script
-// then exits with the build's own status, so a failed build stops the fixture (CX-C1-R3).
+// then exits with the build's own status, so a failed build stops the fixture (CX-B3-03).
 
 /**
  * @param {{ workdir: string, env?: Record<string, string>, command?: string, log?: string }} o
