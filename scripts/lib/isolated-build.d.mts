@@ -4,3 +4,4 @@ export function buildScript(o: {
   command?: string;
   log?: string;
 }): string;
+export function exitOnBuildFailure(result: { status: number | null; signal?: string | null }): void;

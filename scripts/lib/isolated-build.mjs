@@ -20,3 +20,19 @@ export function buildScript({ workdir, env = {}, command = "pnpm build", log = "
     'exit "$status"',
   ].join("\n");
 }
+
+/**
+ * Stops the fixture when the build step failed, with the build's own exit status (CX-B3-03).
+ * A status outside 1–255 (killed by a signal, not started) exits with 1.
+ *
+ * @param {{ status: number | null, signal?: string | null }} result of the build step
+ */
+export function exitOnBuildFailure(result) {
+  if (result.status === 0) return;
+  const status = result.status;
+  const code = Number.isInteger(status) && status > 0 && status < 256 ? status : 1;
+  console.error(
+    `isolated-fixture: application build failed (exit ${status ?? result.signal ?? "unknown"})`,
+  );
+  process.exit(code);
+}

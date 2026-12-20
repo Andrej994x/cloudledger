@@ -22,7 +22,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { buildScript } from "./lib/isolated-build.mjs";
+import { buildScript, exitOnBuildFailure } from "./lib/isolated-build.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const PROJECT = "cloudledger-test";
@@ -165,8 +165,7 @@ switch (command) {
       Object.entries(stackEnv()).filter(([k]) => k.startsWith("NEXT_PUBLIC_")),
     );
     // Exits with the build's own status after printing the end of its log (CX-B3-03).
-    const built = inRunner(buildScript({ workdir: "/work", env: pub }));
-    if (built.status !== 0) fail(`application build failed (exit ${built.status})`);
+    exitOnBuildFailure(inRunner(buildScript({ workdir: "/work", env: pub })));
     // Isolate: the stack's six services and the runner leave every other network.
     docker(["network", "rm", NET], { allowFailure: true });
     docker([
