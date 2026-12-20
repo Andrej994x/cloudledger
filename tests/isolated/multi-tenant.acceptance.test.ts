@@ -358,8 +358,6 @@ describe("MT-B: RLS, roles and manipulated identifiers", () => {
   });
 });
 
-let failureOutcome: Record<string, { followUp?: string[] | null }> = {};
-
 describe("MT-C: per-tenant failures, SubscriptionCostDisabled lifecycle, configuration", () => {
   let configBefore: string;
   const configSnapshot = async () =>
@@ -442,12 +440,13 @@ describe("MT-C: per-tenant failures, SubscriptionCostDisabled lifecycle, configu
     expect(outcome.t1c2!.status).toBe("succeeded");
     expect(outcome.t2c1!.status).not.toBe("succeeded");
     expect(outcome.t3c1!.results?.inventory).toBe("succeeded");
-    // 429 on one subscription: a costs follow-up for that connection only.
-    // MT-F1 (finding, not remediated): a 429 on one of two subscriptions leaves costs partial
-    // without a follow-up; see the separate expected-to-fail test below.
+    // 429 on one of two subscriptions: costs partial, and a costs follow-up for that
+    // connection only (MT-F1, remediated).
     expect(outcome.t1c1!.results?.costs).toBe("partial");
+    expect(outcome.t1c1!.followUp).toEqual(["costs"]);
     expect(outcome.t1c1!.results?.inventory).toBe("succeeded");
-    // Revoked secret: that connection fails, nothing else.
+    // Revoked secret: that connection fails, nothing else, and the job is not retried
+    // (MT-F2, remediated).
     expect(outcome.t2c2!.status).toBe("failed");
     const t2c2 = await capability(conn("t2c2"), "inventory");
     expect(t2c2.status).toBe("error");
@@ -462,7 +461,7 @@ describe("MT-C: per-tenant failures, SubscriptionCostDisabled lifecycle, configu
     expect((await costsOf(t3.orgId)).length).toBe(costs_before);
     const retryRow = await jobRows([retry]);
     expect(retryRow[0]!.attempts).toBe(1);
-    // Only the 429 produced a follow-up job; no T3 follow-up exists.
+    // Only the transient faults produced follow-up jobs; no T3 or T2 Delta job is queued.
     const pending = await sql<{ connection_id: string; trigger: string }[]>`
       select connection_id, trigger from public.sync_jobs where status = 'queued'
         and organization_id = any(${orgIds()}::uuid[])`;
@@ -472,10 +471,7 @@ describe("MT-C: per-tenant failures, SubscriptionCostDisabled lifecycle, configu
     note("MT-C.followUpsQueued", queued);
     // Transient faults (429 in T1 Alpha, 500 in T2 Gamma) queue a follow-up for that connection
     // only; the revoked secret and SubscriptionCostDisabled queue none.
-    // MT-F2 (finding, not remediated): the rejected secret re-queues the whole job
-    // (t2c2:scheduled, attempt 1 of max_attempts) although it is not temporary.
-    expect([...new Set(queued)].sort()).toEqual(["t2c1:retry", "t2c2:scheduled"]);
-    failureOutcome = outcome;
+    expect([...new Set(queued)].sort()).toEqual(["t1c1:retry", "t2c1:retry"]);
     // Retry-After was honoured by the transport (recorded backoff waits include >= 1000 ms).
     note("MT-C.waits", run.waits);
     const calls = await control.calls();
@@ -486,11 +482,6 @@ describe("MT-C: per-tenant failures, SubscriptionCostDisabled lifecycle, configu
     );
     expect(await crossOrgReferences()).toEqual({});
   }, 300_000);
-
-  // Recorded findings: expected to fail until remediated (owner approval required).
-  it.fails("MT-F1: a throttled subscription's costs get a follow-up of their own", () => {
-    expect(failureOutcome.t1c1?.followUp).toEqual(["costs"]);
-  });
 
   it("recovery: later syncs detect Microsoft's recovery and the restored secret", async () => {
     await control.scenario({ costOverride: { t3s1: 333.33 } });

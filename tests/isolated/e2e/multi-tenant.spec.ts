@@ -165,6 +165,26 @@ test("direct URLs with another organization's and client's identifiers show noth
   }
   test.info().annotations.push({ type: "outcomes", description: JSON.stringify(outcomes) });
   expect(found).toEqual({});
+  // MT-F4: report links with another organization's or a non-permitted client are refused,
+  // like every other identifier, instead of rendering an empty report.
+  const reportOutcomes = Object.entries(outcomes).filter(([k]) => k.includes("/app/reports/"));
+  expect(reportOutcomes.length).toBe(4);
+  for (const [k, v] of reportOutcomes) expect(v, k).toBe("refused");
+});
+
+test("MT-F4: an unknown and a foreign client identifier are refused identically", async ({
+  page,
+}) => {
+  await signInAs(page, "t2Owner");
+  const alpha = state.orgs.find((o) => o.key === "t1")!.connections[0]!.clientId;
+  const texts: string[] = [];
+  for (const client of [alpha, "00000000-0000-4000-8000-000000000000"]) {
+    await page.goto(`/app/reports/view?type=monthly_cost&client=${client}&${PERIOD}`);
+    await expect(page.getByText("This report link is not valid")).toBeVisible();
+    texts.push((await page.locator("main").innerText()).replace(/\s+/g, " "));
+  }
+  expect(texts[0]).toBe(texts[1]);
+  await expect(page.getByRole("button", { name: /Download CSV/ })).toHaveCount(0);
 });
 
 async function csv(page: Page, url: string, button: RegExp) {
@@ -182,7 +202,7 @@ test("CSV exports contain only the user's own organization and clients", async (
   const alpha = state.orgs.find((o) => o.key === "t1")!.connections[0]!.clientId;
   for (const [name, allowed, scope] of [
     ["t2Owner", conns("t2"), ""],
-    // A client-restricted user exports reports of their client (see MT-F3 for "All clients").
+    // A client-restricted user exports reports of their client (All clients: MT-F3 below).
     ["t1Restricted", ["t1c1"], `&client=${alpha}`],
   ] as const) {
     await page.context().clearCookies();
@@ -205,16 +225,39 @@ test("CSV exports contain only the user's own organization and clients", async (
   expect(found).toEqual({});
 });
 
-// MT-F3 (finding, not remediated): the report is shown for "All clients" (limited to the
-// user's clients), but recording the request is refused, so it cannot be downloaded.
-test("MT-F3: a client-restricted user can download an All clients report", async ({ page }) => {
-  test.fail();
-  test.setTimeout(60_000);
+// MT-F3: a client-restricted user's "All clients" report covers only their clients; the
+// request is recorded once per such client and can be downloaded and printed.
+test("MT-F3: a client-restricted user can download and print an All clients report", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const t1 = state.orgs.find((o) => o.key === "t1")!;
+  const user = state.users.t1Restricted!;
+  const reports = () =>
+    admin()
+      .from("reports")
+      .select("client_id, format")
+      .eq("organization_id", t1.id)
+      .eq("generated_by", user.id)
+      .eq("report_type", "client_infrastructure");
+  const before = (await reports()).data!.length;
   await signInAs(page, "t1Restricted");
-  await page.goto(`/app/reports/view?type=client_infrastructure&${PERIOD}`);
-  const pending = page.waitForEvent("download", { timeout: 15_000 });
-  await page.getByRole("button", { name: /Download CSV/ }).click();
-  await pending;
+  const text = await csv(
+    page,
+    `/app/reports/view?type=client_infrastructure&${PERIOD}`,
+    /Download CSV/,
+  );
+  expect(leaks(text, markersOf(others(["t1c1"])))).toEqual([]);
+  expect(leaks(text, markersOf(["t1c1"])).length).toBeGreaterThan(0);
+  await page.evaluate(() => (window.print = () => {}));
+  await page.getByRole("button", { name: /Print or save as PDF/ }).click();
+  await expect(page.getByText(/Recording this one failed/)).toHaveCount(0);
+  const alpha = t1.connections.find((c) => c.key === "t1c1")!.clientId;
+  // One record per permitted client (one here), never an organization-wide record.
+  await expect.poll(async () => (await reports()).data!.length).toBe(before + 2);
+  const all = (await reports()).data!;
+  expect(all.every((r) => r.client_id === alpha)).toBe(true);
+  expect(all.filter((r) => r.format === "pdf").length).toBeGreaterThan(0);
 });
 
 test("the invitation API refuses another organization's identifier", async ({ page }) => {

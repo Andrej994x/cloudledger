@@ -90,6 +90,11 @@ export interface SyncOutcome {
    * for them (CB-12).
    */
   followUp?: { capabilities: Capability[]; retryAfterMs: number | null };
+  /**
+   * The failure cannot go away by repeating the job (credentials definitively rejected by the
+   * identity provider), so the worker does not retry it (MT-F2).
+   */
+  permanent?: boolean;
 }
 
 const COST_DAYS_INITIAL = 90;
@@ -216,6 +221,17 @@ function longestWait(failed: readonly { failure: unknown }[]): ProviderReadError
   const pool = transient.length ? transient : errors;
   if (pool.length === 0) throw failed[0]?.failure;
   return pool.reduce((a, b) => ((b.retryAfterMs ?? -1) > (a.retryAfterMs ?? -1) ? b : a));
+}
+
+/**
+ * Microsoft Entra ID definitively rejected the application credential or the tenant
+ * (`AzureAuthError` reasons from `classifyAuthError`). Unreachable or unclassified sign-in
+ * failures are not definitive (MT-F2).
+ */
+function isRejectedCredential(e: unknown): boolean {
+  if (!(e instanceof Error) || e.name !== "AzureAuthError") return false;
+  const reason = (e as { reason?: unknown }).reason;
+  return reason === "invalid_credentials" || reason === "tenant_not_found";
 }
 
 /** At most three names, then a count of the rest. */
@@ -470,7 +486,10 @@ class SyncRun {
         console: `subscriptions: failed (${errorClass(e)})`,
       });
       await this.finishConnection("error", message);
-      return this.fail(message);
+      // MT-F2: Microsoft Entra ID definitively rejected the credential or the tenant. Repeating
+      // the job cannot succeed until the credential is corrected, so it is not retried; a
+      // transient sign-in failure (unreachable, unclassified) still is.
+      return this.fail(message, { permanent: isRejectedCredential(e) });
     }
     if (this.job.kind === "validate") return this.complete();
 
@@ -701,7 +720,7 @@ class SyncRun {
     };
   }
 
-  private async fail(message: string): Promise<SyncOutcome> {
+  private async fail(message: string, opts: { permanent?: boolean } = {}): Promise<SyncOutcome> {
     this.assertLease();
     if (this.connection)
       await this.notify(
@@ -718,6 +737,7 @@ class SyncRun {
       capabilityResults: this.results,
       stats: this.stats,
       errorSummary: message.slice(0, 2000),
+      ...(opts.permanent ? { permanent: true } : {}),
     };
   }
 
@@ -2073,9 +2093,17 @@ class SyncRun {
     if (failed.length > 0 && failed.length === this.subscriptions.length)
       throw failed[failed.length - 1]!.error;
     // F-503: some subscriptions failed. Their previous rows are kept, and the capability (and
-    // with it budget evaluation, which needs complete costs) is reported partial.
+    // with it budget evaluation, which needs complete costs) is reported partial. A temporary
+    // failure (throttling, timeout) carries the longest wait Azure asked for, so the costs get
+    // a follow-up like a failure of every subscription would (MT-F1, CB-12).
+    const transientFailed = failed
+      .map((f) => ({ failure: f.error }))
+      .filter((f) => f.failure instanceof ProviderReadError && f.failure.transient);
     if (failed.length > 0)
       return {
+        ...(transientFailed.length
+          ? { transient: { retryAfterMs: longestWait(transientFailed).retryAfterMs } }
+          : {}),
         count: total,
         partial: `Costs could not be read for ${failed.length} of ${this.subscriptions.length} subscriptions (${failed
           .slice(0, 5)

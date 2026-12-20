@@ -327,8 +327,10 @@ async function runClaimedJob(
       onLog: (_l, m) => log(m),
     });
     // A run that failed before any capability ran (e.g. Azure unreachable) is retried.
+    // A credential the identity provider definitively rejected is not (MT-F2).
     retry =
       outcome.status === "failed" &&
+      !outcome.permanent &&
       Object.keys(outcome.capabilityResults).length === 0 &&
       job.attempts < job.max_attempts &&
       !/disabled|synthetic|not found/i.test(outcome.errorSummary ?? "");

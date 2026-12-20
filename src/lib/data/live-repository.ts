@@ -1047,21 +1047,42 @@ export class LiveRepository implements EstateRepository {
   }
 
   async recordReport(entry: Parameters<EstateRepository["recordReport"]>[0]) {
+    const row = {
+      organization_id: this.orgId,
+      scope: {
+        ...(entry.scope?.subscriptionId ? { subscriptionId: entry.scope.subscriptionId } : {}),
+        ...(entry.scope?.projectId ? { projectId: entry.scope.projectId } : {}),
+        ...(entry.scope?.environmentId ? { environmentId: entry.scope.environmentId } : {}),
+      },
+      report_type: entry.reportType,
+      date_from: entry.dateFrom,
+      date_to: entry.dateTo,
+      format: entry.format,
+      generated_by: this.userId,
+    };
+    // MT-F3: an "All clients" report of a client-restricted member covers only the clients
+    // they may access. It is recorded once per such client, which the existing policy allows
+    // (an organization-wide record stays reserved to members with all-clients access). One
+    // statement: every record is written, or none and the request is not carried out.
+    let clientIds: (string | null)[] = [entry.clientId];
+    if (entry.clientId === null) {
+      const member = check(
+        await this.db
+          .from("organization_members")
+          .select("client_access")
+          .eq("organization_id", this.orgId)
+          .eq("user_id", this.userId)
+          .single(),
+      );
+      if (member.client_access === "restricted") {
+        clientIds = check(
+          await this.db.from("clients").select("id").eq("organization_id", this.orgId),
+        ).map((c) => c.id);
+        if (clientIds.length === 0) throw new Error("No client to report on");
+      }
+    }
     check(
-      await this.db.from("reports").insert({
-        organization_id: this.orgId,
-        client_id: entry.clientId,
-        scope: {
-          ...(entry.scope?.subscriptionId ? { subscriptionId: entry.scope.subscriptionId } : {}),
-          ...(entry.scope?.projectId ? { projectId: entry.scope.projectId } : {}),
-          ...(entry.scope?.environmentId ? { environmentId: entry.scope.environmentId } : {}),
-        },
-        report_type: entry.reportType,
-        date_from: entry.dateFrom,
-        date_to: entry.dateTo,
-        format: entry.format,
-        generated_by: this.userId,
-      }),
+      await this.db.from("reports").insert(clientIds.map((client_id) => ({ ...row, client_id }))),
     );
   }
 

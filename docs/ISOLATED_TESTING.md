@@ -91,8 +91,9 @@ Each run seeds new organizations and cancels jobs left queued in the disposable 
 | `tests/isolated/multi-tenant.acceptance.test.ts`                     | Worker, queue, RLS, failure and recovery acceptance (`--project isolated`)                                     |
 | `tests/isolated/e2e/multi-tenant.spec.ts`                            | Module pages, direct URLs, exports and the invitation API per user                                             |
 
-Findings that are not remediated are written as expected-to-fail tests (`it.fails`,
-`test.fail`), so a fix makes them fail loudly until the marker is removed.
+Findings that are not yet remediated are written as expected-to-fail tests (`it.fails`,
+`test.fail`), so a fix makes them fail loudly until the marker is removed. MT-F1 to MT-F4 are
+remediated and their tests now pass (`docs/remediation/C1-B3.md`).
 
 ## Limits
 

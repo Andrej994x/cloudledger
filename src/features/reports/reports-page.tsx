@@ -86,25 +86,30 @@ function useReportRecorder() {
 }
 
 /**
- * Resolves a report's subscription, project and environment against the user's own data
- * (F-404): an id of another client, or one the user cannot access, makes the link invalid
- * instead of producing an unscoped or mislabelled report.
+ * Resolves a report's client, subscription, project and environment against the user's own
+ * data (F-404, MT-F4): an id of another client or organization, one the user cannot access,
+ * or one that does not exist makes the link invalid, the same way in every case, instead of
+ * producing an unscoped, mislabelled or empty report.
  */
 function useReportScope(p: ReportParams | null) {
   const refined = !!(p && (p.subscription || p.project || p.environment));
+  const checked = !!(p && (p.client || refined));
   const q = useRepoQuery(reportScopeKey(p), async (r) => {
-    if (!p || !refined) return { subscriptions: [], projects: [], environments: [] };
-    const [subscriptions, projects, environments] = await Promise.all([
+    if (!p || !checked) return { clients: [], subscriptions: [], projects: [], environments: [] };
+    const [clients, subscriptions, projects, environments] = await Promise.all([
+      p.client ? r.listClients({ includeArchived: true }) : Promise.resolve([]),
       p.subscription && p.client ? r.listSubscriptions(p.client) : Promise.resolve([]),
       p.project && p.client ? r.listProjects(p.client) : Promise.resolve([]),
       p.environment ? r.listEnvironments() : Promise.resolve([]),
     ]);
-    return { subscriptions, projects, environments };
+    return { clients, subscriptions, projects, environments };
   });
   if (!p) return { status: "invalid" as const, labels: [] };
-  if (!refined) return { status: "valid" as const, labels: [] };
+  if (!checked) return { status: "valid" as const, labels: [] };
   if (q.error) return { status: "error" as const, labels: [], retry: () => void q.refetch() };
   if (!q.data) return { status: "pending" as const, labels: [] };
+  if (p.client && !q.data.clients.some((c) => c.id === p.client))
+    return { status: "invalid" as const, labels: [] };
   const sub = p.subscription
     ? q.data.subscriptions.find((s) => s.id === p.subscription && s.clientId === p.client)
     : null;
