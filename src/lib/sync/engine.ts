@@ -234,6 +234,27 @@ function isRejectedCredential(e: unknown): boolean {
   return reason === "invalid_credentials" || reason === "tenant_not_found";
 }
 
+/** Order of precedence of a failure that is not temporary: the least specific first. */
+const PERMANENT_RANK: Record<string, number> = { error: 0, missing_permission: 1, unsupported: 2 };
+
+/**
+ * The failure that stands for a cost read in which every subscription failed (CX-C1-R1). It
+ * does not depend on the order the subscriptions were read in: a temporary failure wins, with
+ * the longest wait Azure asked for (so the follow-up never runs before any of those waits);
+ * without one, the least specific permanent failure, so nothing is reported as a narrower
+ * restriction than it is. Equal candidates are taken in subscription id order.
+ */
+function costFailure(failed: readonly { key: string; error: unknown }[]): unknown {
+  const ordered = [...failed].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const transient = ordered.filter(
+    (f) => f.error instanceof ProviderReadError && f.error.transient,
+  );
+  if (transient.length) return longestWait(transient.map((f) => ({ failure: f.error })));
+  const rank = (e: unknown) =>
+    e instanceof ProviderReadError ? (PERMANENT_RANK[e.capabilityStatus] ?? 0) : 0;
+  return ordered.reduce((a, b) => (rank(b.error) < rank(a.error) ? b : a)).error;
+}
+
 /** At most three names, then a count of the rest. */
 function nameList(names: string[]): string {
   return names.length <= 3
@@ -2010,7 +2031,7 @@ class SyncRun {
 
     const runStart = this.now.toISOString();
     let total = 0;
-    const failed: { name: string; error: unknown }[] = [];
+    const failed: { key: string; name: string; error: unknown }[] = [];
     for (const sub of this.subscriptions) {
       this.assertLease();
       const { from, historyFrom } = this.costWindow(sub);
@@ -2019,7 +2040,7 @@ class SyncRun {
         rows = await this.provider.readDailyCosts(sub.external_id, from, to);
       } catch (e) {
         if (isFenceError(e)) throw e;
-        failed.push({ name: sub.display_name, error: e });
+        failed.push({ key: sub.id, name: sub.display_name, error: e });
         await this.log("warn", `Costs for ${sub.display_name}: ${describe(e)}`, {
           console: `costs: one subscription failed (${errorClass(e)})`,
         });
@@ -2089,9 +2110,11 @@ class SyncRun {
       total += merged.size;
     }
     this.stats.cost_records = total;
-    // All subscriptions failed: the stage fails with the (classified) error of the last one.
-    if (failed.length > 0 && failed.length === this.subscriptions.length)
-      throw failed[failed.length - 1]!.error;
+    // Reported in subscription id order, so the result does not depend on the read order.
+    failed.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    // All subscriptions failed: the stage fails with the failure that keeps every retry
+    // obligation, a temporary one with the longest wait Azure asked for (CX-C1-R1).
+    if (failed.length > 0 && failed.length === this.subscriptions.length) throw costFailure(failed);
     // F-503: some subscriptions failed. Their previous rows are kept, and the capability (and
     // with it budget evaluation, which needs complete costs) is reported partial. A temporary
     // failure (throttling, timeout) carries the longest wait Azure asked for, so the costs get

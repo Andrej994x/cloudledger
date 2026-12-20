@@ -22,6 +22,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { buildScript } from "./lib/isolated-build.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const PROJECT = "cloudledger-test";
@@ -160,15 +161,12 @@ switch (command) {
     inRunner("find /work -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +");
     docker(["cp", "-", `${RUNNER}:/work`], { input: sourceTar() });
     // The application is built before isolation (fonts), with public settings only.
-    const env = stackEnv();
-    const pub = Object.entries(env)
-      .filter(([k]) => k.startsWith("NEXT_PUBLIC_"))
-      .map(([k, v]) => `${k}='${v}'`)
-      .join(" ");
-    const built = inRunner(
-      `cd /work && env ${pub} pnpm build > /tmp/build.log 2>&1; echo build=$?; tail -5 /tmp/build.log`,
+    const pub = Object.fromEntries(
+      Object.entries(stackEnv()).filter(([k]) => k.startsWith("NEXT_PUBLIC_")),
     );
-    if (built.status !== 0) fail("application build failed");
+    // Exits with the build's own status after printing the end of its log (CX-C1-R3).
+    const built = inRunner(buildScript({ workdir: "/work", env: pub }));
+    if (built.status !== 0) fail(`application build failed (exit ${built.status})`);
     // Isolate: the stack's six services and the runner leave every other network.
     docker(["network", "rm", NET], { allowFailure: true });
     docker([

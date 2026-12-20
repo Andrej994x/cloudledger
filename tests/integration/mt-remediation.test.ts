@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import type { CostQueryRow } from "@/lib/cloud/providers/azure/client";
-import { AzureAuthError } from "@/lib/cloud/providers/azure/auth";
-import { AzureApiError } from "@/lib/cloud/providers/azure/transport";
+import { AuthenticationError } from "@azure/identity";
+import { AzureAuthError, classifyAuthError } from "@/lib/cloud/providers/azure/auth";
+import { AzureReadClient } from "@/lib/cloud/providers/azure/client";
+import { ArmTransport, AzureApiError } from "@/lib/cloud/providers/azure/transport";
 import { addDays } from "@/lib/domain/dates";
 import { processNextJob } from "@/lib/sync/worker";
 import { admin, leaseClient, rawDb, storeFixtureCredential } from "./helpers";
@@ -84,13 +86,13 @@ describe("MT-F1/MT-F2: cost follow-ups and rejected credentials", () => {
       if (row.error) throw row.error;
       return row.data.id;
     };
-    const run = () =>
+    const run = (readerFactory: () => Promise<unknown> = async () => reader) =>
       processNextJob({
         db,
         leaseClient,
         workerId: "mt-r",
         scopeConnectionId: ids.connectionId,
-        readerFactory: async () => reader,
+        readerFactory: readerFactory as never,
       });
     const costsCap = async () =>
       (
@@ -102,7 +104,13 @@ describe("MT-F1/MT-F2: cost follow-ups and rejected credentials", () => {
             .single()
         ).data!.capabilities as Record<
           string,
-          { status: string; message?: string; lastCompleteAt?: string; checkedAt?: string }
+          {
+            status: string;
+            message?: string;
+            lastCompleteAt?: string;
+            checkedAt?: string;
+            waitUntil?: string;
+          }
         >
       ).costs!;
     const costRows = async () =>
@@ -176,6 +184,144 @@ describe("MT-F1/MT-F2: cost follow-ups and rejected credentials", () => {
       const { job, r } = await rejectedSignIn(reason);
       expect(r?.outcome.permanent).toBeUndefined();
       expect(job.status).toBe("queued");
+    }
+  });
+
+  // CX-C1-R1: every subscription failed. The outcome must not depend on the read order, so
+  // the errors are given by read position (first read, second read), not by subscription.
+  async function allFailed(errors: [Error, Error]) {
+    const c = await setup();
+    c.reader.extraSubscriptions = [randomUUID()];
+    let read = 0;
+    c.reader.dailyCosts = async () => {
+      throw errors[read++]!;
+    };
+    await c.queue("full", "initial", 2);
+    const r = await c.run();
+    expect(read).toBe(2);
+    return { c, r, cap: await c.costsCap(), jobs: await c.jobs() };
+  }
+  const throttled = (ms: number) => new AzureApiError(429, "TooManyRequests", ms);
+  const forbidden = () => new AzureApiError(403, "AuthorizationFailed");
+  const costDisabled = () => new AzureApiError(400, "SubscriptionCostDisabled");
+
+  it("CX-C1-R1: a 429 with a 403 on the other subscription keeps the costs follow-up, in both orders", async () => {
+    for (const pair of [
+      [throttled(30_000), forbidden()],
+      [forbidden(), throttled(30_000)],
+    ] as [Error, Error][]) {
+      const { r, cap, jobs } = await allFailed(pair);
+      expect(r?.outcome.capabilityResults.costs?.status).toBe("failed");
+      expect(r?.outcome.followUp?.capabilities).toEqual(["costs"]);
+      expect(r?.outcome.followUp?.retryAfterMs).toBeGreaterThanOrEqual(30_000);
+      expect(cap.status).toBe("error");
+      expect(jobs.filter((j) => j.trigger === "retry")).toHaveLength(1);
+    }
+  });
+
+  it("CX-C1-R1: a 429 with SubscriptionCostDisabled keeps the follow-up, in both orders", async () => {
+    for (const pair of [
+      [throttled(30_000), costDisabled()],
+      [costDisabled(), throttled(30_000)],
+    ] as [Error, Error][]) {
+      const { r } = await allFailed(pair);
+      expect(r?.outcome.followUp?.capabilities).toEqual(["costs"]);
+    }
+  });
+
+  it("CX-C1-R1: two 429s keep the longest wait Azure asked for, in both orders", async () => {
+    for (const pair of [
+      [throttled(90_000), throttled(30_000)],
+      [throttled(30_000), throttled(90_000)],
+    ] as [Error, Error][]) {
+      const { r, cap } = await allFailed(pair);
+      expect(r?.outcome.followUp?.retryAfterMs).toBeGreaterThanOrEqual(90_000);
+      expect(Date.parse(cap.waitUntil!) - Date.parse(cap.checkedAt!)).toBeGreaterThanOrEqual(
+        90_000,
+      );
+    }
+  });
+
+  it("CX-C1-R1: only permanent failures queue no follow-up, the same way in both orders", async () => {
+    const seen = new Set<string>();
+    for (const pair of [
+      [forbidden(), costDisabled()],
+      [costDisabled(), forbidden()],
+    ] as [Error, Error][]) {
+      const { r, cap, jobs } = await allFailed(pair);
+      expect(r?.outcome.followUp ?? null).toBeNull();
+      expect(jobs.filter((j) => j.trigger === "retry")).toHaveLength(0);
+      seen.add(`${cap.status}|${cap.message}`);
+    }
+    expect(seen.size).toBe(1);
+    expect([...seen][0]!.startsWith("missing_permission|")).toBe(true);
+  });
+
+  it("CX-C1-R1: SubscriptionCostDisabled alone stays a provider-reported restriction", async () => {
+    const { r, cap } = await allFailed([costDisabled(), costDisabled()]);
+    expect(cap.status).toBe("unsupported");
+    expect(r?.outcome.followUp ?? null).toBeNull();
+  });
+
+  // CX-C1-R2: raw sign-in errors go through the production classifier, the real ARM transport
+  // and provider, the engine and the worker's retry decision (as clientSecretTokenProvider
+  // classifies them). The transport never sends a request: the token is refused first.
+  async function rawSignIn(raw: unknown) {
+    const c = await setup();
+    const id = await c.queue("full", "scheduled", 3);
+    const reader = new AzureReadClient(
+      new ArmTransport(
+        async () => {
+          try {
+            throw raw;
+          } catch (e) {
+            throw classifyAuthError(e);
+          }
+        },
+        {
+          maxRetries: 0,
+          fetch: () => {
+            throw new Error("no request may be sent");
+          },
+        },
+      ),
+    );
+    const r = await c.run(async () => reader);
+    const job = (await c.jobs()).find((j) => j.id === id)!;
+    return { r, job };
+  }
+  const entraError = (status: number, error: string, code: number) =>
+    new AuthenticationError(status, {
+      error,
+      error_description: `AADSTS${code}: test description`,
+      error_codes: [code],
+    });
+
+  it("CX-C1-R2: transient or unclassified raw sign-in errors are retried", async () => {
+    for (const raw of [
+      new Error("network error contacting tenant"),
+      new Error("request to the tenant endpoint timed out"),
+      entraError(503, "temporarily_unavailable", 50196),
+      new AuthenticationError(500, { error: "server_error", error_description: "tenant busy" }),
+      new Error("something odd about the tenant configuration"),
+    ]) {
+      const { r, job } = await rawSignIn(raw);
+      expect(r?.outcome.status).toBe("failed");
+      expect(r?.outcome.permanent).toBeUndefined();
+      expect(job.status).toBe("queued");
+    }
+  });
+
+  it("CX-C1-R2: definitive raw rejections are not retried", async () => {
+    for (const raw of [
+      entraError(401, "invalid_client", 7000215),
+      entraError(400, "invalid_request", 90002),
+      new Error("AADSTS7000222: The provided client secret keys are expired."),
+      new Error("AADSTS90002: Tenant 'x' not found."),
+    ]) {
+      const { r, job } = await rawSignIn(raw);
+      expect(r?.outcome.permanent).toBe(true);
+      expect(job.status).toBe("failed");
     }
   });
 

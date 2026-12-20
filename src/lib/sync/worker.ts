@@ -140,11 +140,16 @@ export interface JobRunResult {
   recorded: boolean;
 }
 
-/** Errors that will not go away by retrying (bad credential, missing configuration). */
+/**
+ * Errors that will not go away by retrying (bad credential, missing configuration). Only a
+ * definitive rejection by Microsoft Entra ID counts; an unclassified sign-in failure is
+ * retried like an unreachable one (CX-C1-R2).
+ */
 function isPermanent(e: unknown) {
   return (
     e instanceof ConnectionConfigError ||
-    (e instanceof AzureAuthError && e.reason !== "unreachable")
+    (e instanceof AzureAuthError &&
+      (e.reason === "invalid_credentials" || e.reason === "tenant_not_found"))
   );
 }
 

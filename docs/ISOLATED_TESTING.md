@@ -72,6 +72,7 @@ Other commands:
 | `copy-out <path> <host path>` | Retrieves evidence from the runner. In Git Bash, set `MSYS_NO_PATHCONV=1`. |
 
 `image` and `up` need network access to build the image and the application (npm, fonts).
+A failed application build stops `up` with the build's exit status and the end of its log.
 Nothing has network access after isolation.
 
 The Playwright spec reads the organizations that the Vitest acceptance seeded
@@ -92,8 +93,9 @@ Each run seeds new organizations and cancels jobs left queued in the disposable 
 | `tests/isolated/e2e/multi-tenant.spec.ts`                            | Module pages, direct URLs, exports and the invitation API per user                                             |
 
 Findings that are not yet remediated are written as expected-to-fail tests (`it.fails`,
-`test.fail`), so a fix makes them fail loudly until the marker is removed. MT-F1 to MT-F4 are
-remediated and their tests now pass (`docs/remediation/C1-B3.md`).
+`test.fail`), so a fix makes them fail loudly until the marker is removed. MT-F1 to MT-F4 and the
+independent review findings CX-C1-R1 to CX-C1-R3 are remediated and their tests pass
+(`docs/remediation/C1-B3.md`).
 
 ## Limits
 

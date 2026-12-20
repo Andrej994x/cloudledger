@@ -1,3 +1,4 @@
+import { AuthenticationError } from "@azure/identity";
 import { describe, expect, it } from "vitest";
 import { classifyAuthError } from "@/lib/cloud/providers/azure/auth";
 
@@ -19,6 +20,38 @@ describe("classifyAuthError", () => {
 
   it("maps network failures to unreachable", () => {
     expect(classifyAuthError(new Error("fetch failed: ENOTFOUND")).reason).toBe("unreachable");
+  });
+
+  it("never treats the word tenant alone as a rejection (CX-C1-R2)", () => {
+    expect(classifyAuthError(new Error("network error contacting tenant")).reason).toBe(
+      "unreachable",
+    );
+    expect(classifyAuthError(new Error("getaddrinfo EAI_AGAIN for the tenant")).reason).toBe(
+      "unreachable",
+    );
+    expect(classifyAuthError(new Error("unexpected tenant configuration")).reason).toBe("unknown");
+  });
+
+  it("prefers the structured Microsoft Entra ID error codes (CX-C1-R2)", () => {
+    const entra = (status: number, error: string, codes?: number[]) =>
+      new AuthenticationError(status, {
+        error,
+        error_description: "described elsewhere",
+        ...(codes ? { error_codes: codes } : {}),
+      });
+    expect(classifyAuthError(entra(401, "invalid_client", [7000215])).reason).toBe(
+      "invalid_credentials",
+    );
+    expect(classifyAuthError(entra(400, "invalid_request", [90002])).reason).toBe(
+      "tenant_not_found",
+    );
+    expect(classifyAuthError(entra(400, "invalid_request", [900023])).reason).toBe(
+      "tenant_not_found",
+    );
+    expect(classifyAuthError(entra(503, "temporarily_unavailable")).reason).toBe("unreachable");
+    expect(classifyAuthError(entra(500, "server_error")).reason).toBe("unreachable");
+    expect(classifyAuthError(entra(429, "throttled")).reason).toBe("unreachable");
+    expect(classifyAuthError(entra(400, "invalid_request", [50059])).reason).toBe("unknown");
   });
 
   it("falls back to unknown", () => {
