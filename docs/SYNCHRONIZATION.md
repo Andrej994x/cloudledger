@@ -392,12 +392,12 @@ stage has its own capability status, freshness, coverage and the statistics
   condition, state and severity are stored apart from CloudLedger's workflow (status,
   assignee, note), which a sync never overwrites. Newly observed Sev0/Sev1 fired alerts
   create one notification each (category `monitor_alert`, linking to Monitoring).
-- **Shared identity waits** (`private.provider_quota_waits`): when Azure asks one connection
-  to wait (Resource Graph or Cost Management), the wait is recorded under a SHA-256 of tenant
-  and application id; other connections of the same principal skip that quota scope until it
-  expires (their capability is recorded as skipped, the last-known data kept). A connection's
-  own waits stay per capability, as in C1. Different principals in one tenant are not
-  coordinated (known limitation).
+- **Shared quota waits** (`private.provider_quota_waits`): when Azure asks one connection to
+  wait, the wait is recorded under a SHA-256 of the quota holder Microsoft documents —
+  Resource Graph: tenant and application (per principal); Cost Management: tenant (per-tenant
+  QPU quota). Other connections sharing that quota skip the scope's capabilities until it
+  expires (recorded as skipped, last-known data kept, the message names the reason). A
+  connection's own waits stay per capability, as in C1. ARM limits are not shared.
 
 ## Outcome and capability status
 

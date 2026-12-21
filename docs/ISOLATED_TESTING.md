@@ -95,6 +95,7 @@ Each run seeds new organizations and cancels jobs left queued in the disposable 
 | `tests/isolated/azure-fixtures.ts`, `mock-azure.ts`, `mock-entra.ts` | Synthetic Microsoft, with a scenario control: faults, revoked secrets, token lifetime, latency, cost overrides |
 | `tests/isolated/harness.ts`, `worker-process.ts`                     | Seeding of three organizations, concurrent Worker processes                                                    |
 | `tests/isolated/multi-tenant.acceptance.test.ts`                     | Worker, queue, RLS, failure and recovery acceptance (`--project isolated`)                                     |
+| `tests/isolated/scale.acceptance.test.ts`                            | C2–C6 scale, quota-scope and forecast-recovery scenario (`--project isolated`, after the above)                |
 | `tests/isolated/e2e/multi-tenant.spec.ts`                            | Module pages, direct URLs, exports and the invitation API per user                                             |
 
 **MT-E (C2–C6).** A full sync of every connection must make the 12 C2–C6 capabilities available
@@ -106,6 +107,18 @@ connection with the **same tenant, application and secret** honours the 900-seco
 Management wait Azure asked of the first (costs and forecast skipped, inventory read), while
 another identity's costs and forecast are read normally. The Playwright spec covers 28 module
 routes and tabs per user, including the 10 C2–C6 tabs.
+
+**SC (C2–C6 scale, `tests/isolated/scale.acceptance.test.ts`).** 10 organizations, 20
+connections, 50 subscriptions (a large client of 1,520 resources over two Resource Graph pages,
+small clients, two connections sharing a principal in one tenant, a principal shared by two
+organizations, two applications in one tenant), 6 concurrent Worker processes with 5 ms mock
+latency. SC-1 measures requests per kind and capability, job durations, queue waits, peak
+memory per Worker, paging and retries; SC-2 checks data isolation and restricted access; SC-3 a
+repeated Full Sync (idempotent, no same-day forecast call); SC-4 the quota scopes (Resource
+Graph per principal, Cost Management per tenant); SC-5 forecast recovery after a wait and
+after a 500, then same-day reuse. Evidence: `/tmp/cloudledger-isolated-scale.json` in the
+runner. The mock pages Resource Graph results (`$skipToken`) and lets a principal shared by
+several connections read all its subscriptions, each connection monitoring its own.
 
 Findings that are not yet remediated are written as expected-to-fail tests (`it.fails`,
 `test.fail`), so a fix makes them fail loudly until the marker is removed. MT-F1 to MT-F4 and the

@@ -13,6 +13,8 @@ export interface FixtureSubscription {
   /** Daily cost Cost Management reports for the subscription's virtual machine. */
   cost: number;
   scoreCurrent: number;
+  /** Extra network security groups (scale fixture: large estates, Resource Graph paging). */
+  extra?: number;
 }
 
 /** One Azure connection: its own Entra tenant, app registration, mock secret and currency. */
@@ -25,10 +27,15 @@ export interface FixtureConnection {
   secret: string;
   currency: string;
   subscriptions: FixtureSubscription[];
+  /**
+   * Scale fixture: the Microsoft principal (tenant and app registration) when several
+   * connections share one; a token of the principal may read every subscription of it.
+   */
+  principal?: string;
 }
 
 export interface FixtureOrganization {
-  key: "t1" | "t2" | "t3";
+  key: string;
   name: string;
   connections: FixtureConnection[];
 }
@@ -58,7 +65,7 @@ const conn = (
 });
 
 /** Three organizations: an MSP with two client tenants, a second MSP, a single-client company. */
-export const ORGANIZATIONS: FixtureOrganization[] = [
+export const ORGANIZATIONS: (FixtureOrganization & { key: "t1" | "t2" | "t3" })[] = [
   {
     key: "t1",
     name: "Isolated Org One",
@@ -95,6 +102,85 @@ export const ORGANIZATIONS: FixtureOrganization[] = [
   },
 ];
 
+/**
+ * Scale fixture (C2–C6 §6): 10 organizations, 20 connections, 50 subscriptions. One large client
+ * (10 subscriptions, 1,520 resources: more than one Resource Graph page), small clients, two
+ * connections sharing one principal in one tenant (P1, distinct subscriptions), a principal shared
+ * by connections of two organizations (P2), and two applications in one tenant (S03: Cost
+ * Management's QPU quota is per tenant).
+ */
+const two = (n: number) => String(n).padStart(2, "0");
+const scaleTenant = (o: number, c: number) =>
+  `5ca1e0${two(o)}-0000-4000-8000-${two(c).padStart(12, "0")}`;
+const scaleApp = (o: number, c: number) =>
+  `5ca1ea${two(o)}-0000-4000-8000-${two(c).padStart(12, "0")}`;
+const CURRENCIES = ["EUR", "USD", "GBP", "CHF", "CAD", "SEK", "NOK", "DKK", "PLN", "JPY"];
+function scaleConn(
+  o: number,
+  c: number,
+  subs: number,
+  opts: {
+    extra?: number;
+    identity?: [number, number];
+    principal?: string;
+    tenantOf?: [number, number];
+  } = {},
+): FixtureConnection {
+  const key = `s${two(o)}c${c}`;
+  const [io, ic] = opts.identity ?? [o, c];
+  const [to, tc] = opts.tenantOf ?? [io, ic];
+  return {
+    key,
+    client: `S${two(o)} Client ${c}`,
+    tenantId: scaleTenant(to, tc),
+    appId: scaleApp(io, ic),
+    secret: `TEST_ONLY_mock_secret_s${two(io)}c${ic}`,
+    currency: CURRENCIES[(o + c) % CURRENCIES.length]!,
+    ...(opts.principal ? { principal: opts.principal } : {}),
+    subscriptions: Array.from({ length: subs }, (_, i) => ({
+      key: `${key}s${i + 1}`,
+      id: `5ca1e5${two(o)}-${two(c)}00-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      name: `${key.toUpperCase()}S${i + 1} subscription`,
+      cost: Number(`${o}${c}.${two(i + 1)}`),
+      scoreCurrent: o + c + i,
+      ...(opts.extra ? { extra: opts.extra } : {}),
+    })),
+  };
+}
+export const SCALE_ORGANIZATIONS: FixtureOrganization[] = [
+  {
+    key: "s01",
+    name: "Scale Org 01 (large MSP)",
+    connections: [
+      scaleConn(1, 1, 10, { extra: 150 }),
+      scaleConn(1, 2, 4, { principal: "P2" }),
+      scaleConn(1, 3, 3, { principal: "P1" }),
+      scaleConn(1, 4, 3, { principal: "P1", identity: [1, 3] }),
+    ],
+  },
+  {
+    key: "s02",
+    name: "Scale Org 02",
+    connections: [
+      scaleConn(2, 1, 4),
+      scaleConn(2, 2, 4),
+      scaleConn(2, 3, 2, { principal: "P2", identity: [1, 2] }),
+    ],
+  },
+  {
+    key: "s03",
+    name: "Scale Org 03 (one tenant, two applications)",
+    connections: [scaleConn(3, 1, 3), scaleConn(3, 2, 2, { tenantOf: [3, 1] })],
+  },
+  { key: "s04", name: "Scale Org 04", connections: [scaleConn(4, 1, 2), scaleConn(4, 2, 1)] },
+  { key: "s05", name: "Scale Org 05", connections: [scaleConn(5, 1, 2)] },
+  { key: "s06", name: "Scale Org 06", connections: [scaleConn(6, 1, 2), scaleConn(6, 2, 1)] },
+  { key: "s07", name: "Scale Org 07", connections: [scaleConn(7, 1, 1), scaleConn(7, 2, 1)] },
+  { key: "s08", name: "Scale Org 08", connections: [scaleConn(8, 1, 2)] },
+  { key: "s09", name: "Scale Org 09", connections: [scaleConn(9, 1, 1), scaleConn(9, 2, 1)] },
+  { key: "s10", name: "Scale Org 10", connections: [scaleConn(10, 1, 1)] },
+];
+
 export const ALL_CONNECTIONS = ORGANIZATIONS.flatMap((o) =>
   o.connections.map((c) => ({ org: o, connection: c })),
 );
@@ -103,8 +189,19 @@ export const ALL_SUBSCRIPTIONS = ALL_CONNECTIONS.flatMap(({ org, connection }) =
   connection.subscriptions.map((s) => ({ org, connection, sub: s })),
 );
 
+/** Every connection the mock knows: the three acceptance organizations and the scale fixture. */
+export const KNOWN_CONNECTIONS = [...ORGANIZATIONS, ...SCALE_ORGANIZATIONS].flatMap((o) =>
+  o.connections.map((c) => ({ org: o, connection: c })),
+);
+export const KNOWN_SUBSCRIPTIONS = KNOWN_CONNECTIONS.flatMap(({ org, connection }) =>
+  connection.subscriptions.map((s) => ({ org, connection, sub: s })),
+);
+
+/** The Microsoft principal a token stands for (the connection itself unless shared). */
+export const principalOf = (c: FixtureConnection) => c.principal ?? c.key;
+
 export function ownerOfSubscription(id: string) {
-  return ALL_SUBSCRIPTIONS.find((x) => x.sub.id === id.toLowerCase());
+  return KNOWN_SUBSCRIPTIONS.find((x) => x.sub.id === id.toLowerCase());
 }
 
 const root = (s: FixtureSubscription) => `/subscriptions/${s.id}`;
@@ -130,6 +227,14 @@ export function resources(s: FixtureSubscription) {
       tags: {},
       properties: { provisioningState: "Succeeded" },
     },
+    ...Array.from({ length: s.extra ?? 0 }, (_, i) => ({
+      ...base,
+      id: `${group(s)}/providers/Microsoft.Network/networkSecurityGroups/${s.key}-nsg${i + 1}`,
+      name: `${s.key}-nsg${i + 1}`,
+      type: "Microsoft.Network/networkSecurityGroups",
+      tags: {},
+      properties: { provisioningState: "Succeeded" },
+    })),
   ];
 }
 
@@ -340,7 +445,8 @@ export function c2c6GraphRows(s: FixtureSubscription, source: C2C6GraphSource): 
           name: `${s.key.toUpperCase()} CPU alert`,
           subscriptionId: s.id,
           essentials: {
-            severity: "Sev2",
+            // t1s1's alert is Sev1, so the Sev0/Sev1 notification producer runs (MT-E).
+            severity: s.key === "t1s1" ? "Sev1" : "Sev2",
             signalType: "Metric",
             monitorCondition: "Fired",
             alertState: "New",

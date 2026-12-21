@@ -10,8 +10,9 @@ import {
   type C2C6ArmList,
   type C2C6GraphSource,
   advisorRows,
-  ALL_CONNECTIONS,
-  ALL_SUBSCRIPTIONS,
+  KNOWN_CONNECTIONS,
+  KNOWN_SUBSCRIPTIONS,
+  principalOf,
   costResponse,
   defenderRows,
   healthRows,
@@ -74,6 +75,8 @@ export interface Scenario {
   latencyMs?: number;
   /** Cost amount override per subscription key (recovery with a new value). */
   costOverride?: Record<string, number>;
+  /** Resource Graph page size (default: the request's $top), to exercise paging. */
+  pageSize?: number;
 }
 
 export interface Call {
@@ -84,6 +87,8 @@ export interface Call {
   status: number;
   crossTenant: boolean;
   method: string;
+  /** Resource Graph page number (0 = first page). */
+  page?: number;
 }
 
 const RG_KEY = new Map<string, MockCapability>([
@@ -144,7 +149,10 @@ export function startMockAzure(port = 0) {
     const tokenPath = /^\/([0-9a-f-]{36})\/oauth2\/v2\.0\/token$/.exec(path);
     if (tokenPath) {
       const form = new URLSearchParams(raw);
-      const found = ALL_CONNECTIONS.find((x) => x.connection.tenantId === tokenPath[1]);
+      const found = KNOWN_CONNECTIONS.find(
+        (x) =>
+          x.connection.tenantId === tokenPath[1] && x.connection.appId === form.get("client_id"),
+      );
       const tenant = found?.connection;
       const ok =
         !!tenant &&
@@ -166,8 +174,8 @@ export function startMockAzure(port = 0) {
           error_description: "AADSTS7000215: Invalid client secret provided. (mock)",
         });
       const lifetime = scenario.tokenLifetimeSeconds ?? 3600;
-      const token = `MOCK.${tenant.key}.${++tokenSeq}`;
-      tokens.set(token, { tenant: tenant.key, expiresAt: Date.now() + lifetime * 1000 });
+      const token = `MOCK.${principalOf(tenant)}.${++tokenSeq}`;
+      tokens.set(token, { tenant: principalOf(tenant), expiresAt: Date.now() + lifetime * 1000 });
       return send(res, 200, { token_type: "Bearer", expires_in: lifetime, access_token: token });
     }
 
@@ -193,7 +201,12 @@ export function startMockAzure(port = 0) {
     else if (path.endsWith("/providers/Microsoft.Insights/metrics")) kind = "metrics";
     else if (subInPath) kind = "arm";
     if (subInPath && !subs.length) subs = [subInPath];
-    const owners = new Set(subs.map((s) => ownerOfSubscription(s)?.connection.key ?? "unknown"));
+    const owners = new Set(
+      subs.map((s) => {
+        const o = ownerOfSubscription(s);
+        return o ? principalOf(o.connection) : "unknown";
+      }),
+    );
     const crossTenant = !!tok && [...owners].some((o) => o !== tok.tenant);
     const log = (status: number) =>
       calls.push({
@@ -248,12 +261,35 @@ export function startMockAzure(port = 0) {
 
     const fixtures = subs.map((s) => ownerOfSubscription(s)).filter((x) => !!x);
     const rg = (rows: unknown[]) => {
-      log(200);
-      return send(res, 200, { data: rows, totalRecords: rows.length, resultTruncated: "false" });
+      // Pages as documented: up to $top rows, then $skipToken (here: the next offset).
+      const options = (body.options ?? {}) as { $top?: number; $skipToken?: string };
+      const size = Math.min(options.$top ?? 1000, scenario.pageSize ?? Number.MAX_SAFE_INTEGER);
+      const offset = options.$skipToken ? Number(options.$skipToken.replace(/^p:/, "")) : 0;
+      const page = rows.slice(offset, offset + size);
+      const next = offset + size < rows.length ? `p:${offset + size}` : undefined;
+      calls.push({
+        at: Date.now(),
+        kind,
+        tenant: tok.tenant,
+        subscriptions: subs,
+        status: 200,
+        crossTenant,
+        method,
+        page: Math.floor(offset / Math.max(size, 1)),
+      });
+      return send(res, 200, {
+        data: page,
+        totalRecords: rows.length,
+        count: page.length,
+        resultTruncated: "false",
+        ...(next ? { $skipToken: next } : {}),
+      });
     };
     switch (kind) {
       case "subscriptions": {
-        const value = ALL_SUBSCRIPTIONS.filter((x) => x.connection.key === tok.tenant).map((x) => ({
+        const value = KNOWN_SUBSCRIPTIONS.filter(
+          (x) => principalOf(x.connection) === tok.tenant,
+        ).map((x) => ({
           subscriptionId: x.sub.id,
           displayName: x.sub.name,
           state: "Enabled",

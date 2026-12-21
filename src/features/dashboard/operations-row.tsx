@@ -50,7 +50,18 @@ export function OperationsRow({ clientId }: { clientId: string | null }) {
   const since = addDays(toISODate(new Date()), -14);
   const jobs = useProviderRecords("dash-backup-jobs", ["backup_job"], "all", { from: since });
   const policy = useProviderRecords("dash-policy", ["policy_state"], "current");
-  const fired = alerts.rows.filter((a) => a.monitorCondition === "Fired").length;
+  const firedRows = alerts.rows.filter((a) => a.monitorCondition === "Fired");
+  const fired = firedRows.length;
+  // Microsoft's severities as returned (Sev0 most severe); an absent severity is counted apart.
+  const bySeverity = new Map<string, number>();
+  for (const x of firedRows) {
+    const k = x.severity ?? "Severity not returned";
+    bySeverity.set(k, (bySeverity.get(k) ?? 0) + 1);
+  }
+  const severityText = [...bySeverity.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, n]) => `${k} ${formatNumber(n)}`)
+    .join(" · ");
   const failedJobs = jobs.rows.filter((j) => j.state === "Failed").length;
   const nonCompliant = policy.rows.filter((p) => p.state === "NonCompliant").length;
   const loading = <Skeleton className="h-7 w-20" />;
@@ -74,7 +85,12 @@ export function OperationsRow({ clientId }: { clientId: string | null }) {
           icon={<BellRing />}
           href={href("/monitoring?tab=alerts")}
           value={alerts.isLoading ? loading : a.value}
-          hint={a.hint ?? "Monitor condition Fired, as returned by Azure Monitor"}
+          hint={
+            a.hint ??
+            (severityText
+              ? `${severityText} (Microsoft severity). Monitor condition Fired, as returned by Azure Monitor`
+              : "Monitor condition Fired, as returned by Azure Monitor")
+          }
         />
       )}
       {can("monitoring.view") && (

@@ -135,18 +135,31 @@ do yet, so nothing is mistaken for a feature.
   day), so a manual sync later the same day keeps the morning's forecast. When Cost Management
   asks to wait during a run, the forecast is not attempted in that run. A forecast exists per
   subscription only: none is shown for a project or environment scope or budget.
-- **Shared Microsoft identity.** A Resource Graph or Cost Management wait is shared between
-  connections that use the same tenant and app registration. Cost Management's per-tenant
-  quota across different app registrations of one tenant is not coordinated; each identity
-  honours only its own 429 answers.
+- **Shared quotas.** Waits follow the quota scopes Microsoft documents: a Resource Graph wait
+  is shared by the connections of the same tenant and app registration (per principal); a
+  Cost Management wait by every connection of the same tenant (per-tenant QPU quota),
+  whatever its app registration. A principal shared by connections of different
+  organizations shares its waits too (the message says only that another connection of the
+  same identity or tenant was asked to wait). ARM request limits (locks, RBAC, Defender plans)
+  are not coordinated between connections: each connection honours its own 429 answers.
+  Waits are reactive (after Microsoft answered 429); CloudLedger does not budget quota ahead.
 - **Scale.** Each Resource Graph source is one paged query per connection per Full Sync; each
   ARM list (locks, RBAC, Defender plans) and the forecast are one call per subscription.
-  Measurements are synthetic (isolated mock); live latency and throttling are not measured.
+  Measured only in the isolated fixture (10 organizations, 20 connections, 50 subscriptions,
+  6 Workers, synthetic latency; `docs/ISOLATED_TESTING.md`, SC-1); live latency, throttling and
+  memory at real scale are not measured. No fairness between organizations is claimed beyond
+  the queue order (priority, then time).
 - **Coverage boundaries.** Defender plans are read at subscription level only (no per-resource
   plan reads). RBAC lists assignments at and above each subscription by principal id and type;
   it is not effective access. Policy lists NonCompliant, Error and Conflicting state records
   and per-assignment counts; no percentage. Backup jobs cover 14 days, patch assessments the
   latest summary, alerts 30 days. Planned-maintenance scheduled events (preview) are not read.
+- **Notifications.** The approved producer is the Azure Monitor alert notification (Sev0 and
+  Sev1, OD-AZ-07). Customer-defined notification rules on other Microsoft facts (for example a
+  failed Backup job or a Policy state) are not implemented: no owner decision defined them.
+- **Dashboard.** Shows the forecast, fired alerts (with Microsoft's severities), failed Backup
+  jobs and NonCompliant Policy records; active Service Health incidents with impacted-resource
+  counts and upcoming maintenance are on the Monitoring page, not as separate dashboard tiles.
 - **Typed inventory views** filter stored inventory rows by Microsoft resource type; they add
   no new properties.
 

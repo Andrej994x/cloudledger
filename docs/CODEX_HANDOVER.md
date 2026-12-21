@@ -18,6 +18,9 @@ vault types), patch assessment, Service Health impacted resources and planned ma
   new request the guard allows is the exact subscription-level forecast `POST`).
 - Engine: `src/lib/sync/engine.ts` (stages, per-capability stats, forecast once per UTC day,
   shared-identity waits in `private.provider_quota_waits`).
+- Gap closure (2026-12-21): Map badges (`map/map-page.tsx`), Projects scoped views
+  (`projects/projects-page.tsx`), Clients summary (`clients/client-detail-page.tsx`), forecast CSV
+  (`costs/costs-page.tsx`), quota holders per Microsoft scope (`private.job_quota_identity`).
 - UI: `src/features/shared/provider-records.tsx`, `forecast.tsx`, the Changes, Security,
   Governance and Monitoring tabs, `inventory/resource-microsoft-records.tsx`,
   `inventory/typed-views.tsx`, `dashboard/operations-row.tsx`, `reports/report-c2c6.tsx`.
@@ -27,7 +30,8 @@ vault types), patch assessment, Service Health impacted resources and planned ma
 healthy, compliant, protected, unaffected or resolved; currencies never combined; forecast
 never added to actual cost); RLS per source and permission; the transport guard; idempotency of
 a second sync; the upgrade test (`node scripts/test-stack.mjs upgrade 20261223000200 …`); the
-isolated acceptance (`docs/ISOLATED_TESTING.md`, MT-E).
+isolated acceptance (`docs/ISOLATED_TESTING.md`, MT-E, and the scale scenario SC-1..SC-5);
+quota scopes (Resource Graph per principal, Cost Management per tenant).
 
 **Open.** Every live item (P-20..P-30) and Reader sufficiency per source; the real Azure plan
 is `docs/progress/C2_C6_REAL_AZURE_PLAN.md` and requires owner credential rotation first.

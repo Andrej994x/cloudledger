@@ -700,6 +700,23 @@ describe("MT-E: C2–C6 Microsoft records across three organizations", () => {
     expect(after!.status).toBe("acknowledged");
   }, 300_000);
 
+  it("a Sev1 alert notifies the users of its organization only, linking to Monitoring", async () => {
+    const rows = await sql<
+      { organization_id: string; user_id: string; link_path: string; title: string }[]
+    >`select organization_id, user_id, link_path, title from public.notifications
+       where category = 'monitor_alert' and organization_id = any(${orgIds()}::uuid[])`;
+    const t1 = orgOf("t1");
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((r) => r.organization_id === t1.id)).toBe(true);
+    expect(new Set(rows.map((r) => r.link_path))).toEqual(new Set(["/monitoring?tab=alerts"]));
+    expect(rows.some((r) => r.user_id === t1.owner.id)).toBe(true);
+    // The restricted member of T1 Client Alpha (where the alert is) has monitoring.view.
+    expect(rows.some((r) => r.user_id === seeded.restricted.id)).toBe(true);
+    // One notification per user and alert, however many syncs observed it.
+    expect(new Set(rows.map((r) => r.user_id)).size).toBe(rows.length);
+    note("MT-E.alertNotifications", rows.length);
+  });
+
   it("a Cost Management wait of one identity is honoured by its other connection only", async () => {
     // A second connection of T1 that uses the same Entra tenant and app registration as T1c1
     // (one service principal for two clients), with its own sealed copy of the mock secret.
