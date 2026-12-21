@@ -741,10 +741,14 @@ class SyncRun {
       if (scope === "cost_management") this.runCostWaitUntil = until;
       // Only throttling is the principal's quota; a 5xx of one source says nothing about the
       // others, which are still read.
-      if (scope === "resource_graph" && this.capabilities[cap]?.throttled)
+      const throttled = this.capabilities[cap]?.throttled === true;
+      if (scope === "resource_graph" && throttled)
         this.runGraphWaitUntil =
           this.runGraphWaitUntil && this.runGraphWaitUntil > until ? this.runGraphWaitUntil : until;
-      await this.recordQuotaWait(scope, retryMs);
+      // Shared with the identity's other connections only for a Resource Graph 429
+      // (CX-C2C6-01): a 5xx keeps its own retry handling on this capability and does not hold
+      // other connections back.
+      if (scope !== "resource_graph" || throttled) await this.recordQuotaWait(scope, retryMs);
     }
   }
 

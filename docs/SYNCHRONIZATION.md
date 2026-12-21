@@ -395,7 +395,9 @@ stage has its own capability status, freshness, coverage and the statistics
 - **Shared quota waits** (`private.provider_quota_waits`): when Azure asks one connection to
   wait, the wait is recorded under a SHA-256 of the quota holder Microsoft documents —
   Resource Graph: tenant and application (per principal); Cost Management: tenant (per-tenant
-  QPU quota). Other connections sharing that quota skip the scope's capabilities until it
+  QPU quota). A Resource Graph wait is shared only after a 429 (throttling); a 5xx with a
+  retry delay stays on its own capability (CX-C2C6-01). Other connections sharing that quota
+  skip the scope's capabilities until it
   expires (recorded as skipped, last-known data kept, the message names the reason). A
   connection's own waits stay per capability, as in C1, with one addition: a Resource Graph
   **429** (throttling, `throttled` on the capability) makes the connection's other Resource

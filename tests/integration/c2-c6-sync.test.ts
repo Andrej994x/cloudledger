@@ -722,6 +722,40 @@ describe("C2–C6 synchronization", () => {
     expect(failed.capabilityResults.change_history?.status).toBe("succeeded");
   });
 
+  // CX-C2C6-01: only a Resource Graph 429 is shared with the identity's other connections. A
+  // 5xx with a retry delay keeps its normal retry handling on its own capability and does not
+  // hold back another connection of the same tenant and application.
+  it("a Resource Graph 5xx with a retry delay is not shared with the identity's other connections", async () => {
+    await sql`delete from private.provider_quota_waits`;
+    const app = randomUUID();
+    const first = await connection({ applicationId: app });
+    first.reader.graphError = new AzureApiError(503, "ServiceUnavailable", 600_000);
+    const failed = await first.sync("inventory");
+    expect(failed.capabilityResults.inventory?.status).toBe("failed");
+    // Its own retry handling is unchanged: the capability records the wait Azure asked for.
+    const own = (await first.capabilities()).inventory as {
+      waitUntil?: string;
+      throttled?: boolean;
+    };
+    expect(own.waitUntil).toBeDefined();
+    expect(own.throttled).toBeUndefined();
+    const shared = await sql`select count(*)::int as n from private.provider_quota_waits`;
+    expect(shared[0]!.n).toBe(0);
+    // Another connection of the same principal still reads Resource Graph.
+    const sameApp = await connection({ applicationId: app });
+    const run = await sameApp.sync("inventory");
+    expect(run.capabilityResults.inventory?.status).toBe("succeeded");
+    expect(sameApp.reader.graphCalls.length).toBeGreaterThan(0);
+
+    // A 429 of the same principal is still shared.
+    first.reader.graphError = new AzureThrottledError(429, 600_000);
+    await sql`update public.cloud_connections set capabilities = '{}'::jsonb
+               where id = ${first.connectionId}`;
+    await first.sync("inventory");
+    const after = await sameApp.sync("inventory");
+    expect(after.capabilityResults.inventory?.status).toBe("skipped");
+  });
+
   it("restricted members see only their clients' records", async () => {
     const c = await connection();
     await c.sync();

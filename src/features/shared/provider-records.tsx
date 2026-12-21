@@ -162,13 +162,20 @@ export function useProviderRecords(
     () => (query.data && s.ready ? query.data.filter((r) => s.keep(r)) : []),
     [query.data, s],
   );
-  return {
-    rows,
-    isLoading: query.isLoading || !s.ready,
-    error: query.error ?? s.error,
-    refetch: query.refetch,
-    scopeFilter: s,
-  };
+  return { rows, ...scopedQueryState(query, s), refetch: query.refetch, scopeFilter: s };
+}
+
+/**
+ * Loading and error of a scoped records query (CX-C2C6-02). A failed scope lookup (the
+ * resources of a project or environment) or records query ends loading with the error, so the
+ * view shows the records as not available instead of loading forever or counting zero.
+ */
+export function scopedQueryState(
+  query: { isLoading: boolean; error: Error | null },
+  scope: { ready: boolean; error: Error | null },
+) {
+  const error = query.error ?? scope.error;
+  return { isLoading: !error && (query.isLoading || !scope.ready), error };
 }
 
 /** Resolves resource keys to inventory resources (deleted ones included) for links and names. */

@@ -73,4 +73,18 @@ describe("mapFactsNotice", () => {
     const noLocks = connection({ capabilities: { ...all.capabilities, locks: missing } });
     expect(mapFactsNotice(null, [noLocks], ["monitor_alerts"])).toBeNull();
   });
+  // CX-C2C6-03: connection states that could not be loaded make completeness unknown.
+  it("mapFactsNotice warns when the connections could not be loaded", () => {
+    const notice = mapFactsNotice(null, [], ["locks", "monitor_alerts"], new Error("down"));
+    expect(notice).toMatch(/connections could not be loaded/);
+    expect(notice).toMatch(/A missing badge does not mean/);
+    // Without that error and without connections there is nothing to warn about.
+    expect(mapFactsNotice(null, [], ["locks"])).toBeNull();
+    // Nothing the user may see: no notice.
+    expect(mapFactsNotice(null, [], [], new Error("down"))).toBeNull();
+    // A badge-records error stays the stronger statement.
+    expect(mapFactsNotice(new Error("x"), [], ["locks"], new Error("down"))).toMatch(
+      /could not be loaded, so none are shown/,
+    );
+  });
 });

@@ -118,7 +118,7 @@ const FACT_LINKS: Record<keyof MapFacts, string> = {
 const FACT_ICONS = { lock: LockKeyhole, alert: BellRing, backup: Archive, impacted: Megaphone };
 const FACT_KEYS = ["lock", "alert", "backup", "impacted"] as const;
 
-function useMapFacts(clientId: string, subscriptionId: string | null) {
+export function useMapFacts(clientId: string, subscriptionId: string | null) {
   const can = useCan();
   const governance = can("governance.view");
   const monitoring = can("monitoring.view");
@@ -156,14 +156,18 @@ function useMapFacts(clientId: string, subscriptionId: string | null) {
       return out;
     },
   );
-  const { data: connections = [] } = useConnections(clientId);
+  const conns = useConnections(clientId);
+  const connections = conns.data ?? [];
   const visible: Capability[] = [
     ...(governance ? (["locks"] as const) : []),
     ...(monitoring ? (["monitor_alerts", "backup_items", "impacted_resources"] as const) : []),
   ];
   return {
     facts: q.error ? null : (q.data ?? null),
-    notice: q.isLoading ? null : mapFactsNotice(q.error, connections, visible),
+    notice:
+      q.isLoading || conns.isLoading
+        ? null
+        : mapFactsNotice(q.error, connections, visible, conns.error),
   };
 }
 

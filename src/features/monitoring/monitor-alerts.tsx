@@ -34,6 +34,7 @@ import {
   RecordViewSelect,
   RecordsEmpty,
   ResourceRef,
+  scopedQueryState,
   useResourcesByKey,
   useScopedRecordKeys,
 } from "@/features/shared/provider-records";
@@ -105,13 +106,7 @@ export function useScopedAlerts(view: ProviderRecordView) {
       ),
     [query.data, s],
   );
-  return {
-    rows,
-    isLoading: query.isLoading || !s.ready,
-    error: query.error ?? s.error,
-    refetch: query.refetch,
-    scopeFilter: s,
-  };
+  return { rows, ...scopedQueryState(query, s), refetch: query.refetch, scopeFilter: s };
 }
 
 /**
