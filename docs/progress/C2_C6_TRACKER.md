@@ -86,7 +86,9 @@
 | `04876c7` | Isolated acceptance, upgrade test, daily forecast, docs              |
 | `f26705d` | Remaining docs, real Azure plan, Codex handover, client forecast     |
 | `2b64363` | Gap closure: Map, Projects, Clients, forecast CSV, per-tenant quota  |
-| next      | Scale scenario, final isolated acceptance, corrected live plan, docs |
+| `76789a3` | Scale scenario, final isolated acceptance, corrected live plan, docs |
+| `f105d97` | Integration tests clear shared quota waits before each test          |
+| `c86f1c3` | Tracker: final acceptance and CI results                             |
 
 ## Test results
 
