@@ -131,5 +131,7 @@ All LIVE items of `docs/analysis/azure-api-coverage/10` §1–13 stay open.
 
 ## Continuation point
 
-Gap closure done (2026-12-21). Remaining: push to PR #55, green CI, final report. Then stop:
-no merge, no live Azure.
+C2–C6 complete on draft PR #55 (2026-12-21): final isolated acceptance passed (19/19 Vitest,
+12/12 Playwright), integration 547/547, pgTAP 577/577, upgrade pass, CI green on `f105d97`.
+Next: independent Codex verification, then the owner-authorized real Azure acceptance
+(`C2_C6_REAL_AZURE_PLAN.md`). No merge before live acceptance and explicit owner approval.
