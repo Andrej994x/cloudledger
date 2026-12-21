@@ -46,7 +46,7 @@ import {
   formatSignedPercent,
 } from "@/lib/domain/format";
 import { CATEGORY_LABELS } from "@/lib/domain/resource-types";
-import type { CostGroupBy, CostRow, ResourceCategory } from "@/lib/domain/types";
+import type { CostGroupBy, CostRow, ResourceCategory, ForecastPoint } from "@/lib/domain/types";
 import { useCostCoverage, useCostOverview } from "@/features/shared/insights";
 import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
 import {
@@ -415,6 +415,40 @@ export function CostsPage() {
                 {cur ? ` · ${cur}` : ""} · shown apart from actual cost
               </CardDescription>
             </div>
+            <ExportCsvButton<ForecastPoint>
+              name="microsoft-forecast"
+              disabled={forecast.byProjectOrEnvironment || !forecast.summary?.subscriptions}
+              load={() =>
+                forecast.points
+                  .filter(
+                    (p) =>
+                      p.usageDate >= forecast.range.from &&
+                      p.usageDate <= forecast.range.to &&
+                      (!forecast.subs || forecast.subs.has(p.subscriptionId)),
+                  )
+                  .sort(
+                    (a, b) =>
+                      a.subscriptionId.localeCompare(b.subscriptionId) ||
+                      a.usageDate.localeCompare(b.usageDate),
+                  )
+              }
+              columns={[
+                {
+                  header: "Subscription",
+                  value: (p) => subs.find((x) => x.id === p.subscriptionId)?.displayName ?? "",
+                },
+                {
+                  header: "Subscription ID",
+                  value: (p) => subs.find((x) => x.id === p.subscriptionId)?.externalId ?? "",
+                },
+                { header: "Date", value: (p) => p.usageDate },
+                { header: "Forecast cost", value: (p) => p.cost },
+                { header: "Currency", value: (p) => p.currency },
+                { header: "CostStatus (Microsoft)", value: (p) => p.costStatus ?? "" },
+                { header: "Read at", value: (p) => p.retrievedAt },
+                { header: "Source", value: () => "Microsoft Cost Management forecast" },
+              ]}
+            />
           </CardHeader>
           <CardContent>
             <ForecastChart forecast={forecast} currency={cur} />

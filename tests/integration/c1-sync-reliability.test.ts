@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { ArmResource } from "@/lib/cloud/normalization/azure";
 import type { MetricSeries } from "@/lib/cloud/providers/azure/client";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
@@ -97,6 +97,11 @@ const storage = (name: string): ArmResource => ({
 describe("C1: Azure synchronization reliability", () => {
   const db = admin();
   const sql = rawDb();
+  // Cost Management waits are shared per tenant (Microsoft's QPU scope) and every connection of
+  // this suite uses the same test tenant: a wait recorded by one test must not reach the next.
+  afterEach(async () => {
+    await sql`delete from private.provider_quota_waits`;
+  });
   let orgId: string;
   const now = new Date();
 

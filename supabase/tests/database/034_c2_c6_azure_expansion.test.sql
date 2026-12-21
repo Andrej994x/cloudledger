@@ -3,7 +3,7 @@
 -- tests/integration/c2-c6-sync.test.ts and the isolated acceptance.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(42);
+select plan(44);
 
 -- Fixture: one organization, two clients (A, B), one connection per client, members with
 -- different roles; a restricted engineer sees client A only.
@@ -198,6 +198,12 @@ select is(public.sync_quota_waits('00000000-0000-4000-8000-000000003493'), '{}':
   'another application of the same tenant is not held');
 select is(public.sync_quota_waits('00000000-0000-4000-8000-000000003491'), '{}'::jsonb,
   'the connection that was asked keeps its own per-capability wait');
+-- Cost Management's QPU quota is per tenant (Microsoft): another application of the tenant waits.
+select public.sync_record_quota_wait('00000000-0000-4000-8000-000000003491', 'cost_management', now() + interval '10 minutes');
+select ok(public.sync_quota_waits('00000000-0000-4000-8000-000000003493') ? 'cost_management',
+  'a Cost Management wait is honoured by another application of the same tenant');
+select ok(not (public.sync_quota_waits('00000000-0000-4000-8000-000000003493') ? 'resource_graph'),
+  'a Resource Graph wait is not honoured by another application of the same tenant');
 select throws_ok($$ select public.sync_record_quota_wait('00000000-0000-4000-8000-000000003491', 'arm', now() + interval '1 minute') $$,
   '22023', null, 'only documented shared quotas are recorded');
 

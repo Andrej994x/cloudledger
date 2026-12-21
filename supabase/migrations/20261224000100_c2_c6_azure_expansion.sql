@@ -627,13 +627,13 @@ grant execute on function public.sync_commit_monitor_alerts(uuid, uuid[], boolea
 -- ---------------------------------------------------------------------------------------------
 -- Throttling waits per Microsoft identity (connections may share one service principal)
 -- ---------------------------------------------------------------------------------------------
--- Azure Resource Graph throttles per principal (user or application) and tenant, and Cost
--- Management applies per-principal and per-tenant query quotas (Microsoft). Several connections
--- may use the same application registration, so a wait Azure asked one connection for is also
--- honoured by every other connection of the same principal. The connection that received the
--- wait already defers the throttled capability itself (C1 waitUntil); this table adds the other
--- connections. Tenant-wide Cost Management quotas across different principals are not
--- coordinated (documented limitation).
+-- Microsoft documents the quota scopes: Azure Resource Graph throttles per principal (user or
+-- application) in a tenant; Cost Management's QPU quota (12 QPU/10 s, 60/min, 600/h) applies per
+-- tenant. A wait Azure asked one connection for is therefore honoured by every other connection
+-- sharing that quota: for Resource Graph the connections of the same tenant and application, for
+-- Cost Management every connection of the same tenant, whatever its application. The connection
+-- that received the wait already defers the throttled capability itself (C1 waitUntil); this
+-- table adds the other connections.
 create table private.provider_quota_waits (
   identity_key text not null check (identity_key ~ '^[0-9a-f]{64}$'),
   scope text not null check (scope in ('resource_graph', 'cost_management')),
@@ -645,9 +645,10 @@ create table private.provider_quota_waits (
 alter table private.provider_quota_waits enable row level security;
 revoke all on private.provider_quota_waits from public, anon, authenticated, service_role;
 
--- The principal of a job's connection (tenant and application), hashed: no identifier is stored
--- in clear text. Without both values the connection is its own identity.
-create or replace function private.job_quota_identity(j public.sync_jobs)
+-- The quota holder of a job's connection for one scope, hashed: no identifier is stored in clear
+-- text. Resource Graph: tenant and application; Cost Management: tenant. Without the values the
+-- connection is its own quota holder.
+create or replace function private.job_quota_identity(j public.sync_jobs, p_scope text)
 returns text
 language sql
 stable
@@ -655,16 +656,20 @@ security definer
 set search_path = ''
 as $$
   select encode(extensions.digest(
-           case when c.external_tenant_id is not null and c.application_id is not null
-                then lower(c.external_tenant_id) || '|' || lower(c.application_id)
+           case when p_scope = 'cost_management' and c.external_tenant_id is not null
+                  then 'tenant|' || lower(c.external_tenant_id)
+                when p_scope = 'resource_graph' and c.external_tenant_id is not null
+                     and c.application_id is not null
+                  then lower(c.external_tenant_id) || '|' || lower(c.application_id)
                 else 'connection|' || c.id::text end,
            'sha256'), 'hex')
     from public.cloud_connections c
    where c.id = j.connection_id;
 $$;
-revoke all on function private.job_quota_identity(public.sync_jobs) from public, anon, authenticated;
+revoke all on function private.job_quota_identity(public.sync_jobs, text) from public, anon, authenticated;
 
--- Active waits recorded by OTHER connections of the job's principal: { scope: wait_until }.
+-- Active waits recorded by OTHER connections sharing the job's quota, per scope:
+-- { scope: wait_until }.
 create or replace function public.sync_quota_waits(p_job_id uuid)
 returns jsonb
 language plpgsql
@@ -673,17 +678,16 @@ set search_path = ''
 as $$
 declare
   j public.sync_jobs;
-  ident text;
 begin
   j := private.sync_job_for_write(p_job_id);
-  ident := private.job_quota_identity(j);
   return coalesce((
     select jsonb_object_agg(q.scope, q.wait_until)
-      from (select scope, max(wait_until) wait_until
-              from private.provider_quota_waits
-             where identity_key = ident and connection_id <> j.connection_id
-               and wait_until > now()
-             group by scope) q), '{}'::jsonb);
+      from (select w.scope, max(w.wait_until) wait_until
+              from private.provider_quota_waits w
+             where w.identity_key = private.job_quota_identity(j, w.scope)
+               and w.connection_id <> j.connection_id
+               and w.wait_until > now()
+             group by w.scope) q), '{}'::jsonb);
 end;
 $$;
 
@@ -705,7 +709,7 @@ begin
     return;
   end if;
   insert into private.provider_quota_waits (identity_key, scope, connection_id, wait_until)
-  values (private.job_quota_identity(j), p_scope, j.connection_id,
+  values (private.job_quota_identity(j, p_scope), p_scope, j.connection_id,
           least(p_until, now() + interval '24 hours'))
   on conflict (identity_key, scope, connection_id) do update
      set wait_until = greatest(private.provider_quota_waits.wait_until, excluded.wait_until),

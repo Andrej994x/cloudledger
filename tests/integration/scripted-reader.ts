@@ -82,6 +82,8 @@ export const advice = (d: ArmResource, n: string) => ({
 
 export class ScriptedReader implements AzureReader {
   requestCount = 0;
+  /** The Entra tenant the subscriptions report (the connection's tenant). */
+  tenantId = TENANT;
   /** What Resource Graph returns for the inventory query. */
   graph: ArmResource[] = [];
   graphReason: IncompleteReason | null = null;
@@ -147,7 +149,7 @@ export class ScriptedReader implements AzureReader {
         displayName: i === 0 ? "Sub" : `Sub ${i + 1}`,
         state: this.subscriptionStates.get(id) ?? "Enabled",
         offerType: null,
-        tenantId: TENANT,
+        tenantId: this.tenantId,
       }))
       .filter((s) => !this.hiddenSubscriptions.has(s.subscriptionId));
   }

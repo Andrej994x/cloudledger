@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { AzureThrottledError } from "@/lib/cloud/providers/azure/transport";
 import { resolveWorkerScope, runScopedMaintenance } from "@/lib/sync/scoped-worker";
 import { processNextJob, processControlledFullSync } from "@/lib/sync/worker";
@@ -27,6 +27,11 @@ import { ScriptedReader, setSubscription, TENANT, vm } from "./scripted-reader";
 describe("C1: development-only scoped worker", () => {
   const db = admin();
   const sql = rawDb();
+  // Cost Management waits are shared per tenant (Microsoft's QPU scope) and every connection of
+  // this suite uses the same test tenant: a wait recorded by one test must not reach the next.
+  afterEach(async () => {
+    await sql`delete from private.provider_quota_waits`;
+  });
   let ownerA: TestUser;
   let ownerB: TestUser;
   let orgA: string;

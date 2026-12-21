@@ -14,10 +14,14 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import {
+  Archive,
+  BellRing,
   ChevronDown,
   ChevronRight,
   Crosshair,
   ExternalLink,
+  LockKeyhole,
+  Megaphone,
   List,
   Maximize2,
   Minimize2,
@@ -58,7 +62,7 @@ import {
   useSubscriptions,
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
-import { useHref } from "@/lib/data/workspace-context";
+import { useCan, useHref } from "@/lib/data/workspace-context";
 import { RELATIONSHIP_INVERSE_LABELS, RELATIONSHIP_LABELS } from "@/lib/domain/metrics";
 import { CATEGORY_LABELS, typeLabel } from "@/lib/domain/resource-types";
 import {
@@ -84,7 +88,93 @@ const HEALTH_COLOR: Record<HealthState, string> = {
   unknown: "var(--muted-foreground)",
 };
 
-type ResourceNodeData = { resource: Resource; dimmed: boolean; focused: boolean };
+/**
+ * C6: Microsoft facts about one resource, each one a record Microsoft returned for exactly this
+ * resource (never inherited, never inferred): a lock defined on it, a fired Azure Monitor
+ * alert targeting it, a Backup item for it, and a Service Health event listing it as impacted.
+ * The absence of a badge is not a statement (not "unlocked", "unprotected" or "unaffected").
+ */
+type MapFacts = { lock: boolean; alert: boolean; backup: boolean; impacted: boolean };
+const FACT_LABELS: Record<keyof MapFacts, string> = {
+  lock: "Lock defined on this resource (Azure)",
+  alert: "Azure Monitor alert fired (condition Fired)",
+  backup: "Backup item returned by Azure Backup",
+  impacted: "Listed as impacted by a Service Health event",
+};
+const FACT_LINKS: Record<keyof MapFacts, string> = {
+  lock: "/governance?tab=locks",
+  alert: "/monitoring?tab=alerts",
+  backup: "/monitoring?tab=backup",
+  impacted: "/monitoring?tab=maintenance",
+};
+const FACT_ICONS = { lock: LockKeyhole, alert: BellRing, backup: Archive, impacted: Megaphone };
+const FACT_KEYS = ["lock", "alert", "backup", "impacted"] as const;
+
+function useMapFacts(clientId: string, subscriptionId: string | null) {
+  const can = useCan();
+  const governance = can("governance.view");
+  const monitoring = can("monitoring.view");
+  const q = useRepoQuery(
+    ["map-facts", clientId, subscriptionId, governance, monitoring],
+    async (r) => {
+      const sources = [
+        ...(governance ? (["lock"] as const) : []),
+        ...(monitoring ? (["backup_item", "impacted_resource"] as const) : []),
+      ];
+      const [records, alerts] = await Promise.all([
+        sources.length
+          ? r.listProviderRecords({ clientId, subscriptionId, sources, view: "current" })
+          : Promise.resolve([]),
+        monitoring ? r.listMonitorAlerts({ clientId, view: "current" }) : Promise.resolve([]),
+      ]);
+      const out = new Map<string, MapFacts>();
+      const mark = (key: string | null, fact: keyof MapFacts) => {
+        if (!key) return;
+        const f = out.get(key) ?? { lock: false, alert: false, backup: false, impacted: false };
+        f[fact] = true;
+        out.set(key, f);
+      };
+      for (const x of records)
+        mark(
+          x.resourceKey,
+          x.source === "lock" ? "lock" : x.source === "backup_item" ? "backup" : "impacted",
+        );
+      for (const a of alerts)
+        if (
+          a.monitorCondition === "Fired" &&
+          (!subscriptionId || a.subscriptionId === subscriptionId)
+        )
+          mark(a.targetResourceKey, "alert");
+      return out;
+    },
+  );
+  return q.data ?? null;
+}
+
+function FactBadges({ facts }: { facts: MapFacts | undefined }) {
+  if (!facts) return null;
+  const on = FACT_KEYS.filter((k) => facts[k]);
+  if (on.length === 0) return null;
+  return (
+    <span
+      className="absolute top-1 right-1.5 flex gap-0.5 text-muted-foreground"
+      data-testid="map-facts"
+    >
+      {on.map((k) => {
+        const Icon = FACT_ICONS[k];
+        return <Icon key={k} aria-hidden className="size-3" />;
+      })}
+      <span className="sr-only">, {on.map((k) => FACT_LABELS[k]).join(", ")}</span>
+    </span>
+  );
+}
+
+type ResourceNodeData = {
+  resource: Resource;
+  dimmed: boolean;
+  focused: boolean;
+  facts?: MapFacts;
+};
 type ColumnNodeData = {
   label: string;
   count: number;
@@ -103,7 +193,7 @@ const ResourceNode = memo(function ResourceNode({
       type="button"
       aria-pressed={!!selected}
       className={cn(
-        "flex h-full w-full flex-col justify-center rounded-md border border-l-4 bg-surface px-2.5 text-left shadow-xs transition-opacity outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "relative flex h-full w-full flex-col justify-center rounded-md border border-l-4 bg-surface px-2.5 text-left shadow-xs transition-opacity outline-none focus-visible:ring-2 focus-visible:ring-ring",
         selected && "ring-2 ring-ring",
         data.focused && "border-primary",
         data.dimmed && "opacity-30",
@@ -119,7 +209,8 @@ const ResourceNode = memo(function ResourceNode({
         position={Position.Left}
         className="!size-1.5 !border-0 !bg-border"
       />
-      <span className="block w-full truncate text-xs font-medium">{r.name}</span>
+      <FactBadges facts={data.facts} />
+      <span className="block w-full truncate pr-10 text-xs font-medium">{r.name}</span>
       <span className="block w-full truncate text-[11px] text-muted-foreground">
         {typeLabel(r.providerType, r.kind)}
       </span>
@@ -290,6 +381,7 @@ function MapView({
   const topo = useRepoQuery(["topology", clientId, subscriptionId], (r) =>
     r.getTopology({ clientId, subscriptionId }),
   );
+  const facts = useMapFacts(clientId, subscriptionId);
 
   const model = useMemo(() => {
     const loaded = topo.data?.resources ?? [];
@@ -374,6 +466,7 @@ function MapView({
         position: layout.positions.get(r.id)!,
         data: {
           resource: r,
+          facts: facts?.get(r.externalId.toLowerCase()),
           focused: r.id === focus,
           dimmed: !!q && !`${r.name} ${r.providerType}`.toLowerCase().includes(q),
         },
@@ -422,7 +515,7 @@ function MapView({
       };
     });
     return { nodes, edges };
-  }, [folded, grouping, focus, selected, q, tooLarge]);
+  }, [folded, grouping, focus, selected, q, tooLarge, facts]);
 
   const selectedResource = selected ? model.byId.get(selected) : undefined;
   const categoryOptions = useMemo(() => {
@@ -638,6 +731,9 @@ function MapView({
           </Card>
           <SelectionPanel
             resource={selectedResource}
+            facts={
+              selectedResource ? facts?.get(selectedResource.externalId.toLowerCase()) : undefined
+            }
             rels={model.edges}
             byId={model.byId}
             href={href}
@@ -690,12 +786,31 @@ function MapLegend() {
           Inferred
         </span>
       </div>
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+        {FACT_KEYS.map((k) => {
+          const Icon = FACT_ICONS[k];
+          return (
+            <span key={k} className="flex items-center gap-1">
+              <Icon aria-hidden className="size-3" />
+              {
+                {
+                  lock: "Lock",
+                  alert: "Fired alert",
+                  backup: "Backup item",
+                  impacted: "Impacted (Service Health)",
+                }[k]
+              }
+            </span>
+          );
+        })}
+      </div>
     </div>
   );
 }
 
 function SelectionPanel({
   resource: r,
+  facts,
   rels,
   byId,
   href,
@@ -703,6 +818,7 @@ function SelectionPanel({
   onSelect,
 }: {
   resource: Resource | undefined;
+  facts?: MapFacts;
   rels: Relationship[];
   byId: Map<string, Resource>;
   href: (p: string) => string;
@@ -726,6 +842,23 @@ function SelectionPanel({
         {r.region && <Badge variant="outline">{r.region}</Badge>}
       </div>
       <p className="mt-2 text-xs text-muted-foreground">Resource group {r.resourceGroup ?? "—"}</p>
+      {facts && FACT_KEYS.some((k) => facts[k]) && (
+        <ul className="mt-2 grid gap-1 text-xs" aria-label="Microsoft records for this resource">
+          {FACT_KEYS.filter((k) => facts[k]).map((k) => {
+            const Icon = FACT_ICONS[k];
+            return (
+              <li key={k}>
+                <Link
+                  href={href(FACT_LINKS[k])}
+                  className="flex items-center gap-1.5 hover:underline"
+                >
+                  <Icon aria-hidden className="size-3.5" /> {FACT_LABELS[k]}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       <div className="mt-3 flex flex-wrap gap-2">
         <Button size="sm" variant="outline" onClick={() => onFocus(r.id)}>
           <Crosshair aria-hidden /> Focus

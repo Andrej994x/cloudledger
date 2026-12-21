@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { AzureApiError, AzureThrottledError } from "@/lib/cloud/providers/azure/transport";
 import { LiveRepository } from "@/lib/data/live-repository";
@@ -225,6 +225,11 @@ const C2_C6 = [
 describe("C2–C6 synchronization", () => {
   const db = admin();
   const sql = rawDb();
+  // Cost Management waits are shared per tenant (Microsoft's QPU scope) and every connection of
+  // this suite uses the same test tenant: a wait recorded by one test must not reach the next.
+  afterEach(async () => {
+    await sql`delete from private.provider_quota_waits`;
+  });
   let owner: TestUser;
   let orgId: string;
 
@@ -236,7 +241,9 @@ describe("C2–C6 synchronization", () => {
     await sql.end();
   });
 
-  async function connection(opts: { applicationId?: string; clientId?: string } = {}) {
+  async function connection(
+    opts: { applicationId?: string; clientId?: string; tenantId?: string } = {},
+  ) {
     const clientId =
       opts.clientId ??
       (
@@ -254,7 +261,7 @@ describe("C2–C6 synchronization", () => {
         provider: "azure",
         display_name: `C2C6 ${randomUUID().slice(0, 6)}`,
         auth_method: "service_principal",
-        external_tenant_id: TENANT,
+        external_tenant_id: opts.tenantId ?? TENANT,
         application_id: opts.applicationId ?? randomUUID(),
         status: "active",
       })
@@ -264,6 +271,7 @@ describe("C2–C6 synchronization", () => {
     const connectionId = conn.data.id;
     setSubscription(randomUUID());
     const reader = new ScriptedReader();
+    if (opts.tenantId) reader.tenantId = opts.tenantId;
     populate(reader);
     const subscriptionExternal = sub();
     const sync = async (kind = "full") => {
@@ -557,9 +565,37 @@ describe("C2–C6 synchronization", () => {
     expect(
       (await db.from("cost_forecasts").select("id").eq("client_id", c.clientId)).data,
     ).toHaveLength(2);
+
+    // Recovery the same day: a failed read stored nothing today, so the next run reads again;
+    // a transient failure (5xx) is retried the same way.
+    c.reader.forecastWindows.length = 0;
+    c.reader.forecast = new AzureApiError(503, "ServiceUnavailable");
+    const failedAgain = await c.sync();
+    expect(c.reader.forecastWindows).toHaveLength(1);
+    expect(failedAgain.capabilityResults.cost_forecast?.status).toBe("failed");
+    c.reader.forecast = [{ usageDate: TODAY, cost: 9.25, currency: "EUR", costStatus: "Forecast" }];
+    const recovered = await c.sync();
+    expect(c.reader.forecastWindows).toHaveLength(2);
+    expect(recovered.capabilityResults.cost_forecast?.status).toBe("succeeded");
+    expect((await c.capabilities()).cost_forecast?.status).toBe("available");
+    const stored = (
+      await db
+        .from("cost_forecasts")
+        .select("cost, currency, retrieved_at")
+        .eq("client_id", c.clientId)
+    ).data!;
+    expect(stored.map((x) => [Number(x.cost), x.currency])).toEqual([[9.25, "EUR"]]);
+    expect(stored[0]!.retrieved_at.slice(0, 10)).toBe(new Date().toISOString().slice(0, 10));
+    // The successful read of today is reused: no further call the same day.
+    const reused = await c.sync();
+    expect(c.reader.forecastWindows).toHaveLength(2);
+    expect(reused.capabilityResults.cost_forecast?.message ?? "").toMatch(/already read today/);
+    expect(
+      (await db.from("cost_records").select("id").eq("client_id", c.clientId)).data!.length,
+    ).toBe(costsBefore);
   });
 
-  it("a Cost Management wait is shared with other connections of the same identity only", async () => {
+  it("Cost Management waits are shared per tenant; Resource Graph waits per principal", async () => {
     const app = randomUUID();
     const a = await connection({ applicationId: app });
     a.reader.costs = new AzureThrottledError(429, 600_000);
@@ -569,15 +605,37 @@ describe("C2–C6 synchronization", () => {
     expect(first.capabilityResults.cost_forecast?.status).toBe("skipped");
     expect(a.reader.forecastWindows).toHaveLength(0);
 
+    // Same tenant and application.
     const b = await connection({ applicationId: app });
     const second = await b.sync("costs");
     expect(second.capabilityResults.costs?.status).toBe("skipped");
-    expect(second.capabilityResults.costs?.message).toMatch(/same Microsoft identity/);
+    expect(second.capabilityResults.costs?.message).toMatch(/same Microsoft Entra tenant/);
     expect(b.reader.forecastWindows).toHaveLength(0);
 
-    const other = await connection();
-    const third = await other.sync("costs");
-    expect(third.capabilityResults.costs?.status).toBe("succeeded");
+    // Same tenant, another application: Microsoft's QPU quota is per tenant, so it waits too.
+    const sameTenant = await connection();
+    const third = await sameTenant.sync("costs");
+    expect(third.capabilityResults.costs?.status).toBe("skipped");
+    expect(third.capabilityResults.cost_forecast?.status).toBe("skipped");
+
+    // Another tenant is not affected.
+    const otherTenant = await connection({ tenantId: randomUUID() });
+    const fourth = await otherTenant.sync("costs");
+    expect(fourth.capabilityResults.costs?.status).toBe("succeeded");
+    expect(fourth.capabilityResults.cost_forecast?.status).toBe("succeeded");
+
+    // A Resource Graph wait stays with its principal (tenant and application).
+    await sql`delete from private.provider_quota_waits`;
+    const rgApp = randomUUID();
+    const g = await connection({ applicationId: rgApp });
+    g.reader.graphError = new AzureThrottledError(429, 600_000);
+    await g.sync("inventory");
+    const sameApp = await connection({ applicationId: rgApp });
+    const sameAppRun = await sameApp.sync("inventory");
+    expect(sameAppRun.capabilityResults.inventory?.status).toBe("skipped");
+    const otherApp = await connection();
+    const otherAppRun = await otherApp.sync("inventory");
+    expect(otherAppRun.capabilityResults.inventory?.status).toBe("succeeded");
   });
 
   it("restricted members see only their clients' records", async () => {

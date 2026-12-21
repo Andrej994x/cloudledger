@@ -153,10 +153,10 @@ const KIND_CAPABILITIES: Record<string, readonly Capability[]> = {
 };
 
 /**
- * Microsoft quotas shared by every connection that uses the same principal (tenant and
- * application): Azure Resource Graph throttles per principal, Cost Management applies
- * per-principal query quotas. A wait Azure asked one connection for is honoured by the other
- * connections of that principal (C2–C6 §6; `private.provider_quota_waits`).
+ * Microsoft quotas shared between connections, by the scope Microsoft documents: Azure Resource
+ * Graph throttles per principal (tenant and application), Cost Management's QPU quota applies
+ * per tenant. A wait Azure asked one connection for is honoured by the other connections that
+ * share the quota (C2–C6 §6; `private.provider_quota_waits`).
  */
 type QuotaScope = "resource_graph" | "cost_management";
 const QUOTA_SCOPE: Partial<Record<Capability, QuotaScope>> = {
@@ -697,7 +697,9 @@ class SyncRun {
     if (sharedMs > 0) {
       const wait = ownUntil
         ? `Not read in this run: Azure Cost Management asked CloudLedger to wait until ${sharedUntil}`
-        : `Not read in this run: Azure asked another connection using the same Microsoft identity to wait until ${sharedUntil}`;
+        : scope === "cost_management"
+          ? `Not read in this run: Azure Cost Management asked another connection in the same Microsoft Entra tenant to wait until ${sharedUntil} (the quota is per tenant)`
+          : `Not read in this run: Azure asked another connection using the same Microsoft identity to wait until ${sharedUntil}`;
       const message = this.scopeNote ? `${wait}; ${this.scopeNote}` : wait;
       this.transient.set(cap, sharedMs);
       this.results[cap] = { status: "skipped", message };
@@ -725,7 +727,7 @@ class SyncRun {
     }
   }
 
-  /** Loads the waits of other connections of this principal; never fails the run. */
+  /** Loads the waits of other connections sharing a quota; never fails the run. */
   private async loadQuotaWaits() {
     const { data, error } = await this.db.rpc("sync_quota_waits", { p_job_id: this.job.id });
     const fence = fenceErrorFromDb(error);
@@ -734,7 +736,7 @@ class SyncRun {
     this.quotaWaits = data as Partial<Record<QuotaScope, string>>;
   }
 
-  /** Shares a wait Azure asked for with the other connections of this principal. */
+  /** Shares a wait Azure asked for with the other connections sharing the quota. */
   private async recordQuotaWait(scope: QuotaScope, retryAfterMs: number) {
     const { error } = await this.db.rpc("sync_record_quota_wait", {
       p_job_id: this.job.id,

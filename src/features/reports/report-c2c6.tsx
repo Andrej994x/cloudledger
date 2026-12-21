@@ -25,7 +25,9 @@ import type { ReportParams } from "./report-types";
  * verdicts. A source that was not read says so instead of showing zero.
  */
 
-function refineOf(p: ReportParams): Refinement {
+type RecordScope = Pick<ReportParams, "client" | "subscription" | "project" | "environment">;
+
+function refineOf(p: RecordScope): Refinement {
   return {
     subscriptionId: p.subscription ?? null,
     projectId: p.project ?? null,
@@ -133,7 +135,7 @@ export function useReportForecast(p: ReportParams): ReactNode {
 
 /** Microsoft records and alerts in the report's scope (resource-level ones by resource in a project or environment scope). */
 export function useReportRecords(
-  p: ReportParams,
+  p: RecordScope,
   sources: readonly ProviderRecordSource[],
   withAlerts = false,
 ) {
@@ -174,7 +176,7 @@ export function useReportRecords(
   });
 }
 
-type Count = {
+export type Count = {
   label: string;
   source: ProviderRecordSource | "alert";
   cap: Capability;
