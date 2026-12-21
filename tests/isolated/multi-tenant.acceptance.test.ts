@@ -593,9 +593,12 @@ const RECORDS_PER_SUB: Record<string, number> = {
 
 describe("MT-E: C2–C6 Microsoft records across three organizations", () => {
   /** A new UTC day for the forecast: Microsoft asks for at most one read a day (P-21). */
-  const nextDay = () =>
-    sql`update public.cost_forecasts set retrieved_at = retrieved_at - interval '1 day'
+  const nextDay = async () => {
+    await sql`update public.cost_forecasts set retrieved_at = retrieved_at - interval '1 day'
          where organization_id = any(${orgIds()}::uuid[])`;
+    await sql`update public.cloud_subscriptions set forecast_read_at = forecast_read_at - interval '1 day'
+         where organization_id = any(${orgIds()}::uuid[]) and forecast_read_at is not null`;
+  };
 
   it("a Full Sync of every connection reads all C2–C6 sources, read-only, in its own tenant", async () => {
     await control.reset();

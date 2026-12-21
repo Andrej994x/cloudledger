@@ -513,6 +513,12 @@ class SyncRun {
   private quotaWaits: Partial<Record<QuotaScope, string>> = {};
   /** End of a Cost Management wait Azure asked for earlier in this run. */
   private runCostWaitUntil: string | undefined;
+  /**
+   * End of a Resource Graph throttling wait (HTTP 429) Azure asked this connection for, in this
+   * run or a previous one still in force (IV-01). Resource Graph throttles per principal, so
+   * while it lasts no other Resource Graph source of this connection is read either.
+   */
+  private runGraphWaitUntil: string | undefined;
 
   constructor(
     private readonly job: JobRow,
@@ -608,6 +614,7 @@ class SyncRun {
       ["advisor", 91, () => this.syncRecommendations()],
     ];
     await this.loadQuotaWaits();
+    this.runGraphWaitUntil = this.ownGraphThrottle();
     for (const [cap, pct, fn] of stages) {
       if (!caps.includes(cap)) continue;
       // Capability detection (R10.2): a capability the provider does not implement is
@@ -691,12 +698,21 @@ class SyncRun {
     // for Cost Management, an earlier stage of this run was (actual cost and forecast share the
     // QPU quota: the forecast is not requested while Microsoft asked to wait).
     const scope = QUOTA_SCOPE[cap];
-    const ownUntil = scope === "cost_management" ? this.runCostWaitUntil : undefined;
+    const ownCandidate =
+      scope === "cost_management"
+        ? this.runCostWaitUntil
+        : scope === "resource_graph"
+          ? this.runGraphWaitUntil
+          : undefined;
+    const ownUntil =
+      ownCandidate && Date.parse(ownCandidate) > Date.now() ? ownCandidate : undefined;
     const sharedUntil = ownUntil ?? (scope ? this.quotaWaits[scope] : undefined);
     const sharedMs = sharedUntil ? Date.parse(sharedUntil) - Date.now() : 0;
     if (sharedMs > 0) {
       const wait = ownUntil
-        ? `Not read in this run: Azure Cost Management asked CloudLedger to wait until ${sharedUntil}`
+        ? scope === "resource_graph"
+          ? `Not read in this run: Azure Resource Graph throttled this connection's identity and asked CloudLedger to wait until ${sharedUntil} (the quota is per identity)`
+          : `Not read in this run: Azure Cost Management asked CloudLedger to wait until ${sharedUntil}`
         : scope === "cost_management"
           ? `Not read in this run: Azure Cost Management asked another connection in the same Microsoft Entra tenant to wait until ${sharedUntil} (the quota is per tenant)`
           : `Not read in this run: Azure asked another connection using the same Microsoft identity to wait until ${sharedUntil}`;
@@ -721,10 +737,33 @@ class SyncRun {
     }
     const retryMs = this.transient.get(cap);
     if (scope && retryMs != null && retryMs > 0) {
-      if (scope === "cost_management")
-        this.runCostWaitUntil = new Date(Date.now() + retryMs).toISOString();
+      const until = new Date(Date.now() + retryMs).toISOString();
+      if (scope === "cost_management") this.runCostWaitUntil = until;
+      // Only throttling is the principal's quota; a 5xx of one source says nothing about the
+      // others, which are still read.
+      if (scope === "resource_graph" && this.capabilities[cap]?.throttled)
+        this.runGraphWaitUntil =
+          this.runGraphWaitUntil && this.runGraphWaitUntil > until ? this.runGraphWaitUntil : until;
       await this.recordQuotaWait(scope, retryMs);
     }
+  }
+
+  /**
+   * A Resource Graph throttling wait recorded on one of this connection's capabilities by an
+   * earlier run and still in force (the capabilities keep their own status and data).
+   */
+  private ownGraphThrottle(): string | undefined {
+    const previous = (this.connection.capabilities ?? {}) as Partial<
+      Record<Capability, CapabilityStatus>
+    >;
+    let until: string | undefined;
+    for (const [cap, scope] of Object.entries(QUOTA_SCOPE) as [Capability, QuotaScope][]) {
+      const p = previous[cap];
+      if (scope !== "resource_graph" || !p?.throttled || !p.waitUntil) continue;
+      if (Date.parse(p.waitUntil) > Date.now() && (!until || p.waitUntil > until))
+        until = p.waitUntil;
+    }
+    return until;
   }
 
   /** Loads the waits of other connections sharing a quota; never fails the run. */
@@ -801,6 +840,7 @@ class SyncRun {
       const status = e instanceof ProviderReadError ? e.capabilityStatus : "error";
       const transient = e instanceof ProviderReadError && e.transient;
       if (transient) this.transient.set(cap, e.retryAfterMs);
+      const throttled = transient && e instanceof ProviderReadError && e.throttled;
       this.results[cap] = { status: "failed", message };
       this.capabilities[cap] = {
         status,
@@ -808,6 +848,7 @@ class SyncRun {
         checkedAt,
         ...(lastCompleteAt ? { lastCompleteAt } : {}),
         ...(transient ? waitFrom(e.retryAfterMs) : {}),
+        ...(throttled && e.retryAfterMs !== null ? { throttled: true } : {}),
       };
       await this.log(status === "error" ? "error" : "warn", `${cap}: ${message}`, {
         console: `${cap}: ${status} (${errorClass(e)})`,
@@ -2314,21 +2355,14 @@ class SyncRun {
     let empty = 0;
     const failed: { key: string; name: string; error: unknown }[] = [];
     // Microsoft asks callers to read a forecast at most once a day (P-21): a subscription whose
-    // forecast was already read today (UTC) is not read again; its stored forecast, with its own
-    // retrieval time, stays as it is.
-    const readToday = new Set<string>();
-    {
-      const { data, error } = await this.db
-        .from("cost_forecasts")
-        .select("subscription_id")
-        .eq("client_id", this.job.client_id)
-        .gte("retrieved_at", `${this.today}T00:00:00Z`)
-        .in(
-          "subscription_id",
-          this.subscriptions.map((x) => x.id),
-        );
-      if (!error) for (const r of data ?? []) readToday.add(r.subscription_id);
-    }
+    // forecast was already read successfully today (UTC), with or without rows, is not read
+    // again; its stored forecast, with its own retrieval time, stays as it is (IV-04).
+    const dayStart = Date.parse(`${this.today}T00:00:00Z`);
+    const readToday = new Set(
+      this.subscriptions
+        .filter((x) => x.forecast_read_at && Date.parse(x.forecast_read_at) >= dayStart)
+        .map((x) => x.id),
+    );
     for (const sub of this.subscriptions) {
       this.assertLease();
       if (readToday.has(sub.id)) continue;

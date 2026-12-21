@@ -3,7 +3,7 @@
 -- tests/integration/c2-c6-sync.test.ts and the isolated acceptance.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(44);
+select plan(45);
 
 -- Fixture: one organization, two clients (A, B), one connection per client, members with
 -- different roles; a restricted engineer sees client A only.
@@ -184,6 +184,9 @@ select is(public.sync_commit_provider_records('00000000-0000-4000-8000-000000003
   'events (backup jobs) are history: absence marks nothing');
 select is(public.sync_commit_cost_forecast('00000000-0000-4000-8000-000000003491', '00000000-0000-4000-8000-0000000034e1', now()), 0,
   'an empty complete forecast replaces the stored forecast');
+select is((select forecast_read_at is not null from public.cloud_subscriptions
+            where id = '00000000-0000-4000-8000-0000000034e1'), true,
+  'an empty successful forecast read is recorded as the day''s read (IV-04)');
 
 -- 5. Shared-identity waits
 select public.sync_record_quota_wait('00000000-0000-4000-8000-000000003491', 'resource_graph', now() + interval '10 minutes');

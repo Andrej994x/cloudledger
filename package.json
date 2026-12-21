@@ -30,6 +30,7 @@
     "db:lint": "supabase db lint --level warning",
     "db:types": "supabase gen types typescript --local --schema public > src/types/database.ts",
     "worker": "tsx --conditions=react-server --env-file-if-exists=.env.local scripts/worker.ts",
+    "sync:controlled": "tsx --conditions=react-server --env-file-if-exists=.env.local scripts/controlled-sync.ts",
     "credentials:rotate": "tsx --conditions=react-server --env-file-if-exists=.env.local scripts/rotate-credentials.ts",
     "check:clock": "tsx --env-file-if-exists=.env.local scripts/check-clock.ts",
     "email:templates": "tsx scripts/build-email-templates.ts",

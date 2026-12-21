@@ -56,6 +56,7 @@ export class AzureApiError extends ProviderReadError {
   override readonly capabilityStatus: CapabilityStatus;
   override readonly transient: boolean;
   override readonly invalidRequest: boolean;
+  override readonly throttled: boolean;
 
   constructor(
     readonly status: number,
@@ -73,6 +74,7 @@ export class AzureApiError extends ProviderReadError {
     // but the source page was not re-confirmed, so nothing else depends on it.
     this.transient = isTransientStatus(status);
     this.invalidRequest = status === 400;
+    this.throttled = status === 429;
   }
 }
 

@@ -397,7 +397,14 @@ stage has its own capability status, freshness, coverage and the statistics
   Resource Graph: tenant and application (per principal); Cost Management: tenant (per-tenant
   QPU quota). Other connections sharing that quota skip the scope's capabilities until it
   expires (recorded as skipped, last-known data kept, the message names the reason). A
-  connection's own waits stay per capability, as in C1. ARM limits are not shared.
+  connection's own waits stay per capability, as in C1, with one addition: a Resource Graph
+  **429** (throttling, `throttled` on the capability) makes the connection's other Resource
+  Graph sources skip too, for the rest of the run and in later runs until the wait ends; a
+  5xx of one source does not. Each skipped capability keeps its own status and data. ARM
+  limits are not shared.
+- **Forecast cadence:** a subscription's forecast is read at most once per UTC day; the day's
+  successful read is recorded on the subscription (`cloud_subscriptions.forecast_read_at`),
+  also when Microsoft returned no rows. A failed read is retried the same day.
 
 ## Outcome and capability status
 

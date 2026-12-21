@@ -494,7 +494,13 @@ describe("sync engine", () => {
       })
       .eq("id", connectionId);
 
-    // A costs run reads actual cost and the Microsoft forecast (C3); both fail here.
+    // A costs run reads actual cost and the Microsoft forecast (C3); both fail here. The full
+    // run above already read today's (empty) forecast, so that read is aged to a past day for
+    // the forecast to be read again (IV-04: an empty successful read counts as the day's read).
+    await db
+      .from("cloud_subscriptions")
+      .update({ forecast_read_at: "2000-01-01T00:00:00Z" })
+      .eq("connection_id", connectionId);
     reader.failCosts = new AzureApiError(429, "TooManyRequests");
     reader.forecast = new AzureApiError(429, "TooManyRequests");
     const job = await makeJob(db, orgId, clientId, connectionId, "running", "costs");

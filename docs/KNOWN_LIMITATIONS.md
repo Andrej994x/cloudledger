@@ -141,7 +141,9 @@ do yet, so nothing is mistaken for a feature.
   whatever its app registration. A principal shared by connections of different
   organizations shares its waits too (the message says only that another connection of the
   same identity or tenant was asked to wait). ARM request limits (locks, RBAC, Defender plans)
-  are not coordinated between connections: each connection honours its own 429 answers.
+  are not coordinated between connections: each connection honours its own 429 answers. After
+  a Resource Graph 429, the connection's other Resource Graph sources wait too (in the run and
+  until the wait ends); Cost Management likewise within the run.
   Waits are reactive (after Microsoft answered 429); CloudLedger does not budget quota ahead.
 - **Scale.** Each Resource Graph source is one paged query per connection per Full Sync; each
   ARM list (locks, RBAC, Defender plans) and the forecast are one call per subscription.

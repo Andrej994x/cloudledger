@@ -3,6 +3,7 @@ import type postgres from "postgres";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { AzureThrottledError } from "@/lib/cloud/providers/azure/transport";
 import { resolveWorkerScope, runScopedMaintenance } from "@/lib/sync/scoped-worker";
+import { runControlledSync } from "@/lib/sync/controlled-sync";
 import { processNextJob, processControlledFullSync } from "@/lib/sync/worker";
 import {
   admin,
@@ -404,6 +405,81 @@ describe("C1: development-only scoped worker", () => {
       expect(await jobById(retry.id)).toEqual(retry);
     } finally {
       await finish(a.connectionId);
+    }
+  });
+  // PL-02: the controlled Full Sync command (`pnpm sync:controlled`) runs exactly the
+  // authorized job and proves every other queued or running job unchanged.
+  it("the controlled Full Sync command runs only the authorized job and leaves the queue unchanged", async () => {
+    const a = await soleConnection();
+    const b = await soleConnection();
+    const other = await job(b, { priority: 0 });
+    // An existing retry of the same connection, not yet due: it must stay exactly as it is.
+    const retry = await job(a, {
+      kind: "costs",
+      trigger: "retry",
+      retry_capabilities: ["costs"],
+      priority: 5,
+      run_after: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    const target = await job(a, { priority: 2 });
+    setSubscription(randomUUID());
+    const reader = new ScriptedReader();
+    reader.graph = [vm("vm-command")];
+    // A temporary Cost Management failure: the job asks for a follow-up, which is not queued.
+    reader.costs = new AzureThrottledError(429, 41000);
+    let runs = 0;
+    const base = {
+      db,
+      sql,
+      leaseClient,
+      workerId: "controlled-command",
+      readerFactory: async () => {
+        runs++;
+        return reader;
+      },
+    };
+    const args = (over: Partial<{ connectionId: string; jobId: string; preflight: boolean }>) => ({
+      connectionId: a.connectionId,
+      jobId: target.id,
+      preflight: false,
+      ...over,
+    });
+    try {
+      // Refusals: another connection's job, a job that is not a manual Full Sync.
+      await expect(runControlledSync({ ...base, args: args({ jobId: other.id }) })).rejects.toThrow(
+        /another connection/,
+      );
+      await expect(runControlledSync({ ...base, args: args({ jobId: retry.id }) })).rejects.toThrow(
+        /untouched manual Full Sync/,
+      );
+      // Preflight: reports, changes nothing.
+      const pre = await runControlledSync({ ...base, args: args({ preflight: true }) });
+      expect(pre.run).toBeUndefined();
+      expect(pre.preflight.scopedJobs).toHaveLength(2);
+      expect(runs).toBe(0);
+      expect(await jobById(target.id)).toEqual(target);
+
+      const report = await runControlledSync({ ...base, args: args({}) });
+      expect(runs).toBe(1);
+      expect(report.before.digest).toMatch(/^[0-9a-f]{64}$/);
+      expect(report.run).toMatchObject({
+        recorded: true,
+        status: "partial",
+        queueUnchanged: true,
+        followUpJobs: 0,
+        followUpState: "pending",
+      });
+      expect(report.run!.after.digest).toBe(report.before.digest);
+      expect(await jobById(retry.id)).toEqual(retry);
+      expect(await jobById(other.id)).toEqual(other);
+      // The job cannot be run twice.
+      await expect(runControlledSync({ ...base, args: args({}) })).rejects.toThrow(
+        /queued, untouched manual Full Sync/,
+      );
+      expect(runs).toBe(1);
+    } finally {
+      await finish(a.connectionId);
+      await finish(b.connectionId);
     }
   });
   it("runs and retries the scoped connection end to end, leaving everything else alone", async () => {

@@ -6,36 +6,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ForecastTileValue, forecastTileHint, useForecast } from "@/features/shared/forecast";
 import { useScopedAlerts } from "@/features/monitoring/monitor-alerts";
 import { useProviderRecords } from "@/features/shared/provider-records";
-import { readStateText } from "@/features/shared/capability-read-state";
+import { tileCount } from "./tile-count";
 import { useConnections } from "@/lib/data/hooks";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { addDays, toISODate } from "@/lib/domain/dates";
 import { formatNumber } from "@/lib/domain/format";
-import type { Capability, Connection } from "@/lib/domain/types";
-
-/** A count, or why there is none: never 0 for a source that was not read. */
-function countOrState(
-  n: number,
-  capability: Capability,
-  connections: readonly Connection[],
-  source: string,
-): { value: string; hint: string | null } {
-  const live = connections.filter((c) => c.status !== "disabled");
-  const read = live.filter((c) => {
-    const s = c.capabilities[capability];
-    return s && s.status !== "unknown" && s.source !== "connection_check";
-  });
-  if (
-    n > 0 ||
-    (read.length > 0 && read.every((c) => c.capabilities[capability]!.status === "available"))
-  )
-    return { value: formatNumber(n), hint: null };
-  if (live.length === 0) return { value: "—", hint: "No cloud connection" };
-  return {
-    value: read.length === 0 ? "Not read yet" : "Not available",
-    hint: live.map((c) => `${c.displayName}: ${readStateText(c, capability, source)}`).join(" "),
-  };
-}
 
 /**
  * C6: Microsoft operational facts on the dashboard. Each tile is a count of Microsoft records
@@ -65,9 +40,9 @@ export function OperationsRow({ clientId }: { clientId: string | null }) {
   const failedJobs = jobs.rows.filter((j) => j.state === "Failed").length;
   const nonCompliant = policy.rows.filter((p) => p.state === "NonCompliant").length;
   const loading = <Skeleton className="h-7 w-20" />;
-  const a = countOrState(fired, "monitor_alerts", connections, "Azure Monitor alerts");
-  const b = countOrState(failedJobs, "backup_jobs", connections, "Azure Backup jobs");
-  const p = countOrState(nonCompliant, "policy", connections, "Azure Policy");
+  const a = tileCount(fired, "monitor_alerts", connections, "Azure Monitor alerts", alerts.error);
+  const b = tileCount(failedJobs, "backup_jobs", connections, "Azure Backup jobs", jobs.error);
+  const p = tileCount(nonCompliant, "policy", connections, "Azure Policy", policy.error);
   return (
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="operations-row">
       {can("costs.view") && (
@@ -87,7 +62,7 @@ export function OperationsRow({ clientId }: { clientId: string | null }) {
           value={alerts.isLoading ? loading : a.value}
           hint={
             a.hint ??
-            (severityText
+            (severityText && fired > 0
               ? `${severityText} (Microsoft severity). Monitor condition Fired, as returned by Azure Monitor`
               : "Monitor condition Fired, as returned by Azure Monitor")
           }

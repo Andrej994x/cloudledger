@@ -166,6 +166,12 @@ create table public.cost_forecasts (
   foreign key (organization_id, client_id) references public.clients (organization_id, id) on delete cascade,
   foreign key (client_id, subscription_id) references public.cloud_subscriptions (client_id, id) on delete cascade
 );
+-- When Microsoft's forecast of the subscription was last read successfully, whether or not it
+-- returned rows: Microsoft asks for at most one read a day, an empty answer included (IV-04).
+alter table public.cloud_subscriptions add column forecast_read_at timestamptz;
+comment on column public.cloud_subscriptions.forecast_read_at is
+  'Last successful Microsoft Cost Management forecast read of this subscription (rows or none).';
+
 create index cost_forecasts_client_date_idx on public.cost_forecasts (client_id, usage_date);
 create trigger cost_forecasts_immutable before update on public.cost_forecasts
   for each row execute function private.forbid_tenant_change();
@@ -532,6 +538,9 @@ begin
   on conflict (client_id, subscription_id, usage_date, currency, cost_status) do update
      set cost = excluded.cost, retrieved_at = excluded.retrieved_at;
   get diagnostics n = row_count;
+  update public.cloud_subscriptions
+     set forecast_read_at = p_now
+   where id = p_subscription_id and client_id = j.client_id;
   delete from private.sync_snapshot_rows r where r.job_id = j.id and r.kind = 'cost_forecast';
   return n;
 end;

@@ -61,6 +61,7 @@ import {
   useRepoQuery,
   useSubscriptions,
 } from "@/lib/data/hooks";
+import { useConnections } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { RELATIONSHIP_INVERSE_LABELS, RELATIONSHIP_LABELS } from "@/lib/domain/metrics";
@@ -75,8 +76,15 @@ import {
   NODE_WIDTH,
   type MapGrouping,
 } from "@/lib/domain/topology";
-import type { HealthState, Relationship, Resource, ResourceCategory } from "@/lib/domain/types";
+import type {
+  Capability,
+  HealthState,
+  Relationship,
+  Resource,
+  ResourceCategory,
+} from "@/lib/domain/types";
 import { cn } from "@/lib/utils";
+import { mapFactsNotice } from "./map-facts";
 
 /** Above this many nodes the full map is unreadable; ask for a filter or focus instead. */
 const MAX_NODES = 350;
@@ -148,7 +156,15 @@ function useMapFacts(clientId: string, subscriptionId: string | null) {
       return out;
     },
   );
-  return q.data ?? null;
+  const { data: connections = [] } = useConnections(clientId);
+  const visible: Capability[] = [
+    ...(governance ? (["locks"] as const) : []),
+    ...(monitoring ? (["monitor_alerts", "backup_items", "impacted_resources"] as const) : []),
+  ];
+  return {
+    facts: q.error ? null : (q.data ?? null),
+    notice: q.isLoading ? null : mapFactsNotice(q.error, connections, visible),
+  };
 }
 
 function FactBadges({ facts }: { facts: MapFacts | undefined }) {
@@ -381,7 +397,7 @@ function MapView({
   const topo = useRepoQuery(["topology", clientId, subscriptionId], (r) =>
     r.getTopology({ clientId, subscriptionId }),
   );
-  const facts = useMapFacts(clientId, subscriptionId);
+  const { facts, notice: factsNotice } = useMapFacts(clientId, subscriptionId);
 
   const model = useMemo(() => {
     const loaded = topo.data?.resources ?? [];
@@ -727,7 +743,7 @@ function MapView({
                 className="!hidden md:!block"
               />
             </ReactFlow>
-            <MapLegend />
+            <MapLegend notice={factsNotice} />
           </Card>
           <SelectionPanel
             resource={selectedResource}
@@ -749,7 +765,7 @@ function MapView({
   );
 }
 
-function MapLegend() {
+function MapLegend({ notice }: { notice: string | null }) {
   return (
     <div className="pointer-events-none absolute top-2 right-2 rounded-md border bg-surface/95 px-2.5 py-1.5 text-[11px] text-muted-foreground shadow-xs">
       <div className="flex items-center gap-3">
@@ -804,6 +820,12 @@ function MapLegend() {
           );
         })}
       </div>
+      <p className="mt-1 max-w-xs">No badge is not a statement about the resource.</p>
+      {notice && (
+        <p role="status" data-testid="map-facts-notice" className="mt-1 max-w-xs text-warning">
+          {notice}
+        </p>
+      )}
     </div>
   );
 }

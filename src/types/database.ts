@@ -201,14 +201,14 @@ isOneToOne: false
                   ]
                 },"cloud_subscriptions": {
                   Row: {
-                    "client_id": string,"connection_id": string,"cost_complete_at": string | null,"cost_history_from": string | null,"created_at": string,"display_name": string,"external_id": string,"id": string,"is_selected": boolean,"last_sync_at": string | null,"offer_type": string | null,"organization_id": string,"provider": string,"state": string | null,"updated_at": string
+                    "client_id": string,"connection_id": string,"cost_complete_at": string | null,"cost_history_from": string | null,"created_at": string,"display_name": string,"external_id": string,"forecast_read_at": string | null,"id": string,"is_selected": boolean,"last_sync_at": string | null,"offer_type": string | null,"organization_id": string,"provider": string,"state": string | null,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "client_id": string,"connection_id": string,"cost_complete_at"?: string | null,"cost_history_from"?: string | null,"created_at"?: string,"display_name": string,"external_id": string,"id"?: string,"is_selected"?: boolean,"last_sync_at"?: string | null,"offer_type"?: string | null,"organization_id": string,"provider": string,"state"?: string | null,"updated_at"?: string
+                    "client_id": string,"connection_id": string,"cost_complete_at"?: string | null,"cost_history_from"?: string | null,"created_at"?: string,"display_name": string,"external_id": string,"forecast_read_at"?: string | null,"id"?: string,"is_selected"?: boolean,"last_sync_at"?: string | null,"offer_type"?: string | null,"organization_id": string,"provider": string,"state"?: string | null,"updated_at"?: string
                   }
                   Update: {
-                    "client_id"?: string,"connection_id"?: string,"cost_complete_at"?: string | null,"cost_history_from"?: string | null,"created_at"?: string,"display_name"?: string,"external_id"?: string,"id"?: string,"is_selected"?: boolean,"last_sync_at"?: string | null,"offer_type"?: string | null,"organization_id"?: string,"provider"?: string,"state"?: string | null,"updated_at"?: string
+                    "client_id"?: string,"connection_id"?: string,"cost_complete_at"?: string | null,"cost_history_from"?: string | null,"created_at"?: string,"display_name"?: string,"external_id"?: string,"forecast_read_at"?: string | null,"id"?: string,"is_selected"?: boolean,"last_sync_at"?: string | null,"offer_type"?: string | null,"organization_id"?: string,"provider"?: string,"state"?: string | null,"updated_at"?: string
                   }
                   Relationships: [
                     {

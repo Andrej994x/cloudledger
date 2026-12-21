@@ -118,6 +118,12 @@ export interface CapabilityStatus {
    */
   waitUntil?: string;
   /**
+   * The wait came from Microsoft throttling (HTTP 429), i.e. from a quota the capability shares
+   * with others of the same quota scope (Resource Graph: the principal), not from the source
+   * itself. While it lasts, the connection's other Resource Graph sources are not read either.
+   */
+  throttled?: boolean;
+  /**
    * `connection_check`: recorded by the read-only check when the connection was made (G-02),
    * before any synchronization; a synchronization replaces it. Absent for sync results.
    */

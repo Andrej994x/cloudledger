@@ -553,6 +553,8 @@ describe("C2–C6 synchronization", () => {
     // The next day (the stored forecast is from yesterday) it is read again.
     await sql`update public.cost_forecasts set retrieved_at = retrieved_at - interval '1 day'
                where client_id = ${c.clientId}`;
+    await sql`update public.cloud_subscriptions set forecast_read_at = forecast_read_at - interval '1 day'
+               where client_id = ${c.clientId} and forecast_read_at is not null`;
     c.reader.forecast = new AzureApiError(204, "NoContent");
     const outcome = await c.sync();
     expect(c.reader.forecastWindows).toHaveLength(1);
@@ -593,6 +595,28 @@ describe("C2–C6 synchronization", () => {
     expect(
       (await db.from("cost_records").select("id").eq("client_id", c.clientId)).data!.length,
     ).toBe(costsBefore);
+  });
+
+  // IV-04: an empty successful answer is a read too; it is not repeated the same day.
+  it("an empty successful forecast read counts as today's read", async () => {
+    const c = await connection();
+    c.reader.forecast = [];
+    c.reader.forecastWindows.length = 0;
+    const first = await c.sync();
+    expect(c.reader.forecastWindows).toHaveLength(1);
+    expect(first.capabilityResults.cost_forecast?.status).toBe("succeeded");
+    expect(first.capabilityResults.cost_forecast?.message ?? "").toMatch(/no forecast rows/);
+    expect(
+      (await db.from("cost_forecasts").select("id").eq("client_id", c.clientId)).data,
+    ).toHaveLength(0);
+    const again = await c.sync();
+    expect(c.reader.forecastWindows).toHaveLength(1);
+    expect(again.capabilityResults.cost_forecast?.message ?? "").toMatch(/already read today/);
+    // The next UTC day it is read again.
+    await sql`update public.cloud_subscriptions set forecast_read_at = forecast_read_at - interval '1 day'
+               where client_id = ${c.clientId} and forecast_read_at is not null`;
+    await c.sync();
+    expect(c.reader.forecastWindows).toHaveLength(2);
   });
 
   it("Cost Management waits are shared per tenant; Resource Graph waits per principal", async () => {
@@ -636,6 +660,66 @@ describe("C2–C6 synchronization", () => {
     const otherApp = await connection();
     const otherAppRun = await otherApp.sync("inventory");
     expect(otherAppRun.capabilityResults.inventory?.status).toBe("succeeded");
+  });
+
+  // IV-01: Resource Graph throttles per principal. After a 429, the connection's other
+  // Resource Graph sources wait too, in this run and the next, each keeping its own status and
+  // data; ARM and Cost Management reads continue. A 5xx of one source does not stop the others.
+  it("a Resource Graph 429 makes the connection's other Resource Graph sources wait; a 5xx does not", async () => {
+    const c = await connection();
+    const ok = await c.sync("full");
+    expect(ok.capabilityResults.policy?.status).toBe("succeeded");
+    const before = (await c.records()).length;
+    const capsBefore = await c.capabilities();
+
+    c.reader.graphError = new AzureThrottledError(429, 600_000);
+    c.reader.graphCalls = [];
+    const throttled = await c.sync("full");
+    expect(throttled.capabilityResults.inventory?.status).toBe("failed");
+    for (const cap of [
+      "resource_health",
+      "service_health",
+      "change_history",
+      "policy",
+      "monitor_alerts",
+      "backup_items",
+      "backup_jobs",
+      "patch_assessment",
+      "impacted_resources",
+      "maintenance",
+    ]) {
+      expect(throttled.capabilityResults[cap]?.status, cap).toBe("skipped");
+      expect(throttled.capabilityResults[cap]?.message, cap).toMatch(
+        /Resource Graph throttled this connection's identity/,
+      );
+    }
+    // ARM lists and Cost Management are other quotas: still read.
+    expect(throttled.capabilityResults.locks?.status).toBe("succeeded");
+    expect(throttled.capabilityResults.costs?.status).toBe("succeeded");
+    // Only the throttled inventory query reached Resource Graph.
+    expect(c.reader.graphCalls).toHaveLength(1);
+    // Each capability keeps its own last status and the stored records are unchanged.
+    const capsAfter = await c.capabilities();
+    expect(capsAfter.policy?.status).toBe(capsBefore.policy?.status);
+    expect(capsAfter.change_history?.status).toBe(capsBefore.change_history?.status);
+    expect((capsAfter.inventory as { throttled?: boolean }).throttled).toBe(true);
+    expect((await c.records()).length).toBe(before);
+
+    // The next run while the wait lasts reads no Resource Graph source either.
+    c.reader.graphError = null;
+    c.reader.graphCalls = [];
+    const next = await c.sync("full");
+    expect(next.capabilityResults.inventory?.status).toBe("skipped");
+    expect(next.capabilityResults.policy?.status).toBe("skipped");
+    expect(c.reader.graphCalls).toHaveLength(0);
+
+    // A provider-side 5xx of the inventory query is not the principal's quota.
+    const d = await connection();
+    d.reader.graphError = new AzureApiError(503, "ServiceUnavailable", 1_000);
+    const failed = await d.sync("full");
+    expect(failed.capabilityResults.inventory?.status).toBe("failed");
+    expect(failed.capabilityResults.policy?.status).toBe("succeeded");
+    expect(failed.capabilityResults.change_history?.status).toBe("succeeded");
   });
 
   it("restricted members see only their clients' records", async () => {

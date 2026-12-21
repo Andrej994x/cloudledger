@@ -78,6 +78,11 @@ export class ProviderReadError extends Error {
   /** How long the provider asked to wait before the next attempt, when it said so (CB-12). */
   readonly retryAfterMs: number | null = null;
   /**
+   * The provider throttled the request (Azure: HTTP 429): its quota, not this source, asked to
+   * wait, so other reads sharing that quota should wait too (C2–C6 IV-01).
+   */
+  readonly throttled: boolean = false;
+  /**
    * The provider rejected the request itself as invalid (Azure: HTTP 400), for example one
    * unsupported name in a combined metric request, so narrower requests may succeed (CB-11).
    */

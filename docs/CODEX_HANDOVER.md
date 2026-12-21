@@ -21,6 +21,12 @@ vault types), patch assessment, Service Health impacted resources and planned ma
 - Gap closure (2026-12-21): Map badges (`map/map-page.tsx`), Projects scoped views
   (`projects/projects-page.tsx`), Clients summary (`clients/client-detail-page.tsx`), forecast CSV
   (`costs/costs-page.tsx`), quota holders per Microsoft scope (`private.job_quota_identity`).
+- Independent-verification remediation (2026-12-21): Resource Graph 429 coordination within a
+  connection (`engine.ts` `runGraphWaitUntil`, `ownGraphThrottle`), Dashboard and Map error
+  states (`dashboard/tile-count.ts`, `map/map-facts.ts`), forecast cadence
+  (`cloud_subscriptions.forecast_read_at`), controlled Full Sync command
+  (`scripts/controlled-sync.ts`, `src/lib/sync/controlled-sync.ts`), migration freeze
+  (`tests/unit/migration-freeze.test.ts`), test-stack app URL (`scripts/test-stack.mjs`).
 - UI: `src/features/shared/provider-records.tsx`, `forecast.tsx`, the Changes, Security,
   Governance and Monitoring tabs, `inventory/resource-microsoft-records.tsx`,
   `inventory/typed-views.tsx`, `dashboard/operations-row.tsx`, `reports/report-c2c6.tsx`.

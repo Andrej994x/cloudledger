@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sealCredential } from "@/lib/encryption/vault";
@@ -18,6 +19,10 @@ import {
   type SeededConnection,
 } from "./harness";
 import { startMockAzure, type Call } from "./mock-azure";
+import { loopbackArmFetch, mockEntraTokenProvider } from "./mock-entra";
+import { runControlledSync } from "@/lib/sync/controlled-sync";
+import { createAzureReaderFactory } from "@/lib/sync/worker";
+import { leaseClient } from "../integration/helpers";
 
 /**
  * C2–C6 §6 scalability scenario in the network-isolated fixture: 10 organizations, 20
@@ -66,9 +71,12 @@ const resourcesOf = (f: FixtureConnection) =>
   f.subscriptions.reduce((n, s) => n + 2 + (s.extra ?? 0), 0);
 
 /** Ages today's forecasts by a day: Microsoft asks for at most one read a day (P-21). */
-const nextDay = () =>
-  sql`update public.cost_forecasts set retrieved_at = retrieved_at - interval '1 day'
+const nextDay = async () => {
+  await sql`update public.cost_forecasts set retrieved_at = retrieved_at - interval '1 day'
        where organization_id = any(${scaleOrgIds()}::uuid[])`;
+  await sql`update public.cloud_subscriptions set forecast_read_at = forecast_read_at - interval '1 day'
+       where organization_id = any(${scaleOrgIds()}::uuid[]) and forecast_read_at is not null`;
+};
 
 function perKind(calls: Call[]) {
   const out: Record<string, number> = {};
@@ -469,5 +477,76 @@ describe("SC: 10 organizations, 20 connections, 50 subscriptions, 6 Workers", ()
     await runWorkers(1, mockUrl);
     expect(perKind(await control.calls()).forecast ?? 0).toBe(0);
     note("SC-5", { recovered: ["s03c1 after wait", "s04c1 after 500"] });
+  }, 600_000);
+  // PL-02: the controlled Full Sync command as a process (preflight and refusals: no Azure
+  // request at all) and the same command's run against the mock (one sole connection, s10c1),
+  // with every other queued job fingerprinted before and after.
+  it("SC-6 the controlled Full Sync command runs exactly the authorized job; the queue is unchanged", async () => {
+    await sql`delete from private.provider_quota_waits`;
+    await control.reset();
+    const target = await queueJob(conn("s10c1"), "full", "manual", 2);
+    const unrelated = await queueJob(conn("s08c1"), "full", "scheduled", 5);
+    const snapshot = async (id: string) =>
+      (
+        await sql`select status, attempts, run_after, claim_generation from public.sync_jobs
+                  where id = ${id}`
+      )[0];
+    const unrelatedBefore = await snapshot(unrelated);
+    const cli = (...args: string[]) =>
+      spawnSync(
+        "pnpm",
+        ["exec", "tsx", "--conditions=react-server", "scripts/controlled-sync.ts", ...args],
+        { env: process.env, encoding: "utf8" },
+      );
+    const c = conn("s10c1").connectionId;
+    const pre = cli("--connection", c, "--job", target, "--preflight");
+    expect(pre.status, pre.stderr).toBe(0);
+    expect(pre.stdout).toMatch(/preflight passed: nothing was claimed, run or changed/);
+    const wrongJob = cli("--connection", c, "--job", unrelated);
+    expect(wrongJob.status).toBe(2);
+    expect(wrongJob.stderr).toMatch(/another connection/);
+    const badArgs = cli("--connection", c);
+    expect(badArgs.status).toBe(2);
+    // Shared organization: s09 has two connections, so scoped mode refuses it.
+    const shared = cli("--connection", conn("s09c1").connectionId, "--job", target);
+    expect(shared.status).toBe(2);
+    expect(await control.calls()).toHaveLength(0);
+    expect(await snapshot(target)).toMatchObject({ status: "queued", attempts: 0 });
+
+    const readerFactory = createAzureReaderFactory({
+      tokenProvider: mockEntraTokenProvider(mockUrl),
+      transport: { fetch: loopbackArmFetch(mockUrl), sleep: async () => {} },
+    });
+    const report = await runControlledSync({
+      db,
+      sql,
+      leaseClient,
+      workerId: "iso-controlled",
+      readerFactory,
+      args: { connectionId: c, jobId: target, preflight: false },
+    });
+    expect(report.run).toMatchObject({
+      recorded: true,
+      status: "succeeded",
+      queueUnchanged: true,
+      followUpJobs: 0,
+    });
+    expect(await snapshot(unrelated)).toEqual(unrelatedBefore);
+    const calls = await control.calls();
+    const own = SCALE_ORGANIZATIONS.find((o) => o.key === "s10")!.connections[0]!;
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every((x) => x.method === "GET" || x.method === "POST")).toBe(true);
+    expect(calls.filter((x) => x.crossTenant)).toEqual([]);
+    expect(
+      calls
+        .flatMap((x) => x.subscriptions)
+        .every((sid) => own.subscriptions.some((s) => s.id === sid)),
+    ).toBe(true);
+    note("SC-6", {
+      preflightExit: pre.status,
+      refusals: [wrongJob.status, badArgs.status, shared.status],
+      run: report.run,
+      requests: calls.length,
+    });
   }, 600_000);
 });

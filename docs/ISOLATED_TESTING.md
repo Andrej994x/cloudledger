@@ -116,7 +116,9 @@ latency. SC-1 measures requests per kind and capability, job durations, queue wa
 memory per Worker, paging and retries; SC-2 checks data isolation and restricted access; SC-3 a
 repeated Full Sync (idempotent, no same-day forecast call); SC-4 the quota scopes (Resource
 Graph per principal, Cost Management per tenant); SC-5 forecast recovery after a wait and
-after a 500, then same-day reuse. Evidence: `/tmp/cloudledger-isolated-scale.json` in the
+after a 500, then same-day reuse; SC-6 the controlled Full Sync command (preflight and
+refusals as a process, without any Azure request; then one authorized job against the mock,
+with the rest of the queue fingerprinted unchanged). Evidence: `/tmp/cloudledger-isolated-scale.json` in the
 runner. The mock pages Resource Graph results (`$skipToken`) and lets a principal shared by
 several connections read all its subscriptions, each connection monitoring its own.
 

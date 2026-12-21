@@ -215,7 +215,8 @@ Three synthetic organizations, concurrent Worker processes, RLS through signed-i
 module page, direct URLs, exports, per-tenant faults, SubscriptionCostDisabled, token expiry and
 revoked secrets; C2–C6 Microsoft records, forecast, alert workflow and a shared-identity
 throttling wait (MT-E); a scale scenario of 10 organizations, 20 connections and 50
-subscriptions with Microsoft's quota scopes and forecast recovery (SC-1..SC-5). Runs on the disposable stack on an internal-only Docker network, against a
+subscriptions with Microsoft's quota scopes, forecast recovery and the controlled Full Sync
+command (SC-1..SC-6). Runs on the disposable stack on an internal-only Docker network, against a
 loopback mock of Entra ID and ARM. Required for changes to tenant isolation, the shared queue,
 Worker scoping or provider failure handling. Usage and guarantees: `docs/ISOLATED_TESTING.md`.
 

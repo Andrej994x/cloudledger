@@ -211,7 +211,10 @@ function writeEnv() {
     : randomBytes(24).toString("hex");
   const env = [
     ...lines,
-    "NEXT_PUBLIC_APP_URL=http://localhost:3000",
+    // The application's own URL is where Playwright serves it (E2E_PORT, default 3100, as in
+    // CI): auth and invitation links then lead back to the test build, never to a developer
+    // server on port 3000 (IV-05).
+    `NEXT_PUBLIC_APP_URL=http://localhost:${Number(process.env.E2E_PORT ?? 3100)}`,
     // Cloudflare Turnstile's published always-pass test site key (not a credential).
     `NEXT_PUBLIC_TURNSTILE_SITE_KEY=${CAPTCHA_OFF ? "" : "1x00000000000000000000AA"}`,
     `CREDENTIAL_ENCRYPTION_KEYS=${key}`,
