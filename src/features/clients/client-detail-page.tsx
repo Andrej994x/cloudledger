@@ -54,6 +54,7 @@ import { addDays, todayISO } from "@/lib/domain/dates";
 import { formatCurrency, formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
 import type { Client, Project, Subscription } from "@/lib/domain/types";
 import { ProjectDialog } from "@/features/projects/project-dialog";
+import { ForecastTileValue, forecastTileHint, useForecast } from "@/features/shared/forecast";
 import { ClientDialog } from "./client-dialog";
 import { useClientStats } from "./client-stats";
 
@@ -216,6 +217,7 @@ function SpendCard({ clientId }: { clientId: string }) {
   );
   const coverage = useCostCoverage(clientId).data ?? null;
   const costRead = useCostRead(clientId);
+  const forecast = useForecast({ clientId, subscriptionId: null, narrowed: false });
   const totals = totalsByCurrency(q.data ?? []);
   const currencies = Object.keys(totals).sort((a, b) => totals[b]! - totals[a]!);
   return (
@@ -254,6 +256,17 @@ function SpendCard({ clientId }: { clientId: string }) {
           ))
         )}
         {currencies.length > 0 && <CostIncompleteNote read={costRead} />}
+        <div className="grid gap-1 border-t pt-4 text-sm" data-testid="client-forecast">
+          <p className="font-medium">Forecast, rest of month (Microsoft)</p>
+          {forecast.isLoading ? (
+            <LoadingBlock rows={1} />
+          ) : (
+            <>
+              <ForecastTileValue forecast={forecast} />
+              <p className="text-muted-foreground">{forecastTileHint(forecast)}</p>
+            </>
+          )}
+        </div>
       </CardContent>
     </Card>
   );

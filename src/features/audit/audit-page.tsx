@@ -47,6 +47,7 @@ export const AUDIT_ACTIONS = [
   "classification.applied",
   "finding.status_changed",
   "recommendation.status_changed",
+  "monitor_alert.status_changed",
   "report.generated",
   "report.exported",
   "settings.updated",

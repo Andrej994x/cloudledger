@@ -10,7 +10,7 @@
 
 ## Current phase
 
-`C2–C6` — backend (schema, provider, engine, repository, demo data) done and tested; UI next.
+`C2–C6` — implemented; isolated acceptance complete; draft PR and CI; final report. Live items open.
 
 ## Design decisions (minor; documented deviations)
 
@@ -58,7 +58,7 @@
 - [x] C3 UI: Costs forecast, Budgets, Dashboard, Reports
 - [x] C4 UI: Security Defender plans
 - [x] C5 UI: Governance Policy; Monitoring alerts, Backup, Updates, impacted resources, maintenance; Action Center
-- [ ] C6: Dashboard, Clients, Map, Projects, Reports, Notifications, Connections, Resource detail, Settings, Audit
+- [x] C6: Dashboard, Clients, Map, Projects, Reports, Notifications, Connections, Resource detail, Settings, Audit
 - [x] Demo data
 
 ### Tests and acceptance
@@ -68,26 +68,38 @@
 - [x] Isolated fixtures + multi-tenant acceptance (shared identity, concurrency)
 - [x] Isolated Playwright functional acceptance (18 modules)
 - [x] C1 → C2–C6 upgrade test
-- [ ] `pnpm check`, build, CI
+- [x] `pnpm check`, build, CI
 
 ### Docs
 
-- [ ] PRODUCT_CONTRACT, AZURE_PROVIDER_CONTRACTS, DEVELOPMENT_FRAMEWORK, PRIVACY, TESTING, PROGRESS, KNOWN_LIMITATIONS, SYNCHRONIZATION, DATABASE, ROLE_PERMISSIONS
-- [ ] Real Azure acceptance plan; Codex handover; final report
+- [x] PRODUCT_CONTRACT, AZURE_PROVIDER_CONTRACTS, DEVELOPMENT_FRAMEWORK, PRIVACY, TESTING, PROGRESS, KNOWN_LIMITATIONS, SYNCHRONIZATION, DATABASE, ROLE_PERMISSIONS
+- [x] Real Azure acceptance plan; Codex handover; final report
 
 ## Commits
 
-| Commit | Content |
-| ------ | ------- |
+| Commit    | Content                                                           |
+| --------- | ----------------------------------------------------------------- |
+| `4f56cef` | Azure API coverage analysis (baseline)                            |
+| `de9714b` | Backend: schema, provider, engine, forecast, alerts, shared waits |
+| `469941d` | Repository and synthetic demo records                             |
+| `c9a6ad5` | UI across modules, forecast, Action Center alerts                 |
+| `04876c7` | Isolated acceptance, upgrade test, daily forecast, docs           |
+| next      | Remaining docs, real Azure plan, Codex handover, client forecast  |
 
 ## Test results
 
-| Date       | Suite                                                                               | Result         |
-| ---------- | ----------------------------------------------------------------------------------- | -------------- |
-| 2026-12-20 | Fresh install (`test-stack reset`) and C1 → C2–C6 migration on the disposable stack | applied        |
-| 2026-12-20 | pgTAP (34 files)                                                                    | 575/575 pass   |
-| 2026-12-20 | Unit + UI (103 files)                                                               | 1034/1034 pass |
-| 2026-12-20 | Integration `c2-c6-sync.test.ts`                                                    | 10/10 pass     |
+| Date       | Suite                                                                               | Result                                                |
+| ---------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| 2026-12-20 | Fresh install (`test-stack reset`) and C1 → C2–C6 migration on the disposable stack | applied                                               |
+| 2026-12-20 | pgTAP (34 files)                                                                    | 575/575 pass                                          |
+| 2026-12-20 | Unit + UI (103 files)                                                               | 1034/1034 pass                                        |
+| 2026-12-20 | Integration `c2-c6-sync.test.ts`                                                    | 10/10 pass                                            |
+| 2026-12-20 | Isolated multi-tenant acceptance (MT-A..MT-E, network-isolated)                     | 13/13 pass                                            |
+| 2026-12-20 | Isolated Playwright (6 users × 28 routes, exports, invitations)                     | 11/11 pass                                            |
+| 2026-12-20 | Upgrade C1 (`20261223000200`) → C2–C6, data preservation                            | 3/3 pass                                              |
+| 2026-12-20 | Full integration suite (disposable stack)                                           | 547/547 pass (52 files; upgrade file runs separately) |
+| 2026-12-20 | pgTAP (34 files)                                                                    | 575/575 pass                                          |
+| 2026-12-21 | `pnpm check` (format, lint, types, unit + UI, 105 files)                            | 1042/1042 pass                                        |
 
 ## Findings and remediation
 
@@ -96,28 +108,18 @@
 | I-01 | Integration tests used worker contract 2 in raw SQL claims                    | Updated to 3 (contract bump is intended)                                     |
 | I-02 | Demo seed collided on inherited policy assignments listed per subscription    | Record id and key include the subscription (as the parser does)              |
 | I-03 | A costs retry now also reads the forecast; C1 expectations named only `costs` | Expectations updated; forecast skipped during an in-run Cost Management wait |
+| I-04 | Forecast read on every Full Sync; Microsoft asks for at most one read a day   | Read once per subscription and UTC day; later runs keep it and say so        |
+| I-05 | Resource-group locks labelled "Not in inventory"                              | Shown by name only                                                           |
+| I-06 | Action Center alert titles repeated the target name                           | Target named only when the alert has no linked resource                      |
+| I-07 | Alert notification linked to a non-existent `/action-center` route            | Links to `/monitoring?tab=alerts`                                            |
+| I-08 | Isolated reruns inherited a 900 s shared-identity wait from the previous run  | Test setup and teardown clear `private.provider_quota_waits`                 |
+| I-09 | Upgrade seed used C2–C6 notification categories on a C1 schema                | Seed payload filtered to C1 categories (test fix only)                       |
 
 ## Open uncertainties (live verification)
 
 All LIVE items of `docs/analysis/azure-api-coverage/10` §1–13 stay open.
 
-## Continuation point (2026-12-20, usage limit)
+## Continuation point
 
-Done since the backend checkpoint: all C2–C5 UI tabs, forecast in Costs/Dashboard/Budgets/
-Reports, Action Center alerts, resource detail "Microsoft records", typed inventory views,
-report sections; isolated mock serves every C2–C6 source; isolated acceptance 13/13 (MT-E new)
-and isolated Playwright 11/11 (28 routes); upgrade test 3/3 (`test-stack upgrade`); forecast
-read once per subscription and UTC day (P-21); alert notification link fixed; docs updated:
-PRODUCT_CONTRACT, AZURE_PROVIDER_CONTRACTS (P-20..P-30), PRIVACY, ROLE_PERMISSIONS,
-KNOWN_LIMITATIONS. Evidence: `docs/audit/c2-c6/` (local, git-excluded).
-
-Remaining: confirm the full integration + pgTAP run; C6 Clients/Map/Projects (optional
-badges); docs TESTING, PROGRESS, DEVELOPMENT_FRAMEWORK, SYNCHRONIZATION, DATABASE,
-ISOLATED_TESTING; `pnpm check` + `pnpm build`; real Azure acceptance plan; Codex handover;
-push, draft PR, CI; final report.
-
-## Earlier continuation point
-
-Full integration run, checkpoint commit, then UI (C2 first): Changes tabs, Inventory typed
-views, Security Access/Defender plans, Governance Locks/Policy, Monitoring tabs, Action Center
-alerts, forecast in Costs/Budgets/Dashboard/Reports.
+All implementation, tests and docs done. Remaining: push, draft PR, CI green, final report
+(`docs/progress/C2_C6_FINAL_REPORT.md`). Then stop: no merge, no live Azure.

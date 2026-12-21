@@ -14,8 +14,18 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 | M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | Complete                                                                                                                        |
 | M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Complete except automated accessibility (F-16), page-by-page visual review (G-08) and load testing (F-530)                      |
 
-## Current state (2026-12-09)
+## Current state (2026-12-21)
 
+- **C2–C6 implemented (2026-12-21, not merged):** on `feature/c2-c6-azure-expansion`, all 13
+  approved V1 Microsoft functions — Resource Graph change history, locks, RBAC role
+  assignments, Cost Management forecast, subscription-level Defender plans, Azure Policy
+  compliance, Monitor fired alerts (with Action Center workflow), Backup items and jobs,
+  patch assessment, Service Health impacted resources and planned maintenance — are read by
+  the Full Sync and shown across the 18 modules, reports, exports and the demo. Tested with
+  unit, contract, guard, integration, pgTAP, an upgrade from C1, the network-isolated
+  multi-tenant acceptance and Playwright. **Nothing is live-verified**: the real Azure
+  acceptance plan (`docs/progress/C2_C6_REAL_AZURE_PLAN.md`) needs owner-managed credential
+  rotation and separate authorization. Tracker: `docs/progress/C2_C6_TRACKER.md`.
 - **C1 closed (2026-12-20):** the owner accepted C1 (Azure integration and synchronization)
   and PR #54 was merged into `main`. The remaining live-provider limitations are accepted and
   open: no successful live cost ingestion or financial acceptance; no populated live Defender,
@@ -23,7 +33,7 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   per-organization queue fairness as an observation. None is live-verified. Credential
   rotation is an outstanding owner action and is required before the next live Azure
   connection test. The next phase, Azure API Coverage & Business Value Analysis, needs
-  separate owner approval; C2 has not started. Details:
+  separate owner approval. Details:
   [C1 closure](./remediation/C1-B3.md#c1-closure).
 
 - **V1 product contract (CBD-28, 2026-12-14):** on the C1 branch (draft PR #54), S1–S4 are

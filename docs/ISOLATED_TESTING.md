@@ -32,7 +32,12 @@ used in C1-B.2 (see `docs/CODEX_HANDOVER.md`).
   - subscriptions;
   - Resource Graph (inventory, health, Defender, Secure Score, Service Health, Advisor);
   - Cost Management;
-  - Activity Log, metrics and ARM documents.
+  - Activity Log, metrics and ARM documents;
+  - C2–C6: Resource Graph change history, Policy (assignments, summaries, states), Monitor
+    alerts, Backup items and jobs, patch assessment, Service Health impacted resources and
+    planned maintenance; ARM lists of locks, role assignments and definitions and Defender
+    plans; and the subscription-level Cost Management forecast (POST only, refused unless
+    `includeActualCost` is false).
 
   Each fixture connection is its own Entra tenant with its own secret, currency and amounts
   (`tests/isolated/azure-fixtures.ts`), so cross-tenant reads, cross-org writes and summed
@@ -91,6 +96,16 @@ Each run seeds new organizations and cancels jobs left queued in the disposable 
 | `tests/isolated/harness.ts`, `worker-process.ts`                     | Seeding of three organizations, concurrent Worker processes                                                    |
 | `tests/isolated/multi-tenant.acceptance.test.ts`                     | Worker, queue, RLS, failure and recovery acceptance (`--project isolated`)                                     |
 | `tests/isolated/e2e/multi-tenant.spec.ts`                            | Module pages, direct URLs, exports and the invitation API per user                                             |
+
+**MT-E (C2–C6).** A full sync of every connection must make the 12 C2–C6 capabilities available
+with no unknown or cross-tenant request and no POST outside the read endpoints; each client
+sees only its own Microsoft records, forecast (its own currency and values) and alerts; the
+alert workflow survives a re-sync and cannot be changed by another organization's owner or
+seen by a viewer without permission; a same-day sync makes no forecast call. A second
+connection with the **same tenant, application and secret** honours the 900-second Cost
+Management wait Azure asked of the first (costs and forecast skipped, inventory read), while
+another identity's costs and forecast are read normally. The Playwright spec covers 28 module
+routes and tabs per user, including the 10 C2–C6 tabs.
 
 Findings that are not yet remediated are written as expected-to-fail tests (`it.fails`,
 `test.fail`), so a fix makes them fail loudly until the marker is removed. MT-F1 to MT-F4 and the
