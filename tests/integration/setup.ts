@@ -14,3 +14,22 @@ if (problem)
     `Integration tests need a disposable database: ${problem} Run \`pnpm test:stack up\` and ` +
       "`pnpm test:integration:isolated` (a separate local stack, see scripts/test-stack.mjs).",
   );
+
+// Shared Microsoft quota waits (private.provider_quota_waits) are keyed by the quota holder —
+// for Cost Management the tenant — and most suites use one fixed synthetic tenant: a 429 that
+// one test provokes must not make the next test's connection skip its costs.
+const { afterAll, beforeEach } = await import("vitest");
+const { rawDb } = await import("./helpers");
+const waitsDb = rawDb();
+beforeEach(async () => {
+  // The upgrade test starts at the last C1 migration, before this table exists.
+  await waitsDb`
+    do $$ begin
+      if to_regclass('private.provider_quota_waits') is not null then
+        delete from private.provider_quota_waits;
+      end if;
+    end $$`;
+});
+afterAll(async () => {
+  await waitsDb.end();
+});

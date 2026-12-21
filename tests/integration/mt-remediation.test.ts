@@ -191,6 +191,9 @@ describe("MT-F1/MT-F2: cost follow-ups and rejected credentials", () => {
   // CX-B3-01: every subscription failed. The outcome must not depend on the read order, so
   // the errors are given by read position (first read, second read), not by subscription.
   async function allFailed(errors: [Error, Error]) {
+    // Each order is an independent case: the previous order's 429 recorded a Cost Management
+    // wait for the (shared synthetic) tenant, which would make this connection skip costs.
+    await sql`delete from private.provider_quota_waits`;
     const c = await setup();
     c.reader.extraSubscriptions = [randomUUID()];
     let read = 0;
