@@ -2,7 +2,7 @@
 
 **Owner decision, 2026-12-22:** the C1–C6 Business Core is accepted as **READY WITH DOCUMENTED
 NON-BLOCKING LIMITATIONS**. C1 was closed on 2026-12-20 ([C1 closure](../remediation/C1-B3.md#c1-closure)).
-C2–C6 are delivered in PR #55, which is merged only after the owner's explicit merge approval.
+C2–C6 are delivered in PR #55; the owner approved its merge into `main` on 2026-12-22.
 
 This document holds conclusions only. Detailed live evidence (job ids, record counts, resource
 names, screenshots) stays in the local, git-excluded audit folder.
@@ -79,7 +79,7 @@ Azure Portal. An empty result never means unlocked, protected, patched or health
 ## 5. Open findings
 
 O-1, O-2, O-3, LIM-POLICY-ID and CX-C2C6-R-01 are open and non-blocking. They are recorded in the
-[UI/UX backlog](./UI_UX_BACKLOG.md). Other known limits are in
+[UI/UX backlog](./UI_UX_BACKLOG.md), with O-3 as a mandatory early fix in C7. Other known limits are in
 [KNOWN_LIMITATIONS.md](../KNOWN_LIMITATIONS.md).
 
 ## 6. What this closure does not mean

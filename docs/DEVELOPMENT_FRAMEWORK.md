@@ -207,7 +207,9 @@ notification categories has a working producer; audit semantics per CBD-05.
 
 **C7 — UI/UX.** Every value state distinguishable without colour alone; no development
 overlay errors in a scripted session; readable audit and change history; accessibility
-checks pass.
+checks pass. The [global data-state requirement](./progress/UI_UX_BACKLOG.md#global-c7-acceptance-requirement)
+(owner decision, 2026-12-22) holds in all 18 modules, reports, print views and exports, and O-3 is
+fixed early in the phase.
 
 **C8 — Final independent verification.** An integrated independent review of C1–C7 and the
 complete product scope; every high finding verified fixed or accepted in writing; no open
@@ -223,7 +225,9 @@ email, secrets management, deployment pipeline, mandatory provider documentation
 before release, and every release-readiness gate closed or accepted in writing. Any change
 introduced in C10 gets appropriate targeted re-verification (CBD-19). Mandatory C10 acceptance
 gates carried from C1 (CBD-24): synchronization-state queries verified at production scale, and
-row-level security validated on the deployed database (CX-C1-R-04 residuals).
+row-level security validated on the deployed database (CX-C1-R-04 residuals). The database migration
+and the matching worker are released together
+([compatibility requirement](./DEPLOYMENT_READINESS.md#migration-and-worker-compatibility)).
 
 ## 6. Finding ownership
 

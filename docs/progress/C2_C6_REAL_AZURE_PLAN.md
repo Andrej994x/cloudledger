@@ -4,7 +4,7 @@
 > Two controlled Full Syncs were run. The Azure Portal comparison (§3) is **pending**, and the
 > capabilities for which Microsoft returned no data stay open. Results and open items:
 > [C1_C6_CLOSURE.md](./C1_C6_CLOSURE.md). The plan below is kept as it was approved; it does not
-> authorize further runs. **PR #55 is merged only after the owner's explicit merge approval.**
+> authorize further runs.
 
 ## Boundaries
 

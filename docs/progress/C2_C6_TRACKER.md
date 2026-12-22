@@ -12,7 +12,7 @@
 ## Current phase
 
 `C2–C6` — accepted by the owner on 2026-12-22 as READY WITH DOCUMENTED NON-BLOCKING LIMITATIONS:
-[closure](./C1_C6_CLOSURE.md). PR #55 waits for the owner's explicit merge approval.
+[closure](./C1_C6_CLOSURE.md). The owner approved the merge of PR #55 the same day.
 
 ## Design decisions (minor; documented deviations)
 
@@ -153,7 +153,7 @@
 | O-1           | Event history says "Ended" while Microsoft still returns "Active"                                                   | Rule unchanged by owner decision; UI/UX phase                                                      |
 | O-2           | Alerts resolved in Azure stay open in the Action Center                                                             | Rule unchanged by owner decision; UI/UX phase                                                      |
 | LIM-POLICY-ID | Policy definitions are shown by id (GUID)                                                                           | Recorded in KNOWN_LIMITATIONS; later review                                                        |
-| O-3           | Closure review: Microsoft report sections are left out without a message when their data cannot be loaded           | Open, non-blocking; recorded in the UI/UX backlog for an owner decision                            |
+| O-3           | Closure review: Microsoft report sections are left out without a message when their data cannot be loaded           | Open, non-blocking; mandatory early fix in C7 by owner decision                                    |
 
 ## Open uncertainties (live verification)
 
@@ -163,5 +163,5 @@ stays open, including the pending Azure Portal comparison, is listed in the
 
 ## Continuation point
 
-The Business Core is closed. Next: the owner's explicit merge approval for PR #55. Phase C7
+The Business Core is closed and the merge of PR #55 is approved. Phase C7
 (UI/UX) starts only with separate approval; its input is the [UI/UX backlog](./UI_UX_BACKLOG.md).
