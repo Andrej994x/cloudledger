@@ -289,6 +289,12 @@ recorded in the [C7 backlog](../../progress/UI_UX_BACKLOG.md).
 | C71-B3 | Settings, Members & access                                   | The same                                                                 | The list of members is empty, without a message                                                                             | Say that the members could not be loaded                                                 | Open   |
 | C71-B4 | Projects & Environments, number tiles                        | The same                                                                 | The tiles show "…" for ever, as if they were still loading                                                                  | Show the values as unavailable                                                           | Open   |
 | C71-B6 | Cloud connections (sync history), and by its code Projects, Audit log and client subscriptions | Let the connections load later than the synchronization jobs | The column "Connection" shows "—" for every row until the page is loaded again; the table keeps the value it worked out first | The name appears as soon as it is loaded | Open |
+| C71-B7 | Every amount in full form (`formatCurrency`): Costs, Budgets, Projects, Clients, resource details, Dashboard, reports | Show an amount of 1,000 or more first, then a smaller one in the same currency | The first amount decides the decimals of all later ones: €439.85 becomes "€440", €0.42 becomes "€0". If a small amount comes first, all keep their cents | The decimals depend on each amount alone; a real cost is never shown as 0 | Open, **high priority** |
+
+C71-B7 was found in the final acceptance verification, on two screenshots of the Projects page that showed the same
+amounts with and without cents, and was reproduced with the function alone. The function is the same in `main` (since
+2026-12-04). Stored amounts, calculations and CSV exports do not use it. C71-B6 was seen on the Projects page in the same
+pictures.
 
 **O-3** (a report leaves out a Microsoft section it cannot load) is **still open** and stays a mandatory
 early C7 fix. C7.1 changed the layout of reports only.

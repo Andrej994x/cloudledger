@@ -39,8 +39,10 @@
 - **On iOS, the keyboard may cover the lower part of a dialog** until the user scrolls in it (see 2).
 - **Chart labels** are thinned out on narrow screens by the chart library; every value stays available by
   tapping the chart.
+- **A chart redraws a moment after the window changes.** For a fraction of a second after turning a device it can be too
+  wide; see the final rerun in [05](./05_AUTOMATED_TEST_RESULTS.md#final-acceptance-rerun).
 
 ## Open defects that are not about layout
 
-C71-B1 to C71-B4, C71-B6 and **O-3** are open; see [04_FINDINGS_AND_REMEDIATION.md](./04_FINDINGS_AND_REMEDIATION.md#found-not-fixed-here)
+C71-B1 to C71-B4, C71-B6, **C71-B7 (high priority)** and **O-3** are open; see [04_FINDINGS_AND_REMEDIATION.md](./04_FINDINGS_AND_REMEDIATION.md#found-not-fixed-here)
 and the [C7 backlog](../../progress/UI_UX_BACKLOG.md).

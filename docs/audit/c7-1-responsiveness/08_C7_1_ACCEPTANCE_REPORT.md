@@ -1,6 +1,22 @@
 # C7.1 — Acceptance report
 
-Status: **implemented, waiting for the owner's review.** Nothing was merged or deployed, and C7.2 was not started.
+Status: **verified, ready for the owner's device tests and merge decision.** Nothing was merged or deployed, and C7.2 was not
+started.
+
+## Final acceptance verification (2026-12-22)
+
+Made on commit `2b53440`. The commit after it changes documentation only.
+
+| Check                                                    | Result                                                                                     |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| CI                                                       | All three jobs passed on `2b53440`; for the last commit see the pull request               |
+| Complete responsive suite in three engines               | 1,511 passed, 2 failed, 26 skipped                                                         |
+| The two failures (WebKit)                                | Timing: a chart was measured before it had redrawn. 20 of 20 repetitions passed ([05](./05_AUTOMATED_TEST_RESULTS.md#final-acceptance-rerun)) |
+| Responsive regressions                                   | None found                                                                                 |
+| Business logic, database, Azure, worker, permissions, synchronization | Unchanged, identical to `main`                                                |
+| Protected jobs                                           | All three unchanged                                                                        |
+| Findings that are not about layout                       | In the [backlog](../../progress/UI_UX_BACKLOG.md), with C71-B7 (amounts can lose their cents) added with high priority |
+| Physical devices                                         | **Not done**                                                                               |
 
 ## Acceptance criteria
 
@@ -9,11 +25,11 @@ Status: **implemented, waiting for the owner's review.** Nothing was merged or d
 | Every route is audited                                  | Met     | 56 routes and "not found"; a unit test fails when a route is missing ([01](./01_ROUTE_AND_COMPONENT_INVENTORY.md)) |
 | Results are documented                                  | Met     | [03](./03_RESPONSIVE_COVERAGE_MATRIX.md), [04](./04_FINDINGS_AND_REMEDIATION.md)                      |
 | No known critical or high responsive defect             | Met     | 6 high findings, all fixed                                                                            |
-| No unintended sideways scrolling of a page              | Met     | 0 cases in the final matrix; wide tables scroll in their own box                                      |
+| No unintended sideways scrolling of a page              | Met     | No lasting case; two brief ones while a chart redraws, see above. Wide tables scroll in their own box |
 | Nothing essential is inaccessible                       | Met     | No hidden column, no control out of reach, no scrolling area without keyboard access                  |
 | Desktop is preserved                                    | Met     | Compared by eye at 1280, 1440 and 1920 px ([06](./06_VISUAL_VERIFICATION.md)); existing E2E tests      |
 | Business Core is preserved                              | Met     | No change in providers, worker, database, permissions or calculations; existing suites                |
-| Responsive tests pass                                   | Met   | [05](./05_AUTOMATED_TEST_RESULTS.md)                                                                  |
+| Responsive tests pass                                   | Met, with a note | Two timing failures in the last WebKit run, repeated 20 of 20 ([05](./05_AUTOMATED_TEST_RESULTS.md)) |
 | Existing suites pass                                    | Met   | [05](./05_AUTOMATED_TEST_RESULTS.md)                                                                  |
 | CI passes                                               | See PR  | The checks of the draft pull request                                                                  |
 | Limitations are documented                              | Met     | [07](./07_REMAINING_LIMITATIONS.md)                                                                   |
