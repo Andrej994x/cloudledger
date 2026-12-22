@@ -7,33 +7,35 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 | --------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | M0 Foundation         | Preflight, repository, toolchain, CI baseline, local Supabase              | Complete                                                                                                                        |
 | M1 Identity & tenancy | Auth, organizations, roles, clients, RLS, security tests                   | Complete                                                                                                                        |
-| M2 Cloud integration  | Provider contracts, Azure auth, wizard, encryption, sync engine            | Complete (fixture-tested); live Azure validation pending                                                                        |
+| M2 Cloud integration  | Provider contracts, Azure auth, wizard, encryption, sync engine            | Complete; real Azure acceptance 2026-12-22, limitations open                                                                    |
 | M3 Infrastructure     | Inventory, details, projects, environments, classification, maps           | Complete                                                                                                                        |
 | M4 Intelligence       | Costs, budgets, security, monitoring, changes, recommendations, governance | Complete                                                                                                                        |
 | M5 Management         | Dashboard, reports, notifications, audit, settings, onboarding, auth demo  | Complete (notification emails via the worker and the local transport, G-03; production email provider configured at deployment) |
 | M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | Complete                                                                                                                        |
 | M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Complete except automated accessibility (F-16), page-by-page visual review (G-08) and load testing (F-530)                      |
 
-## Current state (2026-12-21)
+## Current state (2026-12-22)
 
-- **C2–C6 implemented (2026-12-21, not merged):** on `feature/c2-c6-azure-expansion`, all 13
+- **Business Core C1–C6 accepted (2026-12-22):** the owner accepted it as READY WITH DOCUMENTED
+  NON-BLOCKING LIMITATIONS after isolated acceptance, independent verification and two controlled
+  real Azure Full Syncs. Open: the Azure Portal comparison (pending), actual costs and forecast,
+  and capabilities for which Microsoft returned no data. PR #55 waits for explicit merge approval.
+  Closure: [C1_C6_CLOSURE.md](./progress/C1_C6_CLOSURE.md). Next phase: C7 (UI/UX), not started;
+  input: [UI_UX_BACKLOG.md](./progress/UI_UX_BACKLOG.md).
+- **C2–C6 implemented (2026-12-21):** on `feature/c2-c6-azure-expansion`, all 13
   approved V1 Microsoft functions — Resource Graph change history, locks, RBAC role
   assignments, Cost Management forecast, subscription-level Defender plans, Azure Policy
   compliance, Monitor fired alerts (with Action Center workflow), Backup items and jobs,
   patch assessment, Service Health impacted resources and planned maintenance — are read by
   the Full Sync and shown across the 18 modules, reports, exports and the demo. Tested with
   unit, contract, guard, integration, pgTAP, an upgrade from C1, the network-isolated
-  multi-tenant acceptance and Playwright. **Nothing is live-verified**: the real Azure
-  acceptance plan (`docs/progress/C2_C6_REAL_AZURE_PLAN.md`) needs owner-managed credential
-  rotation and separate authorization. Tracker: `docs/progress/C2_C6_TRACKER.md`.
+  multi-tenant acceptance and Playwright. Tracker: `docs/progress/C2_C6_TRACKER.md`.
 - **C1 closed (2026-12-20):** the owner accepted C1 (Azure integration and synchronization)
   and PR #54 was merged into `main`. The remaining live-provider limitations are accepted and
   open: no successful live cost ingestion or financial acceptance; no populated live Defender,
   Secure Score or Resource Health data; real Azure Identity token refresh not exercised;
-  per-organization queue fairness as an observation. None is live-verified. Credential
-  rotation is an outstanding owner action and is required before the next live Azure
-  connection test. The next phase, Azure API Coverage & Business Value Analysis, needs
-  separate owner approval. Details:
+  per-organization queue fairness as an observation. None is live-verified. The
+  credential was rotated by the owner on 2026-12-22, before the real C2–C6 acceptance. Details:
   [C1 closure](./remediation/C1-B3.md#c1-closure).
 
 - **V1 product contract (CBD-28, 2026-12-14):** on the C1 branch (draft PR #54), S1–S4 are

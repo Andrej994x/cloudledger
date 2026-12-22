@@ -287,7 +287,8 @@ Every fix added a regression test for its path. Test names carry the finding ID,
 
 ## What is not automated
 
-- **Live Azure.** All Azure behaviour is verified with fixtures and a fake reader. A live
+- **Live Azure.** Automated tests use fixtures and a fake reader only. Manual, owner-authorized live
+  results are in [C1_C6_CLOSURE.md](./progress/C1_C6_CLOSURE.md). A live
   tenant test plan is in
   [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan).
 - **Visual review** beyond overflow checks. `pnpm visual-review` captures every public page

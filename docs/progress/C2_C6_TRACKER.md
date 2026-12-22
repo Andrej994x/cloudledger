@@ -5,12 +5,14 @@
 
 - **Branch:** `feature/c2-c6-azure-expansion` (from `main` `8e0ef62`)
 - **Baseline docs:** `docs/analysis/azure-api-coverage/01`–`11` (approved; OD-AZ-01..18 as recommended)
-- **Boundaries:** no real Azure or Entra requests; no dev DB migration; no dev Worker; no merge,
-  deploy, Codex or V2 work.
+- **Boundaries during implementation:** no real Azure or Entra requests; no dev DB migration; no
+  dev Worker; no merge, deploy, Codex or V2 work. The later Codex verification, development
+  migration and two real Full Syncs were each authorized separately by the owner.
 
 ## Current phase
 
-`C2–C6` — implemented; isolated acceptance complete; draft PR and CI; final report. Live items open.
+`C2–C6` — accepted by the owner on 2026-12-22 as READY WITH DOCUMENTED NON-BLOCKING LIMITATIONS:
+[closure](./C1_C6_CLOSURE.md). PR #55 waits for the owner's explicit merge approval.
 
 ## Design decisions (minor; documented deviations)
 
@@ -89,6 +91,10 @@
 | `76789a3` | Scale scenario, final isolated acceptance, corrected live plan, docs |
 | `f105d97` | Integration tests clear shared quota waits before each test          |
 | `c86f1c3` | Tracker: final acceptance and CI results                             |
+| `3af69d0` | IV-01..IV-06, PL-01, PL-02                                           |
+| `371bf43` | CX-C2C6-01..03                                                       |
+| `0039123` | Isolated fixture without Google Fonts; targeted SC-4 and SC-6 checks |
+| `e820330` | D-1..D-4 from the first real sync                                    |
 
 ## Test results
 
@@ -108,6 +114,8 @@
 | 2026-12-21 | Isolated Vitest: MT-A..MT-E (14) + scale SC-1..SC-5 (5)                             | 19/19 pass                                            |
 | 2026-12-21 | Isolated Playwright (incl. C2–C6 client, map, projects, audit, notification test)   | 12/12 pass                                            |
 | 2026-12-21 | `pnpm check` (105 files)                                                            | 1042/1042 pass                                        |
+| 2026-12-22 | `e820330`: unit 927, UI 167, targeted integration; CI (3 checks)                    | pass                                                  |
+| 2026-12-22 | Two controlled real Full Syncs, 18 modules                                          | see the closure                                       |
 
 ## Findings and remediation
 
@@ -145,13 +153,15 @@
 | O-1           | Event history says "Ended" while Microsoft still returns "Active"                                                   | Rule unchanged by owner decision; UI/UX phase                                                      |
 | O-2           | Alerts resolved in Azure stay open in the Action Center                                                             | Rule unchanged by owner decision; UI/UX phase                                                      |
 | LIM-POLICY-ID | Policy definitions are shown by id (GUID)                                                                           | Recorded in KNOWN_LIMITATIONS; later review                                                        |
+| O-3           | Closure review: Microsoft report sections are left out without a message when their data cannot be loaded           | Open, non-blocking; recorded in the UI/UX backlog for an owner decision                            |
 
 ## Open uncertainties (live verification)
 
-All LIVE items of `docs/analysis/azure-api-coverage/10` §1–13 stay open.
+Two real Full Syncs answered part of the LIVE items of `docs/analysis/azure-api-coverage/10`. What
+stays open, including the pending Azure Portal comparison, is listed in the
+[closure](./C1_C6_CLOSURE.md#4-outstanding-live-verification).
 
 ## Continuation point
 
-Remediation of the independent verification (IV-01..IV-06, PL-01..PL-02) on draft PR #55.
-Next: push, green CI, Codex read-only verification; then stop before the owner-authorized real
-Azure acceptance. No merge.
+The Business Core is closed. Next: the owner's explicit merge approval for PR #55. Phase C7
+(UI/UX) starts only with separate approval; its input is the [UI/UX backlog](./UI_UX_BACKLOG.md).

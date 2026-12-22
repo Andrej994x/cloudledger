@@ -1,5 +1,8 @@
 # CloudLedger C2–C6 handover (independent verification)
 
+> **Update 2026-12-22.** The verification and the real Azure acceptance are done; see
+> [C1_C6_CLOSURE.md](./progress/C1_C6_CLOSURE.md). The text below is kept as history.
+>
 > **Status 2026-12-21.** C2–C6 are implemented on `feature/c2-c6-azure-expansion` (from `main`
 > `8e0ef62`) in a draft pull request. Isolated acceptance is complete; nothing is
 > live-verified. The C1 handover below is kept as history.

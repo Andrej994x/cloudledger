@@ -5,9 +5,10 @@ do yet, so nothing is mistaken for a feature.
 
 ## Cloud integration
 
-- **Azure has not been validated against a live tenant.** The provider, wizard and sync engine
-  are tested with recorded ARM fixtures, a fake reader and the real local database. The live
-  test plan is in [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan).
+- **Azure is only partly validated live.** Controlled read-only Full Syncs ran against one real
+  subscription with a service principal. The Azure Portal comparison is pending, and actual costs,
+  forecast and several record types were never returned by Microsoft. What is and is not verified:
+  [C1_C6_CLOSURE.md](./progress/C1_C6_CLOSURE.md#4-outstanding-live-verification).
 - **Azure only.** AWS, Google Cloud, DigitalOcean and Hetzner are planned; the data model
   accepts them but no provider code exists. See
   [CLOUD_PROVIDER_EXTENSION_GUIDE.md](./CLOUD_PROVIDER_EXTENSION_GUIDE.md).
@@ -137,11 +138,15 @@ do yet, so nothing is mistaken for a feature.
   shown unchanged per subscription on Connections, Inventory and the Dashboard. It is context
   only: it is never inferred from failed reads and never presented as their cause.
 
-### C2–C6 Microsoft records (implemented, synthetic-tested, not live-verified)
+### C2–C6 Microsoft records (partly verified live)
 
-- **No C2–C6 source has been read from a live tenant.** Response shapes, Reader sufficiency
-  (P-21, P-26 to P-29 name other roles), `correlationId` matching between change history and
-  the Activity Log, and child-scope lock coverage stay LIVE items for the real Azure acceptance.
+- **Live coverage is limited to one subscription.** Locks, backup, patch assessment and maintenance
+  updates were read but returned no records, so their response shapes and Reader sufficiency stay
+  open; the forecast was refused (`SubscriptionCostDisabled`). `correlationId` matching between
+  change history and the Activity Log, and child-scope lock coverage, also stay open.
+- **A report leaves out a Microsoft section it cannot load (O-3).** If CloudLedger fails to load the
+  data of such a section, or it is still loading, the report shows and prints no message in its
+  place. Recorded in the [UI/UX backlog](./progress/UI_UX_BACKLOG.md).
 - **Forecast.** Read once per subscription and UTC day (Microsoft asks for at most one call a
   day), so a manual sync later the same day keeps the morning's forecast. When Cost Management
   asks to wait during a run, the forecast is not attempted in that run. A forecast exists per

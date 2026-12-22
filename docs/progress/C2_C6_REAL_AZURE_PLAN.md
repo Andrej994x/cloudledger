@@ -1,11 +1,10 @@
-# C2–C6 real Azure acceptance plan (prepared, not executed)
+# C2–C6 real Azure acceptance plan (executed 2026-12-22)
 
-> **Status:** prepared 2026-12-21, corrected the same day. **Nothing in this plan has been
-> executed.** It runs only after explicit owner authorization; every step marked _owner_ is
-> done by the owner. Until it has run, every C2–C6 live item stays open
-> (`docs/KNOWN_LIMITATIONS.md`, `docs/AZURE_PROVIDER_CONTRACTS.md` P-20..P-30,
-> `docs/analysis/azure-api-coverage/10`). **PR #55 is merged only after this acceptance has
-> passed and the owner has approved the merge explicitly.**
+> **Status:** prepared 2026-12-21 and executed 2026-12-22 with owner authorization for each step.
+> Two controlled Full Syncs were run. The Azure Portal comparison (§3) is **pending**, and the
+> capabilities for which Microsoft returned no data stay open. Results and open items:
+> [C1_C6_CLOSURE.md](./C1_C6_CLOSURE.md). The plan below is kept as it was approved; it does not
+> authorize further runs. **PR #55 is merged only after the owner's explicit merge approval.**
 
 ## Boundaries
 
@@ -18,8 +17,8 @@
   subscription, application or principal id is written to tracked files, chat or reports;
   evidence stays in the git-excluded `docs/audit/c2-c6/live/`, with ids shown only as
   SHA-256 prefixes.
-- **Existing organization only:** the run uses the existing **Active Azure Testing**
-  organization and its existing Azure connection (client **Azure Active Test**). No new
+- **Existing organization only:** the run uses the existing test organization and its existing
+  Azure connection. No new
   organization, client or connection is created, and no other organization is touched.
 - **All existing queued jobs are preserved** (including the three protected development jobs
   and the pending cost retry): none is claimed, changed, cancelled or re-prioritized.

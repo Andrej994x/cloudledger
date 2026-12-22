@@ -101,7 +101,8 @@ owner where acceptance is allowed, before the C10 release. Mandatory gates are n
 - ☐ Email provider for invitations and alert emails (add an `EmailTransport` in
   `src/lib/email/index.ts`; `mailpit` is local-only).
 - ☐ Retention settings reviewed with customers (see [PRIVACY.md](./PRIVACY.md)).
-- ☐ Live Azure validation completed
+- ☐ Live Azure validation completed (partial; open items in the
+  [closure](./progress/C1_C6_CLOSURE.md#4-outstanding-live-verification))
   ([test plan](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan)).
 - ☐ Status of every requirement re-checked in
   [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).
