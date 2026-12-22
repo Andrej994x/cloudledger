@@ -3,68 +3,92 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * Brand panel of the authentication pages: the tagline, an illustrative "cloud estate" (four
- * cards linked to one hub, pure CSS/SVG, no images) and three product facts.
+ * Brand panel of the authentication pages: the tagline, an illustrative "cloud estate" (cards
+ * floating around a network with one hub, pure CSS/SVG, no images) and three product facts.
  *
  * - Dark in both themes (sidebar surface), so it reads as a brand area next to the form.
- * - The cards are cells of a grid, so they cannot cover each other at any size. The scene
- *   measures the height it gets: a low window shows one row of cards, a very low one none.
+ * - The cards are cells of a grid and float inside the gap between them, so they never cover
+ *   each other. Their size, the gaps and the floating distance follow the width and height the
+ *   scene gets; a low window shows one row of cards, a very low one none.
  * - The illustration is decorative (`aria-hidden`) and labelled on screen as synthetic.
  * - Every animation uses `motion-safe:`; with reduced motion the scene is static.
  */
 
 /** Links from the hub (the middle) towards the centre of each card, in percent of the scene. */
 const LINKS = ["M50 50 L25 25", "M50 50 L75 25", "M50 50 L25 75", "M50 50 L75 75"] as const;
+/** Resource nodes in the gaps between the cards, in percent of the scene. */
+const NODES = [
+  { x: 50, y: 4 },
+  { x: 74, y: 50 },
+  { x: 98, y: 50 },
+  { x: 50, y: 96 },
+  { x: 26, y: 50 },
+  { x: 2, y: 50 },
+] as const;
+/** The spokes of the outer nodes; the inner ones lie on them. */
+const SPOKES = ["M50 50 L50 4", "M50 50 L98 50", "M50 50 L50 96", "M50 50 L2 50"] as const;
 
-function Links() {
+/** The network and its hub need the gap between two rows of cards. */
+const TWO_ROWS_ONLY = "[@container(height<13rem)]:hidden";
+
+function Network() {
   return (
-    <svg
-      viewBox="0 0 100 100"
-      preserveAspectRatio="none"
-      className="absolute inset-0 -z-10 size-full [@container(height<13rem)]:hidden"
-    >
-      {LINKS.map((d, i) => (
-        <g key={d} fill="none" strokeLinecap="round">
-          <path
-            d={d}
-            stroke="white"
-            strokeOpacity="0.22"
-            strokeWidth="1.5"
-            vectorEffect="non-scaling-stroke"
-          />
-          {/* Data flowing towards the hub. */}
-          <path
-            d={d}
-            stroke={i % 2 ? "var(--chart-3)" : "var(--sidebar-primary)"}
-            strokeWidth="2"
-            strokeDasharray="4 16"
-            vectorEffect="non-scaling-stroke"
-            className="motion-safe:animate-auth-flow"
-            style={{ animationDelay: `${-i * 0.8}s` }}
-          />
-        </g>
+    <div className={cn("absolute inset-0 -z-10", TWO_ROWS_ONLY)}>
+      {/* Faint orbits behind the cards. */}
+      {[42, 72, 104].map((size) => (
+        <span
+          key={size}
+          className="absolute top-1/2 left-1/2 aspect-square -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/[0.06]"
+          style={{ width: `calc(var(--u) * ${size})` }}
+        />
       ))}
-    </svg>
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 size-full">
+        {[...LINKS, ...SPOKES].map((d, i) => (
+          <g key={d} fill="none" strokeLinecap="round">
+            <path
+              d={d}
+              stroke="white"
+              strokeOpacity={i < LINKS.length ? 0.22 : 0.1}
+              strokeWidth="1.25"
+              vectorEffect="non-scaling-stroke"
+            />
+            {/* Data flowing towards the hub. */}
+            <path
+              d={d}
+              stroke={i % 2 ? "var(--chart-3)" : "var(--sidebar-primary)"}
+              strokeOpacity="0.9"
+              strokeWidth="1.75"
+              strokeDasharray="3 17"
+              vectorEffect="non-scaling-stroke"
+              className="motion-safe:animate-auth-flow"
+              style={{ animationDelay: `${-i * 0.45}s`, animationDirection: "reverse" }}
+            />
+          </g>
+        ))}
+      </svg>
+      {NODES.map((n, i) => (
+        <span
+          key={i}
+          className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-sidebar-primary bg-sidebar"
+          style={{ left: `${n.x}%`, top: `${n.y}%` }}
+        >
+          <span
+            className="absolute -inset-4 rounded-full bg-[radial-gradient(closest-side,color-mix(in_oklab,var(--sidebar-primary)_60%,transparent),transparent)] motion-safe:animate-auth-glow"
+            style={{ animationDelay: `${-i * 0.7}s` }}
+          />
+        </span>
+      ))}
+    </div>
   );
 }
 
 function Hub() {
   return (
     <div className="absolute top-1/2 left-1/2 -z-10 -translate-x-1/2 -translate-y-1/2">
-      {/* Faint orbits behind the cards. */}
-      {["size-48", "size-80", "size-[28rem]"].map((size) => (
-        <span
-          key={size}
-          className={cn(
-            "absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/[0.06] [@container(height<13rem)]:hidden",
-            size,
-          )}
-        />
-      ))}
-      <span className="absolute -inset-6 rounded-full bg-[radial-gradient(closest-side,color-mix(in_oklab,var(--primary)_75%,transparent),transparent)] motion-safe:animate-auth-glow" />
+      <span className="absolute -inset-[60%] rounded-full bg-[radial-gradient(closest-side,color-mix(in_oklab,var(--primary)_80%,transparent),transparent)] motion-safe:animate-auth-glow" />
       <span className="absolute inset-0 rounded-full border border-sidebar-primary/60 motion-safe:animate-auth-pulse" />
-      <span className="relative flex size-12 items-center justify-center rounded-full bg-primary shadow-lg ring-1 shadow-black/40 ring-white/35">
-        <svg viewBox="7 9 18 14" className="w-6" fill="none" stroke="white" strokeWidth="1.8">
+      <span className="relative flex size-[clamp(2.5rem,calc(var(--u)*10),4.5rem)] items-center justify-center rounded-full bg-primary shadow-lg ring-1 shadow-black/40 ring-white/35">
+        <svg viewBox="7 9 18 14" className="w-1/2" fill="none" stroke="white" strokeWidth="1.8">
           <path
             d="M9.5 20.5a4.5 4.5 0 0 1 .9-8.9 6 6 0 0 1 11.4 1.3 3.8 3.8 0 0 1-.3 7.6Z"
             strokeLinejoin="round"
@@ -76,41 +100,52 @@ function Hub() {
   );
 }
 
-/** Opaque, so the links end at its edge instead of running through its text. */
-function SceneCard({ className, children }: { className?: string; children: ReactNode }) {
+/** Floats at its own phase. Opaque, so the links end at its edge, not behind its text. */
+function FloatingCard({
+  className,
+  delay,
+  children,
+}: {
+  className?: string;
+  delay: string;
+  children: ReactNode;
+}) {
   return (
     <div
-      className={cn(
-        "flex min-w-0 flex-col justify-center rounded-xl border border-white/10 bg-[color-mix(in_oklab,var(--sidebar)_91%,white)] p-3 text-white shadow-xl shadow-black/30 [@container(height>=18rem)]:p-4 [@container(height>=26rem)]:min-h-32 [@container(height>=26rem)]:p-5",
-        className,
-      )}
+      className={cn("min-w-0 motion-safe:animate-auth-float", className)}
+      style={{ animationDelay: delay }}
     >
-      {children}
+      <div className="flex h-full min-h-[min(calc(var(--u)*24),11rem)] flex-col justify-center rounded-xl border border-white/10 bg-[color-mix(in_oklab,var(--sidebar)_91%,white)] p-[clamp(0.75rem,calc(var(--u)*4),1.5rem)] text-white shadow-xl shadow-black/30 transition duration-300 hover:-translate-y-0.5 hover:border-white/20 hover:bg-[color-mix(in_oklab,var(--sidebar)_87%,white)]">
+        {children}
+      </div>
     </div>
   );
 }
 
 const BARS = [38, 52, 44, 61, 57, 72, 66];
-const LABEL = "text-xs text-sidebar-muted";
-/** The second row of cards, shown when there is room for it. */
-const SECOND_ROW = "[@container(height<13rem)]:hidden";
+const LABEL = "text-[clamp(0.75rem,calc(var(--u)*2.4),0.9375rem)] leading-snug text-sidebar-muted";
+const VALUE = "tabular text-[clamp(1.25rem,calc(var(--u)*4.4),2rem)] leading-tight font-semibold";
 
+/**
+ * `--u` is one percent of the smaller side of the scene (the width counts a little less, so
+ * the text of two cards fits beside each other). Everything that scales is a multiple of it.
+ */
 function Scene() {
   return (
     <div
       aria-hidden
-      className="relative isolate grid w-full auto-rows-fr grid-cols-2 gap-x-16 gap-y-14 [@container(height<6rem)]:hidden [@container(height>=26rem)]:gap-x-20 [@container(height>=26rem)]:gap-y-24"
+      className="relative isolate grid w-full auto-rows-fr grid-cols-2 gap-x-[clamp(3.5rem,11cqw,7rem)] gap-y-[clamp(3rem,21cqh,10rem)] [--auth-float:clamp(4px,2.2cqh,14px)] [--u:min(1cqh,0.9cqw)] [@container(height<6rem)]:hidden"
     >
-      <Links />
+      <Network />
       <Hub />
 
-      <SceneCard>
+      <FloatingCard delay="0s">
         <div className="flex items-end justify-between gap-3">
           <div className="min-w-0">
             <p className={LABEL}>Spend this month</p>
-            <p className="tabular mt-0.5 text-xl font-semibold">€48,210</p>
+            <p className={cn("mt-0.5", VALUE)}>€48,210</p>
           </div>
-          <div className="flex h-9 w-16 shrink-0 items-end gap-1">
+          <div className="flex h-[clamp(2.25rem,calc(var(--u)*9),4.5rem)] w-[clamp(3.5rem,calc(var(--u)*13),7rem)] shrink-0 items-end gap-1">
             {BARS.map((h, i) => (
               <span
                 key={i}
@@ -123,11 +158,14 @@ function Scene() {
             ))}
           </div>
         </div>
-      </SceneCard>
+      </FloatingCard>
 
-      <SceneCard>
+      <FloatingCard delay="-2.4s">
         <div className="flex items-center gap-3">
-          <svg viewBox="0 0 36 36" className="size-10 shrink-0 -rotate-90">
+          <svg
+            viewBox="0 0 36 36"
+            className="size-[clamp(2.5rem,calc(var(--u)*9),4.5rem)] shrink-0 -rotate-90"
+          >
             <circle
               cx="18"
               cy="18"
@@ -150,22 +188,26 @@ function Scene() {
           </svg>
           <div className="min-w-0">
             <p className={LABEL}>Microsoft Secure Score</p>
-            <p className="tabular mt-0.5 text-xl leading-6 font-semibold">
-              81<span className="text-sm font-normal text-sidebar-muted"> / 100</span>
+            <p className={cn("mt-0.5", VALUE)}>
+              81<span className="text-[0.7em] font-normal text-sidebar-muted"> / 100</span>
             </p>
           </div>
         </div>
-      </SceneCard>
+      </FloatingCard>
 
-      <SceneCard className={SECOND_ROW}>
+      <FloatingCard delay="-1.2s" className={TWO_ROWS_ONLY}>
         <p className={LABEL}>Recommendations</p>
-        <p className="mt-0.5 text-base font-semibold">7 to review</p>
-        <p className={LABEL}>Microsoft-sourced</p>
-      </SceneCard>
+        <p className="mt-0.5 text-[clamp(1rem,calc(var(--u)*3.4),1.5rem)] leading-tight font-semibold">
+          7 to review
+        </p>
+        <p className={cn("mt-0.5", LABEL)}>Microsoft-sourced</p>
+      </FloatingCard>
 
-      <SceneCard className={SECOND_ROW}>
+      <FloatingCard delay="-4.8s" className={TWO_ROWS_ONLY}>
         <div className="flex flex-wrap items-center justify-between gap-x-2">
-          <p className="text-sm font-medium">Contoso · Azure</p>
+          <p className="text-[clamp(0.875rem,calc(var(--u)*2.9),1.25rem)] leading-tight font-medium">
+            Contoso · Azure
+          </p>
           <span className="inline-flex items-center gap-1.5 text-xs text-sidebar-foreground">
             <span className="size-1.5 rounded-full bg-chart-3" />
             Synced
@@ -175,7 +217,7 @@ function Scene() {
         <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10">
           <div className="h-full w-[86%] rounded-full bg-gradient-to-r from-sidebar-primary to-chart-3" />
         </div>
-      </SceneCard>
+      </FloatingCard>
     </div>
   );
 }
@@ -203,7 +245,7 @@ export function AuthVisual() {
       />
 
       {/* One column with shared edges; very wide screens keep it in the middle. */}
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col px-8 pt-14 pb-8 xl:px-14 compact:pt-8 compact:pb-6">
+      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col px-8 pt-14 pb-8 xl:px-14 min-[125rem]:max-w-5xl compact:pt-8 compact:pb-6">
         <p className="text-3xl leading-tight font-semibold tracking-tight text-balance text-white xl:text-4xl compact:text-3xl">
           Your entire cloud estate.{" "}
           <span className="block bg-gradient-to-r from-sidebar-primary to-chart-3 bg-clip-text text-transparent">

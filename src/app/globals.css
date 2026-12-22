@@ -195,6 +195,7 @@
  * visitor prefers reduced motion. Slow and small on purpose: ambience, not attention. */
 @theme {
   --animate-auth-enter: auth-enter 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-auth-float: auth-float 7s ease-in-out infinite;
   --animate-auth-flow: auth-flow 3.2s linear infinite;
   --animate-auth-pulse: auth-pulse 3.6s ease-out infinite;
   --animate-auth-glow: auth-glow 6s ease-in-out infinite;
@@ -207,6 +208,16 @@
     to {
       opacity: 1;
       transform: translateY(0);
+    }
+  }
+  /* `--auth-float` is how far a card rises; the scene sets it from the room it has. */
+  @keyframes auth-float {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+    50% {
+      transform: translateY(calc(var(--auth-float, 8px) * -1));
     }
   }
   @keyframes auth-flow {
