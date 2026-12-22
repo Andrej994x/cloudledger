@@ -55,13 +55,31 @@ function setup(route: Route = () => undefined, opts: { resources?: unknown[] } =
   return { reader: new AzureReadClient(transport), calls };
 }
 
+const C2_C6: string[] = [
+  "change_history",
+  "locks",
+  "rbac",
+  "cost_forecast",
+  "defender_plans",
+  "policy",
+  "monitor_alerts",
+  "backup_items",
+  "backup_jobs",
+  "patch_assessment",
+  "impacted_resources",
+  "maintenance",
+];
+
 describe("connect-time capability check (G-02)", () => {
   it("reports every capability from read-only requests to the sync endpoints", async () => {
     const { reader, calls } = setup();
     const out = await probeCapabilities(reader, [SUB1], NOW);
     for (const cap of CAPABILITIES) {
+      // C2–C6 capabilities are not probed at connect time (D-09): the first synchronization
+      // reads them. They are never reported as available before a read.
+      const probed = !C2_C6.includes(cap);
       expect(out[cap], cap).toMatchObject({
-        status: "available",
+        status: probed ? "available" : "unknown",
         source: "connection_check",
         checkedAt: NOW.toISOString(),
       });

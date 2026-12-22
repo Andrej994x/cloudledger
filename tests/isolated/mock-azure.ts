@@ -1,11 +1,18 @@
 import http from "node:http";
 import { once } from "node:events";
 import { RG_QUERIES } from "@/lib/cloud/providers/azure/client";
+import { SOURCE_QUERIES } from "@/lib/cloud/providers/azure/sources";
 import {
   activityRows,
+  c2c6ArmRows,
+  c2c6GraphRows,
+  forecastResponse,
+  type C2C6ArmList,
+  type C2C6GraphSource,
   advisorRows,
-  ALL_CONNECTIONS,
-  ALL_SUBSCRIPTIONS,
+  KNOWN_CONNECTIONS,
+  KNOWN_SUBSCRIPTIONS,
+  principalOf,
   costResponse,
   defenderRows,
   healthRows,
@@ -41,7 +48,11 @@ export type MockCapability =
   | "costs"
   | "activity"
   | "metrics"
-  | "arm";
+  | "arm"
+  // C2–C6 (Resource Graph sources by SOURCE_QUERIES name, ARM lists, forecast POST).
+  | C2C6GraphSource
+  | C2C6ArmList
+  | "forecast";
 
 export interface Fault {
   status: number;
@@ -64,6 +75,8 @@ export interface Scenario {
   latencyMs?: number;
   /** Cost amount override per subscription key (recovery with a new value). */
   costOverride?: Record<string, number>;
+  /** Resource Graph page size (default: the request's $top), to exercise paging. */
+  pageSize?: number;
 }
 
 export interface Call {
@@ -74,14 +87,24 @@ export interface Call {
   status: number;
   crossTenant: boolean;
   method: string;
+  /** Resource Graph page number (0 = first page). */
+  page?: number;
 }
 
-const RG_KEY = new Map<string, MockCapability>(
-  Object.entries(RG_QUERIES).map(([k, q]) => [
-    q,
-    (k === "resources" ? "inventory" : k) as MockCapability,
-  ]),
-);
+const RG_KEY = new Map<string, MockCapability>([
+  ...Object.entries(RG_QUERIES).map(
+    ([k, q]) => [q, (k === "resources" ? "inventory" : k) as MockCapability] as const,
+  ),
+  ...Object.entries(SOURCE_QUERIES).map(([k, q]) => [q, k as MockCapability] as const),
+]);
+
+const ARM_LISTS: [RegExp, C2C6ArmList][] = [
+  [/\/providers\/microsoft\.authorization\/locks$/i, "locks"],
+  [/\/providers\/microsoft\.authorization\/roleassignments$/i, "roleAssignments"],
+  [/\/providers\/microsoft\.authorization\/roledefinitions$/i, "roleDefinitions"],
+  [/\/providers\/microsoft\.security\/pricings$/i, "pricings"],
+];
+const GRAPH_SOURCES = new Set<string>(Object.keys(SOURCE_QUERIES));
 
 export function startMockAzure(port = 0) {
   let scenario: Scenario = {};
@@ -126,7 +149,10 @@ export function startMockAzure(port = 0) {
     const tokenPath = /^\/([0-9a-f-]{36})\/oauth2\/v2\.0\/token$/.exec(path);
     if (tokenPath) {
       const form = new URLSearchParams(raw);
-      const found = ALL_CONNECTIONS.find((x) => x.connection.tenantId === tokenPath[1]);
+      const found = KNOWN_CONNECTIONS.find(
+        (x) =>
+          x.connection.tenantId === tokenPath[1] && x.connection.appId === form.get("client_id"),
+      );
       const tenant = found?.connection;
       const ok =
         !!tenant &&
@@ -148,8 +174,8 @@ export function startMockAzure(port = 0) {
           error_description: "AADSTS7000215: Invalid client secret provided. (mock)",
         });
       const lifetime = scenario.tokenLifetimeSeconds ?? 3600;
-      const token = `MOCK.${tenant.key}.${++tokenSeq}`;
-      tokens.set(token, { tenant: tenant.key, expiresAt: Date.now() + lifetime * 1000 });
+      const token = `MOCK.${principalOf(tenant)}.${++tokenSeq}`;
+      tokens.set(token, { tenant: principalOf(tenant), expiresAt: Date.now() + lifetime * 1000 });
       return send(res, 200, { token_type: "Bearer", expires_in: lifetime, access_token: token });
     }
 
@@ -168,11 +194,19 @@ export function startMockAzure(port = 0) {
       kind = RG_KEY.get(String(body.query)) ?? "unknown";
       subs = ((body.subscriptions as string[]) ?? []).map((s) => s.toLowerCase());
     } else if (path.endsWith("/providers/Microsoft.CostManagement/query")) kind = "costs";
+    else if (path.endsWith("/providers/Microsoft.CostManagement/forecast")) kind = "forecast";
+    else if (ARM_LISTS.some(([re]) => re.test(path)))
+      kind = ARM_LISTS.find(([re]) => re.test(path))![1];
     else if (path.endsWith("/eventtypes/management/values")) kind = "activity";
     else if (path.endsWith("/providers/Microsoft.Insights/metrics")) kind = "metrics";
     else if (subInPath) kind = "arm";
     if (subInPath && !subs.length) subs = [subInPath];
-    const owners = new Set(subs.map((s) => ownerOfSubscription(s)?.connection.key ?? "unknown"));
+    const owners = new Set(
+      subs.map((s) => {
+        const o = ownerOfSubscription(s);
+        return o ? principalOf(o.connection) : "unknown";
+      }),
+    );
     const crossTenant = !!tok && [...owners].some((o) => o !== tok.tenant);
     const log = (status: number) =>
       calls.push({
@@ -227,12 +261,35 @@ export function startMockAzure(port = 0) {
 
     const fixtures = subs.map((s) => ownerOfSubscription(s)).filter((x) => !!x);
     const rg = (rows: unknown[]) => {
-      log(200);
-      return send(res, 200, { data: rows, totalRecords: rows.length, resultTruncated: "false" });
+      // Pages as documented: up to $top rows, then $skipToken (here: the next offset).
+      const options = (body.options ?? {}) as { $top?: number; $skipToken?: string };
+      const size = Math.min(options.$top ?? 1000, scenario.pageSize ?? Number.MAX_SAFE_INTEGER);
+      const offset = options.$skipToken ? Number(options.$skipToken.replace(/^p:/, "")) : 0;
+      const page = rows.slice(offset, offset + size);
+      const next = offset + size < rows.length ? `p:${offset + size}` : undefined;
+      calls.push({
+        at: Date.now(),
+        kind,
+        tenant: tok.tenant,
+        subscriptions: subs,
+        status: 200,
+        crossTenant,
+        method,
+        page: Math.floor(offset / Math.max(size, 1)),
+      });
+      return send(res, 200, {
+        data: page,
+        totalRecords: rows.length,
+        count: page.length,
+        resultTruncated: "false",
+        ...(next ? { $skipToken: next } : {}),
+      });
     };
     switch (kind) {
       case "subscriptions": {
-        const value = ALL_SUBSCRIPTIONS.filter((x) => x.connection.key === tok.tenant).map((x) => ({
+        const value = KNOWN_SUBSCRIPTIONS.filter(
+          (x) => principalOf(x.connection) === tok.tenant,
+        ).map((x) => ({
           subscriptionId: x.sub.id,
           displayName: x.sub.name,
           state: "Enabled",
@@ -296,7 +353,31 @@ export function startMockAzure(port = 0) {
         log(200);
         return send(res, 200, doc ?? { properties: {} });
       }
+      case "forecast": {
+        const x = fixtures[0]!;
+        const period = body.timePeriod as { from: string; to: string };
+        if (method !== "POST" || body.includeActualCost !== false) {
+          log(400);
+          return send(res, 400, { error: { code: "BadRequest" } });
+        }
+        log(200);
+        return send(
+          res,
+          200,
+          forecastResponse(x.sub, x.connection.currency, period.from, period.to),
+        );
+      }
+      case "locks":
+      case "roleAssignments":
+      case "roleDefinitions":
+      case "pricings":
+        log(200);
+        return send(res, 200, {
+          value: fixtures.flatMap((x) => c2c6ArmRows(x.sub, kind as C2C6ArmList)),
+        });
       default:
+        if (GRAPH_SOURCES.has(kind))
+          return rg(fixtures.flatMap((x) => c2c6GraphRows(x.sub, kind as C2C6GraphSource)));
         log(404);
         return send(res, 404, { error: { code: "NotFound" } });
     }

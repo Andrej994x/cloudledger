@@ -1,0 +1,252 @@
+"use client";
+
+import type { ColumnDef } from "@tanstack/react-table";
+import { useMemo, useState } from "react";
+import { DataTable } from "@/components/shared/data-table";
+import { ExportCsvButton, FilterBar, SearchInput } from "@/components/shared/filters";
+import { ErrorState } from "@/components/shared/states";
+import { Badge } from "@/components/ui/badge";
+import { useConnectionsLookup } from "@/features/shared/connections-lookup";
+import { CapabilityReadState } from "@/features/shared/capability-read-state";
+import {
+  MicrosoftSource,
+  MsValue,
+  NotReturnedBadge,
+  RecordViewSelect,
+  RecordsEmpty,
+  ResourceRef,
+  recordCsvBase,
+  useProviderRecords,
+  useResourcesByKey,
+} from "@/features/shared/provider-records";
+import { ScopeNotice } from "@/features/shared/scope-notice";
+import { useSubscriptions } from "@/lib/data/hooks";
+import { formatDate } from "@/lib/domain/format";
+import type { ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
+
+const str = (v: unknown) => (typeof v === "string" ? v : null);
+const STATE_VARIANT: Record<string, "danger" | "warning" | "success" | "outline"> = {
+  NonCompliant: "danger",
+  Error: "warning",
+  Conflicting: "warning",
+  Compliant: "success",
+};
+
+/** Microsoft's state counts as returned, e.g. "NonCompliant 3 · Compliant 7"; never a percentage. */
+function StateCounts({ counts }: { counts: unknown }) {
+  if (!counts || typeof counts !== "object")
+    return <span className="text-muted-foreground">No state records returned</span>;
+  const entries = Object.entries(counts as Record<string, number>).sort((a, b) => b[1] - a[1]);
+  return (
+    <div className="flex flex-wrap gap-1">
+      {entries.map(([state, n]) => (
+        <Badge key={state} variant={STATE_VARIANT[state] ?? "outline"}>
+          {state} {n}
+        </Badge>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * C5: Azure Policy compliance as Microsoft evaluates it: per assignment the counts of policy
+ * state records by compliance state (no percentage), and the NonCompliant, Error and Conflicting
+ * records themselves. CloudLedger does not evaluate policy, trigger evaluations or remediate.
+ */
+export function AzurePolicy({ clientId }: { clientId: string | null }) {
+  const [view, setView] = useState<ProviderRecordView>("current");
+  const records = useProviderRecords("policy", ["policy_assignment", "policy_state"], view);
+  const connections = useConnectionsLookup(clientId);
+  const { data: subscriptions = [] } = useSubscriptions(clientId);
+  const subName = useMemo(
+    () => new Map(subscriptions.map((s) => [s.id, s.displayName])),
+    [subscriptions],
+  );
+  const assignments = records.rows.filter((r) => r.source === "policy_assignment");
+  const states = records.rows.filter((r) => r.source === "policy_state");
+  const resources = useResourcesByKey(states.map((r) => r.resourceKey));
+  const [search, setSearch] = useState("");
+  const q = search.trim().toLowerCase();
+  const shownStates = states.filter(
+    (r) =>
+      !q ||
+      [r.title, r.resourceKey, str(r.data.assignmentName)].join(" ").toLowerCase().includes(q),
+  );
+
+  const assignmentColumns: ColumnDef<ProviderRecord>[] = [
+    {
+      id: "name",
+      header: "Assignment",
+      cell: ({ row: { original: r } }) => (
+        <div className="text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium">{r.title ?? "Not reported"}</span>
+            <NotReturnedBadge since={r.notReturnedSince} />
+          </div>
+          {r.data.assignmentVisible === false && (
+            <p className="text-xs text-muted-foreground">
+              Assigned above the subscription; its definition was not readable at this scope
+            </p>
+          )}
+        </div>
+      ),
+    },
+    {
+      id: "subscription",
+      header: "Subscription",
+      cell: ({ row: { original: r } }) => subName.get(r.subscriptionId) ?? "Subscription",
+    },
+    {
+      id: "scope",
+      header: "Scope",
+      cell: ({ row: { original: r } }) => (
+        <MsValue value={str(r.data.scopeLevel)?.replace("_", " ") ?? null} />
+      ),
+    },
+    {
+      id: "enforcement",
+      header: "Enforcement (Microsoft)",
+      cell: ({ row: { original: r } }) => <MsValue value={r.data.enforcementMode} />,
+    },
+    {
+      id: "counts",
+      header: "Policy state records by compliance state (Microsoft)",
+      cell: ({ row: { original: r } }) => <StateCounts counts={r.data.stateCounts} />,
+    },
+  ];
+  const stateColumns: ColumnDef<ProviderRecord>[] = [
+    {
+      id: "state",
+      header: "Compliance state",
+      cell: ({ row: { original: r } }) => (
+        <div className="flex flex-wrap gap-1">
+          <Badge variant={STATE_VARIANT[r.state ?? ""] ?? "outline"}>
+            {r.state ?? "Not reported"}
+          </Badge>
+          <NotReturnedBadge since={r.notReturnedSince} />
+        </div>
+      ),
+    },
+    {
+      id: "resource",
+      header: "Resource",
+      cell: ({ row: { original: r } }) => (
+        <ResourceRef resourceKey={r.resourceKey} resources={resources} />
+      ),
+    },
+    {
+      id: "policy",
+      header: "Policy (Microsoft)",
+      cell: ({ row: { original: r } }) => (
+        <div className="text-xs">
+          <p>{r.title ?? str(r.data.definitionName) ?? "Not reported"}</p>
+          <p className="text-muted-foreground">{str(r.data.assignmentName)}</p>
+        </div>
+      ),
+    },
+    {
+      id: "time",
+      header: "Evaluated (Microsoft)",
+      cell: ({ row: { original: r } }) =>
+        r.providerTime ? formatDate(r.providerTime, { time: true }) : "Not reported",
+    },
+  ];
+
+  return (
+    <section aria-label="Azure Policy">
+      <MicrosoftSource href="https://learn.microsoft.com/azure/governance/policy/how-to/get-compliance-data">
+        Azure Policy compliance as Microsoft evaluated it. Counts are numbers of policy state
+        records per compliance state, as returned; CloudLedger does not compute a compliance
+        percentage, evaluate policies or remediate. Only NonCompliant, Error and Conflicting records
+        are listed individually.
+      </MicrosoftSource>
+      <CapabilityReadState
+        capability="policy"
+        provider="Azure Policy"
+        clientId={clientId}
+        connections={connections}
+      />
+      <ScopeNotice
+        filter={records.scopeFilter}
+        note="Assignments belong to a subscription or a scope above it and are not shown in a project or environment scope."
+      />
+      <FilterBar>
+        <RecordViewSelect id="policy-view" value={view} onChange={setView} />
+        <div className="ml-auto flex gap-2">
+          <ExportCsvButton<ProviderRecord>
+            name="policy-assignments"
+            disabled={!assignments.length}
+            load={() => assignments}
+            columns={[
+              { header: "Assignment", value: (r) => r.title ?? "" },
+              { header: "Scope", value: (r) => str(r.data.scope) ?? "" },
+              { header: "Enforcement mode", value: (r) => str(r.data.enforcementMode) ?? "" },
+              {
+                header: "State counts",
+                value: (r) =>
+                  Object.entries((r.data.stateCounts as Record<string, number> | null) ?? {})
+                    .map(([k, v]) => `${k}=${v}`)
+                    .join("; "),
+              },
+              ...recordCsvBase((id) => subName.get(id) ?? id),
+            ]}
+          />
+        </div>
+      </FilterBar>
+      {records.error ? (
+        <ErrorState error={records.error} onRetry={() => void records.refetch()} />
+      ) : !records.isLoading && records.rows.length === 0 && view === "current" ? (
+        <RecordsEmpty
+          capability="policy"
+          connections={connections}
+          source="Azure Policy"
+          none="No policy assignments returned"
+        />
+      ) : (
+        <>
+          <DataTable
+            data={assignments}
+            columns={assignmentColumns}
+            isLoading={records.isLoading}
+            getRowId={(r) => r.id}
+            empty="No assignments in this view."
+            caption="Policy assignments"
+          />
+          <h3 className="mt-6 mb-2 text-sm font-semibold">
+            NonCompliant, Error and Conflicting records
+          </h3>
+          <FilterBar>
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="Search policy, resource, assignment…"
+            />
+            <div className="ml-auto">
+              <ExportCsvButton<ProviderRecord>
+                name="policy-states"
+                disabled={!shownStates.length}
+                load={() => shownStates}
+                columns={[
+                  { header: "Compliance state", value: (r) => r.state ?? "" },
+                  { header: "Resource id", value: (r) => r.resourceKey ?? "" },
+                  { header: "Policy definition", value: (r) => r.title ?? "" },
+                  { header: "Assignment", value: (r) => str(r.data.assignmentId) ?? "" },
+                  { header: "Evaluated", value: (r) => r.providerTime ?? "" },
+                  ...recordCsvBase((id) => subName.get(id) ?? id),
+                ]}
+              />
+            </div>
+          </FilterBar>
+          <DataTable
+            data={shownStates}
+            columns={stateColumns}
+            isLoading={records.isLoading}
+            getRowId={(r) => r.id}
+            empty="Microsoft returned no NonCompliant, Error or Conflicting records in this view."
+            caption="Policy state records"
+          />
+        </>
+      )}
+    </section>
+  );
+}

@@ -35,9 +35,10 @@ type Db = SupabaseClient<Database>;
 type Job = Tables<"sync_jobs">;
 /**
  * Version of what this worker writes (V1 product contract, CBD-28). The database refuses claims
- * from any other version, so a worker built before the V1 migration cannot write retired data.
+ * from any other version, so a worker built before the V1 migration cannot write retired data, and
+ * one built before the C2–C6 migration (contract 2) cannot claim jobs whose kinds it does not know.
  */
-export const WORKER_CONTRACT = 2;
+export const WORKER_CONTRACT = 3;
 
 export type ReaderFactory = (connection: Tables<"cloud_connections">) => Promise<AzureReader>;
 

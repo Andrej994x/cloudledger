@@ -42,6 +42,19 @@ disks) and has no permission to do so with the Reader role.
 Activity-log entries contain the caller identity (user principal or application) as reported
 by Azure; this is personal data of the client's staff and is kept for 90 days.
 
+C2–C6 Microsoft records (OD-AZ-11) are read the same way and contain personal data only where
+Microsoft returns it:
+
+- Resource Graph change history: the actor (`changedBy`, an email address or application id);
+- Azure Monitor alerts: the user who last changed the alert in Azure;
+- Azure role assignments: principal object ids and types only. CloudLedger never looks up
+  names, emails or group membership (no Microsoft Graph);
+- management lock owners: application ids only.
+
+CloudLedger does not enrich, combine or profile these values. They are shown to members who
+may see the client, exported only by an explicit CSV or report request, and removed by
+retention (below) or with the connection.
+
 ## Credentials
 
 Client secrets are encrypted with AES-256-GCM, stored in a schema that no client role can
@@ -52,14 +65,18 @@ returned. See [SECURITY.md](./SECURITY.md#3-credential-handling).
 
 Run by worker maintenance (`apply_retention()`), configurable per organization:
 
-| Data                     | Default retention     |
-| ------------------------ | --------------------- |
-| Metrics                  | 30 days               |
-| Resource changes         | 180 days              |
-| Sync job events          | 30 days               |
-| Notifications            | 90 days               |
-| Provider activity events | 90 days (fixed)       |
-| Cost records, audit log  | Kept (no setting yet) |
+| Data                                                                                                                          | Default retention                                                              |
+| ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Metrics                                                                                                                       | 30 days                                                                        |
+| Resource changes                                                                                                              | 180 days                                                                       |
+| Sync job events                                                                                                               | 30 days                                                                        |
+| Notifications                                                                                                                 | 90 days                                                                        |
+| Provider activity events                                                                                                      | 90 days (fixed)                                                                |
+| Microsoft change history and Backup jobs (C2, C5)                                                                             | The resource-change period                                                     |
+| Microsoft records no longer returned (locks, RBAC, plans, Policy, Backup items, assessments, maintenance, impacted resources) | The resource-change period after Microsoft stopped returning them              |
+| Azure Monitor alerts no longer returned                                                                                       | The resource-change period, once your workflow status is resolved or dismissed |
+| Microsoft forecast                                                                                                            | Replaced by each daily read (only the latest forecast is kept)                 |
+| Cost records, audit log                                                                                                       | Kept (no setting yet)                                                          |
 
 Deleting a connection deletes its credential, subscriptions and all data synchronized
 through it (foreign-key cascades). Deleting an organization deletes all of its data.

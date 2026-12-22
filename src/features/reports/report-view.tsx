@@ -73,6 +73,15 @@ import {
   type Resource,
 } from "@/lib/domain/types";
 import type { ReportParams } from "./report-types";
+import {
+  GOVERNANCE_COUNTS,
+  HEALTH_COUNTS,
+  RecordCounts,
+  SECURITY_COUNTS,
+  useReportAzureChanges,
+  useReportForecast,
+  useReportRecords,
+} from "./report-c2c6";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
   AdvisorSavingsCell,
@@ -358,6 +367,22 @@ const ADVISOR_CSV_COLUMNS: CsvColumn<Recommendation>[] = [
 
 // ---------------------------------------------------------------- executive
 function useExecutive(p: ReportParams): Built | null {
+  const extra = useReportForecast(p);
+  const b = useExecutiveBase(p);
+  return (
+    b && {
+      ...b,
+      body: (
+        <>
+          {b.body}
+          {extra}
+        </>
+      ),
+    }
+  );
+}
+
+function useExecutiveBase(p: ReportParams): Built | null {
   const { organization } = useWorkspace();
   const clientId = p.client;
   const days = diffDays(p.to, p.from) + 1;
@@ -681,6 +706,22 @@ function useInfrastructure(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- costs
 function useCostReport(p: ReportParams): Built | null {
+  const extra = useReportForecast(p);
+  const b = useCostReportBase(p);
+  return (
+    b && {
+      ...b,
+      body: (
+        <>
+          {b.body}
+          {extra}
+        </>
+      ),
+    }
+  );
+}
+
+function useCostReportBase(p: ReportParams): Built | null {
   const { organization } = useWorkspace();
   const clientId = p.client;
   const q = useRepoQuery(["report", "costs", p], async (r) => {
@@ -798,6 +839,30 @@ function useCostReport(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- security
 function useSecurity(p: ReportParams): Built | null {
+  const records = useReportRecords(p, ["defender_plan", "role_assignment"], false);
+  const b = useSecurityBase(p);
+  const extra = records.data ? (
+    <RecordCounts
+      title="Defender plans and access (Microsoft)"
+      note="Defender for Cloud plan settings per subscription (configuration, not protection) and Azure role assignments by principal id (not effective access)."
+      data={records.data}
+      counts={SECURITY_COUNTS}
+    />
+  ) : null;
+  return (
+    b && {
+      ...b,
+      body: (
+        <>
+          {b.body}
+          {extra}
+        </>
+      ),
+    }
+  );
+}
+
+function useSecurityBase(p: ReportParams): Built | null {
   const { organization } = useWorkspace();
   const q = useRepoQuery(["report", "security", p], async (r) => {
     const [findings, scoped, subs, connections] = await Promise.all([
@@ -895,6 +960,34 @@ function useSecurity(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- health
 function useHealth(p: ReportParams): Built | null {
+  const records = useReportRecords(
+    p,
+    ["backup_job", "patch_assessment", "maintenance_update"],
+    true,
+  );
+  const b = useHealthBase(p);
+  const extra = records.data ? (
+    <RecordCounts
+      title="Alerts, backup, updates and maintenance (Microsoft)"
+      note="Counts of records as Microsoft returned them in the latest read. A missing record does not mean protected, up to date or unaffected."
+      data={records.data}
+      counts={HEALTH_COUNTS}
+    />
+  ) : null;
+  return (
+    b && {
+      ...b,
+      body: (
+        <>
+          {b.body}
+          {extra}
+        </>
+      ),
+    }
+  );
+}
+
+function useHealthBase(p: ReportParams): Built | null {
   const { organization } = useWorkspace();
   const now = useNow();
   const q = useRepoQuery(["report", "health", p], async (r) => {
@@ -1020,6 +1113,22 @@ function useHealth(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- changes
 function useChanges(p: ReportParams): Built | null {
+  const extra = useReportAzureChanges(p);
+  const b = useChangesBase(p);
+  return (
+    b && {
+      ...b,
+      body: (
+        <>
+          {b.body}
+          {extra}
+        </>
+      ),
+    }
+  );
+}
+
+function useChangesBase(p: ReportParams): Built | null {
   const q = useRepoQuery(["report", "changes", p], async (r) => {
     const rows: Change[] = [];
     let total = 0;
@@ -1150,6 +1259,30 @@ function byImpactThenDate(a: Recommendation, b: Recommendation) {
 
 // ---------------------------------------------------------------- governance
 function useGovernanceReport(p: ReportParams): Built | null {
+  const records = useReportRecords(p, ["policy_assignment", "policy_state", "lock"], false);
+  const b = useGovernanceReportBase(p);
+  const extra = records.data ? (
+    <RecordCounts
+      title="Azure Policy and management locks (Microsoft)"
+      note="Azure Policy compliance records and management locks as Microsoft returned them; no compliance percentage is computed."
+      data={records.data}
+      counts={GOVERNANCE_COUNTS}
+    />
+  ) : null;
+  return (
+    b && {
+      ...b,
+      body: (
+        <>
+          {b.body}
+          {extra}
+        </>
+      ),
+    }
+  );
+}
+
+function useGovernanceReportBase(p: ReportParams): Built | null {
   const q = useRepoQuery(["report", "governance", p], async (r) => {
     const [res, policies, clients, budgets] = await Promise.all([
       fetchAllResources(r, resourceScope(p)),

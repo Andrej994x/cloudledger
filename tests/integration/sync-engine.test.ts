@@ -10,6 +10,7 @@ import {
   type MetricSeries,
 } from "@/lib/cloud/providers/azure/client";
 import { AzureApiError } from "@/lib/cloud/providers/azure/transport";
+import type { ForecastRow } from "@/lib/cloud/contract";
 import { demoEstate } from "@/lib/demo/estate";
 import { addDays, toISODate } from "@/lib/domain/dates";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
@@ -35,6 +36,17 @@ function estateDocs(): ArmResource[] {
 
 class FakeReader implements AzureReader {
   requestCount = 0;
+  async armList<T>(): Promise<{ rows: T[]; complete: true }> {
+    this.requestCount++;
+    return { rows: [], complete: true };
+  }
+  /** Rows returned by the forecast, or an error it throws. */
+  forecast: ForecastRow[] | AzureApiError = [];
+  async costForecast() {
+    this.requestCount++;
+    if (this.forecast instanceof Error) throw this.forecast;
+    return this.forecast;
+  }
   async armGet<T>(): Promise<T> {
     this.requestCount++;
     return { properties: {} } as T;
@@ -482,14 +494,24 @@ describe("sync engine", () => {
       })
       .eq("id", connectionId);
 
+    // A costs run reads actual cost and the Microsoft forecast (C3); both fail here. The full
+    // run above already read today's (empty) forecast, so that read is aged to a past day for
+    // the forecast to be read again (IV-04: an empty successful read counts as the day's read).
+    await db
+      .from("cloud_subscriptions")
+      .update({ forecast_read_at: "2000-01-01T00:00:00Z" })
+      .eq("connection_id", connectionId);
     reader.failCosts = new AzureApiError(429, "TooManyRequests");
+    reader.forecast = new AzureApiError(429, "TooManyRequests");
     const job = await makeJob(db, orgId, clientId, connectionId, "running", "costs");
     const outcome = await runSyncJob(job, { db, provider: new AzureProvider(reader) });
     await finishJob(db, job.id);
     reader.failCosts = null;
+    reader.forecast = [];
 
-    expect(Object.keys(outcome.capabilityResults)).toEqual(["costs"]);
+    expect(Object.keys(outcome.capabilityResults)).toEqual(["costs", "cost_forecast"]);
     expect(outcome.capabilityResults.costs!.status).toBe("failed");
+    expect(outcome.capabilityResults.cost_forecast!.status).toBe("failed");
     expect(outcome.status).toBe("failed");
     const { data: after } = await db
       .from("cloud_connections")
@@ -502,7 +524,7 @@ describe("sync engine", () => {
     // The connection names every persisted problem, not only this job's.
     expect(after!.status).toBe("degraded");
     expect(after!.status_message).toBe(
-      "1 capability unavailable: costs; 1 capability incomplete: metrics",
+      "2 capabilities unavailable: costs, cost_forecast; 1 capability incomplete: metrics",
     );
 
     // A run that reads something is partial and counts as successful.

@@ -20,6 +20,9 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useNow } from "@/lib/data/use-now";
+import { toISODate } from "@/lib/domain/dates";
+import { monthEnd, summarizeForecast } from "@/lib/domain/forecast";
 import { Switch } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -337,7 +340,50 @@ function BudgetCard({
           Period {status.period.start} – {status.period.end}
         </p>
       )}
+      {b.active && b.period === "monthly" && <BudgetForecastLine budget={b} />}
     </Card>
+  );
+}
+
+/**
+ * C3: Microsoft's forecast for the remaining days of the month in the budget's scope and
+ * currency, shown beside spend and never added to it (no projected utilization is computed).
+ */
+function BudgetForecastLine({ budget: b }: { budget: Budget }) {
+  const now = useNow();
+  const today = toISODate(now);
+  const forecast = useRepoQuery(["forecast", null], (r) => r.listCostForecast(null));
+  if (b.scopeType === "project" || b.scopeType === "environment")
+    return (
+      <p className="mt-2 text-xs text-muted-foreground">
+        Microsoft forecast: not available for a {b.scopeType} budget (Microsoft forecasts per
+        subscription).
+      </p>
+    );
+  if (!forecast.data) return null;
+  const points = forecast.data.filter(
+    (p) =>
+      (b.scopeType === "organization" || p.clientId === b.clientId) &&
+      (b.scopeType !== "subscription" || p.subscriptionId === b.subscriptionId),
+  );
+  const s = summarizeForecast(points, { from: today, to: monthEnd(today) });
+  const amount = s.totals[b.currency];
+  const others = Object.keys(s.totals).filter((c) => c !== b.currency);
+  return (
+    <p className="mt-2 text-xs text-muted-foreground" data-testid="budget-forecast">
+      {amount != null ? (
+        <>
+          Microsoft forecast for the rest of this month:{" "}
+          <span className="font-medium text-foreground tabular-nums">
+            {formatCurrency(amount, b.currency)}
+          </span>{" "}
+          (shown separately; not added to spend)
+        </>
+      ) : (
+        <>Microsoft forecast in {b.currency}: not available for this scope.</>
+      )}
+      {others.length > 0 && ` Forecast in ${others.join(", ")} is not included (no conversion).`}
+    </p>
   );
 }
 

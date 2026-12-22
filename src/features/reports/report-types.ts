@@ -33,27 +33,28 @@ export const REPORT_TYPES: Record<
   monthly_cost: {
     label: "Cost report",
     description:
-      "Daily spend and breakdowns by service, subscription, resource group and resource.",
+      "Daily spend and breakdowns by service, subscription, resource group and resource, with Microsoft's forecast for the rest of the month shown separately.",
     permission: "costs.view",
     usesPeriod: true,
   },
   security_posture: {
     label: "Microsoft security",
     description:
-      "Microsoft Secure Score per subscription and current Defender for Cloud findings open in your workflow, with Microsoft's remediation.",
+      "Microsoft Secure Score per subscription, current Defender for Cloud findings open in your workflow with Microsoft's remediation, Defender plan settings and Azure role assignment counts.",
     permission: "security.view",
     usesPeriod: false,
   },
   operational_health: {
     label: "Operational health",
     description:
-      "Resource Health and Service Health events in the period, and where CloudLedger has not collected platform metrics.",
+      "Resource Health and Service Health events in the period, Azure Monitor alerts, Backup, Update Manager and maintenance counts, and where CloudLedger has not collected platform metrics.",
     permission: "monitoring.view",
     usesPeriod: true,
   },
   infrastructure_changes: {
     label: "Infrastructure changes",
-    description: "Every detected change in the period, grouped by type.",
+    description:
+      "Every detected change in the period, grouped by type, and Azure Resource Graph change history shown separately.",
     permission: "changes.view",
     usesPeriod: true,
   },
@@ -66,7 +67,8 @@ export const REPORT_TYPES: Record<
   },
   governance: {
     label: "Governance",
-    description: "Tag coverage, ownership, classification and budget coverage against policy.",
+    description:
+      "Tag coverage, ownership, classification and budget coverage against policy, with Azure Policy compliance and management lock counts as Microsoft reports them.",
     permission: "governance.view",
     usesPeriod: false,
   },

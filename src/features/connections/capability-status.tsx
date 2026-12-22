@@ -25,6 +25,18 @@ export const CAPABILITY_LABELS: Record<Capability, string> = {
   activity: "Activity Log",
   resource_health: "Resource Health",
   service_health: "Service Health",
+  change_history: "Change history (Resource Graph)",
+  locks: "Management locks",
+  rbac: "Role assignments (Azure RBAC)",
+  cost_forecast: "Cost forecast (Cost Management)",
+  defender_plans: "Defender plans (Defender for Cloud)",
+  policy: "Azure Policy compliance",
+  monitor_alerts: "Azure Monitor alerts",
+  backup_items: "Backup items (Azure Backup)",
+  backup_jobs: "Backup jobs (Azure Backup)",
+  patch_assessment: "Patch assessment (Update Manager)",
+  impacted_resources: "Service Health impacted resources",
+  maintenance: "Maintenance updates (Maintenance)",
 };
 
 /** Short names of synchronization job kinds. */
@@ -36,6 +48,9 @@ export const SYNC_KIND_LABEL: Record<SyncKind, string> = {
   metrics: "metrics sync",
   activity: "Activity Log sync",
   validate: "connection check",
+  changes: "change history sync",
+  governance: "governance sync",
+  monitoring: "monitoring sync",
 };
 
 /** What a capability's run count counts (CB-15: Activity Log rows are events, not operations). */
@@ -49,6 +64,18 @@ export const CAPABILITY_COUNT_UNIT: Record<Capability, string> = {
   activity: "Activity Log events (individual events, not grouped operations)",
   resource_health: "health signals",
   service_health: "Service Health events",
+  change_history: "Microsoft change records",
+  locks: "locks",
+  rbac: "role assignments and referenced role definitions",
+  cost_forecast: "forecast rows",
+  defender_plans: "Defender plan settings",
+  policy: "policy assignment summaries and non-compliant, error or conflicting state records",
+  monitor_alerts: "fired alerts",
+  backup_items: "backup items",
+  backup_jobs: "backup jobs",
+  patch_assessment: "patch assessment results",
+  impacted_resources: "impacted resource records",
+  maintenance: "maintenance update records",
 };
 
 export const CAPABILITY_STATE: Record<CapabilityState, [string, LucideIcon, string]> = {

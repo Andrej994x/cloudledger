@@ -29,6 +29,10 @@ import { useHref, useRepository } from "@/lib/data/workspace-context";
 import { RANGE_PRESET_LABELS, rangeFromPreset, type RangePreset } from "@/lib/domain/dates";
 import { formatDate } from "@/lib/domain/format";
 import type { Change, ChangeType } from "@/lib/domain/types";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useQueryParam } from "@/lib/data/use-query-param";
+import { ActivityLogView } from "./activity-log";
+import { AzureChangeHistory } from "./azure-change-history";
 import { CHANGE_SOURCE_LABELS, CHANGE_TYPE_LABELS, ChangeDiff } from "./change-diff";
 
 const PAGE_SIZE = 50;
@@ -39,7 +43,39 @@ const TYPE_VARIANT: Partial<Record<ChangeType, "success" | "danger" | "warning" 
   finding_resolved: "success",
 };
 
+const CHANGE_TABS = ["detected", "azure", "activity"] as const;
+
 export function ChangesPage() {
+  const { clientId } = useScope();
+  const [tabParam, setTab] = useQueryParam("tab");
+  const tab = (CHANGE_TABS as readonly string[]).includes(tabParam ?? "") ? tabParam! : "detected";
+  return (
+    <>
+      <PageHeader
+        title="Changes"
+        description="Three separate records of change: what CloudLedger detected between synchronizations, what Azure Resource Graph recorded, and the Azure Activity Log. They are shown side by side, never merged; a shared correlation id relates records but does not show cause."
+      />
+      <Tabs value={tab} onValueChange={(v) => setTab(v === "detected" ? null : v)}>
+        <TabsList>
+          <TabsTrigger value="detected">Detected by CloudLedger</TabsTrigger>
+          <TabsTrigger value="azure">Azure change history</TabsTrigger>
+          <TabsTrigger value="activity">Activity Log</TabsTrigger>
+        </TabsList>
+        <TabsContent value="detected">
+          <DetectedChanges />
+        </TabsContent>
+        <TabsContent value="azure">
+          <AzureChangeHistory clientId={clientId} />
+        </TabsContent>
+        <TabsContent value="activity">
+          <ActivityLogView clientId={clientId} />
+        </TabsContent>
+      </Tabs>
+    </>
+  );
+}
+
+function DetectedChanges() {
   // Filtered in the database, so the scope's resources are not loaded here.
   const { clientId, subscriptionId, projectId, environmentId } = useScope();
   const href = useHref();
@@ -129,10 +165,11 @@ export function ChangesPage() {
 
   return (
     <>
-      <PageHeader
-        title="Change history"
-        description="What changed in your estate: resources created or deleted, configuration, tags and status. Detected by comparing the inventory snapshots of successive synchronizations; a change made and reverted between two synchronizations is not seen."
-      />
+      <p className="mb-3 text-xs text-muted-foreground">
+        What changed in your estate: resources created or deleted, configuration, tags and status.
+        Detected by comparing the inventory snapshots of successive synchronizations; a change made
+        and reverted between two synchronizations is not seen.
+      </p>
       <ScopeNotice
         filter={{
           refined: isRefined({ subscriptionId, projectId, environmentId }),

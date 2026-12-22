@@ -140,6 +140,10 @@ class TestOnlyProvider implements CloudProvider {
   readRecommendations = () => this.unsupported("readRecommendations");
   readSecureScores = () => this.unsupported("readSecureScores");
   readMetrics = () => this.unsupported("readMetrics");
+  recordReadScope = () => "batch" as const;
+  readProviderRecords = () => this.unsupported("readProviderRecords");
+  readMonitorAlerts = () => this.unsupported("readMonitorAlerts");
+  readCostForecast = () => this.unsupported("readCostForecast");
 }
 
 describe("G-04: provider-neutral synchronization", () => {

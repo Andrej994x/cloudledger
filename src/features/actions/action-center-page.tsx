@@ -10,6 +10,7 @@ import {
   PiggyBank,
   RefreshCw,
   ShieldAlert,
+  Siren,
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
@@ -30,6 +31,7 @@ import { useActionItems } from "@/features/shared/insights";
 const KIND: Record<ActionKind, { label: string; icon: LucideIcon }> = {
   finding: { label: "Security finding", icon: ShieldAlert },
   recommendation: { label: "Recommendation", icon: Lightbulb },
+  alert: { label: "Azure Monitor alert", icon: Siren },
   budget: { label: "Budget", icon: PiggyBank },
   sync: { label: "Synchronization", icon: RefreshCw },
   connection: { label: "Connection", icon: Cable },

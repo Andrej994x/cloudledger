@@ -11,7 +11,7 @@ describe("notification categories (F-04)", () => {
   const produced = new Set(
     [
       ...engine.matchAll(
-        /notify\([^)]*?"(budget_threshold|security_finding|resource_health|sync_failed|credential_expiring|infrastructure_change|recommendation|cost_anomaly)"/gs,
+        /notify\([^)]*?"(budget_threshold|security_finding|resource_health|sync_failed|credential_expiring|infrastructure_change|recommendation|cost_anomaly|monitor_alert)"/gs,
       ),
     ].map((m) => m[1]),
   );

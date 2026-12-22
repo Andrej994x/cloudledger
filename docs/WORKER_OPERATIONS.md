@@ -264,6 +264,34 @@ The database functions apply the same rules (missing, unknown and synthetic scop
 
   The documented invocations (`--once`, `--max-seconds N`, and the image entrypoint without arguments) are unaffected. A supervisor that tells exit code 1 from 2 for invalid configuration sees 2 now.
 
+### One controlled Full Sync (`pnpm sync:controlled`)
+
+For an owner-authorized acceptance run of exactly one job (`docs/progress/C2_C6_REAL_AZURE_PLAN.md`):
+
+```powershell
+corepack pnpm sync:controlled --connection <connection id> --job <authorized job id> --preflight
+corepack pnpm sync:controlled --connection <connection id> --job <authorized job id>
+```
+
+- **What it accepts:** the same local-environment and sole-connection rules as scoped mode.
+  The job must be the connection's queued, untouched (`attempts = 0`) manual Full Sync and
+  first in that connection's queue. Otherwise it refuses with exit code 2 and claims nothing.
+  `SUPABASE_DB_URL` must be local.
+- **What it does:** it claims and runs only that job with the single-attempt reader. There is
+  no polling, maintenance, scheduled sync, retention, email delivery or follow-up scheduling.
+- **Queue check:** before and after the run it fingerprints every other queued or running job
+  (SHA-256 of kind, trigger, status, priority, `run_after`, attempts, claim generation, lock and
+  follow-up fields) and reports whether they changed. Exit code 3 means the job ran but the
+  rest of the queue changed.
+- **Follow-ups:** a follow-up the job asks for is recorded on the job
+  (`follow_up_state = 'pending'`) and printed, but it is not queued. A later regular Worker's
+  maintenance would queue it, so none runs against that database until the owner has decided.
+- **Exit codes:**
+  - `0`: done, or preflight passed, and the queue is unchanged;
+  - `2`: refused, or stopped by an error;
+  - `3`: the queue changed;
+  - `1`: the result was not recorded.
+
 ## Verification status
 
 What is covered:

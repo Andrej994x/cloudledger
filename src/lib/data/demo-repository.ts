@@ -1,5 +1,8 @@
 import { summarizeCosts, type CostContext } from "@/lib/domain/cost-aggregate";
 import type {
+  MonitorAlert,
+  ProviderRecord,
+  ProviderRecordView,
   AppNotification,
   AuditEntry,
   Budget,
@@ -19,6 +22,10 @@ import {
   DemoActionUnavailableError,
   UNASSIGNED,
   sanitizeSearch,
+  type ActivityQuery,
+  type AlertQuery,
+  type AlertUpdate,
+  type ProviderRecordQuery,
   type AuditQuery,
   type BudgetInput,
   type ChangeQuery,
@@ -63,6 +70,9 @@ export interface DemoOverlay {
   audit: AuditEntry[];
   /** Saved views created in this browser (F-17). */
   savedViews: SavedView[];
+  /** Workflow of Azure Monitor alerts (C5); Microsoft's fields are never changed. */
+  alerts?: Record<string, Partial<Pick<MonitorAlert, "status" | "assignedTo" | "statusChangedAt">>>;
+  alertHistory?: Record<string, HistoryEntry[]>;
 }
 
 export const emptyOverlay = (): DemoOverlay => ({
@@ -78,6 +88,8 @@ export const emptyOverlay = (): DemoOverlay => ({
   reports: [],
   audit: [],
   savedViews: [],
+  alerts: {},
+  alertHistory: {},
 });
 
 export interface OverlayStore {
@@ -132,6 +144,13 @@ function paginate<T>(rows: T[], page = 1, pageSize = 50): Page<T> {
 }
 
 const norm = (s: string | null | undefined) => (s ?? "").toLowerCase();
+
+function inRecordView(notReturnedSince: string | null, view: ProviderRecordView = "current") {
+  return view === "all" || (view === "current") === (notReturnedSince === null);
+}
+
+const byTimeDesc = (a: string | null, b: string | null) =>
+  a === b ? 0 : a === null ? 1 : b === null ? -1 : b.localeCompare(a);
 
 /** Whether a resource lies in a subscription / project / environment scope (G-01). */
 function inScope(
@@ -263,8 +282,12 @@ export class DemoRepository implements EstateRepository {
     const inSet = (values: readonly string[] | undefined, v: string | null) =>
       !values?.length || values.includes(v ?? UNASSIGNED);
     const ids = q.ids ? new Set(q.ids.slice(0, 500)) : null;
+    const keys = q.externalKeys
+      ? new Set(q.externalKeys.slice(0, 100).map((k) => k.toLowerCase()))
+      : null;
     let rows = this.allResources().filter((r) => {
       if (ids && !ids.has(r.id)) return false;
+      if (keys && !keys.has(r.externalId.toLowerCase())) return false;
       if (!q.includeDeleted && r.deletedAt) return false;
       if (q.clientId && r.clientId !== q.clientId) return false;
       if (q.subscriptionId && r.subscriptionId !== q.subscriptionId) return false;
@@ -599,6 +622,130 @@ export class DemoRepository implements EstateRepository {
       )
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
       .slice(0, q.limit ?? 200);
+  }
+
+  // ------------------------------------------------------------------ C2–C6 records
+  async listProviderRecords(q: ProviderRecordQuery): Promise<ProviderRecord[]> {
+    const key = q.resourceKey?.toLowerCase() ?? null;
+    return this.data.providerRecords
+      .filter(
+        (r) =>
+          q.sources.includes(r.source) &&
+          (!q.clientId || r.clientId === q.clientId) &&
+          (!q.subscriptionId || r.subscriptionId === q.subscriptionId) &&
+          (!key || r.resourceKey === key) &&
+          inRecordView(r.notReturnedSince, q.view) &&
+          (!q.from || (r.providerTime !== null && r.providerTime.slice(0, 10) >= q.from)) &&
+          (!q.to || (r.providerTime !== null && r.providerTime.slice(0, 10) <= q.to)),
+      )
+      .sort((a, b) => byTimeDesc(a.providerTime, b.providerTime) || a.id.localeCompare(b.id));
+  }
+
+  async listCostForecast(clientId: string | null) {
+    return this.data.forecast.filter((f) => !clientId || f.clientId === clientId);
+  }
+
+  private alert(a: MonitorAlert): MonitorAlert {
+    const o = this.overlay.alerts?.[a.id];
+    return o ? { ...a, ...o } : a;
+  }
+
+  async listMonitorAlerts(q: AlertQuery) {
+    const key = q.resourceKey?.toLowerCase() ?? null;
+    return this.data.monitorAlerts
+      .map((a) => this.alert(a))
+      .filter(
+        (a) =>
+          (!q.clientId || a.clientId === q.clientId) &&
+          (!key || a.targetResourceKey === key) &&
+          (!q.statuses?.length || q.statuses.includes(a.status)) &&
+          inRecordView(a.notReturnedSince, q.view),
+      )
+      .sort((a, b) => byTimeDesc(a.startedAt, b.startedAt) || a.id.localeCompare(b.id));
+  }
+
+  async getMonitorAlertHistory(alertId: string) {
+    return [
+      ...(this.data.alertHistory[alertId] ?? []),
+      ...(this.overlay.alertHistory?.[alertId] ?? []),
+    ].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async updateMonitorAlert(alertId: string, update: AlertUpdate) {
+    const current = this.data.monitorAlerts.find((a) => a.id === alertId);
+    if (!current) throw new Error("Alert not found");
+    const before = this.alert(current);
+    const now = this.now();
+    this.persist((o) => {
+      o.alerts ??= {};
+      o.alertHistory ??= {};
+      const patch = { ...(o.alerts[alertId] ?? {}) };
+      const history = o.alertHistory[alertId] ?? [];
+      if (update.status && update.status !== before.status) {
+        patch.status = update.status;
+        patch.statusChangedAt = now;
+        history.push({
+          id: crypto.randomUUID(),
+          eventType: "status_changed",
+          fromStatus: before.status,
+          toStatus: update.status,
+          note: update.note ?? null,
+          actorLabel: this.actor(),
+          createdAt: now,
+        });
+        o.audit.unshift(
+          this.audit("monitor_alert.status_changed", "monitor_alert", alertId, current.clientId, {
+            from: before.status,
+            to: update.status,
+          }),
+        );
+      } else if (update.note) {
+        history.push({
+          id: crypto.randomUUID(),
+          eventType: "note",
+          fromStatus: null,
+          toStatus: null,
+          note: update.note,
+          actorLabel: this.actor(),
+          createdAt: now,
+        });
+      }
+      if (update.assignedTo !== undefined) {
+        patch.assignedTo = update.assignedTo;
+        const who =
+          this.data.members.find((m) => m.userId === update.assignedTo)?.fullName ?? "nobody";
+        history.push({
+          id: crypto.randomUUID(),
+          eventType: "assigned",
+          fromStatus: null,
+          toStatus: null,
+          note: `Assigned to ${who}`,
+          actorLabel: this.actor(),
+          createdAt: now,
+        });
+      }
+      o.alerts[alertId] = patch;
+      o.alertHistory[alertId] = history;
+    });
+  }
+
+  async listActivityLog(q: ActivityQuery) {
+    const search = norm(sanitizeSearch(q.search));
+    const rows = this.data.activityLog
+      .filter(
+        (e) =>
+          (!q.clientId || e.clientId === q.clientId) &&
+          (!q.resourceId || e.resourceId === q.resourceId) &&
+          (!q.subscriptionId || e.subscriptionId === q.subscriptionId) &&
+          (!q.from || e.eventTime.slice(0, 10) >= q.from) &&
+          (!q.to || e.eventTime.slice(0, 10) <= q.to) &&
+          (!search ||
+            norm(
+              `${e.operationName} ${e.caller ?? ""} ${e.resourceExternalId ?? ""} ${e.correlationId ?? ""}`,
+            ).includes(search)),
+      )
+      .sort((a, b) => b.eventTime.localeCompare(a.eventTime) || a.id.localeCompare(b.id));
+    return paginate(rows, q.page, q.pageSize);
   }
 
   // ------------------------------------------------------------------ changes

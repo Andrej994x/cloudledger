@@ -22,6 +22,9 @@
 // only the network-isolated fixture uses it (scripts/isolated-fixture.mjs), because Auth there
 // cannot reach Cloudflare. MFA and application permissions stay on.
 //
+// `upgrade <version> <command...>` recreates the database at an older migration, runs <command>
+// to seed (UPGRADE_PHASE=seed), applies the newer migrations and runs it again to verify.
+//
 // Safety (scripts/lib/disposable-stack.mjs): the folder must be empty when the stack is created
 // and then carries an ownership marker; it can never be the repository, a folder containing it
 // or another folder inside it, and it may contain no links. Every path written or removed is
@@ -208,7 +211,10 @@ function writeEnv() {
     : randomBytes(24).toString("hex");
   const env = [
     ...lines,
-    "NEXT_PUBLIC_APP_URL=http://localhost:3000",
+    // The application's own URL is where Playwright serves it (E2E_PORT, default 3100, as in
+    // CI): auth and invitation links then lead back to the test build, never to a developer
+    // server on port 3000 (IV-05).
+    `NEXT_PUBLIC_APP_URL=http://localhost:${Number(process.env.E2E_PORT ?? 3100)}`,
     // Cloudflare Turnstile's published always-pass test site key (not a credential).
     `NEXT_PUBLIC_TURNSTILE_SITE_KEY=${CAPTCHA_OFF ? "" : "1x00000000000000000000AA"}`,
     `CREDENTIAL_ENCRYPTION_KEYS=${key}`,
@@ -275,10 +281,33 @@ switch (command) {
     supabase(["db", "reset", "--local"]);
     await label(writeEnv());
     break;
+  case "upgrade": {
+    // Upgrade test (C2–C6 §4): the disposable database is recreated with the migrations up to
+    // <version> only, labelled, filled by <command> with UPGRADE_PHASE=seed, upgraded with the
+    // remaining migrations, then checked by the same <command> with UPGRADE_PHASE=verify.
+    const [version, ...cmd] = rest;
+    if (!/^\d{14}$/.test(version ?? "") || cmd.length === 0)
+      fail("usage: node scripts/test-stack.mjs upgrade <migration version> <command...>");
+    owned();
+    writeEnv();
+    syncProject();
+    supabase(["db", "reset", "--local", "--version", version]);
+    await label(writeEnv());
+    const phase = (name) =>
+      run(cmd[0], cmd.slice(1), {
+        env: { ...process.env, ...readEnv(), UPGRADE_PHASE: name },
+        allowFailure: true,
+      }).status;
+    if (phase("seed") !== 0) fail("the seed phase failed");
+    supabase(["migration", "up", "--local"]);
+    process.exit(phase("verify") ?? 1);
+  }
   case "down":
     owned();
     supabase(["stop"]);
     break;
   default:
-    fail("usage: node scripts/test-stack.mjs up | run <command...> | reset | down");
+    fail(
+      "usage: node scripts/test-stack.mjs up | run <command...> | upgrade <version> <command...> | reset | down",
+    );
 }

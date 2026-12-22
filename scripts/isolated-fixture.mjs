@@ -160,10 +160,14 @@ switch (command) {
     docker(["run", "-d", "--name", RUNNER, "--network", "bridge", image, "sleep", "infinity"]);
     inRunner("find /work -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +");
     docker(["cp", "-", `${RUNNER}:/work`], { input: sourceTar() });
-    // The application is built before isolation (fonts), with public settings only.
-    const pub = Object.fromEntries(
-      Object.entries(stackEnv()).filter(([k]) => k.startsWith("NEXT_PUBLIC_")),
-    );
+    // The application is built before isolation, with public settings only and with the local
+    // font stylesheets, so the build does not depend on reaching Google Fonts.
+    const pub = {
+      ...Object.fromEntries(
+        Object.entries(stackEnv()).filter(([k]) => k.startsWith("NEXT_PUBLIC_")),
+      ),
+      NEXT_FONT_GOOGLE_MOCKED_RESPONSES: "/work/tests/isolated/fonts/google-fonts.cjs",
+    };
     // Exits with the build's own status after printing the end of its log (CX-B3-03).
     exitOnBuildFailure(inRunner(buildScript({ workdir: "/work", env: pub })));
     // Isolate: the stack's six services and the runner leave every other network.

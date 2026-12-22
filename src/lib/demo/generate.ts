@@ -13,6 +13,10 @@ import {
   type AdvisorProviderStatus,
 } from "@/lib/domain/advisor";
 import type {
+  ActivityLogEntry,
+  ForecastPoint,
+  MonitorAlert,
+  ProviderRecord,
   AppNotification,
   AuditEntry,
   Budget,
@@ -51,6 +55,7 @@ import { NOTIFICATION_CATEGORIES } from "@/lib/domain/types";
 import type { DemoResourceSpec } from "./builder";
 import { demoEstate } from "./estate";
 import { hash32, Rng, stableUuid } from "./prng";
+import { generateExpansion } from "./expansion";
 
 /**
  * Deterministic synthetic dataset for the public demo and authenticated demo workspaces.
@@ -105,6 +110,12 @@ export interface DemoDataset {
   notificationPreferences: NotificationPreference[];
   auditLogs: AuditEntry[];
   reports: ReportLogEntry[];
+  /** C2–C6 synthetic Microsoft records (see ./expansion). */
+  providerRecords: ProviderRecord[];
+  forecast: ForecastPoint[];
+  monitorAlerts: MonitorAlert[];
+  alertHistory: Record<string, HistoryEntry[]>;
+  activityLog: ActivityLogEntry[];
 }
 
 const round = (n: number, d = 2) => Math.round(n * 10 ** d) / 10 ** d;
@@ -243,6 +254,18 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
           "activity",
           "resource_health",
           "service_health",
+          "change_history",
+          "locks",
+          "rbac",
+          "cost_forecast",
+          "defender_plans",
+          "policy",
+          "monitor_alerts",
+          "backup_items",
+          "backup_jobs",
+          "patch_assessment",
+          "impacted_resources",
+          "maintenance",
         ] as Capability[]
       ).map((cap) => [
         cap,
@@ -1475,6 +1498,15 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       impactedRegion: e.impactedRegion,
       startedAt: e.startedAt,
       resolvedAt: e.resolvedAt,
+      ...(e.source === "service_health"
+        ? {
+            externalId: `/providers/microsoft.resourcehealth/events/demo-${key}`,
+            eventType: e.healthState === "available" ? "PlannedMaintenance" : "ServiceIssue",
+            providerStatus: e.resolvedAt ? "Resolved" : "Active",
+            impactEndAt: e.resolvedAt,
+            providerUpdatedAt: e.resolvedAt ?? e.startedAt,
+          }
+        : {}),
     };
   };
   const healthEvents: HealthEvent[] = [
@@ -1829,6 +1861,18 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
         "activity",
         "resource_health",
         "service_health",
+        "change_history",
+        "locks",
+        "rbac",
+        "cost_forecast",
+        "defender_plans",
+        "policy",
+        "monitor_alerts",
+        "backup_items",
+        "backup_jobs",
+        "patch_assessment",
+        "impacted_resources",
+        "maintenance",
       ];
       const results = Object.fromEntries(
         allCaps.map((cap) => {
@@ -2299,6 +2343,56 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
     },
   ];
 
+  // ---------------------------------------------------------------- C2–C6 records
+  const dailyCostBySubscription = new Map<string, number>();
+  const recentFrom = addDays(today, -7);
+  for (const c of costs)
+    if (c.usageDate >= recentFrom)
+      dailyCostBySubscription.set(
+        c.subscriptionId,
+        (dailyCostBySubscription.get(c.subscriptionId) ?? 0) + c.cost / 7,
+      );
+  const expansion = generateExpansion({
+    now,
+    today,
+    clients,
+    connections,
+    subscriptions,
+    resources,
+    currencyByClient,
+    dailyCostBySubscription,
+  });
+  // Service Health impacted resources: synthetic records linking the dataset's service events
+  // to resources of the same region and subscription (Microsoft's list, never inferred).
+  for (const ev of healthEvents.filter((h) => h.source === "service_health" && h.subscriptionId)) {
+    const sub = subscriptions.find((x) => x.id === ev.subscriptionId)!;
+    for (const r of resources
+      .filter((x) => x.subscriptionId === sub.id && x.region === ev.impactedRegion && !x.deletedAt)
+      .slice(0, 2))
+      expansion.providerRecords.push({
+        id: stableUuid(`record:impacted:${ev.id}:${r.id}`),
+        clientId: sub.clientId,
+        subscriptionId: sub.id,
+        source: "impacted_resource",
+        externalId: `${ev.externalId}/impactedResources/${stableUuid(`ir:${r.id}`)}`,
+        resourceKey: r.externalId.toLowerCase(),
+        title: r.name,
+        state: null,
+        providerTime: null,
+        data: {
+          trackingId: ev.externalId?.split("/").pop() ?? null,
+          eventId: ev.externalId ?? null,
+          targetResourceType: r.providerType,
+          targetRegion: r.region,
+          status: null,
+          info: [],
+        },
+        firstObservedAt: ev.startedAt,
+        observedAt: ev.startedAt,
+        notReturnedSince: null,
+      });
+  }
+
   return {
     version: DEMO_DATASET_VERSION,
     generatedAt: now.toISOString(),
@@ -2332,5 +2426,6 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
     notificationPreferences,
     auditLogs,
     reports,
+    ...expansion,
   };
 }

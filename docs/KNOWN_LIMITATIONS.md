@@ -5,9 +5,10 @@ do yet, so nothing is mistaken for a feature.
 
 ## Cloud integration
 
-- **Azure has not been validated against a live tenant.** The provider, wizard and sync engine
-  are tested with recorded ARM fixtures, a fake reader and the real local database. The live
-  test plan is in [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan).
+- **Azure is only partly validated live.** Controlled read-only Full Syncs ran against one real
+  subscription with a service principal. The Azure Portal comparison is pending, and actual costs,
+  forecast and several record types were never returned by Microsoft. What is and is not verified:
+  [C1_C6_CLOSURE.md](./progress/C1_C6_CLOSURE.md#4-outstanding-live-verification).
 - **Azure only.** AWS, Google Cloud, DigitalOcean and Hetzner are planned; the data model
   accepts them but no provider code exists. See
   [CLOUD_PROVIDER_EXTENSION_GUIDE.md](./CLOUD_PROVIDER_EXTENSION_GUIDE.md).
@@ -21,6 +22,17 @@ do yet, so nothing is mistaken for a feature.
   new provider contract that is not implemented.
 - Service principals authenticate with client secrets only (no certificates, no workload
   identity federation).
+- **Azure Policy definitions are shown by id.** The Policy page shows the definition name that
+  Azure Policy state records carry, which for built-in policies is a GUID. Microsoft's display
+  names come from a separate source (policy definitions) that CloudLedger does not read, so none
+  is shown and none is invented. Deferred for a later review.
+- **Service Health "Ended" is not Microsoft's status (O-1).** Event history calls maintenance and
+  advisories "Ended" once their impact window has passed, although Microsoft may still return
+  "Active". The Maintenance tab shows Microsoft's status. The rule is unchanged; telling the two
+  apart clearly is a UI/UX-phase item.
+- **Alerts resolved in Azure stay open in the workflow (O-2).** The Action Center lists an alert
+  until the customer closes it, whatever Microsoft's monitor condition is. The rule is unchanged;
+  separating provider status from workflow status in the list is a UI/UX-phase item.
 - Inventory reads at most 50,000 resources per connection per sync; if Azure returns more,
   the sync records truncation and does **not** infer deletions.
 - Metrics are collected for at most 200 resources per sync (the 14 complete UTC days before
@@ -118,14 +130,56 @@ do yet, so nothing is mistaken for a feature.
 
 - **Change history and the Activity Log (CBD-31, OD-30-2).** Change history is detected by
   comparing the inventory snapshots of successive synchronizations; a change made and reverted
-  between two synchronizations is not seen. Azure Activity Log events are collected but not yet
-  presented; they are planned for C2 beside Resource Graph change history, kept distinct from
-  snapshot differences, after caller-identity privacy, retention and access control are
-  documented. The public demo's synthetic changes still include Activity Log examples.
+  between two synchronizations is not seen. Since C2 the Changes page also shows Azure
+  Resource Graph change history (14 days at Microsoft) and the Azure Activity Log (90 days) in
+  separate tabs; the three are never merged, and a shared correlation id is not shown as cause.
 - **Microsoft subscription state (CBD-31, OD-30-4).** The state Azure Resource Manager returned
   at the last subscription read (for example Warned, PastDue, Disabled or an unknown value) is
   shown unchanged per subscription on Connections, Inventory and the Dashboard. It is context
   only: it is never inferred from failed reads and never presented as their cause.
+
+### C2–C6 Microsoft records (partly verified live)
+
+- **Live coverage is limited to one subscription.** Locks, backup, patch assessment and maintenance
+  updates were read but returned no records, so their response shapes and Reader sufficiency stay
+  open; the forecast was refused (`SubscriptionCostDisabled`). `correlationId` matching between
+  change history and the Activity Log, and child-scope lock coverage, also stay open.
+- **A report leaves out a Microsoft section it cannot load (O-3).** If CloudLedger fails to load the
+  data of such a section, or it is still loading, the report shows and prints no message in its
+  place. Recorded in the [UI/UX backlog](./progress/UI_UX_BACKLOG.md).
+- **Forecast.** Read once per subscription and UTC day (Microsoft asks for at most one call a
+  day), so a manual sync later the same day keeps the morning's forecast. When Cost Management
+  asks to wait during a run, the forecast is not attempted in that run. A forecast exists per
+  subscription only: none is shown for a project or environment scope or budget.
+- **Shared quotas.** Waits follow the quota scopes Microsoft documents: a Resource Graph wait
+  is shared by the connections of the same tenant and app registration (per principal); a
+  Cost Management wait by every connection of the same tenant (per-tenant QPU quota),
+  whatever its app registration. A principal shared by connections of different
+  organizations shares its waits too (the message says only that another connection of the
+  same identity or tenant was asked to wait). ARM request limits (locks, RBAC, Defender plans)
+  are not coordinated between connections: each connection honours its own 429 answers. After
+  a Resource Graph 429, the connection's other Resource Graph sources wait too (in the run and
+  until the wait ends); Cost Management likewise within the run.
+  Waits are reactive (after Microsoft answered 429); CloudLedger does not budget quota ahead.
+- **Scale.** Each Resource Graph source is one paged query per connection per Full Sync; each
+  ARM list (locks, RBAC, Defender plans) and the forecast are one call per subscription.
+  Measured only in the isolated fixture (10 organizations, 20 connections, 50 subscriptions,
+  6 Workers, synthetic latency; `docs/ISOLATED_TESTING.md`, SC-1); live latency, throttling and
+  memory at real scale are not measured. No fairness between organizations is claimed beyond
+  the queue order (priority, then time).
+- **Coverage boundaries.** Defender plans are read at subscription level only (no per-resource
+  plan reads). RBAC lists assignments at and above each subscription by principal id and type;
+  it is not effective access. Policy lists NonCompliant, Error and Conflicting state records
+  and per-assignment counts; no percentage. Backup jobs cover 14 days, patch assessments the
+  latest summary, alerts 30 days. Planned-maintenance scheduled events (preview) are not read.
+- **Notifications.** The approved producer is the Azure Monitor alert notification (Sev0 and
+  Sev1, OD-AZ-07). Customer-defined notification rules on other Microsoft facts (for example a
+  failed Backup job or a Policy state) are not implemented: no owner decision defined them.
+- **Dashboard.** Shows the forecast, fired alerts (with Microsoft's severities), failed Backup
+  jobs and NonCompliant Policy records; active Service Health incidents with impacted-resource
+  counts and upcoming maintenance are on the Monitoring page, not as separate dashboard tiles.
+- **Typed inventory views** filter stored inventory rows by Microsoft resource type; they add
+  no new properties.
 
 ## FinOps
 

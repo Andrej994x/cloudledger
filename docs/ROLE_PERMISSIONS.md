@@ -42,6 +42,7 @@ Generated from `ROLE_PERMISSIONS` (do not edit by hand; regenerate when the matr
 | `security.view`          |   ✓   |       ✓       |       ✓        |    —    |        ✓         |   ✓    |
 | `security.manage`        |   ✓   |       ✓       |       ✓        |    —    |        ✓         |   —    |
 | `monitoring.view`        |   ✓   |       ✓       |       ✓        |    —    |        ✓         |   ✓    |
+| `monitoring.manage`      |   ✓   |       ✓       |       ✓        |    —    |        ✓         |   —    |
 | `changes.view`           |   ✓   |       ✓       |       ✓        |    —    |        ✓         |   ✓    |
 | `recommendations.view`   |   ✓   |       ✓       |       ✓        |    ✓    |        ✓         |   ✓    |
 | `recommendations.manage` |   ✓   |       ✓       |       ✓        |    —    |        —         |   —    |

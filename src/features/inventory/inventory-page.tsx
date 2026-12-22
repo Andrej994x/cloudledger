@@ -37,6 +37,7 @@ import {
   type InventoryView,
 } from "./inventory-view";
 import { SavedViewsMenu } from "./saved-views-menu";
+import { TypedViews } from "./typed-views";
 import { useScope } from "@/lib/data/scope-context";
 import { useHref, useRepository, useWorkspace } from "@/lib/data/workspace-context";
 import { relativeTime } from "@/lib/domain/format";
@@ -346,6 +347,10 @@ export function InventoryPage() {
           compact
         />
       </p>
+      <TypedViews
+        providerTypes={filters.providerTypes}
+        onChange={(providerTypes) => update({ providerTypes })}
+      />
       <FilterBar>
         <SearchInput
           value={filters.search}

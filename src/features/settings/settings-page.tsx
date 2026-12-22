@@ -285,7 +285,11 @@ function DataCard() {
             {field("syncIntervalHours", "Sync every (hours)", "1–168")}
             {field("staleAfterHours", "Mark data stale after (hours)", "Longer than the interval")}
             {field("metricsDays", "Keep metrics (days)", "7–400")}
-            {field("changesDays", "Keep change history (days)", "30–730")}
+            {field(
+              "changesDays",
+              "Keep change history (days)",
+              "30–730. Also Azure change history, Backup jobs, Microsoft records no longer returned and closed alerts no longer returned",
+            )}
             {field("syncEventsDays", "Keep sync logs (days)", "7–365")}
             {field("notificationsDays", "Keep notifications (days)", "7–365")}
           </fieldset>

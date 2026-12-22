@@ -19,7 +19,7 @@ values ('00000000-0000-4000-8000-00000000f004', '00000000-0000-4000-8000-0000000
 
 -- 1. Claiming increments the generation.
 select is(
-  (select claim_generation from public.claim_sync_job('fence-worker-a', 2)
+  (select claim_generation from public.claim_sync_job('fence-worker-a', 3)
     where id = '00000000-0000-4000-8000-00000000f004'),
   1::bigint,
   'claim_sync_job starts generation 1');
@@ -64,7 +64,7 @@ select throws_ok(
   'PT409', null, 'recovered (queued) job rejects the old lease');
 select pg_temp.no_lease();
 select is(
-  (select claim_generation from public.claim_sync_job('fence-worker-a', 2)
+  (select claim_generation from public.claim_sync_job('fence-worker-a', 3)
     where id = '00000000-0000-4000-8000-00000000f004'),
   2::bigint,
   're-claim by the same worker id gets generation 2');
@@ -105,7 +105,7 @@ select throws_ok(
 -- 7. Every table the sync engine writes is fenced.
 select is(
   (select count(*)::int from pg_trigger where tgname = 'enforce_sync_lease' and not tgisinternal),
-  17,
-  'all 17 sync-written tables carry the lease trigger');
+  21,
+  'all 21 sync-written tables carry the lease trigger');
 
 rollback;

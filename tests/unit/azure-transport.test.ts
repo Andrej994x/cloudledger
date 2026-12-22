@@ -39,6 +39,11 @@ describe("read-only enforcement", () => {
     ["GET", `/subscriptions/${SUB}/resources`],
     ["POST", "/providers/Microsoft.ResourceGraph/resources"],
     ["POST", `/subscriptions/${SUB}/providers/Microsoft.CostManagement/query`],
+    // OD-AZ-14: exactly the subscription-scope forecast.
+    ["POST", `/subscriptions/${SUB}/providers/Microsoft.CostManagement/forecast`],
+    ["GET", `/subscriptions/${SUB}/providers/Microsoft.Authorization/locks`],
+    ["GET", `/subscriptions/${SUB}/providers/Microsoft.Authorization/roleAssignments`],
+    ["GET", `/subscriptions/${SUB}/providers/Microsoft.Security/pricings`],
   ])("allows %s %s", (method, path) => {
     expect(() => assertReadOnly(method, ArmTransport.url(path))).not.toThrow();
   });
@@ -55,6 +60,34 @@ describe("read-only enforcement", () => {
       `/subscriptions/${SUB}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm/start`,
     ],
     ["POST", `/subscriptions/${SUB}/resourceGroups/rg/providers/Microsoft.Web/sites/app/restart`],
+    // C3 negative guard tests: no other forecast scope, no other Cost Management POST, and no
+    // write to the C2–C6 sources.
+    ["POST", `/subscriptions/${SUB}/resourceGroups/rg/providers/Microsoft.CostManagement/forecast`],
+    [
+      "POST",
+      "/providers/Microsoft.Billing/billingAccounts/1/providers/Microsoft.CostManagement/forecast",
+    ],
+    ["POST", `/subscriptions/${SUB}/providers/Microsoft.CostManagement/forecast/extra`],
+    ["POST", `/subscriptions/${SUB}/providers/Microsoft.CostManagement/exports/e/run`],
+    ["POST", `/subscriptions/${SUB}/providers/Microsoft.CostManagement/generateCostDetailsReport`],
+    ["PUT", `/subscriptions/${SUB}/providers/Microsoft.CostManagement/forecast`],
+    ["PUT", `/subscriptions/${SUB}/providers/Microsoft.Authorization/locks/l`],
+    ["DELETE", `/subscriptions/${SUB}/providers/Microsoft.Authorization/locks/l`],
+    ["PUT", `/subscriptions/${SUB}/providers/Microsoft.Authorization/roleAssignments/r`],
+    ["PUT", `/subscriptions/${SUB}/providers/Microsoft.Security/pricings/VirtualMachines`],
+    [
+      "POST",
+      `/subscriptions/${SUB}/providers/Microsoft.PolicyInsights/policyStates/latest/triggerEvaluation`,
+    ],
+    [
+      "POST",
+      `/subscriptions/${SUB}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm/assessPatches`,
+    ],
+    ["POST", `/subscriptions/${SUB}/providers/Microsoft.AlertsManagement/alerts/a/changestate`],
+    [
+      "POST",
+      `/subscriptions/${SUB}/resourceGroups/rg/providers/Microsoft.RecoveryServices/vaults/v/backupFabrics/Azure/protectionContainers/c/protectedItems/i/backup`,
+    ],
     [
       "POST",
       `/subscriptions/${SUB}/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/s/listKeys`,

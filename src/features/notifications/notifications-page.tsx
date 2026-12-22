@@ -32,6 +32,7 @@ export const NOTIFICATION_CATEGORY_LABELS: Record<NotificationCategory, string> 
   credential_expiring: "Expiring credentials",
   infrastructure_change: "Infrastructure changes",
   recommendation: "New recommendations",
+  monitor_alert: "Azure Monitor alerts fired (Microsoft severity Sev0 or Sev1)",
 };
 
 export function NotificationsPage() {

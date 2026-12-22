@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { toHealthEvent } from "@/lib/data/mappers";
-import { eventClosed, overlapsPeriod, serviceWindowLabel } from "@/lib/domain/health-event";
+import {
+  eventClosed,
+  impactWindowEnd,
+  overlapsPeriod,
+  serviceWindowLabel,
+} from "@/lib/domain/health-event";
 import { RG_QUERIES } from "@/lib/cloud/providers/azure/client";
 import { parseServiceHealthRow, serviceHealthOpen } from "@/lib/cloud/providers/azure/signals";
 
@@ -114,5 +119,41 @@ describe("parseServiceHealthRow", () => {
     expect(m({ status: "Resolved", impactMitigation: "2026-12-08T00:00:00Z" })).toBe(false);
     expect(m({ status: null, impactMitigation: null })).toBe(true);
     expect(serviceHealthOpen(parseServiceHealthRow(row({ status: "Resolved" }))!, now)).toBe(false);
+  });
+});
+
+describe("event status and impact window (D-2)", () => {
+  const show = (iso: string) => iso.slice(0, 10);
+  it("keeps Microsoft's status as returned, including values CloudLedger does not know", () => {
+    expect(parseServiceHealthRow(row({ status: "Active" }))!.status).toBe("Active");
+    expect(parseServiceHealthRow(row({ status: "Resolved" }))!.status).toBe("Resolved");
+    expect(parseServiceHealthRow(row({ status: "InProgress" }))!.status).toBe("InProgress");
+    expect(parseServiceHealthRow(row({ status: "" }))!.status).toBeNull();
+    expect(parseServiceHealthRow(row({ status: undefined }))!.status).toBeNull();
+  });
+  it("an end date never changes the status Microsoft returned", () => {
+    for (const impactMitigation of ["2026-12-07T09:30:00Z", "2028-02-03T07:18:01Z"])
+      expect(
+        parseServiceHealthRow(row({ eventType: "HealthAdvisory", impactMitigation }))!.status,
+      ).toBe("Active");
+  });
+  it.each(["HealthAdvisory", "SecurityAdvisory", "ServiceIssue"])(
+    "%s: past and future end dates are dates, not mitigation",
+    (eventType) => {
+      for (const impactEndAt of ["2026-11-19T01:22:38Z", "2028-02-03T07:18:01Z"]) {
+        const text = impactWindowEnd({ eventType, impactEndAt }, show)!;
+        expect(text).toBe(`impact window end date (Microsoft) ${impactEndAt.slice(0, 10)}`);
+        expect(text).not.toMatch(/mitigated|resolved/i);
+      }
+    },
+  );
+  it("maintenance has a window end; no date gives no text", () => {
+    expect(
+      impactWindowEnd(
+        { eventType: "PlannedMaintenance", impactEndAt: "2026-12-21T21:20:38Z" },
+        show,
+      ),
+    ).toBe("window ends 2026-12-21");
+    expect(impactWindowEnd({ eventType: "HealthAdvisory", impactEndAt: null }, show)).toBeNull();
   });
 });

@@ -13,7 +13,7 @@ const PAGES = [
   { path: "/demo/budgets", heading: "Budgets" },
   { path: "/demo/security", heading: "Microsoft security" },
   { path: "/demo/monitoring", heading: "Monitoring" },
-  { path: "/demo/changes", heading: "Change history" },
+  { path: "/demo/changes", heading: "Changes" },
   { path: "/demo/recommendations", heading: "Recommendations" },
   { path: "/demo/governance", heading: "Governance" },
   { path: "/demo/connections", heading: "Cloud connections" },

@@ -29,6 +29,8 @@ select results_eq(
     ('environments UPDATE color,kind,name,sort_order'),
     ('governance_policies INSERT client_id,created_at,enabled,id,organization_id,require_budget,require_environment,require_project,required_tags,updated_at,updated_by'),
     ('governance_policies UPDATE enabled,require_budget,require_environment,require_project,required_tags,updated_by'),
+    ('monitor_alert_history INSERT actor_id,alert_id,client_id,created_at,event_type,from_status,id,note,organization_id,to_status'),
+    ('monitor_alerts UPDATE assigned_to,status'),
     ('notification_preferences INSERT category,email,in_app,organization_id,updated_at,user_id'),
     ('notification_preferences UPDATE category,email,in_app,organization_id,updated_at,user_id'),
     ('notifications UPDATE read_at'),

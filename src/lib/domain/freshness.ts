@@ -180,6 +180,18 @@ export const CAPABILITY_SHORT: Record<Capability, string> = {
   activity: "activity log",
   resource_health: "resource health",
   service_health: "service health",
+  change_history: "change history",
+  locks: "locks",
+  rbac: "role assignments",
+  cost_forecast: "cost forecast",
+  defender_plans: "Defender plans",
+  policy: "Azure Policy",
+  monitor_alerts: "Azure Monitor alerts",
+  backup_items: "backup items",
+  backup_jobs: "backup jobs",
+  patch_assessment: "patch assessment",
+  impacted_resources: "impacted resources",
+  maintenance: "maintenance updates",
 };
 
 /** "costs, metrics and inventory" */

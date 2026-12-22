@@ -80,14 +80,14 @@ describe("claiming in scoped mode", () => {
     const { db, calls } = rpcDb(() => ({ data: [], error: null }));
     expect(await processNextJob({ ...base, db, scopeConnectionId: SCOPE })).toBeNull();
     expect(calls).toEqual([
-      ["claim_sync_job_scoped", { p_worker: "w", p_connection_id: SCOPE, p_contract: 2 }],
+      ["claim_sync_job_scoped", { p_worker: "w", p_connection_id: SCOPE, p_contract: 3 }],
     ]);
   });
 
   it("claims from the whole queue without a scope, as before", async () => {
     const { db, calls } = rpcDb(() => ({ data: [], error: null }));
     expect(await processNextJob({ ...base, db })).toBeNull();
-    expect(calls).toEqual([["claim_sync_job", { p_worker: "w", p_contract: 2 }]]);
+    expect(calls).toEqual([["claim_sync_job", { p_worker: "w", p_contract: 3 }]]);
   });
 
   it("never runs a job of another connection", async () => {

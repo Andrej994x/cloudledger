@@ -173,15 +173,22 @@ stateDiagram-v2
 
 ## Job kinds and stages
 
-| Kind        | Capabilities                                                                                          |
-| ----------- | ----------------------------------------------------------------------------------------------------- |
-| `full`      | inventory, resource health, Service Health, Defender, Secure Score, costs, metrics, activity, Advisor |
-| `inventory` | inventory, resource health, Service Health                                                            |
-| `costs`     | costs                                                                                                 |
-| `security`  | Defender, Secure Score                                                                                |
-| `metrics`   | metrics                                                                                               |
-| `activity`  | activity                                                                                              |
-| `validate`  | none (authenticates and refreshes the subscription list)                                              |
+| Kind         | Capabilities                                                                                              |
+| ------------ | --------------------------------------------------------------------------------------------------------- |
+| `full`       | all 21 capabilities below                                                                                 |
+| `inventory`  | inventory, resource health, Service Health, impacted resources, planned maintenance                       |
+| `costs`      | costs, cost forecast                                                                                      |
+| `security`   | Defender, Secure Score, Defender plans                                                                    |
+| `metrics`    | metrics                                                                                                   |
+| `activity`   | activity                                                                                                  |
+| `changes`    | Resource Graph change history (C2)                                                                        |
+| `governance` | locks, RBAC role assignments, Azure Policy (C2, C5)                                                       |
+| `monitoring` | Monitor alerts, Backup items, Backup jobs, patch assessment, impacted resources, planned maintenance (C5) |
+| `validate`   | none (authenticates and refreshes the subscription list)                                                  |
+
+The narrow kinds `changes`, `governance` and `monitoring` exist for bounded retries; users and
+the scheduler start `full` jobs. Existing connections get the C2–C6 capabilities on their next
+Full Sync without any user action (worker contract 3).
 
 A `full` job runs these stages in order. **Each stage fails in isolation**: an error is
 recorded against its capability and the next stage still runs.
@@ -232,7 +239,9 @@ recorded against its capability and the next stage still runs.
    `Microsoft.ResourceHealth/events`: service issues, planned maintenance, health and security
    advisories, recorded per subscription (`source = service_health`, no resource). A service
    issue is open while Azure reports it Active; maintenance and advisories until their end
-   time. An event without a readable start time is not recorded and makes the capability
+   time. Microsoft's status is stored as returned (`provider_status`) and its impact end date
+   apart (`impact_end_at`); the end date is never shown as mitigation. Impacted services and
+   regions are stored complete. An event without a readable start time is not recorded and makes the capability
    partial; open events Azure no longer reports are resolved only from a complete result.
    Emerging issues are not subscription-bound and are not available through Resource Graph.
    An empty complete answer is recorded with the message that Resource Graph reported no
@@ -355,6 +364,51 @@ recorded against its capability and the next stage still runs.
     and `last_successful_sync_at` (a run that was not `failed`, i.e. succeeded or partial) are
     updated; a sync summary is recorded in `sync_job_events`. Whether each capability's data
     is complete is its own `lastCompleteAt`.
+
+### C2–C6 stages (Microsoft records)
+
+A `full` job runs, in this order: inventory, resource health, Service Health, **impacted
+resources**, **planned maintenance**, Defender, Secure Score, **Defender plans**, costs,
+**cost forecast**, metrics, activity, **change history**, **locks**, **RBAC**, **Policy**,
+**Monitor alerts**, **Backup items**, **Backup jobs**, **patch assessment**, Advisor. Each new
+stage has its own capability status, freshness, coverage and the statistics
+`requests_<capability>` and `ms_<capability>`, and fails in isolation like the C1 stages.
+
+- **Microsoft records** (`provider_records`): snapshot sources (locks, RBAC, Defender plans,
+  Policy, Backup items, patch assessment, impacted resources, maintenance) are staged and
+  committed atomically per capability by `sync_commit_provider_records`; a record Microsoft
+  no longer returns is marked not returned (`last_returned_at` kept), never deleted or
+  "resolved". Event sources (change history, Backup jobs) are appended idempotently by
+  Microsoft id. An incomplete read never marks anything as not returned.
+- **Cost forecast** (`cost_forecasts`): the exact subscription-level
+  `POST …/providers/Microsoft.CostManagement/forecast` (ActualCost, Custom period today →
+  month end, Daily, `includeActualCost: false`); the transport guard allows no other forecast
+  path. Values, dates, currencies and `CostStatus` are stored as returned, never added to
+  actual cost or across currencies. Microsoft asks for at most one forecast read a day: a
+  subscription whose forecast was already read in the current UTC day is skipped and its
+  forecast kept (the run note says so). A failed forecast never touches actual costs; a
+  Cost Management wait recorded by the actual-cost stage of the same run skips the forecast
+  (shared QPU quota). HTTP 204 and offer errors are `unsupported`; 401/403 are
+  `missing_permission`.
+- **Monitor alerts** (`monitor_alerts`, history in `monitor_alert_history`): Microsoft's
+  condition, state and severity are stored apart from CloudLedger's workflow (status,
+  assignee, note), which a sync never overwrites. Newly observed Sev0/Sev1 fired alerts
+  create one notification each (category `monitor_alert`, linking to Monitoring).
+- **Shared quota waits** (`private.provider_quota_waits`): when Azure asks one connection to
+  wait, the wait is recorded under a SHA-256 of the quota holder Microsoft documents —
+  Resource Graph: tenant and application (per principal); Cost Management: tenant (per-tenant
+  QPU quota). A Resource Graph wait is shared only after a 429 (throttling); a 5xx with a
+  retry delay stays on its own capability (CX-C2C6-01). Other connections sharing that quota
+  skip the scope's capabilities until it
+  expires (recorded as skipped, last-known data kept, the message names the reason). A
+  connection's own waits stay per capability, as in C1, with one addition: a Resource Graph
+  **429** (throttling, `throttled` on the capability) makes the connection's other Resource
+  Graph sources skip too, for the rest of the run and in later runs until the wait ends; a
+  5xx of one source does not. Each skipped capability keeps its own status and data. ARM
+  limits are not shared.
+- **Forecast cadence:** a subscription's forecast is read at most once per UTC day; the day's
+  successful read is recorded on the subscription (`cloud_subscriptions.forecast_read_at`),
+  also when Microsoft returned no rows. A failed read is retried the same day.
 
 ## Outcome and capability status
 

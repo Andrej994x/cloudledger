@@ -50,6 +50,10 @@ export interface DemoSeedRows {
   notificationPreferences: Insert<"notification_preferences">[];
   auditLogs: Insert<"audit_logs">[];
   reports: Insert<"reports">[];
+  providerRecords: Insert<"provider_records">[];
+  forecast: Insert<"cost_forecasts">[];
+  monitorAlerts: Insert<"monitor_alerts">[];
+  activityLog: Insert<"provider_activity_events">[];
 }
 
 export interface DemoSeedTarget {
@@ -67,6 +71,7 @@ export function buildDemoSeedRows(data: DemoDataset, target: DemoSeedTarget): De
   const opt = (source: string | null) => (source ? id(source) : null);
   const user = (userId: string | null) => (userId === data.currentUserId ? target.ownerId : null);
 
+  const subExternal = new Map(data.subscriptions.map((x) => [x.id, x.externalId]));
   const envByName = new Map(target.environments.map((e) => [e.name.toLowerCase(), e.id]));
   const environments: Insert<"environments">[] = [];
   const envId = new Map<string, string>();
@@ -375,7 +380,7 @@ export function buildDemoSeedRows(data: DemoDataset, target: DemoSeedTarget): De
       subscription_id: opt(h.subscriptionId),
       resource_id: opt(h.resourceId),
       source: h.source,
-      external_id: `demo:${h.id}`,
+      external_id: h.externalId ?? `demo:${h.id}`,
       health_state: h.healthState,
       title: h.title,
       summary: h.summary,
@@ -384,6 +389,10 @@ export function buildDemoSeedRows(data: DemoDataset, target: DemoSeedTarget): De
       started_at: h.startedAt,
       last_observed_at: h.resolvedAt ?? data.generatedAt,
       resolved_at: h.resolvedAt,
+      event_type: h.eventType ?? null,
+      provider_status: h.providerStatus ?? null,
+      impact_end_at: h.impactEndAt ?? null,
+      provider_updated_at: h.providerUpdatedAt ?? null,
     })),
     changes: data.changes.map((c) => ({
       id: id(c.id),
@@ -474,6 +483,86 @@ export function buildDemoSeedRows(data: DemoDataset, target: DemoSeedTarget): De
         metadata: json({ ...a.metadata, demo: true }),
         created_at: a.createdAt,
       })),
+    providerRecords: data.providerRecords.map((r) => ({
+      id: id(r.id),
+      organization_id: org,
+      client_id: id(r.clientId),
+      subscription_id: id(r.subscriptionId),
+      source: r.source,
+      external_id: r.externalId,
+      // Same keys as the provider parsers: an assignment is listed per subscription.
+      external_key:
+        r.source === "policy_assignment"
+          ? `${subExternal.get(r.subscriptionId)}|${r.externalId}`.toLowerCase()
+          : r.externalId.toLowerCase(),
+      resource_key: r.resourceKey,
+      title: r.title,
+      state: r.state,
+      provider_time: r.providerTime,
+      data: json(r.data),
+      first_observed_at: r.firstObservedAt,
+      observed_at: r.observedAt,
+      not_returned_since: r.notReturnedSince,
+    })),
+    forecast: data.forecast.map((f) => ({
+      organization_id: org,
+      client_id: id(f.clientId),
+      subscription_id: id(f.subscriptionId),
+      usage_date: f.usageDate,
+      cost: f.cost,
+      currency: f.currency,
+      cost_status: f.costStatus,
+      retrieved_at: f.retrievedAt,
+    })),
+    monitorAlerts: data.monitorAlerts.map((a) => ({
+      id: id(a.id),
+      organization_id: org,
+      client_id: id(a.clientId),
+      subscription_id: id(a.subscriptionId),
+      external_id: a.externalId,
+      external_key: a.externalId.toLowerCase(),
+      name: a.name,
+      severity: a.severity,
+      signal_type: a.signalType,
+      monitor_condition: a.monitorCondition,
+      alert_state: a.alertState,
+      monitor_service: a.monitorService,
+      target_resource_key: a.targetResourceKey,
+      target_resource_name: a.targetResourceName,
+      target_resource_type: a.targetResourceType,
+      target_resource_group: a.targetResourceGroup,
+      alert_rule: a.alertRule,
+      description: a.description,
+      started_at: a.startedAt,
+      last_modified_at: a.lastModifiedAt,
+      condition_resolved_at: a.conditionResolvedAt,
+      last_modified_by: a.lastModifiedBy,
+      first_observed_at: a.firstObservedAt,
+      observed_at: a.observedAt,
+      not_returned_since: a.notReturnedSince,
+      status: a.status,
+      status_changed_at: a.statusChangedAt,
+    })),
+    activityLog: data.activityLog.map((e) => {
+      const sub = data.subscriptions.find((x) => x.id === e.subscriptionId)!;
+      return {
+        id: id(e.id),
+        organization_id: org,
+        client_id: id(e.clientId),
+        connection_id: id(sub.connectionId),
+        subscription_id: id(e.subscriptionId),
+        resource_id: opt(e.resourceId),
+        resource_external_id: e.resourceExternalId,
+        external_event_id: `demo:${e.id}`,
+        operation_name: e.operationName,
+        status: e.status,
+        caller: e.caller,
+        level: e.level,
+        category: e.category,
+        correlation_id: e.correlationId,
+        event_time: e.eventTime,
+      };
+    }),
     reports: data.reports.map((r) => ({
       id: id(r.id),
       organization_id: org,
@@ -513,6 +602,10 @@ export function demoSeedPayload(seed: DemoSeedRows) {
     health_events: seed.healthEvents,
     sync_jobs: seed.syncJobs,
     resource_changes: seed.changes,
+    provider_activity_events: seed.activityLog,
+    provider_records: seed.providerRecords,
+    cost_forecasts: seed.forecast,
+    monitor_alerts: seed.monitorAlerts,
     org_policy: seed.orgPolicy,
     governance_policies: seed.clientPolicies,
     notifications: seed.notifications,

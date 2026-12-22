@@ -41,8 +41,8 @@ Abbreviations used below: `rls` = `tests/integration/rls.test.ts`, `perm-int` =
 
 **Azure evidence levels.** _Fixture-tested_ means verified with recorded ARM responses and a
 fake reader against the real local database. _Live-validated_ means checked against a real
-Azure tenant. **No Azure requirement is live-validated yet**; the plan is in
-[AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan).
+Azure tenant. **Live validation is partial** (one subscription, 2026-12-22); what is verified and what
+stays open is in [C1_C6_CLOSURE.md](./progress/C1_C6_CLOSURE.md).
 
 Last full review: 2026-12-08 (statuses reconciled with the independent audit during remediation, G-06).
 

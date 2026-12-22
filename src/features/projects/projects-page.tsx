@@ -1,8 +1,9 @@
 "use client";
 
 import type { ColumnDef } from "@tanstack/react-table";
-import { MoreHorizontal, Play, Plus, Wand2 } from "lucide-react";
+import { ListFilter, MoreHorizontal, Play, Plus, Wand2 } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { DataTable } from "@/components/shared/data-table";
 import { PageHeader } from "@/components/shared/page-header";
@@ -25,6 +26,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -69,6 +71,62 @@ export function amounts(
     .sort((a, b) => b.amount - a.amount)
     .map((r) => formatCurrency(r.amount, r.currency))
     .join(" + ");
+}
+
+/**
+ * C6 (approved mapping §2): Microsoft records narrowed to a project or environment. The link
+ * sets the top-bar scope, so each module filters its own records by the resources assigned to
+ * it; records about a subscription or a scope above a resource are not shown (the module says
+ * so). No project-level forecast: Microsoft forecasts per subscription only.
+ */
+const SCOPED_VIEWS = [
+  { label: "Azure change history", path: "/changes?tab=azure", permission: "changes.view" },
+  { label: "Azure Monitor alerts", path: "/monitoring?tab=alerts", permission: "monitoring.view" },
+  { label: "Azure Policy states", path: "/governance?tab=policy", permission: "governance.view" },
+  { label: "Backup", path: "/monitoring?tab=backup", permission: "monitoring.view" },
+] as const;
+
+function ScopedViewsMenu({
+  name,
+  clientId,
+  projectId,
+  environmentId,
+}: {
+  name: string;
+  clientId: string | null;
+  projectId?: string;
+  environmentId?: string;
+}) {
+  const can = useCan();
+  const href = useHref();
+  const router = useRouter();
+  const scope = useScope();
+  const views = SCOPED_VIEWS.filter((v) => can(v.permission));
+  if (views.length === 0) return null;
+  const open = (path: string) => {
+    if (projectId) {
+      scope.setClientId(clientId);
+      scope.setRefinement({ projectId, subscriptionId: null });
+    } else scope.setRefinement({ environmentId: environmentId ?? null });
+    router.push(href(path));
+  };
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button size="sm" variant="ghost" aria-label={`Microsoft records in ${name}`}>
+          <ListFilter aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuLabel>Microsoft records in {name}</DropdownMenuLabel>
+        {views.map((v) => (
+          <DropdownMenuItem key={v.path} onSelect={() => open(v.path)}>
+            {v.label}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }
 
 export function ProjectsPage() {
@@ -132,13 +190,21 @@ export function ProjectsPage() {
       {
         id: "actions",
         header: () => <span className="sr-only">Actions</span>,
-        cell: ({ row }) =>
-          can("projects.manage") && (
-            <Button size="sm" variant="ghost" onClick={() => setEditingProject(row.original)}>
-              Edit
-            </Button>
-          ),
-        meta: { className: "w-16 text-right" },
+        cell: ({ row }) => (
+          <div className="flex justify-end">
+            <ScopedViewsMenu
+              name={row.original.name}
+              clientId={row.original.clientId}
+              projectId={row.original.id}
+            />
+            {can("projects.manage") && (
+              <Button size="sm" variant="ghost" onClick={() => setEditingProject(row.original)}>
+                Edit
+              </Button>
+            )}
+          </div>
+        ),
+        meta: { className: "w-28 text-right" },
       },
     ],
     [clients, href, can, projectCosts, emptyCost],
@@ -223,6 +289,7 @@ export function ProjectsPage() {
                   <span className="text-muted-foreground tabular-nums">
                     {amounts(envCosts, e.id, emptyCost)}
                   </span>
+                  <ScopedViewsMenu name={e.name} clientId={clientId} environmentId={e.id} />
                 </li>
               ))}
             </ul>

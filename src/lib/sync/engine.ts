@@ -15,6 +15,9 @@ import {
   type NormalizedResource,
   type RelationshipRef,
   type ServiceHealthType,
+  RECORD_CAPABILITY_SOURCES,
+  type RecordCapability,
+  type RecordRead,
 } from "@/lib/cloud/contract";
 import { safeDbCode } from "@/lib/errors/safe";
 import * as m from "@/lib/data/mappers";
@@ -112,19 +115,81 @@ const KIND_CAPABILITIES: Record<string, readonly Capability[]> = {
     "inventory",
     "resource_health",
     "service_health",
+    "impacted_resources",
+    "maintenance",
     "defender",
     "secure_score",
+    "defender_plans",
     "costs",
+    "cost_forecast",
     "metrics",
     "activity",
+    "change_history",
+    "locks",
+    "rbac",
+    "policy",
+    "monitor_alerts",
+    "backup_items",
+    "backup_jobs",
+    "patch_assessment",
     "advisor",
   ],
   inventory: ["inventory", "resource_health", "service_health"],
-  costs: ["costs"],
-  security: ["defender", "secure_score"],
+  costs: ["costs", "cost_forecast"],
+  security: ["defender", "secure_score", "defender_plans"],
   metrics: ["metrics"],
   activity: ["activity"],
+  changes: ["change_history"],
+  governance: ["locks", "rbac", "policy"],
+  monitoring: [
+    "monitor_alerts",
+    "backup_items",
+    "backup_jobs",
+    "patch_assessment",
+    "impacted_resources",
+    "maintenance",
+  ],
   validate: [],
+};
+
+/**
+ * Microsoft quotas shared between connections, by the scope Microsoft documents: Azure Resource
+ * Graph throttles per principal (tenant and application), Cost Management's QPU quota applies
+ * per tenant. A wait Azure asked one connection for is honoured by the other connections that
+ * share the quota (C2–C6 §6; `private.provider_quota_waits`).
+ */
+type QuotaScope = "resource_graph" | "cost_management";
+const QUOTA_SCOPE: Partial<Record<Capability, QuotaScope>> = {
+  inventory: "resource_graph",
+  resource_health: "resource_graph",
+  service_health: "resource_graph",
+  impacted_resources: "resource_graph",
+  maintenance: "resource_graph",
+  defender: "resource_graph",
+  secure_score: "resource_graph",
+  advisor: "resource_graph",
+  change_history: "resource_graph",
+  policy: "resource_graph",
+  monitor_alerts: "resource_graph",
+  backup_items: "resource_graph",
+  backup_jobs: "resource_graph",
+  patch_assessment: "resource_graph",
+  costs: "cost_management",
+  cost_forecast: "cost_management",
+};
+
+/** Plain names of the record capabilities, for stage messages. */
+const RECORD_LABEL: Record<RecordCapability, string> = {
+  change_history: "Resource Graph change history",
+  locks: "management lock",
+  rbac: "role assignment",
+  defender_plans: "Defender plan",
+  policy: "Azure Policy",
+  backup_items: "backup item",
+  backup_jobs: "backup job",
+  patch_assessment: "patch assessment",
+  impacted_resources: "Service Health impacted resource",
+  maintenance: "maintenance update",
 };
 
 class StageError extends Error {}
@@ -444,6 +509,16 @@ class SyncRun {
   private healthByResource = new Map<string, HealthSignal>();
   /** Capabilities that failed or are incomplete for a temporary reason (CB-12). */
   private readonly transient = new Map<Capability, number | null>();
+  /** Waits Azure asked other connections of the same principal for (scope → ISO time). */
+  private quotaWaits: Partial<Record<QuotaScope, string>> = {};
+  /** End of a Cost Management wait Azure asked for earlier in this run. */
+  private runCostWaitUntil: string | undefined;
+  /**
+   * End of a Resource Graph throttling wait (HTTP 429) Azure asked this connection for, in this
+   * run or a previous one still in force (IV-01). Resource Graph throttles per principal, so
+   * while it lasts no other Resource Graph source of this connection is read either.
+   */
+  private runGraphWaitUntil: string | undefined;
 
   constructor(
     private readonly job: JobRow,
@@ -517,15 +592,29 @@ class SyncRun {
     const caps = KIND_CAPABILITIES[this.job.kind] ?? [];
     const stages: [Capability, number, () => Promise<number | void | StageResult>][] = [
       ["inventory", 15, () => this.syncInventory()],
-      ["resource_health", 35, () => this.syncHealth()],
-      ["service_health", 40, () => this.syncServiceHealth()],
-      ["defender", 45, () => this.syncDefender()],
-      ["secure_score", 50, () => this.syncSecureScore()],
-      ["costs", 55, () => this.syncCosts()],
-      ["metrics", 70, () => this.syncMetrics()],
-      ["activity", 82, () => this.syncActivity()],
-      ["advisor", 88, () => this.syncRecommendations()],
+      ["resource_health", 30, () => this.syncHealth()],
+      ["service_health", 34, () => this.syncServiceHealth()],
+      ["impacted_resources", 36, () => this.syncRecords("impacted_resources")],
+      ["maintenance", 38, () => this.syncRecords("maintenance")],
+      ["defender", 41, () => this.syncDefender()],
+      ["secure_score", 44, () => this.syncSecureScore()],
+      ["defender_plans", 46, () => this.syncRecords("defender_plans")],
+      ["costs", 50, () => this.syncCosts()],
+      ["cost_forecast", 58, () => this.syncForecast()],
+      ["metrics", 62, () => this.syncMetrics()],
+      ["activity", 72, () => this.syncActivity()],
+      ["change_history", 75, () => this.syncRecords("change_history")],
+      ["locks", 77, () => this.syncRecords("locks")],
+      ["rbac", 79, () => this.syncRecords("rbac")],
+      ["policy", 81, () => this.syncRecords("policy")],
+      ["monitor_alerts", 83, () => this.syncMonitorAlerts()],
+      ["backup_items", 85, () => this.syncRecords("backup_items")],
+      ["backup_jobs", 87, () => this.syncRecords("backup_jobs")],
+      ["patch_assessment", 89, () => this.syncRecords("patch_assessment")],
+      ["advisor", 91, () => this.syncRecommendations()],
     ];
+    await this.loadQuotaWaits();
+    this.runGraphWaitUntil = this.ownGraphThrottle();
     for (const [cap, pct, fn] of stages) {
       if (!caps.includes(cap)) continue;
       // Capability detection (R10.2): a capability the provider does not implement is
@@ -605,6 +694,113 @@ class SyncRun {
       });
       return;
     }
+    // Another connection of the same Microsoft principal was asked to wait (shared quota), or,
+    // for Cost Management, an earlier stage of this run was (actual cost and forecast share the
+    // QPU quota: the forecast is not requested while Microsoft asked to wait).
+    const scope = QUOTA_SCOPE[cap];
+    const ownCandidate =
+      scope === "cost_management"
+        ? this.runCostWaitUntil
+        : scope === "resource_graph"
+          ? this.runGraphWaitUntil
+          : undefined;
+    const ownUntil =
+      ownCandidate && Date.parse(ownCandidate) > Date.now() ? ownCandidate : undefined;
+    const sharedUntil = ownUntil ?? (scope ? this.quotaWaits[scope] : undefined);
+    const sharedMs = sharedUntil ? Date.parse(sharedUntil) - Date.now() : 0;
+    if (sharedMs > 0) {
+      const wait = ownUntil
+        ? scope === "resource_graph"
+          ? `Not read in this run: Azure Resource Graph throttled this connection's identity and asked CloudLedger to wait until ${sharedUntil} (the quota is per identity)`
+          : `Not read in this run: Azure Cost Management asked CloudLedger to wait until ${sharedUntil}`
+        : scope === "cost_management"
+          ? `Not read in this run: Azure Cost Management asked another connection in the same Microsoft Entra tenant to wait until ${sharedUntil} (the quota is per tenant)`
+          : `Not read in this run: Azure asked another connection using the same Microsoft identity to wait until ${sharedUntil}`;
+      const message = this.scopeNote ? `${wait}; ${this.scopeNote}` : wait;
+      this.transient.set(cap, sharedMs);
+      this.results[cap] = { status: "skipped", message };
+      if (this.scopeNote && previous[cap])
+        this.capabilities[cap] = { ...previous[cap]!, status: "partial", message };
+      if (!ownUntil) this.stats.shared_quota_skips = (this.stats.shared_quota_skips ?? 0) + 1;
+      await this.log("info", `${cap}: ${message}`, {
+        console: `${cap}: skipped, shared identity wait`,
+      });
+      return;
+    }
+    const requestsBefore = this.provider.requestCount;
+    const started = Date.now();
+    try {
+      await this.runStage(cap, fn, previous, checkedAt, lastCompleteAt);
+    } finally {
+      this.stats[`requests_${cap}`] = this.provider.requestCount - requestsBefore;
+      this.stats[`ms_${cap}`] = Date.now() - started;
+    }
+    const retryMs = this.transient.get(cap);
+    if (scope && retryMs != null && retryMs > 0) {
+      const until = new Date(Date.now() + retryMs).toISOString();
+      if (scope === "cost_management") this.runCostWaitUntil = until;
+      // Only throttling is the principal's quota; a 5xx of one source says nothing about the
+      // others, which are still read.
+      const throttled = this.capabilities[cap]?.throttled === true;
+      if (scope === "resource_graph" && throttled)
+        this.runGraphWaitUntil =
+          this.runGraphWaitUntil && this.runGraphWaitUntil > until ? this.runGraphWaitUntil : until;
+      // Shared with the identity's other connections only for a Resource Graph 429
+      // (CX-C2C6-01): a 5xx keeps its own retry handling on this capability and does not hold
+      // other connections back.
+      if (scope !== "resource_graph" || throttled) await this.recordQuotaWait(scope, retryMs);
+    }
+  }
+
+  /**
+   * A Resource Graph throttling wait recorded on one of this connection's capabilities by an
+   * earlier run and still in force (the capabilities keep their own status and data).
+   */
+  private ownGraphThrottle(): string | undefined {
+    const previous = (this.connection.capabilities ?? {}) as Partial<
+      Record<Capability, CapabilityStatus>
+    >;
+    let until: string | undefined;
+    for (const [cap, scope] of Object.entries(QUOTA_SCOPE) as [Capability, QuotaScope][]) {
+      const p = previous[cap];
+      if (scope !== "resource_graph" || !p?.throttled || !p.waitUntil) continue;
+      if (Date.parse(p.waitUntil) > Date.now() && (!until || p.waitUntil > until))
+        until = p.waitUntil;
+    }
+    return until;
+  }
+
+  /** Loads the waits of other connections sharing a quota; never fails the run. */
+  private async loadQuotaWaits() {
+    const { data, error } = await this.db.rpc("sync_quota_waits", { p_job_id: this.job.id });
+    const fence = fenceErrorFromDb(error);
+    if (fence) throw fence;
+    if (error || !data || typeof data !== "object") return;
+    this.quotaWaits = data as Partial<Record<QuotaScope, string>>;
+  }
+
+  /** Shares a wait Azure asked for with the other connections sharing the quota. */
+  private async recordQuotaWait(scope: QuotaScope, retryAfterMs: number) {
+    const { error } = await this.db.rpc("sync_record_quota_wait", {
+      p_job_id: this.job.id,
+      p_scope: scope,
+      p_until: new Date(Date.now() + retryAfterMs).toISOString(),
+    });
+    const fence = fenceErrorFromDb(error);
+    if (fence) throw fence;
+    if (error)
+      await this.log("warn", "Could not share a provider wait with connections of this identity", {
+        console: "quota: shared wait not recorded",
+      });
+  }
+
+  private async runStage(
+    cap: Capability,
+    fn: () => Promise<number | void | StageResult>,
+    previous: Partial<Record<Capability, CapabilityStatus>>,
+    checkedAt: string,
+    lastCompleteAt: string | undefined,
+  ) {
     // The wait Azure asked for after a temporary failure in this run, as an absolute time.
     const waitFrom = (retryAfterMs: number | null) =>
       retryAfterMs !== null ? { waitUntil: new Date(Date.now() + retryAfterMs).toISOString() } : {};
@@ -648,6 +844,7 @@ class SyncRun {
       const status = e instanceof ProviderReadError ? e.capabilityStatus : "error";
       const transient = e instanceof ProviderReadError && e.transient;
       if (transient) this.transient.set(cap, e.retryAfterMs);
+      const throttled = transient && e instanceof ProviderReadError && e.throttled;
       this.results[cap] = { status: "failed", message };
       this.capabilities[cap] = {
         status,
@@ -655,6 +852,7 @@ class SyncRun {
         checkedAt,
         ...(lastCompleteAt ? { lastCompleteAt } : {}),
         ...(transient ? waitFrom(e.retryAfterMs) : {}),
+        ...(throttled && e.retryAfterMs !== null ? { throttled: true } : {}),
       };
       await this.log(status === "error" ? "error" : "warn", `${cap}: ${message}`, {
         console: `${cap}: ${status} (${errorClass(e)})`,
@@ -1587,8 +1785,14 @@ class SyncRun {
           : "available",
         title: `${SERVICE_HEALTH_LABEL[sig.eventType]}: ${sig.title}`.slice(0, 300),
         summary: sig.summary,
-        impacted_service: sig.services.join(", ").slice(0, 300) || null,
-        impacted_region: sig.regions.join(", ").slice(0, 300) || null,
+        // Complete lists as Microsoft returned them; the columns have no length limit (D-3).
+        impacted_service: sig.services.join(", ") || null,
+        impacted_region: sig.regions.join(", ") || null,
+        // Microsoft's own fields, as returned (C5: events vs maintenance windows).
+        event_type: sig.eventType,
+        provider_status: sig.status,
+        impact_end_at: sig.mitigatedAt,
+        provider_updated_at: sig.lastUpdatedAt,
         started_at: sig.startedAt,
         // Neither an update nor our read is a provider mitigation timestamp.
         resolved_at:
@@ -2134,6 +2338,386 @@ class SyncRun {
           .join("; ")}${failed.length > 5 ? "; …" : ""}); their previous data is kept`,
       };
     return { count: total };
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // C3: Microsoft Cost Management forecast (P-21, OD-AZ-14)
+  // ---------------------------------------------------------------------------------------
+
+  /**
+   * Microsoft's daily forecast from today to the end of the current month, per subscription.
+   * Values, dates, currencies and CostStatus are stored as returned, apart from actual costs
+   * (never summed with them). A complete read replaces the subscription's forecast atomically;
+   * a failed read keeps the previous forecast and never touches actual costs.
+   */
+  private async syncForecast(): Promise<number | StageResult> {
+    if (this.subscriptions.length === 0) return 0;
+    const from = this.today;
+    const d = new Date(`${this.today}T00:00:00Z`);
+    const to = toISODate(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)));
+    const retrievedAt = this.now.toISOString();
+    let total = 0;
+    let empty = 0;
+    const failed: { key: string; name: string; error: unknown }[] = [];
+    // Microsoft asks callers to read a forecast at most once a day (P-21): a subscription whose
+    // forecast was already read successfully today (UTC), with or without rows, is not read
+    // again; its stored forecast, with its own retrieval time, stays as it is (IV-04).
+    const dayStart = Date.parse(`${this.today}T00:00:00Z`);
+    const readToday = new Set(
+      this.subscriptions
+        .filter((x) => x.forecast_read_at && Date.parse(x.forecast_read_at) >= dayStart)
+        .map((x) => x.id),
+    );
+    for (const sub of this.subscriptions) {
+      this.assertLease();
+      if (readToday.has(sub.id)) continue;
+      let rows;
+      try {
+        rows = await this.provider.readCostForecast(sub.external_id, from, to);
+      } catch (e) {
+        if (isFenceError(e)) throw e;
+        failed.push({ key: sub.id, name: sub.display_name, error: e });
+        await this.log("warn", `Forecast for ${sub.display_name}: ${describe(e)}`, {
+          console: `cost_forecast: one subscription failed (${errorClass(e)})`,
+        });
+        continue;
+      }
+      if (rows.length === 0) empty++;
+      must(
+        await this.db.rpc("sync_stage_reset", { p_job_id: this.job.id }),
+        "Preparing the forecast failed",
+      );
+      const staged = rows.map((r) => ({
+        subscription_id: sub.id,
+        usage_date: r.usageDate,
+        cost: r.cost,
+        currency: r.currency,
+        cost_status: r.costStatus,
+      }));
+      for (const part of chunk(staged, 1000))
+        must(
+          await this.db.rpc("sync_stage_rows", {
+            p_job_id: this.job.id,
+            p_kind: "cost_forecast",
+            p_rows: part as unknown as JsonValue,
+          }),
+          "Saving the forecast failed",
+        );
+      must(
+        await this.db.rpc("sync_commit_cost_forecast", {
+          p_job_id: this.job.id,
+          p_subscription_id: sub.id,
+          p_now: retrievedAt,
+        }),
+        "Saving the forecast failed",
+      );
+      total += staged.length;
+    }
+    this.stats.cost_forecast_rows = total;
+    failed.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    if (failed.length > 0 && failed.length === this.subscriptions.length) throw costFailure(failed);
+    const transientFailed = failed
+      .map((f) => ({ failure: f.error }))
+      .filter((f) => f.failure instanceof ProviderReadError && f.failure.transient);
+    if (failed.length > 0)
+      return {
+        ...(transientFailed.length
+          ? { transient: { retryAfterMs: longestWait(transientFailed).retryAfterMs } }
+          : {}),
+        count: total,
+        partial: `The forecast could not be read for ${failed.length} of ${this.subscriptions.length} subscriptions (${failed
+          .slice(0, 5)
+          .map((f) => `${f.name}: ${describe(f.error)}`)
+          .join("; ")}${failed.length > 5 ? "; …" : ""}); their previous forecast is kept`,
+      };
+    const notes = [
+      empty > 0
+        ? `Microsoft returned no forecast rows for ${empty} of ${this.subscriptions.length} subscriptions`
+        : null,
+      readToday.size > 0
+        ? `the forecast of ${readToday.size} of ${this.subscriptions.length} subscriptions was already read today and is kept (Microsoft asks for at most one read a day)`
+        : null,
+    ].filter((x): x is string => !!x);
+    return { count: total, ...(notes.length ? { note: notes.join("; ") } : {}) };
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // C2, C4, C5: Microsoft record sources (provider_records)
+  // ---------------------------------------------------------------------------------------
+
+  /**
+   * Reads one record capability and commits each of its sources atomically. Resource Graph
+   * capabilities are read for all selected subscriptions at once; ARM lists one subscription
+   * at a time, so a refused subscription does not hide the others. A complete read marks stored
+   * snapshot records of the read subscriptions that were not returned (`not_returned_since`);
+   * absence is never deletion, resolution, recovery or protection. An incomplete read, a row
+   * that could not be recognized or a failed subscription marks nothing.
+   */
+  private async syncRecords(cap: RecordCapability): Promise<number | StageResult> {
+    if (this.subscriptions.length === 0) return 0;
+    const sources = RECORD_CAPABILITY_SOURCES[cap];
+    const label = RECORD_LABEL[cap];
+    const observedAt = this.now.toISOString();
+    const subByExternal = new Map(this.subscriptions.map((s) => [s.external_id.toLowerCase(), s]));
+    const reads: { subs: Tables<"cloud_subscriptions">[]; read: RecordRead }[] = [];
+    const failed: { key: string; name: string; error: unknown }[] = [];
+    if (this.provider.recordReadScope(cap) === "batch") {
+      reads.push({
+        subs: this.subscriptions,
+        read: await this.provider.readProviderRecords(
+          cap,
+          this.subscriptions.map((s) => s.external_id),
+        ),
+      });
+    } else {
+      for (const sub of this.subscriptions) {
+        this.assertLease();
+        try {
+          reads.push({
+            subs: [sub],
+            read: await this.provider.readProviderRecords(cap, [sub.external_id]),
+          });
+        } catch (e) {
+          if (isFenceError(e)) throw e;
+          failed.push({ key: sub.id, name: sub.display_name, error: e });
+          await this.log("warn", `${label} records for ${sub.display_name}: ${describe(e)}`, {
+            console: `${cap}: one subscription failed (${errorClass(e)})`,
+          });
+        }
+      }
+      failed.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      if (failed.length === this.subscriptions.length) throw costFailure(failed);
+    }
+    let total = 0;
+    let skipped = 0;
+    let outside = 0;
+    let reason: IncompleteReason | undefined;
+    let marked = 0;
+    for (const { subs, read } of reads) {
+      this.assertLease();
+      const allowed = new Set(subs.map((s) => s.id));
+      const rows: Record<string, unknown>[] = [];
+      for (const r of read.rows) {
+        const sub = subByExternal.get(r.subscriptionId.toLowerCase());
+        if (!sub || !allowed.has(sub.id)) {
+          outside++;
+          continue;
+        }
+        rows.push({
+          source: r.source,
+          subscription_id: sub.id,
+          external_id: r.externalId,
+          external_key: r.externalKey,
+          resource_key: r.resourceId
+            ? this.provider.resourceKey(r.resourceId).slice(0, 1000)
+            : null,
+          title: r.title,
+          state: r.state,
+          provider_time: r.providerTime,
+          data: r.data,
+        });
+      }
+      must(
+        await this.db.rpc("sync_stage_reset", { p_job_id: this.job.id }),
+        `Preparing ${label} records failed`,
+      );
+      for (const part of chunk(rows, 500))
+        must(
+          await this.db.rpc("sync_stage_rows", {
+            p_job_id: this.job.id,
+            p_kind: "provider_record",
+            p_rows: part as unknown as JsonValue,
+          }),
+          `Saving ${label} records failed`,
+        );
+      const complete = read.complete && read.skipped === 0;
+      for (const source of sources) {
+        const out = must(
+          await this.db.rpc("sync_commit_provider_records", {
+            p_job_id: this.job.id,
+            p_source: source,
+            p_subscription_ids: subs.map((s) => s.id),
+            p_complete: complete,
+            p_now: observedAt,
+          }),
+          `Saving ${label} records failed`,
+        ) as { not_returned?: number };
+        marked += out.not_returned ?? 0;
+      }
+      total += rows.length;
+      skipped += read.skipped;
+      if (!read.complete) reason ??= read.reason;
+    }
+    this.stats[`${cap}_records`] = total;
+    if (marked) this.stats[`${cap}_not_returned`] = marked;
+    const partial: string[] = [];
+    if (reason)
+      partial.push(
+        `${partialText(`The ${label} result`, reason)}; no record was marked as not returned`,
+      );
+    if (skipped > 0)
+      partial.push(
+        `${skipped} ${label} record(s) returned by Microsoft could not be read; no record was marked as not returned`,
+      );
+    if (outside > 0) partial.push(`${outside} ${label} record(s) named a subscription not read`);
+    const transientFailed = failed
+      .map((f) => ({ failure: f.error }))
+      .filter((f) => f.failure instanceof ProviderReadError && f.failure.transient);
+    if (failed.length > 0)
+      partial.push(
+        `${label} records could not be read for ${failed.length} of ${this.subscriptions.length} subscriptions (${failed
+          .slice(0, 5)
+          .map((f) => `${f.name}: ${describe(f.error)}`)
+          .join("; ")}${failed.length > 5 ? "; …" : ""}); their previous records are kept`,
+      );
+    if (partial.length)
+      return {
+        count: total,
+        partial: partial.join("; "),
+        ...(transientFailed.length
+          ? { transient: { retryAfterMs: longestWait(transientFailed).retryAfterMs } }
+          : {}),
+      };
+    return {
+      count: total,
+      ...(total === 0
+        ? { note: `Microsoft returned no ${label} records for these subscriptions` }
+        : {}),
+    };
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // C5: Azure Monitor fired alerts (Action Center)
+  // ---------------------------------------------------------------------------------------
+
+  /**
+   * Fired alerts (Resource Graph `alertsmanagementresources`). Microsoft's monitor condition and
+   * alert state are stored as returned; the customer's workflow (status, assignee, history) is
+   * never changed by synchronization. An alert no longer returned by a complete read is marked
+   * `not_returned_since` (Microsoft keeps alerts 30 days), never resolved.
+   */
+  private async syncMonitorAlerts(): Promise<number | StageResult> {
+    if (this.subscriptions.length === 0) return 0;
+    const read = await this.provider.readMonitorAlerts(
+      this.subscriptions.map((s) => s.external_id),
+    );
+    const observedAt = this.now.toISOString();
+    const subByExternal = new Map(this.subscriptions.map((s) => [s.external_id.toLowerCase(), s]));
+    const known = new Set(
+      (
+        await this.selectAll<Pick<Tables<"monitor_alerts">, "external_key">>(
+          (f, t) =>
+            this.db
+              .from("monitor_alerts")
+              .select("external_key")
+              .eq("organization_id", this.job.organization_id)
+              .eq("client_id", this.job.client_id)
+              .in(
+                "subscription_id",
+                this.subscriptions.map((s) => s.id),
+              )
+              .order("id")
+              .range(f, t),
+          "Loading alerts",
+        )
+      ).map((a) => a.external_key),
+    );
+    const rows: Record<string, unknown>[] = [];
+    const fresh: { name: string; severity: string | null; key: string }[] = [];
+    let outside = 0;
+    for (const a of read.rows) {
+      const sub = subByExternal.get(a.subscriptionId);
+      if (!sub) {
+        outside++;
+        continue;
+      }
+      const key = a.externalId.toLowerCase();
+      rows.push({
+        subscription_id: sub.id,
+        external_id: a.externalId,
+        external_key: key,
+        name: a.name,
+        severity: a.severity,
+        signal_type: a.signalType,
+        monitor_condition: a.monitorCondition,
+        alert_state: a.alertState,
+        monitor_service: a.monitorService,
+        target_resource_key: a.targetResourceId
+          ? this.provider.resourceKey(a.targetResourceId).slice(0, 1000)
+          : null,
+        target_resource_name: a.targetResourceName,
+        target_resource_type: a.targetResourceType,
+        target_resource_group: a.targetResourceGroup,
+        alert_rule: a.alertRule,
+        description: a.description,
+        started_at: a.startedAt,
+        last_modified_at: a.lastModifiedAt,
+        condition_resolved_at: a.conditionResolvedAt,
+        last_modified_by: a.lastModifiedBy,
+      });
+      if (!known.has(key) && a.monitorCondition === "Fired")
+        fresh.push({ name: a.name ?? "Azure Monitor alert", severity: a.severity, key });
+    }
+    must(
+      await this.db.rpc("sync_stage_reset", { p_job_id: this.job.id }),
+      "Preparing alerts failed",
+    );
+    for (const part of chunk(rows, 500))
+      must(
+        await this.db.rpc("sync_stage_rows", {
+          p_job_id: this.job.id,
+          p_kind: "monitor_alert",
+          p_rows: part as unknown as JsonValue,
+        }),
+        "Saving alerts failed",
+      );
+    const complete = read.complete && read.skipped === 0;
+    const out = must(
+      await this.db.rpc("sync_commit_monitor_alerts", {
+        p_job_id: this.job.id,
+        p_subscription_ids: this.subscriptions.map((s) => s.id),
+        p_complete: complete,
+        p_now: observedAt,
+      }),
+      "Saving alerts failed",
+    ) as { not_returned?: number };
+    this.stats.monitor_alerts = rows.length;
+    if (out.not_returned) this.stats.monitor_alerts_not_returned = out.not_returned;
+    // Workflow notification for newly observed fired alerts with Microsoft severity Sev0 or
+    // Sev1 (the severity is Microsoft's; CloudLedger adds none).
+    for (const a of fresh
+      .filter((x) => x.severity === "Sev0" || x.severity === "Sev1")
+      .slice(0, 20))
+      await this.notify(
+        "monitor_alert",
+        a.severity === "Sev0" ? "critical" : "high",
+        `Azure Monitor alert fired: ${a.name}`,
+        `Microsoft severity ${a.severity}. Review it in Monitoring or the Action Center.`,
+        `monitor_alert:${sha(a.key)}`,
+        "monitoring.view",
+        "/monitoring?tab=alerts",
+      ).catch((e) => {
+        if (isFenceError(e)) throw e;
+      });
+    const partial: string[] = [];
+    if (!read.complete && read.reason)
+      partial.push(
+        `${partialText("The Azure Monitor alert result", read.reason)}; no alert was marked as not returned`,
+      );
+    if (read.skipped > 0)
+      partial.push(
+        `${read.skipped} alert(s) returned by Microsoft could not be read; no alert was marked as not returned`,
+      );
+    if (outside > 0) partial.push(`${outside} alert(s) named a subscription not read`);
+    if (partial.length) return { count: rows.length, partial: partial.join("; ") };
+    return {
+      count: rows.length,
+      ...(rows.length === 0
+        ? {
+            note: "Azure Monitor reported no fired alert for these subscriptions (Microsoft keeps alerts for 30 days)",
+          }
+        : {}),
+    };
   }
 
   // ---------------------------------------------------------------------------------------

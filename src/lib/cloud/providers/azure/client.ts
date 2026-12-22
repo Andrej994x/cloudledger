@@ -2,10 +2,12 @@ import type { ArmResource } from "@/lib/cloud/normalization/azure";
 import type {
   ActivityEvent,
   CostQueryRow,
+  ForecastRow,
   MetricSeries,
   MetricSeriesPoint,
   ReadResult,
 } from "@/lib/cloud/contract";
+import { parseForecastRows } from "./sources";
 import {
   ArmTransport,
   AzureApiError,
@@ -82,6 +84,21 @@ export interface AzureReader {
     apiVersion: string,
     opts?: RequestOptions,
   ): Promise<T>;
+  /**
+   * A paged ARM list (GET, `nextLink`), e.g. locks, role assignments, Defender plans. A capped,
+   * cyclic or malformed listing returns the rows read so far with `complete: false`.
+   */
+  armList<T = Record<string, unknown>>(
+    path: string,
+    apiVersion: string,
+    operation: string,
+    maxPages?: number,
+  ): Promise<ReadResult<T>>;
+  /**
+   * Microsoft Cost Management forecast of one subscription (POST, read; OD-AZ-14). Complete or
+   * throwing; HTTP 204 throws `AzureApiError(204)` (not available), never an empty forecast.
+   */
+  costForecast(subscriptionId: string, from: string, to: string): Promise<ForecastRow[]>;
   readonly requestCount: number;
 }
 
@@ -368,6 +385,70 @@ export class AzureReadClient implements AzureReader {
       undefined,
       opts,
     );
+  }
+
+  async armList<T = Record<string, unknown>>(
+    path: string,
+    apiVersion: string,
+    operation: string,
+    maxPages = 100,
+  ): Promise<ReadResult<T>> {
+    const rows: T[] = [];
+    try {
+      for await (const page of this.http.pages<T>(
+        ArmTransport.url(path, { "api-version": apiVersion }),
+        operation,
+        maxPages,
+      ))
+        rows.push(...page);
+    } catch (e) {
+      if (e instanceof IncompleteResultError) return { rows, complete: false, reason: e.reason };
+      throw e;
+    }
+    return { rows, complete: true };
+  }
+
+  /**
+   * Daily forecast (Microsoft "Forecast - Usage", 2023-11-01) for `from`..`to`. Actual cost is
+   * not included (`includeActualCost: false`), so forecast and actual stay separate.
+   */
+  async costForecast(subscriptionId: string, from: string, to: string): Promise<ForecastRow[]> {
+    let url: URL | null = ArmTransport.url(
+      `/subscriptions/${subscriptionId}/providers/Microsoft.CostManagement/forecast`,
+      { "api-version": API_VERSIONS.costManagement },
+    );
+    const body = {
+      type: "ActualCost",
+      timeframe: "Custom",
+      timePeriod: { from: `${from}T00:00:00Z`, to: `${to}T23:59:59Z` },
+      dataset: {
+        granularity: "Daily",
+        aggregation: { totalCost: { name: "Cost", function: "Sum" } },
+      },
+      includeActualCost: false,
+      includeFreshPartialCost: false,
+    };
+    const out: ForecastRow[] = [];
+    const seen = new Set<string>();
+    for (let page = 0; url; page++) {
+      if (page >= 50) throw new IncompleteResultError("page_limit", "Cost Management forecast");
+      if (seen.has(url.toString()))
+        throw new IncompleteResultError("repeated_token", "Cost Management forecast");
+      seen.add(url.toString());
+      const res: {
+        properties?: { columns?: unknown; rows?: unknown; nextLink?: string | null };
+      } | null = await this.http.request("POST", url, body);
+      if (res === null) throw new AzureApiError(204, "NoContent");
+      const props: { columns?: unknown; rows?: unknown; nextLink?: string | null } | undefined =
+        res.properties;
+      if (!props || !Array.isArray(props.columns) || !Array.isArray(props.rows))
+        throw new IncompleteResultError("malformed", "Cost Management forecast");
+      out.push(
+        ...parseForecastRows(props.columns as { name: string }[], props.rows as unknown[][]),
+      );
+      url = props.nextLink ? ArmTransport.url(props.nextLink) : null;
+    }
+    return out;
   }
 
   async resourceGroupResourceIds(

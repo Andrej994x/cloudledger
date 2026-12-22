@@ -21,6 +21,15 @@ if (!base || !/^http:\/\/127\.0\.0\.1:\d+$/.test(base))
   throw new Error("MOCK_AZURE_URL must be a loopback URL");
 
 const waits: number[] = [];
+// Peak memory of this Worker process, sampled every 100 ms (scale evidence).
+const peak = { rss: 0, heapUsed: 0 };
+const sample = () => {
+  const m = process.memoryUsage();
+  peak.rss = Math.max(peak.rss, m.rss);
+  peak.heapUsed = Math.max(peak.heapUsed, m.heapUsed);
+};
+const sampler = setInterval(sample, 100);
+sampler.unref();
 const emit = (line: unknown) => process.stdout.write(`${JSON.stringify(line)}\n`);
 const readerFactory = createAzureReaderFactory({
   tokenProvider: mockEntraTokenProvider(base),
@@ -60,7 +69,15 @@ async function main() {
       at: Date.now(),
     });
   }
-  emit({ workerId, done: true, jobs, waits });
+  sample();
+  emit({
+    workerId,
+    done: true,
+    jobs,
+    waits,
+    peakRssMb: Math.round(peak.rss / 1048576),
+    peakHeapMb: Math.round(peak.heapUsed / 1048576),
+  });
 }
 
 main().then(

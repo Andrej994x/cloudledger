@@ -8,6 +8,8 @@ import {
   type ReadResult,
 } from "@/lib/cloud/providers/azure/client";
 import type { IncompleteReason, RequestOptions } from "@/lib/cloud/providers/azure/transport";
+import { SOURCE_QUERIES } from "@/lib/cloud/providers/azure/sources";
+import type { ForecastRow } from "@/lib/cloud/contract";
 import { addDays, toISODate } from "@/lib/domain/dates";
 
 /**
@@ -80,6 +82,8 @@ export const advice = (d: ArmResource, n: string) => ({
 
 export class ScriptedReader implements AzureReader {
   requestCount = 0;
+  /** The Entra tenant the subscriptions report (the connection's tenant). */
+  tenantId = TENANT;
   /** What Resource Graph returns for the inventory query. */
   graph: ArmResource[] = [];
   graphReason: IncompleteReason | null = null;
@@ -126,6 +130,16 @@ export class ScriptedReader implements AzureReader {
   costsBySub = new Map<string, CostQueryRow[] | Error>();
   /** Every cost window requested: [subscription, from, to]. */
   costWindows: [string, string, string][] = [];
+  /** C2–C6 Resource Graph sources by `SOURCE_QUERIES` key (rows, or an Error thrown). */
+  sources = new Map<keyof typeof SOURCE_QUERIES, unknown[] | Error>();
+  sourceReasons = new Map<keyof typeof SOURCE_QUERIES, IncompleteReason>();
+  /** C2–C6 ARM lists by lower-cased path (rows, or an Error thrown); unlisted → empty. */
+  armLists = new Map<string, unknown[] | Error>();
+  armListCalls: string[] = [];
+  /** Forecast rows per subscription (falls back to `forecast`); an Error is thrown. */
+  forecast: ForecastRow[] | Error = [];
+  forecastBySub = new Map<string, ForecastRow[] | Error>();
+  forecastWindows: [string, string, string][] = [];
 
   async listSubscriptions() {
     this.requestCount++;
@@ -135,7 +149,7 @@ export class ScriptedReader implements AzureReader {
         displayName: i === 0 ? "Sub" : `Sub ${i + 1}`,
         state: this.subscriptionStates.get(id) ?? "Enabled",
         offerType: null,
-        tenantId: TENANT,
+        tenantId: this.tenantId,
       }))
       .filter((s) => !this.hiddenSubscriptions.has(s.subscriptionId));
   }
@@ -189,8 +203,32 @@ export class ScriptedReader implements AzureReader {
       if (this.defenderClosed instanceof Error) throw this.defenderClosed;
       return pick(this.defenderClosed, this.defenderClosedReason);
     }
+    const source = (Object.keys(SOURCE_QUERIES) as (keyof typeof SOURCE_QUERIES)[]).find(
+      (k) => SOURCE_QUERIES[k] === query,
+    );
+    if (source) {
+      const rows = this.sources.get(source) ?? [];
+      if (rows instanceof Error) throw rows;
+      return pick(rows, this.sourceReasons.get(source) ?? null);
+    }
     if (this.advisor instanceof Error) throw this.advisor;
     return pick(this.advisor, this.advisorReason);
+  }
+
+  async armList<T>(path: string): Promise<ReadResult<T>> {
+    this.requestCount++;
+    this.armListCalls.push(path.toLowerCase());
+    const rows = this.armLists.get(path.toLowerCase()) ?? [];
+    if (rows instanceof Error) throw rows;
+    return { rows: rows as T[], complete: true };
+  }
+
+  async costForecast(sub: string, from: string, to: string): Promise<ForecastRow[]> {
+    this.requestCount++;
+    this.forecastWindows.push([sub, from, to]);
+    const answer = this.forecastBySub.get(sub) ?? this.forecast;
+    if (answer instanceof Error) throw answer;
+    return answer;
   }
 
   /**

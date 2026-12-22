@@ -9,8 +9,9 @@ supported:
 | **Multi-tenant admin consent** | The CloudLedger operator (one multi-tenant app) | Several tenants; the client's admin consents once   |
 
 > **Status:** both flows are implemented and covered by automated tests with Azure fixtures
-> and by browser checks of the wizard's error paths. They have **not yet been validated
-> against a live Azure tenant** — see the [live test plan](#live-azure-integration-test-plan).
+> and by browser checks of the wizard's error paths. The service principal flow has been used
+> against a real tenant ([results](./progress/C1_C6_CLOSURE.md)); multi-tenant admin consent has
+> **not yet been validated live** — see the [live test plan](#live-azure-integration-test-plan).
 
 ## Permissions CloudLedger needs
 

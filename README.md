@@ -20,8 +20,8 @@ prioritized recommendations, and it never changes anything in the cloud.
 ![CloudLedger landing page](public/screenshots/landing-light.jpg)
 
 > **Status — V1.0 local release candidate.** Everything below runs locally. Microsoft Azure
-> is implemented and verified with automated tests on recorded Azure responses; it has **not
-> yet been validated against a live Azure tenant**. No hosted deployment exists yet, so there
+> is implemented, verified with automated tests on recorded Azure responses and **partly validated
+> against one real Azure subscription** ([results](docs/progress/C1_C6_CLOSURE.md)). No hosted deployment exists yet, so there
 > is no live URL. See [Known limitations](docs/KNOWN_LIMITATIONS.md).
 
 ## The problem
@@ -170,7 +170,7 @@ rules: [docs/DATA_INTEGRITY_CONTRACT.md](docs/DATA_INTEGRITY_CONTRACT.md). Modul
 
 ## Current limitations
 
-- Azure is verified with fixtures, not yet against a live tenant.
+- Azure is only partly validated live: no real costs or forecast, and the portal comparison is pending.
 - Azure is the only implemented provider.
 - No production deployment or production email provider yet; the worker's hosting models,
   health check and container image are documented in
@@ -199,8 +199,8 @@ security posture and change history across many client tenants, with read-only a
   activity log, Advisor, Defender) with a guarded transport, retries and throttling handling.
   It also has an AES-256-GCM credential vault with key rotation, and a job-queue sync worker
   with per-capability failure isolation, change detection and idempotent cost ingestion.
-  This is **verified against recorded Azure responses; not yet validated against a live
-  tenant**.
+  This is **verified against recorded Azure responses and partly against one real
+  subscription**.
 - **FinOps and security engines:** forecasts, robust anomaly detection, budgets, rule-based
   security checks and recommendations, as pure, unit-tested domain logic.
 - **Product surface:** an interactive infrastructure map (React Flow), and a

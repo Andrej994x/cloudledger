@@ -1,5 +1,12 @@
 import type { CostSummaryQuery } from "@/lib/domain/cost-aggregate";
 import type {
+  ActivityLogEntry,
+  AlertWorkflowStatus,
+  ForecastPoint,
+  MonitorAlert,
+  ProviderRecord,
+  ProviderRecordSource,
+  ProviderRecordView,
   AppNotification,
   AuditEntry,
   Budget,
@@ -93,6 +100,8 @@ export interface FacetRefinement {
 export interface ResourceQuery {
   /** Restrict to these ids (at most 500; used to resolve names of referenced resources). */
   ids?: readonly string[];
+  /** Restrict to these lower-cased ARM ids (at most 100; links Microsoft records to inventory). */
+  externalKeys?: readonly string[];
   clientId?: string | null;
   subscriptionId?: string | null;
   search?: string;
@@ -161,6 +170,45 @@ export interface ChangeQuery {
   /** Only changes of resources in this subscription / project / environment (G-01). */
   scope?: FacetRefinement;
   changeTypes?: readonly ChangeType[];
+  from?: string | null;
+  to?: string | null;
+  search?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+/** Microsoft records of C2–C6 sources (`provider_records`). */
+export interface ProviderRecordQuery {
+  clientId?: string | null;
+  sources: readonly ProviderRecordSource[];
+  subscriptionId?: string | null;
+  /** Records concerning this Azure resource (lower-cased ARM id), deleted resources included. */
+  resourceKey?: string | null;
+  /** Default "current". */
+  view?: ProviderRecordView;
+  /** Microsoft time window (ISO dates, inclusive). */
+  from?: string | null;
+  to?: string | null;
+}
+
+export interface AlertQuery {
+  clientId?: string | null;
+  resourceKey?: string | null;
+  statuses?: readonly AlertWorkflowStatus[];
+  /** Default "current". */
+  view?: ProviderRecordView;
+}
+
+export interface AlertUpdate {
+  status?: AlertWorkflowStatus;
+  assignedTo?: string | null;
+  note?: string | null;
+}
+
+export interface ActivityQuery {
+  clientId?: string | null;
+  resourceId?: string | null;
+  subscriptionId?: string | null;
   from?: string | null;
   to?: string | null;
   search?: string;
@@ -299,6 +347,17 @@ export interface EstateRepository {
 
   // changes
   listChanges(query: ChangeQuery): Promise<Page<Change>>;
+  /** Azure Activity Log events as stored (C2 presentation; kept 90 days). */
+  listActivityLog(query: ActivityQuery): Promise<Page<ActivityLogEntry>>;
+
+  // C2–C6 Microsoft records
+  listProviderRecords(query: ProviderRecordQuery): Promise<ProviderRecord[]>;
+  /** Microsoft Cost Management forecast as last read (never actual cost). */
+  listCostForecast(clientId: string | null): Promise<ForecastPoint[]>;
+  listMonitorAlerts(query: AlertQuery): Promise<MonitorAlert[]>;
+  getMonitorAlertHistory(alertId: string): Promise<HistoryEntry[]>;
+  /** Changes the customer's workflow only (`monitoring.manage`). */
+  updateMonitorAlert(alertId: string, update: AlertUpdate): Promise<void>;
 
   // synchronization
   listSyncJobs(query: SyncJobQuery): Promise<SyncJob[]>;

@@ -167,6 +167,17 @@ from ARM fixtures (no network).
   requests; signing out one session). The local stack enforces CAPTCHA with Cloudflare's
   always-pass test secret, so every suite sends the dummy token (`tests/support/captcha.ts`).
 
+**C2–C6 (Microsoft records).** `c2-c6-sync` (every new source through the real engine and
+commit RPCs: populated, empty, unknown values, paging and truncation, duplicates, partial
+subscription failures, 401/403/404/429/5xx, retry headers; snapshot records marked not
+returned only after a complete read; alert workflow never overwritten; forecast read once a
+UTC day per subscription, a failure keeps actual costs and the last forecast, 204 is
+unsupported; shared-identity quota waits); `upgrade-c1-c2c6` (see below). pgTAP
+`034_c2_c6_azure_expansion` (RLS per source and permission, grants, immutable forecast rows,
+commit RPC fences, retention, `monitoring.manage`). Unit: `azure-sources`, `azure-transport`
+(the exact forecast POST path is the only new write-shaped request the guard allows),
+`azure-probes`, `domain/forecast`, `domain/c2c6-presentation`.
+
 **V1 product contract (CBD-28).** `v1-security` (Defender state beside the workflow,
 Microsoft severity or not provided, Secure Score as returned, the worker contract fence);
 `v1-recommendations` (one record per Advisor id under its own subscription, SQL/TypeScript
@@ -183,11 +194,29 @@ recommendations directly) and `v1-retired-logic.test.ts` (the retired security r
 score, recommendation rules, forecast and anomaly engines are absent and never imported again;
 the demo's current records are Microsoft's only).
 
+### Upgrade from C1 (`node scripts/test-stack.mjs upgrade <version> <cmd>`)
+
+Resets the disposable database to a migration version, runs the command with
+`UPGRADE_PHASE=seed`, applies the remaining migrations, then runs it again with
+`UPGRADE_PHASE=verify`. `tests/integration/upgrade-c1-c2c6.test.ts` (skipped in the normal
+run) seeds C1 data at `20261223000200` — a full demo workspace and a customer connection with
+a queued job — and verifies after the C2–C6 migration that every C1 table's rows are
+unchanged (digest per table), the new tables are empty, the capabilities are added, and the
+job queued before the upgrade runs and reads all 12 new capabilities without touching the
+existing data:
+
+```powershell
+node scripts/test-stack.mjs upgrade 20261223000200 pnpm exec vitest run --project integration tests/integration/upgrade-c1-c2c6.test.ts
+```
+
 ### Isolated multi-tenant acceptance (`scripts/isolated-fixture.mjs`)
 
 Three synthetic organizations, concurrent Worker processes, RLS through signed-in users, every
 module page, direct URLs, exports, per-tenant faults, SubscriptionCostDisabled, token expiry and
-revoked secrets. Runs on the disposable stack on an internal-only Docker network, against a
+revoked secrets; C2–C6 Microsoft records, forecast, alert workflow and a shared-identity
+throttling wait (MT-E); a scale scenario of 10 organizations, 20 connections and 50
+subscriptions with Microsoft's quota scopes, forecast recovery and the controlled Full Sync
+command (SC-1..SC-6). Runs on the disposable stack on an internal-only Docker network, against a
 loopback mock of Entra ID and ARM. Required for changes to tenant isolation, the shared queue,
 Worker scoping or provider failure handling. Usage and guarantees: `docs/ISOLATED_TESTING.md`.
 
@@ -258,7 +287,8 @@ Every fix added a regression test for its path. Test names carry the finding ID,
 
 ## What is not automated
 
-- **Live Azure.** All Azure behaviour is verified with fixtures and a fake reader. A live
+- **Live Azure.** Automated tests use fixtures and a fake reader only. Manual, owner-authorized live
+  results are in [C1_C6_CLOSURE.md](./progress/C1_C6_CLOSURE.md). A live
   tenant test plan is in
   [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan).
 - **Visual review** beyond overflow checks. `pnpm visual-review` captures every public page

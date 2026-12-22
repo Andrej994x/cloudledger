@@ -23,6 +23,10 @@ export { sanitizeSearch };
 import {
   UNASSIGNED,
   sanitizeSearch,
+  type ActivityQuery,
+  type AlertQuery,
+  type AlertUpdate,
+  type ProviderRecordQuery,
   type AuditQuery,
   type BudgetInput,
   type ChangeQuery,
@@ -208,6 +212,11 @@ export class LiveRepository implements EstateRepository {
       .select(query.withProperties ? "*" : LIST_COLUMNS, { count: "exact" })
       .eq("organization_id", this.orgId);
     if (query.ids) q = q.in("id", query.ids.slice(0, 500));
+    if (query.externalKeys)
+      q = q.in(
+        "external_id_key",
+        query.externalKeys.slice(0, 100).map((k) => k.toLowerCase()),
+      );
     if (!query.includeDeleted) q = q.is("deleted_at", null);
     if (query.clientId) q = q.eq("client_id", query.clientId);
     if (query.subscriptionId) q = q.eq("subscription_id", query.subscriptionId);
@@ -721,6 +730,146 @@ export class LiveRepository implements EstateRepository {
       .range((page - 1) * pageSize, page * pageSize - 1);
     const rows = check(res);
     return { rows: rows.map(m.toChange), total: res.count ?? rows.length };
+  }
+
+  async listActivityLog(q: ActivityQuery) {
+    const pageSize = Math.min(Math.max(q.pageSize ?? 50, 1), 500);
+    const page = Math.max(q.page ?? 1, 1);
+    let query = this.db
+      .from("provider_activity_events")
+      .select("*", { count: "exact" })
+      .eq("organization_id", this.orgId);
+    if (q.clientId) query = query.eq("client_id", q.clientId);
+    if (q.resourceId) query = query.eq("resource_id", q.resourceId);
+    if (q.subscriptionId) query = query.eq("subscription_id", q.subscriptionId);
+    if (q.from) query = query.gte("event_time", `${q.from}T00:00:00Z`);
+    if (q.to) query = query.lte("event_time", `${q.to}T23:59:59.999Z`);
+    const search = sanitizeSearch(q.search);
+    if (search)
+      query = query.or(
+        ["operation_name", "caller", "resource_external_id", "correlation_id"]
+          .map((c) => `${c}.ilike.*${search}*`)
+          .join(","),
+      );
+    const res = await query
+      .order("event_time", { ascending: false })
+      .order("id")
+      .range((page - 1) * pageSize, page * pageSize - 1);
+    const rows = check(res);
+    return { rows: rows.map(m.toActivityLogEntry), total: res.count ?? rows.length };
+  }
+
+  // ------------------------------------------------------------------ C2–C6 records
+  async listProviderRecords(q: ProviderRecordQuery) {
+    if (q.sources.length === 0) return [];
+    const view = q.view ?? "current";
+    const rows = await readAll(
+      "Microsoft records",
+      (from, to) => {
+        let query = this.db
+          .from("provider_records")
+          .select("*")
+          .eq("organization_id", this.orgId)
+          .in("source", [...q.sources]);
+        if (q.clientId) query = query.eq("client_id", q.clientId);
+        if (q.subscriptionId) query = query.eq("subscription_id", q.subscriptionId);
+        if (q.resourceKey) query = query.eq("resource_key", q.resourceKey.toLowerCase());
+        if (view === "current") query = query.is("not_returned_since", null);
+        if (view === "not_returned") query = query.not("not_returned_since", "is", null);
+        if (q.from) query = query.gte("provider_time", `${q.from}T00:00:00Z`);
+        if (q.to) query = query.lte("provider_time", `${q.to}T23:59:59.999Z`);
+        return query
+          .order("provider_time", { ascending: false, nullsFirst: false })
+          .order("id")
+          .range(from, to);
+      },
+      fail,
+    );
+    return rows.map(m.toProviderRecord);
+  }
+
+  async listCostForecast(clientId: string | null) {
+    const rows = await readAll(
+      "Forecast",
+      (from, to) => {
+        let query = this.db.from("cost_forecasts").select("*").eq("organization_id", this.orgId);
+        if (clientId) query = query.eq("client_id", clientId);
+        return query.order("usage_date").order("id").range(from, to);
+      },
+      fail,
+    );
+    return rows.map(m.toForecastPoint);
+  }
+
+  async listMonitorAlerts(q: AlertQuery) {
+    const view = q.view ?? "current";
+    const rows = await readAll(
+      "Azure Monitor alerts",
+      (from, to) => {
+        let query = this.db.from("monitor_alerts").select("*").eq("organization_id", this.orgId);
+        if (q.clientId) query = query.eq("client_id", q.clientId);
+        if (q.resourceKey) query = query.eq("target_resource_key", q.resourceKey.toLowerCase());
+        if (q.statuses?.length) query = query.in("status", [...q.statuses]);
+        if (view === "current") query = query.is("not_returned_since", null);
+        if (view === "not_returned") query = query.not("not_returned_since", "is", null);
+        return query
+          .order("started_at", { ascending: false, nullsFirst: false })
+          .order("id")
+          .range(from, to);
+      },
+      fail,
+    );
+    return rows.map(m.toMonitorAlert);
+  }
+
+  async getMonitorAlertHistory(alertId: string): Promise<HistoryEntry[]> {
+    const rows = check(
+      await this.db
+        .from("monitor_alert_history")
+        .select("*")
+        .eq("alert_id", alertId)
+        .order("created_at"),
+    );
+    const labels = await this.actorLabels(rows.map((r) => r.actor_id));
+    return rows.map((r) =>
+      m.toHistory(
+        r,
+        r.actor_id
+          ? (labels.get(r.actor_id) ?? "Former member")
+          : r.event_type === "detected" || r.event_type === "provider_state"
+            ? "Azure Monitor (via synchronization)"
+            : null,
+      ),
+    );
+  }
+
+  async updateMonitorAlert(alertId: string, update: AlertUpdate) {
+    const patch: Database["public"]["Tables"]["monitor_alerts"]["Update"] = {};
+    if (update.status) patch.status = update.status;
+    if (update.assignedTo !== undefined) patch.assigned_to = update.assignedTo;
+    if (Object.keys(patch).length)
+      check(
+        await this.db.from("monitor_alerts").update(patch).eq("id", alertId).select("id").single(),
+      );
+    if (update.note) {
+      const a = check(
+        await this.db
+          .from("monitor_alerts")
+          .select("organization_id, client_id")
+          .eq("id", alertId)
+          .single(),
+      );
+      check(
+        await this.db.from("monitor_alert_history").insert({
+          organization_id: a.organization_id,
+          client_id: a.client_id,
+          alert_id: alertId,
+          event_type: "note",
+          note: update.note.slice(0, 2000),
+          actor_id: this.userId,
+        }),
+      );
+    }
   }
 
   // ------------------------------------------------------------------ synchronization

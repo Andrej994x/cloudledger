@@ -30,7 +30,16 @@ function markersOf(connectionKeys: string[]) {
       if (!connectionKeys.includes(c.key)) continue;
       out.push(c.client, `${c.key.toUpperCase()} connection`);
       for (const s of c.subscriptions)
-        out.push(`${s.key.toUpperCase()} subscription`, `${s.key}-vm`);
+        out.push(
+          `${s.key.toUpperCase()} subscription`,
+          `${s.key}-vm`,
+          // C2–C6 Microsoft records (tests/isolated/azure-fixtures.ts).
+          `${s.key.toUpperCase()} CPU alert`,
+          `${s.key.toUpperCase()} require tags`,
+          `${s.key}-keep`,
+          `${s.key}-operator@example.test`,
+          `${s.key}gone`,
+        );
     }
   return out;
 }
@@ -72,6 +81,17 @@ const MODULES = [
   "/app/notifications",
   "/app/audit",
   "/app/settings",
+  // C2–C6 tabs of the same modules.
+  "/app/changes?tab=azure",
+  "/app/changes?tab=activity",
+  "/app/security?tab=plans",
+  "/app/security?tab=access",
+  "/app/governance?tab=policy",
+  "/app/governance?tab=locks",
+  "/app/monitoring?tab=alerts",
+  "/app/monitoring?tab=backup",
+  "/app/monitoring?tab=updates",
+  "/app/monitoring?tab=maintenance",
 ];
 
 async function pageText(page: Page) {
@@ -99,7 +119,7 @@ async function signInAs(page: Page, name: string) {
 }
 
 for (const subject of SUBJECTS) {
-  test(`${subject.name}: all ${MODULES.length} module pages show only permitted organizations and clients`, async ({
+  test(`${subject.name}: all ${MODULES.length} module pages and tabs show only permitted organizations and clients`, async ({
     page,
   }) => {
     test.setTimeout(240_000);
@@ -115,6 +135,18 @@ for (const subject of SUBJECTS) {
     await page.goto("/app/inventory");
     const own = markersOf(subject.allowed).filter((m) => m.endsWith("-vm"));
     expect(leaks(await pageText(page), own).length).toBeGreaterThan(0);
+    // C2–C6 positive controls: Microsoft records of the user's own estate are rendered.
+    if (subject.name !== "t2Finance") {
+      await page.goto("/app/monitoring?tab=alerts");
+      const alerts = markersOf(subject.allowed).filter((m) => m.endsWith("CPU alert"));
+      expect(leaks(await pageText(page), alerts).length).toBeGreaterThan(0);
+      await page.goto("/app/changes?tab=azure");
+      const changes = markersOf(subject.allowed).filter((m) => m.endsWith("@example.test"));
+      expect(leaks(await pageText(page), changes).length).toBeGreaterThan(0);
+    }
+    await page.goto("/app/governance?tab=policy");
+    const policy = markersOf(subject.allowed).filter((m) => m.endsWith("require tags"));
+    expect(leaks(await pageText(page), policy).length).toBeGreaterThan(0);
     expect(found).toEqual({});
   });
 }
@@ -211,6 +243,11 @@ test("CSV exports contain only the user's own organization and clients", async (
       ["/app/inventory", /Export CSV/],
       ["/app/recommendations", /Export CSV/],
       ["/app/security", /Export CSV/],
+      // C2–C6 exports.
+      ["/app/changes?tab=azure", /Export CSV/],
+      ["/app/monitoring?tab=alerts", /Export CSV/],
+      ["/app/governance?tab=policy", /Export CSV/],
+      ["/app/monitoring?tab=backup", /Export CSV/],
       [`/app/reports/view?type=client_infrastructure&${PERIOD}${scope}`, /Download CSV/],
       [`/app/reports/view?type=monthly_cost&${PERIOD}${scope}`, /Download CSV/],
       [`/app/reports/view?type=executive&${PERIOD}${scope}`, /Download CSV/],
@@ -279,4 +316,78 @@ test("the invitation API refuses another organization's identifier", async ({ pa
     .select("id")
     .eq("organization_id", t1.id);
   expect(rows.data).toEqual([]);
+});
+
+// C2–C6 final acceptance: the latest Clients, Map, Projects, Audit Log, Notifications and
+// forecast export changes, as the T1 owner (allowed: T1 only).
+test("C2–C6: client summaries, map badges, project scope, audit filter, alert notification link", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  await signInAs(page, "t1Owner");
+  const t1 = state.orgs.find((o) => o.key === "t1")!;
+  const alpha = t1.connections[0]!.clientId;
+  const forbidden = markersOf(others(conns("t1")));
+
+  // Clients: Microsoft forecast (own currency, apart from actual spend) and record summary.
+  await page.goto(`/app/clients/${alpha}`);
+  await expect(page.getByTestId("client-forecast")).toContainText("Forecast, rest of month", {
+    timeout: 30_000,
+  });
+  await expect(page.getByTestId("client-forecast")).toContainText("€");
+  await expect(page.getByTestId("client-forecast")).toContainText("Separate from actual cost");
+  const summary = page.getByTestId("client-microsoft-summary");
+  await expect(summary).toContainText("Role assignments", { timeout: 30_000 });
+  await expect(summary).toContainText("Azure Monitor alerts fired");
+  await expect(summary).not.toContainText("Not available");
+  expect(leaks(await pageText(page), forbidden)).toEqual([]);
+
+  // Infrastructure Map: the fired alert on the client's VM is a badge on its node.
+  await page.goto(`/app/map?client=${alpha}`);
+  await expect(page.getByTestId("map-facts").first()).toBeAttached({ timeout: 30_000 });
+  await expect(page.getByTestId("map-facts").first()).toContainText("Azure Monitor alert fired");
+  expect(leaks(await pageText(page), forbidden)).toEqual([]);
+
+  // Costs: Microsoft's forecast exports the client's own currency only.
+  await page.goto(`/app/costs`);
+  const card = page.locator("div", {
+    has: page.getByText("Forecast (Microsoft)", { exact: true }),
+  });
+  const pending = page.waitForEvent("download");
+  await card
+    .getByRole("button", { name: /Export CSV/ })
+    .last()
+    .click({ timeout: 30_000 });
+  const forecastCsv = readFileSync(await (await pending).path(), "utf8");
+  expect(forecastCsv).toContain("Microsoft Cost Management forecast");
+  expect(leaks(forecastCsv, forbidden)).toEqual([]);
+
+  // Projects & Environments: an environment's Microsoft records open in the narrowed scope.
+  await page.goto("/app/projects");
+  const menu = page.getByRole("button", { name: /^Microsoft records in / }).first();
+  await menu.click({ timeout: 30_000 });
+  await page.getByRole("menuitem", { name: "Azure Monitor alerts" }).click();
+  await expect(page).toHaveURL(/\/app\/monitoring\?tab=alerts/);
+  await expect(page.getByTestId("scope-notice").first()).toContainText("selected scope", {
+    timeout: 30_000,
+  });
+  // Back to the whole organization for the rest of the test.
+  await page.evaluate(() => window.localStorage.clear());
+
+  // Audit Log: the alert workflow change (MT-E) is listed and filterable.
+  await page.goto("/app/audit");
+  await page.getByRole("combobox", { name: "Action" }).click();
+  await page.getByRole("option", { name: "monitor_alert.status_changed" }).click();
+  await expect(page.getByText("monitor_alert.status_changed").first()).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(page.locator("table")).toContainText("monitor_alert.status_changed");
+
+  // Notifications: the Sev1 alert notification links to Monitoring › Alerts.
+  await page.goto("/app/notifications");
+  const link = page.getByRole("link", { name: /Azure Monitor alert fired: T1S1 CPU alert/ });
+  await link.first().click({ timeout: 30_000 });
+  await expect(page).toHaveURL(/\/app\/monitoring\?tab=alerts/);
+  await expect(page.getByRole("tab", { name: /alerts/i, selected: true })).toBeVisible();
+  await expect(page.getByText("T1S1 CPU alert").first()).toBeVisible({ timeout: 30_000 });
 });

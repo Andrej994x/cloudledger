@@ -159,6 +159,8 @@ export interface WorkerLine {
   done?: boolean;
   jobs?: number;
   waits?: number[];
+  peakRssMb?: number;
+  peakHeapMb?: number;
 }
 
 /** Runs `count` Worker processes at once until the queue is empty; returns their reports. */
@@ -200,6 +202,10 @@ export async function runWorkers(count: number, mockUrl: string, extra: string[]
     stderr: results.map((r) => r.stderr).join(""),
     jobs: results.flatMap((r) => r.lines.filter((l) => l.jobId)),
     waits: results.flatMap((r) => r.lines.find((l) => l.done)?.waits ?? []),
+    peaks: results.map((r) => {
+      const d = r.lines.find((l) => l.done);
+      return { rssMb: d?.peakRssMb ?? null, heapMb: d?.peakHeapMb ?? null, jobs: d?.jobs ?? 0 };
+    }),
   };
 }
 

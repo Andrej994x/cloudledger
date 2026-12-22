@@ -9,6 +9,10 @@ import { BarList } from "@/components/shared/charts";
 import { DataTable } from "@/components/shared/data-table";
 import { FormField } from "@/components/shared/form-field";
 import { PageHeader } from "@/components/shared/page-header";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useQueryParam } from "@/lib/data/use-query-param";
+import { AzureLocks } from "./azure-locks";
+import { AzurePolicy } from "./azure-policy";
 import { StatTile } from "@/components/shared/stat-tile";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
@@ -47,7 +51,41 @@ import {
   type GovernancePolicyFormValues,
 } from "@/lib/validation/estate";
 
+const GOVERNANCE_TABS = ["requirements", "policy", "locks"] as const;
+
 export function GovernancePage() {
+  const { clientId } = useScope();
+  const [tabParam, setTab] = useQueryParam("tab");
+  const tab = (GOVERNANCE_TABS as readonly string[]).includes(tabParam ?? "")
+    ? tabParam!
+    : "requirements";
+  return (
+    <>
+      <PageHeader
+        title="Governance"
+        description="Your organization's own requirements (tagging, ownership, classification, budget coverage) as factual percentages, beside Azure Policy compliance and management locks exactly as Microsoft reports them."
+      />
+      <Tabs value={tab} onValueChange={(v) => setTab(v === "requirements" ? null : v)}>
+        <TabsList>
+          <TabsTrigger value="requirements">Your requirements</TabsTrigger>
+          <TabsTrigger value="policy">Azure Policy</TabsTrigger>
+          <TabsTrigger value="locks">Management locks</TabsTrigger>
+        </TabsList>
+        <TabsContent value="requirements">
+          <OwnRequirements />
+        </TabsContent>
+        <TabsContent value="policy">
+          <AzurePolicy clientId={clientId} />
+        </TabsContent>
+        <TabsContent value="locks">
+          <AzureLocks clientId={clientId} />
+        </TabsContent>
+      </Tabs>
+    </>
+  );
+}
+
+function OwnRequirements() {
   const scope = useScope();
   const { clientId } = scope;
   const refine = resourceScopeQuery(scope);
@@ -78,10 +116,10 @@ export function GovernancePage() {
 
   return (
     <>
-      <PageHeader
-        title="Governance"
-        description="Your organization's requirements: tagging, ownership, classification and budget coverage against your own policies, as factual percentages. Untaggable child resources (such as subnets) are governed through their parent."
-      />
+      <p className="mb-3 text-xs text-muted-foreground">
+        Tagging, ownership, classification and budget coverage against your own policies, as factual
+        percentages. Untaggable child resources (such as subnets) are governed through their parent.
+      </p>
       <ScopeNotice
         filter={{
           refined: isRefined(scope),

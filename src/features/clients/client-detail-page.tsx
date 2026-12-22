@@ -53,7 +53,18 @@ import { CostEmpty, CostIncompleteNote, useCostRead } from "@/features/shared/co
 import { addDays, todayISO } from "@/lib/domain/dates";
 import { formatCurrency, formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
 import type { Client, Project, Subscription } from "@/lib/domain/types";
+import type { Permission } from "@/lib/permissions";
 import { ProjectDialog } from "@/features/projects/project-dialog";
+import { ConnectionsPending } from "@/features/shared/connections-lookup";
+import { ForecastTileValue, forecastTileHint, useForecast } from "@/features/shared/forecast";
+import {
+  GOVERNANCE_COUNTS,
+  HEALTH_COUNTS,
+  RecordCounts,
+  SECURITY_COUNTS,
+  useReportRecords,
+  type Count,
+} from "@/features/reports/report-c2c6";
 import { ClientDialog } from "./client-dialog";
 import { useClientStats } from "./client-stats";
 
@@ -178,6 +189,7 @@ function ClientDetail({ client: c }: { client: Client }) {
         <TabsContent value="overview" className="mt-4 grid gap-4 lg:grid-cols-3">
           <SpendCard clientId={c.id} />
           <ContactCard client={c} />
+          <MicrosoftSummaryCard clientId={c.id} />
         </TabsContent>
         <TabsContent value="cloud" className="mt-4">
           <CloudCard clientId={c.id} />
@@ -216,6 +228,7 @@ function SpendCard({ clientId }: { clientId: string }) {
   );
   const coverage = useCostCoverage(clientId).data ?? null;
   const costRead = useCostRead(clientId);
+  const forecast = useForecast({ clientId, subscriptionId: null, narrowed: false });
   const totals = totalsByCurrency(q.data ?? []);
   const currencies = Object.keys(totals).sort((a, b) => totals[b]! - totals[a]!);
   return (
@@ -228,7 +241,9 @@ function SpendCard({ clientId }: { clientId: string }) {
       </CardHeader>
       <CardContent className="grid gap-6">
         {q.isLoading || !coverage || !costRead ? (
-          <LoadingBlock rows={4} />
+          <ConnectionsPending clientId={clientId}>
+            <LoadingBlock rows={4} />
+          </ConnectionsPending>
         ) : currencies.length === 0 ? (
           <p className="text-sm">
             <CostEmpty read={costRead} />.
@@ -254,6 +269,61 @@ function SpendCard({ clientId }: { clientId: string }) {
           ))
         )}
         {currencies.length > 0 && <CostIncompleteNote read={costRead} />}
+        <div className="grid gap-1 border-t pt-4 text-sm" data-testid="client-forecast">
+          <p className="font-medium">Forecast, rest of month (Microsoft)</p>
+          {forecast.isLoading ? (
+            <LoadingBlock rows={1} />
+          ) : (
+            <>
+              <ForecastTileValue forecast={forecast} />
+              <p className="text-muted-foreground">{forecastTileHint(forecast)}</p>
+            </>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * C6 (approved mapping §2): per-client summary of Microsoft facts — Defender plan settings,
+ * role assignments, NonCompliant Policy records, failed Backup jobs and fired alerts. Counts of
+ * records as returned, only for areas the user may view; a source not completely read shows
+ * its read state instead of a number. No score.
+ */
+const CLIENT_COUNTS: { count: Count; permission: Permission }[] = [
+  { count: SECURITY_COUNTS[0]!, permission: "security.view" },
+  { count: SECURITY_COUNTS[2]!, permission: "security.view" },
+  { count: GOVERNANCE_COUNTS[1]!, permission: "governance.view" },
+  { count: HEALTH_COUNTS[1]!, permission: "monitoring.view" },
+  { count: HEALTH_COUNTS[0]!, permission: "monitoring.view" },
+];
+
+function MicrosoftSummaryCard({ clientId }: { clientId: string }) {
+  const can = useCan();
+  const counts = CLIENT_COUNTS.filter((c) => can(c.permission)).map((c) => c.count);
+  const sources = [...new Set(counts.map((c) => c.source))].filter((x) => x !== "alert");
+  const q = useReportRecords(
+    { client: clientId, subscription: null, project: null, environment: null },
+    sources as Exclude<Count["source"], "alert">[],
+    counts.some((c) => c.source === "alert"),
+  );
+  if (counts.length === 0) return null;
+  return (
+    <Card className="lg:col-span-3" data-testid="client-microsoft-summary">
+      <CardContent className="pt-1">
+        {q.error ? (
+          <ErrorState error={q.error} onRetry={() => q.refetch()} />
+        ) : q.isLoading || !q.data ? (
+          <LoadingBlock rows={2} />
+        ) : (
+          <RecordCounts
+            title="Microsoft records"
+            note="Counts of records Microsoft returned for this client, as returned; not a score or a verdict."
+            data={q.data}
+            counts={counts}
+          />
+        )}
       </CardContent>
     </Card>
   );
@@ -335,6 +405,8 @@ function CloudCard({ clientId }: { clientId: string }) {
         <CardContent>
           {connections.isLoading ? (
             <LoadingBlock rows={2} />
+          ) : connections.error && !connections.data ? (
+            <ErrorState error={connections.error} onRetry={() => void connections.refetch()} />
           ) : !connections.data?.length ? (
             <p className="text-sm text-muted-foreground">
               No cloud connections yet.{" "}

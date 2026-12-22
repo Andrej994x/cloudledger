@@ -23,8 +23,9 @@ owner where acceptance is allowed, before the C10 release. Mandatory gates are n
 | Multi-worker fencing (F-253, F-501, F-290)           | Mandatory before more than one worker | C8 (verify), C10 (deploy) | Open                                                                 |
 | F-401: credential forms without JavaScript           | Release requirement                   | C8                        | Open                                                                 |
 | F-263, F-264: vendor items                           | Release requirement                   | C8                        | Open                                                                 |
-| Phases C1–C9 accepted                                | Mandatory                             | Each phase                | C1 in progress; C2–C9 not started                                    |
+| Phases C1–C9 accepted                                | Mandatory                             | Each phase                | C1–C6 accepted with limitations; C7–C9 not started                   |
 | Provider contract register reviewed before release   | Mandatory                             | C10                       | Register established; first release review pending                   |
+| Migration and worker released together (contract 3)  | Mandatory                             | C10                       | Open; [requirement](#migration-and-worker-compatibility)             |
 | Hosting, worker deployment, production email (B5)    | Mandatory                             | C10                       | Not started; checklist below                                         |
 | Legal drafts (terms, privacy) approved               | Mandatory                             | C10                       | Drafts pending legal approval ([LEGAL_REVIEW.md](./LEGAL_REVIEW.md)) |
 | External security review or penetration test         | Mandatory                             | C10                       | Not started                                                          |
@@ -71,6 +72,19 @@ owner where acceptance is allowed, before the C10 release. Mandatory gates are n
 - ☐ Domain and TLS; set `NEXT_PUBLIC_APP_URL` (canonical URLs, sitemap, auth redirects,
   consent callback).
 
+### Migration and worker compatibility
+
+Mandatory for the hosting phase (C10); owner decision, 2026-12-22. Migration
+`20261224000100_c2_c6_azure_expansion.sql` raises the worker contract to 3, so a worker built before
+it cannot claim jobs once the migration is applied.
+
+- ☐ Release the migration and the matching worker together: stop the old workers, apply the
+  migration, then start the new worker. Never run mixed worker versions.
+- ☐ Confirm before the release that the worker's contract version matches the database, and after it
+  that a job is claimed and finished.
+- ☐ A rollback covers both: do not return to an older worker on the migrated database.
+- ☐ Repeat this check for every later migration that changes the worker contract.
+
 ### Secrets
 
 - ☐ Generate a production `CREDENTIAL_ENCRYPTION_KEYS` value in a secret manager; back it up
@@ -101,7 +115,8 @@ owner where acceptance is allowed, before the C10 release. Mandatory gates are n
 - ☐ Email provider for invitations and alert emails (add an `EmailTransport` in
   `src/lib/email/index.ts`; `mailpit` is local-only).
 - ☐ Retention settings reviewed with customers (see [PRIVACY.md](./PRIVACY.md)).
-- ☐ Live Azure validation completed
+- ☐ Live Azure validation completed (partial; open items in the
+  [closure](./progress/C1_C6_CLOSURE.md#4-outstanding-live-verification))
   ([test plan](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan)).
 - ☐ Status of every requirement re-checked in
   [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md).

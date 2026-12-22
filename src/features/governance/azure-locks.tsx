@@ -1,0 +1,168 @@
+"use client";
+
+import type { ColumnDef } from "@tanstack/react-table";
+import { useMemo, useState } from "react";
+import { DataTable } from "@/components/shared/data-table";
+import { ExportCsvButton, FilterBar, MultiFilter } from "@/components/shared/filters";
+import { ErrorState } from "@/components/shared/states";
+import { Badge } from "@/components/ui/badge";
+import { useConnectionsLookup } from "@/features/shared/connections-lookup";
+import { CapabilityReadState } from "@/features/shared/capability-read-state";
+import {
+  MicrosoftSource,
+  MsValue,
+  NotReturnedBadge,
+  RecordViewSelect,
+  armName,
+  RecordsEmpty,
+  ResourceRef,
+  recordCsvBase,
+  useProviderRecords,
+  useResourcesByKey,
+} from "@/features/shared/provider-records";
+import { ScopeNotice } from "@/features/shared/scope-notice";
+import { useSubscriptions } from "@/lib/data/hooks";
+import type { ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
+
+const str = (v: unknown) => (typeof v === "string" ? v : null);
+const LEVEL_LABEL: Record<string, string> = {
+  subscription: "Subscription",
+  resource_group: "Resource group",
+  resource: "Resource",
+};
+
+/**
+ * C2: Azure management locks as Microsoft lists them for each subscription. The table shows
+ * where each lock is defined (its scope); a lock on a subscription or resource group also
+ * applies to what is inside it, which CloudLedger states as Microsoft documents it and does not
+ * expand into per-resource claims.
+ */
+export function AzureLocks({ clientId }: { clientId: string | null }) {
+  const [view, setView] = useState<ProviderRecordView>("current");
+  const records = useProviderRecords("locks", ["lock"], view);
+  const connections = useConnectionsLookup(clientId);
+  const { data: subscriptions = [] } = useSubscriptions(clientId);
+  const subName = useMemo(
+    () => new Map(subscriptions.map((s) => [s.id, s.displayName])),
+    [subscriptions],
+  );
+  const resources = useResourcesByKey(records.rows.map((r) => r.resourceKey));
+  const [levels, setLevels] = useState<string[]>([]);
+  const rows = records.rows.filter((r) => !levels.length || levels.includes(r.state ?? ""));
+
+  const columns: ColumnDef<ProviderRecord>[] = [
+    {
+      id: "name",
+      header: "Lock",
+      cell: ({ row: { original: r } }) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium">{r.title ?? "Not reported"}</span>
+          <NotReturnedBadge since={r.notReturnedSince} />
+        </div>
+      ),
+    },
+    {
+      id: "level",
+      header: "Lock level (Microsoft)",
+      cell: ({ row: { original: r } }) => (
+        <Badge variant={r.state === "ReadOnly" ? "warning" : "outline"}>
+          {r.state ?? "Not reported"}
+        </Badge>
+      ),
+    },
+    {
+      id: "scope",
+      header: "Defined on",
+      cell: ({ row: { original: r } }) => {
+        const level = str(r.data.scopeLevel) ?? "";
+        return (
+          <div className="text-xs">
+            <p>{LEVEL_LABEL[level] ?? "Scope"}</p>
+            {level === "subscription" ? (
+              <p className="text-muted-foreground">{subName.get(r.subscriptionId)}</p>
+            ) : level === "resource_group" ? (
+              // Resource groups are containers, not inventory rows: name only.
+              <p className="font-medium" title={r.resourceKey ?? undefined}>
+                {r.resourceKey ? armName(r.resourceKey) : "Not reported"}
+              </p>
+            ) : (
+              <ResourceRef resourceKey={r.resourceKey} resources={resources} />
+            )}
+            {level !== "resource" && (
+              <p className="text-muted-foreground">
+                Microsoft applies it to everything inside this scope
+              </p>
+            )}
+          </div>
+        );
+      },
+    },
+    {
+      id: "notes",
+      header: "Notes (Microsoft)",
+      cell: ({ row: { original: r } }) => <MsValue value={r.data.notes} />,
+    },
+  ];
+
+  return (
+    <section aria-label="Management locks">
+      <MicrosoftSource href="https://learn.microsoft.com/azure/azure-resource-manager/management/lock-resources">
+        Management locks as Microsoft lists them for each subscription, by the scope they are
+        defined on. A missing lock list means it could not be read, not that nothing is locked.
+      </MicrosoftSource>
+      <CapabilityReadState
+        capability="locks"
+        provider="Management locks"
+        clientId={clientId}
+        connections={connections}
+      />
+      <ScopeNotice filter={records.scopeFilter} />
+      <FilterBar>
+        <RecordViewSelect id="lock-view" value={view} onChange={setView} />
+        <MultiFilter
+          label="Level"
+          options={[...new Set(records.rows.map((r) => r.state ?? ""))]
+            .filter(Boolean)
+            .sort()
+            .map((v) => ({ value: v, label: v }))}
+          selected={levels}
+          onChange={setLevels}
+        />
+        <div className="ml-auto">
+          <ExportCsvButton<ProviderRecord>
+            name="management-locks"
+            disabled={!rows.length}
+            load={() => rows}
+            columns={[
+              { header: "Lock", value: (r) => r.title ?? "" },
+              { header: "Level", value: (r) => r.state ?? "" },
+              { header: "Defined on", value: (r) => str(r.data.scope) ?? "" },
+              { header: "Scope level", value: (r) => str(r.data.scopeLevel) ?? "" },
+              { header: "Notes", value: (r) => str(r.data.notes) ?? "" },
+              ...recordCsvBase((id) => subName.get(id) ?? id),
+            ]}
+          />
+        </div>
+      </FilterBar>
+      {records.error ? (
+        <ErrorState error={records.error} onRetry={() => void records.refetch()} />
+      ) : !records.isLoading && records.rows.length === 0 && view === "current" ? (
+        <RecordsEmpty
+          capability="locks"
+          connections={connections}
+          source="Management locks"
+          none="No management locks returned"
+        />
+      ) : (
+        <DataTable
+          data={rows}
+          columns={columns}
+          isLoading={records.isLoading}
+          getRowId={(r) => r.id}
+          empty="No locks match these filters."
+          caption="Management locks"
+        />
+      )}
+    </section>
+  );
+}

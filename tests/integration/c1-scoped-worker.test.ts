@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { AzureThrottledError } from "@/lib/cloud/providers/azure/transport";
 import { resolveWorkerScope, runScopedMaintenance } from "@/lib/sync/scoped-worker";
+import { runControlledSync } from "@/lib/sync/controlled-sync";
 import { processNextJob, processControlledFullSync } from "@/lib/sync/worker";
 import {
   admin,
@@ -27,6 +28,11 @@ import { ScriptedReader, setSubscription, TENANT, vm } from "./scripted-reader";
 describe("C1: development-only scoped worker", () => {
   const db = admin();
   const sql = rawDb();
+  // Cost Management waits are shared per tenant (Microsoft's QPU scope) and every connection of
+  // this suite uses the same test tenant: a wait recorded by one test must not reach the next.
+  afterEach(async () => {
+    await sql`delete from private.provider_quota_waits`;
+  });
   let ownerA: TestUser;
   let ownerB: TestUser;
   let orgA: string;
@@ -133,7 +139,7 @@ describe("C1: development-only scoped worker", () => {
     const first = await db.rpc("claim_sync_job_scoped", {
       p_worker: "scoped-test",
       p_connection_id: a.connectionId,
-      p_contract: 2,
+      p_contract: 3,
     });
     expect(first.error).toBeNull();
     expect(first.data!.map((j) => j.id)).toEqual([own.id]);
@@ -141,7 +147,7 @@ describe("C1: development-only scoped worker", () => {
     const second = await db.rpc("claim_sync_job_scoped", {
       p_worker: "scoped-test",
       p_connection_id: a.connectionId,
-      p_contract: 2,
+      p_contract: 3,
     });
     expect(second.error).toBeNull();
     expect(second.data).toEqual([]);
@@ -167,7 +173,7 @@ describe("C1: development-only scoped worker", () => {
         db.rpc("claim_sync_job_scoped", {
           p_worker: "scoped-test",
           p_connection_id: p,
-          p_contract: 2,
+          p_contract: 3,
         }),
         db.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: p }),
         db.rpc("schedule_pending_sync_follow_ups_scoped", { p_connection_id: p }),
@@ -212,7 +218,7 @@ describe("C1: development-only scoped worker", () => {
         db.rpc("claim_sync_job_scoped", {
           p_worker: "scoped-test",
           p_connection_id: id,
-          p_contract: 2,
+          p_contract: 3,
         }),
         db.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: id }),
         db.rpc("schedule_pending_sync_follow_ups_scoped", { p_connection_id: id }),
@@ -232,7 +238,7 @@ describe("C1: development-only scoped worker", () => {
     const ok = await db.rpc("claim_sync_job_scoped", {
       p_worker: "scoped-test",
       p_connection_id: alone.connectionId,
-      p_contract: 2,
+      p_contract: 3,
     });
     expect(ok.error).toBeNull();
     await expect(resolveWorkerScope(db, alone.connectionId)).resolves.toMatchObject({
@@ -248,7 +254,7 @@ describe("C1: development-only scoped worker", () => {
       ownerA.client.rpc("claim_sync_job_scoped", {
         p_worker: "evil",
         p_connection_id: id,
-        p_contract: 2,
+        p_contract: 3,
       }),
       ownerA.client.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: id }),
       ownerA.client.rpc("schedule_pending_sync_follow_ups_scoped", { p_connection_id: id }),
@@ -359,7 +365,8 @@ describe("C1: development-only scoped worker", () => {
         attempts: 1,
         scoped: true,
         follow_up_state: "pending",
-        follow_up_capabilities: ["costs"],
+        // C3: the forecast shares the Cost Management wait and is retried with actual cost.
+        follow_up_capabilities: ["costs", "cost_forecast"],
       });
       await expect(processControlledFullSync(opts)).rejects.toThrow(/not first/);
       await expect(processControlledFullSync({ ...opts, expectedJobId: retry.id })).rejects.toThrow(
@@ -398,6 +405,81 @@ describe("C1: development-only scoped worker", () => {
       expect(await jobById(retry.id)).toEqual(retry);
     } finally {
       await finish(a.connectionId);
+    }
+  });
+  // PL-02: the controlled Full Sync command (`pnpm sync:controlled`) runs exactly the
+  // authorized job and proves every other queued or running job unchanged.
+  it("the controlled Full Sync command runs only the authorized job and leaves the queue unchanged", async () => {
+    const a = await soleConnection();
+    const b = await soleConnection();
+    const other = await job(b, { priority: 0 });
+    // An existing retry of the same connection, not yet due: it must stay exactly as it is.
+    const retry = await job(a, {
+      kind: "costs",
+      trigger: "retry",
+      retry_capabilities: ["costs"],
+      priority: 5,
+      run_after: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    const target = await job(a, { priority: 2 });
+    setSubscription(randomUUID());
+    const reader = new ScriptedReader();
+    reader.graph = [vm("vm-command")];
+    // A temporary Cost Management failure: the job asks for a follow-up, which is not queued.
+    reader.costs = new AzureThrottledError(429, 41000);
+    let runs = 0;
+    const base = {
+      db,
+      sql,
+      leaseClient,
+      workerId: "controlled-command",
+      readerFactory: async () => {
+        runs++;
+        return reader;
+      },
+    };
+    const args = (over: Partial<{ connectionId: string; jobId: string; preflight: boolean }>) => ({
+      connectionId: a.connectionId,
+      jobId: target.id,
+      preflight: false,
+      ...over,
+    });
+    try {
+      // Refusals: another connection's job, a job that is not a manual Full Sync.
+      await expect(runControlledSync({ ...base, args: args({ jobId: other.id }) })).rejects.toThrow(
+        /another connection/,
+      );
+      await expect(runControlledSync({ ...base, args: args({ jobId: retry.id }) })).rejects.toThrow(
+        /untouched manual Full Sync/,
+      );
+      // Preflight: reports, changes nothing.
+      const pre = await runControlledSync({ ...base, args: args({ preflight: true }) });
+      expect(pre.run).toBeUndefined();
+      expect(pre.preflight.scopedJobs).toHaveLength(2);
+      expect(runs).toBe(0);
+      expect(await jobById(target.id)).toEqual(target);
+
+      const report = await runControlledSync({ ...base, args: args({}) });
+      expect(runs).toBe(1);
+      expect(report.before.digest).toMatch(/^[0-9a-f]{64}$/);
+      expect(report.run).toMatchObject({
+        recorded: true,
+        status: "partial",
+        queueUnchanged: true,
+        followUpJobs: 0,
+        followUpState: "pending",
+      });
+      expect(report.run!.after.digest).toBe(report.before.digest);
+      expect(await jobById(retry.id)).toEqual(retry);
+      expect(await jobById(other.id)).toEqual(other);
+      // The job cannot be run twice.
+      await expect(runControlledSync({ ...base, args: args({}) })).rejects.toThrow(
+        /queued, untouched manual Full Sync/,
+      );
+      expect(runs).toBe(1);
+    } finally {
+      await finish(a.connectionId);
+      await finish(b.connectionId);
     }
   });
   it("runs and retries the scoped connection end to end, leaving everything else alone", async () => {
@@ -481,7 +563,7 @@ describe("C1: development-only scoped worker", () => {
     const claimed = await db.rpc("claim_sync_job_scoped", {
       p_worker: "scoped-test",
       p_connection_id: a.connectionId,
-      p_contract: 2,
+      p_contract: 3,
     });
     expect(claimed.error).toBeNull();
     expect(claimed.data).toMatchObject([{ connection_id: a.connectionId, scoped: true }]);
@@ -507,7 +589,7 @@ describe("C1: development-only scoped worker", () => {
       const a = await soleConnection();
       await job(a);
       await first`begin`;
-      await first`select id from public.claim_sync_job_scoped('scoped-test', ${a.connectionId}, 2)`;
+      await first`select id from public.claim_sync_job_scoped('scoped-test', ${a.connectionId}, 3)`;
       await second`set lock_timeout = '500ms'`;
       await expect(insertConnection(second, a)).rejects.toMatchObject({ code: "55P03" });
       await first`commit`;
@@ -521,11 +603,11 @@ describe("C1: development-only scoped worker", () => {
       await insertConnection(second, b);
       await first`set lock_timeout = '500ms'`;
       await expect(
-        first`select id from public.claim_sync_job_scoped('scoped-test', ${b.connectionId}, 2)`,
+        first`select id from public.claim_sync_job_scoped('scoped-test', ${b.connectionId}, 3)`,
       ).rejects.toMatchObject({ code: "55P03" });
       await second`commit`;
       await expect(
-        first`select id from public.claim_sync_job_scoped('scoped-test', ${b.connectionId}, 2)`,
+        first`select id from public.claim_sync_job_scoped('scoped-test', ${b.connectionId}, 3)`,
       ).rejects.toMatchObject({ code: "55000" });
       expect(await jobById(queued.id)).toMatchObject({ status: "queued", attempts: 0 });
       await finish(b.connectionId);
@@ -548,7 +630,7 @@ describe("C1: development-only scoped worker", () => {
       db.rpc("claim_sync_job_scoped", {
         p_worker: "scoped-test",
         p_connection_id: now.connectionId,
-        p_contract: 2,
+        p_contract: 3,
       }),
     ])) {
       expect(r.error?.code).toBe("55000");
