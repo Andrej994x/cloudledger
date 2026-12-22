@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { settle } from "./open-screen";
-import { SCREENS, resolvePath } from "./screens";
+import { SELECTED_SCREENS, resolvePath } from "./screens";
 import { storageFor } from "./workspaces";
 
 /**
@@ -19,7 +19,7 @@ const PAPER = [
   { id: "A4-landscape", format: "A4", landscape: true, width: 1046 },
 ] as const;
 
-const REPORTS = SCREENS.filter(
+const REPORTS = SELECTED_SCREENS.filter(
   (s) => s.route.endsWith("/reports/view") && (s.access === "demo" || s.access === "dense"),
 );
 

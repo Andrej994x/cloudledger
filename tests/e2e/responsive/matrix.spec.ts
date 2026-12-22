@@ -3,7 +3,7 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { openScreen, settle } from "./open-screen";
 import { probe, type Probe } from "./probe";
-import { SCREENS } from "./screens";
+import { SELECTED_SCREENS } from "./screens";
 import { VIEWPORTS, type Viewport } from "./viewports";
 import { storageFor } from "./workspaces";
 
@@ -31,7 +31,7 @@ test.describe.configure({ mode: "parallel" });
 
 for (const touch of [true, false]) {
   const viewports: Viewport[] = VIEWPORTS.filter((v) => v.touch === touch);
-  for (const screen of SCREENS.filter((x) => ONLY.test(x.id))) {
+  for (const screen of SELECTED_SCREENS.filter((x) => ONLY.test(x.id))) {
     test(`${screen.id} fits ${touch ? "touch" : "mouse"} viewports`, async ({
       browser,
       baseURL,

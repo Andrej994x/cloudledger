@@ -254,6 +254,19 @@ export const SCREENS: Screen[] = [
   ...modules("viewer"),
 ];
 
+const IDS = new Set(SCREENS.map((x) => x.id));
+
+/**
+ * Without `RESPONSIVE_FULL` (CI) a demo page is left out when the same page is measured in the
+ * product with longer names; `tests/e2e/demo.spec.ts` opens the demo pages on small screens.
+ */
+export const SELECTED_SCREENS = SCREENS.filter(
+  (x) =>
+    process.env.RESPONSIVE_FULL === "1" ||
+    x.access !== "demo" ||
+    !IDS.has(x.id.replace(/^demo-/, "dense-")),
+);
+
 /** The current month to date, which the demo data always covers. */
 export function resolvePath(path: string, today = new Date()): string {
   const iso = today.toISOString().slice(0, 10);

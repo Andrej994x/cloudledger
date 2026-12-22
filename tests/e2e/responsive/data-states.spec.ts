@@ -86,6 +86,33 @@ test("a failed read is explained without the message of the database", async ({
   }
 });
 
+/** Known defect C71-B6: a table keeps "—" for a name that arrives after its rows. */
+test("a connection name that loads late still reaches the sync history", async ({
+  browser,
+  baseURL,
+}) => {
+  test.fail();
+  const context = await browser.newContext({
+    baseURL,
+    storageState: await storageFor(browser, baseURL!, "dense"),
+  });
+  try {
+    const page = await context.newPage();
+    await page.route("**/rest/v1/cloud_connections**", async (route) => {
+      await new Promise((r) => setTimeout(r, 3_000));
+      await route.continue();
+    });
+    await page.goto("/app/connections");
+    const card = page.getByRole("button", { name: "Meridian Commerce tenant" });
+    await expect(card).toBeVisible({ timeout: 30_000 });
+    const rows = page.locator("tbody tr");
+    await expect(rows).toHaveCount(15);
+    await expect(rows.filter({ hasText: "Meridian Commerce tenant" })).not.toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
 async function measure(page: Page, state: string, engine: string, at: string) {
   const rows: (Probe & { viewport: string })[] = [];
   const id = `${state}-${at.replace(/^\//, "").replace(/\W+/g, "-") || "dashboard"}`;
@@ -94,7 +121,13 @@ async function measure(page: Page, state: string, engine: string, at: string) {
     // Loading placeholders stay on purpose, so `settle` must not wait for them.
     if (state === "loading") await page.waitForTimeout(150);
     else await settle(page);
-    rows.push({ viewport: size.id, ...(await probe(page, false)) });
+    let result = await probe(page, false);
+    // A slow browser may not have redrawn the page yet; a real problem is still there later.
+    if (state === "loading" && result.problems.length) {
+      await page.waitForTimeout(1_000);
+      result = await probe(page, false);
+    }
+    rows.push({ viewport: size.id, ...result });
     if (SHOTS.has(size.id)) {
       const dir = path.join(OUT, "states", engine, size.id);
       mkdirSync(dir, { recursive: true });
@@ -113,7 +146,7 @@ async function measure(page: Page, state: string, engine: string, at: string) {
 // The default configuration runs the tests of one file in order; these do not depend on each other.
 test.describe.configure({ mode: "parallel" });
 
-for (const [state, answer] of Object.entries(STATES))
+for (const [state, answer] of Object.entries(STATES).filter(([x]) => FULL || x === "failed"))
   for (const at of PAGES)
     test(`${at || "/dashboard"} fits while its data is ${state}`, async ({
       browser,

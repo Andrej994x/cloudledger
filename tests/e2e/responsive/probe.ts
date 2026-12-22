@@ -206,6 +206,8 @@ export async function probe(page: Page, touch: boolean): Promise<Probe> {
     for (const el of [document.documentElement, ...root.querySelectorAll("*"), root])
       if (el.scrollTop || el.scrollLeft) scrolled.push([el, el.scrollLeft, el.scrollTop]);
     const rects = controls.map((el) => el.getBoundingClientRect());
+    // The header stays while the page scrolls, so what is next to it now can be moved away.
+    const inHeader = controls.map((el) => el.closest("[data-sticky-header]") !== null);
     let below44 = 0;
     controls.forEach((el, i) => {
       const r = rects[i]!;
@@ -221,6 +223,7 @@ export async function probe(page: Page, touch: boolean): Promise<Probe> {
         const cy = r.top + r.height / 2;
         const near = rects.findIndex((o, j) => {
           if (j === i || el.contains(controls[j]!) || controls[j]!.contains(el)) return false;
+          if (inHeader[i] !== inHeader[j]) return false;
           const dx = Math.max(o.left - cx, 0, cx - o.right);
           const dy = Math.max(o.top - cy, 0, cy - o.bottom);
           const small = o.width < 23.5 || o.height < 23.5;
