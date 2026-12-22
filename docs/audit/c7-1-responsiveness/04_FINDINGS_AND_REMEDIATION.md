@@ -264,6 +264,19 @@ baseline commit `8328eaf` at the viewport shown.
 - **Fix:** The address wraps as text.
 - **Evidence:** Screenshots
 
+### C71-24 — Check boxes in a list of clients are too close together
+
+- **Severity:** Medium · **Status:** Fixed
+- **Where:** Settings, "Invite member" and "Change role or access" for a member restricted to certain clients;
+  subscriptions of a connection on touch devices
+- **Viewports:** All
+- **Steps:** Open Settings, Members & access, "Change role or access" of a restricted member.
+- **Expected:** At least 24 px per check box (WCAG 2.5.8).
+- **Actual (baseline):** Check boxes of 16 px stood in lines less than 24 px apart.
+- **Fix:** Lines of at least 28 px, and 40 px on touch devices; long client names wrap.
+- **Evidence:** Overlay tests "member-role" and "invite-member-clients". They failed before the fix. The first full runs
+  had missed it, because they opened the dialog of a member without this list.
+
 ## Found, not fixed here
 
 These are not layout defects. By the owner's rule they are documented and not fixed silently; they are

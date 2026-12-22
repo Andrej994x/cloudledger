@@ -34,7 +34,7 @@ behavior, map on a phone (upright and sideways), field size on touch devices, de
 tab, focus behind the header (four pages), focus after closing the navigation or a dialog, keyboard scrolling of
 a table, and the paper width of six reports.
 
-Of the 35 dialogs, sheets and menus, 8 left the screen at some size. At 320×568 a new client could not be
+Of the 35 dialogs, sheets and menus measured on the baseline, 8 left the screen at some size. At 320×568 a new client could not be
 created, because the button was out of reach.
 
 The review by eye added what a script does not notice: a map that is too small to read, period buttons in two

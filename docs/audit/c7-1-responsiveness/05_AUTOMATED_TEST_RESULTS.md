@@ -21,12 +21,21 @@ the sticky header, beside which it only stood because the page was scrolled. The
 browser had redrawn it. The checks were corrected and both cases repeated: 59 of
 59 tests passed.
 
+**After the full runs, one more finding was fixed (C71-24)** and three dialog tests were added or changed. The production
+build was made again, and all 37 dialogs and the settings and connections pages were run again:
+
+| Engine   | Passed | Failed |
+| -------- | ------ | ------ |
+| Chromium | 106    | 0      |
+| Firefox  | 106    | 0      |
+| WebKit   | 106    | 0      |
+
 What the suite contains:
 
 | File                    | Checks                                                                                                                  |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `matrix.spec.ts`        | 166 screens at 43 viewports                                                                                             |
-| `overlays.spec.ts`      | 35 dialogs, sheets and menus at 12 viewports                                                                            |
+| `overlays.spec.ts`      | 37 dialogs, sheets and menus at 12 viewports                                                                            |
 | `data-states.spec.ts`   | Failed, refused and loading data on the 18 modules; two known defects as expected failures (C71-B1, C71-B6)             |
 | `print.spec.ts`         | 16 reports on A4, US Letter and A4 landscape: paper width, no cut text, same rows and columns as on screen              |
 | `interactions.spec.ts`  | Navigation, tables, map, forms with an open keyboard, tour, rotation, resizing, focus, keyboard, emulated phones and tablets |
@@ -51,5 +60,8 @@ interaction and print tests failed, and so did 5 of 70 dialog tests, although th
 
 The 5 integration tests were skipped by conditions that already existed: some need a mock sign-in provider, the
 others a stack that is not isolated (those run in CI). No existing test was removed or weakened. To keep CI short,
-`pnpm test:e2e` was reduced after this run to 361 responsive tests: Chromium, 7 viewports, without the demo pages that
+`pnpm test:e2e` was reduced after this run to 365 responsive tests: Chromium, 7 viewports, without the demo pages that
 have the same page in the product. The result of CI is shown in the pull request.
+
+The first CI run of the pull request failed because of C71-24, and only because of it: 487 tests passed, and the dialog
+"member-role" failed. The unit and component tests and 73 end-to-end tests of the changed pages passed after the fix.

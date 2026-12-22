@@ -33,7 +33,7 @@ One problem is one element at one viewport, so a single cause can appear many ti
 
 | Group | chromium | firefox | webkit |
 | --- | --- | --- | --- |
-| Dialogs, sheets, menus and popovers × overlay viewports | 420/420 | 420/420 | 420/420 |
+| Dialogs, sheets, menus and popovers × overlay viewports | 444/444 | 444/444 | 444/444 |
 | Failed, refused and loading data × 18 modules × 4 viewports | 216/216 | 216/216 | 216/216 |
 
 ## By viewport

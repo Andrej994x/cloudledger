@@ -74,7 +74,7 @@ data and very long names, without any data, and as a viewer restricted to one cl
 
 ## Dialogs, sheets, menus and popovers
 
-35 of them are opened with touch and with a mouse at 12 viewports, including phones held
+37 of them are opened with touch and with a mouse at 12 viewports, including phones held
 sideways, a phone with an open on-screen keyboard and 400 % zoom:
 
 - **Shell:** client switcher, scope refiner, organization menu, account menu, notifications, theme
@@ -82,7 +82,7 @@ sideways, a phone with an open on-screen keyboard and 400 % zoom:
 - **Inventory and map:** columns, saved views, save a view, filters, map selectors.
 - **Records:** security finding, recommendation, alert, connection.
 - **Forms:** client, project, classification rule, budget (new and edit), governance policy,
-  invitation, member role.
+  invitation (also with a list of clients), member role with a list of clients.
 - **Confirmations:** archive a client; delete a rule or budget; remove a member or an authenticator;
   replace, revoke or remove a connection's credential; delete the account.
 

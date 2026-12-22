@@ -8,11 +8,11 @@ emulation can show.** It was not tested on a physical phone or tablet; that is t
 | Baseline              | `8328eaf` (accepted C1–C6 Business Core)                                                       |
 | Branch                | `feature/c7-1-global-responsiveness`                                                           |
 | Routes                | 56 page routes and the "not found" page, all measured, as 166 screens                          |
-| Dialogs and menus     | 35                                                                                             |
+| Dialogs and menus     | 37                                                                                             |
 | Viewports             | 43: the 23 requested sizes, low screens, breakpoint edges and browser zoom                     |
 | Baseline result       | 5,313 of 6,837 combinations without a problem                                                  |
 | Final result          | 7,138 of 7,138 combinations without a problem in each of Chromium, Firefox and WebKit (emulated)                                                                                      |
-| Findings              | 23 responsive findings: 0 critical, 6 high, 11 medium, 6 low; all fixed                        |
+| Findings              | 24 responsive findings: 0 critical, 6 high, 12 medium, 6 low; all fixed                        |
 | Found but not fixed   | 5 defects that are not about layout, one idea for C7.2, and O-3 as before                      |
 
 ## What was wrong
