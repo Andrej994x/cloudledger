@@ -67,7 +67,7 @@ function MicrosoftButton({ next }: { next: string }) {
       <Button
         type="button"
         variant="outline"
-        className="h-11 w-full gap-2.5 text-[15px] font-medium"
+        className="h-11 w-full gap-2.5 text-[15px] font-medium compact:pointer-fine:h-10"
         onClick={async () => {
           const { error: e } = await createClient().auth.signInWithOAuth({
             provider: "azure",
@@ -179,11 +179,11 @@ export function LoginForm() {
   });
 
   return (
-    <div className="grid gap-5">
+    <div className="grid gap-5 compact:gap-3.5">
       <ProviderButtons next={next} />
       <CredentialForm
         onSubmit={form.handleSubmit(onSubmit)}
-        className="grid gap-4"
+        className="grid gap-4 compact:gap-3"
         noScriptMessage="JavaScript is required to sign in."
       >
         <FormNotice message={notice} />

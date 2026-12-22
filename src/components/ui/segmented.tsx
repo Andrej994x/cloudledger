@@ -18,7 +18,7 @@ export function Segmented({
     <RadioGroupPrimitive.Root
       orientation="horizontal"
       className={cn(
-        "inline-flex h-8 max-w-full items-center overflow-x-auto overflow-y-hidden rounded-md bg-muted p-0.5 pointer-coarse:h-10",
+        "inline-flex h-8 max-w-full scrollbar-none items-center overflow-x-auto overflow-y-hidden rounded-md bg-muted p-0.5 pointer-coarse:h-10",
         className,
       )}
       {...props}

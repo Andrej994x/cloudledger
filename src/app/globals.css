@@ -5,6 +5,8 @@
 /* A phone held sideways, or a small window: too short for fixed headers and long panels. */
 @custom-variant short (@media (max-height: 30rem));
 @custom-variant tall (@media (height > 30rem));
+/* A laptop window: wide enough for two columns, but low once the browser's own bars are gone. */
+@custom-variant compact (@media (width >= 64rem) and (height < 52.5rem));
 
 /* -----------------------------------------------------------------------------
  * CloudLedger design tokens.
@@ -193,7 +195,6 @@
  * visitor prefers reduced motion. Slow and small on purpose: ambience, not attention. */
 @theme {
   --animate-auth-enter: auth-enter 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
-  --animate-auth-float: auth-float 7s ease-in-out infinite;
   --animate-auth-flow: auth-flow 3.2s linear infinite;
   --animate-auth-pulse: auth-pulse 3.6s ease-out infinite;
   --animate-auth-glow: auth-glow 6s ease-in-out infinite;
@@ -206,15 +207,6 @@
     to {
       opacity: 1;
       transform: translateY(0);
-    }
-  }
-  @keyframes auth-float {
-    0%,
-    100% {
-      transform: translateY(0);
-    }
-    50% {
-      transform: translateY(-8px);
     }
   }
   @keyframes auth-flow {
@@ -300,6 +292,57 @@
   }
   .legal-prose .legal-meta {
     @apply mt-2 text-sm;
+  }
+}
+
+/* Scrollbars (C7.2): slim and without a track, in the text color of the area they belong to, so
+ * they suit light, dark and sidebar surfaces. Only the look changes: wheel, keyboard and dragging
+ * work as before. Touch devices keep their own overlay scrollbars, and forced colors
+ * (Windows contrast themes) the ones of the system. */
+@media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+  :root {
+    --scrollbar-rest: 32%;
+    --scrollbar-active: 58%;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: content-box;
+    background-color: color-mix(in srgb, currentColor var(--scrollbar-rest), transparent);
+  }
+  ::-webkit-scrollbar-thumb:hover,
+  ::-webkit-scrollbar-thumb:active {
+    background-color: color-mix(in srgb, currentColor var(--scrollbar-active), transparent);
+  }
+  /* Firefox has only the standard properties; in Chromium they would switch the rules above off. */
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in srgb, currentColor var(--scrollbar-rest), transparent)
+        transparent;
+    }
+  }
+}
+@media (prefers-contrast: more) {
+  :root {
+    --scrollbar-rest: 70%;
+    --scrollbar-active: 90%;
+  }
+}
+
+/* Shows its scrollbar only while the pointer or the keyboard focus is inside. Its room stays
+ * reserved, so nothing moves when it appears. */
+@utility scrollbar-on-hover {
+  &:not(:hover, :focus-within) {
+    --scrollbar-rest: 0%;
   }
 }
 

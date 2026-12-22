@@ -112,7 +112,7 @@ export function AppShell({
             <Logo />
           </SheetTitle>
           <SheetDescription className="sr-only">Main navigation</SheetDescription>
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="min-h-0 flex-1 overflow-y-auto scrollbar-on-hover">
             <SidebarNav onNavigate={() => setMobileOpen(false)} />
           </div>
         </SheetContent>

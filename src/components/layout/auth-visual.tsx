@@ -1,153 +1,46 @@
 import { KeyRound, Layers, ShieldCheck } from "lucide-react";
-import type { CSSProperties, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * Brand panel of the authentication pages: the tagline, an illustrative "cloud estate"
- * (an SVG network with floating cards, pure CSS/SVG, no images) and three product facts.
+ * Brand panel of the authentication pages: the tagline, an illustrative "cloud estate" (four
+ * cards linked to one hub, pure CSS/SVG, no images) and three product facts.
  *
  * - Dark in both themes (sidebar surface), so it reads as a brand area next to the form.
+ * - The cards are cells of a grid, so they cannot cover each other at any size. The scene
+ *   measures the height it gets: a low window shows one row of cards, a very low one none.
  * - The illustration is decorative (`aria-hidden`) and labelled on screen as synthetic.
  * - Every animation uses `motion-safe:`; with reduced motion the scene is static.
  */
 
-const HUB = { x: 320, y: 250 };
-const NODES = [
-  { x: 96, y: 116 },
-  { x: 300, y: 64 },
-  { x: 532, y: 104 },
-  { x: 594, y: 268 },
-  { x: 520, y: 428 },
-  { x: 318, y: 464 },
-  { x: 124, y: 404 },
-  { x: 56, y: 262 },
-] as const;
-/** Links between neighbouring nodes (indexes into NODES), in addition to the hub spokes. */
-const RING: ReadonlyArray<readonly [number, number]> = [
-  [0, 1],
-  [1, 2],
-  [2, 3],
-  [3, 4],
-  [5, 6],
-  [6, 7],
-  [7, 0],
-];
+/** Links from the hub (the middle) towards the centre of each card, in percent of the scene. */
+const LINKS = ["M50 50 L25 25", "M50 50 L75 25", "M50 50 L25 75", "M50 50 L75 75"] as const;
 
-function curve(a: { x: number; y: number }, b: { x: number; y: number }) {
-  const mx = (a.x + b.x) / 2;
-  const my = (a.y + b.y) / 2;
-  // Bend each link slightly away from the hub so the network feels organic.
-  const dx = mx - HUB.x;
-  const dy = my - HUB.y;
-  const len = Math.hypot(dx, dy) || 1;
-  const cx = mx + (dx / len) * 18;
-  const cy = my + (dy / len) * 18;
-  return `M${a.x} ${a.y} Q${cx.toFixed(1)} ${cy.toFixed(1)} ${b.x} ${b.y}`;
-}
-
-function NetworkScene() {
-  const spokes = NODES.map((n) => curve(HUB, n));
-  const ring = RING.map(([a, b]) => curve(NODES[a]!, NODES[b]!));
+function Links() {
   return (
     <svg
-      viewBox="0 0 640 520"
-      className="absolute inset-0 size-full"
-      preserveAspectRatio="xMidYMid meet"
-      aria-hidden
+      viewBox="0 0 100 100"
+      preserveAspectRatio="none"
+      className="absolute inset-0 -z-10 size-full [@container(height<13rem)]:hidden"
     >
-      <defs>
-        <linearGradient id="auth-flow-stroke" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="var(--sidebar-primary)" />
-          <stop offset="100%" stopColor="var(--chart-3)" />
-        </linearGradient>
-        <radialGradient id="auth-node-glow">
-          <stop offset="0%" stopColor="var(--sidebar-primary)" stopOpacity="0.75" />
-          <stop offset="100%" stopColor="var(--sidebar-primary)" stopOpacity="0" />
-        </radialGradient>
-        <radialGradient id="auth-hub-glow">
-          <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.9" />
-          <stop offset="60%" stopColor="var(--primary)" stopOpacity="0.25" />
-          <stop offset="100%" stopColor="var(--primary)" stopOpacity="0" />
-        </radialGradient>
-      </defs>
-
-      {/* Static links. */}
-      <g fill="none" stroke="white" strokeOpacity="0.1" strokeWidth="1.25">
-        {[...spokes, ...ring].map((d, i) => (
-          <path key={i} d={d} />
-        ))}
-      </g>
-
-      {/* Data flowing towards the hub along each spoke. */}
-      <g fill="none" stroke="url(#auth-flow-stroke)" strokeWidth="1.75" strokeLinecap="round">
-        {spokes.map((d, i) => (
+      {LINKS.map((d, i) => (
+        <g key={d} fill="none" strokeLinecap="round">
           <path
-            key={i}
             d={d}
-            strokeDasharray="3 37"
-            strokeOpacity="0.9"
-            className="motion-safe:animate-auth-flow"
-            style={{ animationDelay: `${-i * 0.45}s`, animationDirection: "reverse" }}
+            stroke="white"
+            strokeOpacity="0.22"
+            strokeWidth="1.5"
+            vectorEffect="non-scaling-stroke"
           />
-        ))}
-      </g>
-
-      {/* Hub. */}
-      <circle
-        cx={HUB.x}
-        cy={HUB.y}
-        r="88"
-        fill="url(#auth-hub-glow)"
-        className="motion-safe:animate-auth-glow"
-      />
-      <circle
-        cx={HUB.x}
-        cy={HUB.y}
-        r="34"
-        fill="none"
-        stroke="var(--sidebar-primary)"
-        strokeOpacity="0.6"
-        className="origin-center [transform-box:fill-box] motion-safe:animate-auth-pulse"
-      />
-      <circle cx={HUB.x} cy={HUB.y} r="26" fill="var(--primary)" />
-      <circle
-        cx={HUB.x}
-        cy={HUB.y}
-        r="26"
-        fill="none"
-        stroke="white"
-        strokeOpacity="0.35"
-        strokeWidth="1.5"
-      />
-      <g transform={`translate(${HUB.x - 13} ${HUB.y - 13}) scale(0.8125)`}>
-        <path
-          d="M9.5 20.5a4.5 4.5 0 0 1 .9-8.9 6 6 0 0 1 11.4 1.3 3.8 3.8 0 0 1-.3 7.6Z"
-          fill="none"
-          stroke="white"
-          strokeWidth="2"
-          strokeLinejoin="round"
-        />
-        <path d="M12 17h8M12 20.5h8" stroke="white" strokeWidth="2" strokeLinecap="round" />
-      </g>
-
-      {/* Resource nodes. */}
-      {NODES.map((n, i) => (
-        <g key={i}>
-          <circle
-            cx={n.x}
-            cy={n.y}
-            r="22"
-            fill="url(#auth-node-glow)"
-            className="motion-safe:animate-auth-glow"
-            style={{ animationDelay: `${-i * 0.7}s` }}
-          />
-          <circle
-            cx={n.x}
-            cy={n.y}
-            r="5.5"
-            fill="var(--sidebar)"
-            stroke="var(--sidebar-primary)"
+          {/* Data flowing towards the hub. */}
+          <path
+            d={d}
+            stroke={i % 2 ? "var(--chart-3)" : "var(--sidebar-primary)"}
             strokeWidth="2"
+            strokeDasharray="4 16"
+            vectorEffect="non-scaling-stroke"
+            className="motion-safe:animate-auth-flow"
+            style={{ animationDelay: `${-i * 0.8}s` }}
           />
         </g>
       ))}
@@ -155,59 +48,86 @@ function NetworkScene() {
   );
 }
 
-function FloatingCard({
-  className,
-  delay,
-  children,
-}: {
-  className: string;
-  delay: string;
-  children: ReactNode;
-}) {
+function Hub() {
+  return (
+    <div className="absolute top-1/2 left-1/2 -z-10 -translate-x-1/2 -translate-y-1/2">
+      {/* Faint orbits behind the cards. */}
+      {["size-48", "size-80", "size-[28rem]"].map((size) => (
+        <span
+          key={size}
+          className={cn(
+            "absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/[0.06] [@container(height<13rem)]:hidden",
+            size,
+          )}
+        />
+      ))}
+      <span className="absolute -inset-6 rounded-full bg-[radial-gradient(closest-side,color-mix(in_oklab,var(--primary)_75%,transparent),transparent)] motion-safe:animate-auth-glow" />
+      <span className="absolute inset-0 rounded-full border border-sidebar-primary/60 motion-safe:animate-auth-pulse" />
+      <span className="relative flex size-12 items-center justify-center rounded-full bg-primary shadow-lg ring-1 shadow-black/40 ring-white/35">
+        <svg viewBox="7 9 18 14" className="w-6" fill="none" stroke="white" strokeWidth="1.8">
+          <path
+            d="M9.5 20.5a4.5 4.5 0 0 1 .9-8.9 6 6 0 0 1 11.4 1.3 3.8 3.8 0 0 1-.3 7.6Z"
+            strokeLinejoin="round"
+          />
+          <path d="M12 17h8" strokeLinecap="round" />
+        </svg>
+      </span>
+    </div>
+  );
+}
+
+/** Opaque, so the links end at its edge instead of running through its text. */
+function SceneCard({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <div
-      className={cn("absolute motion-safe:animate-auth-float", className)}
-      style={{ animationDelay: delay } as CSSProperties}
+      className={cn(
+        "flex min-w-0 flex-col justify-center rounded-xl border border-white/10 bg-[color-mix(in_oklab,var(--sidebar)_91%,white)] p-3 text-white shadow-xl shadow-black/30 [@container(height>=18rem)]:p-4 [@container(height>=26rem)]:min-h-32 [@container(height>=26rem)]:p-5",
+        className,
+      )}
     >
-      <div className="rounded-xl border border-white/10 bg-white/[0.07] p-3.5 text-white shadow-2xl ring-1 shadow-black/40 ring-white/5 backdrop-blur-md transition duration-300 hover:-translate-y-0.5 hover:border-white/20 hover:bg-white/[0.1]">
-        {children}
-      </div>
+      {children}
     </div>
   );
 }
 
 const BARS = [38, 52, 44, 61, 57, 72, 66];
+const LABEL = "text-xs text-sidebar-muted";
+/** The second row of cards, shown when there is room for it. */
+const SECOND_ROW = "[@container(height<13rem)]:hidden";
 
 function Scene() {
   return (
     <div
       aria-hidden
-      className="relative mx-auto aspect-[640/520] w-[min(100cqw,calc(100cqh*640/520),560px)]"
+      className="relative isolate grid w-full auto-rows-fr grid-cols-2 gap-x-16 gap-y-14 [@container(height<6rem)]:hidden [@container(height>=26rem)]:gap-x-20 [@container(height>=26rem)]:gap-y-24"
     >
-      <NetworkScene />
+      <Links />
+      <Hub />
 
-      <FloatingCard className="top-[4%] left-[-2%] w-44" delay="0s">
-        <p className="text-[11px] font-medium tracking-wide text-sidebar-muted uppercase">
-          Spend this month
-        </p>
-        <p className="tabular mt-1 text-xl font-semibold">€48,210</p>
-        <div className="mt-2 flex h-8 items-end gap-1">
-          {BARS.map((h, i) => (
-            <span
-              key={i}
-              className={cn(
-                "flex-1 rounded-t-[3px]",
-                i === BARS.length - 1 ? "bg-sidebar-primary" : "bg-white/20",
-              )}
-              style={{ height: `${h}%` }}
-            />
-          ))}
+      <SceneCard>
+        <div className="flex items-end justify-between gap-3">
+          <div className="min-w-0">
+            <p className={LABEL}>Spend this month</p>
+            <p className="tabular mt-0.5 text-xl font-semibold">€48,210</p>
+          </div>
+          <div className="flex h-9 w-16 shrink-0 items-end gap-1">
+            {BARS.map((h, i) => (
+              <span
+                key={i}
+                className={cn(
+                  "flex-1 rounded-t-[2px]",
+                  i === BARS.length - 1 ? "bg-sidebar-primary" : "bg-white/20",
+                )}
+                style={{ height: `${h}%` }}
+              />
+            ))}
+          </div>
         </div>
-      </FloatingCard>
+      </SceneCard>
 
-      <FloatingCard className="top-[10%] right-[-3%] w-48" delay="-2.4s">
+      <SceneCard>
         <div className="flex items-center gap-3">
-          <svg viewBox="0 0 36 36" className="size-11 shrink-0 -rotate-90">
+          <svg viewBox="0 0 36 36" className="size-10 shrink-0 -rotate-90">
             <circle
               cx="18"
               cy="18"
@@ -228,38 +148,34 @@ function Scene() {
               strokeDasharray={`${0.81 * 94.25} 94.25`}
             />
           </svg>
-          <div>
-            <p className="text-[11px] font-medium tracking-wide text-sidebar-muted uppercase">
-              Microsoft Secure Score
-            </p>
-            <p className="tabular text-lg font-semibold">
+          <div className="min-w-0">
+            <p className={LABEL}>Microsoft Secure Score</p>
+            <p className="tabular mt-0.5 text-xl leading-6 font-semibold">
               81<span className="text-sm font-normal text-sidebar-muted"> / 100</span>
             </p>
           </div>
         </div>
-      </FloatingCard>
+      </SceneCard>
 
-      <FloatingCard className="right-[2%] bottom-[2%] w-52" delay="-4.8s">
-        <div className="flex items-center justify-between gap-2">
+      <SceneCard className={SECOND_ROW}>
+        <p className={LABEL}>Recommendations</p>
+        <p className="mt-0.5 text-base font-semibold">7 to review</p>
+        <p className={LABEL}>Microsoft-sourced</p>
+      </SceneCard>
+
+      <SceneCard className={SECOND_ROW}>
+        <div className="flex flex-wrap items-center justify-between gap-x-2">
           <p className="text-sm font-medium">Contoso · Azure</p>
-          <span className="inline-flex items-center gap-1.5 text-[11px] text-sidebar-foreground">
+          <span className="inline-flex items-center gap-1.5 text-xs text-sidebar-foreground">
             <span className="size-1.5 rounded-full bg-chart-3" />
             Synced
           </span>
         </div>
-        <p className="mt-1 text-xs text-sidebar-muted">2 subscriptions · 214 resources</p>
-        <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/10">
+        <p className={cn("mt-0.5", LABEL)}>214 resources</p>
+        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10">
           <div className="h-full w-[86%] rounded-full bg-gradient-to-r from-sidebar-primary to-chart-3" />
         </div>
-      </FloatingCard>
-
-      <FloatingCard className="bottom-[10%] left-[0%] w-40" delay="-1.2s">
-        <p className="text-[11px] font-medium tracking-wide text-sidebar-muted uppercase">
-          Recommendations
-        </p>
-        <p className="mt-1 text-sm font-medium">7 to review</p>
-        <p className="text-xs text-sidebar-muted">Microsoft-sourced</p>
-      </FloatingCard>
+      </SceneCard>
     </div>
   );
 }
@@ -286,22 +202,23 @@ export function AuthVisual() {
         className="absolute inset-0 -z-10 bg-[linear-gradient(to_right,rgb(255_255_255/0.05)_1px,transparent_1px),linear-gradient(to_bottom,rgb(255_255_255/0.05)_1px,transparent_1px)] [mask-image:radial-gradient(75%_65%_at_50%_45%,black,transparent)] bg-[size:44px_44px]"
       />
 
-      <div className="flex flex-1 flex-col px-10 pt-14 pb-8 xl:px-14">
-        <p className="max-w-lg text-3xl leading-tight font-semibold tracking-tight text-balance text-white xl:text-4xl">
+      {/* One column with shared edges; very wide screens keep it in the middle. */}
+      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col px-8 pt-14 pb-8 xl:px-14 compact:pt-8 compact:pb-6">
+        <p className="text-3xl leading-tight font-semibold tracking-tight text-balance text-white xl:text-4xl compact:text-3xl">
           Your entire cloud estate.{" "}
           <span className="block bg-gradient-to-r from-sidebar-primary to-chart-3 bg-clip-text text-transparent">
             One clear view.
           </span>
         </p>
-        <p className="mt-3 max-w-md text-sm leading-relaxed text-pretty text-sidebar-foreground">
+        <p className="mt-3 text-sm leading-relaxed text-pretty text-sidebar-foreground compact:mt-2">
           Inventory, costs, security and recommendations for every client, in one place.
         </p>
 
-        <div className="[container-type:size] flex min-h-0 flex-1 items-center py-6">
+        <div className="[container-type:size] my-6 flex min-h-0 flex-1 items-center compact:my-4">
           <Scene />
         </div>
 
-        <ul className="grid gap-2.5 text-sm">
+        <ul className="grid gap-2.5 text-sm compact:gap-1.5">
           {FACTS.map(({ icon: Icon, text }) => (
             <li key={text} className="flex items-center gap-2.5">
               <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-white/10 bg-white/5">
@@ -311,7 +228,9 @@ export function AuthVisual() {
             </li>
           ))}
         </ul>
-        <p className="mt-5 text-xs text-sidebar-muted">Illustration with synthetic data.</p>
+        <p className="mt-5 text-xs text-sidebar-muted compact:mt-3">
+          Illustration with synthetic data.
+        </p>
       </div>
     </aside>
   );
