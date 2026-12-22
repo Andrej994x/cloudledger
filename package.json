@@ -23,6 +23,7 @@
     "test:integration:isolated": "node scripts/test-stack.mjs run pnpm test:integration",
     "test:stack": "node scripts/test-stack.mjs",
     "test:e2e": "playwright test",
+    "test:responsive": "playwright test --config playwright.responsive.config.ts",
     "test:all": "pnpm test && pnpm test:integration && pnpm test:e2e",
     "db:start": "supabase start",
     "db:stop": "supabase stop",
