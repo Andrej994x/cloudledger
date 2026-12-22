@@ -66,7 +66,11 @@ async function createDenseWorkspace() {
   rows.resources[1]!.name = LONG.unbroken;
   for (const r of rows.resources.slice(0, 12)) r.resource_group = LONG.group;
   await insertDemoSeed(db as never, rows, user.organizationId, user.id);
-  return { ...user, clientId: rows.clients[0]!.id! };
+  // A member restricted to one client: signs in as `viewer`, and fills the list of members.
+  const viewer = await createOrganizationMember(user.organizationId, "viewer", "viewer", [
+    rows.clients[0]!.id!,
+  ]);
+  return { ...user, viewer };
 }
 
 const DIR = path.join("tests", "e2e", ".auth");
@@ -115,13 +119,7 @@ const SIGN_IN: Record<Exclude<Access, "public" | "demo">, (page: Page) => Promis
     await createOrganizationClient(owner.organizationId, LONG.client);
     await signIn(page, owner);
   },
-  viewer: async (page) => {
-    const owner = await dense();
-    await signIn(
-      page,
-      await createOrganizationMember(owner.organizationId, "viewer", "viewer", [owner.clientId]),
-    );
-  },
+  viewer: async (page) => signIn(page, (await dense()).viewer),
   "new-user": async (page) => {
     await password(page, await createConfirmedUser("responsive-new"));
     await page.waitForURL(/\/onboarding/);

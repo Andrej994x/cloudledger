@@ -112,6 +112,13 @@ const OVERLAYS: Overlay[] = [
     page.locator("main td button").first().click(),
   ),
   live("connection", "/connections", connection),
+  {
+    ...live("connection-managed", "/connections", async (page) => {
+      await connection(page);
+      await expect(page.getByRole("dialog").getByRole("checkbox")).not.toHaveCount(0);
+    }),
+    prepare: asServicePrincipal,
+  },
   managed("connection-replace-secret", "Replace secret"),
   managed("connection-revoke", "Revoke credential"),
   managed("connection-remove", "Remove connection"),
@@ -135,7 +142,17 @@ const OVERLAYS: Overlay[] = [
   live("budget-delete", "/budgets", menuItem(/^Actions for/, "Delete")),
   live("policy-edit", "/governance", press("Edit organization default")),
   live("invite-member", "/settings?tab=members", press("Invite member")),
-  live("member-role", "/settings?tab=members", menuItem(/^Actions for/, "Change role or access")),
+  live("invite-member-clients", "/settings?tab=members", async (page) => {
+    await press("Invite member")(page);
+    await page.getByRole("combobox", { name: "Client access" }).click();
+    await page.getByRole("option", { name: "Only selected clients" }).click();
+    await expect(page.getByRole("dialog").getByRole("checkbox")).not.toHaveCount(0);
+  }),
+  // The member is restricted to some clients, so the dialog lists them all.
+  live("member-role", "/settings?tab=members", async (page) => {
+    await menuItem(/^Actions for .*viewer/i, "Change role or access")(page);
+    await expect(page.getByRole("dialog").getByRole("checkbox")).not.toHaveCount(0);
+  }),
   live("member-remove", "/settings?tab=members", menuItem(/^Actions for/, /Remove|Leave/)),
   live("delete-account", "/settings?tab=profile", press("Delete account…")),
   // A demo workspace needs no authenticator; the owner of a real organization has one.

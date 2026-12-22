@@ -501,7 +501,7 @@ function SubscriptionToggle({ subscription: s }: { subscription: Subscription })
     },
   );
   return (
-    <li className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+    <li className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 pointer-coarse:min-h-10">
       <Checkbox
         id={id}
         checked={s.isSelected}

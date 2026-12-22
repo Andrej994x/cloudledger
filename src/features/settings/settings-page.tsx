@@ -545,9 +545,9 @@ function ClientAccessFields({
         </SelectContent>
       </Select>
       {access === "restricted" && (
-        <div className="grid max-h-40 gap-1.5 overflow-y-auto rounded-md border p-2">
+        <div className="grid max-h-40 gap-0.5 overflow-y-auto rounded-md border p-2 pointer-coarse:max-h-52">
           {clients.map((c) => (
-            <div key={c.id} className="flex items-center gap-2">
+            <div key={c.id} className="flex min-h-7 items-center gap-2 pointer-coarse:min-h-10">
               <Checkbox
                 id={`ca-${c.id}`}
                 checked={clientIds.includes(c.id)}
@@ -555,7 +555,7 @@ function ClientAccessFields({
                   onClients(v ? [...clientIds, c.id] : clientIds.filter((x) => x !== c.id))
                 }
               />
-              <Label htmlFor={`ca-${c.id}`} className="font-normal">
+              <Label htmlFor={`ca-${c.id}`} className="min-w-0 font-normal wrap-anywhere">
                 {c.name}
               </Label>
             </div>
