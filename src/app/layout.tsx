@@ -20,6 +20,9 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
+  // The on-screen keyboard shrinks the page instead of covering it, so a dialog's buttons stay
+  // reachable while typing (Chrome and Firefox on Android; iOS scrolls the page instead).
+  interactiveWidget: "resizes-content",
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: "#ffffff" },
     { media: "(prefers-color-scheme: dark)", color: "#0b0f17" },

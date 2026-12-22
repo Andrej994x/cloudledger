@@ -163,7 +163,7 @@ export function TimeSeriesChart({
     ) : null;
 
   return (
-    <figure className="w-full">
+    <figure className="w-full min-w-0">
       <figcaption className="sr-only">{summary}</figcaption>
       <div style={{ height }} aria-hidden>
         <ResponsiveContainer width="100%" height="100%">
@@ -259,7 +259,7 @@ export function BarList({
         const body = (
           <>
             <div className="flex items-baseline justify-between gap-3 text-sm">
-              <span className="min-w-0 truncate" title={item.label}>
+              <span className="min-w-0 wrap-anywhere">
                 {item.label}
                 {item.hint && (
                   <span className="ml-1.5 text-xs text-muted-foreground">{item.hint}</span>

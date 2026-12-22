@@ -2,6 +2,8 @@
 @import "tw-animate-css";
 
 @custom-variant dark (&:is(.dark *));
+/* A phone held sideways, or a small window: too short for fixed headers and long panels. */
+@custom-variant short (@media (max-height: 30rem));
 
 /* -----------------------------------------------------------------------------
  * CloudLedger design tokens.
@@ -257,6 +259,18 @@
       "cv11" 1,
       "ss01" 1;
   }
+  /* A grid without columns gets one that can shrink. The browser default (`auto`) is as wide as
+   * the longest unbroken content, so one long Azure name would push the page sideways. */
+  :where(.grid) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* Names and identifiers without spaces wrap instead of leaving their box. */
+  body {
+    overflow-wrap: break-word;
+  }
+  :where(h1, h2, h3, dd) {
+    overflow-wrap: anywhere;
+  }
   :focus-visible {
     @apply outline-2 outline-offset-2 outline-ring;
   }
@@ -288,6 +302,20 @@
   }
 }
 
+/* iOS zooms into any field with smaller text when it is focused and does not zoom back. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"]),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+/* Focused and linked elements are scrolled clear of the sticky header, not behind it. */
+html:has([data-sticky-header]) {
+  scroll-padding-top: 5rem;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -309,6 +337,12 @@
   .print-page {
     box-shadow: none !important;
     border: none !important;
+  }
+  /* Paper cannot be scrolled: long names and ids break so that every column stays on it. The
+     minimum keeps ordinary words such as a region whole. */
+  .print-page td {
+    min-width: 12ch;
+    overflow-wrap: anywhere;
   }
 }
 

@@ -3,6 +3,8 @@
 import { XIcon } from "lucide-react";
 import { Dialog as SheetPrimitive } from "radix-ui";
 import * as React from "react";
+import { closeButtonClass } from "@/components/ui/dialog";
+import { useReturnFocus } from "@/lib/use-return-focus";
 import { cn } from "@/lib/utils";
 
 export const Sheet = SheetPrimitive.Root;
@@ -15,21 +17,23 @@ export function SheetContent({
   side = "right",
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & { side?: "left" | "right" }) {
+  const returnFocus = useReturnFocus(props);
   return (
     <SheetPrimitive.Portal>
       <SheetPrimitive.Overlay className="fixed inset-0 z-50 bg-slate-950/40 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0" />
       <SheetPrimitive.Content
         className={cn(
-          "fixed inset-y-0 z-50 flex h-full w-full flex-col gap-0 bg-popover shadow-xl transition ease-in-out data-[state=closed]:animate-out data-[state=closed]:duration-200 data-[state=open]:animate-in data-[state=open]:duration-200 sm:max-w-lg",
+          "fixed top-0 z-50 flex h-dvh w-full flex-col gap-0 bg-popover shadow-xl transition ease-in-out data-[state=closed]:animate-out data-[state=closed]:duration-200 data-[state=open]:animate-in data-[state=open]:duration-200 sm:max-w-lg short:overflow-y-auto",
           side === "right"
             ? "right-0 border-l data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right"
             : "left-0 border-r data-[state=closed]:slide-out-to-left data-[state=open]:slide-in-from-left",
           className,
         )}
         {...props}
+        {...returnFocus}
       >
         {children}
-        <SheetPrimitive.Close className="absolute top-4 right-4 rounded-sm opacity-70 transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring">
+        <SheetPrimitive.Close className={closeButtonClass}>
           <XIcon className="size-4" />
           <span className="sr-only">Close</span>
         </SheetPrimitive.Close>
@@ -63,6 +67,15 @@ export function SheetDescription({
   );
 }
 
+/** Scrolls under the fixed header; on a short screen (phone sideways) the whole sheet scrolls. */
 export function SheetBody({ className, ...props }: React.ComponentProps<"div">) {
-  return <div className={cn("flex-1 overflow-y-auto px-5 py-4", className)} {...props} />;
+  return (
+    <div
+      className={cn(
+        "flex-1 overflow-y-auto px-5 py-4 short:flex-none short:overflow-visible",
+        className,
+      )}
+      {...props}
+    />
+  );
 }

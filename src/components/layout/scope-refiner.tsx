@@ -71,7 +71,14 @@ export function ScopeGuard() {
  * Top-bar control that narrows the client/organization scope to a subscription, project
  * and/or environment (R8.4: organization, client, subscription, project and environment views).
  */
-export function ScopeRefiner({ className }: { className?: string }) {
+export function ScopeRefiner({
+  className,
+  iconOnlyWhenNarrow = false,
+}: {
+  className?: string;
+  /** Leaves the room to the other scope controls on a phone; the button keeps its name. */
+  iconOnlyWhenNarrow?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const scope = useScope();
   const names = useRefinementNames();
@@ -98,7 +105,9 @@ export function ScopeRefiner({ className }: { className?: string }) {
           className={cn("max-w-[16rem] gap-1.5", className)}
         >
           <ListFilter aria-hidden />
-          <span className="truncate">{refined ? parts.join(" · ") || "Refined" : "Refine"}</span>
+          <span className={cn("truncate", iconOnlyWhenNarrow && "max-sm:hidden")}>
+            {refined ? parts.join(" · ") || "Refined" : "Refine"}
+          </span>
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-72 space-y-3" align="start">

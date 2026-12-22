@@ -1,11 +1,47 @@
+"use client";
+
 import * as React from "react";
+import { useSidewaysScroll } from "@/lib/use-sideways-scroll";
 import { cn } from "@/lib/utils";
+
+/**
+ * Lets a wide table scroll inside its own box, so it never widens the page. A shaded edge
+ * shows that more columns follow, and the box takes keyboard focus while it scrolls. On paper
+ * nothing scrolls, so nothing is cut.
+ */
+export function TableScroll({
+  className,
+  children,
+}: {
+  className?: string;
+  children: React.ReactNode;
+}) {
+  const { ref, start, end, scrollable } = useSidewaysScroll<HTMLDivElement>();
+  const edge =
+    "pointer-events-none absolute inset-y-0 w-5 from-foreground/12 to-transparent print:hidden";
+  return (
+    <div className={cn("@container relative w-full min-w-0", className)}>
+      <div
+        ref={ref}
+        data-slot="table-container"
+        tabIndex={scrollable ? 0 : undefined}
+        role={scrollable ? "group" : undefined}
+        aria-label={scrollable ? "Table, scrolls sideways" : undefined}
+        className="relative w-full overflow-x-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring print:overflow-visible"
+      >
+        {children}
+      </div>
+      {start && <div aria-hidden className={cn(edge, "left-0 bg-gradient-to-r")} />}
+      {end && <div aria-hidden className={cn(edge, "right-0 bg-gradient-to-l")} />}
+    </div>
+  );
+}
 
 export function Table({ className, ...props }: React.ComponentProps<"table">) {
   return (
-    <div data-slot="table-container" className="relative w-full overflow-x-auto">
+    <TableScroll>
       <table className={cn("w-full caption-bottom text-sm", className)} {...props} />
-    </div>
+    </TableScroll>
   );
 }
 
