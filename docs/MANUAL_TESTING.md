@@ -8,12 +8,15 @@ Legend: ☐ to do · ✅ passed · ❌ failed (link an issue)
 
 ## 1. Public site
 
-- ☐ `/` renders in light and dark at 1440, 1280, 768 and 390 px; no horizontal scrolling.
-- ☐ Header links scroll to Features, How it works, Security, Providers; GitHub opens the repository.
-- ☐ Mobile menu (≤ 1023 px) opens, links work, closes after navigation.
-- ☐ Screenshots switch with the theme; images are sharp on a high-DPI display.
-- ☐ Providers: Azure "Implemented — subject to live validation"; others "Planned".
-- ☐ Footer links resolve (docs, security, privacy, source).
+- ☐ `/` and `/security` render in light and dark at 1440, 1280, 768 and 390 px; no horizontal
+  scrolling.
+- ☐ Header links scroll to Platform, How it works, Integrations, Security and FAQ; the current
+  section is marked and no title hides behind the header.
+- ☐ Mobile menu (≤ 1023 px) slides in, links work, it closes after navigation and with Escape.
+- ☐ Illustrations move; _Pause animations_ stops all of them; with "reduce motion" they stand still.
+- ☐ The dashboard screenshot switches with the theme and matches the current demo.
+- ☐ Integrations: Azure "Available"; Amazon Web Services and Google Cloud "Coming soon".
+- ☐ Footer links resolve; no link leaves the site and none points to the source code.
 - ☐ View source: canonical URL, Open Graph and Twitter tags; `/robots.txt`, `/sitemap.xml`,
   `/opengraph-image` load.
 

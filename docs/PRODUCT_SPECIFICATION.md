@@ -22,7 +22,7 @@
 > | §24 Recommendations and Action Center | Azure Advisor is the only recommendation source, one record per Advisor identity; no CloudLedger rules, confidence, priority or savings. The Action Center is a work queue without scoring |
 > | §25 Governance | Customer governance requirements as factual indicators, labelled as the organization's own; no composite score; Azure Policy compliance in C5 |
 > | §26–§27 Reports and notifications | The same semantics as the application; no retired engine output |
-> | §29–§30 Landing page and demo | No claims of proprietary security assessment, optimization or prediction; the demo follows the contract and stays synthetic |
+> | §29–§30 Landing page and demo | No claims of proprietary security assessment, optimization or prediction; the demo follows the contract and stays synthetic. Since the owner's C7.2 redesign (2026-12-22) the public pages address customers only: the headline, sections, provider list, footer and demo banner of §29–§30, and their source code, technology and engineering content, are replaced by [PUBLIC_SITE.md](./PUBLIC_SITE.md) |
 
 ---
 

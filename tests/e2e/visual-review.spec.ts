@@ -14,6 +14,7 @@ const OUT = "visual-review";
 const WIDTHS = [1440, 1280, 768, 390];
 const PAGES = [
   "/",
+  "/security",
   "/login",
   "/signup",
   "/demo",

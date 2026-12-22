@@ -42,8 +42,6 @@ export function appUrl(): string {
   return raw.replace(/\/+$/, "");
 }
 
-export const SOURCE_CODE_URL = "https://github.com/Andrej994x/cloudledger";
-
 export function microsoftLoginEnabled(): boolean {
   return process.env.NEXT_PUBLIC_MICROSOFT_LOGIN_ENABLED === "true";
 }

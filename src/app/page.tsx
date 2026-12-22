@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import { LandingPage } from "@/features/landing/landing-page";
 
-const TITLE = "CloudLedger — Your entire cloud estate. One clear view.";
+const TITLE = "CloudLedger — Your cloud. Connected. Understood.";
 const DESCRIPTION =
-  "Read-only, multi-client cloud intelligence for MSPs and IT teams. Inventory, infrastructure maps, costs, Microsoft security and Advisor, monitoring and change history across every Azure tenant you manage.";
+  "One read-only platform for the infrastructure, costs, security and operations of every client. Connect Microsoft Azure today, or explore the live demo without an account.";
 
 export const metadata: Metadata = {
   title: { absolute: TITLE },

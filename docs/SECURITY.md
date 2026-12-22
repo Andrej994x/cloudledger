@@ -16,6 +16,10 @@ issue).
 
 > CloudLedger has **not** been externally audited or certified. Everything below is a
 > design property you can verify in the source and the test suites.
+>
+> The public summary is the `/security` page; how these controls relate to ISO/IEC 27001, 27017,
+> 27018, OWASP ASVS and the GDPR, and what may be claimed, is in
+> [SECURITY_STANDARDS_MAPPING.md](./SECURITY_STANDARDS_MAPPING.md).
 
 ## 1. Read-only cloud access
 

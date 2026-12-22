@@ -247,6 +247,61 @@
   }
 }
 
+/* Motion of the public website. It also uses the `auth-*` animations above. */
+@theme {
+  --animate-site-post: site-post 10s ease-in-out infinite;
+  --animate-site-hop: site-hop 18s linear infinite;
+  --animate-site-across: site-across 4.8s ease-in-out infinite;
+  --animate-site-down: site-down 4.8s ease-in-out infinite;
+
+  /* One of five ledger entries at a time. */
+  @keyframes site-post {
+    0%,
+    24%,
+    100% {
+      opacity: 0;
+    }
+    6%,
+    16% {
+      opacity: 1;
+    }
+  }
+  /* One of 24 portal views at a time. */
+  @keyframes site-hop {
+    0%,
+    4.4%,
+    100% {
+      opacity: 0;
+    }
+    0.6%,
+    3.6% {
+      opacity: 1;
+    }
+  }
+  @keyframes site-across {
+    0% {
+      opacity: 1;
+      transform: translateX(-100%);
+    }
+    55%,
+    100% {
+      opacity: 1;
+      transform: translateX(30rem);
+    }
+  }
+  @keyframes site-down {
+    0% {
+      opacity: 1;
+      transform: translateY(-100%);
+    }
+    55%,
+    100% {
+      opacity: 1;
+      transform: translateY(24rem);
+    }
+  }
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
@@ -376,6 +431,12 @@
   select {
     font-size: 16px;
   }
+}
+
+/* The "Pause animations" button of the public website. */
+[data-motion="paused"] [data-visual],
+[data-motion="paused"] [data-visual] * {
+  animation-play-state: paused !important;
 }
 
 /* Focused and linked elements are scrolled clear of the sticky header, not behind it. */

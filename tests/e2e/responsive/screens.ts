@@ -47,6 +47,7 @@ const s = (screen: Screen) => screen;
 
 const PUBLIC: Screen[] = [
   s({ id: "landing", route: "/", access: "public", path: "/" }),
+  s({ id: "security-trust", route: "/security", access: "public", path: "/security" }),
   s({ id: "login", route: "/login", access: "public", path: "/login" }),
   s({ id: "signup", route: "/signup", access: "public", path: "/signup" }),
   s({

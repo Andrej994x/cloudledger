@@ -250,8 +250,9 @@ integration tests' check), and every Supabase URL inlined in `.next` is that sta
 refuses `E2E_BASE_URL`, and an already running server is never reused. Playwright starts
 `next start` on port 3100 (`E2E_PORT`).
 
-- `landing.spec.ts`: headline and CTAs, entering the demo without an account, no overflow at
-  390 px, canonical/Open Graph tags, `robots.txt`, `sitemap.xml`, Open Graph image.
+- `landing.spec.ts`: headline and CTAs, entering the demo without an account, navigation and mobile
+  menu, providers, FAQ, paused and reduced motion, metadata, no overflow from 320 to 2560 px, no
+  console errors, and that every link of `/` and `/security` leads to a real place on the site.
 - `demo.spec.ts`: all 18 demo pages render with no page errors and **no requests to Supabase,
   `/api` or `/app`**; client scoping; browser-local changes and reset; account-level actions
   refused; CSV export; no horizontal overflow at 768 px and 390 px.
