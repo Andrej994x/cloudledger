@@ -4,6 +4,7 @@
 @custom-variant dark (&:is(.dark *));
 /* A phone held sideways, or a small window: too short for fixed headers and long panels. */
 @custom-variant short (@media (max-height: 30rem));
+@custom-variant tall (@media (height > 30rem));
 
 /* -----------------------------------------------------------------------------
  * CloudLedger design tokens.

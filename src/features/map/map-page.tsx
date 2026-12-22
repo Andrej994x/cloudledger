@@ -720,7 +720,7 @@ function MapView({
           <Card
             className={cn(
               "@container relative overflow-hidden p-0",
-              fullScreen ? "h-full min-h-0" : "h-[max(16rem,min(70dvh,45rem))]",
+              fullScreen ? "h-full min-h-0" : "h-[max(16rem,min(70svh,45rem))]",
             )}
           >
             <Button
@@ -762,7 +762,7 @@ function MapView({
                     ? HEALTH_COLOR[(n.data as ResourceNodeData).resource.healthState]
                     : "transparent"
                 }
-                className="!hidden md:!block"
+                className="!hidden md:tall:!block"
               />
             </ReactFlow>
             <MapLegend notice={factsNotice} />
@@ -796,31 +796,32 @@ function MapView({
 }
 
 /**
- * Fits the drawing when the map is first shown and whenever its width changes (a rotated
+ * Fits the drawing when the map is first shown and whenever its size changes (a rotated
  * tablet, a resized window). Where the whole estate would be too small to read, a phone starts
  * at the first column in a readable size; the control "Fit view" still shows everything.
  * It replaces the `fitView` property of React Flow, which would run later and undo it.
  */
 function FitToWidth() {
   const width = useStore((s) => s.width);
+  const height = useStore((s) => s.height);
   const { fitView, getNodes, getNodesBounds, setViewport } = useReactFlow();
   useEffect(() => {
-    if (!width) return;
+    if (!width || !height) return;
     const bounds = getNodesBounds(getNodes());
-    const fitted = width / (bounds.width * (1 + 2 * FIT.padding));
-    if (width < 640 && fitted < READABLE_ZOOM)
+    const fitted = Math.min(width / bounds.width, height / bounds.height) / (1 + 2 * FIT.padding);
+    if ((width < 640 || height < 360) && fitted < READABLE_ZOOM)
       void setViewport({
         x: 12 - bounds.x * READABLE_ZOOM,
         y: 52 - bounds.y * READABLE_ZOOM,
         zoom: READABLE_ZOOM,
       });
     else void fitView(FIT);
-  }, [width, fitView, getNodes, getNodesBounds, setViewport]);
+  }, [width, height, fitView, getNodes, getNodesBounds, setViewport]);
   return null;
 }
 
 function MapLegend({ notice }: { notice: string | null }) {
-  // On a narrow map the legend would cover a third of it, so it opens on request. The notice
+  // On a narrow or low map the legend would cover a third of it, so it opens on request. The notice
   // about records that could not be read is always shown.
   const [open, setOpen] = useState(false);
   return (
@@ -828,7 +829,7 @@ function MapLegend({ notice }: { notice: string | null }) {
       <Button
         variant="ghost"
         size="xs"
-        className="pointer-events-auto -mx-1.5 -my-1 @2xl:hidden"
+        className="pointer-events-auto -mx-1.5 -my-1 @2xl:tall:hidden"
         aria-expanded={open}
         aria-controls="map-legend"
         onClick={() => setOpen((o) => !o)}
@@ -836,7 +837,7 @@ function MapLegend({ notice }: { notice: string | null }) {
         Legend{" "}
         <ChevronDown aria-hidden className={cn("transition-transform", open && "rotate-180")} />
       </Button>
-      <div id="map-legend" className={cn(!open && "@max-2xl:hidden")}>
+      <div id="map-legend" className={cn(!open && "@max-2xl:hidden short:hidden")}>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
           {(["healthy", "warning", "unhealthy", "unknown"] as const).map((h) => (
             <span key={h} className="flex items-center gap-1">
@@ -926,7 +927,7 @@ function SelectionPanel({
     );
   const mine = rels.filter((x) => x.sourceId === r.id || x.targetId === r.id);
   return (
-    <Card className="p-4 text-sm xl:max-h-[max(16rem,min(70dvh,45rem))] xl:overflow-y-auto">
+    <Card className="p-4 text-sm xl:max-h-[max(16rem,min(70svh,45rem))] xl:overflow-y-auto">
       <p className="font-semibold wrap-anywhere">{r.name}</p>
       <p className="text-xs text-muted-foreground">{typeLabel(r.providerType, r.kind)}</p>
       <div className="mt-2 flex flex-wrap gap-1.5">
