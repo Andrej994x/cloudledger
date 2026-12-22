@@ -349,6 +349,18 @@
   }
 }
 
+/* The page itself shows no scrollbar, on any device: only the root is meant, so tables, dialogs,
+ * menus and the sidebar keep theirs. Wheel, touch and keyboard scroll as before. Contrast themes
+ * and the "more contrast" setting of the system bring it back. */
+@media (forced-colors: none) and (not (prefers-contrast: more)) {
+  :root {
+    scrollbar-width: none;
+  }
+  :root::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 /* Shows its scrollbar only while the pointer or the keyboard focus is inside. Its room stays
  * reserved, so nothing moves when it appears. */
 @utility scrollbar-on-hover {
