@@ -16,11 +16,16 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 
 ## Current state (2026-12-22)
 
+- **C7.1 responsiveness implemented (2026-12-22):** on `feature/c7-1-global-responsiveness`, every page,
+  dialog and report was measured at 43 screen sizes, repaired and covered by a regression suite in Chromium,
+  Firefox and WebKit. Browser emulation only; no physical device was tested. Waiting for the owner's review;
+  O-3 and the other C7 items stay open. Reports:
+  [audit/c7-1-responsiveness](./audit/c7-1-responsiveness/00_EXECUTIVE_SUMMARY.md).
 - **Business Core C1–C6 accepted (2026-12-22):** the owner accepted it as READY WITH DOCUMENTED
   NON-BLOCKING LIMITATIONS after isolated acceptance, independent verification and two controlled
   real Azure Full Syncs. Open: the Azure Portal comparison (pending), actual costs and forecast,
   and capabilities for which Microsoft returned no data. The owner approved the merge of PR #55.
-  Closure: [C1_C6_CLOSURE.md](./progress/C1_C6_CLOSURE.md). Next phase: C7 (UI/UX), not started;
+  Closure: [C1_C6_CLOSURE.md](./progress/C1_C6_CLOSURE.md). The next phase was C7 (UI/UX);
   input: [UI_UX_BACKLOG.md](./progress/UI_UX_BACKLOG.md).
 - **C2–C6 implemented (2026-12-21):** on `feature/c2-c6-azure-expansion`, all 13
   approved V1 Microsoft functions — Resource Graph change history, locks, RBAC role

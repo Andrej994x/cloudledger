@@ -1,12 +1,13 @@
 # Testing
 
-| Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-09)         |
-| ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | -------------------------- |
-| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 826 in 59 files            |
-| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 107 in 15 files            |
-| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 392 assertions in 24 files |
-| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 333 in 34 files            |
-| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 105 in 13 files            |
+| Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-09)                 |
+| ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | ---------------------------------- |
+| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 826 in 59 files                    |
+| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 107 in 15 files                    |
+| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 392 assertions in 24 files         |
+| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 333 in 34 files                    |
+| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 105 in 13 files                    |
+| Responsive          | `tests/e2e/responsive/*.spec.ts`     | Production build + local Supabase  | `pnpm test:responsive`  | up to 509 per browser (2026-12-22) |
 
 Counts are what the suites reported on the date shown; `pnpm test` and the CI logs are the
 source of truth.
@@ -16,6 +17,23 @@ three jobs: _lint, types, unit tests, build_; _migrations, RLS, integration and 
 (starts a fresh local Supabase from migrations, lints the schema, runs pgTAP, checks that
 generated types are current, then integration, build and E2E); _secret and dependency
 scanning_ (Gitleaks over the full history, `pnpm audit --prod --audit-level high`).
+
+### Responsive suite (C7.1)
+
+`tests/e2e/responsive` opens every screen listed in `screens.ts` at the viewports in `viewports.ts` and
+fails when the page scrolls sideways, content or a control is cut or out of reach, a table column is hidden, or a
+target is too small (`probe.ts`). Further tests open every dialog and menu, let data requests fail or wait, print
+all reports, and use the pages with touch, a keyboard and a changing window. `pnpm test:e2e`, and so CI, runs
+part of it in Chromium: 7 viewports, without the demo pages that have the same page in the product. The complete run needs a build for a disposable stack:
+
+```bash
+pnpm test:stack run pnpm build
+pnpm test:stack run pnpm test:responsive
+```
+
+`RESPONSIVE_SCREENS=<pattern>` limits it to some screens, `RESPONSIVE_WORKERS` sets the number of parallel
+browsers. When a page is added, `tests/unit/responsive-screens.test.ts` fails until it is listed in `screens.ts`.
+All of this is emulation; it does not replace checks on real phones and tablets.
 
 ## Testing strategy
 
