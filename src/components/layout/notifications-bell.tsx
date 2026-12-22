@@ -45,7 +45,7 @@ export function NotificationsBell() {
           )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-[22rem] p-0">
+      <PopoverContent align="end" className="flex w-[22rem] flex-col overflow-hidden p-0">
         <div className="flex items-center justify-between border-b px-3 py-2">
           <p className="text-sm font-semibold">Notifications</p>
           <Button
@@ -57,7 +57,7 @@ export function NotificationsBell() {
             <CheckCheck aria-hidden /> Mark all read
           </Button>
         </div>
-        <ul className="max-h-96 overflow-y-auto">
+        <ul className="max-h-96 min-h-0 overflow-y-auto">
           {items.length === 0 && (
             <li className="px-3 py-6 text-center text-sm text-muted-foreground">
               You&apos;re all caught up.
@@ -82,11 +82,13 @@ export function NotificationsBell() {
                   style={{ background: SEVERITY_DOT[n.severity] }}
                 />
                 <span className="min-w-0 flex-1">
-                  <span className={cn("block truncate", !n.readAt && "font-medium")}>
+                  <span className={cn("block wrap-anywhere", !n.readAt && "font-medium")}>
                     {n.title}
                   </span>
                   {n.body && (
-                    <span className="line-clamp-2 text-xs text-muted-foreground">{n.body}</span>
+                    <span className="block text-xs wrap-anywhere text-muted-foreground">
+                      {n.body}
+                    </span>
                   )}
                   <span className="text-xs text-muted-foreground">
                     {relativeTime(n.createdAt)}

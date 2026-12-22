@@ -28,7 +28,7 @@ export function StatTile({
         className,
       )}
     >
-      <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
+      <div className="flex items-start justify-between gap-2 text-sm text-muted-foreground">
         <span>{label}</span>
         {icon && (
           <span
@@ -44,7 +44,9 @@ export function StatTile({
           </span>
         )}
       </div>
-      <div className="text-2xl font-semibold tracking-tight tabular-nums">{value}</div>
+      <div className="text-2xl font-semibold tracking-tight wrap-anywhere tabular-nums">
+        {value}
+      </div>
       {hint && <div className="text-xs text-muted-foreground">{hint}</div>}
     </Card>
   );

@@ -116,7 +116,9 @@ function OrgSwitcher({ workspace }: { workspace: Workspace }) {
           {/* Named by its content so the visible name is part of the accessible name (F-16). */}
           <Building2 aria-hidden className="hidden text-muted-foreground sm:block" />
           <span className="sr-only">Organization: </span>
-          <span className="truncate">{current.name}</span>
+          <span className="truncate" title={current.name}>
+            {current.name}
+          </span>
           <span className="sr-only">. Switch organization</span>
           <ChevronsUpDown aria-hidden className="text-muted-foreground" />
         </Button>
@@ -129,7 +131,7 @@ function OrgSwitcher({ workspace }: { workspace: Workspace }) {
             onSelect={() => m.organizationId !== current.id && choose(m.organizationId)}
           >
             <span className="min-w-0 flex-1">
-              <span className="block truncate">{m.name}</span>
+              <span className="block wrap-anywhere">{m.name}</span>
               <span className="text-xs text-muted-foreground">
                 {ROLE_LABELS[m.role]}
                 {m.isDemo && " · demo"}
@@ -164,8 +166,8 @@ function AccountMenu({ workspace }: { workspace: Workspace }) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">
         <DropdownMenuLabel className="font-normal">
-          <span className="block truncate font-medium">{name}</span>
-          <span className="block truncate text-xs text-muted-foreground">{user.email}</span>
+          <span className="block font-medium wrap-anywhere">{name}</span>
+          <span className="block text-xs wrap-anywhere text-muted-foreground">{user.email}</span>
           <Badge variant="outline" className="mt-1.5">
             {ROLE_LABELS[role]}
           </Badge>

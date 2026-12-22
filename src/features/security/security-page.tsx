@@ -27,8 +27,10 @@ import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { StatTile } from "@/components/shared/stat-tile";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CodeBlock } from "@/components/ui/code-block";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
+import { TableScroll } from "@/components/ui/table";
 import {
   Select,
   SelectContent,
@@ -89,6 +91,8 @@ const SOURCE_LABELS: Record<FindingSource, string> = {
 /** Defender for Cloud reports High, Medium or Low; anything else is shown as not provided. */
 const PROVIDER_SEVERITIES = ["high", "medium", "low"] as const;
 const NOT_PROVIDED = "not_provided";
+/** Shown first on a phone. */
+const NARROW_ORDER = ["title", "severity", "status"];
 const SEVERITY_RANK: Record<Severity, number> = {
   critical: 0,
   high: 1,
@@ -239,7 +243,7 @@ function SecurityFindings() {
         header: "Assessment",
         accessorKey: "title",
         cell: ({ row }) => (
-          <div className="max-w-xl min-w-0">
+          <div className="max-w-xl min-w-48 wrap-anywhere">
             <button
               type="button"
               onClick={() => setSelectedId(row.original.id)}
@@ -247,7 +251,7 @@ function SecurityFindings() {
             >
               {row.original.title}
             </button>
-            <p className="truncate text-xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               {row.original.resourceId
                 ? (resourceName.get(row.original.resourceId) ?? "Resource")
                 : "Subscription"}
@@ -263,7 +267,6 @@ function SecurityFindings() {
         cell: ({ row }) => (
           <span className="whitespace-nowrap">{providerStateLabel(row.original)}</span>
         ),
-        meta: { className: "hidden whitespace-nowrap lg:table-cell" },
       },
       {
         id: "status",
@@ -280,7 +283,6 @@ function SecurityFindings() {
             {relativeTime(row.original.firstDetectedAt)}
           </span>
         ),
-        meta: { className: "hidden md:table-cell" },
       },
     ],
     [clientId, clients, resourceName, setSelectedId],
@@ -433,6 +435,7 @@ function SecurityFindings() {
           caption="Microsoft Defender for Cloud assessments"
           data={rows}
           columns={columns}
+          narrowOrder={NARROW_ORDER}
           isLoading={findings.isLoading || !scope.ready}
           getRowId={(f) => f.id}
           empty="No assessments match these filters."
@@ -475,11 +478,13 @@ function SecureScoreCard({
   return (
     <Card className="mb-5" data-testid="secure-score">
       <CardHeader>
-        <CardTitle>Microsoft Secure Score</CardTitle>
-        <p className="text-sm text-muted-foreground">
-          Per subscription, as Microsoft Defender for Cloud reports it. Microsoft recalculates the
-          score periodically; each value shows when CloudLedger last read it.
-        </p>
+        <div>
+          <CardTitle>Microsoft Secure Score</CardTitle>
+          <CardDescription>
+            Per subscription, as Microsoft Defender for Cloud reports it. Microsoft recalculates the
+            score periodically; each value shows when CloudLedger last read it.
+          </CardDescription>
+        </div>
       </CardHeader>
       <CardContent>
         {error ? (
@@ -539,32 +544,34 @@ function SecureScoreCard({
                     <summary className="cursor-pointer text-muted-foreground">
                       {s.controls.length} security controls
                     </summary>
-                    <table className="mt-2 w-full text-xs">
-                      <thead className="text-muted-foreground">
-                        <tr>
-                          <th className="py-1 text-left font-normal">Control</th>
-                          <th className="py-1 text-right font-normal">Score</th>
-                          <th className="py-1 text-right font-normal">Healthy</th>
-                          <th className="py-1 text-right font-normal">Unhealthy</th>
-                          <th className="py-1 text-right font-normal">Not applicable</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {s.controls.map((c) => (
-                          <tr key={c.externalId} className="border-t">
-                            <td className="py-1">{c.displayName ?? c.name ?? "Not provided"}</td>
-                            <td className="py-1 text-right tabular-nums">
-                              {value(c.current)} of {value(c.max)}
-                            </td>
-                            <td className="py-1 text-right tabular-nums">{value(c.healthy)}</td>
-                            <td className="py-1 text-right tabular-nums">{value(c.unhealthy)}</td>
-                            <td className="py-1 text-right tabular-nums">
-                              {value(c.notApplicable)}
-                            </td>
+                    <TableScroll className="mt-2">
+                      <table className="w-full text-xs [&_td:not(:last-child)]:pr-3 [&_th:not(:last-child)]:pr-3">
+                        <thead className="text-muted-foreground">
+                          <tr>
+                            <th className="py-1 text-left font-normal">Control</th>
+                            <th className="py-1 text-right font-normal">Score</th>
+                            <th className="py-1 text-right font-normal">Healthy</th>
+                            <th className="py-1 text-right font-normal">Unhealthy</th>
+                            <th className="py-1 text-right font-normal">Not applicable</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody>
+                          {s.controls.map((c) => (
+                            <tr key={c.externalId} className="border-t">
+                              <td className="py-1">{c.displayName ?? c.name ?? "Not provided"}</td>
+                              <td className="py-1 text-right tabular-nums">
+                                {value(c.current)} of {value(c.max)}
+                              </td>
+                              <td className="py-1 text-right tabular-nums">{value(c.healthy)}</td>
+                              <td className="py-1 text-right tabular-nums">{value(c.unhealthy)}</td>
+                              <td className="py-1 text-right tabular-nums">
+                                {value(c.notApplicable)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </TableScroll>
                   </details>
                 )}
               </li>
@@ -677,9 +684,9 @@ function FindingSheet({
               {Object.keys(f.evidence).length > 0 && (
                 <section>
                   <h3 className="text-sm font-semibold">Evidence</h3>
-                  <pre className="mt-1 max-h-48 overflow-auto rounded-md bg-muted p-3 font-mono text-xs">
+                  <CodeBlock label="Evidence" className="mt-1 max-h-48 p-3">
                     {JSON.stringify(f.evidence, null, 2)}
-                  </pre>
+                  </CodeBlock>
                 </section>
               )}
               <dl className="grid grid-cols-2 gap-3 text-sm">

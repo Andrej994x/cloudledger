@@ -79,9 +79,7 @@ export function EmailSection({ account }: { account: AccountInfo }) {
       </CardHeader>
       <CardContent className="grid gap-4">
         <div className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="inline-block max-w-full font-medium [overflow-wrap:anywhere]">
-            {account.email}
-          </span>
+          <span className="font-medium wrap-anywhere">{account.email}</span>
           {account.emailConfirmed ? (
             <Badge variant="success">Verified</Badge>
           ) : (
@@ -95,12 +93,9 @@ export function EmailSection({ account }: { account: AccountInfo }) {
           >
             <MailCheck aria-hidden className="mt-0.5 size-4 shrink-0" />
             <p>
-              Change to{" "}
-              <span className="inline-block max-w-full font-medium [overflow-wrap:anywhere]">
-                {pendingEmail}
-              </span>{" "}
-              is waiting for confirmation. Open the links we sent to both your current and your new
-              address; your email changes after both are confirmed.
+              Change to <span className="font-medium wrap-anywhere">{pendingEmail}</span> is waiting
+              for confirmation. Open the links we sent to both your current and your new address;
+              your email changes after both are confirmed.
             </p>
           </div>
         )}

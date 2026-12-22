@@ -107,10 +107,8 @@ function ClientCard({
             style={{ background: c.color }}
           />
           <div className="min-w-0 flex-1">
-            <p className="truncate font-semibold">{c.name}</p>
-            <p className="truncate text-xs text-muted-foreground">
-              {c.industry ?? "No industry set"}
-            </p>
+            <p className="font-semibold wrap-anywhere">{c.name}</p>
+            <p className="text-xs text-muted-foreground">{c.industry ?? "No industry set"}</p>
           </div>
           {c.archivedAt && (
             <Badge variant="muted">
@@ -135,7 +133,7 @@ function ClientCard({
         {stats && Object.keys(stats.monthToDate).length > 0 && (
           <CostIncompleteNote read={stats.costRead} />
         )}
-        <dl className="mt-4 grid grid-cols-3 gap-2 text-xs">
+        <dl className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
           <div className="flex items-center gap-1.5">
             <Server aria-hidden className="size-3.5 text-muted-foreground" />
             <dt className="sr-only">Resources</dt>

@@ -243,7 +243,7 @@ function BudgetCard({
     <Card className="p-5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <p className="truncate font-semibold">{b.name}</p>
+          <p className="font-semibold wrap-anywhere">{b.name}</p>
           <p className="text-xs text-muted-foreground">
             {scopeLabel(b, { client: b.clientId ? clients.get(b.clientId)?.name : undefined })} ·{" "}
             {titleCase(b.period)}
@@ -305,7 +305,7 @@ function BudgetCard({
             />
           ))}
       </div>
-      <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
+      <dl className="mt-3 grid grid-cols-[auto_auto_minmax(0,1fr)] gap-x-6 gap-y-2 text-xs">
         <div>
           <dt className="text-muted-foreground">Used</dt>
           <dd className="font-medium tabular-nums">
@@ -545,7 +545,7 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
               error={err.environmentId?.message}
             />
           )}
-          <div className="grid gap-4 sm:grid-cols-[1fr_7rem]">
+          <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_7rem]">
             <FormField label="Amount" error={err.amount?.message} htmlFor="b-amount">
               <Input
                 id="b-amount"

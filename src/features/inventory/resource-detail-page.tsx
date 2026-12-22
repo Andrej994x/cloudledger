@@ -25,6 +25,7 @@ import { DataUnavailable, EmptyState, ErrorState, LoadingBlock } from "@/compone
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { CodeBlock } from "@/components/ui/code-block";
 import {
   Select,
   SelectContent,
@@ -114,7 +115,7 @@ function ResourceDetail({ resource: r }: { resource: Resource }) {
           <p className="mb-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
             {client?.name} · {typeLabel(r.providerType, r.kind)}
           </p>
-          <h1 className="truncate text-xl font-semibold tracking-tight sm:text-2xl">{r.name}</h1>
+          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{r.name}</h1>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <HealthBadge state={r.healthState} noData={!hasHealthData(r)} />
             <Badge variant="outline">{CATEGORY_LABELS[r.category]}</Badge>
@@ -131,7 +132,7 @@ function ResourceDetail({ resource: r }: { resource: Resource }) {
           </div>
         </div>
         {portal && (
-          <Button asChild variant="outline" size="sm">
+          <Button asChild variant="outline" size="sm" className="shrink-0 self-start">
             <a href={portal} target="_blank" rel="noreferrer">
               Open in Azure portal <ExternalLink aria-hidden />
             </a>
@@ -182,7 +183,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="min-w-0">
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="mt-0.5 truncate text-sm">{children ?? "—"}</dd>
+      <dd className="mt-0.5 text-sm">{children ?? "—"}</dd>
     </div>
   );
 }
@@ -704,9 +705,9 @@ function Configuration({ resource: r }: { resource: Resource }) {
         </div>
       </CardHeader>
       <CardContent>
-        <pre className="max-h-[32rem] overflow-auto rounded-md bg-muted p-4 font-mono text-xs leading-relaxed">
+        <CodeBlock label="Configuration" className="max-h-[32rem] p-4 leading-relaxed">
           {JSON.stringify(sanitizeConfig(props), null, 2)}
-        </pre>
+        </CodeBlock>
       </CardContent>
     </Card>
   );

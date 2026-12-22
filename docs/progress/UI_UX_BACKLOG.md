@@ -1,7 +1,8 @@
 # UI/UX backlog (input to phase C7)
 
-> Recorded at the C1–C6 closure on 2026-12-22. **C7 has not started** and needs separate owner
-> approval. Items owned by C7 before this closure stay in
+> Recorded at the C1–C6 closure on 2026-12-22. **C7.1 (responsiveness) is implemented** on
+> `feature/c7-1-global-responsiveness` and waits for the owner's review; it closes none of the items
+> below. **C7.2 and later have not started** and need separate owner approval. Items owned by C7 before this closure stay in
 > [DEVELOPMENT_FRAMEWORK.md](../DEVELOPMENT_FRAMEWORK.md#6-finding-ownership).
 
 ## Global C7 acceptance requirement
@@ -31,3 +32,27 @@ This extends the [integrity contract](../DATA_INTEGRITY_CONTRACT.md) and does no
 | CX-C2C6-R-01     | Infrastructure Map                                                                                   | While connections load, a known error of the badge records is hidden                                                                         | Show the known error at once                                                                     | Low, non-blocking (Codex)                                                                    |
 | O-3              | Reports: Microsoft sections of the cost, executive, security, health, changes and governance reports | If CloudLedger cannot load the data for such a section, or it is still loading, the section is left out without a message, also when printed | **Mandatory early fix:** say that the section is loading, failed or not available, also in print | Found by code review at closure, not seen in use. Owner decision 2026-12-22: fix early in C7 |
 | UX-FORECAST-TEXT | Costs, Dashboard                                                                                     | The explanation of an unavailable forecast is long and repeated                                                                              | Shorten it and show it once                                                                      | Keep Microsoft's reason; the code goes to the administrator diagnostics                      |
+
+## Added by C7.1 (2026-12-22)
+
+Found during the responsiveness work. They are not layout defects, so they were recorded and not fixed. Details:
+[04_FINDINGS_AND_REMEDIATION.md](../audit/c7-1-responsiveness/04_FINDINGS_AND_REMEDIATION.md#found-not-fixed-here).
+
+| ID     | Where                                                                                                            | Current behavior                                                                                                                             | What C7 should achieve                                                                           |
+| ------ | ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| C71-B1 | 15 of 18 modules, shared error message                                                                           | A failed CloudLedger data request shows the message of the database (rule 3 above)                                                           | A friendly explanation; diagnostics only for administrators                                      |
+| C71-B2 | Infrastructure Map                                                                                               | If the clients cannot be loaded, it says "No clients yet" (rules 1 and 2)                                                                    | Say that the data could not be loaded                                                            |
+| C71-B3 | Settings, Members & access                                                                                       | If the members cannot be loaded, the list is empty without a message (rules 1 and 2)                                                         | Say that the members could not be loaded                                                         |
+| C71-B4 | Projects & Environments, number tiles                                                                            | If the counts cannot be loaded, "…" stays, as if still loading (rule 2)                                                                      | Show the values as unavailable                                                                   |
+| C71-B5 | Inventory, Infrastructure Map on phones                                                                          | The filters take most of the first screen                                                                                                    | Consider a filter panel that opens on request (a new interaction, so C7.2)                       |
+| C71-B6 | Cloud connections (sync history); by its code also Projects, Audit log, client subscriptions                     | A name that loads after the rows of a table stays "—" until the page is loaded again (rule 2)                                                | The name appears as soon as it is loaded                                                         |
+| C71-B7 | All amounts in full form: Costs, Budgets, Projects, Clients, resource details, Dashboard, reports (also printed) | The first amount shown in a currency decides whether all later ones get cents. After €1,680.24, €439.85 is shown as "€440" and €0.42 as "€0" | **High priority:** the decimals depend on each amount alone, and a real cost is never shown as 0 |
+
+`tests/e2e/responsive/data-states.spec.ts` contains expected failures for C71-B1 and C71-B6; they must be
+turned into normal tests when the defects are fixed.
+
+**C71-B7 has high priority**, because "€0" for a real cost breaks
+[DATA_INTEGRITY_CONTRACT.md](../DATA_INTEGRITY_CONTRACT.md). It is a display defect only: stored amounts, calculations
+and CSV exports are not affected. It has been in `main` since 2026-12-04 (`5bf2d59`) and was not caused by C7.1.
+Cause: `formatCurrency` in `src/lib/domain/format.ts` keeps one formatter per currency, but its decimals are taken from
+the first amount. The fix needs a test that formats a large and a small amount in both orders.

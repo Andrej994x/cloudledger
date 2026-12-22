@@ -57,19 +57,23 @@ export function CommandPalette() {
         variant="outline"
         size="sm"
         onClick={() => setOpen(true)}
-        className="size-8 justify-center gap-2 px-0 text-muted-foreground lg:w-full lg:max-w-xs lg:justify-start lg:px-3"
+        className="size-8 justify-center gap-2 px-0 text-muted-foreground xl:w-full xl:max-w-xs xl:justify-start xl:px-3 pointer-coarse:w-10 pointer-coarse:xl:w-full"
         aria-keyshortcuts="Control+K"
       >
         <Search aria-hidden />
         {/* The accessible name always contains the visible label (F-16). */}
-        <span className="sr-only lg:hidden">Search</span>
-        <span className="hidden truncate lg:inline">Search resources, pages…</span>
-        <kbd className="ml-auto hidden rounded border bg-muted px-1.5 font-mono text-[10px] lg:inline">
+        <span className="sr-only xl:hidden">Search</span>
+        <span className="hidden truncate xl:inline">Search resources, pages…</span>
+        <kbd className="ml-auto hidden rounded border bg-muted px-1.5 font-mono text-[10px] xl:inline">
           Ctrl K
         </kbd>
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="overflow-hidden p-0 sm:max-w-lg" aria-describedby={undefined}>
+        {/* At the top on a phone, where the on-screen keyboard covers the lower half. */}
+        <DialogContent
+          className="top-3 translate-y-0 overflow-hidden p-0 sm:top-1/2 sm:max-w-lg sm:-translate-y-1/2 sm:p-0 short:top-3 short:translate-y-0"
+          aria-describedby={undefined}
+        >
           <DialogTitle className="sr-only">Search</DialogTitle>
           <DialogDescription className="sr-only">
             Jump to a page, switch client or find a resource.
@@ -80,7 +84,7 @@ export function CommandPalette() {
               value={search}
               onValueChange={setSearch}
             />
-            <CommandList className="max-h-96">
+            <CommandList className="max-h-[min(24rem,calc(100dvh-6rem))]">
               <CommandEmpty>No results.</CommandEmpty>
               {resources && resources.rows.length > 0 && (
                 <CommandGroup heading="Resources">
@@ -91,8 +95,8 @@ export function CommandPalette() {
                       onSelect={() => go(`/inventory/${r.id}`)}
                     >
                       <Server aria-hidden />
-                      <span className="truncate">{r.name}</span>
-                      <span className="ml-auto truncate text-xs text-muted-foreground">
+                      <span className="min-w-0 wrap-anywhere">{r.name}</span>
+                      <span className="ml-auto text-right text-xs text-muted-foreground">
                         {typeLabel(r.providerType)}
                       </span>
                     </CommandItem>

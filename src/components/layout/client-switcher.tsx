@@ -42,12 +42,14 @@ export function ClientSwitcher({ className }: { className?: string }) {
                 className="size-2.5 shrink-0 rounded-full"
                 style={{ background: current.color }}
               />
-              <span className="truncate">{current.name}</span>
+              <span className="truncate" title={current.name}>
+                {current.name}
+              </span>
             </span>
           ) : (
-            <span className="flex items-center gap-2">
+            <span className="flex min-w-0 items-center gap-2">
               <Globe2 aria-hidden className="text-muted-foreground" />
-              All clients
+              <span className="truncate">All clients</span>
             </span>
           )}
           <ChevronsUpDown aria-hidden className="opacity-50" />
@@ -84,10 +86,10 @@ export function ClientSwitcher({ className }: { className?: string }) {
                 >
                   <span
                     aria-hidden
-                    className="size-2.5 rounded-full"
+                    className="size-2.5 shrink-0 rounded-full"
                     style={{ background: c.color }}
                   />
-                  <span className="truncate">{c.name}</span>
+                  <span className="min-w-0 wrap-anywhere">{c.name}</span>
                   {current?.id === c.id && <Check aria-hidden className="ml-auto" />}
                 </CommandItem>
               ))}

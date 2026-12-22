@@ -39,7 +39,7 @@ export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
                       data-tour={item.tour}
                       aria-current={active ? "page" : undefined}
                       className={cn(
-                        "flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors",
+                        "flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors pointer-coarse:py-2.5",
                         "focus-visible:ring-2 focus-visible:ring-sidebar-primary focus-visible:outline-none",
                         active
                           ? "bg-sidebar-accent font-medium text-sidebar-foreground"

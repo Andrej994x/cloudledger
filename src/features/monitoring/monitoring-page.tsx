@@ -244,15 +244,18 @@ function HealthOverview() {
                 ) : (
                   <ul className="divide-y">
                     {attention.slice(0, 12).map((r) => (
-                      <li key={r.id} className="flex items-center gap-3 py-2 text-sm">
+                      <li
+                        key={r.id}
+                        className="flex flex-wrap items-center gap-x-3 gap-y-0.5 py-2 text-sm"
+                      >
                         <HealthBadge state={r.healthState} noData={!hasHealthData(r)} />
                         <Link
                           href={href(`/inventory/${r.id}`)}
-                          className="min-w-0 flex-1 truncate font-medium hover:underline"
+                          className="min-w-0 flex-1 font-medium wrap-anywhere hover:underline"
                         >
                           {r.name}
                         </Link>
-                        <span className="hidden truncate text-xs text-muted-foreground sm:inline">
+                        <span className="text-xs text-muted-foreground max-sm:w-full">
                           {typeLabel(r.providerType, r.kind)}
                         </span>
                       </li>

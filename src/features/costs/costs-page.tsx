@@ -195,7 +195,6 @@ export function CostsPage() {
           </span>
         </div>
       ),
-      meta: { className: "hidden sm:table-cell" },
     },
     {
       id: "resources",
@@ -204,7 +203,6 @@ export function CostsPage() {
       cell: ({ row }) => (
         <span className="tabular-nums">{formatNumber(row.original.resourceCount)}</span>
       ),
-      meta: { className: "hidden md:table-cell" },
     },
   ];
 
@@ -516,7 +514,12 @@ function ScopeSelect({
 }) {
   return (
     <Select value={value} onValueChange={onChange}>
-      <SelectTrigger id={id} size="sm" className="w-auto min-w-36" aria-label={label}>
+      <SelectTrigger
+        id={id}
+        size="sm"
+        className="w-auto max-w-full min-w-36 sm:max-w-64"
+        aria-label={label}
+      >
         <SelectValue />
       </SelectTrigger>
       <SelectContent>

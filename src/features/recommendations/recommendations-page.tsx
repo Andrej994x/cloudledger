@@ -23,6 +23,7 @@ import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { StatTile } from "@/components/shared/stat-tile";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { CodeBlock } from "@/components/ui/code-block";
 import { Textarea } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -78,6 +79,8 @@ import { AdvisorSavingsCell, advisorSavingsValues } from "./advisor-savings";
 const IMPACT_RANK: Record<Priority, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 const impactRank = (x: Recommendation) => (x.impact ? IMPACT_RANK[x.impact] : 4);
 const NOT_PROVIDED = "not_provided";
+/** Shown first on a phone. */
+const NARROW_ORDER = ["title", "impact", "status"];
 const VIEWS: readonly RecordView[] = [
   "current",
   "closed_in_microsoft",
@@ -182,7 +185,7 @@ export function RecommendationsPage() {
         header: "Recommendation",
         accessorKey: "title",
         cell: ({ row }) => (
-          <div className="max-w-xl min-w-0">
+          <div className="max-w-xl min-w-48 wrap-anywhere">
             <button
               type="button"
               onClick={() => setSelectedId(row.original.id)}
@@ -190,7 +193,7 @@ export function RecommendationsPage() {
             >
               {row.original.title}
             </button>
-            <p className="truncate text-xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               {row.original.resourceId
                 ? (resourceName.get(row.original.resourceId) ?? "Resource")
                 : "Subscription"}
@@ -209,7 +212,7 @@ export function RecommendationsPage() {
           ) : (
             <span className="text-muted-foreground">Not provided</span>
           ),
-        meta: { className: "hidden whitespace-nowrap md:table-cell" },
+        meta: { className: "whitespace-nowrap" },
       },
       {
         id: "savings",
@@ -217,13 +220,12 @@ export function RecommendationsPage() {
         accessorFn: (x) => x,
         sortingFn: (a, b) => compareSavings(a.original, b.original),
         cell: ({ row }) => <AdvisorSavingsCell rec={row.original} />,
-        meta: { className: "hidden lg:table-cell" },
       },
       {
         id: "advisor",
         header: "Advisor state",
         accessorFn: (x) => advisorStateLabel(x),
-        meta: { className: "hidden whitespace-nowrap xl:table-cell" },
+        meta: { className: "whitespace-nowrap" },
       },
       {
         id: "status",
@@ -400,6 +402,7 @@ export function RecommendationsPage() {
           caption="Recommendations"
           data={rows}
           columns={columns}
+          narrowOrder={NARROW_ORDER}
           isLoading={recs.isLoading || !scope.ready}
           getRowId={(x) => x.id}
           empty={
@@ -584,9 +587,9 @@ function RecommendationSheet({
               {Object.keys(x.evidence).length > 0 && (
                 <section>
                   <h3 className="text-sm font-semibold">Evidence</h3>
-                  <pre className="mt-1 max-h-48 overflow-auto rounded-md bg-muted p-3 font-mono text-xs">
+                  <CodeBlock label="Evidence" className="mt-1 max-h-48 p-3">
                     {JSON.stringify(x.evidence, null, 2)}
-                  </pre>
+                  </CodeBlock>
                 </section>
               )}
               <dl className="grid grid-cols-2 gap-3 text-sm">

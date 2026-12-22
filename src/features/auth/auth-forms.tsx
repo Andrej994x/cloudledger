@@ -195,10 +195,7 @@ export function LoginForm() {
           >
             <p>
               Verify your email address first. Open the link we sent to{" "}
-              <span className="inline-block max-w-full font-medium [overflow-wrap:anywhere]">
-                {unverified}
-              </span>
-              , or get a new one.
+              <span className="font-medium wrap-anywhere">{unverified}</span>, or get a new one.
             </p>
             <ResendButton
               kind="signup"

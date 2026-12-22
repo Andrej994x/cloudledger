@@ -398,6 +398,19 @@ no-store`; `Strict-Transport-Security`. `/auth/callback` and `/invite/…`:
 - ☐ 200 % zoom: no content lost.
 - ☐ `prefers-reduced-motion`: no animated transitions.
 
+## 8a. Phones and tablets (C7.1)
+
+The automated responsive suite only emulates devices. On at least one iPhone, one Android phone and one tablet:
+
+- ☐ Upright and sideways: dashboard, inventory, map, costs, a report preview, settings. Nothing is cut, the page
+  does not move sideways.
+- ☐ Open the menu, choose every group of modules, turn the device while the menu is open.
+- ☐ Tap into a field: the page does not zoom in. With the keyboard open, "New budget" can be completed and saved.
+- ☐ Scroll a table sideways with a finger; the page behind it stays still.
+- ☐ Map: move with one finger, zoom with two, tap a resource and read its details, open and leave full screen.
+- ☐ A larger text size set in the system: headings and buttons stay readable.
+- ☐ Print a report from the phone: every column is on the paper.
+
 ## 9. Security spot checks
 
 - ☐ Response headers on `/` and `/app`: `Content-Security-Policy` (nonce),

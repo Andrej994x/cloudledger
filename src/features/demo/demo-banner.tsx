@@ -31,7 +31,7 @@ export function DemoBanner({ onReset, onTour }: { onReset: () => void; onTour: (
         <p className="hidden text-muted-foreground xl:block">
           Fictional companies and resources. Nothing here touches real cloud accounts.
         </p>
-        <div className="ml-auto flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1 max-sm:-mx-2 sm:ml-auto">
           <Button asChild variant="ghost" size="xs">
             <Link href="/">
               <ArrowLeft aria-hidden /> Back to Home

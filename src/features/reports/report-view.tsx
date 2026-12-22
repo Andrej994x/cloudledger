@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { SeverityBadge } from "@/components/shared/badges";
 import { BarList, TimeSeriesChart } from "@/components/shared/charts";
 import { LoadingBlock } from "@/components/shared/states";
+import { TableScroll } from "@/components/ui/table";
 import { CHANGE_TYPE_LABELS } from "@/features/changes/change-diff";
 import {
   ACTIVE_FINDING_STATUSES,
@@ -253,7 +254,7 @@ function SimpleTable<T>({
   if (!rows.length) return <p className="text-sm text-muted-foreground">{empty}</p>;
   return (
     <>
-      <div className="overflow-x-auto">
+      <TableScroll>
         <table className="w-full text-left text-xs">
           <thead className="border-b text-muted-foreground">
             <tr>
@@ -280,7 +281,7 @@ function SimpleTable<T>({
             ))}
           </tbody>
         </table>
-      </div>
+      </TableScroll>
       {rows.length > limit && (
         <p className="mt-2 text-xs text-muted-foreground">
           Showing {limit} of {formatNumber(rows.length)} rows. The CSV download contains all of

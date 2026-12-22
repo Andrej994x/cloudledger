@@ -27,10 +27,8 @@ export default async function AcceptTermsPage({ searchParams }: PageProps<"/acce
       description={
         <>
           Before you use CloudLedger as{" "}
-          <span className="inline-block max-w-full font-medium [overflow-wrap:anywhere] text-foreground">
-            {user.email}
-          </span>
-          , please read and accept the Terms of Service and the Privacy Policy.
+          <span className="font-medium wrap-anywhere text-foreground">{user.email}</span>, please
+          read and accept the Terms of Service and the Privacy Policy.
         </>
       }
     >

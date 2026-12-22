@@ -24,7 +24,10 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { formatNumber } from "@/lib/domain/format";
+import { useMediaQuery } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
+
+const USUAL_ORDER: string[] = [];
 
 export interface ServerPagination {
   page: number;
@@ -56,6 +59,7 @@ export function DataTable<T>({
   className,
   dense,
   columnVisibility,
+  narrowOrder,
 }: {
   data: T[];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- column value types vary per column
@@ -72,9 +76,15 @@ export function DataTable<T>({
   dense?: boolean;
   /** Hidden columns map to false (column selection). */
   columnVisibility?: VisibilityState;
+  /**
+   * Column ids that come first on a phone, where the table scrolls sideways. The other columns
+   * follow in their usual order; no column is left out.
+   */
+  narrowOrder?: string[];
 }) {
   const router = useRouter();
   const [sorting, setSorting] = useState<SortingState>([]);
+  const narrow = useMediaQuery("(max-width: 47.99rem)");
   // TanStack Table returns non-memoizable functions; React Compiler skips this component,
   // which is the intended behaviour (the table re-renders from its own state).
   // eslint-disable-next-line react-hooks/incompatible-library
@@ -82,7 +92,11 @@ export function DataTable<T>({
     data,
     columns,
     getRowId,
-    state: { sorting: serverSorting?.sorting ?? sorting, columnVisibility: columnVisibility ?? {} },
+    state: {
+      sorting: serverSorting?.sorting ?? sorting,
+      columnVisibility: columnVisibility ?? {},
+      columnOrder: (narrow && narrowOrder) || USUAL_ORDER,
+    },
     onSortingChange: (updater) => {
       const current = serverSorting?.sorting ?? sorting;
       const next = typeof updater === "function" ? updater(current) : updater;
@@ -119,7 +133,7 @@ export function DataTable<T>({
                 return (
                   <TableHead
                     key={h.id}
-                    className={meta?.className}
+                    className={cn(meta?.className, "align-middle")}
                     aria-sort={
                       dir === "asc" ? "ascending" : dir === "desc" ? "descending" : undefined
                     }
@@ -128,7 +142,7 @@ export function DataTable<T>({
                       <button
                         type="button"
                         onClick={h.column.getToggleSortingHandler()}
-                        className="-mx-1 inline-flex items-center gap-1 rounded px-1 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        className="-mx-1 inline-flex min-h-6 items-center gap-1 rounded px-1 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:min-h-9"
                       >
                         {flexRender(h.column.columnDef.header, h.getContext())}
                         {dir === "asc" ? (
@@ -163,7 +177,10 @@ export function DataTable<T>({
                 colSpan={columns.length}
                 className="py-10 text-center text-muted-foreground"
               >
-                {empty ?? "No results."}
+                {/* Centred in the visible part of a table that is wider than its box. */}
+                <div className="sticky left-5 w-[calc(100cqw-2.5rem)]">
+                  {empty ?? "No results."}
+                </div>
               </TableCell>
             </TableRow>
           ) : (

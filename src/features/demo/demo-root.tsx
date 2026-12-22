@@ -91,7 +91,7 @@ export function DemoRoot({ children }: { children: ReactNode }) {
 function DemoAccount({ name }: { name: string }) {
   return (
     <div className="flex items-center gap-2">
-      <Button asChild size="sm" className="hidden md:inline-flex">
+      <Button asChild size="sm" className="hidden xl:inline-flex">
         <Link href="/signup">
           <UserPlus aria-hidden /> Sign up free
         </Link>

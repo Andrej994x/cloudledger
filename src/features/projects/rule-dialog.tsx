@@ -113,7 +113,7 @@ export function RuleDialog({
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{rule ? "Edit classification rule" : "New classification rule"}</DialogTitle>
           <DialogDescription>

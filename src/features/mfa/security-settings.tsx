@@ -203,7 +203,7 @@ function FactorItem({
       <div className="flex min-w-0 items-center gap-3">
         <Smartphone aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         <div className="min-w-0">
-          <p className="truncate text-sm font-medium">{factor.name}</p>
+          <p className="text-sm font-medium wrap-anywhere">{factor.name}</p>
           <p className="text-xs text-muted-foreground">Added {formatShortDate(factor.createdAt)}</p>
         </div>
       </div>

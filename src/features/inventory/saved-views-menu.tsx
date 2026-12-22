@@ -134,7 +134,7 @@ export function SavedViewsMenu({
                   onSelect={() => state && onApply(state, v.id)}
                 >
                   <Check aria-hidden className={v.id === activeId ? "opacity-100" : "opacity-0"} />
-                  <span className="truncate">{v.name}</span>
+                  <span className="min-w-0 wrap-anywhere">{v.name}</span>
                   {!state && (
                     <span className="ml-auto text-xs text-muted-foreground">cannot be applied</span>
                   )}

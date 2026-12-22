@@ -67,7 +67,7 @@ export function SearchInput({
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         placeholder={placeholder}
-        className="h-8 pl-8"
+        className="h-8 pl-8 pointer-coarse:h-10"
         maxLength={100}
       />
     </div>
@@ -128,14 +128,14 @@ export function MultiFilter({
                     <span
                       aria-hidden
                       className={cn(
-                        "grid size-4 place-items-center rounded-sm border",
+                        "grid size-4 shrink-0 place-items-center rounded-sm border",
                         on ? "border-primary bg-primary text-primary-foreground" : "border-input",
                       )}
                     >
                       {on && <Check className="size-3" />}
                     </span>
                     {o.icon}
-                    <span className="truncate">{o.label}</span>
+                    <span className="min-w-0 wrap-anywhere">{o.label}</span>
                     {o.count != null && (
                       <span className="ml-auto text-xs text-muted-foreground tabular-nums">
                         {formatNumber(o.count)}

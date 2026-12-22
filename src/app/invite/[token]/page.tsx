@@ -65,10 +65,8 @@ export default async function InvitePage({ params }: PageProps<"/invite/[token]"
       description={
         <>
           Signed in as{" "}
-          <span className="inline-block max-w-full font-medium [overflow-wrap:anywhere] text-foreground">
-            {user.email}
-          </span>
-          . The invitation must have been sent to this address.
+          <span className="font-medium wrap-anywhere text-foreground">{user.email}</span>. The
+          invitation must have been sent to this address.
         </>
       }
     >

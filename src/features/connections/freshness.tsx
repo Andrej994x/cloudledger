@@ -53,7 +53,7 @@ export function ConnectionFreshnessNote({
       title={`Older than the ${staleAfterHours}-hour threshold set in the organization settings`}
     >
       <Clock aria-hidden className="mt-0.5 size-3 shrink-0" />
-      <span className={compact ? "line-clamp-2" : undefined}>
+      <span>
         Stale data: {caps}
         {compact
           ? ` (oldest ${formatAge(oldest.ageHours!)})`

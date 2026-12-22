@@ -51,7 +51,7 @@ export function TypedViews({
 }) {
   const current = typedViewOf(providerTypes);
   return (
-    <div className="mb-3 overflow-x-auto" data-testid="typed-views">
+    <div className="mb-3 min-w-0" data-testid="typed-views">
       <Segmented
         value={current === "all" && providerTypes.length ? "" : current}
         onValueChange={(v) => {

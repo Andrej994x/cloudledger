@@ -184,7 +184,7 @@ function OrganizationCard() {
                 )}
               />
             </FormField>
-            <div className="grid gap-4 sm:grid-cols-[8rem_1fr]">
+            <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
               <FormField
                 label="Default currency"
                 htmlFor="o-currency"
@@ -358,7 +358,7 @@ function MembersCard() {
             <ul className="divide-y">
               {(members.data ?? []).map((m) => (
                 <li key={m.userId} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-3">
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-1 basis-48 wrap-anywhere">
                     <p className="font-medium">
                       {m.fullName ?? m.email}
                       {m.userId === user.id && (
@@ -368,13 +368,13 @@ function MembersCard() {
                     <p className="text-xs text-muted-foreground">{m.email}</p>
                   </div>
                   <Badge variant="outline">{ROLE_LABELS[m.role]}</Badge>
-                  <span className="w-48 text-xs text-muted-foreground">
+                  <span className="text-xs wrap-anywhere text-muted-foreground md:w-48">
                     {m.clientAccess === "all"
                       ? "All clients"
                       : m.clientIds.map((id) => clientName.get(id) ?? "Client").join(", ") ||
                         "No clients"}
                   </span>
-                  <span className="hidden w-28 text-xs text-muted-foreground md:inline">
+                  <span className="text-xs text-muted-foreground md:w-28">
                     Joined {formatDate(m.createdAt)}
                   </span>
                   {manage && (
@@ -383,6 +383,7 @@ function MembersCard() {
                         <Button
                           variant="ghost"
                           size="icon-sm"
+                          className="max-md:ml-auto"
                           aria-label={`Actions for ${m.fullName ?? m.email}`}
                         >
                           <MoreHorizontal aria-hidden />
@@ -425,7 +426,9 @@ function MembersCard() {
                     key={i.id}
                     className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2.5 text-sm"
                   >
-                    <span className="min-w-0 flex-1 font-medium">{i.email}</span>
+                    <span className="min-w-0 flex-1 basis-48 font-medium wrap-anywhere">
+                      {i.email}
+                    </span>
                     <Badge variant="outline">{ROLE_LABELS[i.role]}</Badge>
                     <span className="text-xs text-muted-foreground">
                       Expires {formatDate(i.expiresAt)}
@@ -542,9 +545,9 @@ function ClientAccessFields({
         </SelectContent>
       </Select>
       {access === "restricted" && (
-        <div className="grid max-h-40 gap-1.5 overflow-y-auto rounded-md border p-2">
+        <div className="grid max-h-40 gap-0.5 overflow-y-auto rounded-md border p-2 pointer-coarse:max-h-52">
           {clients.map((c) => (
-            <div key={c.id} className="flex items-center gap-2">
+            <div key={c.id} className="flex min-h-7 items-center gap-2 pointer-coarse:min-h-10">
               <Checkbox
                 id={`ca-${c.id}`}
                 checked={clientIds.includes(c.id)}
@@ -552,7 +555,7 @@ function ClientAccessFields({
                   onClients(v ? [...clientIds, c.id] : clientIds.filter((x) => x !== c.id))
                 }
               />
-              <Label htmlFor={`ca-${c.id}`} className="font-normal">
+              <Label htmlFor={`ca-${c.id}`} className="min-w-0 font-normal wrap-anywhere">
                 {c.name}
               </Label>
             </div>

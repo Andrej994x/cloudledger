@@ -31,7 +31,11 @@ export function PageHeader({
           <p className="mt-1 max-w-3xl text-sm text-muted-foreground">{description}</p>
         )}
       </div>
-      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
+      {actions && (
+        <div className="flex flex-wrap items-center gap-2 sm:max-w-[50%] sm:shrink-0 sm:justify-end">
+          {actions}
+        </div>
+      )}
     </div>
   );
 }
@@ -54,7 +58,7 @@ export function ScopeLabel({ clientOnly = false }: { clientOnly?: boolean }) {
         <>
           <Building2 aria-hidden className="size-3.5" />
           <span aria-hidden className="size-2 rounded-full" style={{ background: client.color }} />
-          {client.name}
+          <span className="min-w-0 wrap-anywhere">{client.name}</span>
         </>
       ) : (
         <>
