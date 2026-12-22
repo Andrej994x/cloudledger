@@ -156,9 +156,7 @@ export function EmailSentPanel({
         <h2 className="text-lg font-semibold tracking-tight">Check your email</h2>
         <p className="text-[15px] leading-relaxed text-muted-foreground">
           {kind === "signup" ? "We've sent a verification link to" : "If an account exists for"}{" "}
-          <span className="inline-block max-w-full font-medium [overflow-wrap:anywhere] text-foreground">
-            {email}
-          </span>
+          <span className="font-medium wrap-anywhere text-foreground">{email}</span>
           {kind === "signup"
             ? ". Open it to activate your account."
             : ", we've sent it a link to reset the password."}

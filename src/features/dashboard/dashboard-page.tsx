@@ -262,7 +262,7 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
             ) : (
               <span className="block space-y-0.5 text-base">
                 {scores.slice(0, 3).map((x) => (
-                  <span key={x.id} className="block truncate">
+                  <span key={x.id} className="block wrap-anywhere">
                     <span className="tabular-nums">
                       {x.current === null
                         ? "Not provided"
@@ -523,8 +523,8 @@ function TopActionsCard({ scope }: { scope: ScopeFilter }) {
                     />
                   ) : null}
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">{item.title}</span>
-                    <span className="block truncate text-xs text-muted-foreground">
+                    <span className="block text-sm font-medium wrap-anywhere">{item.title}</span>
+                    <span className="block text-xs wrap-anywhere text-muted-foreground">
                       {item.clientId && !clientId
                         ? `${clients.get(item.clientId)?.name ?? ""} · `
                         : ""}
@@ -587,7 +587,7 @@ function BudgetsCard({ scope }: { scope: ScopeFilter }) {
               return (
                 <li key={budget.id}>
                   <div className="flex items-baseline justify-between gap-2 text-sm">
-                    <span className="truncate font-medium">{budget.name}</span>
+                    <span className="min-w-0 font-medium wrap-anywhere">{budget.name}</span>
                     <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                       {status.spent == null
                         ? "No data"
@@ -727,7 +727,7 @@ function RecentChangesCard({ scope }: { scope: ScopeFilter }) {
           <ul className="space-y-3">
             {q.data.rows.map((c) => (
               <li key={c.id} className="text-sm">
-                <p className="truncate">
+                <p className="wrap-anywhere">
                   {c.resourceId ? (
                     <Link
                       href={href(`/inventory/${c.resourceId}`)}
@@ -739,7 +739,7 @@ function RecentChangesCard({ scope }: { scope: ScopeFilter }) {
                     <span className="font-medium">{c.resourceName}</span>
                   )}
                 </p>
-                <p className="line-clamp-2 text-xs text-muted-foreground">
+                <p className="text-xs wrap-anywhere text-muted-foreground">
                   {c.summary} · {relativeTime(c.detectedAt)}
                 </p>
               </li>
@@ -804,8 +804,8 @@ function ConnectionsCard({ scope }: { scope: ScopeFilter }) {
               return (
                 <li key={c.id} className="flex items-start justify-between gap-3 text-sm">
                   <span className="min-w-0">
-                    <span className="block truncate font-medium">{c.displayName}</span>
-                    <span className="block truncate text-xs text-muted-foreground">
+                    <span className="block font-medium wrap-anywhere">{c.displayName}</span>
+                    <span className="block text-xs wrap-anywhere text-muted-foreground">
                       {clients.get(c.clientId)?.name} · synced{" "}
                       {relativeTime(c.lastSuccessfulSyncAt)}
                     </span>
@@ -820,7 +820,7 @@ function ConnectionsCard({ scope }: { scope: ScopeFilter }) {
                     {c.status === "degraded" && connectionStatusMessage(c) && (
                       <span className="mt-0.5 flex items-start gap-1 text-xs text-warning">
                         <AlertTriangle aria-hidden className="mt-0.5 size-3 shrink-0" />
-                        <span className="line-clamp-2">{connectionStatusMessage(c)}</span>
+                        <span>{connectionStatusMessage(c)}</span>
                       </span>
                     )}
                     <ConnectionFreshnessNote

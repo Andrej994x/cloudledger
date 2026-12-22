@@ -225,8 +225,8 @@ export function ResourceRef({
   const r = resources?.get(resourceKey);
   if (r)
     return (
-      <span className="inline-flex flex-wrap items-center gap-1">
-        <Link href={href(`/inventory/${r.id}`)} className="font-medium hover:underline">
+      <span className="inline-flex max-w-full flex-wrap items-center gap-1">
+        <Link href={href(`/inventory/${r.id}`)} className="min-w-0 font-medium hover:underline">
           {r.name}
         </Link>
         {r.deletedAt && <Badge variant="muted">Deleted from inventory</Badge>}
@@ -235,14 +235,16 @@ export function ResourceRef({
   const level = armScopeLevel(resourceKey);
   if (level !== "resource" && level !== "unknown")
     return (
-      <span title={resourceKey} className="inline-flex flex-wrap items-center gap-1">
-        <span className="font-medium">{fallback ?? (armName(resourceKey) || resourceKey)}</span>
+      <span title={resourceKey} className="inline-flex max-w-full flex-wrap items-center gap-1">
+        <span className="min-w-0 font-medium">
+          {fallback ?? (armName(resourceKey) || resourceKey)}
+        </span>
         <Badge variant="outline">{ARM_SCOPE_LABEL[level]}</Badge>
       </span>
     );
   return (
-    <span title={resourceKey} className="inline-flex flex-wrap items-center gap-1">
-      <span className="font-medium">{fallback ?? armName(resourceKey)}</span>
+    <span title={resourceKey} className="inline-flex max-w-full flex-wrap items-center gap-1">
+      <span className="min-w-0 font-medium">{fallback ?? armName(resourceKey)}</span>
       {resources && (
         <Badge
           variant="outline"

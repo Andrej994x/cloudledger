@@ -526,7 +526,8 @@ export function MaintenanceView({ clientId }: { clientId: string | null }) {
                     ? ` · updated by Microsoft ${formatDate(e.providerUpdatedAt, { time: true })}`
                     : ""}
                 </p>
-                <p className="text-xs">
+                {/* Lines as high as a finger-sized target needs: the names are links. */}
+                <p className="text-xs leading-6">
                   {list.length
                     ? `Impacted resources listed by Microsoft: `
                     : "Microsoft listed no impacted resources for this event (this does not mean none were affected)."}

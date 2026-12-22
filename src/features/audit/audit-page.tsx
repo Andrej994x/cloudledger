@@ -78,6 +78,9 @@ function describeMetadata(m: Record<string, unknown>, action?: string): string {
     .join(" · ");
 }
 
+/** Shown first on a phone. */
+const NARROW_ORDER = ["createdAt", "action", "details"];
+
 export function AuditPage() {
   const can = useCan();
   const { clientId } = useScope();
@@ -102,7 +105,12 @@ export function AuditPage() {
           </span>
         ),
       },
-      { accessorKey: "actorLabel", header: "Actor", enableSorting: false },
+      {
+        accessorKey: "actorLabel",
+        header: "Actor",
+        enableSorting: false,
+        meta: { className: "min-w-32 wrap-anywhere" },
+      },
       {
         accessorKey: "action",
         header: "Action",
@@ -124,7 +132,7 @@ export function AuditPage() {
         header: "Details",
         enableSorting: false,
         cell: ({ row }) => (
-          <span className="line-clamp-2 max-w-md text-xs text-muted-foreground">
+          <span className="block max-w-md min-w-48 text-xs wrap-anywhere text-muted-foreground">
             {describeMetadata(row.original.metadata, row.original.action)}
           </span>
         ),
@@ -207,6 +215,7 @@ export function AuditPage() {
         <DataTable
           data={logs.data?.rows ?? []}
           columns={columns}
+          narrowOrder={NARROW_ORDER}
           isLoading={logs.isLoading}
           getRowId={(a) => a.id}
           empty="No audit events match."

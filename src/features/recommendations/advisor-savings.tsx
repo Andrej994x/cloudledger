@@ -32,7 +32,7 @@ export function AdvisorSavingsCell({ rec }: { rec: Recommendation }) {
       {values.map((v) => (
         <span
           key={v.field}
-          className="block whitespace-nowrap tabular-nums"
+          className="block whitespace-nowrap tabular-nums print:whitespace-normal"
           title={`${v.field}: ${v.exact} ${rec.savingsCurrency} (${SAVINGS_PERIOD_LABEL})`}
         >
           {v.shown}{" "}

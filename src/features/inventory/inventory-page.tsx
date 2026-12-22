@@ -46,6 +46,8 @@ import type { HealthState, Resource, ResourceCategory } from "@/lib/domain/types
 import { HEALTH_LABELS, hasHealthData, healthLabel } from "@/lib/domain/health";
 
 const PAGE_SIZE = 50;
+/** Shown first on a phone. */
+const NARROW_ORDER = ["name", "healthState"];
 
 interface Filters {
   search: string;
@@ -192,7 +194,7 @@ export function InventoryPage() {
         accessorKey: "name",
         header: "Name",
         cell: ({ row }) => (
-          <div className="min-w-0">
+          <div className="min-w-48 wrap-anywhere">
             <Link
               href={href(`/inventory/${row.original.id}`)}
               className="font-medium hover:underline"
@@ -205,7 +207,7 @@ export function InventoryPage() {
             {!row.original.deletedAt && row.original.missingSince && (
               <span className="ml-2 text-xs text-warning">(not returned by Azure)</span>
             )}
-            <p className="truncate text-xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               {typeLabel(row.original.providerType, row.original.kind)}
             </p>
           </div>
@@ -216,7 +218,7 @@ export function InventoryPage() {
         accessorKey: "category",
         header: "Category",
         cell: ({ row }) => CATEGORY_LABELS[row.original.category],
-        meta: { className: "hidden whitespace-nowrap md:table-cell" },
+        meta: { className: "whitespace-nowrap" },
       },
       ...(!clientId
         ? [
@@ -225,7 +227,7 @@ export function InventoryPage() {
               header: "Client",
               enableSorting: false,
               cell: ({ row }) => clients.get(row.original.clientId)?.name ?? "—",
-              meta: { className: "hidden whitespace-nowrap lg:table-cell" },
+              meta: { className: "min-w-36 wrap-anywhere" },
             } satisfies ColumnDef<Resource>,
           ]
         : []),
@@ -236,14 +238,14 @@ export function InventoryPage() {
         cell: ({ row }) => (
           <span className="font-mono text-xs">{row.original.resourceGroup ?? "—"}</span>
         ),
-        meta: { className: "hidden whitespace-nowrap xl:table-cell" },
+        meta: { className: "min-w-40 wrap-anywhere" },
       },
       {
         id: "region",
         accessorKey: "region",
         header: "Region",
         cell: ({ row }) => row.original.region ?? "—",
-        meta: { className: "hidden whitespace-nowrap lg:table-cell" },
+        meta: { className: "whitespace-nowrap" },
       },
       {
         id: "environment",
@@ -255,7 +257,7 @@ export function InventoryPage() {
           ) : (
             <span className="text-muted-foreground">Unassigned</span>
           ),
-        meta: { className: "hidden whitespace-nowrap md:table-cell" },
+        meta: { className: "whitespace-nowrap" },
       },
       {
         id: "project",
@@ -267,7 +269,7 @@ export function InventoryPage() {
           ) : (
             <span className="text-muted-foreground">Unassigned</span>
           ),
-        meta: { className: "hidden whitespace-nowrap xl:table-cell" },
+        meta: { className: "min-w-32 wrap-anywhere" },
       },
       {
         id: "healthState",
@@ -284,7 +286,7 @@ export function InventoryPage() {
         cell: ({ row }) => (
           <span className="text-muted-foreground">{relativeTime(row.original.lastSeenAt)}</span>
         ),
-        meta: { className: "hidden 2xl:table-cell" },
+        meta: { className: "whitespace-nowrap" },
       },
     ],
     [clientId, clients, envName, projectName, href],
@@ -438,6 +440,7 @@ export function InventoryPage() {
           data={resources.data?.rows ?? []}
           columns={columns}
           columnVisibility={visibilityOf(hidden)}
+          narrowOrder={NARROW_ORDER}
           isLoading={resources.isLoading}
           getRowId={(r) => r.id}
           rowHref={(r) => href(`/inventory/${r.id}`)}

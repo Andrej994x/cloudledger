@@ -25,6 +25,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { TableScroll } from "@/components/ui/table";
 import {
   Select,
   SelectContent,
@@ -385,7 +386,7 @@ export function ConnectAzureWizard({
                 </li>
               </ol>
             )}
-            <div className="overflow-x-auto">
+            <TableScroll>
               <table className="w-full text-left text-sm">
                 <thead className="text-xs text-muted-foreground">
                   <tr>
@@ -412,7 +413,7 @@ export function ConnectAzureWizard({
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableScroll>
             <p className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
               Never assign Contributor or Owner. CloudLedger only sends read requests and refuses
               any write operation in code; least-privilege roles make that guarantee independent of

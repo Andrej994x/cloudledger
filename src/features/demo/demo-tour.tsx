@@ -57,6 +57,7 @@ const STEPS: Step[] = [
 export function DemoTour({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [index, setIndex] = useState(0);
   const [rect, setRect] = useState<DOMRect | null>(null);
+  const [card, setCard] = useState({ width: 320, height: 220 });
   const cardRef = useRef<HTMLDivElement>(null);
   const step = STEPS[index]!;
 
@@ -80,6 +81,8 @@ export function DemoTour({ open, onClose }: { open: boolean; onClose: () => void
         : null;
       if (el) el.scrollIntoView({ block: "nearest" });
       setRect(el ? el.getBoundingClientRect() : null);
+      const box = cardRef.current;
+      if (box) setCard({ width: box.offsetWidth, height: box.offsetHeight });
     };
     update();
     window.addEventListener("resize", update);
@@ -104,23 +107,25 @@ export function DemoTour({ open, onClose }: { open: boolean; onClose: () => void
 
   if (!open) return null;
 
-  const cardWidth = 320;
   let style: React.CSSProperties = {
     left: "50%",
     top: "50%",
     transform: "translate(-50%, -50%)",
   };
   if (rect && typeof window !== "undefined") {
-    const below = rect.bottom + 12 + 200 < window.innerHeight;
-    const rightSpace = window.innerWidth - rect.right;
-    if (rightSpace > cardWidth + 24 && rect.width < 300) {
-      style = { left: rect.right + 12, top: Math.max(12, rect.top - 8) };
-    } else {
-      style = {
-        left: Math.min(Math.max(12, rect.left), window.innerWidth - cardWidth - 12),
-        top: below ? rect.bottom + 12 : Math.max(12, rect.top - 212),
-      };
-    }
+    const beside = window.innerWidth - rect.right > card.width + 24 && rect.width < 300;
+    const below = rect.bottom + 12 + card.height < window.innerHeight;
+    // The whole card stays on the screen, whatever its text length and the screen height.
+    const keep = (value: number, size: number, screen: number) =>
+      Math.max(12, Math.min(value, screen - size - 12));
+    style = {
+      left: keep(beside ? rect.right + 12 : rect.left, card.width, window.innerWidth),
+      top: keep(
+        beside ? rect.top - 8 : below ? rect.bottom + 12 : rect.top - 12 - card.height,
+        card.height,
+        window.innerHeight,
+      ),
+    };
   }
 
   return (
@@ -139,7 +144,7 @@ export function DemoTour({ open, onClose }: { open: boolean; onClose: () => void
         aria-modal="true"
         aria-labelledby="tour-title"
         tabIndex={-1}
-        className="absolute w-[min(320px,calc(100vw-24px))] rounded-lg border bg-popover p-4 text-popover-foreground shadow-xl outline-none"
+        className="absolute max-h-[calc(100dvh-24px)] w-[min(320px,calc(100vw-24px))] overflow-y-auto rounded-lg border bg-popover p-4 text-popover-foreground shadow-xl outline-none"
         style={style}
       >
         <div className="mb-1 flex items-start justify-between gap-2">

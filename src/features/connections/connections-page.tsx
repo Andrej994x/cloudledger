@@ -151,7 +151,7 @@ export function ConnectionsPage() {
                     <button
                       type="button"
                       onClick={() => setSelected(c.id)}
-                      className="truncate text-left font-semibold hover:underline"
+                      className="text-left font-semibold wrap-anywhere hover:underline"
                     >
                       {c.displayName}
                     </button>
@@ -339,7 +339,7 @@ function JobsTable({
           header: "Notes",
           enableSorting: false,
           cell: ({ getValue }) => (
-            <span className="line-clamp-2 max-w-xs text-xs text-muted-foreground">
+            <span className="block max-w-md min-w-48 text-xs text-muted-foreground">
               {(getValue() as string | null) ?? ""}
             </span>
           ),
@@ -373,7 +373,7 @@ function ConnectionDetail({
         <SheetTitle>{c.displayName}</SheetTitle>
         <SheetDescription>{AUTH_LABEL[c.authMethod]} · read-only access</SheetDescription>
       </SheetHeader>
-      <div className="grid gap-6 px-4 pb-6 text-sm">
+      <div className="grid gap-6 px-5 pt-4 pb-6 text-sm">
         <dl className="grid grid-cols-2 gap-3">
           <Detail label="Status" value={<ConnectionStatusBadge status={c.status} />} />
           <Detail
@@ -469,10 +469,10 @@ function ConnectionDetail({
               manageable ? (
                 <SubscriptionToggle key={s.id} subscription={s} />
               ) : (
-                <li key={s.id} className="flex min-w-0 items-center gap-2">
-                  <span className="shrink-0 font-medium">{s.displayName}</span>
+                <li key={s.id} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="font-medium wrap-anywhere">{s.displayName}</span>
                   {!s.isSelected && <Badge variant="muted">Excluded</Badge>}
-                  <code className="min-w-0 truncate text-xs text-muted-foreground">
+                  <code className="min-w-0 text-xs break-all text-muted-foreground">
                     {s.externalId}
                   </code>
                 </li>
@@ -501,21 +501,19 @@ function SubscriptionToggle({ subscription: s }: { subscription: Subscription })
     },
   );
   return (
-    <li className="flex min-w-0 items-center gap-2">
+    <li className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
       <Checkbox
         id={id}
         checked={s.isSelected}
         disabled={toggle.isPending}
         onCheckedChange={(v) => toggle.mutate(v === true)}
       />
-      <label htmlFor={id} className="shrink-0 font-medium">
+      <label htmlFor={id} className="min-w-0 font-medium wrap-anywhere max-sm:flex-1">
         {s.displayName}
       </label>
       <SubscriptionStateBadge state={s.state} />
       {!s.isSelected && <Badge variant="muted">Excluded</Badge>}
-      <code className="min-w-0 truncate text-xs text-muted-foreground" title={s.externalId}>
-        {s.externalId}
-      </code>
+      <code className="min-w-0 text-xs break-all text-muted-foreground">{s.externalId}</code>
     </li>
   );
 }
@@ -536,7 +534,7 @@ function Detail({
       <dt className="text-xs text-muted-foreground" title={hint}>
         {label}
       </dt>
-      <dd className={mono ? "truncate font-mono text-xs" : "truncate"}>{value}</dd>
+      <dd className={mono ? "font-mono text-xs break-all" : undefined}>{value}</dd>
     </div>
   );
 }

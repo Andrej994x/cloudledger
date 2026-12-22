@@ -121,7 +121,10 @@ function SectionHeading({
 
 function Header() {
   return (
-    <header className="sticky top-0 z-40 border-b bg-background/85 backdrop-blur supports-[backdrop-filter]:bg-background/70">
+    <header
+      data-sticky-header
+      className="sticky top-0 z-40 border-b bg-background/85 backdrop-blur supports-[backdrop-filter]:bg-background/70"
+    >
       <div className="mx-auto flex h-16 max-w-6xl items-center gap-6 px-4 sm:px-6">
         <Link href="/" aria-label="CloudLedger home" className="shrink-0">
           <Logo />
@@ -155,32 +158,38 @@ function Header() {
           <details className="group relative lg:hidden">
             <summary
               aria-label="Open menu"
-              className="flex size-9 cursor-pointer list-none items-center justify-center rounded-md border [&::-webkit-details-marker]:hidden"
+              className="flex size-9 cursor-pointer list-none items-center justify-center rounded-md border pointer-coarse:size-11 [&::-webkit-details-marker]:hidden"
             >
               <Menu aria-hidden className="size-4" />
             </summary>
             <nav
               aria-label="Mobile"
-              className="absolute right-0 mt-2 grid w-56 gap-1 rounded-lg border bg-popover p-2 shadow-lg"
+              className="absolute right-0 mt-2 grid max-h-[calc(100dvh-5rem)] w-56 gap-1 overflow-y-auto rounded-lg border bg-popover p-2 shadow-lg"
             >
               {NAV.map((n) => (
                 <a
                   key={n.href}
                   href={n.href}
-                  className="rounded-md px-3 py-2 text-sm hover:bg-muted"
+                  className="rounded-md px-3 py-2 text-sm hover:bg-muted pointer-coarse:py-3"
                 >
                   {n.label}
                 </a>
               ))}
-              <a href={SOURCE_CODE_URL} className="rounded-md px-3 py-2 text-sm hover:bg-muted">
+              <a
+                href={SOURCE_CODE_URL}
+                className="rounded-md px-3 py-2 text-sm hover:bg-muted pointer-coarse:py-3"
+              >
                 GitHub
               </a>
-              <Link href="/login" className="rounded-md px-3 py-2 text-sm hover:bg-muted">
+              <Link
+                href="/login"
+                className="rounded-md px-3 py-2 text-sm hover:bg-muted pointer-coarse:py-3"
+              >
                 Sign in
               </Link>
               <Link
                 href="/demo"
-                className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground"
+                className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground pointer-coarse:py-3"
               >
                 Explore Live Demo
               </Link>
@@ -394,7 +403,7 @@ const FEATURES: { icon: LucideIcon; title: string; text: string }[] = [
 
 function Features() {
   return (
-    <section aria-labelledby="features-title" id="features" className="scroll-mt-20 py-24">
+    <section aria-labelledby="features-title" id="features" className="py-24">
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
         <SectionHeading
           eyebrow="Features"
@@ -456,11 +465,7 @@ function HowItWorks() {
     },
   ];
   return (
-    <section
-      aria-labelledby="how-title"
-      id="how-it-works"
-      className="scroll-mt-20 border-y bg-muted/30 py-24"
-    >
+    <section aria-labelledby="how-title" id="how-it-works" className="border-y bg-muted/30 py-24">
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
         <SectionHeading
           eyebrow="How it works"
@@ -548,11 +553,7 @@ function Security() {
     },
   ];
   return (
-    <section
-      aria-labelledby="security-title"
-      id="security"
-      className="scroll-mt-20 border-y bg-muted/30 py-24"
-    >
+    <section aria-labelledby="security-title" id="security" className="border-y bg-muted/30 py-24">
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
         <SectionHeading
           eyebrow="Security"
@@ -654,7 +655,7 @@ function Providers() {
     <section
       aria-labelledby="providers-title"
       id="providers"
-      className="scroll-mt-20 border-y bg-muted/30 py-24"
+      className="border-y bg-muted/30 py-24"
     >
       <div className="mx-auto max-w-4xl px-4 sm:px-6">
         <SectionHeading

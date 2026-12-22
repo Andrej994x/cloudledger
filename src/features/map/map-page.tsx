@@ -9,6 +9,8 @@ import {
   MiniMap,
   Position,
   ReactFlow,
+  useReactFlow,
+  useStore,
   type Edge,
   type Node,
   type NodeProps,
@@ -31,7 +33,7 @@ import {
 import { useTheme } from "next-themes";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { HealthBadge } from "@/components/shared/badges";
 import { MultiFilter, SearchInput } from "@/components/shared/filters";
 import { PageHeader } from "@/components/shared/page-header";
@@ -83,6 +85,7 @@ import type {
   Resource,
   ResourceCategory,
 } from "@/lib/domain/types";
+import { useMediaQuery } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
 import { mapFactsNotice } from "./map-facts";
 
@@ -298,6 +301,11 @@ const GroupNode = memo(function GroupNode({ data }: NodeProps<Node<GroupNodeData
 
 const nodeTypes = { resource: ResourceNode, column: ColumnNode, group: GroupNode };
 const ALL = "__all__";
+/** Two view controls per row on a phone. */
+const VIEW_SELECT = "h-8 w-[calc(50%-0.25rem)] sm:w-48";
+const FIT = { padding: 0.15, maxZoom: 1.1 };
+/** Below this zoom node names cannot be read. */
+const READABLE_ZOOM = 0.7;
 
 export function MapPage() {
   const params = useSearchParams();
@@ -331,7 +339,7 @@ export function MapPage() {
           clientPicker={
             !scopeClient && (
               <Select value={clientId} onValueChange={setPickedClient}>
-                <SelectTrigger className="h-8 w-48" aria-label="Client">
+                <SelectTrigger className={VIEW_SELECT} aria-label="Client">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -398,6 +406,14 @@ function MapView({
   const [depth, setDepth] = useState(1);
   const [selected, setSelected] = useState<string | null>(initialFocus);
   const [view, setView] = useState<"map" | "list">("map");
+  const panelRef = useRef<HTMLDivElement>(null);
+  const panelBeside = useMediaQuery("(min-width: 80rem)");
+  /** Below the map the details would open out of sight, so they are scrolled to. */
+  const selectOnMap = (id: string) => {
+    setSelected(id);
+    if (!panelBeside)
+      requestAnimationFrame(() => panelRef.current?.scrollIntoView({ block: "nearest" }));
+  };
   const topo = useRepoQuery(["topology", clientId, subscriptionId], (r) =>
     r.getTopology({ clientId, subscriptionId }),
   );
@@ -586,7 +602,7 @@ function MapView({
           />
         )}
         <Select value={grouping} onValueChange={(v) => setGrouping(v as MapGrouping)}>
-          <SelectTrigger className="h-8 w-48" aria-label="Arrange by">
+          <SelectTrigger className={VIEW_SELECT} aria-label="Arrange by">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -604,7 +620,7 @@ function MapView({
           value={search}
           onChange={setSearch}
           placeholder="Highlight…"
-          className="w-48"
+          className="w-full sm:w-48"
         />
         <div className="flex gap-1" role="group" aria-label="Groups">
           <Button
@@ -691,8 +707,10 @@ function MapView({
       ) : (
         <div
           className={cn(
-            "grid gap-3 lg:grid-cols-[1fr_18rem]",
-            fullScreen && "fixed inset-0 z-50 bg-background p-3",
+            "grid gap-3 xl:grid-cols-[minmax(0,1fr)_18rem]",
+            // Below `xl` the selection panel is under the map and may take part of the height.
+            fullScreen &&
+              "fixed inset-0 z-50 bg-background p-3 max-xl:grid-rows-[minmax(0,1fr)_auto]",
           )}
           role={fullScreen ? "dialog" : undefined}
           aria-modal={fullScreen || undefined}
@@ -701,8 +719,8 @@ function MapView({
         >
           <Card
             className={cn(
-              "relative overflow-hidden p-0",
-              fullScreen ? "h-full min-h-0" : "h-[min(70vh,720px)]",
+              "@container relative overflow-hidden p-0",
+              fullScreen ? "h-full min-h-0" : "h-[max(16rem,min(70dvh,45rem))]",
             )}
           >
             <Button
@@ -722,17 +740,17 @@ function MapView({
               edges={edges}
               nodeTypes={nodeTypes}
               colorMode={resolvedTheme === "dark" ? "dark" : "light"}
-              fitView
-              fitViewOptions={{ padding: 0.15, maxZoom: 1.1 }}
+              fitViewOptions={FIT}
               minZoom={0.15}
               nodesDraggable={false}
               nodesConnectable={false}
               edgesFocusable={false}
-              onNodeClick={(_, n) => n.type === "resource" && setSelected(n.id)}
+              onNodeClick={(_, n) => n.type === "resource" && selectOnMap(n.id)}
               onPaneClick={() => setSelected(null)}
               proOptions={{ hideAttribution: false }}
               aria-label="Infrastructure map"
             >
+              <FitToWidth />
               <Background gap={24} size={1} />
               <Controls showInteractive={false} />
               <MiniMap
@@ -749,82 +767,130 @@ function MapView({
             </ReactFlow>
             <MapLegend notice={factsNotice} />
           </Card>
-          <SelectionPanel
-            resource={selectedResource}
-            facts={
-              selectedResource ? facts?.get(selectedResource.externalId.toLowerCase()) : undefined
-            }
-            rels={model.edges}
-            byId={model.byId}
-            href={href}
-            onFocus={(id) => {
-              setFocus(id);
-              setSelected(id);
-            }}
-            onSelect={setSelected}
-          />
+          <div
+            ref={panelRef}
+            className={cn(
+              "min-w-0 scroll-mt-14",
+              fullScreen ? "max-h-[35dvh] overflow-y-auto xl:max-h-none" : "scroll-mb-4",
+            )}
+          >
+            <SelectionPanel
+              resource={selectedResource}
+              facts={
+                selectedResource ? facts?.get(selectedResource.externalId.toLowerCase()) : undefined
+              }
+              rels={model.edges}
+              byId={model.byId}
+              href={href}
+              onFocus={(id) => {
+                setFocus(id);
+                setSelected(id);
+              }}
+              onSelect={setSelected}
+            />
+          </div>
         </div>
       )}
     </div>
   );
 }
 
+/**
+ * Fits the drawing when the map is first shown and whenever its width changes (a rotated
+ * tablet, a resized window). Where the whole estate would be too small to read, a phone starts
+ * at the first column in a readable size; the control "Fit view" still shows everything.
+ * It replaces the `fitView` property of React Flow, which would run later and undo it.
+ */
+function FitToWidth() {
+  const width = useStore((s) => s.width);
+  const { fitView, getNodes, getNodesBounds, setViewport } = useReactFlow();
+  useEffect(() => {
+    if (!width) return;
+    const bounds = getNodesBounds(getNodes());
+    const fitted = width / (bounds.width * (1 + 2 * FIT.padding));
+    if (width < 640 && fitted < READABLE_ZOOM)
+      void setViewport({
+        x: 12 - bounds.x * READABLE_ZOOM,
+        y: 52 - bounds.y * READABLE_ZOOM,
+        zoom: READABLE_ZOOM,
+      });
+    else void fitView(FIT);
+  }, [width, fitView, getNodes, getNodesBounds, setViewport]);
+  return null;
+}
+
 function MapLegend({ notice }: { notice: string | null }) {
+  // On a narrow map the legend would cover a third of it, so it opens on request. The notice
+  // about records that could not be read is always shown.
+  const [open, setOpen] = useState(false);
   return (
-    <div className="pointer-events-none absolute top-2 right-2 rounded-md border bg-surface/95 px-2.5 py-1.5 text-[11px] text-muted-foreground shadow-xs">
-      <div className="flex items-center gap-3">
-        {(["healthy", "warning", "unhealthy", "unknown"] as const).map((h) => (
-          <span key={h} className="flex items-center gap-1">
-            <span
-              aria-hidden
-              className="h-3 w-1 rounded-sm"
-              style={{ background: HEALTH_COLOR[h] }}
-            />
-            {h === "unknown" ? "Unknown or no data" : HEALTH_LABELS[h]}
-          </span>
-        ))}
-      </div>
-      <div className="mt-1 flex items-center gap-3">
-        <span className="flex items-center gap-1">
-          <svg aria-hidden width="18" height="4">
-            <line x1="0" y1="2" x2="18" y2="2" stroke="currentColor" strokeWidth="1.5" />
-          </svg>
-          Verified
-        </span>
-        <span className="flex items-center gap-1">
-          <svg aria-hidden width="18" height="4">
-            <line
-              x1="0"
-              y1="2"
-              x2="18"
-              y2="2"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeDasharray="4 3"
-            />
-          </svg>
-          Inferred
-        </span>
-      </div>
-      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
-        {FACT_KEYS.map((k) => {
-          const Icon = FACT_ICONS[k];
-          return (
-            <span key={k} className="flex items-center gap-1">
-              <Icon aria-hidden className="size-3" />
-              {
-                {
-                  lock: "Lock",
-                  alert: "Fired alert",
-                  backup: "Backup item",
-                  impacted: "Impacted (Service Health)",
-                }[k]
-              }
+    <div className="pointer-events-none absolute top-2 right-2 max-w-[calc(100%-1rem)] rounded-md border bg-surface/95 px-2.5 py-1.5 text-[11px] text-muted-foreground shadow-xs">
+      <Button
+        variant="ghost"
+        size="xs"
+        className="pointer-events-auto -mx-1.5 -my-1 @2xl:hidden"
+        aria-expanded={open}
+        aria-controls="map-legend"
+        onClick={() => setOpen((o) => !o)}
+      >
+        Legend{" "}
+        <ChevronDown aria-hidden className={cn("transition-transform", open && "rotate-180")} />
+      </Button>
+      <div id="map-legend" className={cn(!open && "@max-2xl:hidden")}>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+          {(["healthy", "warning", "unhealthy", "unknown"] as const).map((h) => (
+            <span key={h} className="flex items-center gap-1">
+              <span
+                aria-hidden
+                className="h-3 w-1 rounded-sm"
+                style={{ background: HEALTH_COLOR[h] }}
+              />
+              {h === "unknown" ? "Unknown or no data" : HEALTH_LABELS[h]}
             </span>
-          );
-        })}
+          ))}
+        </div>
+        <div className="mt-1 flex items-center gap-3">
+          <span className="flex items-center gap-1">
+            <svg aria-hidden width="18" height="4">
+              <line x1="0" y1="2" x2="18" y2="2" stroke="currentColor" strokeWidth="1.5" />
+            </svg>
+            Verified
+          </span>
+          <span className="flex items-center gap-1">
+            <svg aria-hidden width="18" height="4">
+              <line
+                x1="0"
+                y1="2"
+                x2="18"
+                y2="2"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeDasharray="4 3"
+              />
+            </svg>
+            Inferred
+          </span>
+        </div>
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+          {FACT_KEYS.map((k) => {
+            const Icon = FACT_ICONS[k];
+            return (
+              <span key={k} className="flex items-center gap-1">
+                <Icon aria-hidden className="size-3" />
+                {
+                  {
+                    lock: "Lock",
+                    alert: "Fired alert",
+                    backup: "Backup item",
+                    impacted: "Impacted (Service Health)",
+                  }[k]
+                }
+              </span>
+            );
+          })}
+        </div>
+        <p className="mt-1 max-w-xs">No badge is not a statement about the resource.</p>
       </div>
-      <p className="mt-1 max-w-xs">No badge is not a statement about the resource.</p>
       {notice && (
         <p role="status" data-testid="map-facts-notice" className="mt-1 max-w-xs text-warning">
           {notice}
@@ -860,8 +926,8 @@ function SelectionPanel({
     );
   const mine = rels.filter((x) => x.sourceId === r.id || x.targetId === r.id);
   return (
-    <Card className="max-h-[min(70vh,720px)] overflow-y-auto p-4 text-sm">
-      <p className="font-semibold break-words">{r.name}</p>
+    <Card className="p-4 text-sm xl:max-h-[max(16rem,min(70dvh,45rem))] xl:overflow-y-auto">
+      <p className="font-semibold wrap-anywhere">{r.name}</p>
       <p className="text-xs text-muted-foreground">{typeLabel(r.providerType, r.kind)}</p>
       <div className="mt-2 flex flex-wrap gap-1.5">
         <HealthBadge state={r.healthState} noData={!hasHealthData(r)} />
@@ -910,7 +976,7 @@ function SelectionPanel({
               </span>
               <button
                 type="button"
-                className="block max-w-full truncate text-left font-medium hover:underline"
+                className="block text-left font-medium wrap-anywhere hover:underline"
                 onClick={() => other && onSelect(other.id)}
               >
                 {other?.name ?? "Unknown resource"}
@@ -950,7 +1016,7 @@ function RelationshipList({
         <TableBody>
           {sorted.map((x) => (
             <TableRow key={x.id}>
-              <TableCell>
+              <TableCell className="min-w-48 wrap-anywhere">
                 <Link
                   className="font-medium hover:underline"
                   href={href(`/inventory/${x.sourceId}`)}
@@ -959,7 +1025,7 @@ function RelationshipList({
                 </Link>
               </TableCell>
               <TableCell>{RELATIONSHIP_LABELS[x.type]}</TableCell>
-              <TableCell>
+              <TableCell className="min-w-48 wrap-anywhere">
                 <Link
                   className="font-medium hover:underline"
                   href={href(`/inventory/${x.targetId}`)}
@@ -968,10 +1034,7 @@ function RelationshipList({
                 </Link>
               </TableCell>
               <TableCell className="capitalize">{x.origin}</TableCell>
-              <TableCell
-                className="max-w-xs truncate text-xs text-muted-foreground"
-                title={x.evidence ?? undefined}
-              >
+              <TableCell className="max-w-md min-w-56 text-xs wrap-anywhere text-muted-foreground">
                 {x.evidence ?? "—"}
               </TableCell>
             </TableRow>
@@ -997,7 +1060,7 @@ function ViewSelect({
 }) {
   return (
     <Select value={value ?? ALL} onValueChange={(v) => onChange(v === ALL ? null : v)}>
-      <SelectTrigger className="h-8 w-48" aria-label={label}>
+      <SelectTrigger className={VIEW_SELECT} aria-label={label}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>

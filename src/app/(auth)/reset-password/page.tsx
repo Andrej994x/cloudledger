@@ -39,11 +39,8 @@ export default async function ResetPasswordPage() {
       title="Choose a new password"
       description={
         <>
-          For{" "}
-          <span className="inline-block max-w-full font-medium [overflow-wrap:anywhere] text-foreground">
-            {user.email}
-          </span>
-          . You will stay signed in after the change.
+          For <span className="font-medium wrap-anywhere text-foreground">{user.email}</span>. You
+          will stay signed in after the change.
         </>
       }
     >

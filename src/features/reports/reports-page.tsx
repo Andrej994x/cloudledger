@@ -221,7 +221,7 @@ export function ReportsPage() {
           description="Ask an owner or administrator for a role with report access."
         />
       ) : (
-        <div className="grid gap-6 xl:grid-cols-[1fr_22rem]">
+        <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
           <div className="grid gap-3 sm:grid-cols-2">
             {available.map((t) => (
               <button
@@ -353,7 +353,7 @@ export function ReportsPage() {
                 </p>
               )}
               {REPORT_TYPES[type].usesPeriod && preset === "custom" && (
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid gap-3 min-[26rem]:grid-cols-2">
                   <FormField label="From" htmlFor="rep-from">
                     <Input
                       id="rep-from"
@@ -581,15 +581,15 @@ export function ReportViewPage() {
                 {exportError}
               </p>
             )}
-            <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
-              <div>
+            <header className="mb-6 flex flex-wrap items-start justify-between gap-4 sm:flex-nowrap">
+              <div className="min-w-0 wrap-anywhere">
                 <Logo />
                 <h1 className="mt-4 text-2xl font-semibold tracking-tight">{meta.label}</h1>
                 <p className="text-sm text-muted-foreground" data-testid="report-scope">
                   {[clientName, ...scope.labels, organization.name].join(" · ")}
                 </p>
               </div>
-              <dl className="text-right text-xs text-muted-foreground">
+              <dl className="shrink-0 text-xs text-muted-foreground sm:text-right">
                 <div>
                   <dt className="inline">Period: </dt>
                   <dd className="inline">

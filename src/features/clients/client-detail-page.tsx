@@ -521,7 +521,7 @@ function ProjectsCard({ clientId }: { clientId: string }) {
               <li key={p.id} className="flex items-center gap-3 py-2.5 text-sm">
                 <span
                   aria-hidden
-                  className="size-2.5 rounded-full"
+                  className="size-2.5 shrink-0 rounded-full"
                   style={{ background: p.color }}
                 />
                 <div className="min-w-0 flex-1">
@@ -531,7 +531,7 @@ function ProjectsCard({ clientId }: { clientId: string }) {
                   >
                     {p.name}
                   </Link>
-                  <p className="truncate text-xs text-muted-foreground">
+                  <p className="text-xs wrap-anywhere text-muted-foreground">
                     {[p.ownerName && `Owner: ${p.ownerName}`, p.description]
                       .filter(Boolean)
                       .join(" · ") || "No description"}

@@ -34,10 +34,8 @@ export default async function EmailVerifiedPage({
             <CheckCircle2 aria-hidden className="size-5" />
           </span>
           <p className="text-[15px] leading-relaxed text-muted-foreground">
-            <span className="inline-block max-w-full font-medium [overflow-wrap:anywhere] text-foreground">
-              {user.email}
-            </span>{" "}
-            is verified and you are signed in.{" "}
+            <span className="font-medium wrap-anywhere text-foreground">{user.email}</span> is
+            verified and you are signed in.{" "}
             {invitation
               ? "Continue to review your invitation."
               : "Next, set up your first workspace."}
