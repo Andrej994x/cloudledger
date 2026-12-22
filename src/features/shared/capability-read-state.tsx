@@ -4,6 +4,11 @@ import { CAPABILITY_STATE } from "@/features/connections/capability-status";
 import { useRepoQuery } from "@/lib/data/hooks";
 import { formatDate } from "@/lib/domain/format";
 import type { Capability, Connection } from "@/lib/domain/types";
+import {
+  CONNECTIONS_FAILED,
+  connectionsLookup,
+  type ConnectionsLookup,
+} from "./connections-lookup";
 
 /**
  * N10, N13: the state of one capability's latest read for each connection in scope, beside the
@@ -21,14 +26,21 @@ export function CapabilityReadState({
   provider: string;
   clientId: string | null;
   /** Connections already loaded by the page; read here otherwise. */
-  connections?: readonly Connection[];
+  connections?: ConnectionsLookup;
 }) {
   const loaded = useRepoQuery(
     ["connections", "read-state", clientId],
     (r) => r.listConnections(clientId),
     { enabled: !given },
   );
-  const connections = (given ?? loaded.data ?? []).filter((c) => c.status !== "disabled");
+  const lookup = given ?? connectionsLookup(loaded);
+  if (lookup.state === "failed")
+    return (
+      <p className="mb-4 text-xs text-muted-foreground" data-testid={`read-state-${capability}`}>
+        {provider} read state unknown: {CONNECTIONS_FAILED}
+      </p>
+    );
+  const connections = lookup.connections.filter((c) => c.status !== "disabled");
   if (!connections.length) return null;
   return (
     <ul

@@ -49,6 +49,7 @@ import { CATEGORY_LABELS } from "@/lib/domain/resource-types";
 import type { CostGroupBy, CostRow, ResourceCategory, ForecastPoint } from "@/lib/domain/types";
 import { useCostCoverage, useCostOverview } from "@/features/shared/insights";
 import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
+import { ConnectionsPending } from "@/features/shared/connections-lookup";
 import {
   ForecastChart,
   ForecastTileValue,
@@ -297,8 +298,12 @@ export function CostsPage() {
         <StatTile
           label={RANGE_PRESET_LABELS[preset]}
           value={
-            daily.isLoading || !costRead ? (
+            daily.isLoading ? (
               <Skeleton className="h-7 w-28" />
+            ) : !costRead ? (
+              <ConnectionsPending clientId={clientId}>
+                <Skeleton className="h-7 w-28" />
+              </ConnectionsPending>
             ) : Object.keys(totals).length === 0 ? (
               <CostEmpty read={costRead} compact />
             ) : (

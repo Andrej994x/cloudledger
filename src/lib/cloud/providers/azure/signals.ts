@@ -357,7 +357,7 @@ export function parseServiceHealthRow(row: Record<string, unknown>): ServiceHeal
     trackingId: typeof row.name === "string" ? row.name : id.split("/").at(-1)!,
     subscriptionId: sub,
     eventType: type,
-    status: row.status === "Active" || row.status === "Resolved" ? row.status : null,
+    status: text(row.status)?.slice(0, 50) ?? null,
     title: (title ?? `Azure ${type}`).slice(0, 280),
     // Service Health summaries are HTML; CloudLedger shows plain text.
     summary:

@@ -55,6 +55,7 @@ import { formatCurrency, formatDate, formatNumber, relativeTime } from "@/lib/do
 import type { Client, Project, Subscription } from "@/lib/domain/types";
 import type { Permission } from "@/lib/permissions";
 import { ProjectDialog } from "@/features/projects/project-dialog";
+import { ConnectionsPending } from "@/features/shared/connections-lookup";
 import { ForecastTileValue, forecastTileHint, useForecast } from "@/features/shared/forecast";
 import {
   GOVERNANCE_COUNTS,
@@ -240,7 +241,9 @@ function SpendCard({ clientId }: { clientId: string }) {
       </CardHeader>
       <CardContent className="grid gap-6">
         {q.isLoading || !coverage || !costRead ? (
-          <LoadingBlock rows={4} />
+          <ConnectionsPending clientId={clientId}>
+            <LoadingBlock rows={4} />
+          </ConnectionsPending>
         ) : currencies.length === 0 ? (
           <p className="text-sm">
             <CostEmpty read={costRead} />.
@@ -402,6 +405,8 @@ function CloudCard({ clientId }: { clientId: string }) {
         <CardContent>
           {connections.isLoading ? (
             <LoadingBlock rows={2} />
+          ) : connections.error && !connections.data ? (
+            <ErrorState error={connections.error} onRetry={() => void connections.refetch()} />
           ) : !connections.data?.length ? (
             <p className="text-sm text-muted-foreground">
               No cloud connections yet.{" "}

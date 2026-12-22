@@ -7,6 +7,7 @@ import { ExportCsvButton, FilterBar, MultiFilter } from "@/components/shared/fil
 import { StatTile } from "@/components/shared/stat-tile";
 import { ErrorState } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
+import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
   MicrosoftSource,
@@ -18,7 +19,7 @@ import {
   useProviderRecords,
 } from "@/features/shared/provider-records";
 import { ScopeNotice } from "@/features/shared/scope-notice";
-import { useConnections, useSubscriptions } from "@/lib/data/hooks";
+import { useSubscriptions } from "@/lib/data/hooks";
 import { formatDate } from "@/lib/domain/format";
 import type { ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
 
@@ -39,7 +40,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : null);
 export function DefenderPlans({ clientId }: { clientId: string | null }) {
   const [view, setView] = useState<ProviderRecordView>("current");
   const records = useProviderRecords("defender-plans", ["defender_plan"], view);
-  const { data: connections = [] } = useConnections(clientId);
+  const connections = useConnectionsLookup(clientId);
   const { data: subscriptions = [] } = useSubscriptions(clientId);
   const subName = useMemo(
     () => new Map(subscriptions.map((s) => [s.id, s.displayName])),

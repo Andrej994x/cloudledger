@@ -6,6 +6,7 @@ import { DataTable } from "@/components/shared/data-table";
 import { ExportCsvButton, FilterBar, MultiFilter, SearchInput } from "@/components/shared/filters";
 import { ErrorState } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
+import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
   MicrosoftSource,
@@ -14,24 +15,20 @@ import {
   RecordViewSelect,
   RecordsEmpty,
   ResourceRef,
+  armName,
   recordCsvBase,
   useProviderRecords,
   useResourcesByKey,
 } from "@/features/shared/provider-records";
 import { ScopeNotice } from "@/features/shared/scope-notice";
-import { useConnections, useSubscriptions } from "@/lib/data/hooks";
+import { useSubscriptions } from "@/lib/data/hooks";
+import { ARM_SCOPE_LABEL, armScopeLevel, type ArmScopeLevel } from "@/lib/domain/arm-scope";
 import type { ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
 
 const str = (v: unknown) => (typeof v === "string" ? v : null);
 
-const SCOPE_LABEL: Record<string, string> = {
-  root: "Root (/)",
-  management_group: "Management group",
-  subscription: "Subscription",
-  resource_group: "Resource group",
-  resource: "Resource",
-  unknown: "Not reported",
-};
+/** The assignment's level, read from the scope Microsoft returned (D-4). */
+const levelOf = (r: ProviderRecord) => armScopeLevel(str(r.data.scope));
 
 /**
  * C2: Azure role assignments (Azure RBAC) as Microsoft lists them for each subscription:
@@ -43,7 +40,7 @@ const SCOPE_LABEL: Record<string, string> = {
 export function AccessRbac({ clientId }: { clientId: string | null }) {
   const [view, setView] = useState<ProviderRecordView>("current");
   const records = useProviderRecords("rbac", ["role_assignment", "role_definition"], view);
-  const { data: connections = [] } = useConnections(clientId);
+  const connections = useConnectionsLookup(clientId);
   const { data: subscriptions = [] } = useSubscriptions(clientId);
   const subName = useMemo(
     () => new Map(subscriptions.map((s) => [s.id, s.displayName])),
@@ -69,7 +66,7 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
     const q = search.trim().toLowerCase();
     return (
       (!types.length || types.includes(r.state ?? "")) &&
-      (!scopes.length || scopes.includes(str(r.data.scopeLevel) ?? "unknown")) &&
+      (!scopes.length || scopes.includes(levelOf(r))) &&
       (!q ||
         [str(r.data.principalId), role(r), str(r.data.scope)].join(" ").toLowerCase().includes(q))
     );
@@ -106,23 +103,30 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
     {
       id: "scope",
       header: "Scope",
-      cell: ({ row: { original: r } }) => (
-        <div className="text-xs">
-          <p>{SCOPE_LABEL[str(r.data.scopeLevel) ?? "unknown"]}</p>
-          {str(r.data.scopeLevel) === "resource" || str(r.data.scopeLevel) === "resource_group" ? (
-            <ResourceRef resourceKey={r.resourceKey} resources={resources} />
-          ) : (
-            <p className="font-mono break-all text-muted-foreground">{str(r.data.scope)}</p>
-          )}
-          {str(r.data.scopeLevel) !== "subscription" &&
-            str(r.data.scopeLevel) !== "resource" &&
-            str(r.data.scopeLevel) !== "resource_group" && (
+      cell: ({ row: { original: r } }) => {
+        const level = levelOf(r);
+        const scope = str(r.data.scope);
+        return (
+          <div className="text-xs">
+            <p>{scope ? ARM_SCOPE_LABEL[level] : "Not reported"}</p>
+            {level === "resource" ? (
+              <ResourceRef resourceKey={r.resourceKey ?? scope} resources={resources} />
+            ) : level === "resource_group" ? (
+              // Resource groups are containers, not inventory rows: name only.
+              <p className="font-medium" title={scope ?? undefined}>
+                {armName(scope)}
+              </p>
+            ) : (
+              <p className="font-mono break-all text-muted-foreground">{scope}</p>
+            )}
+            {(level === "root" || level === "management_group") && (
               <p className="text-muted-foreground">
                 Inherited by this subscription (assigned above it)
               </p>
             )}
-        </div>
-      ),
+          </div>
+        );
+      },
       meta: { className: "min-w-56 align-top" },
     },
     {
@@ -177,10 +181,7 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
         />
         <MultiFilter
           label="Scope"
-          options={distinct(
-            assignments.map((r) => str(r.data.scopeLevel)),
-            (v) => SCOPE_LABEL[v] ?? v,
-          )}
+          options={distinct(assignments.map(levelOf), (v) => ARM_SCOPE_LABEL[v as ArmScopeLevel])}
           selected={scopes}
           onChange={setScopes}
         />
@@ -195,7 +196,7 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
               { header: "Role", value: (r) => role(r) },
               { header: "Role definition id", value: (r) => str(r.data.roleDefinitionId) ?? "" },
               { header: "Scope", value: (r) => str(r.data.scope) ?? "" },
-              { header: "Scope level", value: (r) => str(r.data.scopeLevel) ?? "" },
+              { header: "Scope level", value: levelOf },
               { header: "Condition", value: (r) => str(r.data.condition) ?? "" },
               { header: "Created on", value: (r) => str(r.data.createdOn) ?? "" },
               ...recordCsvBase((id) => subName.get(id) ?? id),

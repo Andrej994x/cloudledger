@@ -323,13 +323,14 @@ export interface ServiceHealthSignal {
   trackingId: string;
   subscriptionId: string;
   eventType: ServiceHealthType;
-  /** "Active" / "Resolved" as reported; null when absent or unrecognized. */
-  status: "Active" | "Resolved" | null;
+  /** Microsoft's status as returned ("Active", "Resolved" or another value); null when absent. */
+  status: string | null;
   title: string;
   summary: string | null;
   services: string[];
   regions: string[];
   startedAt: string | null;
+  /** Microsoft's `ImpactMitigationTime`: the end date it gives, not proof of mitigation (D-2). */
   mitigatedAt: string | null;
   lastUpdatedAt: string | null;
 }

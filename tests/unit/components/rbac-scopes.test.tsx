@@ -1,0 +1,108 @@
+import { render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { ProviderRecord } from "@/lib/domain/types";
+import { resource } from "../factories";
+
+/** D-4: the scope of a role assignment is shown by its real level. */
+const SUB = "/subscriptions/00000000-0000-0000-0000-0000000000aa";
+const VM = `${SUB}/resourcegroups/rg-app/providers/microsoft.compute/virtualmachines/vm1`;
+const GONE = `${SUB}/resourcegroups/rg-app/providers/microsoft.compute/virtualmachines/gone`;
+// `scopeLevel` as rows stored before D-4 carry it.
+const assignment = (id: string, scope: string | null, scopeLevel: string): ProviderRecord =>
+  ({
+    id,
+    subscriptionId: "s1",
+    source: "role_assignment",
+    resourceKey: scope?.toLowerCase() ?? null,
+    title: null,
+    state: "User",
+    providerTime: null,
+    data: { principalId: `principal-${id}`, scope, scopeLevel, roleDefinitionName: "reader" },
+    notReturnedSince: null,
+  }) as unknown as ProviderRecord;
+const rows = [
+  assignment("sub", SUB, "subscription"),
+  assignment("rg", `${SUB}/resourceGroups/rg-app`, "resource_group"),
+  assignment("vm", VM, "resource"),
+  assignment("gone", GONE, "resource"),
+  assignment("mg", "/providers/Microsoft.Management/managementGroups/mg1", "management_group"),
+  assignment("subres", `${SUB}/providers/Microsoft.Web/things/x`, "unknown"),
+  assignment("none", null, "unknown"),
+];
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+  usePathname: () => "/app/security",
+  useSearchParams: () => new URLSearchParams(),
+}));
+vi.mock("@/lib/data/hooks", () => ({
+  useConnections: () => ({ data: [] }),
+  useSubscriptions: () => ({ data: [] }),
+  useRepoQuery: (key: unknown[]) => ({
+    data:
+      key[0] === "resources-by-key"
+        ? new Map([[VM, resource({ id: "r1", name: "vm1", externalId: VM })]])
+        : rows,
+    error: null,
+    isLoading: false,
+    refetch: vi.fn(),
+  }),
+}));
+vi.mock("@/lib/data/scope-context", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  useScope: () => ({ clientId: "c1", subscriptionId: null, projectId: null, environmentId: null }),
+}));
+vi.mock("@/lib/data/workspace-context", () => ({
+  useCan: () => () => true,
+  useHref: () => (h: string) => h,
+}));
+
+const { AccessRbac } = await import("@/features/security/access-rbac");
+const { ResourceRef } = await import("@/features/shared/provider-records");
+
+describe("role assignment scopes (D-4)", () => {
+  const row = (id: string) => {
+    render(<AccessRbac clientId="c1" />);
+    return within(screen.getByText(`principal-${id}`).closest("tr")!);
+  };
+  it("subscription: not inherited, not missing", () => {
+    const r = row("sub");
+    expect(r.getByText("Subscription", { selector: "p" })).toBeInTheDocument();
+    expect(r.queryByText(/Not in inventory|Inherited/)).toBeNull();
+  });
+  it("resource group: named, never 'Not in inventory'", () => {
+    const r = row("rg");
+    expect(r.getByText("Resource group")).toBeInTheDocument();
+    expect(r.getByText("rg-app")).toBeInTheDocument();
+    expect(r.queryByText(/Not in inventory|Inherited/)).toBeNull();
+  });
+  it("resource: linked when in inventory, labelled when it is not", () => {
+    expect(row("vm").getByRole("link", { name: "vm1" })).toHaveAttribute("href", "/inventory/r1");
+  });
+  it("a resource that really is missing keeps its label", () => {
+    expect(row("gone").getByText("Not in inventory")).toBeInTheDocument();
+  });
+  it("only scopes above the subscription are inherited", () => {
+    expect(row("mg").getByText(/Inherited by this subscription/)).toBeInTheDocument();
+  });
+  it("a resource at subscription level is a resource, not inherited", () => {
+    const r = row("subres");
+    expect(r.getByText("Resource", { selector: "p" })).toBeInTheDocument();
+    expect(r.queryByText(/Inherited/)).toBeNull();
+  });
+  it("no scope is not reported, not a guess", () => {
+    const r = row("none");
+    expect(r.getAllByText("Not reported").length).toBeGreaterThan(0);
+    expect(r.queryByText(/Inherited|Not in inventory/)).toBeNull();
+  });
+  it("while the inventory lookup is loading or failed, nothing is called missing", () => {
+    render(<ResourceRef resourceKey={VM} resources={undefined} />);
+    expect(screen.getByText("vm1")).toBeInTheDocument();
+    expect(screen.queryByText("Not in inventory")).toBeNull();
+  });
+  it("other views that name a container do not call it missing either", () => {
+    render(<ResourceRef resourceKey={`${SUB}/resourcegroups/rg-old`} resources={new Map()} />);
+    expect(screen.getByText("rg-old")).toBeInTheDocument();
+    expect(screen.queryByText("Not in inventory")).toBeNull();
+  });
+});

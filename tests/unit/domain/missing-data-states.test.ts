@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { tileCount } from "@/features/dashboard/tile-count";
 import { mapFactsNotice } from "@/features/map/map-facts";
-import type { CapabilityStatus } from "@/lib/domain/types";
+import { connectionsLookup } from "@/features/shared/connections-lookup";
+import type { CapabilityStatus, Connection } from "@/lib/domain/types";
 import { connection } from "../factories";
 
 const available: CapabilityStatus = { status: "available", checkedAt: "2026-12-21T06:00:00Z" };
@@ -13,35 +14,57 @@ const missing: CapabilityStatus = {
 const a = connection({ id: "a", displayName: "A", capabilities: { monitor_alerts: available } });
 const b = connection({ id: "b", displayName: "B", capabilities: { monitor_alerts: missing } });
 
+const ready = (data: Connection[]) => connectionsLookup({ data });
+
 // IV-02: a dashboard count is never 0 for data that was not read or could not be loaded.
 describe("tileCount", () => {
   it("a failed load is not available, never 0", () => {
-    const t = tileCount(0, "monitor_alerts", [a], "Azure Monitor alerts", new Error("boom"));
+    const t = tileCount(0, "monitor_alerts", ready([a]), "Azure Monitor alerts", new Error("boom"));
     expect(t.value).toBe("Not available");
     expect(t.hint).toMatch(/not a count of zero/);
   });
   it("a failed load hides a stale count as well", () => {
-    expect(tileCount(3, "monitor_alerts", [a], "x", new Error("boom")).value).toBe("Not available");
+    expect(tileCount(3, "monitor_alerts", ready([a]), "x", new Error("boom")).value).toBe(
+      "Not available",
+    );
   });
   it("0 only when every connection read the source completely", () => {
-    expect(tileCount(0, "monitor_alerts", [a], "Azure Monitor alerts")).toEqual({
+    expect(tileCount(0, "monitor_alerts", ready([a]), "Azure Monitor alerts")).toEqual({
       value: "0",
       hint: null,
     });
   });
   it("0 with an unread connection is not available", () => {
-    const t = tileCount(0, "monitor_alerts", [a, b], "Azure Monitor alerts");
+    const t = tileCount(0, "monitor_alerts", ready([a, b]), "Azure Monitor alerts");
     expect(t.value).toBe("Not available");
     expect(t.hint).toMatch(/B: latest Azure Monitor alerts read/);
   });
   it("a count from some connections says so", () => {
-    const t = tileCount(2, "monitor_alerts", [a, b], "Azure Monitor alerts");
+    const t = tileCount(2, "monitor_alerts", ready([a, b]), "Azure Monitor alerts");
     expect(t.value).toBe("2");
     expect(t.hint).toMatch(/^Counted from 1 of 2 connections\./);
   });
   it("never read and no connection are distinguished", () => {
-    expect(tileCount(0, "monitor_alerts", [connection()], "x").value).toBe("Not read yet");
-    expect(tileCount(0, "monitor_alerts", [], "x").value).toBe("—");
+    expect(tileCount(0, "monitor_alerts", ready([connection()]), "x").value).toBe("Not read yet");
+    expect(tileCount(0, "monitor_alerts", ready([]), "x").value).toBe("—");
+  });
+  // D-1: loading, failed and genuinely absent connections are three different statements.
+  it("states nothing while the connections load", () => {
+    expect(tileCount(0, "monitor_alerts", connectionsLookup({}), "x")).toEqual({
+      value: null,
+      hint: null,
+    });
+  });
+  it("failed connections are not available, never 'no connection'", () => {
+    const t = tileCount(0, "monitor_alerts", connectionsLookup({ error: new Error("down") }), "x");
+    expect(t.value).toBe("Not available");
+    expect(t.hint).toMatch(/could not be loaded/);
+  });
+  it("only a finished empty read says there is no cloud connection", () => {
+    expect(tileCount(0, "monitor_alerts", ready([]), "x").hint).toBe("No cloud connection");
+  });
+  it("connections already read stay usable when a refresh fails", () => {
+    expect(connectionsLookup({ data: [a], error: new Error("refresh") }).state).toBe("ready");
   });
 });
 

@@ -5,6 +5,7 @@ import type {
   ProviderRecordSignal,
   ProviderRecordSource,
 } from "@/lib/cloud/contract";
+import { armScopeLevel } from "@/lib/domain/arm-scope";
 import { IncompleteResultError } from "./transport";
 
 /**
@@ -204,19 +205,6 @@ export function lockScope(id: string): string | null {
   return parentResourceId(id, /\/providers\/microsoft\.authorization\/locks\/[^/]+$/i);
 }
 
-export function scopeLevel(
-  scope: string | null,
-): "subscription" | "resource_group" | "resource" | "management_group" | "root" | "unknown" {
-  if (!scope) return "unknown";
-  if (scope === "/") return "root";
-  if (/^\/providers\/microsoft\.management\/managementgroups\//i.test(scope))
-    return "management_group";
-  if (/^\/subscriptions\/[^/]+$/i.test(scope)) return "subscription";
-  if (/^\/subscriptions\/[^/]+\/resourcegroups\/[^/]+$/i.test(scope)) return "resource_group";
-  if (/^\/subscriptions\/[^/]+\/resourcegroups\/[^/]+\/providers\//i.test(scope)) return "resource";
-  return "unknown";
-}
-
 export function parseLockRow(row: Row, subscriptionId: string): ProviderRecordSignal | null {
   if (typeof row.id !== "string") return null;
   const p = obj(row.properties);
@@ -229,7 +217,7 @@ export function parseLockRow(row: Row, subscriptionId: string): ProviderRecordSi
     providerTime: null,
     data: {
       scope,
-      scopeLevel: scopeLevel(scope),
+      scopeLevel: armScopeLevel(scope),
       notes: text(p.notes, 1000),
       owners: Array.isArray(p.owners)
         ? p.owners
@@ -252,7 +240,7 @@ export function parseRoleAssignmentRow(
   return record("role_assignment", row, {
     subscriptionId: subscriptionId.toLowerCase(),
     resourceId:
-      scope && ["resource", "resource_group", "subscription"].includes(scopeLevel(scope))
+      scope && ["resource", "resource_group", "subscription"].includes(armScopeLevel(scope))
         ? scope
         : null,
     title: roleDefinitionId ? roleDefinitionId.split("/").at(-1)! : null,
@@ -266,7 +254,7 @@ export function parseRoleAssignmentRow(
         ? roleDefinitionId.split("/").at(-1)!.toLowerCase()
         : null,
       scope,
-      scopeLevel: scopeLevel(scope),
+      scopeLevel: armScopeLevel(scope),
       condition: text(p.condition, 2000),
       conditionVersion: text(p.conditionVersion, 20),
       description: text(p.description, 1000),
@@ -427,7 +415,7 @@ export function policyAssignmentRecords(
         displayName: text(a?.displayName, 500),
         description: text(a?.description, 2000),
         scope,
-        scopeLevel: scopeLevel(scope),
+        scopeLevel: armScopeLevel(scope),
         policyDefinitionId: text(a?.policyDefinitionId, 1000),
         enforcementMode: a ? text(a.enforcementMode, 50) : null,
         assignmentVisible: !!a,

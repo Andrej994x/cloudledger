@@ -1785,8 +1785,9 @@ class SyncRun {
           : "available",
         title: `${SERVICE_HEALTH_LABEL[sig.eventType]}: ${sig.title}`.slice(0, 300),
         summary: sig.summary,
-        impacted_service: sig.services.join(", ").slice(0, 300) || null,
-        impacted_region: sig.regions.join(", ").slice(0, 300) || null,
+        // Complete lists as Microsoft returned them; the columns have no length limit (D-3).
+        impacted_service: sig.services.join(", ") || null,
+        impacted_region: sig.regions.join(", ") || null,
         // Microsoft's own fields, as returned (C5: events vs maintenance windows).
         event_type: sig.eventType,
         provider_status: sig.status,

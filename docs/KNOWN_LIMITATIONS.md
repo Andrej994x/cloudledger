@@ -21,6 +21,17 @@ do yet, so nothing is mistaken for a feature.
   new provider contract that is not implemented.
 - Service principals authenticate with client secrets only (no certificates, no workload
   identity federation).
+- **Azure Policy definitions are shown by id.** The Policy page shows the definition name that
+  Azure Policy state records carry, which for built-in policies is a GUID. Microsoft's display
+  names come from a separate source (policy definitions) that CloudLedger does not read, so none
+  is shown and none is invented. Deferred for a later review.
+- **Service Health "Ended" is not Microsoft's status (O-1).** Event history calls maintenance and
+  advisories "Ended" once their impact window has passed, although Microsoft may still return
+  "Active". The Maintenance tab shows Microsoft's status. The rule is unchanged; telling the two
+  apart clearly is a UI/UX-phase item.
+- **Alerts resolved in Azure stay open in the workflow (O-2).** The Action Center lists an alert
+  until the customer closes it, whatever Microsoft's monitor condition is. The rule is unchanged;
+  separating provider status from workflow status in the list is a UI/UX-phase item.
 - Inventory reads at most 50,000 resources per connection per sync; if Azure returns more,
   the sync records truncation and does **not** infer deletions.
 - Metrics are collected for at most 200 resources per sync (the 14 complete UTC days before

@@ -59,6 +59,7 @@ import {
   type RecommendationStatus,
   type RecordView,
 } from "@/lib/domain/types";
+import { connectionsLookup } from "@/features/shared/connections-lookup";
 import { ACTIVE_RECOMMENDATION_STATUSES } from "@/features/shared/insights";
 import { useScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
@@ -282,7 +283,7 @@ export function RecommendationsPage() {
         capability="advisor"
         provider="Azure Advisor"
         clientId={clientId}
-        connections={connections.data}
+        connections={connectionsLookup(connections)}
       />
       {noSource && (
         <p role="status" className="mb-4 text-sm">

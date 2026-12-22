@@ -3,11 +3,11 @@
 import { Archive, BellRing, ClipboardCheck, TrendingUp } from "lucide-react";
 import { StatTile } from "@/components/shared/stat-tile";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { ForecastTileValue, forecastTileHint, useForecast } from "@/features/shared/forecast";
 import { useScopedAlerts } from "@/features/monitoring/monitor-alerts";
 import { useProviderRecords } from "@/features/shared/provider-records";
 import { tileCount } from "./tile-count";
-import { useConnections } from "@/lib/data/hooks";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { addDays, toISODate } from "@/lib/domain/dates";
 import { formatNumber } from "@/lib/domain/format";
@@ -19,7 +19,7 @@ import { formatNumber } from "@/lib/domain/format";
 export function OperationsRow({ clientId }: { clientId: string | null }) {
   const can = useCan();
   const href = useHref();
-  const { data: connections = [] } = useConnections(clientId);
+  const connections = useConnectionsLookup(clientId);
   const forecast = useForecast();
   const alerts = useScopedAlerts("current");
   const since = addDays(toISODate(new Date()), -14);
@@ -59,7 +59,7 @@ export function OperationsRow({ clientId }: { clientId: string | null }) {
           label="Azure Monitor alerts fired"
           icon={<BellRing />}
           href={href("/monitoring?tab=alerts")}
-          value={alerts.isLoading ? loading : a.value}
+          value={alerts.isLoading ? loading : (a.value ?? loading)}
           hint={
             a.hint ??
             (severityText && fired > 0
@@ -73,7 +73,7 @@ export function OperationsRow({ clientId }: { clientId: string | null }) {
           label="Failed backup jobs (14 days)"
           icon={<Archive />}
           href={href("/monitoring?tab=backup")}
-          value={jobs.isLoading ? loading : b.value}
+          value={jobs.isLoading ? loading : (b.value ?? loading)}
           hint={b.hint ?? "Job status Failed, as returned by Azure Backup"}
         />
       )}
@@ -82,7 +82,7 @@ export function OperationsRow({ clientId }: { clientId: string | null }) {
           label="NonCompliant policy records"
           icon={<ClipboardCheck />}
           href={href("/governance?tab=policy")}
-          value={policy.isLoading ? loading : p.value}
+          value={policy.isLoading ? loading : (p.value ?? loading)}
           hint={p.hint ?? "Policy state records, as returned by Azure Policy (not a percentage)"}
         />
       )}

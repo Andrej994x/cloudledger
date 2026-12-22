@@ -3,7 +3,7 @@
 import { ExternalLink } from "lucide-react";
 import Link from "next/link";
 import { useMemo, type ReactNode } from "react";
-import { DataUnavailable, EmptyState } from "@/components/shared/states";
+import { DataUnavailable, EmptyState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import {
@@ -18,15 +18,16 @@ import { fetchAllResources } from "@/lib/data/fetch-all";
 import { useRepoQuery } from "@/lib/data/hooks";
 import { isRefined, useScope } from "@/lib/data/scope-context";
 import { useHref } from "@/lib/data/workspace-context";
+import { ARM_SCOPE_LABEL, armScopeLevel } from "@/lib/domain/arm-scope";
 import { formatDate } from "@/lib/domain/format";
 import type {
   Capability,
-  Connection,
   ProviderRecord,
   ProviderRecordSource,
   ProviderRecordView,
   Resource,
 } from "@/lib/domain/types";
+import { CONNECTIONS_FAILED, type ConnectionsLookup } from "./connections-lookup";
 import { resourceScopeQuery } from "./scope-filter";
 
 /**
@@ -178,8 +179,14 @@ export function scopedQueryState(
   return { isLoading: !error && (query.isLoading || !scope.ready), error };
 }
 
-/** Resolves resource keys to inventory resources (deleted ones included) for links and names. */
-export function useResourcesByKey(keys: readonly (string | null)[]) {
+/**
+ * Resolves resource keys to inventory resources (deleted ones included) for links and names.
+ * Undefined until the lookup finished, and when it failed: nothing is then known about what the
+ * inventory holds.
+ */
+export function useResourcesByKey(
+  keys: readonly (string | null)[],
+): Map<string, Resource> | undefined {
   const scope = useScope();
   const unique = useMemo(() => [...new Set(keys.filter((k): k is string => !!k))].sort(), [keys]);
   const query = useRepoQuery(["resources-by-key", scope.clientId, unique], async (r) => {
@@ -195,22 +202,27 @@ export function useResourcesByKey(keys: readonly (string | null)[]) {
     }
     return out;
   });
-  return query.data ?? new Map<string, Resource>();
+  return query.data;
 }
 
-/** The resource a record concerns: an inventory link when known, its ARM name otherwise. */
+/**
+ * The resource a record concerns: an inventory link when known, its ARM name otherwise. A
+ * subscription, resource group or management group is named with its scope type: it is not an
+ * inventory resource, so it is never called "Not in inventory" (D-4).
+ */
 export function ResourceRef({
   resourceKey,
   resources,
   fallback,
 }: {
   resourceKey: string | null;
-  resources: Map<string, Resource>;
+  /** Undefined: not looked up (yet), so a missing entry says nothing. */
+  resources: Map<string, Resource> | undefined;
   fallback?: string | null;
 }) {
   const href = useHref();
   if (!resourceKey) return <span className="text-muted-foreground">{fallback ?? "—"}</span>;
-  const r = resources.get(resourceKey);
+  const r = resources?.get(resourceKey);
   if (r)
     return (
       <span className="inline-flex flex-wrap items-center gap-1">
@@ -220,15 +232,25 @@ export function ResourceRef({
         {r.deletedAt && <Badge variant="muted">Deleted from inventory</Badge>}
       </span>
     );
+  const level = armScopeLevel(resourceKey);
+  if (level !== "resource" && level !== "unknown")
+    return (
+      <span title={resourceKey} className="inline-flex flex-wrap items-center gap-1">
+        <span className="font-medium">{fallback ?? (armName(resourceKey) || resourceKey)}</span>
+        <Badge variant="outline">{ARM_SCOPE_LABEL[level]}</Badge>
+      </span>
+    );
   return (
     <span title={resourceKey} className="inline-flex flex-wrap items-center gap-1">
       <span className="font-medium">{fallback ?? armName(resourceKey)}</span>
-      <Badge
-        variant="outline"
-        title="This resource is not in the CloudLedger inventory (for example deleted before the first synchronization, or outside the selected subscriptions)."
-      >
-        Not in inventory
-      </Badge>
+      {resources && (
+        <Badge
+          variant="outline"
+          title="This resource is not in the CloudLedger inventory (for example deleted before the first synchronization, or outside the selected subscriptions)."
+        >
+          Not in inventory
+        </Badge>
+      )}
     </span>
   );
 }
@@ -236,7 +258,7 @@ export function ResourceRef({
 /**
  * What an empty list means: Microsoft returned nothing for the subscriptions read, the source
  * was not read yet, or it could not be read (with Microsoft's reason). Never "zero" for an
- * unavailable source.
+ * unavailable source. "No cloud connection" only once the connections were read (D-1).
  */
 export function RecordsEmpty({
   capability,
@@ -245,13 +267,16 @@ export function RecordsEmpty({
   none,
 }: {
   capability: Capability;
-  connections: readonly Connection[];
+  connections: ConnectionsLookup;
   /** Microsoft source name, for example "Azure Policy". */
   source: string;
   /** What "Microsoft returned nothing" means for this source. */
   none: string;
 }) {
-  const active = connections.filter((c) => c.status !== "disabled");
+  if (connections.state === "loading") return <LoadingBlock rows={2} />;
+  if (connections.state === "failed")
+    return <DataUnavailable title={`${source}: read state unknown`} reason={CONNECTIONS_FAILED} />;
+  const active = connections.connections.filter((c) => c.status !== "disabled");
   const states = active.map((c) => c.capabilities[capability]);
   const read = states.filter((s) => s && s.status !== "unknown" && s.source !== "connection_check");
   if (active.length === 0)

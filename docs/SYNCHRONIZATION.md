@@ -239,7 +239,9 @@ recorded against its capability and the next stage still runs.
    `Microsoft.ResourceHealth/events`: service issues, planned maintenance, health and security
    advisories, recorded per subscription (`source = service_health`, no resource). A service
    issue is open while Azure reports it Active; maintenance and advisories until their end
-   time. An event without a readable start time is not recorded and makes the capability
+   time. Microsoft's status is stored as returned (`provider_status`) and its impact end date
+   apart (`impact_end_at`); the end date is never shown as mitigation. Impacted services and
+   regions are stored complete. An event without a readable start time is not recorded and makes the capability
    partial; open events Azure no longer reports are resolved only from a complete result.
    Emerging issues are not subscription-bound and are not available through Resource Graph.
    An empty complete answer is recorded with the message that Resource Graph reported no

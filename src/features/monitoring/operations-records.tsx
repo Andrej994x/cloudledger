@@ -4,8 +4,9 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { useMemo, useState } from "react";
 import { DataTable } from "@/components/shared/data-table";
 import { ExportCsvButton, FilterBar, MultiFilter } from "@/components/shared/filters";
-import { ErrorState } from "@/components/shared/states";
+import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
+import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
   MicrosoftSource,
@@ -19,9 +20,10 @@ import {
   useResourcesByKey,
 } from "@/features/shared/provider-records";
 import { ScopeNotice } from "@/features/shared/scope-notice";
-import { useConnections, useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
+import { useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { formatDate } from "@/lib/domain/format";
+import { impactWindowEnd } from "@/lib/domain/health-event";
 import type { HealthEvent, ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
 
 const str = (v: unknown) => (typeof v === "string" ? v : null);
@@ -54,7 +56,7 @@ export function BackupView({ clientId }: { clientId: string | null }) {
   const [view, setView] = useState<ProviderRecordView>("current");
   const items = useProviderRecords("backup-items", ["backup_item"], view);
   const jobs = useProviderRecords("backup-jobs", ["backup_job"], "all");
-  const { data: connections = [] } = useConnections(clientId);
+  const connections = useConnectionsLookup(clientId);
   const subName = useSubName(clientId);
   const resources = useResourcesByKey(items.rows.map((r) => r.resourceKey));
   const [jobStates, setJobStates] = useState<string[]>([]);
@@ -262,7 +264,7 @@ export function BackupView({ clientId }: { clientId: string | null }) {
 export function PatchView({ clientId }: { clientId: string | null }) {
   const [view, setView] = useState<ProviderRecordView>("current");
   const records = useProviderRecords("patch", ["patch_assessment"], view);
-  const { data: connections = [] } = useConnections(clientId);
+  const connections = useConnectionsLookup(clientId);
   const subName = useSubName(clientId);
   const resources = useResourcesByKey(records.rows.map((r) => r.resourceKey));
   const counts = (r: ProviderRecord) =>
@@ -402,7 +404,7 @@ export function MaintenanceView({ clientId }: { clientId: string | null }) {
     ["maintenance_update", "impacted_resource"],
     "current",
   );
-  const { data: connections = [] } = useConnections(clientId);
+  const connections = useConnectionsLookup(clientId);
   const subName = useSubName(clientId);
   const updates = records.rows.filter((r) => r.source === "maintenance_update");
   const impacted = records.rows.filter((r) => r.source === "impacted_resource");
@@ -491,6 +493,8 @@ export function MaintenanceView({ clientId }: { clientId: string | null }) {
       <h3 className="mb-2 text-sm font-semibold">Service Health events</h3>
       {events.error ? (
         <ErrorState error={events.error} onRetry={() => void events.refetch()} />
+      ) : events.isLoading ? (
+        <LoadingBlock rows={3} />
       ) : serviceEvents.length === 0 ? (
         <RecordsEmpty
           capability="service_health"
@@ -501,24 +505,23 @@ export function MaintenanceView({ clientId }: { clientId: string | null }) {
       ) : (
         <ul className="mb-6 divide-y rounded-md border">
           {serviceEvents.map((e) => {
+            const windowEnd = impactWindowEnd(e, (iso) => formatDate(iso, { time: true }));
             const list = impactedBy.get((e.externalId ?? "").toLowerCase()) ?? [];
             return (
               <li key={e.id} className="space-y-1 p-3 text-sm">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium">{e.title}</span>
                   {e.eventType && <Badge variant="outline">{e.eventType}</Badge>}
-                  {e.providerStatus && (
-                    <Badge variant="muted">Microsoft status: {e.providerStatus}</Badge>
-                  )}
+                  <Badge variant="muted">
+                    Microsoft status: {e.providerStatus ?? "Not reported"}
+                  </Badge>
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {e.impactedService ?? "Service not reported"}
                   {e.impactedRegion ? ` · ${e.impactedRegion}` : ""} ·{" "}
                   {e.eventType === "PlannedMaintenance" ? "window starts" : "started"}{" "}
                   {formatDate(e.startedAt, { time: true })}
-                  {e.impactEndAt
-                    ? ` · ${e.eventType === "PlannedMaintenance" ? "window ends" : "mitigated"} ${formatDate(e.impactEndAt, { time: true })}`
-                    : ""}
+                  {windowEnd ? ` · ${windowEnd}` : ""}
                   {e.providerUpdatedAt
                     ? ` · updated by Microsoft ${formatDate(e.providerUpdatedAt, { time: true })}`
                     : ""}

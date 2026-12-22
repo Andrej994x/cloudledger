@@ -16,6 +16,21 @@ export function serviceWindowLabel(e: HealthEvent) {
   return eventClosed(e) ? "Ended" : "In effect";
 }
 
+/**
+ * D-2: the end date Microsoft gives for an event's impact window, for display. It is a date, not
+ * a confirmation: an event may stay Active after it, or carry one years ahead (a retirement).
+ * Whether an event is mitigated is only Microsoft's own status (`providerStatus`).
+ */
+export function impactWindowEnd(
+  e: Pick<HealthEvent, "eventType" | "impactEndAt">,
+  format: (iso: string) => string,
+): string | null {
+  if (!e.impactEndAt) return null;
+  return e.eventType === "PlannedMaintenance"
+    ? `window ends ${format(e.impactEndAt)}`
+    : `impact window end date (Microsoft) ${format(e.impactEndAt)}`;
+}
+
 export function overlapsPeriod(e: HealthEvent, from: string, to: string) {
   const start = e.startedAt.slice(0, 10);
   if (start > to) return false;

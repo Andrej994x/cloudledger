@@ -102,7 +102,7 @@ describe("F-14: Service Health through the worker", () => {
         (await db.from("cloud_connections").select("capabilities").eq("id", conn.data.id).single())
           .data!.capabilities as Record<string, { status: string; message?: string }>
       ).service_health;
-    return { reader, sync, events, capability };
+    return { clientId, reader, sync, events, capability };
   }
 
   it("records issues, maintenance and advisories per subscription with their state", async () => {
@@ -147,6 +147,65 @@ describe("F-14: Service Health through the worker", () => {
       "2026-12-07T11:00:00+00:00",
     );
     expect((await c.capability()).status).toBe("available");
+  });
+
+  it("stores the complete region and service lists and repairs a list cut earlier (D-3)", async () => {
+    const c = await connection();
+    const names = Array.from(
+      { length: 60 },
+      (_, i) => `Azure Region ${String(i).padStart(2, "0")}`,
+    );
+    const services = Array.from({ length: 30 }, (_, i) => `Service ${String(i).padStart(2, "0")}`);
+    c.reader.serviceHealth = [
+      event("HA-9", {
+        eventType: "HealthAdvisory",
+        impact: services.map((ImpactedService) => ({
+          ImpactedService,
+          ImpactedRegions: names.map((ImpactedRegion) => ({ ImpactedRegion })),
+        })),
+      }),
+    ];
+    await c.sync();
+    const full = names.join(", ");
+    expect(full.length).toBeGreaterThan(300);
+    expect((await c.events())[0]).toMatchObject({
+      impacted_region: full,
+      impacted_service: services.join(", "),
+    });
+    // A row stored by the earlier version, cut at 300 characters.
+    const cut = await db
+      .from("health_events")
+      .update({ impacted_region: full.slice(0, 300) })
+      .eq("client_id", c.clientId)
+      .eq("source", "service_health")
+      .select("id");
+    expect(cut.data).toHaveLength(1);
+    await c.sync();
+    const rows = await c.events();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.impacted_region).toBe(full);
+  });
+
+  it("keeps Microsoft's Active status after the impact window's end date (D-2)", async () => {
+    const c = await connection();
+    c.reader.serviceHealth = [
+      event("HA-8", {
+        eventType: "HealthAdvisory",
+        impactStart: "2025-12-31T00:00:00Z",
+        impactMitigation: "2026-01-01T00:00:00Z",
+      }),
+    ];
+    await c.sync();
+    const { data } = await db
+      .from("health_events")
+      .select("provider_status, impact_end_at")
+      .eq("client_id", c.clientId)
+      .eq("source", "service_health")
+      .single();
+    expect(data).toEqual({
+      provider_status: "Active",
+      impact_end_at: "2026-01-01T00:00:00+00:00",
+    });
   });
 
   it("resolves by absence only from a complete result and never invents a start time", async () => {

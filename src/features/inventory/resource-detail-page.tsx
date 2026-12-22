@@ -1,6 +1,7 @@
 "use client";
 
 import { hasHealthData } from "@/lib/domain/health";
+import { ConnectionsPending } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
   AdvisorSavingsCell,
@@ -420,7 +421,13 @@ function Costs({ resource: r }: { resource: Resource }) {
   if (!can("costs.view"))
     return <DataUnavailable title="Cost data is not available for your role" />;
   if (q.error) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
-  if (q.isLoading || !costRead) return <LoadingBlock />;
+  if (q.isLoading) return <LoadingBlock />;
+  if (!costRead)
+    return (
+      <ConnectionsPending clientId={r.clientId}>
+        <LoadingBlock />
+      </ConnectionsPending>
+    );
   const rows = q.data?.rows ?? [];
   const coverage = q.data?.coverage ?? { from: null, settledThrough: null };
   const currencies = [...new Set(rows.map((x) => x.currency))];

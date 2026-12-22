@@ -14,6 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
   MicrosoftSource,
@@ -21,7 +22,7 @@ import {
   RecordsEmpty,
   armName,
 } from "@/features/shared/provider-records";
-import { useConnections, useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
+import { useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
 import type { ActivityQuery } from "@/lib/data/repository";
 import { useScope } from "@/lib/data/scope-context";
 import { useHref, useRepository } from "@/lib/data/workspace-context";
@@ -40,7 +41,7 @@ export function ActivityLogView({ clientId }: { clientId: string | null }) {
   const { subscriptionId } = useScope();
   const repo = useRepository();
   const href = useHref();
-  const { data: connections = [] } = useConnections(clientId);
+  const connections = useConnectionsLookup(clientId);
   const { data: subscriptions = [] } = useSubscriptions(clientId);
   const subName = useMemo(
     () => new Map(subscriptions.map((s) => [s.id, s.displayName])),

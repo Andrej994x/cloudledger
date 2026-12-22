@@ -12,6 +12,7 @@ import {
 } from "@/components/shared/filters";
 import { ErrorState } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
+import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
   MicrosoftSource,
@@ -23,7 +24,7 @@ import {
   useResourcesByKey,
 } from "@/features/shared/provider-records";
 import { ScopeNotice } from "@/features/shared/scope-notice";
-import { useConnections, useSubscriptions } from "@/lib/data/hooks";
+import { useSubscriptions } from "@/lib/data/hooks";
 import { formatDate } from "@/lib/domain/format";
 import type { ProviderRecord } from "@/lib/domain/types";
 
@@ -51,7 +52,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : null);
  */
 export function AzureChangeHistory({ clientId }: { clientId: string | null }) {
   const records = useProviderRecords("change-history", ["resource_change"], "all");
-  const { data: connections = [] } = useConnections(clientId);
+  const connections = useConnectionsLookup(clientId);
   const { data: subscriptions = [] } = useSubscriptions(clientId);
   const subName = useMemo(
     () => new Map(subscriptions.map((s) => [s.id, s.displayName])),

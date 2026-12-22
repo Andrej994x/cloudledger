@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { armScopeLevel } from "@/lib/domain/arm-scope";
 import { AzureReadClient } from "@/lib/cloud/providers/azure/client";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import {
@@ -20,7 +21,6 @@ import {
   parseRoleDefinitionRow,
   policyAssignmentRecords,
   recordKey,
-  scopeLevel,
 } from "@/lib/cloud/providers/azure/sources";
 import {
   ArmTransport,
@@ -153,14 +153,20 @@ describe("locks and RBAC (ARM)", () => {
   });
 
   it("classifies documented scopes", () => {
-    expect(scopeLevel("/")).toBe("root");
-    expect(scopeLevel("/providers/Microsoft.Management/managementGroups/mg")).toBe(
+    expect(armScopeLevel("/")).toBe("root");
+    expect(armScopeLevel("/providers/Microsoft.Management/managementGroups/mg")).toBe(
       "management_group",
     );
-    expect(scopeLevel(`/subscriptions/${SUB}`)).toBe("subscription");
-    expect(scopeLevel(RG)).toBe("resource_group");
-    expect(scopeLevel(VM)).toBe("resource");
-    expect(scopeLevel(null)).toBe("unknown");
+    expect(armScopeLevel(`/subscriptions/${SUB}`)).toBe("subscription");
+    expect(armScopeLevel(RG)).toBe("resource_group");
+    expect(armScopeLevel(VM)).toBe("resource");
+    expect(armScopeLevel(null)).toBe("unknown");
+    // D-4: a resource deployed at subscription level is a resource, not something above it.
+    expect(
+      armScopeLevel(`/subscriptions/${SUB}/providers/Microsoft.Authorization/policyAssignments/p`),
+    ).toBe("resource");
+    expect(armScopeLevel(`${VM}/extensions/x`)).toBe("resource");
+    expect(armScopeLevel("/something/else")).toBe("unknown");
   });
 
   it("keeps principals as ids and types (no directory lookup)", () => {

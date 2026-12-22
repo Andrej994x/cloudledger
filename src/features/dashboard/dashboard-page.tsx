@@ -31,6 +31,7 @@ import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Segmented, SegmentedItem } from "@/components/ui/segmented";
 import { useClientMap, useConnections, useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
+import { ConnectionsPending } from "@/features/shared/connections-lookup";
 import { SubscriptionStates } from "@/features/shared/subscription-state";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { BUDGET_STATE_LABELS } from "@/lib/domain/budgets";
@@ -178,8 +179,10 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
           icon={<Wallet />}
           href={href("/costs")}
           value={
-            costs.isLoading || !costRead ? (
+            costs.isLoading ? (
               loading
+            ) : !costRead ? (
+              <ConnectionsPending clientId={clientId}>{loading}</ConnectionsPending>
             ) : Object.keys(mtd).length === 0 ? (
               <CostEmpty read={costRead} compact />
             ) : (
@@ -203,7 +206,7 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
               </span>
             ) : primary?.dataThrough ? (
               `Billing data through ${primary.dataThrough}`
-            ) : costRead && Object.keys(mtd).length === 0 ? (
+            ) : !costRead ? null : Object.keys(mtd).length === 0 ? (
               costEmptyText(costRead)
             ) : (
               "Billing data for this month is not settled yet"
@@ -216,8 +219,10 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
         icon={<Lightbulb />}
         href={href("/recommendations")}
         value={
-          advisor.isLoading || !scope.ready || !advisorCoverage ? (
+          advisor.isLoading || !scope.ready ? (
             loading
+          ) : !advisorCoverage ? (
+            <ConnectionsPending clientId={clientId}>{loading}</ConnectionsPending>
           ) : (
             <CountValue count={advisorRows.length} coverage={advisorCoverage} />
           )
@@ -248,7 +253,11 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
             ) : scores.length === 0 ? (
               // S-1: a complete read with no score is not "not read yet".
               <span className="text-base text-muted-foreground" data-testid="secure-score-empty">
-                {secureCoverage ? emptyValueLabel(secureCoverage) : "…"}
+                {secureCoverage ? (
+                  emptyValueLabel(secureCoverage)
+                ) : (
+                  <ConnectionsPending clientId={clientId}>…</ConnectionsPending>
+                )}
               </span>
             ) : (
               <span className="block space-y-0.5 text-base">
@@ -363,7 +372,9 @@ function CostTrendCard({ scope }: { scope: ScopeFilter }) {
           costRead ? (
             <DataUnavailable title={costEmptyLabel(costRead)} reason={costEmptyText(costRead)} />
           ) : (
-            <Skeleton className="h-[260px]" />
+            <ConnectionsPending clientId={clientId}>
+              <Skeleton className="h-[260px]" />
+            </ConnectionsPending>
           )
         ) : (
           <TimeSeriesChart
@@ -433,7 +444,9 @@ function SpendByCard({ scope }: { scope: ScopeFilter }) {
           costRead ? (
             <DataUnavailable title={costEmptyLabel(costRead)} reason={costEmptyText(costRead)} />
           ) : (
-            <Skeleton className="h-48" />
+            <ConnectionsPending clientId={clientId}>
+              <Skeleton className="h-48" />
+            </ConnectionsPending>
           )
         ) : (
           <div className="space-y-5">
