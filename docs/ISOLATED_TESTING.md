@@ -76,7 +76,9 @@ Other commands:
 | `verify`                      | Repeats the isolation checks.                                              |
 | `copy-out <path> <host path>` | Retrieves evidence from the runner. In Git Bash, set `MSYS_NO_PATHCONV=1`. |
 
-`image` and `up` need network access to build the image and the application (npm, fonts).
+`image` needs network access (npm, Chromium). `up` builds the application without reaching
+Google Fonts: Next.js reads the stylesheets in `tests/isolated/fonts/google-fonts.cjs`, which
+use fonts already in the runner. A font added to `src/app/layout.tsx` needs its URL there.
 A failed application build stops `up` with the build's exit status and the end of its log.
 Nothing has network access after isolation.
 
@@ -115,7 +117,7 @@ organizations, two applications in one tenant), 6 concurrent Worker processes wi
 latency. SC-1 measures requests per kind and capability, job durations, queue waits, peak
 memory per Worker, paging and retries; SC-2 checks data isolation and restricted access; SC-3 a
 repeated Full Sync (idempotent, no same-day forecast call); SC-4 the quota scopes (Resource
-Graph per principal, Cost Management per tenant); SC-5 forecast recovery after a wait and
+Graph per principal, Cost Management per tenant), the wait of a connection's other Resource Graph sources after a 429, and a 5xx that is not shared; SC-5 forecast recovery after a wait and
 after a 500, then same-day reuse; SC-6 the controlled Full Sync command (preflight and
 refusals as a process, without any Azure request; then one authorized job against the mock,
 with the rest of the queue fingerprinted unchanged). Evidence: `/tmp/cloudledger-isolated-scale.json` in the

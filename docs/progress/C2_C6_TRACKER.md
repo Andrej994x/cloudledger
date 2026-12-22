@@ -111,32 +111,33 @@
 
 ## Findings and remediation
 
-| #          | Finding                                                                                         | Fix                                                                                                |
-| ---------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| I-01       | Integration tests used worker contract 2 in raw SQL claims                                      | Updated to 3 (contract bump is intended)                                                           |
-| I-02       | Demo seed collided on inherited policy assignments listed per subscription                      | Record id and key include the subscription (as the parser does)                                    |
-| I-03       | A costs retry now also reads the forecast; C1 expectations named only `costs`                   | Expectations updated; forecast skipped during an in-run Cost Management wait                       |
-| I-04       | Forecast read on every Full Sync; Microsoft asks for at most one read a day                     | Read once per subscription and UTC day; later runs keep it and say so                              |
-| I-05       | Resource-group locks labelled "Not in inventory"                                                | Shown by name only                                                                                 |
-| I-06       | Action Center alert titles repeated the target name                                             | Target named only when the alert has no linked resource                                            |
-| I-07       | Alert notification linked to a non-existent `/action-center` route                              | Links to `/monitoring?tab=alerts`                                                                  |
-| I-08       | Isolated reruns inherited a 900 s shared-identity wait from the previous run                    | Test setup and teardown clear `private.provider_quota_waits`                                       |
-| I-09       | Upgrade seed used C2–C6 notification categories on a C1 schema                                  | Seed payload filtered to C1 categories (test fix only)                                             |
-| I-10       | CI e2e expected the old Changes page heading "Change history"                                   | Expectation updated to "Changes" (the page holds three separate sources)                           |
-| I-11       | Cost Management waits keyed by tenant + app; Microsoft's QPU quota is per tenant                | Keyed by tenant for Cost Management, tenant + app for Resource Graph; pgTAP, integration, SC-4     |
-| I-12       | Approved C6 mapping gaps: Map badges, Projects scoped views, Clients summary, forecast CSV      | Implemented; isolated Playwright covers them                                                       |
-| I-13       | Isolated fixtures had only Sev2 alerts, so the notification producer was never exercised        | t1s1 alert is Sev1; MT-E checks recipients and link                                                |
-| IV-01      | A Resource Graph 429 did not stop the connection's other Resource Graph reads in the run        | In-run and cross-run wait on 429 (`throttled`), each capability keeps its status; integration test |
-| IV-02      | Dashboard tiles showed 0 when the records query failed; partial coverage unmarked               | `tileCount`: error → Not available; "Counted from N of M connections"; unit tests                  |
-| IV-03      | Map badges disappeared silently on errors or unread sources                                     | `mapFactsNotice` in the legend; "no badge is not a statement"; unit tests                          |
-| IV-04      | An empty successful forecast read was repeated every run that day                               | `cloud_subscriptions.forecast_read_at`; integration and pgTAP tests                                |
-| IV-05      | Local e2e auth links led to port 3000 (test stack app URL)                                      | Test stack uses `E2E_PORT` (3100) like CI; the 5 specs rerun                                       |
-| IV-06      | Unsupported FINAL_REPORT annotations (token sharing, "Mailpit")                                 | Corrected (local report)                                                                           |
-| PL-01      | Live plan applied an in-place-edited migration without a freeze                                 | SHA-256 frozen (plan P5, `tests/unit/migration-freeze.test.ts`)                                    |
-| PL-02      | Controlled Full Sync invocation and follow-ups unspecified                                      | `pnpm sync:controlled` with queue fingerprint; integration and isolated SC-6; plan §2              |
-| CX-C2C6-01 | Codex: a Resource Graph 5xx with a retry delay was shared with the identity's other connections | Shared wait only for a 429; integration test                                                       |
-| CX-C2C6-02 | Codex: a failed project/environment resource lookup left Dashboard tiles loading                | `scopedQueryState`: an error ends loading → Not available; UI test                                 |
-| CX-C2C6-03 | Codex: a failed connections query dropped the Map's incomplete-badge notice                     | Notice for unknown completeness; unit and hook tests                                               |
+| #            | Finding                                                                                         | Fix                                                                                                |
+| ------------ | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| I-01         | Integration tests used worker contract 2 in raw SQL claims                                      | Updated to 3 (contract bump is intended)                                                           |
+| I-02         | Demo seed collided on inherited policy assignments listed per subscription                      | Record id and key include the subscription (as the parser does)                                    |
+| I-03         | A costs retry now also reads the forecast; C1 expectations named only `costs`                   | Expectations updated; forecast skipped during an in-run Cost Management wait                       |
+| I-04         | Forecast read on every Full Sync; Microsoft asks for at most one read a day                     | Read once per subscription and UTC day; later runs keep it and say so                              |
+| I-05         | Resource-group locks labelled "Not in inventory"                                                | Shown by name only                                                                                 |
+| I-06         | Action Center alert titles repeated the target name                                             | Target named only when the alert has no linked resource                                            |
+| I-07         | Alert notification linked to a non-existent `/action-center` route                              | Links to `/monitoring?tab=alerts`                                                                  |
+| I-08         | Isolated reruns inherited a 900 s shared-identity wait from the previous run                    | Test setup and teardown clear `private.provider_quota_waits`                                       |
+| I-09         | Upgrade seed used C2–C6 notification categories on a C1 schema                                  | Seed payload filtered to C1 categories (test fix only)                                             |
+| I-10         | CI e2e expected the old Changes page heading "Change history"                                   | Expectation updated to "Changes" (the page holds three separate sources)                           |
+| I-11         | Cost Management waits keyed by tenant + app; Microsoft's QPU quota is per tenant                | Keyed by tenant for Cost Management, tenant + app for Resource Graph; pgTAP, integration, SC-4     |
+| I-12         | Approved C6 mapping gaps: Map badges, Projects scoped views, Clients summary, forecast CSV      | Implemented; isolated Playwright covers them                                                       |
+| I-13         | Isolated fixtures had only Sev2 alerts, so the notification producer was never exercised        | t1s1 alert is Sev1; MT-E checks recipients and link                                                |
+| IV-01        | A Resource Graph 429 did not stop the connection's other Resource Graph reads in the run        | In-run and cross-run wait on 429 (`throttled`), each capability keeps its status; integration test |
+| IV-02        | Dashboard tiles showed 0 when the records query failed; partial coverage unmarked               | `tileCount`: error → Not available; "Counted from N of M connections"; unit tests                  |
+| IV-03        | Map badges disappeared silently on errors or unread sources                                     | `mapFactsNotice` in the legend; "no badge is not a statement"; unit tests                          |
+| IV-04        | An empty successful forecast read was repeated every run that day                               | `cloud_subscriptions.forecast_read_at`; integration and pgTAP tests                                |
+| IV-05        | Local e2e auth links led to port 3000 (test stack app URL)                                      | Test stack uses `E2E_PORT` (3100) like CI; the 5 specs rerun                                       |
+| IV-06        | Unsupported FINAL_REPORT annotations (token sharing, "Mailpit")                                 | Corrected (local report)                                                                           |
+| PL-01        | Live plan applied an in-place-edited migration without a freeze                                 | SHA-256 frozen (plan P5, `tests/unit/migration-freeze.test.ts`)                                    |
+| PL-02        | Controlled Full Sync invocation and follow-ups unspecified                                      | `pnpm sync:controlled` with queue fingerprint; integration and isolated SC-6; plan §2              |
+| CX-C2C6-01   | Codex: a Resource Graph 5xx with a retry delay was shared with the identity's other connections | Shared wait only for a 429; integration test                                                       |
+| CX-C2C6-02   | Codex: a failed project/environment resource lookup left Dashboard tiles loading                | `scopedQueryState`: an error ends loading → Not available; UI test                                 |
+| CX-C2C6-03   | Codex: a failed connections query dropped the Map's incomplete-badge notice                     | Notice for unknown completeness; unit and hook tests                                               |
+| CX-C2C6-R-01 | Codex (Low): while the connections load, the Map hides a known badge-records error              | Deferred to the UI/UX phase by the owner                                                           |
 
 ## Open uncertainties (live verification)
 

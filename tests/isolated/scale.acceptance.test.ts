@@ -385,6 +385,12 @@ describe("SC: 10 organizations, 20 connections, 50 subscriptions, 6 Workers", ()
     const firstResults = Object.fromEntries(r1.jobs.map((j) => [j.jobId, j.results]));
     expect(firstResults[first[0]!]?.costs).not.toBe("succeeded");
     expect(firstResults[first[1]!]?.inventory).not.toBe("succeeded");
+    // IV-01: after its 429 the connection's other Resource Graph sources wait in the same run;
+    // ARM and Cost Management reads continue.
+    for (const cap of ["policy", "change_history", "monitor_alerts", "backup_items", "maintenance"])
+      expect([cap, firstResults[first[1]!]?.[cap]]).toEqual([cap, "skipped"]);
+    expect(firstResults[first[1]!]?.locks).toBe("succeeded");
+    expect(firstResults[first[1]!]?.costs).toBe("succeeded");
     const waits = await sql<{ scope: string; n: number }[]>`
       select scope, count(*)::int n from private.provider_quota_waits group by scope order by scope`;
     expect(waits.map((w) => w.scope)).toEqual(["cost_management", "resource_graph"]);
@@ -420,7 +426,37 @@ describe("SC: 10 organizations, 20 connections, 50 subscriptions, 6 Workers", ()
         (c) => c.tenant === tenantOf("s03c2") && (c.kind === "costs" || c.kind === "forecast"),
       ),
     ).toEqual([]);
+
+    // CX-C2C6-01: a 5xx with a retry delay is not the principal's quota. It is not shared, so
+    // the connection's other sources and the other connection of the same principal still read.
+    await sql`delete from private.provider_quota_waits`;
+    await sql`update public.cloud_connections
+                 set capabilities = (select jsonb_object_agg(k, v - 'waitUntil' - 'throttled')
+                                       from jsonb_each(capabilities) e(k, v))
+               where id = ${conn("s01c3").connectionId}`;
+    await control.reset();
+    await control.scenario({
+      faults: {
+        "s01c3s1:inventory": { status: 503, code: "ServiceUnavailable", retryAfterSeconds: 900 },
+      },
+    });
+    const [failing] = await queueAll(["s01c3"], "manual");
+    const r3 = await runWorkers(1, mockUrl);
+    const s01c3 = r3.jobs.find((j) => j.jobId === failing)?.results ?? {};
+    expect(s01c3.inventory).toBe("failed");
+    expect(s01c3.policy).toBe("succeeded");
+    expect(s01c3.change_history).toBe("succeeded");
+    const afterServerError = await sql<{ scope: string }[]>`
+      select scope from private.provider_quota_waits`;
+    expect(afterServerError.map((w) => w.scope)).toEqual([]);
+    const [sibling] = await queueAll(["s01c4"], "manual");
+    const r4 = await runWorkers(1, mockUrl);
+    const siblingResults = r4.jobs.find((j) => j.jobId === sibling)?.results ?? {};
+    expect(siblingResults.inventory).toBe("succeeded");
+    expect(siblingResults.policy).toBe("succeeded");
+
     note("SC-4", {
+      serverError: { s01c3, s01c4: siblingResults, waitsRecorded: afterServerError },
       firstRun: r1.jobs.map((j) => ({ results: j.results })),
       sharedQuotaSkips: await Promise.all(
         second.map(async (id) => (await results(id)).shared_quota_skips ?? 0),
@@ -542,8 +578,32 @@ describe("SC: 10 organizations, 20 connections, 50 subscriptions, 6 Workers", ()
         .flatMap((x) => x.subscriptions)
         .every((sid) => own.subscriptions.some((s) => s.id === sid)),
     ).toBe(true);
+    // The command's own run as a process, with the production reader. The runner has no route
+    // out, so every Azure read fails: the command claims only its job, records the failure,
+    // keeps the stored data, queues no follow-up and leaves the rest of the queue as it was.
+    const stored = async () =>
+      (
+        await sql<{ n: number }[]>`select count(*)::int n from public.resources
+                                    where connection_id = ${c} and deleted_at is null`
+      )[0]!.n;
+    const storedBefore = await stored();
+    expect(storedBefore).toBeGreaterThan(0);
+    const offlineJob = await queueJob(conn("s10c1"), "full", "manual", 2);
+    expect(offlineJob).not.toBe(target);
+    const offline = cli("--connection", c, "--job", offlineJob);
+    expect(offline.status, `${offline.stdout}\n${offline.stderr}`).toBe(0);
+    expect(offline.stdout).toMatch(/job finished: failed/);
+    expect(offline.stdout).toMatch(/queued follow-up jobs: 0/);
+    expect(offline.stdout).toMatch(/queue unchanged/);
+    expect(await snapshot(offlineJob)).toMatchObject({ status: "failed", attempts: 1 });
+    expect(await snapshot(unrelated)).toEqual(unrelatedBefore);
+    expect(await stored()).toBe(storedBefore);
+    const again = cli("--connection", c, "--job", offlineJob);
+    expect(again.status).toBe(2);
+
     note("SC-6", {
       preflightExit: pre.status,
+      processRun: { exit: offline.status, rerunExit: again.status, output: offline.stdout },
       refusals: [wrongJob.status, badArgs.status, shared.status],
       run: report.run,
       requests: calls.length,
