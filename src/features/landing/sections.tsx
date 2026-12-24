@@ -27,8 +27,8 @@ import { cn } from "@/lib/utils";
 import awsLogo from "../../../public/providers/aws.svg";
 import azureLogo from "../../../public/providers/azure.svg";
 import googleCloudLogo from "../../../public/providers/google-cloud.png";
-import { Container, Section, SectionHeading, SiteLink } from "./parts";
-import { CONTACT_PATH, TRUST_PATH } from "./site-links";
+import { Container, Section, SectionHeading } from "./parts";
+import { TRUST_PATH } from "./site-links";
 
 /* --------------------------------------------------------------------- How it works */
 
@@ -55,7 +55,7 @@ const STEPS: { icon: LucideIcon; title: string; text: string; note: string }[] =
 
 export function HowItWorks() {
   return (
-    <Section id="how-it-works" titleId="how-title" tone="raised">
+    <Section id="how-it-works" titleId="how-title">
       <SectionHeading id="how-title" title="From first connection to a clear overview" centered>
         You need an Azure tenant and someone who may assign the Reader role. Nothing is installed in
         the client&apos;s environment.
@@ -126,7 +126,7 @@ const PLANNED: { name: string; logo: StaticImageData; size: string }[] = [
 /** What is connected today and what is planned. Logo rules: docs/PUBLIC_SITE.md. */
 export function Integrations() {
   return (
-    <Section id="integrations" titleId="integrations-title">
+    <Section id="integrations" titleId="integrations-title" tone="raised">
       <SectionHeading
         id="integrations-title"
         title="One platform. A growing cloud ecosystem."
@@ -281,7 +281,7 @@ const AUDIENCES: {
 
 export function Solutions() {
   return (
-    <Section titleId="solutions-title" tone="raised">
+    <Section titleId="solutions-title">
       <SectionHeading
         id="solutions-title"
         title="Made for people who run other people's clouds"
@@ -469,26 +469,16 @@ export function FinalCta() {
             See your cloud differently.
           </h2>
           <p className="mt-5 max-w-md text-lg leading-relaxed text-white/90">
-            Create an account and connect your first Azure tenant with read-only access. Or ask us a
-            question first.
+            Create an account and connect your first Azure tenant with read-only access.
           </p>
-          <div className="mt-9 flex flex-wrap gap-3">
-            <Button
-              asChild
-              className="h-12 bg-white px-6 text-base text-[#23309a] hover:bg-white/90"
-            >
-              <Link href="/signup">
-                Create Account <ArrowRight aria-hidden />
-              </Link>
-            </Button>
-            <Button
-              asChild
-              variant="outline"
-              className="h-12 border-white/50 bg-transparent px-6 text-base text-white hover:bg-white/10 hover:text-white"
-            >
-              <SiteLink href={CONTACT_PATH}>Contact us</SiteLink>
-            </Button>
-          </div>
+          <Button
+            asChild
+            className="mt-9 h-12 bg-white px-6 text-base text-[#23309a] hover:bg-white/90"
+          >
+            <Link href="/signup">
+              Create Account <ArrowRight aria-hidden />
+            </Link>
+          </Button>
         </div>
       </Container>
     </section>
@@ -502,7 +492,7 @@ function CtaRings() {
       aria-hidden
       data-visual
       viewBox="0 0 400 400"
-      className="absolute top-1/2 -right-24 -z-10 hidden size-[30rem] -translate-y-1/2 md:block lg:right-0"
+      className="absolute top-1/2 right-0 -z-10 hidden size-[30rem] -translate-y-1/2 lg:block"
     >
       {[70, 120, 170].map((r, i) => (
         <g key={r}>

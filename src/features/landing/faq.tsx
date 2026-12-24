@@ -79,7 +79,7 @@ const QUESTIONS: { q: string; a: ReactNode; id?: string }[] = [
 /** Native disclosure elements: keyboard, screen reader and find-in-page support without script. */
 export function Faq() {
   return (
-    <Section id="faq" titleId="faq-title">
+    <Section id="faq" titleId="faq-title" tone="raised">
       <div className="grid gap-x-16 gap-y-10 lg:grid-cols-[minmax(0,4fr)_minmax(0,8fr)]">
         <div className="lg:sticky lg:top-28 lg:self-start">
           <h2

@@ -64,7 +64,11 @@ export function ContactForm({ available }: { available: boolean }) {
       setValues({ ...values, [name]: e.target.value });
       if (errors[name]) setErrors({ ...errors, [name]: undefined });
     },
-    ...describedBy(`contact-${name}`, errors[name]),
+    ...describedBy(
+      `contact-${name}`,
+      errors[name],
+      name === "message" && !errors.message && "contact-message-hint",
+    ),
   });
 
   const submit = once(async (form: HTMLFormElement) => {
@@ -117,7 +121,12 @@ export function ContactForm({ available }: { available: boolean }) {
           className="h-11 text-base"
         />
       </FormField>
-      <FormField label="Message" htmlFor="contact-message" error={errors.message}>
+      <FormField
+        label="Message"
+        htmlFor="contact-message"
+        error={errors.message}
+        hint="Please don’t include passwords or secrets."
+      >
         <Textarea {...field("message")} rows={6} className="min-h-36 text-base" />
       </FormField>
       {captcha.element}

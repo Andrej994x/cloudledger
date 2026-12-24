@@ -49,9 +49,17 @@ test.describe("landing page", () => {
     await expect(demo).toBeHidden();
     await page.locator("#platform").scrollIntoViewIfNeeded();
     await expect(demo).toBeVisible();
-    // The last call has its own purpose: an account or a question.
+    // The last call has its own purpose; the contact form is right above it.
     const last = page.getByRole("region", { name: "See your cloud differently." });
-    await expect(last.getByRole("link")).toHaveText([/Create Account/, "Contact us"]);
+    await expect(last.getByRole("link")).toHaveText([/Create Account/]);
+    const order = await page
+      .locator("main > section h2")
+      .evaluateAll((titles) => titles.slice(-3).map((t) => t.textContent));
+    expect(order).toEqual([
+      "Questions, answered plainly",
+      "Contact us",
+      "See your cloud differently.",
+    ]);
   });
 
   test("the notes of the three steps line up on a large screen", async ({ page }) => {
@@ -212,6 +220,9 @@ test.describe("contact form", () => {
     await page.goto("/");
     await page.locator("#contact").scrollIntoViewIfNeeded();
     await expect(page.getByLabel("Your email address")).toBeEnabled();
+    await expect(page.getByLabel("Message", { exact: true })).toHaveAccessibleDescription(
+      "Please don’t include passwords or secrets.",
+    );
     expect(cloudflare).toEqual([]);
 
     await write(page, "pat@example", "Hi");

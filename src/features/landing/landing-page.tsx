@@ -7,9 +7,9 @@ import { FinalCta, HowItWorks, Integrations, SecurityPreview, Solutions } from "
 import { SiteFrame } from "./site-frame";
 
 /**
- * Public home page. Rendered on the server; only the header, the theme switch, the contact
- * form and the "pause animations" control need client code. Every claim follows docs/PRODUCT_CONTRACT.md, and
- * docs/PUBLIC_SITE.md lists the rules for this content.
+ * Public home page. Rendered on the server; only the header, the theme switch, the contact form
+ * and the "pause animations" control need client code. Every claim follows
+ * docs/PRODUCT_CONTRACT.md, and docs/PUBLIC_SITE.md lists the rules for this content.
  */
 export function LandingPage() {
   return (
@@ -17,12 +17,12 @@ export function LandingPage() {
       <Hero />
       <Problem />
       <Platform />
-      <Contact />
       <HowItWorks />
       <Integrations />
       <Solutions />
       <SecurityPreview />
       <Faq />
+      <Contact />
       <FinalCta />
     </SiteFrame>
   );
