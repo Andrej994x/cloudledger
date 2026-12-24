@@ -1,14 +1,24 @@
-import { Cable, CircleHelp, LayoutGrid, Route, ShieldCheck, type LucideIcon } from "lucide-react";
+import {
+  Cable,
+  CircleHelp,
+  LayoutGrid,
+  Mail,
+  Route,
+  ShieldCheck,
+  type LucideIcon,
+} from "lucide-react";
 
 export const TRUST_PATH = "/security";
+export const CONTACT_PATH = "/#contact";
 
-/** Sections of the home page, in page order. The links work from every public page. */
+/** Sections of the home page. The links work from every public page. */
 export const NAV: { id: string; label: string; icon: LucideIcon }[] = [
   { id: "platform", label: "Platform", icon: LayoutGrid },
   { id: "how-it-works", label: "How it works", icon: Route },
   { id: "integrations", label: "Integrations", icon: Cable },
   { id: "security", label: "Security", icon: ShieldCheck },
   { id: "faq", label: "FAQ", icon: CircleHelp },
+  { id: "contact", label: "Contact", icon: Mail },
 ];
 
 export const FOOTER: { title: string; links: { href: string; label: string }[] }[] = [
@@ -45,6 +55,7 @@ export const FOOTER: { title: string; links: { href: string; label: string }[] }
       { href: `${TRUST_PATH}#permissions`, label: "Azure permissions" },
       { href: "/#get-started", label: "Getting started" },
       { href: "/signup", label: "Create an account" },
+      { href: CONTACT_PATH, label: "Contact us" },
     ],
   },
 ];

@@ -49,23 +49,5 @@ for (const theme of ["light", "dark"] as const) {
         });
       });
     }
-
-    // The home page shows this one on phones, where the desktop image would be unreadable.
-    test("dashboard on a phone", async ({ page }) => {
-      await page.setViewportSize({ width: 390, height: 520 });
-      await prepare(page, theme);
-      await page.goto("/demo");
-      await expect(page.getByRole("main").getByText("Daily spend").first()).toBeVisible({
-        timeout: 30_000,
-      });
-      await page.waitForLoadState("networkidle");
-      await page.waitForTimeout(1500);
-      await page.screenshot({
-        path: `${OUT}/dashboard-mobile-${theme}.jpg`,
-        type: "jpeg",
-        quality: 82,
-        style: HIDE_DEV_BUTTON,
-      });
-    });
   });
 }

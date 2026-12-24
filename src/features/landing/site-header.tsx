@@ -43,30 +43,55 @@ function useCurrentSection(): string | null {
   return pathname === TRUST_PATH ? "security" : current;
 }
 
+/** Whether the hero's own demo button is on screen: the header then does not repeat it. */
+function useHeroActions(): boolean {
+  const pathname = usePathname();
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const actions = document.querySelector("[data-hero-actions]");
+    if (!actions) return;
+    const observer = new IntersectionObserver((entries) => {
+      const last = entries.at(-1);
+      if (last) setVisible(last.isIntersecting);
+    });
+    observer.observe(actions);
+    return () => observer.disconnect();
+  }, [pathname]);
+  return pathname === "/" && visible;
+}
+
+/**
+ * The header has the surface of the hero, in both themes and over every section, so the two are
+ * one area at the top of the page. Everything on it uses the dark tokens.
+ */
 export function SiteHeader() {
   const current = useCurrentSection();
+  const heroActions = useHeroActions();
   return (
-    <header data-sticky-header className="sticky top-0 z-40 border-b bg-surface">
-      <div className="mx-auto flex h-16 max-w-7xl items-center gap-4 px-5 sm:px-8 xl:gap-8 2xl:max-w-[86rem]">
-        <Link href="/" aria-label="CloudLedger home" className="shrink-0 rounded-md">
+    <header
+      data-sticky-header
+      className="sticky top-0 z-40 border-b border-white/[0.045] bg-sidebar print:static"
+    >
+      <div className="dark mx-auto flex h-16 max-w-7xl items-center gap-4 px-5 text-foreground sm:px-8 xl:gap-8 2xl:max-w-[86rem]">
+        <Link href="/" aria-label="CloudLedger home" className="shrink-0 rounded-md text-white">
           <Logo />
         </Link>
         <nav aria-label="Primary" className="hidden flex-1 lg:block">
           <ul className="flex items-center gap-0.5 xl:gap-1">
             {NAV.map((n) => (
-              <li key={n.id}>
+              <li key={n.id} className={cn(n.id === "contact" && "hidden xl:block")}>
                 <SiteLink
                   href={`/#${n.id}`}
                   aria-current={current === n.id ? "location" : undefined}
                   className={cn(
-                    "group relative flex h-10 items-center gap-1.5 rounded-md px-2.5 text-sm whitespace-nowrap text-muted-foreground transition-colors hover:bg-muted hover:text-foreground xl:px-3",
-                    "after:absolute after:inset-x-2.5 after:-bottom-3 after:h-0.5 after:scale-x-0 after:rounded-full after:bg-primary after:transition-transform",
-                    "aria-[current]:font-medium aria-[current]:text-foreground aria-[current]:after:scale-x-100",
+                    "group relative flex h-10 items-center gap-1.5 rounded-md px-2.5 text-sm whitespace-nowrap text-sidebar-foreground transition-colors hover:bg-white/10 hover:text-white xl:px-3",
+                    "after:absolute after:inset-x-2.5 after:-bottom-3 after:h-0.5 after:scale-x-0 after:rounded-full after:bg-sidebar-primary after:transition-transform",
+                    "aria-[current]:font-medium aria-[current]:text-white aria-[current]:after:scale-x-100",
                   )}
                 >
                   <n.icon
                     aria-hidden
-                    className="size-4 transition-colors group-hover:text-primary group-aria-[current]:text-primary"
+                    className="size-4 transition-colors group-hover:text-sidebar-primary group-aria-[current]:text-sidebar-primary"
                   />
                   {n.label}
                 </SiteLink>
@@ -74,14 +99,28 @@ export function SiteHeader() {
             ))}
           </ul>
         </nav>
-        <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
+        <div className="ml-auto flex items-center gap-1.5 text-white sm:gap-2">
           <ThemeToggle />
-          <Button asChild variant="ghost" className="hidden px-3 sm:inline-flex">
+          <Button
+            asChild
+            variant="ghost"
+            className="hidden px-3 hover:bg-white/10 hover:text-white sm:inline-flex"
+          >
             <Link href="/login">Sign in</Link>
           </Button>
-          <Button asChild className="hidden sm:inline-flex">
-            <Link href="/demo">Explore Live Demo</Link>
-          </Button>
+          <div
+            className={cn(
+              "hidden transition-[grid-template-columns,opacity,visibility] duration-300 sm:grid",
+              heroActions ? "invisible grid-cols-[0fr] opacity-0" : "grid-cols-[1fr] opacity-100",
+            )}
+          >
+            {/* The padding keeps the focus ring inside the clipped box. */}
+            <div className="-m-1 min-w-0 overflow-hidden p-1">
+              <Button asChild className="bg-white text-[#0f1729] hover:bg-white/90">
+                <Link href="/demo">Explore Live Demo</Link>
+              </Button>
+            </div>
+          </div>
           <MobileMenu current={current} />
         </div>
       </div>
@@ -101,7 +140,12 @@ function MobileMenu({ current }: { current: string | null }) {
       }}
     >
       <SheetTrigger asChild>
-        <Button variant="outline" size="icon" aria-label="Open menu" className="lg:hidden">
+        <Button
+          variant="outline"
+          size="icon"
+          aria-label="Open menu"
+          className="border-white/25 bg-transparent hover:bg-white/10 hover:text-white lg:hidden"
+        >
           <Menu aria-hidden />
         </Button>
       </SheetTrigger>

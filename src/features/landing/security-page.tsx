@@ -2,9 +2,10 @@ import { Check, Minus } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { Container, Section } from "./parts";
+import { Container, Section, SiteLink } from "./parts";
 import { AccessTable } from "./sections";
 import { SiteFrame } from "./site-frame";
+import { CONTACT_PATH } from "./site-links";
 
 /**
  * Public Security and trust page. Every statement is backed by code and tests listed in
@@ -155,10 +156,10 @@ export function SecurityPage() {
           </Topic>
           <div className="mt-14 flex flex-wrap items-center gap-3 border-t pt-10">
             <Button asChild className="h-12 px-6 text-base">
-              <Link href="/demo">Explore Live Demo</Link>
+              <SiteLink href={CONTACT_PATH}>Ask us a question</SiteLink>
             </Button>
             <Button asChild variant="outline" className="h-12 px-6 text-base">
-              <Link href="/#faq">Read the FAQ</Link>
+              <SiteLink href="/#faq">Read the FAQ</SiteLink>
             </Button>
           </div>
         </div>

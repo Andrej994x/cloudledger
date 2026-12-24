@@ -77,6 +77,7 @@ These need decisions, contracts or procedures and cannot be claimed today:
 | "Real cloud data needs two-step verification"                                      | Yes     | Evidenced                                            |
 | "The practices follow recognized principles such as least privilege"               | Yes     | Names principles, not a standard                     |
 | "Secure by design" beside the concrete practices                                   | Yes     | Describes the approach, promises no outcome          |
+| "A session ends after seven days at the latest"                                    | Yes     | Enforced by the database on every plan               |
 | "Repeated wrong passwords pause the account"                                       | Not yet | Depends on the plan of the hosted project            |
 | "All data is encrypted at rest", "backed up", "hosted in the EU"                   | Not yet | Depends on hosting that does not exist               |
 | "ISO 27001 certified", "SOC 2", "GDPR compliant", "meets OWASP ASVS", a badge/seal | No      | No certificate, attestation or complete assessment   |

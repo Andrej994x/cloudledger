@@ -49,12 +49,15 @@ export function Section({
   );
 }
 
-/** Fine horizontal rules, like the pages of an account book, behind the dark sections. */
+/**
+ * Fine horizontal rules, like the pages of an account book, behind the dark sections. The glow
+ * ends below the upper edge, so the header and the hero are one surface.
+ */
 function LedgerPaper() {
   return (
     <div
       aria-hidden
-      className="absolute inset-0 -z-10 bg-[radial-gradient(var(--glow),color-mix(in_oklab,var(--primary)_34%,transparent),transparent_72%),repeating-linear-gradient(to_bottom,transparent_0_47px,rgb(255_255_255/0.045)_47px_48px)] [--glow:120%_38%_at_60%_62%] lg:[--glow:50%_60%_at_78%_25%]"
+      className="absolute inset-0 -z-10 bg-[radial-gradient(var(--glow),color-mix(in_oklab,var(--primary)_34%,transparent),transparent_72%),repeating-linear-gradient(to_bottom,transparent_0_47px,rgb(255_255_255/0.045)_47px_48px)] [--glow:120%_38%_at_60%_62%] lg:[--glow:50%_48%_at_78%_52%]"
     />
   );
 }
@@ -64,22 +67,40 @@ export function SectionHeading({
   title,
   children,
   as: Heading = "h2",
+  centered = false,
 }: {
   id: string;
   title: string;
   children?: ReactNode;
   as?: "h1" | "h2";
+  /** Title in the middle with the text under it, on large screens. */
+  centered?: boolean;
 }) {
   return (
-    <div className="grid items-end gap-x-12 gap-y-5 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
+    <div
+      className={cn(
+        "grid gap-x-12 gap-y-5",
+        centered
+          ? "lg:justify-items-center lg:text-center"
+          : "items-end lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]",
+      )}
+    >
       <Heading
         id={id}
-        className="max-w-[18ch] text-[clamp(1.875rem,1.35rem+2.1vw,3.125rem)] leading-[1.08] font-semibold tracking-[-0.025em] text-balance [overflow-wrap:break-word]"
+        className={cn(
+          "max-w-[18ch] text-[clamp(1.875rem,1.35rem+2.1vw,3.125rem)] leading-[1.08] font-semibold tracking-[-0.025em] text-balance [overflow-wrap:break-word]",
+          centered && "lg:max-w-[24ch]",
+        )}
       >
         {title}
       </Heading>
       {children && (
-        <p className="max-w-xl text-base leading-relaxed text-pretty text-muted-foreground sm:text-lg">
+        <p
+          className={cn(
+            "max-w-2xl text-base leading-relaxed text-pretty text-muted-foreground sm:text-lg",
+            centered && "lg:text-balance",
+          )}
+        >
           {children}
         </p>
       )}

@@ -36,8 +36,8 @@ let latest: ReturnType<typeof useCaptcha> | null = null;
 const seen = (captcha: ReturnType<typeof useCaptcha>) => {
   latest = captcha;
 };
-function Probe() {
-  const captcha = useCaptcha("login");
+function Probe({ enabled }: { enabled?: boolean }) {
+  const captcha = useCaptcha("login", enabled);
   useEffect(() => seen(captcha));
   return <div>{captcha.element}</div>;
 }
@@ -108,6 +108,17 @@ describe("useCaptcha", () => {
     expect(latest!.required).toBe(false);
     expect(latest!.ready).toBe(true);
     expect(latest!.element).toBeNull();
+  });
+
+  it("waits until it is enabled, and is not ready before that", async () => {
+    const { rerender } = render(<Probe enabled={false} />);
+    await act(async () => {});
+    expect(turnstile.render).not.toHaveBeenCalled();
+    expect(latest!.required).toBe(true);
+    expect(latest!.ready).toBe(false);
+    rerender(<Probe enabled />);
+    await act(async () => {});
+    expect(turnstile.render).toHaveBeenCalledTimes(1);
   });
 
   it("loads the explicit-render script from Cloudflare only", () => {

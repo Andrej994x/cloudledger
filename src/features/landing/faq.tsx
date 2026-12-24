@@ -1,7 +1,7 @@
 import { Plus } from "lucide-react";
 import type { ReactNode } from "react";
 import { Section, SiteLink } from "./parts";
-import { TRUST_PATH } from "./site-links";
+import { CONTACT_PATH, TRUST_PATH } from "./site-links";
 
 const link = "font-medium text-primary underline underline-offset-4";
 
@@ -93,7 +93,11 @@ export function Faq() {
             <SiteLink href={TRUST_PATH} className={link}>
               Security and trust
             </SiteLink>{" "}
-            page.
+            page. Your question is not here?{" "}
+            <SiteLink href={CONTACT_PATH} className={link}>
+              Contact us
+            </SiteLink>
+            .
           </p>
         </div>
         <div className="divide-y border-y">

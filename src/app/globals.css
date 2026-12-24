@@ -433,7 +433,7 @@
   }
 }
 
-/* The "Pause animations" button of the public website. */
+/* The "Pause animations" control of the public website, shown on keyboard focus. */
 [data-motion="paused"] [data-visual],
 [data-motion="paused"] [data-visual] * {
   animation-play-state: paused !important;

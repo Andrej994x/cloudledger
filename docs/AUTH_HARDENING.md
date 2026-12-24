@@ -60,6 +60,9 @@ MFA challenge/verify and every call that already needs a signed-in session (`/us
 reauthentication). Google sign-in is protected by Google. A token is single-use and valid for
 300 s, so the forms request a new one after every attempt.
 
+The public contact form is not part of Supabase Auth. It uses the same widget with its own action, and
+the app verifies the token itself ([EMAIL.md](./EMAIL.md#contact-form)).
+
 What bounds abuse of the endpoints without CAPTCHA (A07-NV-2, reviewed in R5). These are the
 current design; they are recorded for the owner, not accepted risks:
 

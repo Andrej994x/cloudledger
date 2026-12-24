@@ -36,6 +36,41 @@ test.describe("landing page", () => {
     await expect(hero.getByText(/needs no registration/)).toBeVisible();
   });
 
+  test("the header belongs to the hero and does not repeat its demo button", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    const surface = (selector: string) =>
+      page
+        .locator(selector)
+        .first()
+        .evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(await surface("header")).toBe(await surface("main > section"));
+    const demo = page.getByRole("banner").getByRole("link", { name: "Explore Live Demo" });
+    await expect(demo).toBeHidden();
+    await page.locator("#platform").scrollIntoViewIfNeeded();
+    await expect(demo).toBeVisible();
+    // The last call has its own purpose: an account or a question.
+    const last = page.getByRole("region", { name: "See your cloud differently." });
+    await expect(last.getByRole("link")).toHaveText([/Create Account/, "Contact us"]);
+  });
+
+  test("the notes of the three steps line up on a large screen", async ({ page }) => {
+    for (const width of [1024, 1280, 1920]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto("/");
+      const rows = await page
+        .locator("#how-it-works li")
+        .evaluateAll((steps) =>
+          steps.map((li) =>
+            [...li.querySelectorAll("h3, p")].map((el) => Math.round(el.getBoundingClientRect().y)),
+          ),
+        );
+      expect(rows).toHaveLength(3);
+      expect(rows[1], `${width}px`).toEqual(rows[0]);
+      expect(rows[2], `${width}px`).toEqual(rows[0]);
+    }
+  });
+
   test("the live demo opens without an account", async ({ page }) => {
     await page.goto("/");
     await page
@@ -96,9 +131,16 @@ test.describe("landing page", () => {
     await page.goto("/");
     const cards = page.locator("#integrations article");
     await expect(cards).toHaveCount(3);
-    await expect(cards.nth(0)).toContainText(/Microsoft Azure\s*Available/);
-    await expect(cards.nth(1)).toContainText(/Coming soon\s*Amazon Web Services/);
-    await expect(cards.nth(2)).toContainText(/Coming soon\s*Google Cloud/);
+    await expect(cards.nth(0)).toContainText(/Microsoft Azure\s*Available now/);
+    await expect(cards.nth(1)).toContainText(/Amazon Web Services\s*Planned\s*Not available yet/);
+    await expect(cards.nth(2)).toContainText(/Google Cloud\s*Planned\s*Not available yet/);
+    await expect(cards.locator("img")).toHaveCount(3);
+    for (const logo of await cards.locator("img").all()) {
+      await logo.scrollIntoViewIfNeeded();
+      await expect
+        .poll(() => logo.evaluate((i) => (i as HTMLImageElement).naturalWidth))
+        .toBeGreaterThan(0);
+    }
   });
 
   test("the FAQ opens with the keyboard and from the footer", async ({ page }) => {
@@ -115,9 +157,17 @@ test.describe("landing page", () => {
   test("illustrations can be paused and respect reduced motion", async ({ page }) => {
     await page.goto("/");
     expect(await moving(page)).toBeGreaterThan(10);
-    await page.getByRole("button", { name: "Pause animations" }).click();
+    // Not visible on the page; it appears for the keyboard, like the skip link.
+    const pause = page.getByRole("button", { name: "Pause animations" });
+    const width = () => pause.evaluate((b) => b.getBoundingClientRect().width);
+    expect(await width()).toBeLessThanOrEqual(1);
+    await page.getByRole("link", { name: "Get Started" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(pause).toBeFocused();
+    expect(await width()).toBeGreaterThan(100);
+    await page.keyboard.press("Enter");
     expect(await moving(page)).toBe(0);
-    await page.getByRole("button", { name: "Play animations" }).click();
+    await page.getByRole("button", { name: "Play animations" }).press("Enter");
     expect(await moving(page)).toBeGreaterThan(10);
 
     await page.emulateMedia({ reducedMotion: "reduce" });
@@ -144,6 +194,81 @@ test.describe("landing page", () => {
     const og = await request.get("/opengraph-image");
     expect(og.status()).toBe(200);
     expect(og.headers()["content-type"]).toContain("image/png");
+  });
+});
+
+test.describe("contact form", () => {
+  const write = async (page: Page, email: string, message: string) => {
+    await page.getByLabel("Your email address").fill(email);
+    await page.getByLabel("Message", { exact: true }).fill(message);
+  };
+  const send = (page: Page) => page.getByRole("button", { name: "Send message" });
+
+  test("explains what is missing and loads the security check only when used", async ({ page }) => {
+    const cloudflare: string[] = [];
+    page.on("request", (r) => {
+      if (r.url().includes("challenges.cloudflare.com")) cloudflare.push(r.url());
+    });
+    await page.goto("/");
+    await page.locator("#contact").scrollIntoViewIfNeeded();
+    await expect(page.getByLabel("Your email address")).toBeEnabled();
+    expect(cloudflare).toEqual([]);
+
+    await write(page, "pat@example", "Hi");
+    await send(page).click({ timeout: 20_000 });
+    await expect(page.getByText("Enter a valid email address")).toBeVisible();
+    await expect(page.getByText("Write at least 10 characters")).toBeVisible();
+    await expect(page.getByLabel("Your email address")).toBeFocused();
+    expect(cloudflare.length).toBeGreaterThan(0);
+  });
+
+  test("keeps the message when sending fails and allows another try", async ({ page }) => {
+    const answers = [429, 502, 200];
+    let release = () => {};
+    await page.route("**/api/contact", async (route) => {
+      await new Promise<void>((done) => (release = done));
+      await route.fulfill({ status: answers.shift(), json: {} });
+    });
+    await page.goto("/");
+    await write(page, "pat@example.com", "Can we connect three tenants?");
+    for (const text of [/Too many messages/, /was not sent/]) {
+      await send(page).click({ timeout: 20_000 });
+      await expect(page.getByRole("button", { name: "Sending…" })).toBeDisabled();
+      release();
+      await expect(page.locator("#contact").getByRole("alert")).toHaveText(text);
+      await expect(page.getByLabel("Message", { exact: true })).toHaveValue(/three tenants/);
+    }
+    await send(page).click({ timeout: 20_000 });
+    await expect(page.getByRole("button", { name: "Sending…" })).toBeVisible();
+    release();
+    await expect(page.getByText("Your message was sent")).toBeVisible();
+    await page.getByRole("button", { name: "Write another message" }).click();
+    await expect(page.getByLabel("Message", { exact: true })).toHaveValue("");
+  });
+
+  test("delivers to the local test inbox, with the visitor as the reply address", async ({
+    page,
+    request,
+  }) => {
+    // Mailpit on this machine (EMAIL_TRANSPORT=mailpit): no real email leaves it.
+    const mailpit = process.env.MAILPIT_URL ?? "http://127.0.0.1:54324";
+    expect(["127.0.0.1", "localhost"]).toContain(new URL(mailpit).hostname);
+    const visitor = `visitor-${Date.now()}@example.com`;
+    await page.goto("/");
+    await write(page, visitor, "First line <b>not bold</b>\nSecond line");
+    await send(page).click({ timeout: 20_000 });
+    await expect(page.getByText("Your message was sent")).toBeVisible({ timeout: 20_000 });
+
+    const found = (await (
+      await request.get(`${mailpit}/api/v1/search?query=${encodeURIComponent(visitor)}`)
+    ).json()) as { messages: { ID: string }[] };
+    expect(found.messages).toHaveLength(1);
+    const mail = (await (
+      await request.get(`${mailpit}/api/v1/message/${found.messages[0]!.ID}`)
+    ).json()) as { ReplyTo: { Address: string }[]; Text: string; HTML: string };
+    expect(mail.ReplyTo.map((r) => r.Address)).toEqual([visitor]);
+    expect(mail.Text.replace(/\r/g, "")).toContain("First line <b>not bold</b>\nSecond line");
+    expect(mail.HTML).toBe("");
   });
 });
 

@@ -3,7 +3,11 @@
 import { Pause, Play } from "lucide-react";
 import { useState } from "react";
 
-/** Stops every illustration of the public pages (WCAG 2.2.2): see `data-motion` in globals.css. */
+/**
+ * Stops every illustration of the page (WCAG 2.2.2): see `data-motion` in globals.css. Like the
+ * skip link it appears only while it has the keyboard focus; the system setting "reduce motion"
+ * works without it.
+ */
 export function MotionToggle() {
   const [paused, setPaused] = useState(false);
   const Icon = paused ? Play : Pause;
@@ -14,7 +18,7 @@ export function MotionToggle() {
         document.documentElement.dataset.motion = paused ? "running" : "paused";
         setPaused(!paused);
       }}
-      className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-white/10 hover:text-white motion-reduce:hidden pointer-coarse:h-11"
+      className="sr-only rounded-md bg-white text-sm font-medium text-[#0f1729] focus-visible:not-sr-only focus-visible:absolute focus-visible:top-3 focus-visible:right-0 focus-visible:flex focus-visible:h-9 focus-visible:items-center focus-visible:gap-1.5 focus-visible:px-3 motion-reduce:hidden"
     >
       <Icon aria-hidden className="size-3.5" />
       {paused ? "Play animations" : "Pause animations"}

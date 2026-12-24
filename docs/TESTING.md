@@ -251,7 +251,7 @@ refuses `E2E_BASE_URL`, and an already running server is never reused. Playwrigh
 `next start` on port 3100 (`E2E_PORT`).
 
 - `landing.spec.ts`: headline and CTAs, entering the demo without an account, navigation and mobile
-  menu, providers, FAQ, paused and reduced motion, metadata, no overflow from 320 to 2560 px, no
+  menu, providers, FAQ, paused and reduced motion, the contact form and its delivery to Mailpit, metadata, no overflow from 320 to 2560 px, no
   console errors, and that every link of `/` and `/security` leads to a real place on the site.
 - `demo.spec.ts`: all 18 demo pages render with no page errors and **no requests to Supabase,
   `/api` or `/app`**; client scoping; browser-local changes and reset; account-level actions

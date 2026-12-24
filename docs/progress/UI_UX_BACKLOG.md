@@ -2,7 +2,7 @@
 
 > Recorded at the C1–C6 closure on 2026-12-22. **C7.1 (responsiveness) is merged** (PR #56); it closes none of the
 > items below. **C7.2 covers requests of the owner only**: scrollbars, the illustration of the sign-in page and its height on
-> laptops, and the redesign of the public website ([PUBLIC_SITE.md](../PUBLIC_SITE.md)). They are not items of this
+> laptops, and the redesign of the public website with its contact form ([PUBLIC_SITE.md](../PUBLIC_SITE.md)). They are not items of this
 > list. Everything below is open and needs separate owner
 > approval. Items owned by C7 before this closure stay in
 > [DEVELOPMENT_FRAMEWORK.md](../DEVELOPMENT_FRAMEWORK.md#6-finding-ownership).

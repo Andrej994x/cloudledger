@@ -40,8 +40,11 @@ export function Hero() {
           One read-only platform for the infrastructure, costs, security and operations of every
           client you look after.
         </p>
-        <div className="mt-8 flex flex-wrap gap-3 compact:mt-6">
-          <Button asChild className="h-12 bg-white px-6 text-base text-[#0f1729] hover:bg-white/90">
+        <div data-hero-actions className="mt-8 flex flex-wrap gap-3 compact:mt-6">
+          <Button
+            asChild
+            className="h-12 bg-white px-5 text-base text-[#0f1729] hover:bg-white/90 sm:px-6"
+          >
             <Link href="/demo">
               Explore Live Demo <ArrowRight aria-hidden />
             </Link>
@@ -49,7 +52,7 @@ export function Hero() {
           <Button
             asChild
             variant="outline"
-            className="h-12 border-white/25 bg-transparent px-6 text-base text-white hover:bg-white/10 hover:text-white"
+            className="h-12 border-white/25 bg-transparent px-5 text-base text-white hover:bg-white/10 hover:text-white sm:px-6"
           >
             <Link href="/signup">Get Started</Link>
           </Button>
@@ -204,7 +207,7 @@ function HeroStage() {
           </ul>
         </div>
       </div>
-      <figcaption className="mt-3 flex justify-end">
+      <figcaption className="relative">
         <span className="sr-only">
           Illustration: three client tenants in Azure flow through CloudLedger into one list with
           infrastructure, costs, security, monitoring and changes.

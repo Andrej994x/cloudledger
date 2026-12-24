@@ -10,12 +10,15 @@ Legend: ☐ to do · ✅ passed · ❌ failed (link an issue)
 
 - ☐ `/` and `/security` render in light and dark at 1440, 1280, 768 and 390 px; no horizontal
   scrolling.
-- ☐ Header links scroll to Platform, How it works, Integrations, Security and FAQ; the current
+- ☐ Header links scroll to Platform, How it works, Integrations, Security, FAQ and Contact;
+  the current
   section is marked and no title hides behind the header.
 - ☐ Mobile menu (≤ 1023 px) slides in, links work, it closes after navigation and with Escape.
-- ☐ Illustrations move; _Pause animations_ stops all of them; with "reduce motion" they stand still.
-- ☐ The dashboard screenshot switches with the theme and matches the current demo.
-- ☐ Integrations: Azure "Available"; Amazon Web Services and Google Cloud "Coming soon".
+- ☐ Illustrations move; Tab after _Get Started_ shows _Pause animations_, which stops all of them; with
+  "reduce motion" they stand still.
+- ☐ Integrations: Azure "Available now"; Amazon Web Services and Google Cloud "Planned"; three logos.
+- ☐ Contact form (local): empty and wrong input are explained; a valid message arrives in Mailpit with
+  your address as `Reply-To`; "Write another message" shows an empty form.
 - ☐ Footer links resolve; no link leaves the site and none points to the source code.
 - ☐ View source: canonical URL, Open Graph and Twitter tags; `/robots.txt`, `/sitemap.xml`,
   `/opengraph-image` load.
