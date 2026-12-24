@@ -4,6 +4,9 @@
 > OD-C03-22). It ranks with [DATA_INTEGRITY_CONTRACT.md](./DATA_INTEGRITY_CONTRACT.md); the
 > two are read together. Where another document conflicts with this one, this one wins until
 > the owner decides otherwise. `AGENTS.md` summarizes it.
+>
+> **Amended by the owner on 2026-12-24 (GR-01):** Microsoft Graph Core is part of the product as a
+> separate, optional, read-only connection (§1, PC-12, PC-15, §5). It is not implemented yet.
 
 ## 1. Product identity
 
@@ -29,7 +32,10 @@ Microsoft Azure is the authoritative source of Azure technical information:
 - technical severities;
 - provider scores and provider estimates.
 
-CloudLedger retrieves, synchronizes, stores, normalizes, organizes, aggregates, explains and presents that information without changing its meaning. It also implements customer-defined business management. It is strictly read-only toward Azure.
+CloudLedger retrieves, synchronizes, stores, normalizes, organizes, aggregates, explains and presents that information without changing its meaning. It also implements customer-defined business management. It is strictly read-only toward Azure and Microsoft Graph.
+
+Microsoft Entra ID, read through the optional Microsoft Graph connection, is the authoritative source of
+directory information: users, groups and applications.
 
 ## 2. Rules
 
@@ -46,9 +52,10 @@ CloudLedger retrieves, synchronizes, stores, normalizes, organizes, aggregates, 
 | **PC-9**  | **Factual calculations over stated coverage.** Counts, totals, percentages and comparisons state their coverage. They never sum different currencies, never present a partial aggregate as complete and current, and never present a historical value as current                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | **PC-10** | **Estimates only from Microsoft.** Forecasts and savings are Microsoft's (Cost Management forecast, Advisor savings), attributed and labelled as estimates with Microsoft's basis (for example Advisor's retail prices):<br>• each Advisor savings estimate is shown individually, with its amount at the precision Microsoft returned, currency, period only where official Microsoft documentation establishes it (otherwise "Period not specified by Microsoft"; never inferred from a field name), Microsoft identity and documented limitations;<br>• CloudLedger calculates and presents **no aggregate of Advisor savings estimates** (no "potential savings" total) on any surface (OD-C03-15 as amended, CBD-28a). An authoritative Microsoft aggregate may be considered separately, with its own provider contract;<br>• forecasts are never actual costs;<br>• CloudLedger computes no financial projection in V1 |
 | **PC-11** | **Ordering is not judgment.** Lists may be sorted by Microsoft severity or impact, by date, by status, by assignee or by a customer-defined value. CloudLedger computes no urgency, importance or risk score                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| **PC-12** | **Read-only Azure.** `AGENTS.md` rule 1 is unchanged: GET, plus the documented Resource Graph and Cost Management POST queries. CloudLedger changes only its own application data and authorized customer workflow                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| **PC-12** | **Read-only Microsoft access.** `AGENTS.md` rule 1 applies. Azure: GET, plus the documented Resource Graph and Cost Management POST queries. Microsoft Graph: GET only. CloudLedger changes only its own application data and authorized customer workflow                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | **PC-13** | **Retired CloudLedger conclusions stay history.** Records produced by retired CloudLedger engines are kept with their workflow and history, marked retired, excluded from current views and aggregates, and never relabelled as Microsoft records. Missing Microsoft identities or evidence are never reconstructed by inference                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | **PC-14** | **Demo and test data stay synthetic and isolated.** Synthetic data exists only in the public demo and on labelled disposable test stacks. It is marked synthetic wherever shown, including synthetic Microsoft-attributed items, and never enters a real workspace                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| **PC-15** | **Microsoft Graph is a separate, optional connection.** Azure works without it, and neither connection gives access to the other or changes it:<br>• it uses its own application, never the one used for Azure, and only read permissions that an administrator of the customer's tenant consented to;<br>• the access covers the whole tenant, and CloudLedger says so before the customer connects;<br>• CloudLedger never asks for a further permission on its own; a new one is an owner decision;<br>• directory data is shown as Microsoft returned it, without a conclusion about risk, privilege or effective access;<br>• a name is shown for an Azure principal only on a sure match within the same organization, client and tenant; otherwise the id stays, with the reason;<br>• directory data is personal data and is handled under [PRIVACY.md](./PRIVACY.md#microsoft-graph-approved-not-implemented)        |
 
 ## 3. Provider-state rules
 
@@ -114,11 +121,27 @@ OD-C03-15 as amended, CBD-28a).
 
 C2–C6 sources (OD-AZ-01..18): Reader is the only mandatory role; Reader sufficiency of each
 source is confirmed only by live reads. The acceptance of 2026-12-22 confirmed it where Microsoft
-returned data; an empty answer does not prove access ([closure](./progress/C1_C6_CLOSURE.md)). No
-Microsoft Graph lookup (principals stay ids), no Retail Prices, no CloudLedger estimate,
-anomaly or score, and no percentage computed over Microsoft's records. Absence of a Microsoft record is never shown as healthy,
+returned data; an empty answer does not prove access ([closure](./progress/C1_C6_CLOSURE.md)). The Azure
+connection makes no Microsoft Graph lookup (principals stay ids; names can come only from the optional
+connection below). No Retail Prices, no CloudLedger estimate, anomaly or score, and no percentage computed over Microsoft's records. Absence of a Microsoft record is never shown as healthy,
 compliant, protected, up to date, unaffected or resolved. Provider state never overwrites the
 customer's workflow (alerts keep their own status and assignee).
+
+### Microsoft Graph Core (approved 2026-12-24, not implemented)
+
+An optional connection beside the Azure sources above (PC-15). All permissions are **application**
+permissions with admin consent, and each covers the whole Entra tenant.
+
+| Source                                                                                             | Permission             | Status                                                                      |
+| -------------------------------------------------------------------------------------------------- | ---------------------- | --------------------------------------------------------------------------- |
+| Users: basic profile                                                                               | `User.ReadBasic.All`   | Planned; Microsoft's documentation is contradictory, so a live test decides |
+| Groups: basic properties, no memberships                                                           | `Group.ReadBasic.All`  | Planned                                                                     |
+| App registrations, enterprise applications and the dates of their credentials; never secret values | `Application.Read.All` | Planned                                                                     |
+
+- **Phase 1** is customer managed: the customer's own application, separate from the one for Azure.
+- **Phase 2**, a CloudLedger-managed application, is only designed and needs its own approval.
+- Each source enters the [provider register](./AZURE_PROVIDER_CONTRACTS.md) before its first request.
+- Design, test plan and open decisions: [plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md).
 
 Deferred to V2:
 

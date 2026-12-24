@@ -84,5 +84,6 @@ Open proposals that need an owner decision, because they add a read or a permiss
 
 - **Names of policy definitions:** a new Resource Graph read of `microsoft.authorization/policydefinitions` with the
   existing Reader role. Whether Reader returns every built-in definition must be verified first.
-- **Names of users, groups and applications in Azure RBAC:** Microsoft Graph application permissions with admin consent.
-  Not recommended without a customer need: it widens what CloudLedger can read about people.
+- **Names of users, groups and applications in Azure RBAC:** decided. The owner approved Microsoft Graph Core on
+  2026-12-24 as a separate, optional, read-only connection (GR-01, [plan](./MICROSOFT_GRAPH_CORE_PLAN.md)). Not
+  implemented.

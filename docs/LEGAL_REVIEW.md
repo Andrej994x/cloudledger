@@ -25,6 +25,10 @@ Both pages show a "Draft — pending legal approval" banner and are excluded fro
 - Legal bases per processing purpose (GDPR Art. 6) and any data processing agreement for
   customers who act as controllers of their own cloud data.
 - Sub-processors (application hosting, database, transactional email) and hosting regions.
+- Before Microsoft Graph is released (approved on 2026-12-24, not implemented): the directory data of
+  a customer's whole tenant. Categories of people and data, legal basis, who informs the people
+  concerned, retention, and the matching terms in the data processing agreement. Technical facts:
+  [PRIVACY.md](./PRIVACY.md#microsoft-graph-approved-not-implemented).
 - Cookie statement — confirm only strictly necessary cookies are used before any analytics.
 
 ## Consent records

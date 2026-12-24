@@ -29,7 +29,8 @@ do yet, so nothing is mistaken for a feature.
   decision; none is invented.
 - **Azure RBAC principals are shown by id.** User, group and application names need Microsoft Graph
   permissions that CloudLedger does not ask for. Only a user-assigned managed identity in the
-  inventory gets its name. The list shows stored role assignments, not effective access.
+  inventory gets its name. The list shows stored role assignments, not effective access. An optional
+  Microsoft Graph connection that can supply names is approved, not implemented ([plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md)).
 - **Service Health "Ended" is not Microsoft's status (O-1).** Event history calls maintenance and
   advisories "Ended" once their impact window has passed, although Microsoft may still return
   "Active". The Maintenance tab shows Microsoft's status. The rule is unchanged; telling the two

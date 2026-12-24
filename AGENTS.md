@@ -30,7 +30,9 @@ Ground rules that every change must respect:
 
 1. **Read-only cloud access.** Provider code may only issue `GET` requests (plus the documented
    `POST` query endpoints of Resource Graph and Cost Management, which are read operations).
-   Nothing may create, modify or delete customer cloud resources.
+   Nothing may create, modify or delete customer cloud resources. Microsoft Graph (approved,
+   not implemented) is `GET` only, through its own optional connection and application, never
+   through the Azure one (`docs/PRODUCT_CONTRACT.md` PC-15).
 2. **Tenant isolation is enforced in the database.** Every public table has RLS and explicit
    grants (`supabase/migrations`). Application code uses the user-scoped Supabase client;
    the secret-key client (`src/lib/supabase/admin.ts`) is reserved for the worker,

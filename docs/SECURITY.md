@@ -38,6 +38,10 @@ issue).
   [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#what-each-built-in-role-actually-grants-f-25)).
   It explicitly tells the user never to grant Contributor or Owner, so the guarantee also
   holds independently of CloudLedger's code.
+- **Microsoft Graph** is approved as a separate, optional, read-only connection (GR-01) and is not
+  implemented: no code contacts `graph.microsoft.com`. It must get its own transport that allows only
+  `GET`; `ArmTransport` stays limited to Azure Resource Manager
+  (PC-15 in [PRODUCT_CONTRACT.md](./PRODUCT_CONTRACT.md)).
 - Configuration evidence for the security rules (SQL firewall and auditing, App Service
   configuration, diagnostic settings, backup items) is read with `GET` through the same
   transport (`AzureReader.armGet` / `armList`), plus one Resource Graph query

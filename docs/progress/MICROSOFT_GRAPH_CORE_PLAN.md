@@ -3,6 +3,9 @@
 > **Status: plan for owner review, 2026-12-24. Nothing is implemented.** No Microsoft Graph or Azure call was made, no
 > migration was written and no database was changed for this document. Implementation starts only with a separate owner
 > prompt.
+>
+> **GR-01 was approved by the owner on 2026-12-24.** The product, privacy and security documents describe Graph Core as a
+> separate, optional, read-only connection that is not implemented yet.
 
 Microsoft Graph is not Azure Resource Graph. Resource Graph is an Azure Resource Manager query service that CloudLedger
 already reads with the Reader role. Microsoft Graph is a different API with its own permissions, and it holds the
@@ -28,10 +31,9 @@ directory of a Microsoft Entra tenant: users, groups and applications.
    first needs a live test, because Microsoft's own pages disagree about it.
 4. CloudLedger sends only `GET` requests to Graph. Names in Azure RBAC are resolved from data already stored, so the
    `POST` lookup of Microsoft Graph and its broad `Directory.Read.All` permission are not needed.
-5. Two obstacles must be solved in the first implementation: the controlled synchronization would refuse both connections
-   ([5.6](#56-controlled-synchronization)), and binding documents currently exclude Graph ([8.3](#83-owner-decisions)). A
-   third belongs to the second phase: the consent proof used for Azure does not work for Graph
-   ([3.5](#35-phase-2-cloudledger-managed-connection-design-only)).
+5. One obstacle must be solved in the first implementation: the controlled synchronization would refuse both connections
+   ([5.6](#56-controlled-synchronization)). Another belongs to the second phase: the consent proof used for Azure does not
+   work for Graph ([3.5](#35-phase-2-cloudledger-managed-connection-design-only)).
 6. Several organizations, clients, tenants and subscriptions with complete isolation are part of the **first**
    implementation, although the first live test uses one tenant.
 
@@ -180,7 +182,8 @@ prefer that.
    named, and the others work without it.
 8. CloudLedger reads which application permissions the connected application holds
    (`GET /servicePrincipals(appId='…')/appRoleAssignments`, allowed with `Application.Read.All` [M]). If there are more than
-   the three needed, the page names that as a fact. It does not refuse the connection.
+   the three needed, the page names that as a fact. Whether a **write** permission must refuse the connection is open
+   (GR-10).
 9. The connection, its encrypted credential and the audit entry are stored in one transaction, as for Azure [C].
 
 **Life cycle**
@@ -350,7 +353,7 @@ user list. The application never asks for more on its own.
 `GraphTransport` refuses a request **before it is sent** unless all of these hold: method `GET`; origin
 `https://graph.microsoft.com`; path exactly one of the five in 4.1; only `$select`, `$top` and Microsoft's own paging token
 as parameters; no redirects. There is no general request function and no `POST`. Unit tests cover every write method and
-near-miss paths. `AGENTS.md` rule 1 gets one sentence for Graph and stays as strict for Azure.
+near-miss paths. `AGENTS.md` rule 1 now says this for Graph and stays as strict for Azure.
 
 ---
 
@@ -654,19 +657,21 @@ operation, AWS and Google Cloud. Group memberships are a possible later addition
 
 ### 8.3 Owner decisions
 
-| No.       | Decision                                                                                                                                                                                                                                                      | Recommendation                                                                                                          |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| **GR-01** | **Change the binding documents.** `PRODUCT_CONTRACT.md` (PC-12 and "no Microsoft Graph lookup"), `PRIVACY.md`, P-24, `AGENTS.md` rule 1 and OD-AZ-05 ("V2") exclude Graph today. The [backlog](./UI_UX_BACKLOG.md) advised against it without a customer need | Approve Graph Core as optional and read-only. **Required before implementation**                                        |
-| **GR-02** | If `User.ReadBasic.All` is refused: `User.Read.All` or no user list                                                                                                                                                                                           | Decide after the live test. Until then only `User.ReadBasic.All`                                                        |
-| **GR-03** | Who sees Identity                                                                                                                                                                                                                                             | Owner, Administrator, Cloud Engineer, Security Analyst                                                                  |
-| **GR-04** | The same tenant in several clients                                                                                                                                                                                                                            | Allow, with a separate connection and an explicit warning for each                                                      |
-| **GR-05** | Retention of directory data no longer returned or disconnected                                                                                                                                                                                                | 30 days                                                                                                                 |
-| **GR-06** | Thresholds for credentials                                                                                                                                                                                                                                    | 30 days, 7 days, expired; the first value adjustable per organization                                                   |
-| **GR-07** | Onboarding in the first implementation                                                                                                                                                                                                                        | **Decided by the owner, 2026-12-24:** customer managed only. CloudLedger managed is a second phase, after the live test |
-| **GR-08** | Phase 2: credential of CloudLedger's own applications                                                                                                                                                                                                         | Later: certificate or federation, together with hosting                                                                 |
-| **GR-09** | Phase 2: tenant that owns CloudLedger's applications, and publisher verification                                                                                                                                                                              | Later: one company tenant, separate from test tenants                                                                   |
+| No.       | Decision                                                                                                                                                                    | Recommendation                                                                                                                                                                                                                                                                                                                      |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **GR-01** | **Change the binding documents.** Until 2026-12-24 they excluded Graph                                                                                                      | **Approved by the owner, 2026-12-24:** separate, optional, read-only. Changed: `PRODUCT_CONTRACT.md` (PC-12, new PC-15, §5), `PRIVACY.md`, `LEGAL_REVIEW.md`, `DATA_INTEGRITY_CONTRACT.md` I-12, `SECURITY.md`, `AGENTS.md` rule 1, `KNOWN_LIMITATIONS.md`, OD-AZ-05, backlog. P-24 stays true: the Azure connection reads ids only |
+| **GR-02** | If `User.ReadBasic.All` is refused: `User.Read.All` or no user list                                                                                                         | Decide after the live test. Until then only `User.ReadBasic.All`                                                                                                                                                                                                                                                                    |
+| **GR-03** | Who sees Identity                                                                                                                                                           | Owner, Administrator, Cloud Engineer, Security Analyst                                                                                                                                                                                                                                                                              |
+| **GR-04** | The same tenant in several clients                                                                                                                                          | Allow, with a separate connection and an explicit warning for each                                                                                                                                                                                                                                                                  |
+| **GR-05** | Retention of directory data no longer returned or disconnected                                                                                                              | 30 days                                                                                                                                                                                                                                                                                                                             |
+| **GR-06** | Thresholds for credentials                                                                                                                                                  | 30 days, 7 days, expired; the first value adjustable per organization                                                                                                                                                                                                                                                               |
+| **GR-07** | Onboarding in the first implementation                                                                                                                                      | **Decided by the owner, 2026-12-24:** customer managed only. CloudLedger managed is a second phase, after the live test                                                                                                                                                                                                             |
+| **GR-08** | Phase 2: credential of CloudLedger's own applications                                                                                                                       | Later: certificate or federation, together with hosting                                                                                                                                                                                                                                                                             |
+| **GR-09** | Phase 2: tenant that owns CloudLedger's applications, and publisher verification                                                                                            | Later: one company tenant, separate from test tenants                                                                                                                                                                                                                                                                               |
+| **GR-10** | The connected application also holds a **write** permission. The integrity contract (I-12) says that roles with write actions are refused; 3.4 only names extra permissions | Refuse the connection for a write permission; name extra read permissions without refusing                                                                                                                                                                                                                                          |
 
-Only GR-01 blocks the start. GR-03 to GR-06 can start with the recommendation. GR-08 and GR-09 are not needed for phase 1.
+GR-01 and GR-07 are decided. GR-03 to GR-06 and GR-10 can start with the recommendation, if the owner approves it. GR-08 and
+GR-09 are not needed for phase 1.
 
 ---
 
@@ -674,16 +679,16 @@ Only GR-01 blocks the start. GR-03 to GR-06 can start with the recommendation. G
 
 **Phase 1: first implementation**
 
-| Step   | Content                                                                                                                         | Done when                                                                |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| **G0** | Record the owner decisions; amend the binding documents; add the Graph sources to the provider register                         | Documents agree with each other                                          |
-| **G1** | Database: provider value, tables, `identity.view`, policies, provider-aware jobs, worker contract 4, controlled run by provider | pgTAP, isolation and upgrade tests green; queued jobs unchanged          |
-| **G2** | Graph transport, token function, reader, parsers, identity engine, worker dispatch, mock Graph                                  | Guard, paging, error and preservation tests green; Azure tests unchanged |
-| **G3** | Connections: customer-managed form and guide, status, replace secret, disconnect, delete                                        | Azure only, Graph only and both work in the browser                      |
-| **G4** | Identity module, demo data, names in Security > Access, Clients                                                                 | Every state of 6.2 tested; axe and phone widths clean                    |
-| **G5** | Action Center, notifications, reports, print and PDF                                                                            | No unread value shown as zero                                            |
-| **G6** | Full CI, isolated multi-tenant run, independent security review, documentation, public website texts                            | Findings closed; owner review                                            |
-| **G7** | Live test with the owner's Graph application                                                                                    | Separate approval; results recorded                                      |
+| Step   | Content                                                                                                                                 | Done when                                                                |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| **G0** | Record the remaining owner decisions; add the Graph sources to the provider register. The binding documents are already amended (GR-01) | Documents agree with each other                                          |
+| **G1** | Database: provider value, tables, `identity.view`, policies, provider-aware jobs, worker contract 4, controlled run by provider         | pgTAP, isolation and upgrade tests green; queued jobs unchanged          |
+| **G2** | Graph transport, token function, reader, parsers, identity engine, worker dispatch, mock Graph                                          | Guard, paging, error and preservation tests green; Azure tests unchanged |
+| **G3** | Connections: customer-managed form and guide, status, replace secret, disconnect, delete                                                | Azure only, Graph only and both work in the browser                      |
+| **G4** | Identity module, demo data, names in Security > Access, Clients                                                                         | Every state of 6.2 tested; axe and phone widths clean                    |
+| **G5** | Action Center, notifications, reports, print and PDF                                                                                    | No unread value shown as zero                                            |
+| **G6** | Full CI, isolated multi-tenant run, independent security review, documentation, public website texts                                    | Findings closed; owner review                                            |
+| **G7** | Live test with the owner's Graph application                                                                                            | Separate approval; results recorded                                      |
 
 G1 and G2 come first because everything else depends on them. G4 and G5 need stored data and therefore follow G3. One branch
 with one commit series per step and one draft pull request is recommended.

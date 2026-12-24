@@ -47,13 +47,54 @@ Microsoft returns it:
 
 - Resource Graph change history: the actor (`changedBy`, an email address or application id);
 - Azure Monitor alerts: the user who last changed the alert in Azure;
-- Azure role assignments: principal object ids and types only. CloudLedger never looks up
-  names, emails or group membership (no Microsoft Graph);
+- Azure role assignments: principal object ids and types only. The Azure connection never looks
+  up names, emails or group membership;
 - management lock owners: application ids only.
 
 CloudLedger does not enrich, combine or profile these values. They are shown to members who
 may see the client, exported only by an explicit CSV or report request, and removed by
 retention (below) or with the connection.
+
+## Microsoft Graph (approved, not implemented)
+
+The owner approved Microsoft Graph Core on 2026-12-24 as a separate, optional, read-only
+connection (GR-01). **CloudLedger has no Microsoft Graph code today and reads none of this data.**
+The rules below bind the implementation ([plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md)).
+
+**The access covers the whole tenant.** The Azure Reader role is granted per subscription. The Graph
+permissions used here are not: they open the directory of the whole Entra tenant, including people
+and applications that have nothing to do with Azure or with CloudLedger. If one tenant contains
+several CloudLedger clients, whoever may see the directory of one of them sees the people of all.
+CloudLedger states this before the customer connects.
+
+**Consent.** Only a Privileged Role Administrator or Global Administrator of the customer's tenant
+can grant it. This admin consent authorizes an application. It is not the consent of the people in
+the directory: the legal basis and informing them need legal review
+([LEGAL_REVIEW.md](./LEGAL_REVIEW.md)). CloudLedger never adds or requests a permission on its own.
+The customer can withdraw the consent in Entra at any time. Disconnecting in CloudLedger deletes the
+stored credential and stops reading, but the consent and the application stay in the customer's
+tenant until the customer removes them there.
+
+| Source                                        | What would be stored                                                             | Personal data                         | Not requested or not kept                                                                           |
+| --------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Users                                         | Object id, display name, first and last name, user principal name, email address | Yes, of every person in the directory | Photo and open extensions, although the permission allows them; sign-ins, account state, job title  |
+| Groups                                        | Object id, name, description, email address, type                                | Possible in names and descriptions    | Memberships, owners, conversations                                                                  |
+| App registrations and enterprise applications | Ids, name, type, and the ids, names and dates of their credentials               | Possible in names                     | Secret values, keys, certificate thumbprints and secret hints are dropped before storage or logging |
+
+**Purpose.** Showing the directory to the members responsible for it, showing a name instead of an id
+in Azure role assignments, and showing when application credentials expire. A name is linked to an id
+only within the same organization, client and tenant. Directory data is not used to profile, score or
+monitor people, and is never shared between clients or organizations.
+
+**Protection.** Access needs its own permission besides access to the client, enforced in the
+database. Names and email addresses from the directory never appear in logs, job events or the audit
+log. The planned reports contain no list of people, and the user list has no export.
+
+**Deletion.** Deleting the connection deletes all its directory data at once.
+
+**Open owner decisions:** which roles see directory data (GR-03), and how long data is kept after
+Microsoft no longer returns it or the connection is disconnected (GR-05; 30 days proposed). Before
+release, the public Privacy Policy and the agreements with customers must cover this processing.
 
 ## Credentials
 
