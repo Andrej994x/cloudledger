@@ -40,6 +40,7 @@ import {
   useScopedRecordKeys,
 } from "@/features/shared/provider-records";
 import { ScopeNotice } from "@/features/shared/scope-notice";
+import { useSourceTile } from "@/features/shared/source-tile";
 import {
   useMemberName,
   useMembers,
@@ -50,6 +51,8 @@ import {
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan } from "@/lib/data/workspace-context";
 import { formatDate } from "@/lib/domain/format";
+import { alertMicrosoftState, TEAM_STATUS_LABELS } from "@/lib/domain/record-state";
+import { MicrosoftStateBadge, TeamStateBadge } from "@/features/shared/state-pair";
 import type { AlertWorkflowStatus, MonitorAlert, ProviderRecordView } from "@/lib/domain/types";
 
 export const ALERT_STATUSES: AlertWorkflowStatus[] = [
@@ -74,24 +77,28 @@ const SEV_VARIANT: Record<string, "danger" | "warning" | "info" | "muted"> = {
   Sev4: "muted",
 };
 
-/** Microsoft's two fields, side by side and never combined. */
+/** Azure's condition in plain words, with Microsoft's two fields as returned under it (O-2). */
 export function AlertMicrosoftState({ a }: { a: MonitorAlert }) {
   return (
-    <div className="flex flex-wrap gap-1 text-xs">
-      <Badge
-        variant={a.monitorCondition === "Fired" ? "warning" : "outline"}
-        title="Monitor condition (Microsoft): whether the alert rule's condition is met"
-      >
-        Condition: {a.monitorCondition ?? "not reported"}
-      </Badge>
-      <Badge variant="outline" title="Alert state (Microsoft): the state set in Azure Monitor">
-        Azure state: {a.alertState ?? "not reported"}
-      </Badge>
+    <div className="space-y-1 text-xs">
+      <MicrosoftStateBadge value={alertMicrosoftState(a)} />
+      <p className="text-muted-foreground">
+        Monitor condition {a.monitorCondition ?? "not reported"} · alert state{" "}
+        {a.alertState ?? "not reported"} (Microsoft)
+      </p>
     </div>
   );
 }
 
-/** Scoped alerts (client and subscription in the database; project or environment by target). */
+const TEAM_OPEN = ["open", "acknowledged", "in_progress"];
+
+/** Your team's status of the alert, kept in CloudLedger. */
+export function AlertTeamState({ a }: { a: MonitorAlert }) {
+  return (
+    <TeamStateBadge label={TEAM_STATUS_LABELS[a.status]} open={TEAM_OPEN.includes(a.status)} />
+  );
+}
+
 export function useScopedAlerts(view: ProviderRecordView) {
   const s = useScopedRecordKeys();
   const query = useRepoQuery(["monitor-alerts", s.scope.clientId, view], (r) =>
@@ -119,6 +126,12 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
   const [view, setView] = useState<ProviderRecordView>("current");
   const alerts = useScopedAlerts(view);
   const connections = useConnectionsLookup(clientId);
+  const tile = useSourceTile({
+    capability: "monitor_alerts",
+    source: "Azure Monitor alerts",
+    connections,
+    ...alerts,
+  });
   const { data: subscriptions = [] } = useSubscriptions(clientId);
   const subName = useMemo(
     () => new Map(subscriptions.map((s) => [s.id, s.displayName])),
@@ -137,6 +150,8 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
       (!conditions.length || conditions.includes(a.monitorCondition ?? "")),
   );
   const selected = alerts.rows.find((a) => a.id === selectedId) ?? null;
+  const teamOpen = alerts.rows.filter((a) => TEAM_OPEN.includes(a.status));
+  const resolvedOpen = teamOpen.filter((a) => alertMicrosoftState(a).state === "resolved").length;
   const distinct = (values: (string | null)[]) =>
     [...new Set(values.filter((v): v is string => !!v))]
       .sort()
@@ -198,9 +213,7 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
       header: "Your workflow",
       cell: ({ row: { original: a } }) => (
         <div className="text-xs">
-          <Badge variant={a.status === "open" ? "default" : "outline"}>
-            {ALERT_STATUS_LABELS[a.status]}
-          </Badge>
+          <AlertTeamState a={a} />
           <p className="mt-0.5 text-muted-foreground">{memberName(a.assignedTo) ?? "Unassigned"}</p>
         </div>
       ),
@@ -227,28 +240,32 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
       />
       <div className="mb-4 grid gap-4 sm:grid-cols-3">
         <StatTile
-          label="Condition fired (Microsoft)"
-          value={String(alerts.rows.filter((a) => a.monitorCondition === "Fired").length)}
-          hint="Monitor condition as returned"
+          label="Active in Azure"
+          {...tile(
+            alerts.rows.filter((a) => a.monitorCondition === "Fired").length,
+            "Monitor condition Fired, as returned by Microsoft",
+            { brief: true },
+          )}
           tone="warning"
         />
         <StatTile
           label="Sev0 or Sev1 (Microsoft)"
-          value={String(
+          {...tile(
             alerts.rows.filter((a) => a.severity === "Sev0" || a.severity === "Sev1").length,
+            "Severity as returned",
+            { brief: true },
           )}
-          hint="Severity as returned"
           tone="danger"
         />
         <StatTile
           label="Open in your workflow"
-          value={String(
-            alerts.rows.filter(
-              (a) =>
-                a.status === "open" || a.status === "acknowledged" || a.status === "in_progress",
-            ).length,
+          {...tile(
+            teamOpen.length,
+            resolvedOpen
+              ? `Open, acknowledged or in progress; ${resolvedOpen} of them resolved in Azure`
+              : "Open, acknowledged or in progress",
+            { brief: true },
           )}
-          hint="Open, acknowledged or in progress"
         />
       </div>
       <FilterBar>
@@ -364,8 +381,8 @@ export function AlertSheet({
                 <Badge variant={SEV_VARIANT[a.severity ?? ""] ?? "outline"}>
                   {a.severity ?? "Severity not reported"}
                 </Badge>
-                <AlertMicrosoftState a={a} />
-                <Badge variant="outline">Workflow: {ALERT_STATUS_LABELS[a.status]}</Badge>
+                <MicrosoftStateBadge value={alertMicrosoftState(a)} />
+                <AlertTeamState a={a} />
               </div>
               <SheetTitle className="mt-2">{a.name ?? "Unnamed alert"}</SheetTitle>
               <SheetDescription>
@@ -381,6 +398,14 @@ export function AlertSheet({
                   not mean the alert was resolved.
                 </p>
               )}
+              {!a.notReturnedSince &&
+                a.monitorCondition === "Resolved" &&
+                TEAM_OPEN.includes(a.status) && (
+                  <p className="rounded-md border px-3 py-2 text-sm" data-testid="alert-two-states">
+                    Azure reports this condition as resolved. The alert stays open here until your
+                    team closes it, and closing it changes nothing in Azure.
+                  </p>
+                )}
               <section>
                 <h3 className="text-sm font-semibold">Azure Monitor</h3>
                 <p className="mt-1 text-sm whitespace-pre-wrap">
@@ -392,6 +417,22 @@ export function AlertSheet({
                 </p>
               </section>
               <dl className="grid grid-cols-2 gap-3 text-sm">
+                <div>
+                  <dt className="text-xs text-muted-foreground">Monitor condition (Microsoft)</dt>
+                  <dd>
+                    <MsValue value={a.monitorCondition} />
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-muted-foreground">Alert state (Microsoft)</dt>
+                  <dd>
+                    <MsValue value={a.alertState} />
+                  </dd>
+                </div>
+                <div className="col-span-2">
+                  <dt className="text-xs text-muted-foreground">Last read from Azure</dt>
+                  <dd>{formatDate(a.observedAt, { time: true })}</dd>
+                </div>
                 <div>
                   <dt className="text-xs text-muted-foreground">Signal type</dt>
                   <dd>

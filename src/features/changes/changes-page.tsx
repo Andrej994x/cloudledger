@@ -138,8 +138,8 @@ function DetectedChanges() {
                 <span className="font-medium">{c.resourceName}</span>
               )}
             </div>
-            <p className="mt-1 text-sm">{c.summary}</p>
-            <ChangeDiff diff={c.diff} initial={3} />
+            <p className="mt-1 line-clamp-3 text-sm wrap-anywhere">{c.summary}</p>
+            <ChangeDiff diff={c.diff} title={`${c.resourceName}: ${c.summary}`} />
           </div>
         ),
         // On a phone the table scrolls sideways instead of crushing the change text into a

@@ -21,7 +21,7 @@ describe("ConnectionFreshnessNote", () => {
       />,
     );
     expect(screen.getByTestId("connection-freshness")).toHaveTextContent(
-      /Stale data: costs, last complete .* \(older than 48 hours\)/,
+      /Stale data: costs, oldest complete read .*20\d\d/,
     );
   });
 

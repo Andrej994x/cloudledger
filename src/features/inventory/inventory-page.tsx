@@ -24,6 +24,7 @@ import {
   useRepoQuery,
   useSubscriptions,
 } from "@/lib/data/hooks";
+import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import { SubscriptionStates } from "@/features/shared/subscription-state";
 import { fetchAllResources, truncationNotice } from "@/lib/data/fetch-all";
 import { UNASSIGNED, type ResourceQuery, type ResourceSortField } from "@/lib/data/repository";
@@ -353,6 +354,7 @@ export function InventoryPage() {
         providerTypes={filters.providerTypes}
         onChange={(providerTypes) => update({ providerTypes })}
       />
+      <CapabilityReadState capability="inventory" provider="Azure inventory" clientId={clientId} />
       <FilterBar>
         <SearchInput
           value={filters.search}

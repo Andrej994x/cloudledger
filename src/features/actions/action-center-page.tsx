@@ -20,11 +20,15 @@ import { FilterBar, MultiFilter } from "@/components/shared/filters";
 import { PageHeader } from "@/components/shared/page-header";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Card } from "@/components/ui/card";
-import { useClientMap } from "@/lib/data/hooks";
-import { useHref } from "@/lib/data/workspace-context";
+import { DetailsPopover, SourceReadList } from "@/features/shared/read-details";
+import { StatePair } from "@/features/shared/state-pair";
+import { useClientMap, useConnections } from "@/lib/data/hooks";
+import { useNow } from "@/lib/data/use-now";
+import { useHref, useWorkspace } from "@/lib/data/workspace-context";
 import type { ActionKind } from "@/lib/domain/action-center";
 import { relativeTime } from "@/lib/domain/format";
-import { useScopeFilter } from "@/features/shared/scope-filter";
+import { sourceRead, type SourceRead } from "@/lib/domain/read-status";
+import { useScopeFilter, type ScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useActionItems } from "@/features/shared/insights";
 
@@ -47,6 +51,31 @@ const SEVERITY_LABEL = {
   info: "Info",
 };
 
+/** Microsoft sources whose records become items; without a complete read an item can be missing. */
+const ACTION_SOURCES = [
+  "defender",
+  "advisor",
+  "monitor_alerts",
+  "resource_health",
+  "service_health",
+] as const;
+
+function useUnreadActionSources(clientId: string | null, scope: ScopeFilter): SourceRead[] {
+  const connections = useConnections(clientId);
+  const { organization } = useWorkspace();
+  const now = useNow();
+  return (connections.data ?? [])
+    .filter(
+      (c) =>
+        c.status !== "disabled" &&
+        (!scope.scope.subscriptionId || c.id === scope.subscriptionConnection),
+    )
+    .flatMap((c) =>
+      ACTION_SOURCES.map((k) => sourceRead(c, k, now, organization.settings.stale_after_hours)),
+    )
+    .filter((r) => !r.hasCompleteRead);
+}
+
 export function ActionCenterPage() {
   const scope = useScopeFilter();
   const { clientId } = scope.scope;
@@ -56,6 +85,7 @@ export function ActionCenterPage() {
   const [kinds, setKinds] = useState<string[]>([]);
   const [severities, setSeverities] = useState<string[]>([]);
   const all = items ?? [];
+  const unread = useUnreadActionSources(clientId, scope);
   const rows = all.filter(
     (i) =>
       (!kinds.length || kinds.includes(i.kind)) &&
@@ -97,6 +127,20 @@ export function ActionCenterPage() {
           {items ? `${rows.length} of ${all.length} items` : ""}
         </p>
       </FilterBar>
+      {unread.length > 0 && (
+        <div
+          role="status"
+          className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm"
+          data-testid="actions-incomplete"
+        >
+          <span>
+            This list may be incomplete: some Microsoft sources behind it have no complete read.
+          </span>
+          <DetailsPopover title="Sources without a complete read">
+            <SourceReadList reads={unread} />
+          </DetailsPopover>
+        </div>
+      )}
       {error ? (
         <ErrorState error={error} onRetry={refetch} />
       ) : isLoading || !items ? (
@@ -104,9 +148,15 @@ export function ActionCenterPage() {
       ) : rows.length === 0 ? (
         <EmptyState
           icon={ListChecks}
-          title={all.length ? "No items match these filters" : "You're all caught up"}
-          description={
+          title={
             all.length
+              ? "No items match these filters"
+              : unread.length
+                ? "No open items in the data read so far"
+                : "You're all caught up"
+          }
+          description={
+            all.length || unread.length
               ? undefined
               : "No open Microsoft records, crossed budget thresholds, failing syncs or expiring credentials."
           }
@@ -131,8 +181,16 @@ export function ActionCenterPage() {
                     </span>
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="font-medium">{item.title}</p>
-                    <p className="mt-0.5 text-sm text-muted-foreground">{item.why}</p>
+                    <p className="font-medium wrap-anywhere">{item.title}</p>
+                    <StatePair microsoft={item.microsoft} team={item.team} className="mt-1.5" />
+                    <p className="mt-1 text-sm wrap-anywhere text-muted-foreground">{item.why}</p>
+                    {item.detail && item.detail !== item.why && (
+                      <DetailsPopover title={item.title}>
+                        <p className="font-mono text-xs leading-relaxed wrap-anywhere whitespace-pre-line">
+                          {item.detail}
+                        </p>
+                      </DetailsPopover>
+                    )}
                     <p className="mt-1 text-xs text-muted-foreground">
                       {item.clientId && !clientId
                         ? `${clients.get(item.clientId)?.name ?? ""} · `

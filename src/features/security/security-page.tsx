@@ -78,7 +78,7 @@ import {
 } from "@/lib/domain/types";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import { ACTIVE_FINDING_STATUSES, useSecureScores } from "@/features/shared/insights";
-import { CountValue, useReadCoverage } from "@/features/shared/read-coverage";
+import { CountNotLoaded, CountValue, useReadCoverage } from "@/features/shared/read-coverage";
 import { useScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 
@@ -223,7 +223,13 @@ function SecurityFindings() {
     );
   const open = all.filter((f) => (ACTIVE_FINDING_STATUSES as readonly string[]).includes(f.status));
   const count = (n: number) =>
-    findings.isLoading || !coverage ? "…" : <CountValue count={n} coverage={coverage} />;
+    findings.error ? (
+      <CountNotLoaded />
+    ) : findings.isLoading || !coverage ? (
+      "…"
+    ) : (
+      <CountValue count={n} coverage={coverage} />
+    );
   const selected =
     [...(findings.data ?? []), ...(linked.data ?? [])].find((f) => f.id === selectedId) ?? null;
   const scopedScores = (scores.data ?? []).filter(

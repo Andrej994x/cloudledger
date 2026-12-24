@@ -255,7 +255,8 @@ refuses `E2E_BASE_URL`, and an already running server is never reused. Playwrigh
   console errors, and that every link of `/` and `/security` leads to a real place on the site.
 - `demo.spec.ts`: all 18 demo pages render with no page errors and **no requests to Supabase,
   `/api` or `/app`**; client scoping; browser-local changes and reset; account-level actions
-  refused; CSV export; no horizontal overflow at 768 px and 390 px.
+  refused; CSV export; an alert resolved in Azure that is open for the team; the details of a change;
+  no horizontal overflow at 768 px and 390 px.
 - `auth.spec.ts`: `/app` requires a session; generic error for wrong credentials; sign-up
   validation; first run — sign in, create an organization and a client, walk the Azure wizard
   to local validation (nothing is sent to Microsoft).

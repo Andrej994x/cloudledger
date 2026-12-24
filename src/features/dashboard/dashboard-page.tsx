@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  AlertTriangle,
   ArrowRight,
   Cable,
   Lightbulb,
@@ -23,7 +22,7 @@ import {
 } from "@/components/shared/badges";
 import { CurrencyAmounts } from "@/components/shared/money";
 import { PageHeader } from "@/components/shared/page-header";
-import { DataUnavailable, EmptyState, ErrorState } from "@/components/shared/states";
+import { EmptyState, ErrorState } from "@/components/shared/states";
 import { StatTile } from "@/components/shared/stat-tile";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -69,10 +68,23 @@ import {
 } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { OperationsRow } from "./operations-row";
-import { ConnectionFreshnessNote } from "@/features/connections/freshness";
-import { CountValue, useReadCoverage } from "@/features/shared/read-coverage";
-import { CostEmpty, CostIncompleteNote, useCostRead } from "@/features/shared/cost-read";
-import { costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
+import { ConnectionReadNotes } from "@/features/connections/freshness";
+import {
+  CountNotLoaded,
+  CountValue,
+  NOT_LOADED_HINT,
+  useReadCoverage,
+  useScopeReads,
+} from "@/features/shared/read-coverage";
+import { readDetails } from "@/features/shared/read-details";
+import { StatePair } from "@/features/shared/state-pair";
+import {
+  CostEmpty,
+  CostIncompleteNote,
+  CostUnavailable,
+  useCostRead,
+} from "@/features/shared/cost-read";
+import { costEmptyText, costReadNote } from "@/lib/domain/cost-read";
 
 export function DashboardPage() {
   const { organization } = useWorkspace();
@@ -164,6 +176,11 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
   // UI-1: zero only after a complete Azure Advisor read of every connection in scope.
   const advisorCoverage = useReadCoverage("advisor", scope);
   const secureCoverage = useReadCoverage("secure_score", scope);
+  const advisorReads = useScopeReads("advisor", scope);
+  const secureReads = useScopeReads("secure_score", scope);
+  const inventoryReads = useScopeReads("inventory", scope);
+  const inventoryCoverage = useReadCoverage("inventory", scope);
+  const inventoryUnread = inventoryCoverage && countLabel(resourceTotal ?? 0, inventoryCoverage);
   const advisorNote = advisorCoverage && readCoverageNote(advisorCoverage, "Azure Advisor");
   const primary = costs.overview[0];
   // F-01: an empty cost result is "no spend" only after a complete read of the whole scope.
@@ -181,6 +198,8 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
           value={
             costs.isLoading ? (
               loading
+            ) : costs.error ? (
+              <CountNotLoaded />
             ) : !costRead ? (
               <ConnectionsPending clientId={clientId}>{loading}</ConnectionsPending>
             ) : Object.keys(mtd).length === 0 ? (
@@ -189,8 +208,21 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
               <CurrencyAmounts totals={mtd} compact />
             )
           }
+          details={readDetails(
+            costRead?.connections.map((c) => c.read),
+            "Cost data",
+          )}
           hint={
-            costNote ? (
+            costs.error ? (
+              "The stored costs could not be loaded. Reload the page to try again; this does not mean that there was no spend."
+            ) : costRead && Object.keys(mtd).length === 0 && !costs.isLoading ? (
+              <span
+                className={costRead.complete ? undefined : "text-warning"}
+                data-testid="cost-read-note"
+              >
+                {costEmptyText(costRead)}
+              </span>
+            ) : costNote ? (
               <span className="text-warning" data-testid="cost-read-note">
                 {costNote}
               </span>
@@ -206,9 +238,7 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
               </span>
             ) : primary?.dataThrough ? (
               `Billing data through ${primary.dataThrough}`
-            ) : !costRead ? null : Object.keys(mtd).length === 0 ? (
-              costEmptyText(costRead)
-            ) : (
+            ) : !costRead ? null : (
               "Billing data for this month is not settled yet"
             )
           }
@@ -219,7 +249,9 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
         icon={<Lightbulb />}
         href={href("/recommendations")}
         value={
-          advisor.isLoading || !scope.ready ? (
+          advisor.error ? (
+            <CountNotLoaded />
+          ) : advisor.isLoading || !scope.ready ? (
             loading
           ) : !advisorCoverage ? (
             <ConnectionsPending clientId={clientId}>{loading}</ConnectionsPending>
@@ -227,17 +259,20 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
             <CountValue count={advisorRows.length} coverage={advisorCoverage} />
           )
         }
+        details={advisor.error ? undefined : readDetails(advisorReads, "Azure Advisor")}
         hint={
-          !advisor.data || !advisorCoverage
-            ? null
-            : countLabel(advisorRows.length, advisorCoverage)
-              ? advisorNote
-              : [
-                  `Current in Azure Advisor · ${formatNumber(withEstimate)} with a savings estimate`,
-                  advisorNote,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")
+          advisor.error
+            ? NOT_LOADED_HINT
+            : !advisor.data || !advisorCoverage
+              ? null
+              : countLabel(advisorRows.length, advisorCoverage)
+                ? advisorNote
+                : [
+                    `Current in Azure Advisor · ${formatNumber(withEstimate)} with a savings estimate`,
+                    advisorNote,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
         }
       />
       {can("security.view") && (
@@ -248,6 +283,8 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
           value={
             secureScores.isLoading ? (
               loading
+            ) : secureScores.error ? (
+              <CountNotLoaded />
             ) : scores.length === 0 && scope.refined && (secureScores.data?.length ?? 0) > 0 ? (
               <span className="text-base text-muted-foreground">Not available in this scope</span>
             ) : scores.length === 0 ? (
@@ -280,12 +317,19 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
               </span>
             )
           }
+          details={
+            secureScores.error || (scope.refined && scores.length === 0)
+              ? undefined
+              : readDetails(secureReads, SECURE_SCORE_SOURCE)
+          }
           hint={
-            scores.length > 3
-              ? `${scores.length - 3} more on the security page · per subscription, never averaged`
-              : scores.length === 0 && !scope.refined && secureCoverage
-                ? emptyReadText(secureCoverage, SECURE_SCORE_SOURCE, SECURE_SCORE_NONE_RETURNED)
-                : "As reported by Microsoft Defender for Cloud, per subscription"
+            secureScores.error
+              ? "The stored Secure Score could not be loaded. Reload the page to try again."
+              : scores.length > 3
+                ? `${scores.length - 3} more on the security page · per subscription, never averaged`
+                : scores.length === 0 && !scope.refined && secureCoverage
+                  ? emptyReadText(secureCoverage, SECURE_SCORE_SOURCE, SECURE_SCORE_NONE_RETURNED)
+                  : "As reported by Microsoft Defender for Cloud, per subscription"
           }
         />
       )}
@@ -293,9 +337,28 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
         label="Resources"
         icon={<Server />}
         href={href("/inventory")}
-        value={facets.isLoading ? loading : formatNumber(resourceTotal ?? 0)}
+        value={
+          facets.error ? (
+            <CountNotLoaded />
+          ) : facets.isLoading ? (
+            loading
+          ) : !inventoryCoverage ? (
+            <ConnectionsPending clientId={clientId}>{loading}</ConnectionsPending>
+          ) : (
+            <CountValue count={resourceTotal ?? 0} coverage={inventoryCoverage} />
+          )
+        }
+        details={facets.error ? undefined : readDetails(inventoryReads, "Inventory")}
         hint={
-          facets.data && healthReported.data != null ? (
+          facets.error ? (
+            NOT_LOADED_HINT
+          ) : inventoryUnread && inventoryCoverage ? (
+            readCoverageNote(inventoryCoverage, "Azure inventory")
+          ) : healthReported.data === 0 && resourceTotal ? (
+            <span data-testid="resources-health-hint">
+              No Azure Resource Health data for these resources; their availability is unknown
+            </span>
+          ) : facets.data && healthReported.data != null ? (
             <span className="inline-flex flex-wrap gap-x-2" data-testid="resources-health-hint">
               <span>{formatNumber(health("unhealthy"))} unavailable</span>
               <span>{formatNumber(health("warning"))} degraded</span>
@@ -370,7 +433,7 @@ function CostTrendCard({ scope }: { scope: ScopeFilter }) {
           <Skeleton className="h-[260px]" />
         ) : !current ? (
           costRead ? (
-            <DataUnavailable title={costEmptyLabel(costRead)} reason={costEmptyText(costRead)} />
+            <CostUnavailable read={costRead} />
           ) : (
             <ConnectionsPending clientId={clientId}>
               <Skeleton className="h-[260px]" />
@@ -442,7 +505,7 @@ function SpendByCard({ scope }: { scope: ScopeFilter }) {
           <Skeleton className="h-48" />
         ) : rows.length === 0 ? (
           costRead ? (
-            <DataUnavailable title={costEmptyLabel(costRead)} reason={costEmptyText(costRead)} />
+            <CostUnavailable read={costRead} />
           ) : (
             <ConnectionsPending clientId={clientId}>
               <Skeleton className="h-48" />
@@ -505,8 +568,8 @@ function TopActionsCard({ scope }: { scope: ScopeFilter }) {
         ) : items.length === 0 ? (
           <EmptyState
             icon={ListChecks}
-            title="Nothing needs attention"
-            description="No open findings, budget risks or failing connections."
+            title="No open items"
+            description="No open items in the data read so far. The Action Center names sources that are not read completely."
           />
         ) : (
           <ul className="divide-y">
@@ -524,6 +587,7 @@ function TopActionsCard({ scope }: { scope: ScopeFilter }) {
                   ) : null}
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-medium wrap-anywhere">{item.title}</span>
+                    <StatePair microsoft={item.microsoft} team={item.team} className="my-1" />
                     <span className="block text-xs wrap-anywhere text-muted-foreground">
                       {item.clientId && !clientId
                         ? `${clients.get(item.clientId)?.name ?? ""} · `
@@ -630,6 +694,7 @@ function FindingsBySeverityCard({ scope }: { scope: ScopeFilter }) {
   // UI-1: zero only after a complete Defender for Cloud read of every connection in scope.
   const coverage = useReadCoverage("defender", scope);
   const note = coverage && readCoverageNote(coverage, "Microsoft Defender for Cloud");
+  const details = readDetails(useScopeReads("defender", scope), "Microsoft Defender for Cloud");
   const unconfirmed = coverage ? countLabel(total, coverage) : null;
   return (
     <Card>
@@ -655,13 +720,13 @@ function FindingsBySeverityCard({ scope }: { scope: ScopeFilter }) {
           <Skeleton className="h-40" />
         ) : unconfirmed ? (
           <p className="text-sm text-muted-foreground" data-testid="defender-read-state">
-            {note}
+            {note} {details}
           </p>
         ) : (
           <>
             {note && (
               <p className="mb-2 text-xs text-muted-foreground" data-testid="defender-read-state">
-                {note}
+                {note} {details}
               </p>
             )}
             <ul className="space-y-2">
@@ -806,8 +871,13 @@ function ConnectionsCard({ scope }: { scope: ScopeFilter }) {
                   <span className="min-w-0">
                     <span className="block font-medium wrap-anywhere">{c.displayName}</span>
                     <span className="block text-xs wrap-anywhere text-muted-foreground">
-                      {clients.get(c.clientId)?.name} · synced{" "}
-                      {relativeTime(c.lastSuccessfulSyncAt)}
+                      {clients.get(c.clientId)?.name} ·{" "}
+                      {c.lastSuccessfulSyncAt
+                        ? `last successful sync ${relativeTime(c.lastSuccessfulSyncAt)}`
+                        : "no successful sync yet"}
+                      {job?.finishedAt && job.finishedAt !== c.lastSuccessfulSyncAt
+                        ? ` · last attempt ${relativeTime(job.finishedAt)}`
+                        : ""}
                     </span>
                     <SubscriptionStates
                       subscriptions={(subs.data ?? []).filter(
@@ -817,17 +887,14 @@ function ConnectionsCard({ scope }: { scope: ScopeFilter }) {
                       )}
                       compact
                     />
-                    {c.status === "degraded" && connectionStatusMessage(c) && (
-                      <span className="mt-0.5 flex items-start gap-1 text-xs text-warning">
-                        <AlertTriangle aria-hidden className="mt-0.5 size-3 shrink-0" />
-                        <span>{connectionStatusMessage(c)}</span>
-                      </span>
-                    )}
-                    <ConnectionFreshnessNote
-                      connection={c}
-                      staleAfterHours={organization.settings.stale_after_hours}
-                      compact
-                    />
+                    <span className="mt-1 block">
+                      <ConnectionReadNotes
+                        connection={c}
+                        staleAfterHours={organization.settings.stale_after_hours}
+                        message={c.status === "degraded" ? connectionStatusMessage(c) : null}
+                        compact
+                      />
+                    </span>
                   </span>
                   {job ? <SyncStatusBadge status={job.status} /> : <HealthBadge state="unknown" />}
                 </li>

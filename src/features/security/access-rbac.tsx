@@ -1,6 +1,7 @@
 "use client";
 
 import type { ColumnDef } from "@tanstack/react-table";
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { DataTable } from "@/components/shared/data-table";
 import { ExportCsvButton, FilterBar, MultiFilter, SearchInput } from "@/components/shared/filters";
@@ -21,7 +22,8 @@ import {
   useResourcesByKey,
 } from "@/features/shared/provider-records";
 import { ScopeNotice } from "@/features/shared/scope-notice";
-import { useSubscriptions } from "@/lib/data/hooks";
+import { useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
+import { useHref } from "@/lib/data/workspace-context";
 import { ARM_SCOPE_LABEL, armScopeLevel, type ArmScopeLevel } from "@/lib/domain/arm-scope";
 import type { ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
 
@@ -30,10 +32,39 @@ const str = (v: unknown) => (typeof v === "string" ? v : null);
 /** The assignment's level, read from the scope Microsoft returned (D-4). */
 const levelOf = (r: ProviderRecord) => armScopeLevel(str(r.data.scope));
 
+/** Microsoft's principal types in words; another value is shown as returned. */
+const PRINCIPAL_TYPE: Record<string, string> = {
+  User: "User",
+  Group: "Group",
+  ServicePrincipal: "Service principal",
+  ForeignGroup: "Foreign group",
+  Device: "Device",
+};
+
+/** User-assigned managed identities of the inventory by their principal id. */
+function useManagedIdentities(clientId: string | null) {
+  const q = useRepoQuery(["resources", "managed-identities", clientId], async (r) => {
+    const { rows } = await r.listResources({
+      clientId,
+      providerTypes: ["microsoft.managedidentity/userassignedidentities"],
+      withProperties: true,
+      pageSize: 500,
+    });
+    return new Map(
+      rows.flatMap((x) => {
+        const id = str(x.properties?.principalId);
+        return id ? [[id.toLowerCase(), { id: x.id, name: x.name }] as const] : [];
+      }),
+    );
+  });
+  return q.data ?? new Map<string, { id: string; name: string }>();
+}
+
 /**
  * C2: Azure role assignments (Azure RBAC) as Microsoft lists them for each subscription:
  * principal id and type, role, scope and condition. Principals are shown by id; CloudLedger does
- * not look names up (no Microsoft Graph). This is not "effective access": deny assignments,
+ * not look names up (no Microsoft Graph). Only a user-assigned managed identity of the inventory
+ * is named: its stored `principalId` is Microsoft's id of the same principal. This is not "effective access": deny assignments,
  * group membership, Microsoft Entra roles, classic administrators and data-plane access are
  * outside this list.
  */
@@ -55,6 +86,10 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
     return m;
   }, [records.rows]);
   const resources = useResourcesByKey(assignments.map((r) => r.resourceKey));
+  const href = useHref();
+  const identities = useManagedIdentities(clientId);
+  const identity = (r: ProviderRecord) =>
+    identities.get((str(r.data.principalId) ?? "").toLowerCase());
   const [types, setTypes] = useState<string[]>([]);
   const [scopes, setScopes] = useState<string[]>([]);
   const [search, setSearch] = useState("");
@@ -68,19 +103,35 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
       (!types.length || types.includes(r.state ?? "")) &&
       (!scopes.length || scopes.includes(levelOf(r))) &&
       (!q ||
-        [str(r.data.principalId), role(r), str(r.data.scope)].join(" ").toLowerCase().includes(q))
+        [identity(r)?.name, str(r.data.principalId), role(r), str(r.data.scope)]
+          .join(" ")
+          .toLowerCase()
+          .includes(q))
     );
   });
 
   const columns: ColumnDef<ProviderRecord>[] = [
     {
       id: "principal",
-      header: "Principal (id · type)",
+      header: "Principal",
       cell: ({ row: { original: r } }) => (
         <div className="text-xs">
-          <p className="font-mono break-all">{str(r.data.principalId) ?? "Not reported"}</p>
+          {identity(r) && (
+            <p className="text-sm font-medium wrap-anywhere">
+              <Link href={href(`/inventory/${identity(r)!.id}`)} className="hover:underline">
+                {identity(r)!.name}
+              </Link>{" "}
+              <span className="text-xs font-normal text-muted-foreground">managed identity</span>
+            </p>
+          )}
+          <p className="font-mono break-all">
+            <span className="font-sans text-muted-foreground">Id </span>
+            {str(r.data.principalId) ?? "Not reported"}
+          </p>
           <div className="mt-0.5 flex flex-wrap gap-1">
-            <Badge variant="outline">{r.state ?? "Type not reported"}</Badge>
+            <Badge variant="outline" title={r.state ?? undefined}>
+              {r.state ? (PRINCIPAL_TYPE[r.state] ?? r.state) : "Type not reported"}
+            </Badge>
             <NotReturnedBadge since={r.notReturnedSince} />
           </div>
         </div>
@@ -155,9 +206,12 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
     <section aria-label="Access (Azure RBAC)">
       <MicrosoftSource href="https://learn.microsoft.com/azure/role-based-access-control/role-assignments-list-rest">
         Azure role assignments that apply to each subscription, as Microsoft lists them (including
-        assignments inherited from management groups). Principals are shown by Microsoft id and type
-        only. This is not effective access: deny assignments, group membership, Microsoft Entra
-        roles, classic administrators and data-plane permissions are not included.
+        assignments inherited from management groups). Microsoft&apos;s list contains the id and
+        type of each principal, not its name. Names of users, groups and applications are in
+        Microsoft Entra ID, which CloudLedger has no permission to read, so the id is shown; a
+        managed identity from your inventory is named. This is not effective access: deny
+        assignments, group membership, Microsoft Entra roles, classic administrators and data-plane
+        permissions are not included.
       </MicrosoftSource>
       <CapabilityReadState
         capability="rbac"
@@ -175,7 +229,10 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
         />
         <MultiFilter
           label="Principal type"
-          options={distinct(assignments.map((r) => r.state))}
+          options={distinct(
+            assignments.map((r) => r.state),
+            (v) => PRINCIPAL_TYPE[v] ?? v,
+          )}
           selected={types}
           onChange={setTypes}
         />
@@ -191,6 +248,7 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
             disabled={!rows.length}
             load={() => rows}
             columns={[
+              { header: "Managed identity", value: (r) => identity(r)?.name ?? "" },
               { header: "Principal id", value: (r) => str(r.data.principalId) ?? "" },
               { header: "Principal type", value: (r) => r.state ?? "" },
               { header: "Role", value: (r) => role(r) },

@@ -189,6 +189,14 @@ sequenceDiagram
   or returned. `src/lib/errors/safe.ts` reduces them to the HTTP status, an allowlisted Azure
   error code, a SQLSTATE/PostgREST code or an exception class name; jobs and connections are
   correlated by id.
+- **Provider configuration (C7.3):** a resource's stored properties and Microsoft's recorded change
+  values pass through `src/lib/domain/redact.ts` before they are cut to length and stored, and again
+  when they are shown or exported. Properties with a secret-like name are left out. Secrets inside
+  other values become `[redacted]`: name/value pairs, objects and arrays, URL parameters (SAS `sig`,
+  function `code`) and `user:password@`, connection strings, JSON or XML inside a string, command
+  lines, bearer tokens and private keys. The rule works on names and known shapes: a secret under a
+  harmless name and without such a shape cannot be recognized. Rows stored earlier are cleaned when
+  shown, and get the stronger rule in the database with the next inventory read.
 - **Worker console log (C1, CX-C1-R-03):** the sync engine forwards only lines built from fixed
   words, capability names, statuses, error classes and engine-made times; resource,
   subscription and tenant names and all message text stay in the tenant's job events (RLS).

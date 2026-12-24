@@ -22,17 +22,22 @@ do yet, so nothing is mistaken for a feature.
   new provider contract that is not implemented.
 - Service principals authenticate with client secrets only (no certificates, no workload
   identity federation).
-- **Azure Policy definitions are shown by id.** The Policy page shows the definition name that
-  Azure Policy state records carry, which for built-in policies is a GUID. Microsoft's display
-  names come from a separate source (policy definitions) that CloudLedger does not read, so none
-  is shown and none is invented. Deferred for a later review.
+- **Azure Policy definitions have no display name.** Policy state records carry a definition name that
+  is a GUID for built-in policies. The page shows the display name of the matching assignment, which
+  CloudLedger already reads, and keeps the definition id as Microsoft's reference. Definition names
+  need a new Resource Graph read (`microsoft.authorization/policydefinitions`), which is an owner
+  decision; none is invented.
+- **Azure RBAC principals are shown by id.** User, group and application names need Microsoft Graph
+  permissions that CloudLedger does not ask for. Only a user-assigned managed identity in the
+  inventory gets its name. The list shows stored role assignments, not effective access.
 - **Service Health "Ended" is not Microsoft's status (O-1).** Event history calls maintenance and
   advisories "Ended" once their impact window has passed, although Microsoft may still return
   "Active". The Maintenance tab shows Microsoft's status. The rule is unchanged; telling the two
   apart clearly is a UI/UX-phase item.
 - **Alerts resolved in Azure stay open in the workflow (O-2).** The Action Center lists an alert
-  until the customer closes it, whatever Microsoft's monitor condition is. The rule is unchanged;
-  separating provider status from workflow status in the list is a UI/UX-phase item.
+  until the customer closes it, whatever Microsoft's monitor condition is. The rule is unchanged by
+  owner decision; since C7.3 both states are shown side by side ("Resolved in Azure", "Open for team
+  review").
 - Inventory reads at most 50,000 resources per connection per sync; if Azure returns more,
   the sync records truncation and does **not** infer deletions.
 - Metrics are collected for at most 200 resources per sync (the 14 complete UTC days before
@@ -144,9 +149,6 @@ do yet, so nothing is mistaken for a feature.
   updates were read but returned no records, so their response shapes and Reader sufficiency stay
   open; the forecast was refused (`SubscriptionCostDisabled`). `correlationId` matching between
   change history and the Activity Log, and child-scope lock coverage, also stay open.
-- **A report leaves out a Microsoft section it cannot load (O-3).** If CloudLedger fails to load the
-  data of such a section, or it is still loading, the report shows and prints no message in its
-  place. Recorded in the [UI/UX backlog](./progress/UI_UX_BACKLOG.md).
 - **Forecast.** Read once per subscription and UTC day (Microsoft asks for at most one call a
   day), so a manual sync later the same day keeps the morning's forecast. When Cost Management
   asks to wait during a run, the forecast is not attempted in that run. A forecast exists per

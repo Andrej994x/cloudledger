@@ -13,7 +13,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { CAPABILITY_STATE } from "@/features/connections/capability-status";
 import { fetchAllResources } from "@/lib/data/fetch-all";
 import { useRepoQuery } from "@/lib/data/hooks";
 import { isRefined, useScope } from "@/lib/data/scope-context";
@@ -27,8 +26,11 @@ import type {
   ProviderRecordView,
   Resource,
 } from "@/lib/domain/types";
+import { sourceReadsText, sourceSubject, type SourceRead } from "@/lib/domain/read-status";
 import { CONNECTIONS_FAILED, type ConnectionsLookup } from "./connections-lookup";
+import { ReadDetails } from "./read-details";
 import { resourceScopeQuery } from "./scope-filter";
+import { useSourceReads } from "./source-reads";
 
 /**
  * Shared presentation of C2–C6 Microsoft records (docs/PRODUCT_CONTRACT.md): Microsoft's values
@@ -275,43 +277,61 @@ export function RecordsEmpty({
   /** What "Microsoft returned nothing" means for this source. */
   none: string;
 }) {
+  const reads = useSourceReads(connections.connections, capability);
   if (connections.state === "loading") return <LoadingBlock rows={2} />;
   if (connections.state === "failed")
     return <DataUnavailable title={`${source}: read state unknown`} reason={CONNECTIONS_FAILED} />;
-  const active = connections.connections.filter((c) => c.status !== "disabled");
-  const states = active.map((c) => c.capabilities[capability]);
-  const read = states.filter((s) => s && s.status !== "unknown" && s.source !== "connection_check");
-  if (active.length === 0)
+  return <EmptyReads reads={reads} capability={capability} source={source} none={none} />;
+}
+
+function EmptyReads({
+  reads,
+  capability,
+  source,
+  none,
+}: {
+  reads: readonly SourceRead[];
+  capability: Capability;
+  source: string;
+  none: string;
+}) {
+  if (reads.length === 0)
     return (
       <EmptyState
         title="No cloud connection in this scope"
         description="Connect an Azure tenant to read this data."
       />
     );
-  if (read.length === 0)
+  if (reads.every((r) => r.state === "not_read"))
     return (
       <EmptyState
         title={`${source} not read yet`}
         description="It is read during the next full synchronization of the connection."
       />
     );
-  const unavailable = read.filter((s) => s!.status !== "available" && s!.status !== "partial");
-  if (unavailable.length === read.length) {
-    const first = unavailable[0]!;
+  const complete = reads.filter((r) => r.hasCompleteRead);
+  if (complete.length === reads.length)
     return (
-      <DataUnavailable
-        title={`${source}: ${CAPABILITY_STATE[first.status][0]}`}
-        reason={
-          <>
-            {first.message ?? "The latest read did not succeed."} This is not the same as none: no
-            data could be read.
-          </>
-        }
+      <EmptyState
+        title={none}
+        description={`As returned by ${source} for the subscriptions read.`}
       />
     );
-  }
+  // Without a complete read of every connection an empty list is not "none".
   return (
-    <EmptyState title={none} description={`As returned by ${source} for the subscriptions read.`} />
+    <DataUnavailable
+      title={
+        complete.length === 0 && reads.every((r) => r.state === "unavailable")
+          ? `${sourceSubject(capability)} currently unavailable`
+          : `${sourceSubject(capability)} incomplete`
+      }
+      reason={
+        reads.length === 1
+          ? `${reads[0]!.reason ?? "There is no complete read yet."} An empty list here does not mean that there are none.`
+          : `${sourceReadsText(reads) ?? ""} An empty list here does not mean that there are none.`
+      }
+      details={<ReadDetails reads={reads} title={source} />}
+    />
   );
 }
 

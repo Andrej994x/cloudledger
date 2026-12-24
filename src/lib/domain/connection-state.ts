@@ -1,3 +1,4 @@
+import { listCapabilitiesShort } from "./freshness";
 import { CAPABILITIES, type Capability, type CapabilityStatus, type Connection } from "./types";
 
 /**
@@ -6,7 +7,7 @@ import { CAPABILITIES, type Capability, type CapabilityStatus, type Connection }
  * Each capability keeps the result of the latest synchronization that read it, so a narrow job
  * (for example an automatic costs retry) must not hide what earlier jobs recorded for the other
  * capabilities. The synchronization writes the connection's status and message with this rule,
- * and the UI derives the message with it, so both always agree.
+ * and the UI derives its text from the same summary (in readable names), so both always agree.
  */
 
 /** The engine's record for a capability its provider does not offer: not a read problem. */
@@ -66,6 +67,24 @@ export function capabilitySummary(
 }
 
 /**
+ * A stored read summary in words for people (C7.3): "2 capabilities unavailable: costs,
+ * cost_forecast" becomes "Unavailable: costs and cost forecast". Only the summary written by
+ * `capabilitySummary` is recognized; any other text, and any name that is not a capability, is
+ * returned unchanged. Used for display only: what is stored stays as it is.
+ */
+export function readableSummary(text: string): string {
+  return text.replace(
+    /\d+ capabilit(?:y|ies) (unavailable|incomplete): ([a-z_]+(?:, [a-z_]+)*)/g,
+    (whole: string, what: string, list: string, at: number) => {
+      const caps = list.split(", ");
+      if (!caps.every((c) => (CAPABILITIES as readonly string[]).includes(c))) return whole;
+      const label = what === "unavailable" ? "Unavailable" : "Partly read";
+      return `${at === 0 ? label : label.toLowerCase()}: ${listCapabilitiesShort(caps as Capability[])}`;
+    },
+  );
+}
+
+/**
  * The message shown for a connection. An active or degraded connection shows the state of all
  * its capabilities; any other status (pending, error, disabled) carries its own reason, such as
  * an authentication failure or a sync blocker, which is shown as stored.
@@ -73,7 +92,8 @@ export function capabilitySummary(
 export function connectionStatusMessage(
   c: Pick<Connection, "status" | "statusMessage" | "capabilities">,
 ): string | null {
-  if (c.status !== "active" && c.status !== "degraded") return c.statusMessage;
-  const summary = capabilitySummary(c.capabilities);
-  return summary.collected > 0 ? summary.message : c.statusMessage;
+  const summary =
+    c.status === "active" || c.status === "degraded" ? capabilitySummary(c.capabilities) : null;
+  const message = summary && summary.collected > 0 ? summary.message : c.statusMessage;
+  return message && readableSummary(message);
 }

@@ -65,6 +65,8 @@ export class RepositoryError extends Error {
   constructor(
     message: string,
     readonly code?: string,
+    /** The message is the database's or the network's own text, not CloudLedger's (C71-B1). */
+    readonly unexplained = false,
   ) {
     super(message);
     this.name = "RepositoryError";
@@ -81,8 +83,16 @@ function check<T>(res: {
   return res.data as NonNullable<T>;
 }
 
+/** `raise exception` in CloudLedger's own database functions, written for the reader. */
+const RAISED_BY_CLOUDLEDGER = "P0001";
+
 function fail(e: { message: string; code?: string }): never {
-  throw new RepositoryError(friendlyError(e), errorCode(e));
+  const message = friendlyError(e);
+  throw new RepositoryError(
+    message,
+    errorCode(e),
+    message === e.message && e.code !== RAISED_BY_CLOUDLEDGER,
+  );
 }
 
 /** MFA refusals keep their own code, so the app can ask for an authenticator code. */

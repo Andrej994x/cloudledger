@@ -3,6 +3,7 @@ import {
   capabilitySummary,
   connectionStatusMessage,
   PROVIDER_UNSUPPORTED_MESSAGE,
+  readableSummary,
 } from "@/lib/domain/connection-state";
 import type { Capability, CapabilityStatus } from "@/lib/domain/types";
 import { connection } from "../factories";
@@ -76,9 +77,16 @@ describe("connectionStatusMessage (S-3)", () => {
       statusMessage: "1 capability unavailable: costs",
       capabilities: lab2,
     });
-    expect(connectionStatusMessage(c)).toBe(
-      "1 capability unavailable: costs; 1 capability incomplete: metrics",
+    expect(connectionStatusMessage(c)).toBe("Unavailable: costs; partly read: metrics");
+  });
+
+  // C7.3: names a person can read; a text of another shape is never rewritten.
+  it("replaces internal capability names in a stored summary and nothing else", () => {
+    expect(readableSummary("2 capabilities unavailable: costs, cost_forecast")).toBe(
+      "Unavailable: costs and cost forecast",
     );
+    const auth = "The client secret has expired";
+    expect(readableSummary(auth)).toBe(auth);
   });
 
   it("keeps the stored reason of an error, pending or never-collected connection", () => {

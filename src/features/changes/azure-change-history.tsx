@@ -19,6 +19,7 @@ import {
   MsValue,
   RecordsEmpty,
   ResourceRef,
+  armName,
   recordCsvBase,
   useProviderRecords,
   useResourcesByKey,
@@ -26,7 +27,10 @@ import {
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useSubscriptions } from "@/lib/data/hooks";
 import { formatDate } from "@/lib/domain/format";
+import { typeLabel } from "@/lib/domain/resource-types";
 import type { ProviderRecord } from "@/lib/domain/types";
+import { DetailLine } from "@/features/shared/read-details";
+import { ChangeDetails, ValueChangeLine, ValueChangeList, valueText } from "./change-diff";
 
 interface PropertyChange {
   path: string;
@@ -36,6 +40,9 @@ interface PropertyChange {
   newValue: string | null;
 }
 
+/** Longer values were cut to this length when they were read (`sources.ts`). */
+const STORED_VALUE_LIMIT = 500;
+
 const CHANGE_VARIANT: Record<string, "success" | "danger" | "info"> = {
   Create: "success",
   Delete: "danger",
@@ -43,6 +50,91 @@ const CHANGE_VARIANT: Record<string, "success" | "danger" | "info"> = {
 };
 
 const str = (v: unknown) => (typeof v === "string" ? v : null);
+
+/** Property changes of a record as stored, secrets replaced; `total` is Microsoft's number. */
+function propertyChanges(r: ProviderRecord) {
+  const stored = (
+    Array.isArray(r.data.propertyChanges) ? r.data.propertyChanges : []
+  ) as PropertyChange[];
+  return {
+    changes: stored.map((c) => ({
+      path: c.path,
+      type: c.propertyChangeType,
+      kind: [c.propertyChangeType, c.changeCategory && `category ${c.changeCategory}`]
+        .filter(Boolean)
+        .join(" · "),
+      before: valueText(c.path, c.previousValue),
+      after: valueText(c.path, c.newValue),
+      cut: [c.previousValue, c.newValue].some((v) => (v?.length ?? 0) >= STORED_VALUE_LIMIT),
+    })),
+    total:
+      typeof r.data.propertyChangesTotal === "number" ? r.data.propertyChangesTotal : stored.length,
+  };
+}
+
+/** Everything stored about one change Microsoft recorded. */
+function AzureChangeDetails({
+  record: r,
+  subscription,
+}: {
+  record: ProviderRecord;
+  subscription: string;
+}) {
+  const { changes, total } = propertyChanges(r);
+  const type = str(r.data.targetResourceType) ?? r.title;
+  return (
+    <ChangeDetails
+      title={`${r.state ?? "Change"} of ${armName(r.resourceKey) || "a resource"}`}
+      description="Recorded by Azure Resource Graph. Shown as stored; secrets are replaced."
+    >
+      <dl className="grid gap-1.5 text-sm">
+        <DetailLine label="Changed at">
+          {r.providerTime ? `${formatDate(r.providerTime, { time: true })} UTC` : "Not reported"}
+        </DetailLine>
+        <DetailLine label="Actor">
+          <MsValue value={r.data.changedBy} />
+          {str(r.data.changedByType) ? ` (${str(r.data.changedByType)})` : ""}
+        </DetailLine>
+        <DetailLine label="Client">
+          <MsValue value={r.data.clientType} />
+        </DetailLine>
+        <DetailLine label="Operation">
+          <MsValue value={r.data.operation} mono />
+        </DetailLine>
+        <DetailLine label="Resource type">
+          <MsValue value={type} mono />
+        </DetailLine>
+        <DetailLine label="Subscription">{subscription}</DetailLine>
+        <DetailLine label="Resource id">
+          <MsValue value={r.resourceKey} mono />
+        </DetailLine>
+        <DetailLine label="Correlation id">
+          <MsValue value={r.data.correlationId} mono />
+          {str(r.data.correlationId) && (
+            <span className="block text-xs text-muted-foreground">
+              An Activity Log event with the same id is related by id only; this does not show
+              cause.
+            </span>
+          )}
+        </DetailLine>
+      </dl>
+      <section className="space-y-3">
+        <h3 className="text-sm font-semibold">Property changes ({total})</h3>
+        {changes.length === 0 ? (
+          <p className="text-sm text-muted-foreground">Microsoft returned no property values.</p>
+        ) : (
+          <ValueChangeList changes={changes} />
+        )}
+        {(total > changes.length || changes.some((c) => c.cut)) && (
+          <p className="text-xs text-muted-foreground">
+            CloudLedger keeps the first 50 properties of a change and the first {STORED_VALUE_LIMIT}{" "}
+            characters of each value; the rest was not stored.
+          </p>
+        )}
+      </section>
+    </ChangeDetails>
+  );
+}
 
 /**
  * C2: Azure Resource Graph change history (`resourcechanges`, `resourcecontainerchanges`),
@@ -97,13 +189,8 @@ export function AzureChangeHistory({ clientId }: { clientId: string | null }) {
         id: "change",
         header: "Change",
         cell: ({ row: { original: r } }) => {
-          const changes = (
-            Array.isArray(r.data.propertyChanges) ? r.data.propertyChanges : []
-          ) as PropertyChange[];
-          const total =
-            typeof r.data.propertyChangesTotal === "number"
-              ? r.data.propertyChangesTotal
-              : changes.length;
+          const { changes, total } = propertyChanges(r);
+          const type = str(r.data.targetResourceType) ?? r.title;
           return (
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
@@ -111,33 +198,26 @@ export function AzureChangeHistory({ clientId }: { clientId: string | null }) {
                   {r.state ?? "Not reported"}
                 </Badge>
                 <ResourceRef resourceKey={r.resourceKey} resources={resources} />
-                <span className="text-xs text-muted-foreground">
-                  {str(r.data.targetResourceType) ?? r.title}
+                <span className="text-xs text-muted-foreground" title={type ?? undefined}>
+                  {type ? typeLabel(type) : "Type not reported"}
                 </span>
               </div>
               {changes.length > 0 && (
                 <ul className="space-y-0.5 text-xs">
-                  {changes.slice(0, 5).map((c) => (
-                    <li key={c.path} className="break-all">
-                      <span className="font-mono">{c.path}</span>{" "}
-                      <span className="text-muted-foreground">
-                        {c.propertyChangeType ?? ""}
-                        {c.previousValue !== null || c.newValue !== null ? ": " : ""}
-                      </span>
-                      {c.previousValue !== null && (
-                        <span className="line-through">{c.previousValue}</span>
-                      )}
-                      {c.previousValue !== null && c.newValue !== null && " → "}
-                      {c.newValue !== null && <span>{c.newValue}</span>}
-                    </li>
+                  {changes.slice(0, 2).map((c) => (
+                    <ValueChangeLine key={c.path} change={c} />
                   ))}
-                  {total > 5 && (
-                    <li className="text-muted-foreground">
-                      {total - 5} more property change{total - 5 === 1 ? "" : "s"} (see export)
-                    </li>
-                  )}
                 </ul>
               )}
+              {total > 2 && (
+                <p className="text-xs text-muted-foreground">
+                  and {total - 2} more propert{total - 2 === 1 ? "y" : "ies"}
+                </p>
+              )}
+              <AzureChangeDetails
+                record={r}
+                subscription={subName.get(r.subscriptionId) ?? "Subscription"}
+              />
             </div>
           );
         },
@@ -154,14 +234,6 @@ export function AzureChangeHistory({ clientId }: { clientId: string | null }) {
             <p className="text-muted-foreground">
               {[str(r.data.changedByType), str(r.data.clientType)].filter(Boolean).join(" · ")}
             </p>
-            {str(r.data.correlationId) && (
-              <p
-                className="font-mono text-[11px] text-muted-foreground"
-                title="Correlation id. A matching Activity Log event is related by id only; this does not show cause."
-              >
-                {str(r.data.correlationId)}
-              </p>
-            )}
           </div>
         ),
         meta: { className: "w-56 align-top" },
@@ -236,10 +308,9 @@ export function AzureChangeHistory({ clientId }: { clientId: string | null }) {
               {
                 header: "Property changes",
                 value: (r) =>
-                  ((r.data.propertyChanges as PropertyChange[] | undefined) ?? [])
-                    .map(
-                      (c) =>
-                        `${c.path} ${c.propertyChangeType ?? ""}: ${c.previousValue ?? ""} -> ${c.newValue ?? ""}`,
+                  propertyChanges(r)
+                    .changes.map(
+                      (c) => `${c.path} ${c.type ?? ""}: ${c.before ?? ""} -> ${c.after ?? ""}`,
                     )
                     .join("; "),
               },

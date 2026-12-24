@@ -34,6 +34,7 @@ vi.mock("@/lib/data/scope-context", async (orig) => ({
 vi.mock("@/lib/data/workspace-context", () => ({
   useCan: () => (p: string) => p !== "costs.view",
   useHref: () => (h: string) => h,
+  useWorkspace: () => ({ organization: { settings: { stale_after_hours: 48 } } }),
 }));
 vi.mock("@/features/shared/forecast", () => ({
   useForecast: () => ({ isLoading: true }),

@@ -84,7 +84,9 @@ describe("cost read state (F-01, CBD-31)", () => {
     expect(r.stale).toBe(false);
     const s = sum([withCosts("a", { ...LAB2_THROTTLED, lastCompleteAt: "2026-12-14T08:00:00Z" })]);
     expect(s.complete).toBe(true);
-    expect(costReadNote(s)).toContain("latest Azure Cost Management read was throttled by Azure");
+    expect(costReadNote(s)).toMatch(
+      /^Cost data is shown as of the last complete read, .*14.*2026.*The latest attempt did not complete\. Azure limited the request\.$/,
+    );
   });
 
   it("marks stale complete reads", () => {
@@ -98,12 +100,13 @@ describe("cost read state (F-01, CBD-31)", () => {
   it("Lab2: a throttled read with no records is never 'no spend'", () => {
     const s = sum([withCosts("Lab2", LAB2_THROTTLED)], 1);
     expect(s.complete).toBe(false);
-    expect(costEmptyLabel(s)).toBe("Cost read throttled by Azure");
+    expect(costEmptyLabel(s)).toBe("Cost read limited by Azure");
     const text = costEmptyText(s);
-    expect(text).toContain("limited the requests (throttling)");
+    expect(text).toBe("Cost data is currently unavailable. Azure limited the request.");
     // The transport's prefix covers HTTP 429 and 529: CloudLedger's own sentence names no status
-    // code (CX-31-02); only the stored transport message, quoted after it, may.
-    expect(text.split(" — ")[0]).not.toMatch(/HTTP 429|HTTP 529/);
+    // code (CX-31-02); only the stored transport message does, unchanged in the details (C7.3).
+    expect(text).not.toMatch(/HTTP 429|HTTP 529/);
+    expect(s.connections[0]!.read.message).toBe(LAB2_THROTTLED.message);
     expect(text).not.toMatch(/no spend|free|returned no costs/i);
   });
 
@@ -175,7 +178,8 @@ describe("SubscriptionCostDisabled in the cost read state (C1-B3)", () => {
     expect(s.complete).toBe(false);
     expect(costEmptyLabel(s)).toBe("Costs unavailable");
     const text = costEmptyText(s);
-    expect(text).toContain("SubscriptionCostDisabled");
+    expect(text).toContain("Microsoft reports that cost data is disabled for this subscription.");
+    expect(s.connections[0]!.read.message).toContain("SubscriptionCostDisabled");
     expect(text).not.toMatch(/None returned|no spend|permission|role/i);
   });
 

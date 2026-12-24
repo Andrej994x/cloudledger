@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
 import { CostEmpty, CostIncompleteNote } from "@/features/shared/cost-read";
@@ -25,6 +25,11 @@ const THROTTLED: CapabilityStatus = {
   message: "Azure is limiting requests (throttling, HTTP 429). CloudLedger waited and retried",
   checkedAt: "2026-12-15T09:15:09Z",
 };
+/** Opens "View details" and returns its content. */
+const openDetails = () => {
+  fireEvent.click(screen.getByRole("button", { name: /View details/ }));
+  return screen.getByRole("dialog");
+};
 const conn = (id: string, name: string, costs?: CapabilityStatus) =>
   connection({ id, displayName: name, capabilities: costs ? { costs } : {} });
 const set = (...cs: Connection[]) => connections.splice(0, connections.length, ...cs);
@@ -49,14 +54,23 @@ describe("CostCoverageNotice (F-503, F-504, F-01)", () => {
     );
     render(<CostCoverageNotice clientId={null} />);
     const note = screen.getByTestId("cost-coverage-notice");
+    // C7.3: one short sentence per connection; Azure's own message is in the details.
     expect(note).toHaveTextContent("Cost data is incomplete");
     expect(note).toHaveTextContent(
-      "Contoso: costs incomplete — Costs could not be read for 1 of 2",
+      "Contoso: Cost data is incomplete. Only part of the data could be read.",
     );
-    expect(note).toHaveTextContent("Fabrikam: costs unavailable");
-    expect(note).toHaveTextContent("Lab: costs throttled by Azure (request limit)");
-    expect(note).toHaveTextContent("Never: costs not read yet");
+    expect(note).toHaveTextContent(
+      "Fabrikam: Cost data is currently unavailable. The connection does not have permission to read it.",
+    );
+    expect(note).toHaveTextContent(
+      "Lab: Cost data is currently unavailable. Azure limited the request.",
+    );
+    expect(note).toHaveTextContent("Never: Cost data has not been read yet.");
     expect(note).not.toHaveTextContent("Northwind");
+    expect(note).not.toHaveTextContent("HTTP 429");
+    const details = openDetails();
+    expect(details).toHaveTextContent("Costs could not be read for 1 of 2 subscriptions");
+    expect(details).toHaveTextContent(THROTTLED.message!);
   });
 
   it("names a stale complete read and a failed latest attempt after a complete read", () => {
@@ -66,9 +80,9 @@ describe("CostCoverageNotice (F-503, F-504, F-01)", () => {
     );
     render(<CostCoverageNotice clientId={null} />);
     const note = screen.getByTestId("cost-coverage-notice");
-    expect(note).toHaveTextContent("Old: last complete cost read is stale");
+    expect(note).toHaveTextContent(/Old: Cost data is stale: last complete read .*5 days ago/);
     expect(note).toHaveTextContent(
-      "Retry: latest cost read throttled by Azure (request limit); amounts are as of the last complete read",
+      /Retry: Cost data is shown as of the last complete read, .*07:00\. The latest attempt did not complete\. Azure limited the request\./,
     );
   });
 });
@@ -79,7 +93,7 @@ describe("CostEmpty and CostIncompleteNote (F-01)", () => {
   it("an empty complete read is 'None returned'; every other empty state names its reason", () => {
     const cases: [Connection[], string][] = [
       [[conn("a", "A", COMPLETE)], "None returned"],
-      [[conn("a", "A", THROTTLED)], "Cost read throttled by Azure"],
+      [[conn("a", "A", THROTTLED)], "Cost read limited by Azure"],
       [[conn("a", "A", { status: "error", message: "boom" })], "Cost read failed"],
       [[conn("a", "A", { status: "partial" })], "Cost read incomplete"],
       [[conn("a", "A", { status: "missing_permission" })], "Costs unavailable"],

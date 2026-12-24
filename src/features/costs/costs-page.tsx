@@ -48,16 +48,19 @@ import {
 import { CATEGORY_LABELS } from "@/lib/domain/resource-types";
 import type { CostGroupBy, CostRow, ResourceCategory, ForecastPoint } from "@/lib/domain/types";
 import { useCostCoverage, useCostOverview } from "@/features/shared/insights";
+import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
 import { ConnectionsPending } from "@/features/shared/connections-lookup";
 import {
   ForecastChart,
   ForecastTileValue,
+  forecastDetails,
   forecastTileHint,
   useForecast,
 } from "@/features/shared/forecast";
-import { CostEmpty, useCostRead } from "@/features/shared/cost-read";
-import { costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
+import { CostEmpty, CostUnavailable, useCostRead } from "@/features/shared/cost-read";
+import { CountNotLoaded } from "@/features/shared/read-coverage";
+import { asSentence, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
 
 const GROUPS: { value: CostGroupBy; label: string; clientOnly?: boolean }[] = [
   { value: "service", label: "Service" },
@@ -291,12 +294,20 @@ export function CostsPage() {
         )}
       </FilterBar>
       <CostCoverageNotice clientId={clientId} subscriptionId={filters.subscriptionId} />
+      <CapabilityReadState
+        capability="costs"
+        provider="Azure cost data"
+        clientId={clientId}
+        onlyWhenComplete
+      />
 
       <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile
           label={RANGE_PRESET_LABELS[preset]}
           value={
-            daily.isLoading ? (
+            daily.error ? (
+              <CountNotLoaded />
+            ) : daily.isLoading ? (
               <Skeleton className="h-7 w-28" />
             ) : !costRead ? (
               <ConnectionsPending clientId={clientId}>
@@ -328,6 +339,8 @@ export function CostsPage() {
           value={
             primary ? (
               formatCurrency(primary.monthToDate, primary.currency, { compact: true })
+            ) : overview.error ? (
+              <CountNotLoaded />
             ) : costRead ? (
               <CostEmpty read={costRead} compact />
             ) : (
@@ -345,6 +358,8 @@ export function CostsPage() {
           value={
             primary?.mom ? (
               formatCurrency(primary.mom.previousFullMonth, primary.currency, { compact: true })
+            ) : overview.error ? (
+              <CountNotLoaded />
             ) : costRead && !primary ? (
               // F-01: no amount without a complete read is never a dash that reads as zero.
               <CostEmpty read={costRead} compact />
@@ -368,6 +383,7 @@ export function CostsPage() {
             )
           }
           hint={forecastTileHint(forecast)}
+          details={forecastDetails(forecast)}
         />
       </div>
 
@@ -388,12 +404,11 @@ export function CostsPage() {
             ) : daily.isLoading ? (
               <Skeleton className="h-[280px]" />
             ) : !cur ? (
-              <DataUnavailable
-                title={
-                  costRead ? costEmptyLabel(costRead) : "No cost data for this period and scope"
-                }
-                reason={costRead ? costEmptyText(costRead) : undefined}
-              />
+              costRead ? (
+                <CostUnavailable read={costRead} />
+              ) : (
+                <DataUnavailable title="No cost data for this period and scope" />
+              )
             ) : (
               <TimeSeriesChart
                 kind={series.length > 45 ? "area" : "bar"}
@@ -490,7 +505,9 @@ export function CostsPage() {
             isLoading={breakdown.isLoading}
             getRowId={(r) => `${r.key}|${r.currency}`}
             rowHref={rowHref}
-            empty={costRead ? `${costEmptyText(costRead)}.` : "No costs for this period and scope."}
+            empty={
+              costRead ? asSentence(costEmptyText(costRead)) : "No costs for this period and scope."
+            }
             pageSize={20}
           />
         )}

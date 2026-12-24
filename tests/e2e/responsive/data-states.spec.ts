@@ -61,16 +61,11 @@ const STATES: Record<string, (route: Route) => Promise<void> | void> = {
   loading: () => new Promise<void>(() => undefined),
 };
 
-/**
- * Known defect outside the layout work of C7.1 (UI/UX backlog, C71-B1): a failed read shows the
- * message of the database. This test starts to fail, and must then be turned around, as soon as
- * the pages explain the failure in their own words.
- */
+/** C71-B1, fixed in C7.3: a failed read is explained in CloudLedger's own words. */
 test("a failed read is explained without the message of the database", async ({
   browser,
   baseURL,
 }) => {
-  test.fail();
   const context = await browser.newContext({
     baseURL,
     storageState: await storageFor(browser, baseURL!, "dense"),

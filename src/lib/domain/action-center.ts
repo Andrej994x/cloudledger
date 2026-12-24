@@ -1,5 +1,14 @@
 import type { BudgetStatus } from "./budgets";
-import { connectionFreshness, formatAge, listCapabilities } from "./freshness";
+import { readableSummary } from "./connection-state";
+import { formatDate } from "./format";
+import {
+  CAPABILITY_SHORT,
+  connectionFreshness,
+  formatAge,
+  listCapabilities,
+  listCapabilitiesShort,
+} from "./freshness";
+import { alertMicrosoftState, teamStatusLabel, type MicrosoftState } from "./record-state";
 import type {
   Budget,
   Connection,
@@ -37,6 +46,12 @@ export interface ActionItem {
   title: string;
   /** What the source reports, attributed; never a CloudLedger conclusion. */
   why: string;
+  /** What Microsoft reports now, for records that have a state in Azure (O-2); else null. */
+  microsoft: MicrosoftState | null;
+  /** Your team's status of the record, never derived from Microsoft's; null without a workflow. */
+  team: string | null;
+  /** The stored technical text behind `why`, when it was reworded; else null. */
+  detail: string | null;
   clientId: string | null;
   resourceId: string | null;
   href: string;
@@ -67,6 +82,9 @@ export function alertSeverity(s: string | null): ActionItem["severity"] {
       return null;
   }
 }
+
+/** Items without a Microsoft record of their own and without a team workflow. */
+const NO_STATE = { microsoft: null, team: null, detail: null } as const;
 
 const ACTIVE = ["open", "acknowledged", "in_progress"];
 
@@ -99,6 +117,13 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
       severity: sev(f.severity),
       title: f.title,
       why: f.description ?? "Microsoft Defender for Cloud reports this assessment as unhealthy.",
+      microsoft: {
+        state: "active",
+        label: "Reported by Defender for Cloud",
+        readAt: f.lastObservedAt || null,
+      },
+      team: teamStatusLabel(f.status),
+      detail: null,
       clientId: f.clientId,
       resourceId: f.resourceId,
       href: `/security?finding=${f.id}`,
@@ -115,6 +140,13 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
       severity: r.impact,
       title: r.title,
       why: "Azure Advisor recommendation.",
+      microsoft: {
+        state: "active",
+        label: "Current in Azure Advisor",
+        readAt: r.lastEvaluatedAt || null,
+      },
+      team: teamStatusLabel(r.status),
+      detail: null,
       clientId: r.clientId,
       resourceId: r.resourceId,
       href: `/recommendations?recommendation=${r.id}`,
@@ -127,6 +159,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
   // customer's item, and an alert no longer returned is not listed (kept on the Monitoring page).
   for (const a of input.alerts ?? []) {
     if (a.notReturnedSince || !ACTIVE.includes(a.status)) continue;
+    const microsoft = alertMicrosoftState(a);
     items.push({
       id: `alert:${a.id}`,
       kind: "alert",
@@ -135,9 +168,18 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
       title: `${a.severity ? `${a.severity}: ` : ""}${a.name ?? "Azure Monitor alert"}${
         !a.resourceId && a.targetResourceName ? ` (target ${a.targetResourceName})` : ""
       }`,
-      why: `Azure Monitor: monitor condition ${a.monitorCondition ?? "not reported"}, alert state ${
+      why: `${
+        microsoft.state === "active"
+          ? "Azure Monitor reports the alert condition as still met"
+          : microsoft.state === "resolved"
+            ? "Azure Monitor reports the alert condition as resolved; the item stays until your team closes it"
+            : "Azure Monitor did not report whether the alert condition is still met"
+      } (monitor condition ${a.monitorCondition ?? "not reported"}, alert state ${
         a.alertState ?? "not reported"
-      }.`,
+      }).`,
+      microsoft,
+      team: teamStatusLabel(a.status),
+      detail: null,
       clientId: a.clientId,
       resourceId: a.resourceId,
       href: `/monitoring?tab=alerts&alert=${a.id}`,
@@ -158,6 +200,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
           ? `Budget "${budget.name}" exceeded (${pct}%)`
           : `Budget "${budget.name}" at ${pct}%`,
       why: `Recorded spending is ${pct}% of your ${budget.period} budget.`,
+      ...NO_STATE,
       clientId: budget.clientId,
       resourceId: null,
       href: `/costs?tab=budgets&budget=${budget.id}`,
@@ -173,6 +216,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
       c.status === "disabled" ? null : connectionFreshness(c, input.now, input.staleAfterHours);
     if (fresh?.state === "stale") {
       const oldest = fresh.stale[0]!;
+      const stale = fresh.stale.map((f) => f.capability);
       const becameStale = new Date(
         Date.parse(oldest.lastCompleteAt!) + input.staleAfterHours * 3_600_000,
       ).toISOString();
@@ -181,7 +225,18 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         kind: "connection",
         severity: null,
         title: `Data from ${c.displayName} is stale`,
-        why: `The last complete ${listCapabilities(fresh.stale.map((f) => f.capability))} data is older than the ${input.staleAfterHours}-hour threshold (oldest: ${formatAge(oldest.ageHours!)}). Stored data is still shown as of its last complete read.`,
+        why: `${
+          stale.length <= 4
+            ? `The last complete ${listCapabilities(stale)} data is older`
+            : `${stale.length} data sources (${listCapabilitiesShort(stale)}) were last read completely longer ago`
+        } than the ${input.staleAfterHours}-hour threshold (oldest: ${formatAge(oldest.ageHours!)}). Stored data is still shown as of its last complete read.`,
+        ...NO_STATE,
+        detail: fresh.stale
+          .map(
+            (f) =>
+              `${CAPABILITY_SHORT[f.capability]}: last complete read ${formatDate(f.lastCompleteAt, { time: true })} UTC`,
+          )
+          .join("\n"),
         clientId: c.clientId,
         resourceId: null,
         href: `/connections?connection=${c.id}`,
@@ -196,8 +251,10 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         severity: null,
         title: `${job.status === "failed" ? "Synchronization failed" : "Partial synchronization"} for ${c.displayName}`,
         why:
-          job.errorSummary ??
+          (job.errorSummary && readableSummary(job.errorSummary)) ??
           "One or more capabilities could not be synchronized; their data is shown as of the last complete read.",
+        ...NO_STATE,
+        detail: job.errorSummary ?? null,
         clientId: c.clientId,
         resourceId: null,
         href: `/connections?connection=${c.id}`,
@@ -216,6 +273,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
               ? `Credentials for ${c.displayName} have expired`
               : `Credentials for ${c.displayName} expire in ${Math.ceil(days)} days`,
           why: "When the client secret expires, synchronization stops and data becomes stale.",
+          ...NO_STATE,
           clientId: c.clientId,
           resourceId: null,
           href: `/connections?connection=${c.id}`,
@@ -233,6 +291,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
       severity: null,
       title: h.resourceId ? `${resName(h.resourceId)}: ${h.title}` : h.title,
       why: h.summary ?? "Azure reports a health issue affecting this scope.",
+      ...NO_STATE,
       clientId: h.clientId,
       resourceId: h.resourceId,
       href: h.resourceId ? `/inventory/${h.resourceId}?tab=monitoring` : "/monitoring",

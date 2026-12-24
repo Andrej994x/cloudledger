@@ -1,19 +1,11 @@
 "use client";
 
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, Clock } from "lucide-react";
 import Link from "next/link";
 import { useHref } from "@/lib/data/workspace-context";
-import { costReadNote, type CostReadState } from "@/lib/domain/cost-read";
-import { useCostRead } from "./cost-read";
-
-const STATE_TEXT: Record<CostReadState, string | null> = {
-  never_collected: "not read yet",
-  failed: "could not be read",
-  throttled: "throttled by Azure (request limit)",
-  partial: "incomplete",
-  unavailable: "unavailable (missing permission or not available for this subscription)",
-  complete: null,
-};
+import { costReadNote } from "@/lib/domain/cost-read";
+import { sourceReadText } from "@/lib/domain/read-status";
+import { CostReadDetails, useCostRead } from "./cost-read";
 
 /**
  * Discloses the cost read state of the scope (F-503, F-504, F-01 CBD-31): connections whose cost
@@ -34,36 +26,34 @@ export function CostCoverageNotice({
   const affected = read.connections.filter(
     (c) => c.state !== "complete" || c.stale || c.latestAttempt,
   );
+  // Amounts of a complete but older read are the whole scope's, only not current.
+  const complete = read.connections.every((c) => c.state === "complete");
+  const covered = complete && read.uncoveredSubscriptions === 0;
+  const scope = read.total === 1 ? "this connection" : "the connections in scope";
   return (
     <div
       role="status"
       data-testid="cost-coverage-notice"
       className="mb-4 flex items-start gap-2.5 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm"
     >
-      <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+      {covered ? (
+        <Clock aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+      ) : (
+        <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+      )}
       <div className="min-w-0 space-y-1">
         <p className="font-medium">
-          Cost data is incomplete: amounts and budgets below do not fully cover{" "}
-          {read.total === 1 ? "this connection" : "the connections in scope"}.
+          {covered
+            ? "Cost data is not current: amounts and budgets below are as of the last complete read."
+            : `Cost data is incomplete: amounts and budgets below do not fully cover ${scope}.`}
         </p>
         <ul className="space-y-0.5 text-muted-foreground">
           {affected.map((a) => (
-            <li key={a.connectionId}>
+            <li key={a.connectionId} className="wrap-anywhere">
               <Link href={href("/connections")} className="font-medium hover:underline">
                 {a.name}
               </Link>
-              :{" "}
-              {a.state !== "complete"
-                ? `costs ${a.state === "unavailable" && a.message ? "unavailable" : STATE_TEXT[a.state]}`
-                : [
-                    a.stale ? "last complete cost read is stale" : null,
-                    a.latestAttempt
-                      ? `latest cost read ${a.latestAttempt === "unavailable" && a.message ? "unavailable" : STATE_TEXT[a.latestAttempt]}; amounts are as of the last complete read`
-                      : null,
-                  ]
-                    .filter(Boolean)
-                    .join("; ")}
-              {a.message ? ` — ${a.message}` : ""}
+              : {sourceReadText(a.read)}
             </li>
           ))}
           {read.uncoveredSubscriptions > 0 && (
@@ -73,6 +63,7 @@ export function CostCoverageNotice({
             </li>
           )}
         </ul>
+        <CostReadDetails read={read} />
       </div>
     </div>
   );

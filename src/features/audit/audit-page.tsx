@@ -7,7 +7,6 @@ import { DataTable } from "@/components/shared/data-table";
 import { ExportCsvButton, FilterBar } from "@/components/shared/filters";
 import { PageHeader } from "@/components/shared/page-header";
 import { EmptyState, ErrorState } from "@/components/shared/states";
-import { Badge } from "@/components/ui/badge";
 import {
   Select,
   SelectContent,
@@ -20,40 +19,12 @@ import { useScope } from "@/lib/data/scope-context";
 import { useCan, useRepository } from "@/lib/data/workspace-context";
 import { formatDate } from "@/lib/domain/format";
 import { REPORT_REQUEST_LABELS } from "@/features/reports/report-types";
+import { DetailLine, DetailsPopover } from "@/features/shared/read-details";
+import { AUDIT_ACTIONS, auditActionLabel } from "@/lib/domain/audit-labels";
 import type { AuditEntry } from "@/lib/domain/types";
 
 const PAGE_SIZE = 50;
 const ALL = "__all__";
-
-/** Entities audited by `private.audit_row_change` plus explicit application events. */
-const ENTITIES = [
-  "organization",
-  "client",
-  "member",
-  "invitation",
-  "connection",
-  "budget",
-  "governance_policy",
-  "project",
-  "classification_rule",
-] as const;
-export const AUDIT_ACTIONS = [
-  ...ENTITIES.flatMap((e) => [`${e}.created`, `${e}.updated`, `${e}.deleted`]),
-  "connection.validated",
-  "connection.credentials_replaced",
-  "connection.credentials_revoked",
-  "connection.subscriptions_selected",
-  "sync.requested",
-  "classification.applied",
-  "finding.status_changed",
-  "recommendation.status_changed",
-  "monitor_alert.status_changed",
-  "report.generated",
-  "report.exported",
-  "settings.updated",
-  "demo.seeded",
-  "demo.reset",
-].sort();
 
 /** Metadata is shown as compact key/value text; it never contains secrets (see SECURITY.md). */
 function describeMetadata(m: Record<string, unknown>, action?: string): string {
@@ -76,6 +47,52 @@ function describeMetadata(m: Record<string, unknown>, action?: string): string {
     .slice(0, 4)
     .map(([k, v]) => `${k}: ${String(v)}`)
     .join(" · ");
+}
+
+/** Fields whose values are CloudLedger's own codes, never a name someone typed. */
+const CODE_FIELDS = new Set(["type", "kind", "format", "role", "from", "to", "result", "status"]);
+
+/** The recorded values in words: `to: in_progress` reads "to: in progress". */
+function readableMetadata(a: AuditEntry): string {
+  const words = (x: string) => x.replaceAll("_", " ");
+  const readable = Object.fromEntries(
+    Object.entries(a.metadata).map(([k, v]) => [
+      words(k),
+      typeof v === "string" && CODE_FIELDS.has(k)
+        ? words(v)
+        : k === "changes" && v && typeof v === "object" && !Array.isArray(v)
+          ? Object.fromEntries(Object.keys(v).map((field) => [words(field), true]))
+          : v,
+    ]),
+  );
+  return describeMetadata(readable, a.action);
+}
+
+/** The entry as stored: the action's own name, its target and all recorded values. */
+function AuditDetails({ entry: a }: { entry: AuditEntry }) {
+  const values = Object.entries(a.metadata).filter(([, v]) => v !== null && v !== undefined);
+  return (
+    <DetailsPopover title={auditActionLabel(a.action)}>
+      <dl className="grid gap-1.5 text-xs">
+        <DetailLine label="Action">
+          <code>{a.action}</code>
+        </DetailLine>
+        <DetailLine label="Target">
+          <code>
+            {a.targetType}
+            {a.targetId ? ` ${a.targetId}` : ""}
+          </code>
+        </DetailLine>
+        {values.map(([k, v]) => (
+          <DetailLine key={k} label={k}>
+            <code className="whitespace-pre-wrap">
+              {typeof v === "object" ? JSON.stringify(v, null, 2) : String(v)}
+            </code>
+          </DetailLine>
+        ))}
+      </dl>
+    </DetailsPopover>
+  );
 }
 
 /** Shown first on a phone. */
@@ -116,9 +133,7 @@ export function AuditPage() {
         header: "Action",
         enableSorting: false,
         cell: ({ getValue }) => (
-          <Badge variant="outline" className="font-mono text-[11px]">
-            {String(getValue())}
-          </Badge>
+          <span className="font-medium">{auditActionLabel(String(getValue()))}</span>
         ),
       },
       {
@@ -132,9 +147,10 @@ export function AuditPage() {
         header: "Details",
         enableSorting: false,
         cell: ({ row }) => (
-          <span className="block max-w-md min-w-48 text-xs wrap-anywhere text-muted-foreground">
-            {describeMetadata(row.original.metadata, row.original.action)}
-          </span>
+          <div className="max-w-md min-w-48 text-xs wrap-anywhere text-muted-foreground">
+            <p>{readableMetadata(row.original)}</p>
+            <AuditDetails entry={row.original} />
+          </div>
         ),
       },
     ],
@@ -177,7 +193,7 @@ export function AuditPage() {
             <SelectItem value={ALL}>All actions</SelectItem>
             {AUDIT_ACTIONS.map((a) => (
               <SelectItem key={a} value={a}>
-                {a}
+                {auditActionLabel(a)}
               </SelectItem>
             ))}
           </SelectContent>
@@ -198,6 +214,7 @@ export function AuditPage() {
               { header: "When", value: (a) => a.createdAt },
               { header: "Actor", value: (a) => a.actorLabel },
               { header: "Action", value: (a) => a.action },
+              { header: "Action name", value: (a) => auditActionLabel(a.action) },
               { header: "Target type", value: (a) => a.targetType },
               { header: "Target id", value: (a) => a.targetId ?? "" },
               {

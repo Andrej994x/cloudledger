@@ -10,6 +10,7 @@ export function StatTile({
   icon,
   href,
   tone,
+  details,
   className,
 }: {
   label: string;
@@ -18,6 +19,8 @@ export function StatTile({
   icon?: ReactNode;
   href?: string;
   tone?: "default" | "danger" | "warning" | "success";
+  /** "View details" of the hint. It stands outside the link, which may not hold a button. */
+  details?: ReactNode;
   className?: string;
 }) {
   const body = (
@@ -25,6 +28,7 @@ export function StatTile({
       className={cn(
         "flex h-full flex-col gap-1 p-4 transition-colors",
         href && "hover:border-primary/40 hover:bg-muted/40",
+        details && "pb-11",
         className,
       )}
     >
@@ -50,14 +54,24 @@ export function StatTile({
       {hint && <div className="text-xs text-muted-foreground">{hint}</div>}
     </Card>
   );
-  return href ? (
+  const tile = href ? (
     <Link
       href={href}
-      className="block rounded-lg focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      className={cn(
+        "block rounded-lg focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+        details && "h-full",
+      )}
     >
       {body}
     </Link>
   ) : (
     body
+  );
+  if (!details) return tile;
+  return (
+    <div className="relative">
+      {tile}
+      <div className="absolute bottom-3 left-4">{details}</div>
+    </div>
   );
 }

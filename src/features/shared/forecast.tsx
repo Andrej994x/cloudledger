@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { TimeSeriesChart } from "@/components/shared/charts";
 import { CurrencyAmounts } from "@/components/shared/money";
 import { DataUnavailable, LoadingBlock } from "@/components/shared/states";
@@ -10,8 +10,10 @@ import { useNow } from "@/lib/data/use-now";
 import { toISODate } from "@/lib/domain/dates";
 import { forecastDaily, monthEnd, summarizeForecast } from "@/lib/domain/forecast";
 import { formatCurrency, formatDate } from "@/lib/domain/format";
-import { readStateText } from "./capability-read-state";
+import { sourceReadsText } from "@/lib/domain/read-status";
 import { CONNECTIONS_FAILED, useConnectionsLookup } from "./connections-lookup";
+import { readDetails } from "./read-details";
+import { useSourceReads } from "./source-reads";
 
 /** Attribution shown wherever a forecast appears. */
 export const FORECAST_SOURCE =
@@ -38,6 +40,7 @@ export function useForecast(
   const query = useRepoQuery(["forecast", clientId], (r) => r.listCostForecast(clientId));
   const { data: subscriptions = [] } = useSubscriptions(clientId);
   const connections = useConnectionsLookup(clientId);
+  const reads = useSourceReads(connections.connections, "cost_forecast");
   const subs = useMemo(() => (subscriptionId ? new Set([subscriptionId]) : null), [subscriptionId]);
   const range = { from: today, to: monthEnd(today) };
   const summary = query.data ? summarizeForecast(query.data, range, subs) : null;
@@ -51,6 +54,8 @@ export function useForecast(
     range,
     selected,
     connections,
+    /** The forecast read of each connection: state, times and the unchanged message. */
+    reads,
     byProjectOrEnvironment: opts.narrowed ?? !!(scope.projectId || scope.environmentId),
     // Why a forecast is missing is known only once the connections were read (D-1).
     isLoading: !query.error && (query.isLoading || connections.state === "loading"),
@@ -66,12 +71,18 @@ function forecastMissingText(f: ReturnType<typeof useForecast>): string {
   if (f.error)
     return "The stored forecast could not be loaded. Reload the page to try again; this does not mean that Microsoft returned none.";
   if (f.connections.state === "failed") return CONNECTIONS_FAILED;
-  const states = f.connections.connections
-    .filter((c) => c.status !== "disabled")
-    .map((c) => readStateText(c, "cost_forecast", "forecast"));
-  return states.length
-    ? `No forecast for the rest of this month: ${states.join(" ")}`
-    : "No cloud connection in this scope.";
+  if (!f.reads.length) return "No cloud connection in this scope.";
+  return (
+    sourceReadsText(f.reads) ??
+    "Microsoft returned no forecast for the rest of this month in the latest complete read."
+  );
+}
+
+/** "View details" of the forecast reads, when they explain the value (UX-FORECAST-TEXT). */
+export function forecastDetails(f: ReturnType<typeof useForecast>): ReactNode | undefined {
+  if (f.byProjectOrEnvironment || f.isLoading || f.error || f.connections.state === "failed")
+    return undefined;
+  return readDetails(f.reads, "Cost forecast");
 }
 
 /** Value and hint for a stat tile: Microsoft's forecast for the remaining days of this month. */
@@ -89,7 +100,9 @@ export function forecastTileHint(f: ReturnType<typeof useForecast>): string {
     f.selected > 0 && s.subscriptions < f.selected
       ? ` Forecast returned for ${s.subscriptions} of ${f.selected} subscriptions.`
       : "";
-  return `Microsoft forecast ${formatDate(s.firstDay)}–${formatDate(s.lastDay)}, read ${formatDate(s.retrievedAt, { time: true })}. Separate from actual cost.${coverage}`;
+  // Why some of it is missing or old, as the reads say; nothing when all are current.
+  const reads = sourceReadsText(f.reads);
+  return `Microsoft forecast ${formatDate(s.firstDay)}–${formatDate(s.lastDay)}, read ${formatDate(s.retrievedAt, { time: true })}. Separate from actual cost.${coverage}${reads ? ` ${reads}` : ""}`;
 }
 
 /** Microsoft's daily forecast chart for one currency, shown apart from the actual cost chart. */
@@ -102,7 +115,13 @@ export function ForecastChart({
 }) {
   if (f.isLoading) return <LoadingBlock rows={3} />;
   if (f.byProjectOrEnvironment || !currency || !f.summary || !(currency in f.summary.totals))
-    return <DataUnavailable title="Forecast not available" reason={forecastMissingText(f)} />;
+    return (
+      <DataUnavailable
+        title="Forecast not available"
+        reason={forecastMissingText(f)}
+        details={forecastDetails(f)}
+      />
+    );
   const data = forecastDaily(f.points, currency, f.subs).filter(
     (p) => p.date >= f.range.from && p.date <= f.range.to,
   );

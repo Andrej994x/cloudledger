@@ -47,6 +47,8 @@ import type { ClassificationRule, CostRow, Project } from "@/lib/domain/types";
 import { costEmptyLabel } from "@/lib/domain/cost-read";
 import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
 import { useCostRead } from "@/features/shared/cost-read";
+import { useConnectionsLookup } from "@/features/shared/connections-lookup";
+import { useSourceTile } from "@/features/shared/source-tile";
 import { ProjectDialog } from "./project-dialog";
 import { MATCH_TYPE_LABELS, RuleDialog } from "./rule-dialog";
 
@@ -154,6 +156,13 @@ export function ProjectsPage() {
     ]);
     return { total: all.total, noProject: noProject.total, noEnv: noEnv.total };
   });
+  const tile = useSourceTile({
+    capability: "inventory",
+    source: "Inventory",
+    connections: useConnectionsLookup(clientId),
+    isLoading: coverage.isLoading,
+    error: coverage.error,
+  });
   const [editingProject, setEditingProject] = useState<Project | "new" | null>(null);
 
   const projectColumns = useMemo<ColumnDef<Project>[]>(
@@ -228,18 +237,18 @@ export function ProjectsPage() {
       <div className="mb-6 grid gap-4 sm:grid-cols-3">
         <StatTile
           label="Resources"
-          value={coverage.data ? formatNumber(coverage.data.total) : "…"}
+          {...tile(coverage.data?.total ?? 0, undefined)}
           href={href("/inventory")}
         />
         <StatTile
           label="Without a project"
-          value={coverage.data ? formatNumber(coverage.data.noProject) : "…"}
+          {...tile(coverage.data?.noProject ?? 0, undefined, { brief: true })}
           tone={coverage.data?.noProject ? "warning" : "default"}
           href={href(`/inventory?project=${UNASSIGNED}`)}
         />
         <StatTile
           label="Without an environment"
-          value={coverage.data ? formatNumber(coverage.data.noEnv) : "…"}
+          {...tile(coverage.data?.noEnv ?? 0, undefined, { brief: true })}
           tone={coverage.data?.noEnv ? "warning" : "default"}
           href={href(`/inventory?environment=${UNASSIGNED}`)}
         />

@@ -22,6 +22,7 @@ import {
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useSubscriptions } from "@/lib/data/hooks";
 import { formatDate } from "@/lib/domain/format";
+import { DetailLine, DetailsPopover } from "@/features/shared/read-details";
 import type { ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
 
 const str = (v: unknown) => (typeof v === "string" ? v : null);
@@ -48,6 +49,64 @@ function StateCounts({ counts }: { counts: unknown }) {
   );
 }
 
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The definition's name as Microsoft returned it, when that is a name and not only an id. */
+function policyTitle(r: ProviderRecord): string | null {
+  const title = r.title ?? str(r.data.definitionName);
+  return title && !GUID.test(title) ? title : null;
+}
+
+/**
+ * LIM-POLICY-ID: policy state records carry the definition's id, not its display name. What is
+ * shown is Microsoft's own value and says what it is; no name is made up from it.
+ */
+function PolicyName({ r }: { r: ProviderRecord }) {
+  const title = policyTitle(r);
+  if (title) return <p className="font-medium wrap-anywhere">{title}</p>;
+  const reference = str(r.data.definitionReferenceId);
+  const id = r.title ?? str(r.data.definitionName);
+  return (
+    <p className="wrap-anywhere">
+      <span className="text-muted-foreground">
+        {reference ? "Microsoft reference: " : id ? "Policy definition id: " : ""}
+      </span>
+      <span className={reference || id ? "font-mono" : "text-muted-foreground"}>
+        {reference ?? id ?? "Not reported"}
+      </span>
+    </p>
+  );
+}
+
+function PolicyDetails({ r, assignment }: { r: ProviderRecord; assignment: string }) {
+  return (
+    <DetailsPopover title={policyTitle(r) ?? str(r.data.definitionReferenceId) ?? "Policy record"}>
+      <dl className="grid gap-1.5 text-xs">
+        {policyTitle(r) && <DetailLine label="Policy">{policyTitle(r)}</DetailLine>}
+        <DetailLine label="Reference">
+          <MsValue value={r.data.definitionReferenceId} mono />
+        </DetailLine>
+        <DetailLine label="Definition id">
+          <MsValue value={r.data.definitionId ?? r.data.definitionName} mono />
+        </DetailLine>
+        <DetailLine label="Effect">
+          <MsValue value={r.data.definitionAction} />
+        </DetailLine>
+        <DetailLine label="Assignment">{assignment}</DetailLine>
+        <DetailLine label="Assignment id">
+          <MsValue value={r.data.assignmentId} mono />
+        </DetailLine>
+      </dl>
+      {!policyTitle(r) && (
+        <p className="mt-2 border-t pt-2 text-xs text-muted-foreground">{POLICY_NAME_NOTE}</p>
+      )}
+    </DetailsPopover>
+  );
+}
+
+const POLICY_NAME_NOTE =
+  "Microsoft's policy state records contain the policy's id and reference, not its display name. CloudLedger does not read policy definitions, so the name is not available here.";
+
 /**
  * C5: Azure Policy compliance as Microsoft evaluates it: per assignment the counts of policy
  * state records by compliance state (no percentage), and the NonCompliant, Error and Conflicting
@@ -64,13 +123,25 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
   );
   const assignments = records.rows.filter((r) => r.source === "policy_assignment");
   const states = records.rows.filter((r) => r.source === "policy_state");
+  // Microsoft's display name of an assignment is stored with the assignment itself; both carry
+  // Microsoft's id of it, so the match is exact.
+  const assignmentTitles = new Map(
+    assignments.filter((r) => r.title).map((r) => [r.externalId.toLowerCase(), r.title!]),
+  );
+  const assignmentName = (r: ProviderRecord) =>
+    assignmentTitles.get((str(r.data.assignmentId) ?? "").toLowerCase()) ??
+    str(r.data.assignmentName) ??
+    "Not reported";
   const resources = useResourcesByKey(states.map((r) => r.resourceKey));
   const [search, setSearch] = useState("");
   const q = search.trim().toLowerCase();
   const shownStates = states.filter(
     (r) =>
       !q ||
-      [r.title, r.resourceKey, str(r.data.assignmentName)].join(" ").toLowerCase().includes(q),
+      [r.title, r.resourceKey, str(r.data.definitionReferenceId), assignmentName(r)]
+        .join(" ")
+        .toLowerCase()
+        .includes(q),
   );
 
   const assignmentColumns: ColumnDef<ProviderRecord>[] = [
@@ -138,9 +209,10 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
       id: "policy",
       header: "Policy (Microsoft)",
       cell: ({ row: { original: r } }) => (
-        <div className="text-xs">
-          <p>{r.title ?? str(r.data.definitionName) ?? "Not reported"}</p>
-          <p className="text-muted-foreground">{str(r.data.assignmentName)}</p>
+        <div className="min-w-0 space-y-0.5 text-xs">
+          <PolicyName r={r} />
+          <p className="wrap-anywhere text-muted-foreground">Assignment: {assignmentName(r)}</p>
+          <PolicyDetails r={r} assignment={assignmentName(r)} />
         </div>
       ),
     },
@@ -215,6 +287,11 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
           <h3 className="mt-6 mb-2 text-sm font-semibold">
             NonCompliant, Error and Conflicting records
           </h3>
+          {states.some((r) => !policyTitle(r)) && (
+            <p className="mb-3 text-xs text-muted-foreground" data-testid="policy-name-note">
+              {POLICY_NAME_NOTE}
+            </p>
+          )}
           <FilterBar>
             <SearchInput
               value={search}
@@ -230,6 +307,11 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
                   { header: "Compliance state", value: (r) => r.state ?? "" },
                   { header: "Resource id", value: (r) => r.resourceKey ?? "" },
                   { header: "Policy definition", value: (r) => r.title ?? "" },
+                  {
+                    header: "Microsoft reference",
+                    value: (r) => str(r.data.definitionReferenceId) ?? "",
+                  },
+                  { header: "Assignment name", value: assignmentName },
                   { header: "Assignment", value: (r) => str(r.data.assignmentId) ?? "" },
                   { header: "Evaluated", value: (r) => r.providerTime ?? "" },
                   ...recordCsvBase((id) => subName.get(id) ?? id),

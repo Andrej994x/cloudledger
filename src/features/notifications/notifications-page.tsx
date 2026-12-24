@@ -13,6 +13,8 @@ import { Checkbox, Switch } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { useClientMap, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
 import { useHref, useWorkspace } from "@/lib/data/workspace-context";
+import { StoredText } from "@/features/shared/read-details";
+import { readableSummary } from "@/lib/domain/connection-state";
 import { formatDate, relativeTime } from "@/lib/domain/format";
 import {
   DEFERRED_NOTIFICATION_CATEGORIES,
@@ -161,7 +163,14 @@ function NotificationRow({
           )}
           {!n.readAt && <span className="sr-only">(unread)</span>}
         </div>
-        {n.body && <p className="mt-0.5 text-muted-foreground">{n.body}</p>}
+        {n.body && (
+          <StoredText
+            text={readableSummary(n.body)}
+            original={n.body}
+            title={n.title}
+            className="mt-0.5 text-muted-foreground"
+          />
+        )}
         <p className="mt-1 text-xs text-muted-foreground">
           {NOTIFICATION_CATEGORY_LABELS[n.category]}
           {clientName && ` · ${clientName}`} ·{" "}

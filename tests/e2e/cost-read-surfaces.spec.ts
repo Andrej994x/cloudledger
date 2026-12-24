@@ -51,13 +51,19 @@ test("a throttled cost read is named on every cost surface, never shown as no sp
   await signIn(page, owner);
 
   await page.goto("/app");
-  await expect(page.getByTestId("cost-empty").first()).toContainText(
-    "Cost read throttled by Azure",
-  );
+  await expect(page.getByTestId("cost-empty").first()).toContainText("Cost read limited by Azure");
   await expectNoFalseZero(page);
+  // C7.3: the page shows a short sentence; Azure's own message is one click away, unchanged.
+  await expect(page.locator("main")).not.toContainText("HTTP 429");
+  await page
+    .getByRole("button", { name: /View details/ })
+    .first()
+    .click();
+  await expect(page.getByRole("dialog")).toContainText(THROTTLED.message);
+  await page.keyboard.press("Escape");
   // F-07: availability counts state their Resource Health coverage.
   await expect(page.getByTestId("resources-health-hint")).toContainText(
-    "of 0 with Azure Resource Health data (1 without)",
+    "No Azure Resource Health data for these resources; their availability is unknown",
   );
   // F-06: the attention list is described by its actual order.
   await expect(page.getByText("Newest items from the Action Center")).toBeVisible();
@@ -68,9 +74,7 @@ test("a throttled cost read is named on every cost surface, never shown as no sp
   await expect(page.getByTestId("subscription-state").first()).toHaveText("Warned");
 
   await page.goto("/app/clients");
-  await expect(page.getByTestId("cost-empty").first()).toContainText(
-    "Cost read throttled by Azure",
-  );
+  await expect(page.getByTestId("cost-empty").first()).toContainText("Cost read limited by Azure");
   await expectNoFalseZero(page);
 
   await page.goto(`/app/clients/${clientId}`);
@@ -86,7 +90,7 @@ test("a throttled cost read is named on every cost surface, never shown as no sp
   for (const path of ["/app/costs", "/app/budgets", "/app/projects"]) {
     await page.goto(path);
     await expect(page.getByTestId("cost-coverage-notice"), path).toContainText(
-      "throttled by Azure (request limit)",
+      "Azure limited the request.",
     );
     await expectNoFalseZero(page);
   }
@@ -96,9 +100,9 @@ test("a throttled cost read is named on every cost surface, never shown as no sp
 
   // Reports: the preview names the read state and is not recorded.
   await page.goto("/app/reports/view?type=monthly_cost&from=2026-11-01&to=2026-11-30");
-  await expect(page.getByTestId("cost-empty")).toContainText("Cost read throttled by Azure");
+  await expect(page.getByTestId("cost-empty")).toContainText("Cost read limited by Azure");
   await page.goto("/app/reports/view?type=executive&from=2026-11-01&to=2026-11-30");
-  await expect(page.getByText("Cost read throttled by Azure").first()).toBeVisible();
+  await expect(page.getByText("Cost read limited by Azure").first()).toBeVisible();
   await expectNoFalseZero(page);
   await page.waitForTimeout(500);
   expect(await reportRows(owner.organizationId)).toEqual([]);

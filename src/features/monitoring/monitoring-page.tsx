@@ -1,7 +1,15 @@
 "use client";
 import { eventClosed, serviceWindowLabel } from "@/lib/domain/health-event";
 
-import { Activity, CheckCircle2, CircleHelp, Gauge, TriangleAlert, XCircle } from "lucide-react";
+import {
+  Activity,
+  CheckCircle2,
+  CircleHelp,
+  Clock,
+  Gauge,
+  TriangleAlert,
+  XCircle,
+} from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { HealthBadge } from "@/components/shared/badges";
@@ -32,6 +40,9 @@ import {
   summarizeHealth,
   type MetricArrivalSummary,
 } from "@/lib/domain/health";
+import { listCapabilities } from "@/lib/domain/freshness";
+import { DetailsPopover, SourceReadList } from "@/features/shared/read-details";
+import { useSourceReads } from "@/features/shared/source-reads";
 import { readCoverage } from "@/lib/domain/read-coverage";
 import { typeLabel } from "@/lib/domain/resource-types";
 import type { Connection, HealthEvent } from "@/lib/domain/types";
@@ -140,6 +151,22 @@ function HealthOverview() {
   const coverageHint = summary
     ? `of ${formatNumber(reported)} resource${reported === 1 ? "" : "s"} with Resource Health data (${formatNumber(summary.total)} in scope)`
     : undefined;
+  // Nothing reported is not "0 unavailable": there is no number to show then.
+  const availability = (n: number) =>
+    reported === 0 ? (
+      <span className="text-base text-muted-foreground" data-testid="count-unconfirmed">
+        No data
+      </span>
+    ) : (
+      formatNumber(n)
+    );
+  // "No active events" is Microsoft's answer only after a complete read of both event sources.
+  const scoped = (data.data?.connections ?? []).filter(
+    (c) => !scope.scope.subscriptionId || c.id === scope.subscriptionConnection,
+  );
+  const eventsConfirmed = (["resource_health", "service_health"] as const).every(
+    (cap) => readCoverage(scoped, cap, now, staleHours).zeroConfirmed,
+  );
   // Events of resources (or, for a subscription scope, of the subscription) in scope (G-01).
   const events = scope.ready ? scope.filter(data.data?.events ?? []) : [];
   const active = events.filter((e) => !eventClosed(e));
@@ -159,6 +186,7 @@ function HealthOverview() {
           )}
         />
       )}
+      {scoped.length > 0 && <HealthFreshness connections={scoped} />}
       {!summary ? (
         <LoadingBlock rows={8} />
       ) : (
@@ -166,28 +194,28 @@ function HealthOverview() {
           <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
             <StatTile
               label="Available"
-              value={formatNumber(summary.healthy)}
+              value={availability(summary.healthy)}
               icon={<CheckCircle2 />}
               tone="success"
               hint={coverageHint}
             />
             <StatTile
               label="Degraded"
-              value={formatNumber(summary.warning)}
+              value={availability(summary.warning)}
               icon={<TriangleAlert />}
               tone={summary.warning ? "warning" : "default"}
               hint={coverageHint}
             />
             <StatTile
               label="Unavailable"
-              value={formatNumber(summary.unhealthy)}
+              value={availability(summary.unhealthy)}
               icon={<XCircle />}
               tone={summary.unhealthy ? "danger" : "default"}
               hint={coverageHint}
             />
             <StatTile
               label="Unknown"
-              value={formatNumber(summary.unknown)}
+              value={availability(summary.unknown)}
               icon={<CircleHelp />}
               hint="As reported by Azure Resource Health"
             />
@@ -216,7 +244,12 @@ function HealthOverview() {
                 </div>
               </CardHeader>
               <CardContent>
-                {active.length === 0 ? (
+                {active.length === 0 && !eventsConfirmed ? (
+                  <p className="text-sm text-muted-foreground" data-testid="events-unconfirmed">
+                    No active event is stored, but not every health source was read completely. This
+                    does not mean that there are no incidents.
+                  </p>
+                ) : active.length === 0 ? (
                   <p className="flex items-center gap-2 text-sm text-muted-foreground">
                     <CheckCircle2 aria-hidden className="size-4 text-success" /> No active events.
                   </p>
@@ -387,6 +420,39 @@ export function SourceCoverage({ connections }: { connections: readonly Connecti
       source not collected shows no events for that connection; that is not the same as no
       incidents.
     </p>
+  );
+}
+
+/** Stale health reads, said once and visibly, with each read's times in the details (C7.3). */
+function HealthFreshness({ connections }: { connections: readonly Connection[] }) {
+  const reads = [
+    ...useSourceReads(connections, "resource_health"),
+    ...useSourceReads(connections, "service_health"),
+  ];
+  const stale = reads
+    .filter((r) => r.state === "stale")
+    .sort((a, b) => (b.ageHours ?? 0) - (a.ageHours ?? 0));
+  const oldest = stale[0];
+  return (
+    <div className="-mt-2 mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+      {oldest && (
+        <span
+          className="inline-flex items-start gap-1.5 rounded-md bg-warning-soft px-2 py-1 text-warning"
+          data-testid="health-stale"
+        >
+          <Clock aria-hidden className="mt-0.5 size-3 shrink-0" />
+          <span>
+            <span className="font-semibold">
+              Stale data: {listCapabilities([...new Set(stale.map((r) => r.capability))])}
+            </span>
+            , oldest complete read {formatDate(oldest.lastCompleteAt, { time: true })}
+          </span>
+        </span>
+      )}
+      <DetailsPopover title="Health sources" label="Last reads">
+        <SourceReadList reads={reads} />
+      </DetailsPopover>
+    </div>
   );
 }
 
