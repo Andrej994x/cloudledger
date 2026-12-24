@@ -31,7 +31,8 @@ declare global {
 export const TURNSTILE_SCRIPT = `${TURNSTILE_ORIGIN}/turnstile/v0/api.js?render=explicit`;
 
 /** Turnstile `action` values, visible in Cloudflare's analytics (max 32 chars, [a-z0-9_-]). */
-export type CaptchaAction = "login" | "signup" | "recovery" | "resend" | "reauthenticate";
+export type CaptchaAction =
+  "login" | "signup" | "recovery" | "resend" | "reauthenticate" | "contact";
 
 export const CAPTCHA_FAILED =
   "The security check did not pass. Wait for it to finish, then try again.";
@@ -88,7 +89,8 @@ export interface Captcha {
   element: ReactNode;
 }
 
-export function useCaptcha(action: CaptchaAction): Captcha {
+/** `enabled = false` loads nothing yet; the check then starts when it becomes true. */
+export function useCaptcha(action: CaptchaAction, enabled = true): Captcha {
   const siteKey = turnstileSiteKey();
   const container = useRef<HTMLDivElement | null>(null);
   const widgetId = useRef<string | null>(null);
@@ -97,7 +99,7 @@ export function useCaptcha(action: CaptchaAction): Captcha {
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (!siteKey) return;
+    if (!siteKey || !enabled) return;
     let cancelled = false;
     let tokenTimer: ReturnType<typeof setTimeout> | undefined;
     const stopWaiting = () => clearTimeout(tokenTimer);
@@ -137,7 +139,7 @@ export function useCaptcha(action: CaptchaAction): Captcha {
       if (widgetId.current && window.turnstile) window.turnstile.remove(widgetId.current);
       widgetId.current = null;
     };
-  }, [siteKey, action, attempt]);
+  }, [siteKey, action, attempt, enabled]);
 
   /** Loads and renders the check again after a failure or a timeout. */
   const retry = useCallback(() => {
@@ -151,34 +153,35 @@ export function useCaptcha(action: CaptchaAction): Captcha {
     if (widgetId.current && window.turnstile) window.turnstile.reset(widgetId.current);
   }, []);
 
-  const element = siteKey ? (
-    <div className="grid gap-1.5" data-captcha={action}>
-      <div ref={container} className="flex justify-center empty:hidden" />
-      {unavailable ? (
-        <div
-          role="alert"
-          className="grid gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger"
-        >
-          <p>{CAPTCHA_UNAVAILABLE}</p>
-          <button
-            type="button"
-            onClick={retry}
-            className="justify-self-start font-medium underline underline-offset-2"
+  const element =
+    siteKey && enabled ? (
+      <div className="grid gap-1.5" data-captcha={action}>
+        <div ref={container} className="flex justify-center empty:hidden" />
+        {unavailable ? (
+          <div
+            role="alert"
+            className="grid gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger"
           >
-            Try the security check again
-          </button>
-        </div>
-      ) : token === null ? (
-        <p
-          role="status"
-          className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground"
-        >
-          <Loader2 aria-hidden className="size-3 animate-spin" />
-          Running a quick security check…
-        </p>
-      ) : null}
-    </div>
-  ) : null;
+            <p>{CAPTCHA_UNAVAILABLE}</p>
+            <button
+              type="button"
+              onClick={retry}
+              className="justify-self-start font-medium underline underline-offset-2"
+            >
+              Try the security check again
+            </button>
+          </div>
+        ) : token === null ? (
+          <p
+            role="status"
+            className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground"
+          >
+            <Loader2 aria-hidden className="size-3 animate-spin" />
+            Running a quick security check…
+          </p>
+        ) : null}
+      </div>
+    ) : null;
 
   return {
     required: siteKey !== null,

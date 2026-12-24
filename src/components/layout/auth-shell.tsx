@@ -17,12 +17,17 @@ const FORM_POLISH = [
   "[&_button[type=submit]]:transition-[background-color,box-shadow,transform] [&_button[type=submit]]:duration-200",
   "[&_button[type=submit]:hover]:shadow-lg [&_button[type=submit]:hover]:shadow-primary/30",
   "motion-safe:[&_button[type=submit]:active]:translate-y-px",
+  // Low laptop windows; touch screens keep the larger targets.
+  "compact:pointer-fine:[&_[data-slot=input]]:h-10 compact:pointer-fine:[&_button[type=submit]]:h-10",
 ].join(" ");
 
 /**
  * Split-screen layout shared by the sign-in, sign-up and password pages: the form on the
  * left, the CloudLedger brand panel on the right (from the `lg` breakpoint; below it the
  * form takes the full width and a compact band carries the tagline).
+ *
+ * `compact:` tightens the spacing in low laptop windows, so that the sign-in form up to its
+ * button is visible at 1280×720 and 1366×768 with the browser's bars. Longer pages scroll.
  */
 export function AuthShell({
   title,
@@ -38,7 +43,7 @@ export function AuthShell({
 }) {
   return (
     <div className="grid min-h-dvh bg-background lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
-      <div className="relative isolate flex min-h-dvh flex-col overflow-hidden px-5 py-6 sm:px-10 lg:py-8">
+      <div className="relative isolate flex min-h-dvh flex-col overflow-hidden px-5 py-6 sm:px-10 lg:py-8 compact:py-4">
         {/* Soft brand gradient behind the form; purely decorative. */}
         <div
           aria-hidden
@@ -56,7 +61,7 @@ export function AuthShell({
           <ThemeToggle />
         </header>
 
-        <main className="flex flex-1 items-center justify-center py-10">
+        <main className="flex flex-1 items-center justify-center py-10 compact:py-4">
           <div className="w-full max-w-[440px] motion-safe:animate-auth-enter">
             {/* Below `lg` the brand panel is hidden; this compact band carries the tagline. */}
             <div className="relative isolate mb-8 overflow-hidden rounded-xl bg-sidebar px-5 py-4 shadow-lg shadow-black/10 lg:hidden">
@@ -78,22 +83,22 @@ export function AuthShell({
                 Read-only by design · Encrypted credentials
               </p>
             </div>
-            <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight sm:text-3xl">
+            <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight sm:text-3xl compact:text-2xl">
               {title}
             </h1>
             {description && (
-              <p className="mt-2.5 text-[15px] leading-relaxed text-pretty text-muted-foreground">
+              <p className="mt-2.5 text-[15px] leading-relaxed text-pretty text-muted-foreground compact:mt-1 compact:text-sm">
                 {description}
               </p>
             )}
-            <div className={`mt-8 ${FORM_POLISH}`}>{children}</div>
+            <div className={`mt-8 compact:mt-4 ${FORM_POLISH}`}>{children}</div>
 
             {showDemoLink && (
               <Link
                 href="/demo"
-                className="group mt-8 flex items-center gap-3.5 rounded-xl border bg-surface/80 px-4 py-3.5 shadow-xs transition-[border-color,box-shadow,background-color] duration-200 hover:border-primary/40 hover:bg-surface hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+                className="group mt-8 flex items-center gap-3.5 rounded-xl border bg-surface/80 px-4 py-3.5 shadow-xs transition-[border-color,box-shadow,background-color] duration-200 hover:border-primary/40 hover:bg-surface hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none compact:mt-4 compact:py-2"
               >
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary compact:size-9">
                   <MonitorPlay aria-hidden className="size-5" />
                 </span>
                 <span className="min-w-0 flex-1">

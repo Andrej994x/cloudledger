@@ -70,7 +70,7 @@ export function GoogleIcon() {
 }
 
 const PROVIDER_BUTTON =
-  "relative h-11 w-full gap-2.5 text-[15px] font-medium transition-[background-color,border-color,box-shadow]";
+  "relative h-11 w-full gap-2.5 compact:pointer-fine:h-10 text-[15px] font-medium transition-[background-color,border-color,box-shadow]";
 
 /**
  * "Continue with Google" through Supabase Auth (PKCE: the browser client stores the code

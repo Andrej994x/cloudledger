@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Compass, FlaskConical, Github, RotateCcw, UserPlus } from "lucide-react";
+import { ArrowLeft, Compass, FlaskConical, RotateCcw, UserPlus } from "lucide-react";
 import Link from "next/link";
 import {
   AlertDialog,
@@ -14,7 +14,6 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { SOURCE_CODE_URL } from "@/lib/env/public";
 
 export function DemoBanner({ onReset, onTour }: { onReset: () => void; onTour: () => void }) {
   return (
@@ -36,11 +35,6 @@ export function DemoBanner({ onReset, onTour }: { onReset: () => void; onTour: (
             <Link href="/">
               <ArrowLeft aria-hidden /> Back to Home
             </Link>
-          </Button>
-          <Button asChild variant="ghost" size="xs">
-            <a href={SOURCE_CODE_URL} target="_blank" rel="noreferrer">
-              <Github aria-hidden /> View Source Code
-            </a>
           </Button>
           <Button variant="ghost" size="xs" onClick={onTour}>
             <Compass aria-hidden /> Tour

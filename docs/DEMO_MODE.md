@@ -59,8 +59,8 @@ flowchart LR
 
 ### Demo UI
 
-- A persistent banner: "Demo Mode — Synthetic Data", with _Back to Home_, _View Source Code_,
-  _Tour_, _Reset Demo_ and _Create Account_.
+- A persistent banner: "Demo Mode — Synthetic Data", with _Back to Home_, _Tour_,
+  _Reset Demo_ and _Create Account_.
 - An optional guided tour opens on the first visit (remembered in `localStorage`
   `cloudledger.demo.tour.v1`).
 - Every page works at 1440, 1280, 768 and 390 px wide (E2E overflow test at 768 and 390).

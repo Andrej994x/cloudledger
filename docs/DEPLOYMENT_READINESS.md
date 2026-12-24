@@ -60,6 +60,11 @@ owner where acceptance is allowed, before the C10 release. Mandatory gates are n
   file and subject uploaded to the hosted project; security notifications enabled; a dedicated
   sender subdomain with SPF, DKIM and DMARC aligned (`p=none`, then `quarantine`/`reject`); click
   and open tracking off; seed test in Gmail, Outlook and Apple Mail.
+- ☐ Public contact form ([EMAIL.md](./EMAIL.md#contact-form)): Resend domain and key, recipient, real
+  Turnstile keys, one real message sent and answered, Privacy Policy updated. Without them the page
+  says that the form is not available.
+- ☐ Provider logos on the home page: written permission of Microsoft, AWS and Google, or remove them
+  ([PUBLIC_SITE.md](./PUBLIC_SITE.md#providers)).
 - ☐ Account settings (Phase 3): the hosted project must match `supabase/config.toml`; see
   [Account settings in production](#account-settings-in-production).
 - ☐ Hosting for the Next.js server (any Node.js 22 host or a platform such as Vercel).

@@ -11,11 +11,11 @@ const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"]
 export const metadata: Metadata = {
   metadataBase: new URL(appUrl()),
   title: {
-    default: "CloudLedger — Your entire cloud estate. One clear view.",
+    default: "CloudLedger — Your cloud. Connected. Understood.",
     template: "%s · CloudLedger",
   },
   description:
-    "Read-only, multi-client cloud intelligence for MSPs and IT teams: inventory, infrastructure maps, costs, Microsoft security and Advisor, monitoring and changes across every Azure tenant you manage.",
+    "One read-only platform for the infrastructure, costs, security and operations of every client. Works with Microsoft Azure.",
   applicationName: "CloudLedger",
 };
 

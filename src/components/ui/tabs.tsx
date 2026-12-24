@@ -24,7 +24,7 @@ export function TabsList({ className, ...props }: React.ComponentProps<typeof Ta
     <TabsPrimitive.List
       ref={ref}
       className={cn(
-        "relative flex h-9 max-w-full items-center gap-1 overflow-x-auto overflow-y-hidden text-muted-foreground shadow-[inset_0_-1px_0_var(--border)] pointer-coarse:h-11",
+        "relative flex h-9 max-w-full scrollbar-none items-center gap-1 overflow-x-auto overflow-y-hidden text-muted-foreground shadow-[inset_0_-1px_0_var(--border)] pointer-coarse:h-11",
         start && end
           ? "[mask-image:linear-gradient(to_right,transparent,black_2rem,black_calc(100%-2rem),transparent)]"
           : end

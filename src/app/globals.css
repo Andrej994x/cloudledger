@@ -5,6 +5,8 @@
 /* A phone held sideways, or a small window: too short for fixed headers and long panels. */
 @custom-variant short (@media (max-height: 30rem));
 @custom-variant tall (@media (height > 30rem));
+/* A laptop window: wide enough for two columns, but low once the browser's own bars are gone. */
+@custom-variant compact (@media (width >= 64rem) and (height < 52.5rem));
 
 /* -----------------------------------------------------------------------------
  * CloudLedger design tokens.
@@ -208,13 +210,14 @@
       transform: translateY(0);
     }
   }
+  /* `--auth-float` is how far a card rises; the scene sets it from the room it has. */
   @keyframes auth-float {
     0%,
     100% {
       transform: translateY(0);
     }
     50% {
-      transform: translateY(-8px);
+      transform: translateY(calc(var(--auth-float, 8px) * -1));
     }
   }
   @keyframes auth-flow {
@@ -240,6 +243,61 @@
     }
     50% {
       opacity: 0.9;
+    }
+  }
+}
+
+/* Motion of the public website. It also uses the `auth-*` animations above. */
+@theme {
+  --animate-site-post: site-post 10s ease-in-out infinite;
+  --animate-site-hop: site-hop 18s linear infinite;
+  --animate-site-across: site-across 4.8s ease-in-out infinite;
+  --animate-site-down: site-down 4.8s ease-in-out infinite;
+
+  /* One of five ledger entries at a time. */
+  @keyframes site-post {
+    0%,
+    24%,
+    100% {
+      opacity: 0;
+    }
+    6%,
+    16% {
+      opacity: 1;
+    }
+  }
+  /* One of 24 portal views at a time. */
+  @keyframes site-hop {
+    0%,
+    4.4%,
+    100% {
+      opacity: 0;
+    }
+    0.6%,
+    3.6% {
+      opacity: 1;
+    }
+  }
+  @keyframes site-across {
+    0% {
+      opacity: 1;
+      transform: translateX(-100%);
+    }
+    55%,
+    100% {
+      opacity: 1;
+      transform: translateX(30rem);
+    }
+  }
+  @keyframes site-down {
+    0% {
+      opacity: 1;
+      transform: translateY(-100%);
+    }
+    55%,
+    100% {
+      opacity: 1;
+      transform: translateY(24rem);
     }
   }
 }
@@ -303,6 +361,69 @@
   }
 }
 
+/* Scrollbars (C7.2): slim and without a track, in the text color of the area they belong to, so
+ * they suit light, dark and sidebar surfaces. Only the look changes: wheel, keyboard and dragging
+ * work as before. Touch devices keep their own overlay scrollbars, and forced colors
+ * (Windows contrast themes) the ones of the system. */
+@media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+  :root {
+    --scrollbar-rest: 32%;
+    --scrollbar-active: 58%;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: content-box;
+    background-color: color-mix(in srgb, currentColor var(--scrollbar-rest), transparent);
+  }
+  ::-webkit-scrollbar-thumb:hover,
+  ::-webkit-scrollbar-thumb:active {
+    background-color: color-mix(in srgb, currentColor var(--scrollbar-active), transparent);
+  }
+  /* Firefox has only the standard properties; in Chromium they would switch the rules above off. */
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in srgb, currentColor var(--scrollbar-rest), transparent)
+        transparent;
+    }
+  }
+}
+@media (prefers-contrast: more) {
+  :root {
+    --scrollbar-rest: 70%;
+    --scrollbar-active: 90%;
+  }
+}
+
+/* The page itself shows no scrollbar, on any device: only the root is meant, so tables, dialogs,
+ * menus and the sidebar keep theirs. Wheel, touch and keyboard scroll as before. Contrast themes
+ * and the "more contrast" setting of the system bring it back. */
+@media (forced-colors: none) and (not (prefers-contrast: more)) {
+  :root {
+    scrollbar-width: none;
+  }
+  :root::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Shows its scrollbar only while the pointer or the keyboard focus is inside. Its room stays
+ * reserved, so nothing moves when it appears. */
+@utility scrollbar-on-hover {
+  &:not(:hover, :focus-within) {
+    --scrollbar-rest: 0%;
+  }
+}
+
 /* iOS zooms into any field with smaller text when it is focused and does not zoom back. */
 @media (pointer: coarse) {
   input:not([type="checkbox"], [type="radio"]),
@@ -310,6 +431,12 @@
   select {
     font-size: 16px;
   }
+}
+
+/* The "Pause animations" control of the public website, shown on keyboard focus. */
+[data-motion="paused"] [data-visual],
+[data-motion="paused"] [data-visual] * {
+  animation-play-state: paused !important;
 }
 
 /* Focused and linked elements are scrolled clear of the sticky header, not behind it. */

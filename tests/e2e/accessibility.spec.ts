@@ -16,6 +16,7 @@ const AXE = path.join(process.cwd(), "node_modules", "axe-core", "axe.min.js");
 
 const PAGES = [
   "/",
+  "/security",
   "/login",
   "/signup",
   "/forgot-password",
