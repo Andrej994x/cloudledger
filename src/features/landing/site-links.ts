@@ -17,8 +17,8 @@ export const NAV: { id: string; label: string; icon: LucideIcon }[] = [
   { id: "how-it-works", label: "How it works", icon: Route },
   { id: "integrations", label: "Integrations", icon: Cable },
   { id: "security", label: "Security", icon: ShieldCheck },
-  { id: "faq", label: "FAQ", icon: CircleHelp },
   { id: "contact", label: "Contact", icon: Mail },
+  { id: "faq", label: "FAQ", icon: CircleHelp },
 ];
 
 export const FOOTER: { title: string; links: { href: string; label: string }[] }[] = [

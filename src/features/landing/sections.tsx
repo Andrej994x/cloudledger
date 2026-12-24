@@ -27,7 +27,7 @@ import { cn } from "@/lib/utils";
 import awsLogo from "../../../public/providers/aws.svg";
 import azureLogo from "../../../public/providers/azure.svg";
 import googleCloudLogo from "../../../public/providers/google-cloud.png";
-import { Container, Section, SectionHeading } from "./parts";
+import { Section, SectionHeading } from "./parts";
 import { TRUST_PATH } from "./site-links";
 
 /* --------------------------------------------------------------------- How it works */
@@ -451,73 +451,5 @@ export function AccessTable({ className }: { className?: string }) {
         </table>
       </div>
     </div>
-  );
-}
-
-/* ----------------------------------------------------------------------- Final call */
-
-export function FinalCta() {
-  return (
-    <section aria-labelledby="cta-title" className="border-t bg-surface">
-      <Container className="py-16 sm:py-20">
-        <div className="relative isolate overflow-hidden rounded-2xl bg-[#3346d3] px-6 py-14 text-white sm:px-12 sm:py-20 lg:px-16">
-          <CtaRings />
-          <h2
-            id="cta-title"
-            className="max-w-[12ch] text-[clamp(2.25rem,1.5rem+3.2vw,4rem)] leading-[1.04] font-semibold tracking-[-0.03em]"
-          >
-            See your cloud differently.
-          </h2>
-          <p className="mt-5 max-w-md text-lg leading-relaxed text-white/90">
-            Create an account and connect your first Azure tenant with read-only access.
-          </p>
-          <Button
-            asChild
-            className="mt-9 h-12 bg-white px-6 text-base text-[#23309a] hover:bg-white/90"
-          >
-            <Link href="/signup">
-              Create Account <ArrowRight aria-hidden />
-            </Link>
-          </Button>
-        </div>
-      </Container>
-    </section>
-  );
-}
-
-/** Client tenants on their orbits around one center. */
-function CtaRings() {
-  return (
-    <svg
-      aria-hidden
-      data-visual
-      viewBox="0 0 400 400"
-      className="absolute top-1/2 right-0 -z-10 hidden size-[30rem] -translate-y-1/2 lg:block"
-    >
-      {[70, 120, 170].map((r, i) => (
-        <g key={r}>
-          <circle cx="200" cy="200" r={r} fill="none" stroke="white" strokeOpacity="0.28" />
-          <g
-            className="origin-center motion-safe:animate-[spin_40s_linear_infinite]"
-            style={{
-              animationDuration: `${36 + i * 18}s`,
-              animationDirection: i % 2 ? "reverse" : "normal",
-            }}
-          >
-            <circle cx={200 + r} cy="200" r="7" fill="white" />
-            <circle cx={200 - r * 0.5} cy={200 + r * 0.866} r="4.5" fill="#b9c4ff" />
-          </g>
-        </g>
-      ))}
-      <circle cx="200" cy="200" r="30" fill="white" />
-      <path
-        d="M187.5 208.5a9 9 0 0 1 1.8-17.8 12 12 0 0 1 22.8 2.6 7.6 7.6 0 0 1-.6 15.2Z"
-        fill="none"
-        stroke="#3346d3"
-        strokeWidth="3.6"
-        strokeLinejoin="round"
-      />
-      <path d="M192 201.5h16" stroke="#3346d3" strokeWidth="3.6" strokeLinecap="round" />
-    </svg>
   );
 }

@@ -49,17 +49,11 @@ test.describe("landing page", () => {
     await expect(demo).toBeHidden();
     await page.locator("#platform").scrollIntoViewIfNeeded();
     await expect(demo).toBeVisible();
-    // The last call has its own purpose; the contact form is right above it.
-    const last = page.getByRole("region", { name: "See your cloud differently." });
-    await expect(last.getByRole("link")).toHaveText([/Create Account/]);
+    // The page ends with the contact form and the questions.
     const order = await page
       .locator("main > section h2")
-      .evaluateAll((titles) => titles.slice(-3).map((t) => t.textContent));
-    expect(order).toEqual([
-      "Questions, answered plainly",
-      "Contact us",
-      "See your cloud differently.",
-    ]);
+      .evaluateAll((titles) => titles.slice(-2).map((t) => t.textContent));
+    expect(order).toEqual(["Contact us", "Questions, answered plainly"]);
   });
 
   test("the notes of the three steps line up on a large screen", async ({ page }) => {

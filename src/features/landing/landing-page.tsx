@@ -3,7 +3,7 @@ import { Faq } from "./faq";
 import { Hero } from "./hero";
 import { Platform } from "./platform";
 import { Problem } from "./problem";
-import { FinalCta, HowItWorks, Integrations, SecurityPreview, Solutions } from "./sections";
+import { HowItWorks, Integrations, SecurityPreview, Solutions } from "./sections";
 import { SiteFrame } from "./site-frame";
 
 /**
@@ -21,9 +21,8 @@ export function LandingPage() {
       <Integrations />
       <Solutions />
       <SecurityPreview />
-      <Faq />
       <Contact />
-      <FinalCta />
+      <Faq />
     </SiteFrame>
   );
 }

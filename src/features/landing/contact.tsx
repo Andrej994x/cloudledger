@@ -4,7 +4,7 @@ import { Section } from "./parts";
 
 export function Contact() {
   return (
-    <Section id="contact" titleId="contact-title">
+    <Section id="contact" titleId="contact-title" tone="raised">
       <div className="mx-auto max-w-2xl">
         <div className="text-center">
           <h2
