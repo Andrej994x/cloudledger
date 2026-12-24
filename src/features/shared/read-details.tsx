@@ -31,7 +31,7 @@ export function DetailsPopover({
       <PopoverTrigger
         aria-label={`${label}: ${title}`}
         className={cn(
-          "inline-flex items-center gap-1 rounded-sm text-xs font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none print:hidden pointer-coarse:min-h-8",
+          "inline-flex min-h-6 items-center gap-1 rounded-sm text-xs font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none print:hidden pointer-coarse:min-h-8",
           className,
         )}
       >
@@ -46,8 +46,8 @@ export function DetailsPopover({
 }
 
 /**
- * A stored text that may be long or technical: its readable form in the row, cut to two lines,
- * and the original under "View details" when anything was reworded or cut (C7.3).
+ * A stored text that may be technical: its readable form, always in full, and the original under
+ * "View details" when anything was reworded (C7.3).
  */
 export function StoredText({
   text,
@@ -63,8 +63,8 @@ export function StoredText({
   if (!text) return null;
   return (
     <span className={cn("block", className)}>
-      <span className="line-clamp-2 wrap-anywhere">{text}</span>
-      {original && (original !== text || text.length > 110) && (
+      <span className="block wrap-anywhere">{text}</span>
+      {original && original !== text && (
         <DetailsPopover title={title}>
           <p className="font-mono text-xs leading-relaxed wrap-anywhere">{original}</p>
         </DetailsPopover>

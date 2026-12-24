@@ -22,7 +22,7 @@ import {
   connectionsLookup,
   type ConnectionsLookup,
 } from "./connections-lookup";
-import { ReadDetails } from "./read-details";
+import { DetailsPopover, ReadDetails, SourceReadList } from "./read-details";
 import { useSourceReads } from "./source-reads";
 
 const STATE_STYLE: Record<
@@ -62,6 +62,7 @@ export function CapabilityReadState({
   clientId,
   connections: given,
   onlyWhenComplete = false,
+  foldComplete = false,
 }: {
   capability: Capability;
   /** Microsoft source name, for example "Azure Advisor". */
@@ -71,6 +72,11 @@ export function CapabilityReadState({
   connections?: ConnectionsLookup;
   /** Another notice on the page explains reads that did not complete or are stale. */
   onlyWhenComplete?: boolean;
+  /**
+   * Several complete reads take one line, with the oldest of them, so that the list below stays
+   * on the first screen of a phone. A read with something to explain always keeps its own row.
+   */
+  foldComplete?: boolean;
 }) {
   const loaded = useRepoQuery(
     ["connections", "read-state", clientId],
@@ -92,7 +98,11 @@ export function CapabilityReadState({
   const sorted = [...reads].sort(
     (a, b) => Number(a.state === "complete") - Number(b.state === "complete"),
   );
-  const shown = all ? sorted : sorted.slice(0, FIRST);
+  const complete = reads.filter((r) => r.state === "complete");
+  const folded =
+    foldComplete && complete.length > 1 && complete.every((r) => r.lastCompleteAt) ? complete : [];
+  const rows = folded.length ? sorted.filter((r) => r.state !== "complete") : sorted;
+  const shown = all ? rows : rows.slice(0, FIRST);
   const open = reads.filter((r) => r.state !== "complete").length;
   return (
     <div
@@ -108,8 +118,9 @@ export function CapabilityReadState({
             staleAfterHours={organization.settings.stale_after_hours}
           />
         ))}
+        {folded.length > 0 && <CompleteReadsRow reads={folded} provider={provider} />}
       </ul>
-      {reads.length > FIRST && (
+      {rows.length > FIRST && (
         <button
           type="button"
           className="mt-2 text-xs font-medium text-primary hover:underline print:hidden"
@@ -118,10 +129,35 @@ export function CapabilityReadState({
         >
           {all
             ? "Show fewer connections"
-            : `Show all ${reads.length} connections (${open} not read completely or stale)`}
+            : folded.length
+              ? `Show all ${open} connections not read completely or stale`
+              : `Show all ${reads.length} connections (${open} not read completely or stale)`}
         </button>
       )}
     </div>
+  );
+}
+
+/** Connections whose last read was complete and is not stale, as one line. */
+function CompleteReadsRow({ reads, provider }: { reads: readonly SourceRead[]; provider: string }) {
+  const now = useNow();
+  const oldest = reads
+    .map((r) => r.lastCompleteAt!)
+    .sort((a, b) => Date.parse(a) - Date.parse(b))[0]!;
+  return (
+    <li className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+      <SourceStateBadge state="complete" />
+      <span className="min-w-0 font-medium wrap-anywhere">
+        {provider}{" "}
+        <span className="font-normal text-muted-foreground">· {reads.length} connections</span>
+      </span>
+      <span className="text-muted-foreground" title={`${formatDate(oldest, { time: true })} UTC`}>
+        Oldest complete read {relativeTime(oldest, now)}
+      </span>
+      <DetailsPopover title={`${provider}, ${reads.length} connections`}>
+        <SourceReadList reads={reads} />
+      </DetailsPopover>
+    </li>
   );
 }
 

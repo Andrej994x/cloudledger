@@ -16,8 +16,8 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 
 ## Current state (2026-12-24)
 
-- **C7.3 clear data states implemented (2026-12-24):** on `feature/c7-3-clear-data-states`, built on C7.2 and
-  waiting for the owner's review. Unavailable, stale and unread data is explained in one short sentence with
+- **C7.3 clear data states implemented (2026-12-24):** on `feature/c7-3-clear-data-states`, built on C7.2;
+  the owner approved the merge of PR #58 once CI passes. Unavailable, stale and unread data is explained in one short sentence with
   Microsoft's message under "View details"; O-2, O-3, UX-FORECAST-TEXT, C71-B1 and C71-B4 are answered,
   LIM-POLICY-ID partly; secrets inside provider configuration are recognized in more forms. Status and open
   proposals: [UI_UX_BACKLOG.md](./progress/UI_UX_BACKLOG.md#status-after-c73-2026-12-24).

@@ -11,11 +11,18 @@ const MICROSOFT = {
 } as const;
 
 /** What Microsoft reports, as of the last read. */
-export function MicrosoftStateBadge({ value }: { value: MicrosoftState }) {
+export function MicrosoftStateBadge({
+  value,
+  className,
+}: {
+  value: MicrosoftState;
+  className?: string;
+}) {
   const { variant, icon: Icon } = MICROSOFT[value.state];
   return (
     <Badge
       variant={variant}
+      className={className}
       data-testid="microsoft-state"
       title={
         value.readAt
@@ -30,10 +37,19 @@ export function MicrosoftStateBadge({ value }: { value: MicrosoftState }) {
 }
 
 /** Your team's status, kept in CloudLedger only. */
-export function TeamStateBadge({ label, open = true }: { label: string; open?: boolean }) {
+export function TeamStateBadge({
+  label,
+  open = true,
+  className,
+}: {
+  label: string;
+  open?: boolean;
+  className?: string;
+}) {
   return (
     <Badge
       variant={open ? "info" : "outline"}
+      className={className}
       data-testid="team-state"
       title="Your team's status in CloudLedger; it is never sent to Azure"
     >
@@ -42,6 +58,9 @@ export function TeamStateBadge({ label, open = true }: { label: string; open?: b
     </Badge>
   );
 }
+
+/** On a narrow screen a long label wraps inside its badge instead of leaving the page. */
+const FITS = "max-w-full shrink whitespace-normal [&>svg]:shrink-0";
 
 /** O-2: both states side by side, so "Resolved in Azure" and "Open for team review" agree. */
 export function StatePair({
@@ -58,8 +77,8 @@ export function StatePair({
   if (!microsoft && !team) return null;
   return (
     <span className={cn("flex flex-wrap items-center gap-1.5", className)}>
-      {microsoft && <MicrosoftStateBadge value={microsoft} />}
-      {team && <TeamStateBadge label={team} open={teamOpen} />}
+      {microsoft && <MicrosoftStateBadge value={microsoft} className={FITS} />}
+      {team && <TeamStateBadge label={team} open={teamOpen} className={FITS} />}
     </span>
   );
 }

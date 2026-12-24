@@ -62,8 +62,8 @@ the first amount. The fix needs a test that formats a large and a small amount i
 
 ## Status after C7.3 (2026-12-24)
 
-Owner request after a read-only review of the 18 modules by Codex. On `feature/c7-3-clear-data-states`, waiting for the
-owner's review.
+Owner request after a read-only review of the 18 modules by Codex. On `feature/c7-3-clear-data-states`; the owner approved
+the merge of PR #58 once CI passes.
 
 | ID                                                        | Status                                                                                                                                                        |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -74,6 +74,11 @@ owner's review.
 | C71-B1                                                    | Done: a failed request is explained in CloudLedger's words                                                                                                    |
 | C71-B4                                                    | Done: the tiles of Projects & Environments say that the count could not be loaded                                                                             |
 | O-1, CX-C2C6-R-01, C71-B2, C71-B3, C71-B5, C71-B6, C71-B7 | Open, not part of this request. C71-B7 keeps its high priority                                                                                                |
+
+The full browser suite in CI found four layout defects of C7.3 before the merge, all corrected in the same pull request: a
+long state badge left the screen at 320 px; "View details" was only 16 px high; stored messages were cut to two lines, some
+without a way to read the rest; and the read state pushed the Inventory table below the first screen of a phone. Complete
+reads now take one line there, and a read with something to explain keeps its own row.
 
 Open proposals that need an owner decision, because they add a read or a permission:
 

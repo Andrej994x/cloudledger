@@ -354,7 +354,12 @@ export function InventoryPage() {
         providerTypes={filters.providerTypes}
         onChange={(providerTypes) => update({ providerTypes })}
       />
-      <CapabilityReadState capability="inventory" provider="Azure inventory" clientId={clientId} />
+      <CapabilityReadState
+        capability="inventory"
+        provider="Azure inventory"
+        clientId={clientId}
+        foldComplete
+      />
       <FilterBar>
         <SearchInput
           value={filters.search}
