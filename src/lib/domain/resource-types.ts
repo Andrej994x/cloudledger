@@ -83,6 +83,21 @@ const AZURE_TYPES: Record<string, TypeInfo> = {
   "microsoft.apimanagement/service": { label: "API Management", category: "app_hosting" },
 };
 
+/**
+ * Names Microsoft uses for further types (C7.3). Only the label is set here: their category
+ * still follows the namespace, so nothing stored changes. A type is listed only when its name is
+ * documented by Microsoft; any other type keeps the generic label made from its own name.
+ */
+const AZURE_TYPE_LABELS: Record<string, string> = {
+  "microsoft.network/dnszones": "DNS Zone",
+  "microsoft.network/networkwatchers": "Network Watcher",
+  "microsoft.alertsmanagement/smartdetectoralertrules": "Smart Detector Alert Rule",
+  "microsoft.insights/webtests": "Availability Test",
+  "microsoft.web/connections": "API Connection",
+  "microsoft.automation/automationaccounts/runbooks": "Automation Runbook",
+  "microsoft.visualstudio/account": "Azure DevOps Organization",
+};
+
 const AZURE_NAMESPACE_CATEGORY: [RegExp, ResourceCategory][] = [
   [/^microsoft\.(compute|classiccompute|desktopvirtualization)\//, "compute"],
   [
@@ -126,6 +141,7 @@ export function typeLabel(providerType: string, kind?: string | null): string {
     return "Function App";
   const known = AZURE_TYPES[t];
   if (known) return known.label;
+  if (Object.hasOwn(AZURE_TYPE_LABELS, t)) return AZURE_TYPE_LABELS[t]!;
   // Generic fallback: "microsoft.foo/barBaz" -> "Bar Baz"
   const last = providerType.split("/").pop() ?? providerType;
   return last.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^\w/, (c) => c.toUpperCase());

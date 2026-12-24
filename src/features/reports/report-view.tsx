@@ -11,6 +11,7 @@ import {
   ACTIVE_FINDING_STATUSES,
   ACTIVE_RECOMMENDATION_STATUSES,
   useBudgetStatuses,
+  type BudgetWithStatus,
   useSecureScores,
 } from "@/features/shared/insights";
 import {
@@ -45,7 +46,7 @@ import {
 } from "@/lib/domain/format";
 import { connectionStatusMessage } from "@/lib/domain/connection-state";
 import { emptyValueLabel, readCoverage, type ReadCoverage } from "@/lib/domain/read-coverage";
-import { costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
+import { asSentence, costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
 import { costReadForScope } from "@/features/shared/cost-read";
 import { useNow } from "@/lib/data/use-now";
 import {
@@ -73,6 +74,19 @@ import {
   type ReportType,
   type Resource,
 } from "@/lib/domain/types";
+import {
+  csv,
+  csvOfSource,
+  missingNotice,
+  notLoaded,
+  reportConnections,
+  reportRead,
+  Section,
+  sectionOf,
+  withSections,
+  type Built,
+  type ReportCsv,
+} from "./report-parts";
 import type { ReportParams } from "./report-types";
 import {
   GOVERNANCE_COUNTS,
@@ -90,22 +104,6 @@ import {
 } from "@/features/recommendations/advisor-savings";
 import { ADVISOR_SAVINGS_LIMITATIONS, SAVINGS_PERIOD_LABEL } from "@/lib/domain/advisor";
 import { useWorkspace } from "@/lib/data/workspace-context";
-
-/** Rows offered as the CSV download for a report, alongside the printable view. */
-export interface ReportCsv {
-  name: string;
-  rows: readonly unknown[];
-  columns: CsvColumn<unknown>[];
-  /** Why the report covers only part of the data; the CSV is then named `…-partial`. */
-  partial?: string | null;
-}
-
-interface Built {
-  body: ReactNode;
-  csv: ReportCsv | null;
-  /** Shown above the report when it covers only part of the data (F-402). */
-  partial?: string | null;
-}
 
 /** The report's subscription / project / environment refinement (F-404). */
 function refineOf(p: ReportParams): Refinement {
@@ -166,7 +164,8 @@ function SecureScoreList({
   params,
   coverage,
 }: {
-  scores: SecureScore[];
+  /** Undefined when they could not be loaded. */
+  scores: SecureScore[] | undefined;
   subscriptionName: (id: string) => string;
   params: ReportParams;
   /** Secure Score read state of the connections in the report's scope (S-1). */
@@ -175,6 +174,7 @@ function SecureScoreList({
   const refine = refineOf(params);
   if (refine.projectId || refine.environmentId)
     return <>Not available in this scope (Microsoft reports it per subscription)</>;
+  if (!scores) return <>Could not be loaded</>;
   // S-1: "None returned" only after a complete read; otherwise why there is no score.
   if (scores.length === 0) return <>{emptyValueLabel(coverage)}</>;
   return (
@@ -202,28 +202,6 @@ const severityRank = (f: Finding) => {
 
 function partialOf(res: AllResources | null): string | null {
   return res?.truncated ? truncationNotice(res) : null;
-}
-
-function csv<T>(name: string, rows: readonly T[], columns: CsvColumn<T>[]): ReportCsv {
-  return { name, rows, columns: columns as CsvColumn<unknown>[] };
-}
-
-export function Section({
-  title,
-  children,
-  note,
-}: {
-  title: string;
-  children: ReactNode;
-  note?: string;
-}) {
-  return (
-    <section className="break-inside-avoid-page border-t pt-5">
-      <h2 className="text-base font-semibold">{title}</h2>
-      {note && <p className="mt-0.5 text-xs text-muted-foreground">{note}</p>}
-      <div className="mt-3">{children}</div>
-    </section>
-  );
 }
 
 function Kpis({ items }: { items: { label: string; value: ReactNode; hint?: ReactNode }[] }) {
@@ -305,12 +283,14 @@ function byKey(rows: readonly CostRow[], currency: string, n = 10) {
     .map((r) => ({ key: r.key, label: r.label ?? r.key, value: r.amount }));
 }
 
+const NO_RECOMMENDATIONS = "No current Azure Advisor recommendations open in your workflow.";
+
 /** Azure Advisor records with their individual savings estimates (never summed, CBD-28a). */
-function RecTable({ rows }: { rows: readonly Recommendation[] }) {
+function RecTable({ rows, empty }: { rows: readonly Recommendation[]; empty: string }) {
   return (
     <SimpleTable
       rows={rows}
-      empty="No current Azure Advisor recommendations open in your workflow."
+      empty={empty}
       columns={[
         {
           header: "Recommendation",
@@ -368,18 +348,41 @@ const ADVISOR_CSV_COLUMNS: CsvColumn<Recommendation>[] = [
 
 // ---------------------------------------------------------------- executive
 function useExecutive(p: ReportParams): Built | null {
-  const extra = useReportForecast(p);
-  const b = useExecutiveBase(p);
+  const forecast = useReportForecast(p);
+  return withSections(useExecutiveBase(p), forecast);
+}
+
+function BudgetSection({ rows, refine }: { rows: BudgetWithStatus[]; refine: Refinement }) {
   return (
-    b && {
-      ...b,
-      body: (
-        <>
-          {b.body}
-          {extra}
-        </>
-      ),
-    }
+    <Section
+      title="Budgets"
+      note={
+        isRefined(refine)
+          ? "Status as of today for the current budget period. Only budgets defined on exactly this scope are shown."
+          : "Status as of today for the current budget period."
+      }
+    >
+      <SimpleTable
+        rows={rows}
+        empty="No active budgets."
+        columns={[
+          { header: "Budget", cell: (b) => b.budget.name },
+          { header: "Period", cell: (b) => `${b.period.start} – ${b.period.end}` },
+          {
+            header: "Spent",
+            cell: (b) =>
+              b.status.spent != null
+                ? formatCurrency(b.status.spent, b.budget.currency)
+                : "No data",
+          },
+          {
+            header: "Amount",
+            cell: (b) => formatCurrency(b.budget.amount, b.budget.currency),
+          },
+          { header: "Status", cell: (b) => BUDGET_STATE_LABELS[b.status.state] },
+        ]}
+      />
+    </Section>
   );
 }
 
@@ -430,9 +433,21 @@ function useExecutiveBase(p: ReportParams): Built | null {
   });
   const secureScores = useSecureScores(clientId);
   const budgets = useBudgetStatuses(clientId);
-  if (!q.data || secureScores.isLoading || budgets.isLoading) return null;
+  if (!q.data) return notLoaded(q, "Executive summary");
+  if (secureScores.isLoading || budgets.isLoading) return null;
   const d = q.data;
-  const scopedBudgets = (budgets.data ?? []).filter((b) => budgetInScope(b.budget, refine));
+  const at = { now: new Date(), staleAfterHours: organization.settings.stale_after_hours };
+  const sources = reportConnections(d.allConnections, d.subs, p);
+  const defender = reportRead(sources, "defender", at);
+  const advisor = reportRead(sources, "advisor", at);
+  const inventory = reportRead(sources, "inventory", at);
+  const findings =
+    d.findings.length || defender.confirmed
+      ? `${d.findings.length} current Defender findings open in your workflow`
+      : (defender.note ?? "");
+  const budgetSection = sectionOf(budgets, "Budgets", (rows) => (
+    <BudgetSection rows={rows.filter((b) => budgetInScope(b.budget, refine))} refine={refine} />
+  ));
   const totals = totalsByCurrency(d.cur);
   const prev = totalsByCurrency(d.prev);
   const primary = Object.keys(totals).sort((a, b) => totals[b]! - totals[a]!)[0];
@@ -455,6 +470,10 @@ function useExecutiveBase(p: ReportParams): Built | null {
   const costNote = costReadNote(costRead);
   return {
     partial: d.partial,
+    missing: [
+      ...(secureScores.data ? [] : ["Microsoft Secure Score"]),
+      ...(budgetSection.missing ? [budgetSection.missing] : []),
+    ],
     csv: csv(
       "executive-summary",
       Object.entries(totals).length
@@ -502,7 +521,7 @@ function useExecutiveBase(p: ReportParams): Built | null {
                 label: "Microsoft Secure Score",
                 value: (
                   <SecureScoreList
-                    scores={scoresInScope(secureScores.data ?? [], p)}
+                    scores={secureScores.data && scoresInScope(secureScores.data, p)}
                     params={p}
                     subscriptionName={(id) =>
                       d.subs.find((x) => x.id === id)?.displayName ?? "Subscription"
@@ -515,19 +534,25 @@ function useExecutiveBase(p: ReportParams): Built | null {
                     )}
                   />
                 ),
-                hint: `${d.findings.length} current Defender findings open in your workflow`,
+                hint: findings,
               },
               {
                 label: "Azure Advisor recommendations",
-                value: formatNumber(d.recs.length),
-                hint: `current and open in your workflow; ${
-                  d.recs.filter((r) => advisorSavingsValues(r).length > 0).length
-                } with a savings estimate`,
+                ...advisor.count(
+                  d.recs.length,
+                  `current and open in your workflow; ${
+                    d.recs.filter((r) => advisorSavingsValues(r).length > 0).length
+                  } with a savings estimate`,
+                ),
               },
               {
                 label: "Resources",
-                value: formatNumber(health.total),
-                hint: `${health.unhealthy} unavailable · ${health.warning} degraded of ${formatNumber(health.total - health.notReported)} with Azure Resource Health data; ${formatNumber(health.notReported)} without`,
+                ...inventory.count(
+                  health.total,
+                  health.total === health.notReported
+                    ? "No Azure Resource Health data for these resources; their availability is unknown"
+                    : `${health.unhealthy} unavailable · ${health.warning} degraded of ${formatNumber(health.total - health.notReported)} with Azure Resource Health data; ${formatNumber(health.notReported)} without`,
+                ),
               },
             ]}
           />
@@ -540,49 +565,33 @@ function useExecutiveBase(p: ReportParams): Built | null {
             />
           </Section>
         )}
-        <Section
-          title="Budgets"
-          note={
-            isRefined(refine)
-              ? "Status as of today for the current budget period. Only budgets defined on exactly this scope are shown."
-              : "Status as of today for the current budget period."
-          }
-        >
-          <SimpleTable
-            rows={scopedBudgets}
-            empty="No active budgets."
-            columns={[
-              { header: "Budget", cell: (b) => b.budget.name },
-              { header: "Period", cell: (b) => `${b.period.start} – ${b.period.end}` },
-              {
-                header: "Spent",
-                cell: (b) =>
-                  b.status.spent != null
-                    ? formatCurrency(b.status.spent, b.budget.currency)
-                    : "No data",
-              },
-              {
-                header: "Amount",
-                cell: (b) => formatCurrency(b.budget.amount, b.budget.currency),
-              },
-              { header: "Status", cell: (b) => BUDGET_STATE_LABELS[b.status.state] },
-            ]}
-          />
-        </Section>
+        {budgetSection.node}
         <Section title="Current Microsoft Defender findings by Microsoft severity">
-          <div className="flex flex-wrap gap-3 text-sm">
-            {DEFENDER_SEVERITIES.map((s) => (
-              <span key={s ?? "none"} className="flex items-center gap-1.5">
-                <SeverityBadge severity={s} /> {d.findings.filter((f) => f.severity === s).length}
-              </span>
-            ))}
-          </div>
+          {d.findings.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              {defender.empty("No current findings open in your workflow.")}
+            </p>
+          ) : (
+            <>
+              <div className="flex flex-wrap gap-3 text-sm">
+                {DEFENDER_SEVERITIES.map((s) => (
+                  <span key={s ?? "none"} className="flex items-center gap-1.5">
+                    <SeverityBadge severity={s} />{" "}
+                    {d.findings.filter((f) => f.severity === s).length}
+                  </span>
+                ))}
+              </div>
+              {defender.note && (
+                <p className="mt-2 text-xs text-muted-foreground">{defender.note}</p>
+              )}
+            </>
+          )}
         </Section>
         <Section
           title="Azure Advisor recommendations by impact"
           note={`Highest Advisor impact first. Each savings estimate is shown on its own, never added together. ${ADVISOR_SAVINGS_LIMITATIONS}`}
         >
-          <RecTable rows={topRecs} />
+          <RecTable rows={topRecs} empty={advisor.empty(NO_RECOMMENDATIONS)} />
         </Section>
         <Section title="Connections">
           <SimpleTable
@@ -605,16 +614,23 @@ function useExecutiveBase(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- infrastructure
 function useInfrastructure(p: ReportParams): Built | null {
+  const { organization } = useWorkspace();
+  const now = useNow();
   const q = useRepoQuery(["report", "infra", p], async (r) => {
-    const [res, subs, envs, projects] = await Promise.all([
+    const [res, subs, envs, projects, connections] = await Promise.all([
       fetchAllResources(r, resourceScope(p)),
       r.listSubscriptions(p.client),
       r.listEnvironments(),
       r.listProjects(p.client),
+      r.listConnections(p.client),
     ]);
-    return { res, subs, envs, projects };
+    return { res, subs, envs, projects, connections };
   });
-  if (!q.data) return null;
+  if (!q.data) return notLoaded(q, "Client infrastructure");
+  const inventory = reportRead(reportConnections(q.data.connections, q.data.subs, p), "inventory", {
+    now,
+    staleAfterHours: organization.settings.stale_after_hours,
+  });
   const { res } = q.data;
   const subs = p.subscription ? q.data.subs.filter((x) => x.id === p.subscription) : q.data.subs;
   const env = new Map(q.data.envs.map((e) => [e.id, e.name]));
@@ -631,52 +647,65 @@ function useInfrastructure(p: ReportParams): Built | null {
   const projOf = (r: Resource) => (r.projectId ? proj.get(r.projectId) : "Unassigned");
   return {
     partial: partialOf(res),
-    csv: csv("infrastructure", res.rows, [
-      { header: "Name", value: (r) => r.name },
-      { header: "Type", value: (r) => r.providerType },
-      { header: "Category", value: (r) => r.category },
-      { header: "Resource group", value: (r) => r.resourceGroup ?? "" },
-      { header: "Region", value: (r) => r.region ?? "" },
-      { header: "SKU", value: (r) => r.sku ?? "" },
-      { header: "Environment", value: (r) => envOf(r) ?? "" },
-      { header: "Project", value: (r) => projOf(r) ?? "" },
-      { header: "Health (Azure Resource Health)", value: (r) => healthLabel(r) },
-      { header: "Resource ID", value: (r) => r.externalId },
-    ]),
+    csv: csvOfSource(
+      "infrastructure",
+      res.rows,
+      [
+        { header: "Name", value: (r) => r.name },
+        { header: "Type", value: (r) => r.providerType },
+        { header: "Category", value: (r) => r.category },
+        { header: "Resource group", value: (r) => r.resourceGroup ?? "" },
+        { header: "Region", value: (r) => r.region ?? "" },
+        { header: "SKU", value: (r) => r.sku ?? "" },
+        { header: "Environment", value: (r) => envOf(r) ?? "" },
+        { header: "Project", value: (r) => projOf(r) ?? "" },
+        { header: "Health (Azure Resource Health)", value: (r) => healthLabel(r) },
+        { header: "Resource ID", value: (r) => r.externalId },
+      ],
+      inventory,
+    ),
     body: (
       <>
-        <Section title="Overview">
-          <Kpis
-            items={[
-              { label: "Resources", value: formatNumber(res.total) },
-              { label: "Subscriptions", value: formatNumber(subs.length) },
-              {
-                label: "Regions",
-                value: formatNumber(new Set(res.rows.map((r) => r.region)).size),
-              },
-              {
-                label: "Resource groups",
-                value: formatNumber(
-                  new Set(res.rows.map((r) => r.resourceGroup?.toLowerCase())).size,
-                ),
-              },
-            ]}
-          />
-        </Section>
-        <div className="grid gap-x-8 sm:grid-cols-2">
-          <Section title="By category">
-            <BarList items={count((r) => CATEGORY_LABELS[r.category])} format={formatNumber} />
+        {res.total === 0 && !inventory.confirmed ? (
+          <Section title="Overview">
+            <p className="text-sm text-muted-foreground">{inventory.note}</p>
           </Section>
-          <Section title="By region">
-            <BarList items={count((r) => r.region)} format={formatNumber} colorIndex={1} />
-          </Section>
-          <Section title="By environment">
-            <BarList items={count(envOf)} format={formatNumber} colorIndex={2} />
-          </Section>
-          <Section title="By project">
-            <BarList items={count(projOf)} format={formatNumber} colorIndex={3} />
-          </Section>
-        </div>
+        ) : (
+          <>
+            <Section title="Overview" note={inventory.note ?? undefined}>
+              <Kpis
+                items={[
+                  { label: "Resources", value: formatNumber(res.total) },
+                  { label: "Subscriptions", value: formatNumber(subs.length) },
+                  {
+                    label: "Regions",
+                    value: formatNumber(new Set(res.rows.map((r) => r.region)).size),
+                  },
+                  {
+                    label: "Resource groups",
+                    value: formatNumber(
+                      new Set(res.rows.map((r) => r.resourceGroup?.toLowerCase())).size,
+                    ),
+                  },
+                ]}
+              />
+            </Section>
+            <div className="grid gap-x-8 sm:grid-cols-2">
+              <Section title="By category">
+                <BarList items={count((r) => CATEGORY_LABELS[r.category])} format={formatNumber} />
+              </Section>
+              <Section title="By region">
+                <BarList items={count((r) => r.region)} format={formatNumber} colorIndex={1} />
+              </Section>
+              <Section title="By environment">
+                <BarList items={count(envOf)} format={formatNumber} colorIndex={2} />
+              </Section>
+              <Section title="By project">
+                <BarList items={count(projOf)} format={formatNumber} colorIndex={3} />
+              </Section>
+            </div>
+          </>
+        )}
         <Section title="Subscriptions">
           <SimpleTable
             rows={subs}
@@ -691,6 +720,7 @@ function useInfrastructure(p: ReportParams): Built | null {
         <Section title="Resources">
           <SimpleTable
             rows={[...res.rows].sort((a, b) => a.name.localeCompare(b.name))}
+            empty={inventory.empty("None")}
             columns={[
               { header: "Name", cell: (r) => r.name },
               { header: "Type", cell: (r) => typeLabel(r.providerType, r.kind) },
@@ -707,19 +737,8 @@ function useInfrastructure(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- costs
 function useCostReport(p: ReportParams): Built | null {
-  const extra = useReportForecast(p);
-  const b = useCostReportBase(p);
-  return (
-    b && {
-      ...b,
-      body: (
-        <>
-          {b.body}
-          {extra}
-        </>
-      ),
-    }
-  );
+  const forecast = useReportForecast(p);
+  return withSections(useCostReportBase(p), forecast);
 }
 
 function useCostReportBase(p: ReportParams): Built | null {
@@ -749,7 +768,7 @@ function useCostReportBase(p: ReportParams): Built | null {
       coverage: costCoverage(subscriptions, p.subscription ?? null),
     };
   });
-  if (!q.data) return null;
+  if (!q.data) return notLoaded(q, "Spend");
   const d = q.data;
   const totals = totalsByCurrency(d.day);
   const currencies = Object.keys(totals).sort((a, b) => totals[b]! - totals[a]!);
@@ -777,14 +796,14 @@ function useCostReportBase(p: ReportParams): Built | null {
       currencies.length === 0 ? (
         <Section title="Spend">
           <p className="text-sm text-muted-foreground" data-testid="cost-empty">
-            {costEmptyLabel(costRead)}: {costEmptyText(costRead)}.
+            {costEmptyLabel(costRead)}: {asSentence(costEmptyText(costRead))}
           </p>
         </Section>
       ) : (
         <>
           <Section
             title="Spend in period"
-            note={`Currencies are reported separately and never converted.${costNote ? ` ${costNote}.` : ""}`}
+            note={`Currencies are reported separately and never converted.${costNote ? ` ${asSentence(costNote)}` : ""}`}
           >
             <Kpis
               items={currencies.map((c) => ({ label: c, value: formatCurrency(totals[c]!, c) }))}
@@ -840,27 +859,20 @@ function useCostReportBase(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- security
 function useSecurity(p: ReportParams): Built | null {
-  const records = useReportRecords(p, ["defender_plan", "role_assignment"], false);
-  const b = useSecurityBase(p);
-  const extra = records.data ? (
-    <RecordCounts
-      title="Defender plans and access (Microsoft)"
-      note="Defender for Cloud plan settings per subscription (configuration, not protection) and Azure role assignments by principal id (not effective access)."
-      data={records.data}
-      counts={SECURITY_COUNTS}
-    />
-  ) : null;
-  return (
-    b && {
-      ...b,
-      body: (
-        <>
-          {b.body}
-          {extra}
-        </>
-      ),
-    }
+  const title = "Defender plans and access (Microsoft)";
+  const records = sectionOf(
+    useReportRecords(p, ["defender_plan", "role_assignment"], false),
+    title,
+    (data) => (
+      <RecordCounts
+        title={title}
+        note="Defender for Cloud plan settings per subscription (configuration, not protection) and Azure role assignments by principal id (not effective access)."
+        data={data}
+        counts={SECURITY_COUNTS}
+      />
+    ),
   );
+  return withSections(useSecurityBase(p), records);
 }
 
 function useSecurityBase(p: ReportParams): Built | null {
@@ -880,27 +892,39 @@ function useSecurityBase(p: ReportParams): Built | null {
       rows: inReportScope(findings, p, scoped),
       partial: partialOf(scoped),
       subs,
+      sources: reportConnections(connections, subs, p),
       connections: connections.filter((c) => connectionInScope(c.id, refine, subConnection)),
     };
   });
   const secureScores = useSecureScores(p.client);
-  if (!q.data || secureScores.isLoading) return null;
+  if (!q.data) return notLoaded(q, "Microsoft security");
+  if (secureScores.isLoading) return null;
+  const defender = reportRead(q.data.sources, "defender", {
+    now: new Date(),
+    staleAfterHours: organization.settings.stale_after_hours,
+  });
   const rows = [...q.data.rows].sort(
     (a, b) => severityRank(a) - severityRank(b) || a.title.localeCompare(b.title),
   );
   const subs = q.data.subs;
   return {
     partial: q.data.partial,
-    csv: csv("security-findings", rows, [
-      { header: "Severity (Microsoft)", value: (f) => f.severity ?? "Not provided" },
-      { header: "Title", value: (f) => f.title },
-      { header: "Microsoft state", value: () => "Unhealthy" },
-      { header: "Workflow status", value: (f) => f.status },
-      { header: "Source", value: () => "Microsoft Defender for Cloud" },
-      { header: "Microsoft identity", value: (f) => f.providerIdentity ?? "" },
-      { header: "Remediation (Microsoft)", value: (f) => f.remediation ?? "" },
-      { header: "First seen", value: (f) => f.firstDetectedAt },
-    ]),
+    csv: csvOfSource(
+      "security-findings",
+      rows,
+      [
+        { header: "Severity (Microsoft)", value: (f) => f.severity ?? "Not provided" },
+        { header: "Title", value: (f) => f.title },
+        { header: "Microsoft state", value: () => "Unhealthy" },
+        { header: "Workflow status", value: (f) => f.status },
+        { header: "Source", value: () => "Microsoft Defender for Cloud" },
+        { header: "Microsoft identity", value: (f) => f.providerIdentity ?? "" },
+        { header: "Remediation (Microsoft)", value: (f) => f.remediation ?? "" },
+        { header: "First seen", value: (f) => f.firstDetectedAt },
+      ],
+      defender,
+    ),
+    missing: secureScores.data ? [] : ["Microsoft Secure Score"],
     body: (
       <>
         <Section
@@ -913,7 +937,7 @@ function useSecurityBase(p: ReportParams): Built | null {
                 label: "Microsoft Secure Score",
                 value: (
                   <SecureScoreList
-                    scores={scoresInScope(secureScores.data ?? [], p)}
+                    scores={secureScores.data && scoresInScope(secureScores.data, p)}
                     params={p}
                     subscriptionName={(id) =>
                       subs.find((x) => x.id === id)?.displayName ?? "Subscription"
@@ -929,15 +953,16 @@ function useSecurityBase(p: ReportParams): Built | null {
               },
               ...DEFENDER_SEVERITIES.map((s) => ({
                 label: s ? `${titleCase(s)} severity (Microsoft)` : "Severity not provided",
-                value: formatNumber(rows.filter((f) => f.severity === s).length),
+                value: defender.count(rows.filter((f) => f.severity === s).length, "").value,
               })),
             ]}
           />
+          {defender.note && <p className="mt-2 text-xs text-muted-foreground">{defender.note}</p>}
         </Section>
         <Section title="Current Defender for Cloud findings open in your workflow">
           <SimpleTable
             rows={rows}
-            empty="No current findings open in your workflow."
+            empty={defender.empty("No current findings open in your workflow.")}
             columns={[
               {
                 header: "Severity (Microsoft)",
@@ -961,46 +986,43 @@ function useSecurityBase(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- health
 function useHealth(p: ReportParams): Built | null {
-  const records = useReportRecords(
-    p,
-    ["backup_job", "patch_assessment", "maintenance_update"],
-    true,
+  const title = "Alerts, backup, updates and maintenance (Microsoft)";
+  const records = sectionOf(
+    useReportRecords(p, ["backup_job", "patch_assessment", "maintenance_update"], true),
+    title,
+    (data) => (
+      <RecordCounts
+        title={title}
+        note="Counts of records as Microsoft returned them in the latest read. A missing record does not mean protected, up to date or unaffected."
+        data={data}
+        counts={HEALTH_COUNTS}
+      />
+    ),
   );
-  const b = useHealthBase(p);
-  const extra = records.data ? (
-    <RecordCounts
-      title="Alerts, backup, updates and maintenance (Microsoft)"
-      note="Counts of records as Microsoft returned them in the latest read. A missing record does not mean protected, up to date or unaffected."
-      data={records.data}
-      counts={HEALTH_COUNTS}
-    />
-  ) : null;
-  return (
-    b && {
-      ...b,
-      body: (
-        <>
-          {b.body}
-          {extra}
-        </>
-      ),
-    }
-  );
+  return withSections(useHealthBase(p), records);
 }
 
 function useHealthBase(p: ReportParams): Built | null {
   const { organization } = useWorkspace();
   const now = useNow();
   const q = useRepoQuery(["report", "health", p], async (r) => {
-    const [res, latest, events, scoped] = await Promise.all([
+    const [res, latest, events, scoped, connections, subs] = await Promise.all([
       fetchAllResources(r, resourceScope(p)),
       r.latestMetricTimes(p.client),
       r.listHealthEvents({ clientId: p.client, limit: 500 }),
       scopeResources(r, p),
+      r.listConnections(p.client),
+      r.listSubscriptions(p.client),
     ]);
-    return { res, latest, events: inReportScope(events, p, scoped), scoped };
+    return {
+      res,
+      latest,
+      events: inReportScope(events, p, scoped),
+      scoped,
+      sources: reportConnections(connections, subs, p),
+    };
   });
-  if (!q.data) return null;
+  if (!q.data) return notLoaded(q, "Current availability");
   const { res, latest } = q.data;
   // F-03: the same metric-arrival definition and threshold as Monitoring, judged at the end of
   // the period (or now, for a period that has not ended).
@@ -1011,6 +1033,12 @@ function useHealthBase(p: ReportParams): Built | null {
   const reported = s.total - s.notReported;
   const events = q.data.events.filter((e) => overlapsPeriod(e, p.from, p.to));
   const gaps = arrival.gaps;
+  const at = { now, staleAfterHours: staleHours };
+  const inventory = reportRead(q.data.sources, "inventory", at);
+  const resourceHealth = reportRead(q.data.sources, "resource_health", at);
+  const serviceHealth = reportRead(q.data.sources, "service_health", at);
+  // Resource Health returned nothing at all: "0 unavailable" would read as "all available".
+  const availability = (n: number) => (reported ? formatNumber(n) : "No data");
   return {
     partial: partialOf(res) ?? partialOf(q.data.scoped),
     csv: csv("resource-health", res.rows, [
@@ -1037,31 +1065,37 @@ function useHealthBase(p: ReportParams): Built | null {
             items={[
               {
                 label: "Available",
-                value: formatNumber(s.healthy),
+                value: availability(s.healthy),
                 hint: `of ${formatNumber(reported)} reported`,
               },
               {
                 label: "Degraded",
-                value: formatNumber(s.warning),
+                value: availability(s.warning),
                 hint: `of ${formatNumber(reported)} reported`,
               },
               {
                 label: "Unavailable",
-                value: formatNumber(s.unhealthy),
+                value: availability(s.unhealthy),
                 hint: `of ${formatNumber(reported)} reported`,
               },
               {
                 label: "No Resource Health data",
-                value: formatNumber(s.notReported),
-                hint: `${s.unknown} unknown`,
+                ...inventory.count(s.notReported, `${s.unknown} unknown`),
               },
             ]}
           />
+          {resourceHealth.note && (
+            <p className="mt-2 text-xs text-muted-foreground">{resourceHealth.note}</p>
+          )}
         </Section>
         <Section title="Health events in period">
           <SimpleTable
             rows={events}
-            empty="No health events in this period."
+            empty={
+              resourceHealth.confirmed && serviceHealth.confirmed
+                ? "No health events in this period."
+                : `No event of this period is stored, but not every health source was read completely. This does not mean that there were no incidents. ${[resourceHealth.note, serviceHealth.note].filter(Boolean).join(" ")}`
+            }
             columns={[
               { header: "Event", cell: (e) => <span className="font-medium">{e.title}</span> },
               {
@@ -1114,22 +1148,13 @@ function useHealthBase(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- changes
 function useChanges(p: ReportParams): Built | null {
-  const extra = useReportAzureChanges(p);
-  const b = useChangesBase(p);
-  return (
-    b && {
-      ...b,
-      body: (
-        <>
-          {b.body}
-          {extra}
-        </>
-      ),
-    }
-  );
+  const azure = useReportAzureChanges(p);
+  return withSections(useChangesBase(p), azure);
 }
 
 function useChangesBase(p: ReportParams): Built | null {
+  const { organization } = useWorkspace();
+  const now = useNow();
   const q = useRepoQuery(["report", "changes", p], async (r) => {
     const rows: Change[] = [];
     let total = 0;
@@ -1146,30 +1171,48 @@ function useChangesBase(p: ReportParams): Built | null {
       rows.push(...res.rows);
       if (rows.length >= res.total || res.rows.length === 0) break;
     }
-    return { rows, total };
+    const [connections, subs] = await Promise.all([
+      r.listConnections(p.client),
+      r.listSubscriptions(p.client),
+    ]);
+    return { rows, total, sources: reportConnections(connections, subs, p) };
   });
-  if (!q.data) return null;
+  if (!q.data) return notLoaded(q, "Changes detected by CloudLedger");
+  // Changes come from comparing inventory snapshots: without a read there is nothing to compare.
+  const inventory = reportRead(q.data.sources, "inventory", {
+    now,
+    staleAfterHours: organization.settings.stale_after_hours,
+  });
+  const none = inventory.empty("No changes detected in this period.");
   const { rows, total } = q.data;
   const counts = new Map<Change["changeType"], number>();
   for (const c of rows) counts.set(c.changeType, (counts.get(c.changeType) ?? 0) + 1);
   return {
-    csv: csv("changes", rows, [
-      { header: "Detected", value: (c) => c.detectedAt },
-      { header: "Resource", value: (c) => c.resourceName },
-      { header: "Type", value: (c) => c.changeType },
-      { header: "Summary", value: (c) => c.summary },
-      { header: "Actor", value: (c) => c.actor ?? "" },
-      { header: "Source", value: (c) => c.source },
-    ]),
+    csv: csvOfSource(
+      "changes",
+      rows,
+      [
+        { header: "Detected", value: (c) => c.detectedAt },
+        { header: "Resource", value: (c) => c.resourceName },
+        { header: "Type", value: (c) => c.changeType },
+        { header: "Summary", value: (c) => c.summary },
+        { header: "Actor", value: (c) => c.actor ?? "" },
+        { header: "Source", value: (c) => c.source },
+      ],
+      inventory,
+    ),
     body: (
       <>
-        <Section title="Summary">
+        <Section
+          title="Changes detected by CloudLedger"
+          note="From comparing inventory snapshots of successive reads."
+        >
           <BarList
             items={[...counts]
               .sort((a, b) => b[1] - a[1])
               .map(([k, v]) => ({ key: k, label: CHANGE_TYPE_LABELS[k], value: v }))}
             format={formatNumber}
-            emptyLabel="No changes detected in this period."
+            emptyLabel={none}
           />
           {total > rows.length && (
             <p className="mt-2 text-xs text-warning">
@@ -1181,7 +1224,7 @@ function useChangesBase(p: ReportParams): Built | null {
         <Section title="Changes">
           <SimpleTable
             rows={rows}
-            empty="No changes detected in this period."
+            empty={none}
             columns={[
               {
                 header: "Detected",
@@ -1202,21 +1245,34 @@ function useChangesBase(p: ReportParams): Built | null {
 
 // ---------------------------------------------------------------- optimization
 function useOptimization(p: ReportParams): Built | null {
+  const { organization } = useWorkspace();
+  const now = useNow();
   const q = useRepoQuery(["report", "optimization", p], async (r) => {
-    const [recs, scoped] = await Promise.all([
+    const [recs, scoped, connections, subs] = await Promise.all([
       r.listRecommendations({
         clientId: p.client,
         view: "current",
         statuses: ACTIVE_RECOMMENDATION_STATUSES,
       }),
       scopeResources(r, p),
+      r.listConnections(p.client),
+      r.listSubscriptions(p.client),
     ]);
-    return { rows: inReportScope(recs, p, scoped), partial: partialOf(scoped) };
+    return {
+      rows: inReportScope(recs, p, scoped),
+      partial: partialOf(scoped),
+      sources: reportConnections(connections, subs, p),
+    };
   });
-  if (!q.data) return null;
+  if (!q.data) return notLoaded(q, "Azure Advisor recommendations");
+  const advisor = reportRead(q.data.sources, "advisor", {
+    now,
+    staleAfterHours: organization.settings.stale_after_hours,
+  });
   const rows = [...q.data.rows].sort(byImpactThenDate);
   return {
-    csv: csv("recommendations", rows, ADVISOR_CSV_COLUMNS),
+    partial: q.data.partial,
+    csv: csvOfSource("recommendations", rows, ADVISOR_CSV_COLUMNS, advisor),
     body: (
       <>
         <Section
@@ -1226,24 +1282,30 @@ function useOptimization(p: ReportParams): Built | null {
           <CapabilityReadState capability="advisor" provider="Azure Advisor" clientId={p.client} />
           <Kpis
             items={[
-              { label: "Current, open in your workflow", value: formatNumber(rows.length) },
+              {
+                label: "Current, open in your workflow",
+                value: advisor.count(rows.length, "").value,
+              },
               {
                 label: "With a savings estimate",
-                value: formatNumber(rows.filter((r) => advisorSavingsValues(r).length > 0).length),
+                value: advisor.count(
+                  rows.filter((r) => advisorSavingsValues(r).length > 0).length,
+                  "",
+                ).value,
               },
               {
                 label: "High impact (Azure Advisor)",
-                value: formatNumber(rows.filter((r) => r.impact === "high").length),
+                value: advisor.count(rows.filter((r) => r.impact === "high").length, "").value,
               },
               {
                 label: "Impact not provided",
-                value: formatNumber(rows.filter((r) => r.impact === null).length),
+                value: advisor.count(rows.filter((r) => r.impact === null).length, "").value,
               },
             ]}
           />
         </Section>
         <Section title="Azure Advisor recommendations" note={ADVISOR_SAVINGS_LIMITATIONS}>
-          <RecTable rows={rows} />
+          <RecTable rows={rows} empty={advisor.empty(NO_RECOMMENDATIONS)} />
         </Section>
       </>
     ),
@@ -1260,38 +1322,36 @@ function byImpactThenDate(a: Recommendation, b: Recommendation) {
 
 // ---------------------------------------------------------------- governance
 function useGovernanceReport(p: ReportParams): Built | null {
-  const records = useReportRecords(p, ["policy_assignment", "policy_state", "lock"], false);
-  const b = useGovernanceReportBase(p);
-  const extra = records.data ? (
-    <RecordCounts
-      title="Azure Policy and management locks (Microsoft)"
-      note="Azure Policy compliance records and management locks as Microsoft returned them; no compliance percentage is computed."
-      data={records.data}
-      counts={GOVERNANCE_COUNTS}
-    />
-  ) : null;
-  return (
-    b && {
-      ...b,
-      body: (
-        <>
-          {b.body}
-          {extra}
-        </>
-      ),
-    }
+  const title = "Azure Policy and management locks (Microsoft)";
+  const records = sectionOf(
+    useReportRecords(p, ["policy_assignment", "policy_state", "lock"], false),
+    title,
+    (data) => (
+      <RecordCounts
+        title={title}
+        note="Azure Policy compliance records and management locks as Microsoft returned them; no compliance percentage is computed."
+        data={data}
+        counts={GOVERNANCE_COUNTS}
+      />
+    ),
   );
+  return withSections(useGovernanceReportBase(p), records);
 }
 
 function useGovernanceReportBase(p: ReportParams): Built | null {
+  const { organization } = useWorkspace();
+  const now = useNow();
   const q = useRepoQuery(["report", "governance", p], async (r) => {
-    const [res, policies, clients, budgets] = await Promise.all([
+    const [res, policies, clients, budgets, connections, subs] = await Promise.all([
       fetchAllResources(r, resourceScope(p)),
       r.listPolicies(),
       r.listClients(),
       r.listBudgets(p.client),
+      r.listConnections(p.client),
+      r.listSubscriptions(p.client),
     ]);
     return {
+      sources: reportConnections(connections, subs, p),
       summary: summarizeGovernance({
         resources: res.rows,
         policies,
@@ -1301,20 +1361,29 @@ function useGovernanceReportBase(p: ReportParams): Built | null {
       partial: partialOf(res),
     };
   });
-  if (!q.data) return null;
+  if (!q.data) return notLoaded(q, "Governance");
   const s = q.data.summary;
+  const inventory = reportRead(q.data.sources, "inventory", {
+    now,
+    staleAfterHours: organization.settings.stale_after_hours,
+  });
   const pct = (n: number) => (s.totalResources ? formatPercent(n / s.totalResources) : "—");
   return {
     partial: q.data.partial,
-    csv: csv("governance-missing-tags", s.missingTagResources, [
-      { header: "Resource", value: (x) => x.resource.name },
-      { header: "Type", value: (x) => x.resource.providerType },
-      { header: "Resource group", value: (x) => x.resource.resourceGroup ?? "" },
-      { header: "Missing tags", value: (x) => x.missing.join("; ") },
-    ]),
+    csv: csvOfSource(
+      "governance-missing-tags",
+      s.missingTagResources,
+      [
+        { header: "Resource", value: (x) => x.resource.name },
+        { header: "Type", value: (x) => x.resource.providerType },
+        { header: "Resource group", value: (x) => x.resource.resourceGroup ?? "" },
+        { header: "Missing tags", value: (x) => x.missing.join("; ") },
+      ],
+      inventory,
+    ),
     body: (
       <>
-        <Section title="Summary">
+        <Section title="Summary" note={inventory.note ?? undefined}>
           <Kpis
             items={[
               { label: "Fully tagged", value: pct(s.fullyTagged) },
@@ -1341,7 +1410,7 @@ function useGovernanceReportBase(p: ReportParams): Built | null {
         <Section title="Resources missing required tags">
           <SimpleTable
             rows={s.missingTagResources}
-            empty={missingTagsEmptyLabel(s)}
+            empty={inventory.empty(missingTagsEmptyLabel(s))}
             columns={[
               { header: "Resource", cell: (x) => x.resource.name },
               { header: "Type", cell: (x) => typeLabel(x.resource.providerType, x.resource.kind) },
@@ -1375,15 +1444,20 @@ export function ReportBody({
   toolbar,
 }: {
   params: ReportParams;
-  toolbar: (csv: ReportCsv | null) => ReactNode;
+  /** `ready` is false while a section is still loading. */
+  toolbar: (csv: ReportCsv | null, ready: boolean) => ReactNode;
 }) {
   const built = BUILDERS[params.type](params);
   return (
     <>
-      {toolbar(built?.csv ? { ...built.csv, partial: built.partial ?? null } : null)}
+      {toolbar(
+        built?.csv ? { ...built.csv, partial: built.partial ?? null } : null,
+        built !== null && !built.pending,
+      )}
       {built ? (
         <>
           <TruncationNotice notice={built.partial} />
+          <TruncationNotice notice={missingNotice(built.missing)} />
           <div className="grid gap-6">{built.body}</div>
         </>
       ) : (

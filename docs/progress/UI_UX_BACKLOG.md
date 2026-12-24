@@ -3,7 +3,8 @@
 > Recorded at the C1–C6 closure on 2026-12-22. **C7.1 (responsiveness) is merged** (PR #56); it closes none of the
 > items below. **C7.2 covers requests of the owner only**: scrollbars, the illustration of the sign-in page and its height on
 > laptops, and the redesign of the public website with its contact form ([PUBLIC_SITE.md](../PUBLIC_SITE.md)). They are not items of this
-> list. Everything below is open and needs separate owner
+> list. **C7.3** (clear data states) answers several items below;
+> see [Status after C7.3](#status-after-c73-2026-12-24). Everything else is open and needs separate owner
 > approval. Items owned by C7 before this closure stay in
 > [DEVELOPMENT_FRAMEWORK.md](../DEVELOPMENT_FRAMEWORK.md#6-finding-ownership).
 
@@ -50,11 +51,38 @@ Found during the responsiveness work. They are not layout defects, so they were 
 | C71-B6 | Cloud connections (sync history); by its code also Projects, Audit log, client subscriptions                     | A name that loads after the rows of a table stays "—" until the page is loaded again (rule 2)                                                | The name appears as soon as it is loaded                                                         |
 | C71-B7 | All amounts in full form: Costs, Budgets, Projects, Clients, resource details, Dashboard, reports (also printed) | The first amount shown in a currency decides whether all later ones get cents. After €1,680.24, €439.85 is shown as "€440" and €0.42 as "€0" | **High priority:** the decimals depend on each amount alone, and a real cost is never shown as 0 |
 
-`tests/e2e/responsive/data-states.spec.ts` contains expected failures for C71-B1 and C71-B6; they must be
-turned into normal tests when the defects are fixed.
+`tests/e2e/responsive/data-states.spec.ts` contains an expected failure for C71-B6; it must be turned into a normal
+test when the defect is fixed. The one for C71-B1 was turned around in C7.3.
 
 **C71-B7 has high priority**, because "€0" for a real cost breaks
 [DATA_INTEGRITY_CONTRACT.md](../DATA_INTEGRITY_CONTRACT.md). It is a display defect only: stored amounts, calculations
 and CSV exports are not affected. It has been in `main` since 2026-12-04 (`5bf2d59`) and was not caused by C7.1.
 Cause: `formatCurrency` in `src/lib/domain/format.ts` keeps one formatter per currency, but its decimals are taken from
 the first amount. The fix needs a test that formats a large and a small amount in both orders.
+
+## Status after C7.3 (2026-12-24)
+
+Owner request after a read-only review of the 18 modules by Codex. On `feature/c7-3-clear-data-states`; the owner approved
+the merge of PR #58 once CI passes.
+
+| ID                                                        | Status                                                                                                                                                        |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| O-2                                                       | Done: Microsoft's condition and the team's status are shown side by side. The rule is unchanged                                                               |
+| O-3                                                       | Done: a section that is loading, failed or not read is named on screen and in print, and printing waits until loading ends. A CSV of an unread source says so |
+| UX-FORECAST-TEXT                                          | Done: one short sentence; Microsoft's message and code are under "View details"                                                                               |
+| LIM-POLICY-ID                                             | Partly: the display name of the assignment is shown. The name of the definition is open, see below                                                            |
+| C71-B1                                                    | Done: a failed request is explained in CloudLedger's words                                                                                                    |
+| C71-B4                                                    | Done: the tiles of Projects & Environments say that the count could not be loaded                                                                             |
+| O-1, CX-C2C6-R-01, C71-B2, C71-B3, C71-B5, C71-B6, C71-B7 | Open, not part of this request. C71-B7 keeps its high priority                                                                                                |
+
+The full browser suite in CI found four layout defects of C7.3 before the merge, all corrected in the same pull request: a
+long state badge left the screen at 320 px; "View details" was only 16 px high; stored messages were cut to two lines, some
+without a way to read the rest; and the read state pushed the Inventory table below the first screen of a phone. Complete
+reads now take one line there, and a read with something to explain keeps its own row.
+
+Open proposals that need an owner decision, because they add a read or a permission:
+
+- **Names of policy definitions:** a new Resource Graph read of `microsoft.authorization/policydefinitions` with the
+  existing Reader role. Whether Reader returns every built-in definition must be verified first.
+- **Names of users, groups and applications in Azure RBAC:** Microsoft Graph application permissions with admin consent.
+  Not recommended without a customer need: it widens what CloudLedger can read about people.

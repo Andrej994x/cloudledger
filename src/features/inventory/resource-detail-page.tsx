@@ -2,6 +2,7 @@
 
 import { hasHealthData } from "@/lib/domain/health";
 import { ConnectionsPending } from "@/features/shared/connections-lookup";
+import { NothingForResource, useOwnConnection } from "./nothing-for-resource";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
   AdvisorSavingsCell,
@@ -47,8 +48,8 @@ import {
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { sanitizeConfig } from "@/lib/domain/config-diff";
 import { costCoverage, denseDailySeries, totalsByCurrency } from "@/lib/domain/costs";
-import { costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
-import { CostIncompleteNote, useCostRead } from "@/features/shared/cost-read";
+import { asSentence, costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
+import { CostIncompleteNote, CostReadDetails, useCostRead } from "@/features/shared/cost-read";
 import { addDays, todayISO } from "@/lib/domain/dates";
 import {
   formatBytes,
@@ -443,8 +444,9 @@ function Costs({ resource: r }: { resource: Resource }) {
         reason={
           costRead.complete
             ? costReadNote(costRead)
-            : `${costEmptyText(costRead)}. Whether this resource has costs is unknown.`
+            : `${asSentence(costEmptyText(costRead))} Whether this resource has costs is unknown.`
         }
+        details={<CostReadDetails read={costRead} />}
       />
     );
   return (
@@ -571,6 +573,8 @@ function SecurityAndRecs({ resource: r }: { resource: Resource }) {
   const recs = useRepoQuery(["recommendations", "resource", r.id], (repo) =>
     repo.listRecommendations({ resourceId: r.id }),
   );
+  // Only the connection that reads this resource says anything about it.
+  const own = useOwnConnection(r);
   return (
     <div className="grid gap-5 xl:grid-cols-2">
       <Card>
@@ -578,14 +582,26 @@ function SecurityAndRecs({ resource: r }: { resource: Resource }) {
           <CardTitle>Microsoft Defender for Cloud findings</CardTitle>
         </CardHeader>
         <CardContent>
+          {can("security.view") && (
+            <CapabilityReadState
+              capability="defender"
+              provider="Microsoft Defender for Cloud"
+              clientId={r.clientId}
+              connections={own}
+            />
+          )}
           {!can("security.view") ? (
             <DataUnavailable title="Security data is not available for your role" />
+          ) : findings.error ? (
+            <ErrorState error={findings.error} onRetry={() => void findings.refetch()} />
           ) : findings.isLoading ? (
             <LoadingBlock rows={3} />
           ) : !findings.data?.length ? (
-            <p className="text-sm text-muted-foreground">
-              No current Defender for Cloud findings for this resource.
-            </p>
+            <NothingForResource
+              resource={r}
+              capability="defender"
+              none="No current Defender for Cloud findings for this resource."
+            />
           ) : (
             <ul className="divide-y">
               {findings.data.map((f) => (
@@ -610,16 +626,21 @@ function SecurityAndRecs({ resource: r }: { resource: Resource }) {
         </CardHeader>
         <CardContent>
           <CapabilityReadState
+            connections={own}
             capability="advisor"
             provider="Azure Advisor"
             clientId={r.clientId}
           />
-          {recs.isLoading ? (
+          {recs.error ? (
+            <ErrorState error={recs.error} onRetry={() => void recs.refetch()} />
+          ) : recs.isLoading ? (
             <LoadingBlock rows={3} />
           ) : !recs.data?.length ? (
-            <p className="text-sm text-muted-foreground">
-              No current Azure Advisor recommendations for this resource.
-            </p>
+            <NothingForResource
+              resource={r}
+              capability="advisor"
+              none="No current Azure Advisor recommendations for this resource."
+            />
           ) : (
             <ul className="divide-y">
               {recs.data.map((x) => (
@@ -671,7 +692,7 @@ function Changes({ resource: r }: { resource: Resource }) {
                 {formatDate(c.detectedAt, { time: true })} · {c.actor ?? "Actor not reported"} ·{" "}
                 {CHANGE_SOURCE_LABELS[c.source]}
               </p>
-              <ChangeDiff diff={c.diff} />
+              <ChangeDiff diff={c.diff} title={c.summary} />
             </li>
           ))}
         </ol>
@@ -699,8 +720,9 @@ function Configuration({ resource: r }: { resource: Resource }) {
         <div>
           <CardTitle>Configuration snapshot</CardTitle>
           <CardDescription>
-            Read-only properties from the provider. Values whose keys look like secrets are
-            redacted.
+            Read-only properties from the provider, technical names unchanged. Properties with a
+            secret-like name are left out, and secrets inside other values are replaced with
+            [redacted].
           </CardDescription>
         </div>
       </CardHeader>

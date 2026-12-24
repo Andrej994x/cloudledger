@@ -5,12 +5,13 @@ import { useWorkspace } from "@/lib/data/workspace-context";
 import type { CostReadSummary } from "@/lib/domain/cost-read";
 import { startOfMonth, todayISO } from "@/lib/domain/dates";
 import type { CurrencyTotals } from "@/lib/domain/costs";
-import type { Client } from "@/lib/domain/types";
+import type { Capability, Client } from "@/lib/domain/types";
 import {
   ACTIVE_FINDING_STATUSES,
   ACTIVE_RECOMMENDATION_STATUSES,
 } from "@/features/shared/insights";
 import { costReadForScope } from "@/features/shared/cost-read";
+import { tileCount, type TileCount } from "@/features/shared/tile-count";
 
 export interface ClientStats {
   resources: number;
@@ -21,6 +22,8 @@ export interface ClientStats {
   openRecommendations: number;
   /** Month-to-date spend per currency; empty when no cost data exists. */
   monthToDate: CurrencyTotals;
+  /** The same counts as shown: a source that was not read gives a word, never 0 (C7.3). */
+  shown: { resources: TileCount; findings: TileCount; recommendations: TileCount };
   /** Whether the client's costs were completely read (F-01): an empty total is not "no spend". */
   costRead: CostReadSummary;
 }
@@ -55,13 +58,24 @@ export function useClientStats(clients: readonly Client[] | undefined) {
         const totals: CurrencyTotals = {};
         for (const row of costs.filter((c) => c.key === id))
           totals[row.currency] = (totals[row.currency] ?? 0) + row.amount;
+        const openRecs = recs.filter((x) => x.clientId === id).length;
+        const count = (n: number, capability: Capability, source: string) =>
+          tileCount(n, capability, { state: "ready", connections: conns }, source, null, {
+            now: new Date(),
+            staleAfterHours,
+          });
         out.set(id, {
+          shown: {
+            resources: count(resourceCounts.get(id) ?? 0, "inventory", "Azure inventory"),
+            findings: count(f.length, "defender", "Microsoft Defender for Cloud"),
+            recommendations: count(openRecs, "advisor", "Azure Advisor"),
+          },
           resources: resourceCounts.get(id) ?? 0,
           connections: conns.length,
           degradedConnections: conns.filter((c) => c.status !== "active").length,
           openFindings: f.length,
           criticalFindings: f.filter((x) => x.severity === "high").length,
-          openRecommendations: recs.filter((x) => x.clientId === id).length,
+          openRecommendations: openRecs,
           monthToDate: totals,
           costRead: costReadForScope(
             connections,

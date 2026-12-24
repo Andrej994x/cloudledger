@@ -1,3 +1,4 @@
+import { redactAt } from "@/lib/domain/redact";
 import { createHash } from "node:crypto";
 import type {
   ForecastRow,
@@ -162,6 +163,8 @@ function record(
 
 /** At most this many property changes of one change record are kept. */
 export const MAX_PROPERTY_CHANGES = 50;
+/** Characters kept of each value. */
+export const MAX_PROPERTY_VALUE = 500;
 
 export function parseChangeRow(row: Row): ProviderRecordSignal | null {
   const changes = obj(row.changes);
@@ -169,10 +172,15 @@ export function parseChangeRow(row: Row): ProviderRecordSignal | null {
     .slice(0, MAX_PROPERTY_CHANGES)
     .map(([path, v]) => {
       const c = obj(v);
-      const value = (x: unknown) =>
-        x === undefined || x === null
-          ? null
-          : (typeof x === "string" ? x : JSON.stringify(x)).slice(0, 500);
+      // Secrets are replaced before the cut, which could otherwise keep the start of one.
+      const value = (x: unknown) => {
+        if (x === undefined || x === null) return null;
+        const safe = redactAt(path, x);
+        return (typeof safe === "string" ? safe : JSON.stringify(safe)).slice(
+          0,
+          MAX_PROPERTY_VALUE,
+        );
+      };
       return {
         path: path.slice(0, 300),
         propertyChangeType: text(c.propertyChangeType, 50),

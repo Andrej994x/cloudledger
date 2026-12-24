@@ -1,10 +1,10 @@
 "use client";
 
-import type { ReactNode } from "react";
 import { TimeSeriesChart } from "@/components/shared/charts";
-import { readStateText } from "@/features/shared/capability-read-state";
 import { fetchAllResources } from "@/lib/data/fetch-all";
 import { useRepoQuery } from "@/lib/data/hooks";
+import { useNow } from "@/lib/data/use-now";
+import { useWorkspace } from "@/lib/data/workspace-context";
 import { isRefined, type Refinement } from "@/lib/data/scope-context";
 import { resourceScopeQuery } from "@/features/shared/scope-filter";
 import { toISODate } from "@/lib/domain/dates";
@@ -13,10 +13,19 @@ import { formatCurrency, formatDate, formatNumber } from "@/lib/domain/format";
 import type {
   Capability,
   Connection,
+  ForecastPoint,
   MonitorAlert,
   ProviderRecord,
   ProviderRecordSource,
 } from "@/lib/domain/types";
+import {
+  reportConnections,
+  reportRead,
+  Section,
+  sectionOf,
+  type Extra,
+  type ReportRead,
+} from "./report-parts";
 import type { ReportParams } from "./report-types";
 
 /**
@@ -35,65 +44,69 @@ function refineOf(p: RecordScope): Refinement {
   };
 }
 
-function ReportSection({
-  title,
-  note,
-  children,
-}: {
-  title: string;
-  note?: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className="break-inside-avoid-page border-t pt-5">
-      <h2 className="text-base font-semibold">{title}</h2>
-      {note && <p className="mt-0.5 text-xs text-muted-foreground">{note}</p>}
-      <div className="mt-3">{children}</div>
-    </section>
-  );
-}
-
-/** Read state of one capability across the report's connections, for an empty section. */
-function readState(connections: readonly Connection[], cap: Capability, source: string): string {
-  const live = connections.filter((c) => c.status !== "disabled");
-  if (!live.length) return "No cloud connection in this scope.";
-  return live.map((c) => `${c.displayName}: ${readStateText(c, cap, source)}`).join(" ");
-}
-
-function complete(connections: readonly Connection[], cap: Capability): boolean {
-  const live = connections.filter((c) => c.status !== "disabled");
-  return live.length > 0 && live.every((c) => c.capabilities[cap]?.status === "available");
+/** How reads are judged: now, with the organization's staleness threshold. */
+function useReadAt() {
+  const { organization } = useWorkspace();
+  const now = useNow();
+  return { now, staleAfterHours: organization.settings.stale_after_hours };
 }
 
 /** Microsoft's forecast for the rest of the current month (cost and executive reports). */
-export function useReportForecast(p: ReportParams): ReactNode {
+export function useReportForecast(p: ReportParams): Extra {
   const q = useRepoQuery(["report", "forecast", p.client], async (r) => ({
     points: await r.listCostForecast(p.client),
     connections: await r.listConnections(p.client),
+    subscriptions: await r.listSubscriptions(p.client),
   }));
-  if (!q.data) return null;
+  const at = useReadAt();
   const refine = refineOf(p);
   if (refine.projectId || refine.environmentId)
-    return (
-      <ReportSection title="Forecast (Microsoft)">
-        <p className="text-sm text-muted-foreground">
-          Not available in this scope: Microsoft forecasts per subscription.
-        </p>
-      </ReportSection>
-    );
+    return {
+      node: (
+        <Section title="Forecast (Microsoft)">
+          <p className="text-sm text-muted-foreground">
+            Not available in this scope: Microsoft forecasts per subscription.
+          </p>
+        </Section>
+      ),
+      pending: false,
+      missing: null,
+    };
+  return sectionOf(q, "Forecast (Microsoft)", (data) => (
+    <Forecast
+      points={data.points}
+      read={reportRead(
+        reportConnections(data.connections, data.subscriptions, p),
+        "cost_forecast",
+        at,
+      )}
+      subscription={refine.subscriptionId}
+    />
+  ));
+}
+
+function Forecast({
+  points,
+  read,
+  subscription,
+}: {
+  points: ForecastPoint[];
+  read: ReportRead;
+  subscription: string | null;
+}) {
   const today = toISODate(new Date());
   const range = { from: today, to: monthEnd(today) };
-  const subs = refine.subscriptionId ? new Set([refine.subscriptionId]) : null;
-  const s = summarizeForecast(q.data.points, range, subs);
+  const subs = subscription ? new Set([subscription]) : null;
+  const s = summarizeForecast(points, range, subs);
   const currencies = Object.keys(s.totals).sort();
   return (
-    <ReportSection
+    <Section
       title="Forecast for the rest of this month (Microsoft)"
       note="Microsoft Cost Management forecast, actual cost excluded; shown apart from spend and never added to it. Currencies are not converted."
     >
       {currencies.length === 0 ? (
         <p className="text-sm text-muted-foreground" data-testid="report-forecast-empty">
-          No forecast: {readState(q.data.connections, "cost_forecast", "forecast")}
+          {read.empty("Microsoft returned no forecast for this scope.")}
         </p>
       ) : (
         <>
@@ -114,7 +127,7 @@ export function useReportForecast(p: ReportParams): ReactNode {
               <TimeSeriesChart
                 kind="line"
                 height={160}
-                data={forecastDaily(q.data.points, c, subs).filter(
+                data={forecastDaily(points, c, subs).filter(
                   (x) => x.date >= range.from && x.date <= range.to,
                 )}
                 series={[{ key: "amount", label: `Microsoft forecast (${c})`, color: 3 }]}
@@ -125,11 +138,11 @@ export function useReportForecast(p: ReportParams): ReactNode {
           ))}
           <p className="mt-2 text-xs text-muted-foreground">
             Forecast returned for {s.subscriptions} subscription{s.subscriptions === 1 ? "" : "s"};
-            read {formatDate(s.retrievedAt, { time: true })}.
+            read {formatDate(s.retrievedAt, { time: true })}.{read.note ? ` ${read.note}` : ""}
           </p>
         </>
       )}
-    </ReportSection>
+    </Section>
   );
 }
 
@@ -141,7 +154,7 @@ export function useReportRecords(
 ) {
   return useRepoQuery(["report", "records", p, sources, withAlerts], async (r) => {
     const refine = refineOf(p);
-    const [records, alerts, connections, scoped] = await Promise.all([
+    const [records, alerts, connections, subscriptions, scoped] = await Promise.all([
       r.listProviderRecords({
         clientId: p.client,
         subscriptionId: refine.subscriptionId,
@@ -152,6 +165,7 @@ export function useReportRecords(
         ? r.listMonitorAlerts({ clientId: p.client, view: "current" })
         : Promise.resolve([] as MonitorAlert[]),
       r.listConnections(p.client),
+      r.listSubscriptions(p.client),
       refine.projectId || refine.environmentId
         ? fetchAllResources(r, {
             clientId: p.client,
@@ -169,7 +183,7 @@ export function useReportRecords(
           (!refine.subscriptionId || a.subscriptionId === refine.subscriptionId) &&
           keep(a.targetResourceKey),
       ),
-      connections,
+      connections: reportConnections(connections, subscriptions, p),
       refined: isRefined(refine),
       truncated: scoped?.truncated ?? false,
     };
@@ -184,7 +198,7 @@ export type Count = {
   hint: string;
 };
 
-/** Count tiles; a source not completely read shows its read state instead of a number. */
+/** Count tiles; a source that was never read completely shows why instead of a zero. */
 export function RecordCounts({
   title,
   note,
@@ -196,26 +210,23 @@ export function RecordCounts({
   data: { records: ProviderRecord[]; alerts: MonitorAlert[]; connections: Connection[] };
   counts: Count[];
 }) {
+  const at = useReadAt();
   return (
-    <ReportSection title={title} note={note}>
+    <Section title={title} note={note}>
       <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {counts.map((c) => {
           const n = c.count(data.records, data.alerts);
-          const known = n > 0 || complete(data.connections, c.cap);
+          const shown = reportRead(data.connections, c.cap, at).count(n, c.hint);
           return (
             <div key={c.label} className="rounded-md border p-3">
               <dt className="text-xs text-muted-foreground">{c.label}</dt>
-              <dd className="mt-1 text-lg font-semibold tabular-nums">
-                {known ? formatNumber(n) : "Not available"}
-              </dd>
-              <dd className="text-xs text-muted-foreground">
-                {known ? c.hint : readState(data.connections, c.cap, c.label)}
-              </dd>
+              <dd className="mt-1 text-lg font-semibold tabular-nums">{shown.value}</dd>
+              <dd className="text-xs text-muted-foreground">{shown.hint}</dd>
             </div>
           );
         })}
       </dl>
-    </ReportSection>
+    </Section>
   );
 }
 
@@ -327,7 +338,7 @@ export const GOVERNANCE_COUNTS: Count[] = [
 ];
 
 /** Changes report: Azure Resource Graph change history in the period. */
-export function useReportAzureChanges(p: ReportParams): ReactNode {
+export function useReportAzureChanges(p: ReportParams): Extra {
   const q = useRepoQuery(["report", "azure-changes", p], async (r) => ({
     rows: await r.listProviderRecords({
       clientId: p.client,
@@ -338,21 +349,33 @@ export function useReportAzureChanges(p: ReportParams): ReactNode {
       to: p.to,
     }),
     connections: await r.listConnections(p.client),
+    subscriptions: await r.listSubscriptions(p.client),
   }));
-  if (!q.data) return null;
+  const at = useReadAt();
+  return sectionOf(q, "Azure Resource Graph change history", (data) => (
+    <AzureChanges
+      rows={data.rows}
+      read={reportRead(
+        reportConnections(data.connections, data.subscriptions, p),
+        "change_history",
+        at,
+      )}
+    />
+  ));
+}
+
+function AzureChanges({ rows, read }: { rows: ProviderRecord[]; read: ReportRead }) {
   const byType = new Map<string, number>();
-  for (const x of q.data.rows)
+  for (const x of rows)
     byType.set(x.state ?? "Not reported", (byType.get(x.state ?? "Not reported") ?? 0) + 1);
   return (
-    <ReportSection
+    <Section
       title="Azure Resource Graph change history"
       note="Changes Microsoft recorded (retained for your change retention period), separate from CloudLedger's snapshot comparison. Project or environment refinement does not apply to this list."
     >
-      {q.data.rows.length === 0 ? (
+      {rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          {complete(q.data.connections, "change_history")
-            ? "Microsoft recorded no changes in this period."
-            : readState(q.data.connections, "change_history", "change history")}
+          {read.empty("Microsoft recorded no changes in this period.")}
         </p>
       ) : (
         <>
@@ -360,21 +383,23 @@ export function useReportAzureChanges(p: ReportParams): ReactNode {
             {[...byType.entries()].map(([t, n]) => `${t} ${formatNumber(n)}`).join(" · ")}
           </p>
           <ul className="mt-2 space-y-0.5 text-xs">
-            {q.data.rows.slice(0, 25).map((x) => (
+            {rows.slice(0, 25).map((x) => (
               <li key={x.id}>
                 {x.providerTime ? formatDate(x.providerTime, { time: true }) : "Time not reported"}{" "}
-                · {x.state} · <span className="font-mono">{x.resourceKey?.split("/").pop()}</span>
+                · {x.state ?? "Not reported"} ·{" "}
+                <span className="font-mono">{x.resourceKey?.split("/").pop()}</span>
                 {str(x.data.changedBy) ? ` · ${str(x.data.changedBy)}` : ""}
               </li>
             ))}
-            {q.data.rows.length > 25 && (
+            {rows.length > 25 && (
               <li className="text-muted-foreground">
-                {q.data.rows.length - 25} more in the export
+                {rows.length - 25} more, listed under Changes, Azure change history
               </li>
             )}
           </ul>
+          {read.note && <p className="mt-2 text-xs text-muted-foreground">{read.note}</p>}
         </>
       )}
-    </ReportSection>
+    </Section>
   );
 }

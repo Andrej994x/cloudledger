@@ -537,7 +537,7 @@ export function ReportViewPage() {
       <ReportBody
         key={p.type}
         params={p}
-        toolbar={(csv) => (
+        toolbar={(csv, ready) => (
           <>
             <div className="no-print mb-6 flex flex-wrap items-center gap-2">
               <Button size="sm" variant="ghost" asChild>
@@ -566,7 +566,7 @@ export function ReportViewPage() {
                 </Button>
                 <Button
                   size="sm"
-                  disabled={exporting !== null}
+                  disabled={!ready || exporting !== null}
                   onClick={() => void exportAs(p, "pdf", () => window.print())}
                 >
                   <Printer aria-hidden /> Print or save as PDF
@@ -589,23 +589,25 @@ export function ReportViewPage() {
                   {[clientName, ...scope.labels, organization.name].join(" · ")}
                 </p>
               </div>
-              <dl className="shrink-0 text-xs text-muted-foreground sm:text-right">
-                <div>
-                  <dt className="inline">Period: </dt>
-                  <dd className="inline">
-                    {meta.usesPeriod
-                      ? `${formatDate(p.from)} – ${formatDate(p.to)}`
-                      : "Current state"}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="inline">Generated: </dt>
-                  <dd className="inline">{formatDate(generatedAt, { time: true })}</dd>
-                </div>
+              <div className="shrink-0 text-xs text-muted-foreground sm:text-right">
+                <dl>
+                  <div>
+                    <dt className="inline">Period: </dt>
+                    <dd className="inline">
+                      {meta.usesPeriod
+                        ? `${formatDate(p.from)} – ${formatDate(p.to)}`
+                        : "Current state"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="inline">Generated: </dt>
+                    <dd className="inline">{formatDate(generatedAt, { time: true })}</dd>
+                  </div>
+                </dl>
                 {mode === "demo" && (
-                  <div className="mt-1 font-medium text-warning">Synthetic demo data</div>
+                  <p className="mt-1 font-medium text-warning">Synthetic demo data</p>
                 )}
-              </dl>
+              </div>
             </header>
           </>
         )}

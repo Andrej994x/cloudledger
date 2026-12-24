@@ -400,6 +400,7 @@ export function generateExpansion(input: {
     for (const [i, vm] of vms.slice(0, 2).entries()) {
       const id = `${root}/providers/Microsoft.AlertsManagement/alerts/${stableUuid(`alert:${vm.id}`)}`;
       const fired = i === 0;
+      const reviewPending = !fired && !alerts.some((a) => a.monitorCondition === "Resolved");
       const alert: MonitorAlert = {
         id: stableUuid(`alert-row:${vm.id}`),
         clientId: sub.clientId,
@@ -424,9 +425,10 @@ export function generateExpansion(input: {
         firstObservedAt: ago(fired ? 0 : 3, fired ? 2 : 0),
         observedAt: ago(0, 2),
         notReturnedSince: null,
-        status: fired ? "open" : "resolved",
+        // O-2: one alert is resolved in Azure while the team has not closed its own item.
+        status: fired || reviewPending ? "open" : "resolved",
         assignedTo: null,
-        statusChangedAt: fired ? null : ago(2),
+        statusChangedAt: fired || reviewPending ? null : ago(2),
       };
       alerts.push(alert);
       alertHistory[alert.id] = [

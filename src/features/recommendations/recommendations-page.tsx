@@ -64,6 +64,7 @@ import { connectionsLookup } from "@/features/shared/connections-lookup";
 import { ACTIVE_RECOMMENDATION_STATUSES } from "@/features/shared/insights";
 import { useScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
+import { useSourceTile } from "@/features/shared/source-tile";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import { notReturnedSince } from "@/lib/domain/not-returned";
 import { RECORD_VIEW_LABEL, recordView } from "@/lib/domain/provider-state";
@@ -122,6 +123,13 @@ export function RecommendationsPage() {
   const connections = useRepoQuery(["connections", "read-state", clientId], (r) =>
     r.listConnections(clientId),
   );
+  const tile = useSourceTile({
+    capability: "advisor",
+    source: "Azure Advisor recommendations",
+    connections: connectionsLookup(connections),
+    isLoading: false,
+    error: null,
+  });
   const noSource = connections.data?.every((c) => c.status === "disabled") && !connections.error;
   const recs = useRepoQuery(["recommendations", view, clientId], (r) =>
     r.listRecommendations({ clientId, view }),
@@ -305,20 +313,27 @@ export function RecommendationsPage() {
                 view === "current" ? "Current Advisor recommendations" : RECORD_VIEW_LABEL[view]
               }
               icon={<Lightbulb />}
-              value={formatNumber(all.length)}
-              hint={`${formatNumber(open.length)} open in your workflow`}
+              {...tile(all.length, `${formatNumber(open.length)} open in your workflow`, {
+                brief: true,
+              })}
             />
             <StatTile
               label="With a savings estimate"
               icon={<PiggyBank />}
-              value={formatNumber(all.filter((x) => advisorSavingsValues(x).length > 0).length)}
-              hint="Estimates are shown per recommendation, never added together (Microsoft guidance)."
+              {...tile(
+                all.filter((x) => advisorSavingsValues(x).length > 0).length,
+                "Estimates are shown per recommendation, never added together (Microsoft guidance).",
+                { brief: true },
+              )}
             />
             <StatTile
               label="High impact"
               tone="warning"
-              value={formatNumber(all.filter((x) => x.impact === "high").length)}
-              hint="Impact as provided by Azure Advisor"
+              {...tile(
+                all.filter((x) => x.impact === "high").length,
+                "Impact as provided by Azure Advisor",
+                { brief: true },
+              )}
             />
           </div>
         )}

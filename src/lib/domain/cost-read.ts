@@ -1,5 +1,12 @@
 import type { CostCoverage } from "./costs";
 import { connectionRead } from "./read-coverage";
+import {
+  isThrottled,
+  sourceRead,
+  sourceReadText,
+  THROTTLING_MESSAGE_PREFIX,
+  type SourceRead,
+} from "./read-status";
 import type { CapabilityStatus, Connection } from "./types";
 
 /**
@@ -19,18 +26,7 @@ import type { CapabilityStatus, Connection } from "./types";
 export type CostReadState =
   "never_collected" | "failed" | "throttled" | "partial" | "unavailable" | "complete";
 
-/**
- * Start of the message CloudLedger's Azure transport writes for HTTP 429/529 throttling
- * (`providers/azure/transport.ts`, tested against it). Older capability results carry no
- * structured reason, so CloudLedger's own message is the evidence that the failure was
- * throttling.
- */
-export const THROTTLING_MESSAGE_PREFIX = "Azure is limiting requests (throttling";
-
-export function isThrottled(status: CapabilityStatus | undefined): boolean {
-  if (!status || status.source === "connection_check") return false;
-  return !!status.waitUntil || !!status.message?.startsWith(THROTTLING_MESSAGE_PREFIX);
-}
+export { isThrottled, THROTTLING_MESSAGE_PREFIX };
 
 export interface ConnectionCostRead {
   state: CostReadState;
@@ -86,6 +82,8 @@ export function connectionCostRead(
 export interface CostReadConnection extends ConnectionCostRead {
   connectionId: string;
   name: string;
+  /** Short reason, times and unchanged message of the read ("View details"). */
+  read: SourceRead;
 }
 
 export interface CostReadSummary {
@@ -122,6 +120,7 @@ export function costReadSummary(
   const rows = live.map((c) => ({
     connectionId: c.id,
     name: c.displayName,
+    read: sourceRead(c, "costs", now, staleAfterHours),
     ...connectionCostRead(c.capabilities.costs, now, staleAfterHours),
   }));
   for (const r of rows) counts[r.state]++;
@@ -140,7 +139,7 @@ export function costReadSummary(
 const STATE_LABEL: Record<Exclude<CostReadState, "complete">, string> = {
   never_collected: "Costs not read yet",
   failed: "Cost read failed",
-  throttled: "Cost read throttled by Azure",
+  throttled: "Cost read limited by Azure",
   partial: "Cost read incomplete",
   unavailable: "Costs unavailable",
 };
@@ -169,40 +168,30 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /**
  * The state of the cost reads behind an amount or an empty result, or null when the whole scope
- * is completely and freshly read. Used beside amounts (they are then incomplete) and as the
- * explanation of an empty result.
+ * is completely and freshly read. Used beside amounts (they are then incomplete, not
+ * unavailable) and, with `forAmounts` false, as the explanation of an empty result.
  */
-export function costReadNote(s: CostReadSummary): string | null {
+export function costReadNote(s: CostReadSummary, forAmounts = true): string | null {
   if (s.total === 0) return "No cloud connection in scope";
   if (s.total === 1) {
+    // One plain sentence with the reason and the last complete read; the stored message with
+    // Microsoft's code is in the read's details (C7.3).
     const c = s.connections[0]!;
-    if (c.state === "complete") {
-      const parts = [
-        c.stale ? "stale (older than the organization's threshold)" : null,
-        c.latestAttempt
-          ? `latest Azure Cost Management read ${ATTEMPT_TEXT[c.latestAttempt]}${
-              // A provider-reported restriction names Microsoft's own reason (C1-B3).
-              c.latestAttempt === "unavailable" && c.message ? ` — ${c.message}` : ""
-            }`
-          : null,
-        s.uncoveredSubscriptions
-          ? `${plural(s.uncoveredSubscriptions, "subscription")} without a complete cost history`
-          : null,
-      ].filter(Boolean);
-      return parts.length ? `As of the last complete cost read: ${parts.join("; ")}` : null;
-    }
-    // With Microsoft's stored reason, the generic guess about the cause is left out (C1-B3).
-    const sentence =
-      c.state === "unavailable" && c.message
-        ? "Azure Cost Management unavailable"
-        : STATE_SENTENCE[c.state];
-    return `${sentence}${c.message ? ` — ${c.message}` : ""}`;
+    const parts = [
+      forAmounts && c.read.state === "unavailable"
+        ? `Cost data is incomplete: there is no complete read yet. The latest attempt did not complete. ${c.read.reason ?? ""}`.trim()
+        : sourceReadText(c.read),
+      s.uncoveredSubscriptions && c.state === "complete"
+        ? `${plural(s.uncoveredSubscriptions, "subscription")} without a complete cost history.`
+        : null,
+    ].filter(Boolean);
+    return parts.length ? parts.join(" ") : null;
   }
   if (s.complete && !s.stale && !s.latestIncomplete) return null;
   const detail = [
     s.counts.never_collected ? `${s.counts.never_collected} not read yet` : null,
     s.counts.failed ? `${s.counts.failed} failed` : null,
-    s.counts.throttled ? `${s.counts.throttled} throttled` : null,
+    s.counts.throttled ? `${s.counts.throttled} limited by Azure` : null,
     s.counts.partial ? `${s.counts.partial} incomplete` : null,
     s.counts.unavailable ? `${s.counts.unavailable} unavailable` : null,
     s.stale ? `${s.stale} stale` : null,
@@ -217,31 +206,20 @@ export function costReadNote(s: CostReadSummary): string | null {
   )}${detail.length ? ` (${detail.join(", ")})` : ""}`;
 }
 
-const ATTEMPT_TEXT: Record<NonNullable<ConnectionCostRead["latestAttempt"]>, string> = {
-  failed: "failed",
-  throttled: "was throttled by Azure",
-  partial: "was incomplete",
-  unavailable: "was unavailable",
-};
-
-const STATE_SENTENCE: Record<Exclude<CostReadState, "complete">, string> = {
-  never_collected: "Azure Cost Management not read yet",
-  failed: "Azure Cost Management read failed; no complete cost read yet",
-  throttled: "Azure Cost Management limited the requests (throttling); no complete cost read yet",
-  partial: "Azure Cost Management read incomplete; no complete cost read yet",
-  unavailable:
-    "Azure Cost Management unavailable (missing permission or not available for this subscription)",
-};
-
 /**
  * Sentence for a scope with no cost records. After a complete read: Azure Cost Management
  * returned no costs (which is not the same as a confirmed zero amount). Otherwise the reason.
  */
 export function costEmptyText(s: CostReadSummary): string {
-  const note = costReadNote(s);
+  const note = costReadNote(s, false);
   if (s.complete) {
     const base = "Azure Cost Management returned no costs for this period and scope";
-    return note ? `${base} (${note})` : base;
+    return note ? `${base}. ${note}` : base;
   }
   return note ?? "Cost data is not completely read for this scope";
+}
+
+/** The text as a finished sentence, for places that continue after it. */
+export function asSentence(text: string): string {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
 }

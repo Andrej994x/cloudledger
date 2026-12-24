@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ProviderRecord } from "@/lib/domain/types";
 import { resource } from "../factories";
@@ -42,7 +42,9 @@ vi.mock("@/lib/data/hooks", () => ({
     data:
       key[0] === "resources-by-key"
         ? new Map([[VM, resource({ id: "r1", name: "vm1", externalId: VM })]])
-        : rows,
+        : key[1] === "managed-identities"
+          ? new Map([["principal-rg", { id: "id1", name: "id-deploy" }]])
+          : rows,
     error: null,
     isLoading: false,
     refetch: vi.fn(),
@@ -55,6 +57,7 @@ vi.mock("@/lib/data/scope-context", async (orig) => ({
 vi.mock("@/lib/data/workspace-context", () => ({
   useCan: () => () => true,
   useHref: () => (h: string) => h,
+  useWorkspace: () => ({ organization: { settings: { stale_after_hours: 48 } } }),
 }));
 
 const { AccessRbac } = await import("@/features/security/access-rbac");
@@ -94,6 +97,19 @@ describe("role assignment scopes (D-4)", () => {
     const r = row("none");
     expect(r.getAllByText("Not reported").length).toBeGreaterThan(0);
     expect(r.queryByText(/Inherited|Not in inventory/)).toBeNull();
+  });
+  it("names only a managed identity of the inventory; any other principal keeps its id (C7.3)", () => {
+    const named = row("rg");
+    expect(named.getByRole("link", { name: "id-deploy" })).toHaveAttribute(
+      "href",
+      "/inventory/id1",
+    );
+    expect(named.getByText("principal-rg")).toBeInTheDocument();
+    cleanup();
+    const other = row("sub");
+    expect(other.queryByText("managed identity")).toBeNull();
+    expect(screen.getByText(/CloudLedger has no permission to read/)).toBeInTheDocument();
+    expect(screen.getByText(/This is not effective access/)).toBeInTheDocument();
   });
   it("while the inventory lookup is loading or failed, nothing is called missing", () => {
     render(<ResourceRef resourceKey={VM} resources={undefined} />);

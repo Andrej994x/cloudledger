@@ -16,6 +16,7 @@ vi.mock("@/lib/data/use-query-param", () => ({ useQueryParam: () => [null, vi.fn
 vi.mock("@/lib/data/workspace-context", () => ({
   useCan: () => false,
   useHref: () => (s: string) => s,
+  useWorkspace: () => ({ organization: { settings: { stale_after_hours: 48 } } }),
 }));
 vi.mock("@/features/shared/scope-filter", () => ({
   useScopeFilter: () => ({ ready: true, filter: (xs: unknown[]) => xs }),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { tileCount } from "@/features/dashboard/tile-count";
+import { tileCount } from "@/features/shared/tile-count";
 import { mapFactsNotice } from "@/features/map/map-facts";
 import { connectionsLookup } from "@/features/shared/connections-lookup";
 import type { CapabilityStatus, Connection } from "@/lib/domain/types";
@@ -37,7 +37,9 @@ describe("tileCount", () => {
   it("0 with an unread connection is not available", () => {
     const t = tileCount(0, "monitor_alerts", ready([a, b]), "Azure Monitor alerts");
     expect(t.value).toBe("Not available");
-    expect(t.hint).toMatch(/B: latest Azure Monitor alerts read/);
+    expect(t.hint).toMatch(/^Azure Monitor alerts are not complete for 1 of 2 connections: /);
+    // The connection is named in the details (C7.3).
+    expect(t.reads?.filter((r) => r.state !== "complete").map((r) => r.connection)).toEqual(["B"]);
   });
   it("a count from some connections says so", () => {
     const t = tileCount(2, "monitor_alerts", ready([a, b]), "Azure Monitor alerts");

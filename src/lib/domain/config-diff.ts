@@ -1,3 +1,11 @@
+import {
+  followsSecretOption,
+  isSecretKey,
+  isValueField,
+  namesASecret,
+  REDACTED,
+  redactText,
+} from "./redact";
 import type { DiffEntry } from "./types";
 
 /**
@@ -5,7 +13,8 @@ import type { DiffEntry } from "./types";
  *
  * - Keys are sorted recursively so property ordering never produces a change.
  * - Volatile provider metadata (etags, timestamps, provisioning bookkeeping) is dropped.
- * - Anything that looks like a secret is removed before it is ever stored.
+ * - Anything that looks like a secret is removed before it is ever stored: properties with a
+ *   secret-like name are left out, secrets inside other values are replaced (`redact.ts`).
  */
 const VOLATILE_KEYS = new Set(
   [
@@ -33,27 +42,38 @@ const VOLATILE_KEYS = new Set(
   ].map((k) => k.toLowerCase()),
 );
 
-const SECRET_KEY =
-  /(secret|password|passwd|pwd|connectionstring|accesskey|primarykey|secondarykey|sharedkey|sastoken|token|credential|privatekey|apikey|instrumentationkey)/i;
-
-export function isSecretKey(key: string): boolean {
-  return SECRET_KEY.test(key);
-}
+export { isSecretKey };
 
 export function sanitizeConfig(value: unknown, depth = 0): unknown {
   if (depth > 12) return "[truncated]";
-  if (Array.isArray(value)) return value.slice(0, 200).map((v) => sanitizeConfig(v, depth + 1));
+  if (Array.isArray(value))
+    return value
+      .slice(0, 200)
+      .map((v, i) =>
+        followsSecretOption(value, i) && typeof v === "string"
+          ? REDACTED
+          : sanitizeConfig(v, depth + 1),
+      );
   if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const pair = namesASecret(record);
     const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    for (const key of Object.keys(record).sort()) {
       if (VOLATILE_KEYS.has(key.toLowerCase()) || isSecretKey(key)) continue;
-      const v = (value as Record<string, unknown>)[key];
+      const v = record[key];
       if (v === undefined) continue;
-      out[key] = sanitizeConfig(v, depth + 1);
+      out[key] =
+        pair && isValueField(key) && v !== null && typeof v !== "boolean"
+          ? REDACTED
+          : sanitizeConfig(v, depth + 1);
     }
     return out;
   }
-  if (typeof value === "string" && value.length > 2000) return `${value.slice(0, 2000)}…`;
+  if (typeof value === "string") {
+    // Redacted before it is cut, so a cut never leaves the start of a secret behind.
+    const text = redactText(value);
+    return text.length > 2000 ? `${text.slice(0, 2000)}…` : text;
+  }
   return value;
 }
 

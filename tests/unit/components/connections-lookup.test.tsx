@@ -28,6 +28,7 @@ vi.mock("@/lib/data/scope-context", async (orig) => ({
 vi.mock("@/lib/data/workspace-context", () => ({
   useCan: () => () => true,
   useHref: () => (h: string) => h,
+  useWorkspace: () => ({ organization: { settings: { stale_after_hours: 48 } } }),
 }));
 vi.mock("@/lib/data/use-now", () => ({ useNow: () => new Date("2026-12-22T12:00:00Z") }));
 

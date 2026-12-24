@@ -19,6 +19,7 @@ import {
   useProviderRecords,
 } from "@/features/shared/provider-records";
 import { ScopeNotice } from "@/features/shared/scope-notice";
+import { useSourceTile } from "@/features/shared/source-tile";
 import { useSubscriptions } from "@/lib/data/hooks";
 import { formatDate } from "@/lib/domain/format";
 import type { ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
@@ -41,6 +42,12 @@ export function DefenderPlans({ clientId }: { clientId: string | null }) {
   const [view, setView] = useState<ProviderRecordView>("current");
   const records = useProviderRecords("defender-plans", ["defender_plan"], view);
   const connections = useConnectionsLookup(clientId);
+  const tile = useSourceTile({
+    capability: "defender_plans",
+    source: "Defender plan settings",
+    connections,
+    ...records,
+  });
   const { data: subscriptions = [] } = useSubscriptions(clientId);
   const subName = useMemo(
     () => new Map(subscriptions.map((s) => [s.id, s.displayName])),
@@ -142,18 +149,27 @@ export function DefenderPlans({ clientId }: { clientId: string | null }) {
       <div className="mb-4 grid gap-4 sm:grid-cols-3">
         <StatTile
           label="Plans returned"
-          value={String(records.rows.length)}
-          hint={`Across ${subsRead} subscription${subsRead === 1 ? "" : "s"} read`}
+          {...tile(
+            records.rows.length,
+            `Across ${subsRead} subscription${subsRead === 1 ? "" : "s"} read`,
+            { brief: true },
+          )}
         />
         <StatTile
           label="Standard tier"
-          value={String(records.rows.filter((r) => r.state === "Standard").length)}
-          hint="Pricing tier as returned by Microsoft"
+          {...tile(
+            records.rows.filter((r) => r.state === "Standard").length,
+            "Pricing tier as returned by Microsoft",
+            { brief: true },
+          )}
         />
         <StatTile
           label="Free tier"
-          value={String(records.rows.filter((r) => r.state === "Free").length)}
-          hint="Pricing tier as returned by Microsoft"
+          {...tile(
+            records.rows.filter((r) => r.state === "Free").length,
+            "Pricing tier as returned by Microsoft",
+            { brief: true },
+          )}
         />
       </div>
       <FilterBar>

@@ -202,6 +202,16 @@ export function listCapabilities(caps: readonly Capability[]): string {
     : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
+/**
+ * The first three names and how many more there are: "costs, metrics, inventory and 9 more".
+ * Wherever it is used, the whole list stays available in the details.
+ */
+export function listCapabilitiesShort(caps: readonly Capability[]): string {
+  if (caps.length <= 4) return listCapabilities(caps);
+  const names = caps.slice(0, 3).map((c) => CAPABILITY_SHORT[c]);
+  return `${names.join(", ")} and ${caps.length - 3} more`;
+}
+
 /** "13 days", "5 hours": the age of a stale result, rounded down. */
 export function formatAge(hours: number): string {
   if (hours >= 48) return `${Math.floor(hours / 24)} days`;

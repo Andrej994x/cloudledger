@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, Cable, Plus, RefreshCw } from "lucide-react";
+import { Cable, Plus, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { ConnectionStatusBadge, SyncStatusBadge } from "@/components/shared/badges";
@@ -31,8 +31,11 @@ import { useScope } from "@/lib/data/scope-context";
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { formatDate, relativeTime } from "@/lib/domain/format";
-import { connectionFreshness } from "@/lib/domain/freshness";
-import { connectionStatusMessage } from "@/lib/domain/connection-state";
+import { connectionFreshness, type CapabilityFreshness } from "@/lib/domain/freshness";
+import { sourceRead, type SourceRead } from "@/lib/domain/read-status";
+import { SourceStateBadge } from "@/features/shared/capability-read-state";
+import { DetailsPopover, StoredText } from "@/features/shared/read-details";
+import { connectionStatusMessage, readableSummary } from "@/lib/domain/connection-state";
 import { StartedCell } from "./started-cell";
 import { ConnectionManagement } from "./connection-management";
 import {
@@ -45,11 +48,10 @@ import {
 import {
   CAPABILITY_COUNT_UNIT,
   CAPABILITY_LABELS,
-  CAPABILITY_STATE,
   CONNECTION_CHECK_NOTE,
   SYNC_KIND_LABEL,
 } from "./capability-status";
-import { CapabilityFreshnessLine, ConnectionFreshnessNote } from "./freshness";
+import { CapabilityFreshnessLine, ConnectionReadNotes } from "./freshness";
 import { useNow } from "@/lib/data/use-now";
 import { activeJobOf, fullSyncBlocked, syncStateOf } from "./job-state";
 import { SubscriptionStateBadge, SubscriptionStates } from "@/features/shared/subscription-state";
@@ -168,27 +170,38 @@ export function ConnectionsPage() {
                     <ConnectionStatusBadge status={c.status} />
                   </div>
                 </div>
-                {statusMessage && (
-                  <p className="mt-2 flex items-start gap-1.5 text-sm text-warning">
-                    <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" /> {statusMessage}
-                  </p>
-                )}
                 <div className="mt-2">
-                  <ConnectionFreshnessNote
+                  <ConnectionReadNotes
                     connection={c}
                     staleAfterHours={organization.settings.stale_after_hours}
+                    message={statusMessage}
                   />
                 </div>
-                <dl className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
+                <dl className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
                   <div>
-                    <dt className="text-muted-foreground">Last successful sync</dt>
-                    <dd className="font-medium">{relativeTime(c.lastSuccessfulSyncAt)}</dd>
+                    <dt className="text-muted-foreground">Last sync attempt</dt>
+                    <dd className="font-medium">
+                      {state.lastFinished?.finishedAt
+                        ? `${relativeTime(state.lastFinished.finishedAt)}, ${state.lastFinished.status}`
+                        : c.lastSyncAt
+                          ? relativeTime(c.lastSyncAt)
+                          : "None yet"}
+                    </dd>
                   </div>
                   <div>
-                    <dt className="text-muted-foreground">Capabilities</dt>
+                    <dt className="text-muted-foreground">Last successful sync</dt>
+                    <dd
+                      className="font-medium"
+                      title="Complete or partial; each source's last complete read is in the details"
+                    >
+                      {c.lastSuccessfulSyncAt ? relativeTime(c.lastSuccessfulSyncAt) : "None yet"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Data sources</dt>
                     <dd className="font-medium">
-                      {ok} of {CAPABILITIES.length} available
-                      {incomplete > 0 && `, ${incomplete} incomplete`}
+                      {ok} of {CAPABILITIES.length} read completely
+                      {incomplete > 0 && `, ${incomplete} in part`}
                     </dd>
                   </div>
                   <div>
@@ -339,9 +352,12 @@ function JobsTable({
           header: "Notes",
           enableSorting: false,
           cell: ({ getValue }) => (
-            <span className="block max-w-md min-w-48 text-xs text-muted-foreground">
-              {(getValue() as string | null) ?? ""}
-            </span>
+            <StoredText
+              text={readableSummary((getValue() as string | null) ?? "")}
+              original={getValue() as string | null}
+              title="Note as stored"
+              className="max-w-md min-w-48 text-xs text-muted-foreground"
+            />
           ),
         },
       ]}
@@ -365,6 +381,15 @@ function ConnectionDetail({
   const staleAfterHours = organization.settings.stale_after_hours;
   const now = useNow();
   const freshness = connectionFreshness(c, now, staleAfterHours);
+  const sources = CAPABILITIES.map((k) => ({
+    read: sourceRead(c, k, now, staleAfterHours),
+    freshness: freshness.byCapability[k],
+  }));
+  const groups = {
+    attention: sources.filter((x) => x.read.state !== "complete" && x.read.state !== "not_read"),
+    complete: sources.filter((x) => x.read.state === "complete"),
+    unread: sources.filter((x) => x.read.state === "not_read"),
+  };
   const mine = (subs.data ?? []).filter((s) => s.connectionId === c.id);
   const last = state.lastFinished;
   return (
@@ -407,54 +432,21 @@ function ConnectionDetail({
           <Detail label="Connected" value={formatDate(c.createdAt)} />
         </dl>
         <section>
-          <h3 className="mb-2 font-medium">Capabilities</h3>
-          <p className="mb-2 text-xs text-muted-foreground">
-            Freshness: a capability is stale when its last complete result is older than{" "}
-            {staleAfterHours} hours (organization setting), whether or not a synchronization runs.
+          <h3 className="mb-2 font-medium">Data sources</h3>
+          <p className="mb-3 text-xs text-muted-foreground">
+            A source is stale when its last complete read is older than {staleAfterHours} hours
+            (organization setting), whether or not a synchronization runs.
           </p>
-          <ul className="grid gap-2">
-            {CAPABILITIES.map((k) => {
-              const cap = c.capabilities[k];
-              const [label, Icon, color] = CAPABILITY_STATE[cap?.status ?? "unknown"];
-              const run = state.capabilities[k]?.lastRead?.result;
-              const skipped = state.capabilities[k]?.skipped?.result;
-              const retry = cap?.status !== "available" ? state.capabilities[k]?.retry : undefined;
-              return (
-                <li key={k} className="flex items-start gap-2">
-                  <Icon aria-hidden className={`mt-0.5 size-4 shrink-0 ${color}`} />
-                  <div className="min-w-0">
-                    <p>
-                      {CAPABILITY_LABELS[k]}{" "}
-                      <span className="text-muted-foreground">· {label}</span>
-                    </p>
-                    {cap?.message && <p className="text-xs text-muted-foreground">{cap.message}</p>}
-                    {cap?.source === "connection_check" && (
-                      <p className="text-xs text-muted-foreground">{CONNECTION_CHECK_NOTE}</p>
-                    )}
-                    <CapabilityFreshnessLine f={freshness.byCapability[k]} />
-                    {run && (
-                      <p className="text-xs text-muted-foreground">
-                        Last read: {run.status}
-                        {run.count != null && ` · ${run.count} ${CAPABILITY_COUNT_UNIT[k]}`}
-                        {run.message && run.message !== cap?.message && ` · ${run.message}`}
-                      </p>
-                    )}
-                    {skipped && (
-                      <p className="text-xs text-muted-foreground">
-                        Not read in the latest run{skipped.message ? ` · ${skipped.message}` : ""}
-                      </p>
-                    )}
-                    {retry && (
-                      <p className="text-xs text-muted-foreground">
-                        Automatic retry queued, not before{" "}
-                        {formatDate(retry.runAfter, { time: true })}
-                      </p>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+          <div className="grid gap-4">
+            <SourceGroup title="Needs attention" sources={groups.attention} {...{ c, state }} />
+            <SourceGroup
+              title="Read completely"
+              sources={groups.complete}
+              collapsed
+              {...{ c, state }}
+            />
+            <SourceGroup title="Not read yet" sources={groups.unread} collapsed {...{ c, state }} />
+          </div>
         </section>
         <section>
           <h3 className="mb-2 font-medium">Subscriptions ({mine.length})</h3>
@@ -487,6 +479,105 @@ function ConnectionDetail({
         </p>
       </div>
     </>
+  );
+}
+
+interface SourceEntry {
+  read: SourceRead;
+  freshness: CapabilityFreshness | undefined;
+}
+
+/** Sources in the same situation; the ones that need nothing are folded, with their number. */
+function SourceGroup({
+  title,
+  sources,
+  collapsed = false,
+  c,
+  state,
+}: {
+  title: string;
+  sources: SourceEntry[];
+  collapsed?: boolean;
+  c: Connection;
+  state: ConnectionSyncState;
+}) {
+  if (!sources.length) return null;
+  const heading = `${title} (${sources.length})`;
+  const list = (
+    <ul className="mt-2 grid gap-3">
+      {sources.map((x) => (
+        <SourceRow key={x.read.capability} source={x} c={c} state={state} />
+      ))}
+    </ul>
+  );
+  return collapsed ? (
+    <details>
+      <summary className="cursor-pointer text-sm font-medium">{heading}</summary>
+      {list}
+    </details>
+  ) : (
+    <div>
+      <h4 className="text-sm font-medium">{heading}</h4>
+      {list}
+    </div>
+  );
+}
+
+function SourceRow({
+  source: { read, freshness },
+  c,
+  state,
+}: {
+  source: SourceEntry;
+  c: Connection;
+  state: ConnectionSyncState;
+}) {
+  const k = read.capability;
+  const cap = c.capabilities[k];
+  const own = state.capabilities[k];
+  const run = own?.lastRead?.result;
+  const skipped = own?.skipped?.result;
+  const retry = cap?.status !== "available" ? own?.retry : undefined;
+  // Every stored message, unchanged and once.
+  const messages = [
+    ...new Set([cap?.message, run?.message, skipped?.message].filter((m): m is string => !!m)),
+  ];
+  return (
+    <li className="grid gap-0.5 text-xs text-muted-foreground" data-testid={`source-${k}`}>
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-foreground">
+        {CAPABILITY_LABELS[k]}
+        <SourceStateBadge state={read.state} />
+      </p>
+      {read.reason && <p>{read.reason}</p>}
+      {cap?.source === "connection_check" && <p>{CONNECTION_CHECK_NOTE}</p>}
+      <CapabilityFreshnessLine f={freshness} />
+      {read.lastAttemptAt && read.lastAttemptAt !== read.lastCompleteAt && (
+        <p>Last attempt {formatDate(read.lastAttemptAt, { time: true })}</p>
+      )}
+      {run?.count != null && (
+        <p>
+          Last read returned {run.count} {CAPABILITY_COUNT_UNIT[k]}
+        </p>
+      )}
+      {skipped && <p>Not read in the latest run</p>}
+      {retry && (
+        <p>Automatic retry queued, not before {formatDate(retry.runAfter, { time: true })}</p>
+      )}
+      {messages.length > 0 && (
+        <DetailsPopover title={CAPABILITY_LABELS[k]}>
+          <p className="mb-1 font-medium">Technical message</p>
+          {messages.map((m) => (
+            <p
+              key={m}
+              className="mb-1.5 font-mono text-xs leading-relaxed wrap-anywhere"
+              data-testid="read-message"
+            >
+              {m}
+            </p>
+          ))}
+        </DetailsPopover>
+      )}
+    </li>
   );
 }
 

@@ -1,10 +1,12 @@
 "use client";
 
+import { DataUnavailable } from "@/components/shared/states";
 import { useConnections, useSubscriptions } from "@/lib/data/hooks";
 import { useNow } from "@/lib/data/use-now";
 import { useWorkspace } from "@/lib/data/workspace-context";
 import { costCoverage } from "@/lib/domain/costs";
 import {
+  asSentence,
   costEmptyLabel,
   costEmptyText,
   costReadNote,
@@ -12,6 +14,7 @@ import {
   type CostReadSummary,
 } from "@/lib/domain/cost-read";
 import type { Connection, Subscription } from "@/lib/domain/types";
+import { ReadDetails } from "./read-details";
 
 /**
  * Cost read state of a scope (F-01): the client's connections, or for a subscription scope the
@@ -51,6 +54,34 @@ export function useCostRead(
   );
 }
 
+/** "View details" of the scope's cost reads: times, reason and the unchanged message. */
+export function CostReadDetails({
+  read,
+  className,
+}: {
+  read: CostReadSummary | null;
+  className?: string;
+}) {
+  return (
+    <ReadDetails
+      reads={read?.connections.map((c) => c.read)}
+      title="Cost data"
+      className={className}
+    />
+  );
+}
+
+/** Why there is no amount, in one sentence, with its details (never "0" and never "no spend"). */
+export function CostUnavailable({ read }: { read: CostReadSummary }) {
+  return (
+    <DataUnavailable
+      title={costEmptyLabel(read)}
+      reason={asSentence(costEmptyText(read))}
+      details={<CostReadDetails read={read} />}
+    />
+  );
+}
+
 /** An empty cost result: why there is no amount (never "no spend" unless completely read). */
 export function CostEmpty({ read, compact }: { read: CostReadSummary; compact?: boolean }) {
   return (
@@ -61,12 +92,22 @@ export function CostEmpty({ read, compact }: { read: CostReadSummary; compact?: 
 }
 
 /** Note beside stored amounts when the scope's cost read is incomplete or stale. */
-export function CostIncompleteNote({ read }: { read: CostReadSummary | null }) {
+export function CostIncompleteNote({
+  read,
+  withDetails = true,
+}: {
+  read: CostReadSummary | null;
+  /** False inside a link, which may not hold a button. */
+  withDetails?: boolean;
+}) {
   const note = read ? costReadNote(read) : null;
   if (!note) return null;
   return (
-    <span className="text-xs text-warning" data-testid="cost-read-note">
-      {note}
+    <span className="inline-flex flex-wrap items-center gap-x-2 text-xs">
+      <span className="text-warning" data-testid="cost-read-note">
+        {note}
+      </span>
+      {withDetails && <CostReadDetails read={read} />}
     </span>
   );
 }

@@ -233,3 +233,31 @@ test("inventory columns can be chosen and views saved, applied and deleted (F-17
   await page.getByTestId("saved-views").click();
   await expect(page.getByRole("menuitem", { name: "No saved views yet" })).toBeVisible();
 });
+
+// O-2: Microsoft's condition and the team's own status are two facts, both visible.
+test("an alert resolved in Azure stays open for the team (O-2)", async ({ page }) => {
+  await page.goto("/demo/actions");
+  const item = page.locator("li, article, [data-slot=card]").filter({
+    has: page.getByText("Resolved in Azure"),
+  });
+  await expect(item.first()).toContainText("Open for team review");
+  await page.goto("/demo/monitoring?tab=alerts");
+  const row = page
+    .getByRole("row")
+    .filter({ hasText: "Resolved in Azure" })
+    .filter({ hasText: "Open for team review" });
+  await expect(row).toHaveCount(1);
+  await row.getByRole("button").first().click();
+  await expect(page.getByTestId("alert-two-states")).toContainText("changes nothing in Azure");
+});
+
+test("a change row is short and its details hold the full record (C7.3)", async ({ page }) => {
+  await page.goto("/demo/changes?tab=azure");
+  const row = page.getByRole("row").filter({ hasText: "tags.costCenter" }).first();
+  await expect(row).toContainText("CC-200");
+  await expect(row).not.toContainText("demo-corr-");
+  await row.getByRole("button", { name: /View details/ }).click();
+  const details = page.getByRole("dialog");
+  await expect(details).toContainText("Recorded by Azure Resource Graph");
+  await expect(details).toContainText("demo-corr-");
+});

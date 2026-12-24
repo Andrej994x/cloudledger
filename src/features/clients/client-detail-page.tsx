@@ -49,14 +49,24 @@ import { useScope } from "@/lib/data/scope-context";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { denseDailySeries, totalsByCurrency } from "@/lib/domain/costs";
 import { useCostCoverage } from "@/features/shared/insights";
-import { CostEmpty, CostIncompleteNote, useCostRead } from "@/features/shared/cost-read";
+import {
+  CostEmpty,
+  CostIncompleteNote,
+  CostUnavailable,
+  useCostRead,
+} from "@/features/shared/cost-read";
 import { addDays, todayISO } from "@/lib/domain/dates";
-import { formatCurrency, formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
+import { formatCurrency, formatDate, relativeTime } from "@/lib/domain/format";
 import type { Client, Project, Subscription } from "@/lib/domain/types";
 import type { Permission } from "@/lib/permissions";
 import { ProjectDialog } from "@/features/projects/project-dialog";
 import { ConnectionsPending } from "@/features/shared/connections-lookup";
-import { ForecastTileValue, forecastTileHint, useForecast } from "@/features/shared/forecast";
+import {
+  ForecastTileValue,
+  forecastDetails,
+  forecastTileHint,
+  useForecast,
+} from "@/features/shared/forecast";
 import {
   GOVERNANCE_COUNTS,
   HEALTH_COUNTS,
@@ -66,6 +76,9 @@ import {
   type Count,
 } from "@/features/reports/report-c2c6";
 import { ClientDialog } from "./client-dialog";
+import { CountNotLoaded, NOT_LOADED_HINT } from "@/features/shared/read-coverage";
+import { readDetails } from "@/features/shared/read-details";
+import type { TileCount } from "@/features/shared/tile-count";
 import { useClientStats } from "./client-stats";
 
 export function ClientDetailPage() {
@@ -94,6 +107,8 @@ function ClientDetail({ client: c }: { client: Client }) {
   const [archiving, setArchiving] = useState(false);
   const stats = useClientStats([c]);
   const s = stats.data?.get(c.id);
+  // A failed read ends the waiting and is not a count.
+  const pending = stats.error ? <CountNotLoaded /> : "…";
   const archive = useRepoMutation((r, archived: boolean) => r.archiveClient(c.id, archived), {
     success: (_r, archived) => (archived ? "Client archived" : "Client restored"),
     invalidate: ["clients"],
@@ -150,7 +165,7 @@ function ClientDetail({ client: c }: { client: Client }) {
           label="Spend this month"
           value={
             !s ? (
-              "…"
+              pending
             ) : Object.keys(s.monthToDate).length === 0 ? (
               <CostEmpty read={s.costRead} compact />
             ) : (
@@ -159,25 +174,40 @@ function ClientDetail({ client: c }: { client: Client }) {
           }
           hint={
             s && Object.keys(s.monthToDate).length > 0 ? (
-              <CostIncompleteNote read={s.costRead} />
+              <CostIncompleteNote read={s.costRead} withDetails={false} />
+            ) : stats.error ? (
+              NOT_LOADED_HINT
             ) : undefined
           }
+          details={readDetails(
+            s?.costRead.connections.map((x) => x.read),
+            "Cost data",
+          )}
           href={href("/costs")}
         />
         <StatTile
           label="Resources"
-          value={s ? formatNumber(s.resources) : "…"}
+          value={s ? shownValue(s.shown.resources) : pending}
+          hint={s?.shown.resources.hint}
+          details={readDetails(s?.shown.resources.reads, "Inventory")}
           href={href("/inventory")}
         />
         <StatTile
           label="Open Defender findings"
-          value={s ? formatNumber(s.openFindings) : "…"}
-          hint={s ? `${s.criticalFindings} high severity (Microsoft)` : undefined}
+          value={s ? shownValue(s.shown.findings) : pending}
+          hint={
+            s
+              ? (s.shown.findings.hint ?? `${s.criticalFindings} high severity (Microsoft)`)
+              : undefined
+          }
+          details={readDetails(s?.shown.findings.reads, "Microsoft Defender for Cloud")}
           tone={s && s.criticalFindings > 0 ? "danger" : "default"}
         />
         <StatTile
           label="Open recommendations"
-          value={s ? formatNumber(s.openRecommendations) : "…"}
+          value={s ? shownValue(s.shown.recommendations) : pending}
+          hint={s?.shown.recommendations.hint}
+          details={readDetails(s?.shown.recommendations.reads, "Azure Advisor")}
         />
       </div>
       <Tabs defaultValue="overview">
@@ -220,6 +250,15 @@ function ClientDetail({ client: c }: { client: Client }) {
   );
 }
 
+/** A count, or in smaller type the word that stands for it. */
+function shownValue(t: TileCount) {
+  return t.value && /^\d/.test(t.value) ? (
+    t.value
+  ) : (
+    <span className="text-base text-muted-foreground">{t.value}</span>
+  );
+}
+
 function SpendCard({ clientId }: { clientId: string }) {
   const to = todayISO();
   const from = addDays(to, -29);
@@ -240,14 +279,14 @@ function SpendCard({ clientId }: { clientId: string }) {
         </div>
       </CardHeader>
       <CardContent className="grid gap-6">
-        {q.isLoading || !coverage || !costRead ? (
+        {q.error ? (
+          <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+        ) : q.isLoading || !coverage || !costRead ? (
           <ConnectionsPending clientId={clientId}>
             <LoadingBlock rows={4} />
           </ConnectionsPending>
         ) : currencies.length === 0 ? (
-          <p className="text-sm">
-            <CostEmpty read={costRead} />.
-          </p>
+          <CostUnavailable read={costRead} />
         ) : (
           currencies.map((cur) => (
             <div key={cur}>
@@ -277,6 +316,7 @@ function SpendCard({ clientId }: { clientId: string }) {
             <>
               <ForecastTileValue forecast={forecast} />
               <p className="text-muted-foreground">{forecastTileHint(forecast)}</p>
+              {forecastDetails(forecast)}
             </>
           )}
         </div>

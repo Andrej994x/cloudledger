@@ -14,9 +14,10 @@ import { Label } from "@/components/ui/label";
 import { useClients } from "@/lib/data/hooks";
 import { CostEmpty, CostIncompleteNote } from "@/features/shared/cost-read";
 import { useCan, useHref } from "@/lib/data/workspace-context";
-import { formatNumber, pluralize } from "@/lib/domain/format";
+import { pluralize } from "@/lib/domain/format";
 import type { Client } from "@/lib/domain/types";
 import { ClientDialog } from "./client-dialog";
+import type { TileCount } from "@/features/shared/tile-count";
 import { useClientStats, type ClientStats } from "./client-stats";
 
 export function ClientsPage() {
@@ -131,13 +132,20 @@ function ClientCard({
           )}
         </p>
         {stats && Object.keys(stats.monthToDate).length > 0 && (
-          <CostIncompleteNote read={stats.costRead} />
+          <CostIncompleteNote read={stats.costRead} withDetails={false} />
         )}
         <dl className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
           <div className="flex items-center gap-1.5">
             <Server aria-hidden className="size-3.5 text-muted-foreground" />
             <dt className="sr-only">Resources</dt>
-            <dd>{stats ? pluralize(stats.resources, "resource") : "—"}</dd>
+            <dd>
+              {stats
+                ? countWords(
+                    stats.shown.resources,
+                    stats.resources === 1 ? "resource" : "resources",
+                  )
+                : "—"}
+            </dd>
           </div>
           <div className="flex items-center gap-1.5">
             <Cable aria-hidden className="size-3.5 text-muted-foreground" />
@@ -159,7 +167,7 @@ function ClientCard({
               }
             />
             <dt className="sr-only">Open findings</dt>
-            <dd>{stats ? `${formatNumber(stats.openFindings)} open Defender findings` : "—"}</dd>
+            <dd>{stats ? countWords(stats.shown.findings, "open Defender findings") : "—"}</dd>
           </div>
         </dl>
         {c.tags.length > 0 && (
@@ -174,4 +182,11 @@ function ClientCard({
       </Card>
     </Link>
   );
+}
+
+/** "12 resources", or "Resources: not read yet" when there is no count to show. */
+function countWords(t: TileCount, noun: string): string {
+  if (t.value && /^\d/.test(t.value)) return `${t.value} ${noun}`;
+  const label = noun.charAt(0).toUpperCase() + noun.slice(1);
+  return `${label}: ${t.value === "—" || !t.value ? "no connection" : t.value.toLowerCase()}`;
 }

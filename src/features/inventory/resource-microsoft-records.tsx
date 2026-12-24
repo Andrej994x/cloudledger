@@ -5,12 +5,13 @@ import type { ReactNode } from "react";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { AlertMicrosoftState, ALERT_STATUS_LABELS } from "@/features/monitoring/monitor-alerts";
+import { AlertMicrosoftState, AlertTeamState } from "@/features/monitoring/monitor-alerts";
 import { NotReturnedBadge } from "@/features/shared/provider-records";
 import { useRepoQuery } from "@/lib/data/hooks";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { formatDate } from "@/lib/domain/format";
-import type { ProviderRecord, Resource } from "@/lib/domain/types";
+import type { Capability, ProviderRecord, Resource } from "@/lib/domain/types";
+import { NothingForResource } from "./nothing-for-resource";
 
 const str = (v: unknown) => (typeof v === "string" ? v : null);
 
@@ -19,11 +20,16 @@ function Block({
   description,
   children,
   empty,
+  resource,
+  capability,
 }: {
   title: string;
   description: string;
   children: ReactNode;
   empty: boolean;
+  resource: Resource;
+  /** The source whose read decides whether "no record" is Microsoft's answer. */
+  capability: Capability;
 }) {
   return (
     <Card>
@@ -35,10 +41,11 @@ function Block({
       </CardHeader>
       <CardContent>
         {empty ? (
-          <p className="text-sm text-muted-foreground">
-            No record returned by Microsoft for this resource in the latest read. This is not a
-            statement about the resource.
-          </p>
+          <NothingForResource
+            resource={resource}
+            capability={capability}
+            none="No record returned by Microsoft for this resource in the latest complete read. This is not a statement about the resource."
+          />
         ) : (
           children
         )}
@@ -115,6 +122,8 @@ export function ResourceMicrosoftRecords({ resource: r }: { resource: Resource }
       {can("monitoring.view") && (
         <Block
           title="Azure Monitor alerts"
+          resource={r}
+          capability="monitor_alerts"
           description="Fired alerts targeting this resource, with your team's workflow."
           empty={q.data.alerts.length === 0}
         >
@@ -129,7 +138,7 @@ export function ResourceMicrosoftRecords({ resource: r }: { resource: Resource }
                   >
                     {a.name ?? "Unnamed alert"}
                   </Link>
-                  <Badge variant="muted">Workflow: {ALERT_STATUS_LABELS[a.status]}</Badge>
+                  <AlertTeamState a={a} />
                   {a.notReturnedSince && (
                     <Badge variant="muted">
                       Not returned since {formatDate(a.notReturnedSince)}
@@ -145,6 +154,8 @@ export function ResourceMicrosoftRecords({ resource: r }: { resource: Resource }
       {can("changes.view") && (
         <Block
           title="Azure change history"
+          resource={r}
+          capability="change_history"
           description="Changes Azure Resource Graph recorded for this resource."
           empty={by("resource_change").length === 0}
         >
@@ -173,6 +184,8 @@ export function ResourceMicrosoftRecords({ resource: r }: { resource: Resource }
       {can("governance.view") && (
         <Block
           title="Management locks"
+          resource={r}
+          capability="locks"
           description="Locks defined on this resource, and locks defined on its resource group or subscription."
           empty={by("lock").length === 0 && q.data.parentLocks.length === 0}
         >
@@ -201,6 +214,8 @@ export function ResourceMicrosoftRecords({ resource: r }: { resource: Resource }
       {can("governance.view") && (
         <Block
           title="Azure Policy"
+          resource={r}
+          capability="policy"
           description="NonCompliant, Error and Conflicting policy state records for this resource."
           empty={current(by("policy_state")).length === 0}
         >
@@ -217,6 +232,8 @@ export function ResourceMicrosoftRecords({ resource: r }: { resource: Resource }
       {can("monitoring.view") && (
         <Block
           title="Azure Backup"
+          resource={r}
+          capability="backup_items"
           description="Protected items whose source is this resource (both vault types)."
           empty={by("backup_item").length === 0}
         >
@@ -238,6 +255,8 @@ export function ResourceMicrosoftRecords({ resource: r }: { resource: Resource }
       {can("monitoring.view") && (
         <Block
           title="Updates and maintenance"
+          resource={r}
+          capability="patch_assessment"
           description="Update Manager assessment, scheduled maintenance and Service Health impact for this resource."
           empty={
             by("patch_assessment").length +

@@ -39,10 +39,13 @@ export function EmptyState({
 export function DataUnavailable({
   title = "Data unavailable",
   reason,
+  details,
   className,
 }: {
   title?: string;
   reason?: ReactNode;
+  /** "View details": the technical side of the reason. */
+  details?: ReactNode;
   className?: string;
 }) {
   return (
@@ -54,12 +57,29 @@ export function DataUnavailable({
       role="note"
     >
       <CircleSlash aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-      <div>
+      <div className="min-w-0">
         <p className="font-medium">{title}</p>
-        {reason && <p className="text-muted-foreground">{reason}</p>}
+        {reason && <p className="wrap-anywhere text-muted-foreground">{reason}</p>}
+        {details && <div className="mt-1">{details}</div>}
       </div>
     </div>
   );
+}
+
+/**
+ * C71-B1: only text CloudLedger wrote is shown. A message of the database or the network is
+ * replaced, and its short code stays for whoever investigates.
+ */
+export function errorText(error: unknown): { message: string; code: string | null } {
+  if (!(error instanceof Error)) return { message: "Something went wrong.", code: null };
+  if (!("unexplained" in error && error.unexplained === true))
+    return { message: error.message, code: null };
+  const code = "code" in error && typeof error.code === "string" ? error.code.trim() : "";
+  return {
+    message:
+      "CloudLedger could not read its stored data. This says nothing about your cloud resources.",
+    code: /^[A-Z0-9]{3,10}$/.test(code) ? code : null,
+  };
 }
 
 export function ErrorState({
@@ -71,7 +91,7 @@ export function ErrorState({
   onRetry?: () => void;
   className?: string;
 }) {
-  const message = error instanceof Error ? error.message : "Something went wrong.";
+  const { message, code } = errorText(error);
   return (
     <div
       role="alert"
@@ -83,6 +103,7 @@ export function ErrorState({
       <AlertCircle aria-hidden className="size-6 text-danger" />
       <p className="text-sm font-medium">Could not load this data</p>
       <p className="max-w-md text-sm text-muted-foreground">{message}</p>
+      {code && <p className="text-xs text-muted-foreground">Error code {code}</p>}
       {onRetry && (
         <Button size="sm" variant="outline" onClick={onRetry} className="mt-1">
           <RefreshCw /> Try again

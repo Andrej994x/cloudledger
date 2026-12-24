@@ -146,6 +146,20 @@ Live Azure steps: [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-a
 - ☐ Notifications: bell count, mark read, preferences.
 - ☐ Audit log: entries for the actions above with actor and time; no secrets in metadata.
 
+### Clear data states (C7.3)
+
+In the demo, and in the real workspace where a source could not be read:
+
+- ☐ An unavailable or stale source has one short sentence, no HTTP code. "View details" shows the last attempt, the
+  last complete read and Microsoft's own message.
+- ☐ No unread source is shown as 0, healthy, protected or successful.
+- ☐ Action Center and Monitoring, Alerts: "Resolved in Azure" and "Open for team review" can stand together; closing
+  the item changes nothing in Azure.
+- ☐ Changes: the row is short; "View details" shows the full values before and after.
+- ☐ Governance and Azure RBAC: an id without a known name stays an id, with the reason.
+- ☐ Reports: a Microsoft section that could not be loaded is named on the page and on the printed copy.
+- ☐ Resource, Configuration: secrets are `[redacted]` or left out.
+
 ## 7. Synchronization (with the local worker)
 
 - ☐ `pnpm worker --once` with no jobs exits cleanly.
