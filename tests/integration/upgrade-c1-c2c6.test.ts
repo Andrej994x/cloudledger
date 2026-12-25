@@ -9,6 +9,13 @@ import { runSyncJob } from "@/lib/sync/engine";
 import type { Json } from "@/types/database";
 import { admin, createOrg, createTestUser, rawDb } from "./helpers";
 import { ScriptedReader, setSubscription, TENANT, vm } from "./scripted-reader";
+import {
+  appliedMigrations,
+  changedTables,
+  snapshotTables,
+  withoutGraphRows,
+  type Snapshot,
+} from "./upgrade-helpers";
 
 /**
  * C1 → C2–C6 upgrade with data preservation (C2–C6 §4). Run only through
@@ -42,10 +49,6 @@ const NEW_TABLES = [
   "monitor_alert_history",
 ];
 
-interface Snapshot {
-  columns: Record<string, string[]>;
-  digests: Record<string, { rows: number; md5: string | null }>;
-}
 interface State {
   demoOrg: string;
   org: string;
@@ -59,38 +62,8 @@ interface State {
 const sql = rawDb();
 const db = admin();
 
-async function migrations() {
-  return (
-    await sql<{ version: string }[]>`select version from supabase_migrations.schema_migrations`
-  ).map((r) => r.version);
-}
-
-/** Row count and digest of every public table over the given (C1) columns. */
-async function snapshot(columns?: Record<string, string[]>): Promise<Snapshot> {
-  const cols =
-    columns ??
-    Object.fromEntries(
-      (
-        await sql<{ table_name: string; cols: string[] }[]>`
-          select c.table_name, array_agg(c.column_name::text order by c.ordinal_position) as cols
-            from information_schema.columns c
-            join information_schema.tables t
-              on t.table_schema = c.table_schema and t.table_name = c.table_name
-           where c.table_schema = 'public' and t.table_type = 'BASE TABLE'
-           group by c.table_name`
-      ).map((r) => [r.table_name, r.cols]),
-    );
-  const digests: Snapshot["digests"] = {};
-  for (const [table, list] of Object.entries(cols)) {
-    const select = list.map((c) => `"${c}"`).join(", ");
-    const [r] = await sql.unsafe<{ rows: number; md5: string | null }[]>(
-      `select count(*)::int as rows, md5(string_agg(j, '|' order by j)) as md5
-         from (select row(${select})::text as j from public."${table}") x`,
-    );
-    digests[table] = r!;
-  }
-  return { columns: cols, digests };
-}
+const migrations = () => appliedMigrations(sql);
+const snapshot = (columns?: Record<string, string[]>) => snapshotTables(sql, columns);
 
 describe.runIf(PHASE === "seed")("upgrade: seed at the last C1 migration", () => {
   it("creates C1 data: a full demo workspace and a customer connection with a queued job", async () => {
@@ -106,13 +79,15 @@ describe.runIf(PHASE === "seed")("upgrade: seed at the last C1 migration", () =>
       .from("environments")
       .select("id, name")
       .eq("organization_id", demoOrg);
-    const payload = demoSeedPayload(
-      buildDemoSeedRows(generateDemoDataset(new Date()), {
-        organizationId: demoOrg,
-        ownerId: demoOwner.id,
-        environments: environments ?? [],
-      }),
-    ) as unknown as Record<string, unknown>;
+    const payload = withoutGraphRows(
+      demoSeedPayload(
+        buildDemoSeedRows(generateDemoDataset(new Date()), {
+          organizationId: demoOrg,
+          ownerId: demoOwner.id,
+          environments: environments ?? [],
+        }),
+      ) as unknown as Record<string, unknown>,
+    );
     for (const c of payload.cloud_connections as { capabilities: Record<string, unknown> }[])
       for (const cap of C2_C6_CAPS) delete c.capabilities[cap];
     // C2–C6 notification categories did not exist in C1.
@@ -193,12 +168,7 @@ describe.runIf(PHASE === "verify")("upgrade: verify after the C2–C6 migration"
     expect(await migrations()).toContain(C2C6);
     const s = state();
     const after = await snapshot(s.snapshot.columns);
-    const changed = Object.keys(s.snapshot.digests).filter(
-      (t) =>
-        after.digests[t]!.rows !== s.snapshot.digests[t]!.rows ||
-        after.digests[t]!.md5 !== s.snapshot.digests[t]!.md5,
-    );
-    expect(changed).toEqual([]);
+    expect(changedTables(s.snapshot, after)).toEqual([]);
   });
 
   it("adds the C2–C6 tables empty, the capabilities, and keeps the queued C1 job", async () => {

@@ -42,9 +42,9 @@ select is(has_function_privilege('authenticated', 'private.scoped_worker_connect
           false, 'the scope check is internal');
 
 -- 11-13. Fail closed.
-select throws_ok($$ select * from public.claim_sync_job_scoped('w', null, 3) $$, '22004', null,
+select throws_ok($$ select * from public.claim_sync_job_scoped('w', null, 4) $$, '22004', null,
                  'a missing scope is refused');
-select throws_ok($$ select * from public.claim_sync_job_scoped('w', '00000000-0000-4000-8000-00000000c5ff', 3) $$,
+select throws_ok($$ select * from public.claim_sync_job_scoped('w', '00000000-0000-4000-8000-00000000c5ff', 4) $$,
                  'P0002', null, 'an unknown scope is refused');
 select throws_ok($$ select public.recover_stale_sync_jobs_scoped(null) $$, '22004', null,
                  'recovery refuses a missing scope');
@@ -55,7 +55,7 @@ select throws_ok($$ select public.check_worker_scope(null) $$, '22004', null,
                  'the startup check refuses a missing scope');
 
 -- 16-17. Never a fallback to the global queue.
-select is((select count(*)::int from public.claim_sync_job_scoped('w', '00000000-0000-4000-8000-00000000c503', 3)),
+select is((select count(*)::int from public.claim_sync_job_scoped('w', '00000000-0000-4000-8000-00000000c503', 4)),
           0, 'an idle scoped connection claims nothing');
 select is((select status from public.sync_jobs where id = '00000000-0000-4000-8000-00000000c511'),
           'queued', 'the other connection''s due job stays queued');
@@ -66,7 +66,7 @@ values ('00000000-0000-4000-8000-00000000c523', '00000000-0000-4000-8000-0000000
 insert into public.cloud_connections (id, organization_id, client_id, provider, display_name, auth_method, status)
 values ('00000000-0000-4000-8000-00000000c505', '00000000-0000-4000-8000-00000000c521',
         '00000000-0000-4000-8000-00000000c523', 'azure', 'Same organization', 'service_principal', 'active');
-select throws_ok($$ select * from public.claim_sync_job_scoped('w', '00000000-0000-4000-8000-00000000c504', 3) $$,
+select throws_ok($$ select * from public.claim_sync_job_scoped('w', '00000000-0000-4000-8000-00000000c504', 4) $$,
                  '55000', null, 'a connection sharing its organization is refused');
 select throws_ok($$ select public.recover_stale_sync_jobs_scoped('00000000-0000-4000-8000-00000000c505') $$,
                  '55000', null, 'so is the other connection of that organization');
@@ -90,7 +90,7 @@ values ('00000000-0000-4000-8000-00000000c533', '00000000-0000-4000-8000-0000000
 insert into public.sync_jobs (organization_id, client_id, connection_id, kind, trigger, status, run_after)
 values ('00000000-0000-4000-8000-00000000c531', '00000000-0000-4000-8000-00000000c532',
         '00000000-0000-4000-8000-00000000c533', 'full', 'manual', 'queued', '2000-01-01');
-select is((select scoped from public.claim_sync_job_scoped('w', '00000000-0000-4000-8000-00000000c533', 3)),
+select is((select scoped from public.claim_sync_job_scoped('w', '00000000-0000-4000-8000-00000000c533', 4)),
           true, 'a scoped claim marks its job');
 select throws_ok($$ insert into public.cloud_connections (organization_id, client_id, provider, display_name, auth_method, status)
                    values ('00000000-0000-4000-8000-00000000c531', '00000000-0000-4000-8000-00000000c532',
