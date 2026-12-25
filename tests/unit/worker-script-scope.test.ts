@@ -118,7 +118,7 @@ describe("scripts/worker.ts in scoped mode", () => {
   }, 60_000);
 
   it.each([
-    "scoped worker: the scoped connection must be the only connection in its client and organization",
+    "scoped worker: the scoped connection must be the only connection of its provider in its client and organization",
     "scoped worker: the organization's data cannot be attributed to the scoped connection alone",
   ])(
     "refuses when the database check refuses (%s), before claiming",

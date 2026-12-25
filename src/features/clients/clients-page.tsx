@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, Building2, Cable, Plus, Server, ShieldAlert } from "lucide-react";
+import { Archive, Building2, Cable, ContactRound, Plus, Server, ShieldAlert } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { CurrencyAmounts } from "@/components/shared/money";
@@ -11,11 +11,12 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Switch } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
-import { useClients } from "@/lib/data/hooks";
+import { useClients, useGraphConnections } from "@/lib/data/hooks";
 import { CostEmpty, CostIncompleteNote } from "@/features/shared/cost-read";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { pluralize } from "@/lib/domain/format";
-import type { Client } from "@/lib/domain/types";
+import type { Client, GraphConnection } from "@/lib/domain/types";
+import { graphStatusWord } from "@/features/identity/client-identity-card";
 import { ClientDialog } from "./client-dialog";
 import type { TileCount } from "@/features/shared/tile-count";
 import { useClientStats, type ClientStats } from "./client-stats";
@@ -27,6 +28,7 @@ export function ClientsPage() {
   const [creating, setCreating] = useState(false);
   const clients = useClients({ includeArchived: showArchived });
   const stats = useClientStats(clients.data);
+  const graph = useGraphConnections(null);
   const list = clients.data ?? [];
 
   return (
@@ -75,6 +77,7 @@ export function ClientsPage() {
               <ClientCard
                 client={c}
                 stats={stats.data?.get(c.id)}
+                graph={graph.data?.filter((g) => g.clientId === c.id)}
                 loading={stats.isLoading}
                 href={href(`/clients/${c.id}`)}
               />
@@ -90,11 +93,14 @@ export function ClientsPage() {
 function ClientCard({
   client: c,
   stats,
+  graph,
   loading,
   href,
 }: {
   client: Client;
   stats?: ClientStats;
+  /** Undefined while the optional Microsoft Graph connections are not known. */
+  graph?: readonly GraphConnection[];
   loading: boolean;
   href: string;
 }) {
@@ -157,6 +163,13 @@ function ClientCard({
               )}
             </dd>
           </div>
+          {graph && (
+            <div className="flex items-center gap-1.5">
+              <ContactRound aria-hidden className="size-3.5 text-muted-foreground" />
+              <dt className="sr-only">Microsoft Graph</dt>
+              <dd>Microsoft Graph {graphStatusWord(graph)}</dd>
+            </div>
+          )}
           <div className="flex items-center gap-1.5">
             <ShieldAlert
               aria-hidden

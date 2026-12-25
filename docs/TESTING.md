@@ -1,13 +1,13 @@
 # Testing
 
-| Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-09)                 |
-| ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | ---------------------------------- |
-| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 826 in 59 files                    |
-| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 107 in 15 files                    |
-| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 392 assertions in 24 files         |
-| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 333 in 34 files                    |
-| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 105 in 13 files                    |
-| Responsive          | `tests/e2e/responsive/*.spec.ts`     | Production build + local Supabase  | `pnpm test:responsive`  | up to 513 per browser (2026-12-22) |
+| Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-25)                        |
+| ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | ----------------------------------------- |
+| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 1,322 in 100 files                        |
+| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 320 in 37 files                           |
+| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 842 assertions in 36 files                |
+| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 624 in 59 files                           |
+| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 555 in 28 files, with the responsive part |
+| Responsive          | `tests/e2e/responsive/*.spec.ts`     | Production build + local Supabase  | `pnpm test:responsive`  | up to 513 per browser (2026-12-22)        |
 
 Counts are what the suites reported on the date shown; `pnpm test` and the CI logs are the
 source of truth.
@@ -196,6 +196,31 @@ commit RPC fences, retention, `monitoring.manage`). Unit: `azure-sources`, `azur
 (the exact forecast POST path is the only new write-shaped request the guard allows),
 `azure-probes`, `domain/forecast`, `domain/c2c6-presentation`.
 
+**One or two App Registrations (GR-11).** `shared-application` uses the real server actions, sessions and
+database functions with synthetic answers of Microsoft: Graph added to an existing Azure connection,
+separate failures, a secret replaced for both or neither, a replacement and a disconnect at the same
+moment, disconnecting and connecting again in both directions, and other clients, members and
+organizations. `upgrade-shared-application` runs from the schema before it. pgTAP `036_shared_application`;
+unit `graph/shared-application`, `domain/access-health`, `components/shared-connection`.
+
+**Several directories of one client.** `graph-identity` ("two directories of one client"): the same person in both stays
+two entries, one with a wrong secret fails alone, each has its own job, and a directory Azure names is found only by members who may see
+that client. `c1-scoped-worker` and pgTAP `032`: a controlled job takes only its own directory. `upgrade-several-directories` runs from
+`20261225000200`. Unit `domain/customer-directories`; component `identity-page`, `connect-graph-wizard`, `report-sections`.
+
+**Microsoft Graph Core.** `graph-identity` drives the real queue, lease, engine and commit functions
+against a mock directory (`tests/graph/mock-graph.ts`): several tenants, one tenant in two clients and
+in two organizations, every role and a restricted member, the same object id in two tenants, complete,
+partial, refused, throttled and interrupted reads, objects that disappear and return, managed
+identities, unknown types, a permission that allows changes, and the independence from Azure.
+`upgrade-graph-core` is described below. pgTAP `035_microsoft_graph_core` covers RLS, grants, writer
+fences, the same-application rule, credential notices, settings and retention. Unit:
+`tests/unit/graph/*` (transport guard, paging, retries, permission classification, connecting and
+replacing a secret), `domain/directory-read`, `domain/action-center-graph`; component: `identity-page`,
+`connect-graph-wizard`, `rbac-names`. **A passing mock test shows how CloudLedger reacts to a response,
+not what Microsoft sends.** Requirement by requirement, with gaps:
+[traceability](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md).
+
 **V1 product contract (CBD-28).** `v1-security` (Defender state beside the workflow,
 Microsoft severity or not provided, Secure Score as returned, the worker contract fence);
 `v1-recommendations` (one record per Advisor id under its own subscription, SQL/TypeScript
@@ -227,6 +252,14 @@ existing data:
 node scripts/test-stack.mjs upgrade 20261223000200 pnpm exec vitest run --project integration tests/integration/upgrade-c1-c2c6.test.ts
 ```
 
+`tests/integration/upgrade-graph-core.test.ts` does the same from the C2–C6 state: existing rows and
+queued jobs stay byte for byte the same, the earlier worker is refused, and the new one runs the job
+queued before the upgrade:
+
+```powershell
+node scripts/test-stack.mjs upgrade 20261224000100 pnpm exec vitest run --project integration tests/integration/upgrade-graph-core.test.ts
+```
+
 ### Isolated multi-tenant acceptance (`scripts/isolated-fixture.mjs`)
 
 Three synthetic organizations, concurrent Worker processes, RLS through signed-in users, every
@@ -234,8 +267,8 @@ module page, direct URLs, exports, per-tenant faults, SubscriptionCostDisabled, 
 revoked secrets; C2–C6 Microsoft records, forecast, alert workflow and a shared-identity
 throttling wait (MT-E); a scale scenario of 10 organizations, 20 connections and 50
 subscriptions with Microsoft's quota scopes, forecast recovery and the controlled Full Sync
-command (SC-1..SC-6). Runs on the disposable stack on an internal-only Docker network, against a
-loopback mock of Entra ID and ARM. Required for changes to tenant isolation, the shared queue,
+command (SC-1..SC-6); Microsoft Graph beside Azure for five tenants (GR-A..GR-C). Runs on the disposable stack on an internal-only Docker network, against a
+loopback mock of Entra ID, ARM and Microsoft Graph. Required for changes to tenant isolation, the shared queue,
 Worker scoping or provider failure handling. Usage and guarantees: `docs/ISOLATED_TESTING.md`.
 
 ### End-to-end (`pnpm test:e2e`)
@@ -253,7 +286,7 @@ refuses `E2E_BASE_URL`, and an already running server is never reused. Playwrigh
 - `landing.spec.ts`: headline and CTAs, entering the demo without an account, navigation and mobile
   menu, providers, FAQ, paused and reduced motion, the contact form and its delivery to Mailpit, metadata, no overflow from 320 to 2560 px, no
   console errors, and that every link of `/` and `/security` leads to a real place on the site.
-- `demo.spec.ts`: all 18 demo pages render with no page errors and **no requests to Supabase,
+- `demo.spec.ts`: all 19 demo pages render with no page errors and **no requests to Supabase,
   `/api` or `/app`**; client scoping; browser-local changes and reset; account-level actions
   refused; CSV export; an alert resolved in Azure that is open for the team; the details of a change;
   no horizontal overflow at 768 px and 390 px.
@@ -307,6 +340,8 @@ Every fix added a regression test for its path. Test names carry the finding ID,
 
 ## What is not automated
 
+- **Live Microsoft Graph.** No request has been sent to it. Plan:
+  [7.4](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#74-live-test-plan-later-separate-approval).
 - **Live Azure.** Automated tests use fixtures and a fake reader only. Manual, owner-authorized live
   results are in [C1_C6_CLOSURE.md](./progress/C1_C6_CLOSURE.md). A live
   tenant test plan is in
@@ -315,8 +350,8 @@ Every fix added a regression test for its path. Test names carry the finding ID,
   at 1440, 1280, 768 and 390 px in both themes; a person reviews the captures. The last
   review is recorded in [VISUAL_REVIEW.md](./VISUAL_REVIEW.md) (G-08).
 - **Accessibility** beyond automated rules. `tests/e2e/accessibility.spec.ts` runs axe-core
-  (WCAG 2.0–2.2 A/AA, best practices, label-in-name) on 21 public pages in both themes and on
-  19 signed-in pages (F-16). Automated rules do not prove conformance: keyboard-only and
+  (WCAG 2.0–2.2 A/AA, best practices, label-in-name) on 26 public pages in both themes and on
+  24 signed-in pages (F-16). Automated rules do not prove conformance: keyboard-only and
   screen-reader passes are manual ([MANUAL_TESTING.md](./MANUAL_TESTING.md#8-accessibility)).
 - **Load and performance.** There are no load tests. One scale test exists: cost summaries
   over a 166,667-row year must answer every grouping within 5 s

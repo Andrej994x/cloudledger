@@ -51,6 +51,7 @@ export const SYNC_KIND_LABEL: Record<SyncKind, string> = {
   changes: "change history sync",
   governance: "governance sync",
   monitoring: "monitoring sync",
+  identity: "Microsoft Entra ID sync",
 };
 
 /** What a capability's run count counts (CB-15: Activity Log rows are events, not operations). */

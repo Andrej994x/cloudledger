@@ -17,6 +17,7 @@ const PAPER = [
   { id: "A4", format: "A4", landscape: false, width: 718 },
   { id: "Letter", format: "Letter", landscape: false, width: 740 },
   { id: "A4-landscape", format: "A4", landscape: true, width: 1046 },
+  { id: "Letter-landscape", format: "Letter", landscape: true, width: 980 },
 ] as const;
 
 const REPORTS = SELECTED_SCREENS.filter(

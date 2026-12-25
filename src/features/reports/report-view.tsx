@@ -5,7 +5,6 @@ import type { ReactNode } from "react";
 import { SeverityBadge } from "@/components/shared/badges";
 import { BarList, TimeSeriesChart } from "@/components/shared/charts";
 import { LoadingBlock } from "@/components/shared/states";
-import { TableScroll } from "@/components/ui/table";
 import { CHANGE_TYPE_LABELS } from "@/features/changes/change-diff";
 import {
   ACTIVE_FINDING_STATUSES,
@@ -83,6 +82,7 @@ import {
   reportRead,
   Section,
   sectionOf,
+  SimpleTable,
   withSections,
   type Built,
   type ReportCsv,
@@ -97,6 +97,7 @@ import {
   useReportForecast,
   useReportRecords,
 } from "./report-c2c6";
+import { useIdentityLine, useIdentityReport } from "./report-identity";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
   AdvisorSavingsCell,
@@ -218,58 +219,6 @@ function Kpis({ items }: { items: { label: string; value: ReactNode; hint?: Reac
   );
 }
 
-function SimpleTable<T>({
-  rows,
-  columns,
-  limit = 200,
-  empty = "None",
-}: {
-  rows: readonly T[];
-  columns: { header: string; cell: (r: T) => ReactNode; className?: string }[];
-  limit?: number;
-  empty?: string;
-}) {
-  if (!rows.length) return <p className="text-sm text-muted-foreground">{empty}</p>;
-  return (
-    <>
-      <TableScroll>
-        <table className="w-full text-left text-xs">
-          <thead className="border-b text-muted-foreground">
-            <tr>
-              {columns.map((c) => (
-                <th
-                  key={c.header}
-                  scope="col"
-                  className={`py-1.5 pr-3 font-medium ${c.className ?? ""}`}
-                >
-                  {c.header}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y">
-            {rows.slice(0, limit).map((r, i) => (
-              <tr key={i} className="break-inside-avoid">
-                {columns.map((c) => (
-                  <td key={c.header} className={`py-1.5 pr-3 align-top ${c.className ?? ""}`}>
-                    {c.cell(r)}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </TableScroll>
-      {rows.length > limit && (
-        <p className="mt-2 text-xs text-muted-foreground">
-          Showing {limit} of {formatNumber(rows.length)} rows. The CSV download contains all of
-          them.
-        </p>
-      )}
-    </>
-  );
-}
-
 function money(totals: CurrencyTotals): string {
   const e = Object.entries(totals).sort((a, b) => b[1] - a[1]);
   return e.length ? e.map(([c, a]) => formatCurrency(a, c)).join(" + ") : "No cost data";
@@ -349,7 +298,8 @@ const ADVISOR_CSV_COLUMNS: CsvColumn<Recommendation>[] = [
 // ---------------------------------------------------------------- executive
 function useExecutive(p: ReportParams): Built | null {
   const forecast = useReportForecast(p);
-  return withSections(useExecutiveBase(p), forecast);
+  const identity = useIdentityLine(p);
+  return withSections(useExecutiveBase(p), forecast, identity);
 }
 
 function BudgetSection({ rows, refine }: { rows: BudgetWithStatus[]; refine: Refinement }) {
@@ -1433,6 +1383,7 @@ const BUILDERS: Record<ReportType, (p: ReportParams) => Built | null> = {
   infrastructure_changes: useChanges,
   optimization: useOptimization,
   governance: useGovernanceReport,
+  identity: useIdentityReport,
 };
 
 /**

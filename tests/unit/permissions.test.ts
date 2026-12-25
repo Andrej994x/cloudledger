@@ -24,6 +24,14 @@ describe("permission matrix", () => {
     expect(can(finance, "connections.manage")).toBe(false);
   });
 
+  it("whoever sees Identity also sees connections and inventory", () => {
+    // Otherwise "not connected" could be said of a directory whose connection is only hidden.
+    for (const role of ROLES.filter((r) => can(permissionsFor(r), "identity.view"))) {
+      expect(can(permissionsFor(role), "connections.view"), role).toBe(true);
+      expect(can(permissionsFor(role), "inventory.view"), role).toBe(true);
+    }
+  });
+
   it("viewer is read-only", () => {
     const viewer = [...permissionsFor("viewer")];
     const writes = viewer.filter((p) => p.endsWith(".manage") || p === "sync.trigger");

@@ -181,14 +181,14 @@ isOneToOne: false
                   ]
                 },"cloud_connections": {
                   Row: {
-                    "application_id": string | null,"auth_method": string,"capabilities": NonNullable<Json>,"client_id": string,"consent_verified_at": string | null,"created_at": string,"created_by": string | null,"credential_expires_at": string | null,"credential_updated_at": string | null,"display_name": string,"external_tenant_id": string | null,"external_tenant_name": string | null,"id": string,"is_synthetic": boolean,"last_successful_sync_at": string | null,"last_sync_at": string | null,"last_validated_at": string | null,"organization_id": string,"provider": string,"status": string,"status_message": string | null,"updated_at": string
+                    "application_id": string | null,"auth_method": string,"capabilities": NonNullable<Json>,"client_id": string,"consent_verified_at": string | null,"created_at": string,"created_by": string | null,"credential_expires_at": string | null,"credential_updated_at": string | null,"disconnected_at": string | null,"display_name": string,"external_tenant_id": string | null,"external_tenant_name": string | null,"id": string,"is_synthetic": boolean,"last_successful_sync_at": string | null,"last_sync_at": string | null,"last_validated_at": string | null,"organization_id": string,"permission_check": Json | null,"provider": string,"shared_application": boolean,"status": string,"status_message": string | null,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "application_id"?: string | null,"auth_method": string,"capabilities"?: NonNullable<Json>,"client_id": string,"consent_verified_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"credential_expires_at"?: string | null,"credential_updated_at"?: string | null,"display_name": string,"external_tenant_id"?: string | null,"external_tenant_name"?: string | null,"id"?: string,"is_synthetic"?: boolean,"last_successful_sync_at"?: string | null,"last_sync_at"?: string | null,"last_validated_at"?: string | null,"organization_id": string,"provider": string,"status"?: string,"status_message"?: string | null,"updated_at"?: string
+                    "application_id"?: string | null,"auth_method": string,"capabilities"?: NonNullable<Json>,"client_id": string,"consent_verified_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"credential_expires_at"?: string | null,"credential_updated_at"?: string | null,"disconnected_at"?: string | null,"display_name": string,"external_tenant_id"?: string | null,"external_tenant_name"?: string | null,"id"?: string,"is_synthetic"?: boolean,"last_successful_sync_at"?: string | null,"last_sync_at"?: string | null,"last_validated_at"?: string | null,"organization_id": string,"permission_check"?: Json | null,"provider": string,"shared_application"?: boolean,"status"?: string,"status_message"?: string | null,"updated_at"?: string
                   }
                   Update: {
-                    "application_id"?: string | null,"auth_method"?: string,"capabilities"?: NonNullable<Json>,"client_id"?: string,"consent_verified_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"credential_expires_at"?: string | null,"credential_updated_at"?: string | null,"display_name"?: string,"external_tenant_id"?: string | null,"external_tenant_name"?: string | null,"id"?: string,"is_synthetic"?: boolean,"last_successful_sync_at"?: string | null,"last_sync_at"?: string | null,"last_validated_at"?: string | null,"organization_id"?: string,"provider"?: string,"status"?: string,"status_message"?: string | null,"updated_at"?: string
+                    "application_id"?: string | null,"auth_method"?: string,"capabilities"?: NonNullable<Json>,"client_id"?: string,"consent_verified_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"credential_expires_at"?: string | null,"credential_updated_at"?: string | null,"disconnected_at"?: string | null,"display_name"?: string,"external_tenant_id"?: string | null,"external_tenant_name"?: string | null,"id"?: string,"is_synthetic"?: boolean,"last_successful_sync_at"?: string | null,"last_sync_at"?: string | null,"last_validated_at"?: string | null,"organization_id"?: string,"permission_check"?: Json | null,"provider"?: string,"shared_application"?: boolean,"status"?: string,"status_message"?: string | null,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -277,6 +277,64 @@ isOneToOne: false
       referencedColumns: ["client_id","id"]
     },{
       foreignKeyName: "cost_records_organization_id_client_id_fkey"
+      columns: ["organization_id","client_id"]
+isOneToOne: false
+      referencedRelation: "clients"
+      referencedColumns: ["organization_id","id"]
+    }
+                  ]
+                },"directory_credentials": {
+                  Row: {
+                    "client_id": string,"connection_id": string,"created_at": string,"credential_key": string,"display_name": string | null,"end_at": string | null,"first_seen_at": string,"id": string,"key_id": string | null,"kind": string,"last_seen_at": string,"not_returned_since": string | null,"object_id": string,"object_type": string,"organization_id": string,"renewed_by_microsoft": boolean,"start_at": string | null,"updated_at": string,"usage": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "client_id": string,"connection_id": string,"created_at"?: string,"credential_key": string,"display_name"?: string | null,"end_at"?: string | null,"first_seen_at": string,"id"?: string,"key_id"?: string | null,"kind": string,"last_seen_at": string,"not_returned_since"?: string | null,"object_id": string,"object_type": string,"organization_id": string,"renewed_by_microsoft"?: boolean,"start_at"?: string | null,"updated_at"?: string,"usage"?: string | null
+                  }
+                  Update: {
+                    "client_id"?: string,"connection_id"?: string,"created_at"?: string,"credential_key"?: string,"display_name"?: string | null,"end_at"?: string | null,"first_seen_at"?: string,"id"?: string,"key_id"?: string | null,"kind"?: string,"last_seen_at"?: string,"not_returned_since"?: string | null,"object_id"?: string,"object_type"?: string,"organization_id"?: string,"renewed_by_microsoft"?: boolean,"start_at"?: string | null,"updated_at"?: string,"usage"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "directory_credentials_client_id_connection_id_fkey"
+      columns: ["client_id","connection_id"]
+isOneToOne: false
+      referencedRelation: "cloud_connections"
+      referencedColumns: ["client_id","id"]
+    },{
+      foreignKeyName: "directory_credentials_connection_id_object_type_object_id_fkey"
+      columns: ["connection_id","object_type","object_id"]
+isOneToOne: false
+      referencedRelation: "directory_objects"
+      referencedColumns: ["connection_id","object_type","object_id"]
+    },{
+      foreignKeyName: "directory_credentials_organization_id_client_id_fkey"
+      columns: ["organization_id","client_id"]
+isOneToOne: false
+      referencedRelation: "clients"
+      referencedColumns: ["organization_id","id"]
+    }
+                  ]
+                },"directory_objects": {
+                  Row: {
+                    "app_id": string | null,"client_id": string,"connection_id": string,"created_at": string,"display_name": string | null,"first_seen_at": string,"id": string,"last_seen_at": string,"mail": string | null,"not_returned_since": string | null,"object_id": string,"object_type": string,"organization_id": string,"properties": NonNullable<Json>,"sub_type": string | null,"tenant_id": string,"updated_at": string,"user_principal_name": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "app_id"?: string | null,"client_id": string,"connection_id": string,"created_at"?: string,"display_name"?: string | null,"first_seen_at": string,"id"?: string,"last_seen_at": string,"mail"?: string | null,"not_returned_since"?: string | null,"object_id": string,"object_type": string,"organization_id": string,"properties"?: NonNullable<Json>,"sub_type"?: string | null,"tenant_id": string,"updated_at"?: string,"user_principal_name"?: string | null
+                  }
+                  Update: {
+                    "app_id"?: string | null,"client_id"?: string,"connection_id"?: string,"created_at"?: string,"display_name"?: string | null,"first_seen_at"?: string,"id"?: string,"last_seen_at"?: string,"mail"?: string | null,"not_returned_since"?: string | null,"object_id"?: string,"object_type"?: string,"organization_id"?: string,"properties"?: NonNullable<Json>,"sub_type"?: string | null,"tenant_id"?: string,"updated_at"?: string,"user_principal_name"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "directory_objects_client_id_connection_id_fkey"
+      columns: ["client_id","connection_id"]
+isOneToOne: false
+      referencedRelation: "cloud_connections"
+      referencedColumns: ["client_id","id"]
+    },{
+      foreignKeyName: "directory_objects_organization_id_client_id_fkey"
       columns: ["organization_id","client_id"]
 isOneToOne: false
       referencedRelation: "clients"
@@ -1153,6 +1211,9 @@ isOneToOne: false
 "complete_notification_email":
 { Args: { "p_error"?: string,"p_id": string,"p_ok": boolean }; Returns: undefined
                            },
+"connect_shared_application":
+{ Args: { "p_auth_tag": string,"p_ciphertext": string,"p_display_name": string,"p_id": string,"p_iv": string,"p_key_version": number,"p_source": string,"p_source_revision": number }; Returns: string
+                           },
 "connection_sync_states":
 { Args: { "p_client"?: string,"p_org": string }; Returns: Json
                            },
@@ -1160,6 +1221,9 @@ isOneToOne: false
 { Args: { "p_client"?: string,"p_environment"?: string,"p_from": string,"p_group": string,"p_org": string,"p_project"?: string,"p_provider"?: string,"p_subscription"?: string,"p_to": string }; Returns: {
               "amount": number,"currency": string,"key": string,"label": string,"resource_count": number
             }[]
+                           },
+"create_graph_connection":
+{ Args: { "p_application_id": string,"p_auth_tag": string,"p_ciphertext": string,"p_client": string,"p_display_name": string,"p_expires_at"?: string,"p_id": string,"p_iv": string,"p_key_version": number,"p_tenant_id": string }; Returns: string
                            },
 "create_notification":
 { Args: { "p_body": string,"p_category": string,"p_client": string,"p_dedupe_key": string,"p_link": string,"p_org": string,"p_permission": string,"p_severity": string,"p_title": string }; Returns: number
@@ -1181,12 +1245,31 @@ isOneToOne: false
 "delete_own_account":
 { Args: { "p_confirm_email": string }; Returns: undefined
                            },
+"directory_credential_alerts":
+{ Args: { "p_client"?: string,"p_org": string }; Returns: Json
+                           },
+"directory_names":
+{ Args: { "p_client": string,"p_object_ids": (string)[] }; Returns: {
+              "connection_id": string,"display_name": string,"last_seen_at": string,"not_returned_since": string,"object_id": string,"object_type": string,"sub_type": string,"tenant_id": string,"user_principal_name": string
+            }[]
+                           },
+"directory_search":
+{ Args: { "p_connection": string,"p_filter"?: string,"p_limit"?: number,"p_offset"?: number,"p_query"?: string,"p_type": string }; Returns: Json
+                           },
+"directory_summary":
+{ Args: { "p_client"?: string,"p_org": string }; Returns: Json
+                           },
 "enqueue_scheduled_syncs":
 { Args: Record<PropertyKey, never>; Returns: number
                            },
 "get_connection_credential":
 { Args: { "p_connection_id": string }; Returns: {
               "auth_tag": string,"ciphertext": string,"iv": string,"key_version": number
+            }[]
+                           },
+"get_shareable_credential":
+{ Args: { "p_actor": string,"p_connection_id": string,"p_session_id": string }; Returns: {
+              "auth_tag": string,"ciphertext": string,"iv": string,"key_version": number,"revision": number
             }[]
                            },
 "inventory_facets":
@@ -1219,8 +1302,14 @@ isOneToOne: false
               "aal": string,"created_at": string,"id": string,"ip": string,"is_current": boolean,"last_active_at": string,"user_agent": string
             }[]
                            },
+"notify_expiring_credentials":
+{ Args: Record<PropertyKey, never>; Returns: number
+                           },
 "record_connection_check":
 { Args: { "p_actor": string,"p_capabilities": Json,"p_connection_id": string }; Returns: undefined
+                           },
+"record_permission_check":
+{ Args: { "p_actor": string,"p_check": Json,"p_connection_id": string }; Returns: undefined
                            },
 "recover_stale_sync_jobs":
 { Args: { "p_stale_seconds"?: number }; Returns: number
@@ -1230,6 +1319,9 @@ isOneToOne: false
                            },
 "replace_connection_credential":
 { Args: { "p_auth_tag": string,"p_ciphertext": string,"p_connection_id": string,"p_expires_at"?: string,"p_iv": string,"p_key_version": number }; Returns: undefined
+                           },
+"replace_shared_credential":
+{ Args: { "p_auth_tag": string,"p_ciphertext": string,"p_connection_id": string,"p_expires_at"?: string,"p_iv": string,"p_key_version": number,"p_other_auth_tag": string,"p_other_ciphertext": string,"p_other_id": string,"p_other_iv": string,"p_other_key_version": number,"p_other_updated_at": string,"p_updated_at": string }; Returns: undefined
                            },
 "request_sync":
 { Args: { "p_connection_id": string,"p_kind"?: string }; Returns: string
@@ -1277,6 +1369,9 @@ isOneToOne: false
 "sync_commit_costs":
 { Args: { "p_from": string,"p_history_from": string,"p_job_id": string,"p_now": string,"p_subscription_id": string,"p_to": string }; Returns: number
                            },
+"sync_commit_directory":
+{ Args: { "p_expected": number,"p_job_id": string,"p_now": string,"p_object_type": string }; Returns: Json
+                           },
 "sync_commit_inventory":
 { Args: { "p_deleted": (string)[],"p_job_id": string,"p_missing": (string)[],"p_now": string }; Returns: {
               "changes": number,"deleted": number,"missing": number,"resources": number
@@ -1287,6 +1382,9 @@ isOneToOne: false
                            },
 "sync_commit_provider_records":
 { Args: { "p_complete": boolean,"p_job_id": string,"p_now": string,"p_source": string,"p_subscription_ids": (string)[] }; Returns: Json
+                           },
+"sync_notify_credentials":
+{ Args: { "p_job_id": string }; Returns: number
                            },
 "sync_quota_waits":
 { Args: { "p_job_id": string }; Returns: Json

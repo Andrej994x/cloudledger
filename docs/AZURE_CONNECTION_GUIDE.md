@@ -104,6 +104,9 @@ audit log. A subscription that appears later is monitored once discovered.
 
 ### Rotating a secret
 
+If the application also serves Microsoft Graph (one App Registration), the new secret is stored for both
+connections or for neither ([guide](./ENTRA_CONNECTION_GUIDE.md#replacing-the-secret-disconnecting-deleting)).
+
 **Connections → (connection) → Replace secret.** Create a new secret in Entra ID first,
 paste its value; CloudLedger verifies it before replacing the stored one. Then delete the old
 secret in Entra ID. **Revoke credential** deletes the stored secret immediately and disables

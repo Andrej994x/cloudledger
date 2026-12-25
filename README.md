@@ -40,6 +40,7 @@ database-enforced isolation, and presents it in one consistent workspace.
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | **Clients & access**        | Organizations, clients, six roles, optional per-client access restrictions, invitations                                                |
 | **Azure connections**       | Guided wizard (service principal or multi-tenant admin consent), least-privilege roles, encrypted credentials, rotation and revocation |
+| **Microsoft Entra ID**      | Optional second connection through Microsoft Graph, read-only: users, groups, applications, expiring credentials, names in Azure RBAC  |
 | **Inventory**               | Every resource across tenants with search, filters, details, tags, CSV export; unknown types kept, never dropped                       |
 | **Projects & environments** | Rule-based classification by tags, resource groups, subscriptions and names; manual overrides win                                      |
 | **Infrastructure maps**     | Layered dependency map (network, compute, data, identity, monitoring); verified vs inferred relationships                              |
@@ -48,7 +49,7 @@ database-enforced isolation, and presents it in one consistent workspace.
 | **Monitoring & changes**    | Resource health, metrics, configuration change history with field-level diffs, activity log                                            |
 | **Recommendations**         | Waste and risk recommendations with estimated savings, plus Azure Advisor; one prioritized Action Center                               |
 | **Governance**              | Tagging and configuration policies with client overrides                                                                               |
-| **Reports & notifications** | Eight report types as CSV or print-ready pages; in-app notifications with preferences; audit log                                       |
+| **Reports & notifications** | Nine report types as print-ready pages, most also as CSV; in-app notifications with preferences; audit log                             |
 | **Demo**                    | A public browser-only demo and a private demo workspace per user, both on synthetic data                                               |
 
 | Dashboard                                            | Infrastructure map                                        |
@@ -145,14 +146,15 @@ Connect a client tenant from **Connections → Connect Azure** with either:
 
 CloudLedger verifies access once, encrypts the secret and queues an initial sync. Required
 roles, step-by-step instructions, error messages and the live validation plan are in
-[docs/AZURE_CONNECTION_GUIDE.md](docs/AZURE_CONNECTION_GUIDE.md).
+[docs/AZURE_CONNECTION_GUIDE.md](docs/AZURE_CONNECTION_GUIDE.md). The optional Microsoft Entra ID
+connection has its own guide: [docs/ENTRA_CONNECTION_GUIDE.md](docs/ENTRA_CONNECTION_GUIDE.md).
 
 ## Testing
 
 ```powershell
-corepack pnpm check              # format, lint, types, 933 unit and component tests
+corepack pnpm check              # format, lint, types, 1,446 unit and component tests
 corepack pnpm test:stack up; corepack pnpm test:integration:isolated   # database, RLS, MFA, email and sync-engine tests (separate disposable local stack)
-npx supabase test db             # 392 pgTAP assertions (security and data invariants)
+npx supabase test db             # 842 pgTAP assertions (security and data invariants)
 node scripts/test-stack.mjs run corepack pnpm build   # build for the disposable test stack
 node scripts/test-stack.mjs run corepack pnpm test:e2e   # Playwright end-to-end tests
 ```
@@ -171,7 +173,8 @@ rules: [docs/DATA_INTEGRITY_CONTRACT.md](docs/DATA_INTEGRITY_CONTRACT.md). Modul
 ## Current limitations
 
 - Azure is only partly validated live: no real costs or forecast, and the portal comparison is pending.
-- Azure is the only implemented provider.
+- Microsoft Graph (Entra ID) is implemented but was never tested with the real service, and is not released.
+- Azure is the only implemented cloud provider.
 - No production deployment or production email provider yet; the worker's hosting models,
   health check and container image are documented in
   [docs/WORKER_OPERATIONS.md](docs/WORKER_OPERATIONS.md) but not deployed.

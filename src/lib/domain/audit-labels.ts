@@ -24,6 +24,7 @@ const EVENT_LABEL: Record<string, string> = {
   "connection.validated": "Cloud connection validated",
   "connection.credentials_replaced": "Connection credentials replaced",
   "connection.credentials_revoked": "Connection credentials revoked",
+  "connection.application_shared": "One application connected to Azure and Microsoft Graph",
   "connection.subscriptions_selected": "Monitored subscriptions changed",
   "sync.requested": "Synchronization requested",
   "classification.applied": "Classification rules applied",

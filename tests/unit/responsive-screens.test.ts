@@ -38,8 +38,8 @@ describe("responsive coverage", () => {
     expect([...covered].filter((r) => !known.has(r))).toEqual([]);
   });
 
-  it("covers each of the 18 modules in the demo, with much data, without data and restricted", () => {
-    expect(modules).toHaveLength(18);
+  it("covers each of the 19 modules in the demo, with much data, without data and restricted", () => {
+    expect(modules).toHaveLength(19);
     for (const access of ["demo", "dense", "sparse", "viewer"] as const) {
       const routes = new Set(SCREENS.filter((s) => s.access === access).map((s) => s.route));
       const base = access === "demo" ? "/demo" : "/app";

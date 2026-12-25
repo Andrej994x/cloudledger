@@ -27,9 +27,12 @@ do yet, so nothing is mistaken for a feature.
   CloudLedger already reads, and keeps the definition id as Microsoft's reference. Definition names
   need a new Resource Graph read (`microsoft.authorization/policydefinitions`), which is an owner
   decision; none is invented.
-- **Azure RBAC principals are shown by id.** User, group and application names need Microsoft Graph
-  permissions that CloudLedger does not ask for. Only a user-assigned managed identity in the
-  inventory gets its name. The list shows stored role assignments, not effective access.
+- **Azure RBAC principals are ids for the Azure connection.** A name comes from the optional Microsoft
+  Graph connection of the same organization, client and tenant, or, for a user-assigned managed
+  identity, from the inventory. Without a sure match the id stays, with the reason. Foreign groups and
+  devices are never named; the page says that CloudLedger does not read names for that type and claims
+  nothing else about them. The list shows stored role assignments, not effective access. Members without
+  the Identity permission see ids only, and the RBAC CSV contains ids.
 - **Service Health "Ended" is not Microsoft's status (O-1).** Event history calls maintenance and
   advisories "Ended" once their impact window has passed, although Microsoft may still return
   "Active". The Maintenance tab shows Microsoft's status. The rule is unchanged; telling the two
@@ -182,6 +185,66 @@ do yet, so nothing is mistaken for a feature.
   counts and upcoming maintenance are on the Monitoring page, not as separate dashboard tiles.
 - **Typed inventory views** filter stored inventory rows by Microsoft resource type; they add
   no new properties.
+
+### Microsoft Graph (Identity)
+
+- **Hardly verified with Microsoft.** One real directory was read once (2026-12-25): the three permissions
+  returned all four lists there. It was not yet compared with the Microsoft Entra admin center. Another tenant, a
+  customer directory, how fast a new consent takes effect, large lists and throttling are not verified ([plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#73-what-mocks-cannot-prove)).
+- **The access covers a whole tenant.** CloudLedger cannot limit it to one client or subscription.
+- **The permission check has limits (GR-10).** It sees the application permissions Microsoft returns,
+  not Entra directory roles, Azure roles, ownership or delegated permissions. It needs
+  `Application.Read.All`; without it the result is "Not checked", not "read only". Names come from
+  Microsoft's published reference of 2026-12-24, so a newer permission is shown as unknown until the
+  reference is updated. The reference covers Microsoft Graph only: permissions of any other API are
+  "could not tell".
+- **An open page keeps what it already shows.** If a role or a client is taken from a member, the database
+  refuses the next request, but names already loaded stay on the open page until it is reloaded or asks
+  again. This applies to every module and is not new with Microsoft Graph. It is a separate task for the
+  whole application: [CX-J-01](./progress/UI_UX_BACKLOG.md#application-wide-task-data-already-on-an-open-page-cx-j-01).
+- **The warning about a shared tenant can be incomplete.** It names only clients the member can see. An
+  administrator limited to some clients is told so for every tenant, and not whether a hidden client
+  uses this one. Nobody is told about another organization.
+- **No memberships, owners, sign-ins, roles, licenses or multifactor state.** The number of members of a
+  group is not known.
+- **A list is stored only when it was read to its end.** An interrupted read keeps the last complete one
+  and says so. A very large tenant (more than 5,000 pages per list) is never stored in part.
+- **A missing object is "no longer returned", not "deleted".** Microsoft does not say why.
+- **Credential notices depend on reading.** They come from the last complete read. A failing connection
+  sends none for new credentials, and its Action Center entries say that the data is old. Managed
+  identities are listed, but never reported as expiring: Microsoft renews them.
+- **Notices already received.** A credential notice can no longer be read after the role or the client is
+  taken away. The older categories (synchronization, Azure Monitor alerts) keep their rule: a member of the
+  organization still reads the ones they received before.
+- **Directory data of an active connection that keeps failing is not deleted by time**; only data no
+  longer returned or of a disconnected connection is (30 days).
+- **The same application can be used in two organizations of CloudLedger.** Only within one organization
+  is the use of one application for both Azure and Graph checked; saying more would disclose another
+  organization's connection.
+- **One App Registration is one identity (GR-11).** If the customer uses one application for Azure and
+  Microsoft Graph, an exposed secret, a deleted application or a policy against it affects both. Two
+  applications separate them. Status, data, synchronizations and disconnecting are separate in both models.
+- **One application serves one client.** A tenant used by several clients needs applications for each.
+- **A write permission of a shared application stops Graph, not Azure.** The Azure form does not look at
+  Graph permissions, and an existing Azure connection goes on when one is found later.
+- **CloudLedger cannot tell which Entra secret it stores.** It keeps the secret's value without a key ID, and
+  Microsoft lists key IDs, names and dates without values. "Credential expires" is therefore only the date a
+  person entered with the secret, otherwise "Not known", also when Identity lists a single secret of that
+  application. No date is chosen by assumption.
+- **The expiry of a shared secret is listed twice**, once for each connection.
+- **Disconnecting changes nothing in Microsoft Entra or Azure.** Roles, consent, application and secret
+  stay until they are removed there.
+- **The reason of a failed check is not always known.** Where Microsoft does not name it, CloudLedger lists
+  possible causes.
+- **The tenant's name is not shown**, only its ID: the name needs a further permission.
+- **Other directories of a client can stay unknown.** CloudLedger names one only if it is linked to an Azure
+  subscription it reads. The others are added with their tenant ID
+  ([what Microsoft offers](./AZURE_PROVIDER_CONTRACTS.md#finding-further-directories)).
+- **The sign-in address of customers is not read.** In an Azure AD B2C or External ID directory it is outside the
+  basic profile that `User.ReadBasic.All` returns. An empty email does not mean that the person has none.
+- **The same person in two directories is two entries.** They are never merged, also not by email address.
+- **Client secrets only.** Certificates and federation, and an application managed by CloudLedger, are the
+  second phase.
 
 ## FinOps
 

@@ -52,6 +52,7 @@ import { AppearanceCard } from "@/features/account/appearance-card";
 import { useClients, useMembers, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
+import { DEFAULT_CREDENTIAL_ALERT_DAYS } from "@/lib/domain/directory";
 import { formatDate } from "@/lib/domain/format";
 import type { Member, OrganizationType } from "@/lib/domain/types";
 import { ROLE_DESCRIPTIONS, ROLE_LABELS, ROLES, type Role } from "@/lib/permissions";
@@ -227,6 +228,7 @@ function DataCard() {
     defaultValues: {
       syncIntervalHours: String(s.sync_interval_hours),
       staleAfterHours: String(s.stale_after_hours),
+      credentialAlertDays: String(s.credential_alert_days ?? DEFAULT_CREDENTIAL_ALERT_DAYS),
       metricsDays: String(s.retention_days.metrics),
       changesDays: String(s.retention_days.changes),
       syncEventsDays: String(s.retention_days.sync_events),
@@ -240,6 +242,11 @@ function DataCard() {
           ...s,
           sync_interval_hours: v.syncIntervalHours,
           stale_after_hours: v.staleAfterHours,
+          // Stored once it differs from the default; a missing value means the default.
+          ...(s.credential_alert_days !== undefined ||
+          v.credentialAlertDays !== DEFAULT_CREDENTIAL_ALERT_DAYS
+            ? { credential_alert_days: v.credentialAlertDays }
+            : {}),
           retention_days: {
             metrics: v.metricsDays,
             changes: v.changesDays,
@@ -255,6 +262,7 @@ function DataCard() {
         form.reset({
           syncIntervalHours: String(v.syncIntervalHours),
           staleAfterHours: String(v.staleAfterHours),
+          credentialAlertDays: String(v.credentialAlertDays),
           metricsDays: String(v.metricsDays),
           changesDays: String(v.changesDays),
           syncEventsDays: String(v.syncEventsDays),
@@ -284,6 +292,11 @@ function DataCard() {
           <fieldset disabled={!editable} className="grid gap-4 sm:grid-cols-2">
             {field("syncIntervalHours", "Sync every (hours)", "1–168")}
             {field("staleAfterHours", "Mark data stale after (hours)", "Longer than the interval")}
+            {field(
+              "credentialAlertDays",
+              "Announce expiring credentials (days before)",
+              "8–180. Connections and applications in Microsoft Entra ID; again at 7 days and on expiry",
+            )}
             {field("metricsDays", "Keep metrics (days)", "7–400")}
             {field(
               "changesDays",

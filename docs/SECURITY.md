@@ -38,11 +38,26 @@ issue).
   [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#what-each-built-in-role-actually-grants-f-25)).
   It explicitly tells the user never to grant Contributor or Owner, so the guarantee also
   holds independently of CloudLedger's code.
+- **Microsoft Graph** has its own transport, `GraphTransport`
+  (`src/lib/cloud/providers/graph/transport.ts`); `ArmTransport` stays limited to Azure Resource
+  Manager (PC-15 in [PRODUCT_CONTRACT.md](./PRODUCT_CONTRACT.md)). It has no function that sends an
+  arbitrary request. Before every request, Microsoft's paging links included, it refuses:
+  - any method other than `GET`, any origin other than `https://graph.microsoft.com`, and redirects;
+  - any path other than four v1.0 lists (users, groups, applications, service principals) and the
+    connected application's own `appRoleAssignments`;
+  - any property selection other than CloudLedger's own, and any other query parameter.
+- **An application that can change something is refused (GR-10).** The application permissions Microsoft
+  returns are compared with its published reference before the connection is stored and in every
+  synchronization. Entra directory roles, Azure roles, ownership and delegated permissions are not
+  visible to this check, and the interface says so. A finding stays until a later check shows that the
+  permission is gone; a check that cannot be made does not clear it
+  ([guide](./ENTRA_CONNECTION_GUIDE.md#what-cloudledger-can-and-cannot-check-about-the-application-gr-10)).
 - Configuration evidence for the security rules (SQL firewall and auditing, App Service
   configuration, diagnostic settings, backup items) is read with `GET` through the same
   transport (`AzureReader.armGet` / `armList`), plus one Resource Graph query
   (`src/lib/cloud/providers/azure/security-evidence.ts`).
-- Tests: `tests/unit/azure-transport.test.ts` (blocked methods, blocked origins, allowed query
+- Tests: `tests/unit/graph/transport.test.ts` and `tests/unit/graph/permissions.test.ts` (Microsoft
+  Graph), `tests/unit/azure-transport.test.ts` (blocked methods, blocked origins, allowed query
   POSTs), `tests/unit/azure-evidence-client.test.ts` (evidence reads are GET-only, at the
   documented paths and API versions, with complete paging).
 
@@ -107,6 +122,46 @@ flowchart LR
     refusals must come from RLS (`42501`) or a tenant-scoped foreign key (`23503`), never
     from an unrelated constraint.
 
+### Directory data (Microsoft Graph Core)
+
+`directory_objects` and `directory_credentials` hold personal data of a customer's whole tenant.
+
+- **Read:** only with `identity.view` and access to the client, by row-level security. The functions the
+  pages use (`directory_summary`, `directory_search`, `directory_names`, `directory_credential_alerts`)
+  run with the caller's rights, so a manipulated id returns nothing.
+- **Write:** only a leased `identity` job, and only rows of its own connection, organization, client and
+  tenant (`private.enforce_directory_row`, `private.enforce_sync_lease`). An Azure job cannot write
+  them, and an identity job cannot write Azure data.
+- **Names in Azure role assignments** need the same organization, client, tenant, principal type and
+  object id. The same object id in another tenant never matches.
+- **One application for both services only by choice (GR-11):** within an organization the database refuses
+  the same application for the Azure and the Microsoft Graph connection of one tenant (`CLG01`), unless
+  both belong to one client and were connected as one App Registration. An administrator limited to some
+  clients can learn from this refusal that a tenant and application pair is in use somewhere in the
+  organization. It needs both exact ids and names no client.
+- **A shared application is one identity.** Whoever obtains its secret can use the Azure role and read the
+  directory of the whole tenant. CloudLedger stores two sealed copies, one for each connection, so that the
+  two can be disconnected, read and fail separately. **This is independence inside CloudLedger, not
+  isolation of the identity**, and the interface says so before the choice. Two applications separate the
+  two.
+- **The two copies change together** (`replace_shared_credential`), one change at a time for each
+  application. Replacing only one is refused (`CLG02`), so no copy keeps an old secret unnoticed,
+  and so is a replacement that was checked before another one was stored.
+- **Using the stored secret again** is the only case in which a request of a signed-in user opens a stored
+  credential. `get_shareable_credential` is callable by the server only, needs a live session with a second
+  factor and the right to manage that connection, and locks both. The secret stays in the server's
+  memory, is sent only to Microsoft Entra ID and is stored sealed for the other connection. Tenant,
+  application, client and organization are taken from the existing connection, never from the request.
+- **A shared tenant is never confirmed for a hidden client:** the warning before connecting is built from
+  rows the caller can read. An administrator limited to some clients gets the same note for every
+  tenant, so tenant ids cannot be tried out to find the tenants of other clients (CX-B-01).
+- **Logs, job events and the audit log** contain statuses, allowlisted codes and counts, never a name, an
+  address, a token or a secret. Secret hints, keys and thumbprints are dropped while parsing.
+- Tests: `supabase/tests/database/035_microsoft_graph_core.test.sql`, `036_shared_application.test.sql`,
+  `tests/integration/shared-application.test.ts`,
+  `tests/integration/graph-identity.test.ts`, `tests/integration/graph-tenant-notice.test.ts`,
+  `tests/integration/authorization-matrix-r3.test.ts`, `tests/isolated/graph.acceptance.test.ts`.
+
 ### Secret-key call sites and live sessions (R3)
 
 Every server path that uses the secret-key client, or contacts Azure, for a signed-in user
@@ -114,15 +169,19 @@ first confirms that the database still considers the session live. A session tha
 (sign-out, deletion, an email change, the maximum age) cannot finish a privileged step it
 began earlier. The review covered every `createAdminClient()` call (2026-12-10):
 
-| Call site                                                | Session check                                                                                                                                                                                                      |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `connectServicePrincipal`, `replaceConnectionSecret`     | `getLiveSession` before any Azure contact; the credential is written by the user-scoped transactional RPC                                                                                                          |
-| `startAzureConsent`, consent sign-in and callback routes | `getLiveSession` (aal2); every service-role consent step calls `private.lock_live_session` with the session that started the transaction, row locked                                                               |
-| `recordConnectionCheck`                                  | runs only after a user-scoped write succeeded; the database re-checks that the actor may manage the connection                                                                                                     |
-| `provisionDemoWorkspace`                                 | `getLiveSession` before seeding; the target is re-validated as a demo organization owned by the caller                                                                                                             |
-| `resetDemoWorkspace`                                     | no secret key: `public.reset_demo_workspace` runs as the user and locks the live session                                                                                                                           |
-| `uploadAvatar` (R4)                                      | `getLiveSession` first; the object goes only into the verified user's own folder after server-side re-encoding; the profile is then updated with the user's session, and the object is removed again if that fails |
-| `loadCredential`, `rotateCredentials`                    | worker and operator only; never reachable from a user request                                                                                                                                                      |
+| Call site                                                                                 | Session check                                                                                                                                                                                                                         |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connectServicePrincipal`, `replaceConnectionSecret`                                      | `getLiveSession` before any Azure contact; the credential is written by the user-scoped transactional RPC                                                                                                                             |
+| `connectMicrosoftGraph`, `replaceGraphSecret`                                             | `getLiveSession` before any contact with Microsoft; the credential is written by the user-scoped transactional RPC                                                                                                                    |
+| `connectSharedApplication`, `connectWithStoredApplication`, `replaceSharedSecret` (GR-11) | `getLiveSession` before any contact with Microsoft; credentials are written by the user-scoped transactional RPCs, which ask for the recent second factor again                                                                       |
+| `loadShareableCredential` (GR-11)                                                         | called only by the first two actions above after `getLiveSession`; `get_shareable_credential` locks the live aal2 session and re-checks that the actor may manage this connection; the opened secret is never returned to the browser |
+| `recordGraphCheck`                                                                        | runs only after a user-scoped write succeeded; `record_connection_check` and `record_permission_check` re-check that the actor may manage the connection                                                                              |
+| `startAzureConsent`, consent sign-in and callback routes                                  | `getLiveSession` (aal2); every service-role consent step calls `private.lock_live_session` with the session that started the transaction, row locked                                                                                  |
+| `recordConnectionCheck`                                                                   | runs only after a user-scoped write succeeded; the database re-checks that the actor may manage the connection                                                                                                                        |
+| `provisionDemoWorkspace`                                                                  | `getLiveSession` before seeding; the target is re-validated as a demo organization owned by the caller                                                                                                                                |
+| `resetDemoWorkspace`                                                                      | no secret key: `public.reset_demo_workspace` runs as the user and locks the live session                                                                                                                                              |
+| `uploadAvatar` (R4)                                                                       | `getLiveSession` first; the object goes only into the verified user's own folder after server-side re-encoding; the profile is then updated with the user's session, and the object is removed again if that fails                    |
+| `loadCredential`, `rotateCredentials`                                                     | worker and operator only; never reachable from a user request                                                                                                                                                                         |
 
 Tests: `tests/unit/consent-routes.test.ts`, `tests/unit/credential-actions.test.ts`,
 `tests/integration/consent-binding.test.ts`, `tests/integration/session-termination-r3.test.ts`,

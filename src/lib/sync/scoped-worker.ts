@@ -36,16 +36,19 @@ export interface WorkerScope {
   connectionStatus: string;
   organizationId: string;
   organizationName: string;
+  provider: "azure" | "microsoft_graph";
 }
 
 /**
  * Looks the scoped connection up and refuses (fail closed) when it does not exist, cannot be
- * read, is synthetic or not Azure, or fails the database's scope check: it must be the only
- * connection in its client and organization, and the organization's audit trail must show no
- * other connection ever created or deleted there. A scoped job runs the normal engine, which
- * also writes client- and organization-wide records (recommendations, budget alerts); these
+ * read, is synthetic or of an unknown provider, or fails the database's scope check. An Azure
+ * connection must be the only one of its provider in its client and organization, and the
+ * organization's audit trail must show no other one ever created or deleted there: an Azure job
+ * also writes client- and organization-wide records (recommendations, budget alerts), and these
  * rules keep those writes within data that came from this connection (CX-C1-SW-01,
- * CX-C1-SW-R1-02). Nothing is written.
+ * CX-C1-SW-R1-02). A Microsoft Graph connection may stand beside others, because its job writes
+ * only rows of its own connection (enforced by the database); its own creation must be on record.
+ * Nothing is written.
  */
 export async function resolveWorkerScope(db: Db, connectionId: string): Promise<WorkerScope> {
   const { data, error } = await db
@@ -60,8 +63,11 @@ export async function resolveWorkerScope(db: Db, connectionId: string): Promise<
   if (!data) throw new WorkerScopeError("The scoped connection does not exist");
   if (data.is_synthetic || data.auth_method === "synthetic")
     throw new WorkerScopeError("The scoped connection is synthetic and is never synchronized");
-  if (data.provider !== "azure")
-    throw new WorkerScopeError("The scoped connection is not an Azure connection");
+  const provider = data.provider;
+  if (provider !== "azure" && provider !== "microsoft_graph")
+    throw new WorkerScopeError(
+      "The scoped connection is neither an Azure nor a Microsoft Graph connection",
+    );
   // The database decides the remaining rules (sole connection, connection history), the
   // same check every scoped function makes. Read-only.
   const check = await db.rpc("check_worker_scope", { p_connection_id: data.id });
@@ -84,6 +90,7 @@ export async function resolveWorkerScope(db: Db, connectionId: string): Promise<
     connectionStatus: data.status,
     organizationId: data.organization_id,
     organizationName: org.data.name,
+    provider,
   };
 }
 

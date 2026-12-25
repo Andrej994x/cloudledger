@@ -1,13 +1,20 @@
 import { createHash } from "node:crypto";
 import type postgres from "postgres";
 import { resolveWorkerScope, scopedPreflight, type ScopedPreflight } from "./scoped-worker";
-import { processControlledFullSync, WorkerDbError, type WorkerOptions } from "./worker";
+import {
+  CONTROLLED_JOB,
+  processControlledFullSync,
+  WorkerDbError,
+  type WorkerOptions,
+} from "./worker";
 import { scopedWorkerEnvironment } from "./worker-runtime";
 
 /**
  * One controlled Full Sync (PL-02): exactly one authorized, untouched manual Full Sync job of
  * exactly one connection, for the owner-authorized real Azure acceptance
  * (`docs/progress/C2_C6_REAL_AZURE_PLAN.md`). Development only, local database only.
+ * For a Microsoft Graph connection the one job is its identity synchronization: the first read
+ * queued by connecting, or one asked for by hand.
  *
  * - Refuses before any database call: missing or malformed arguments, production, a non-local
  *   Supabase API, application, email or database URL (`scopedWorkerEnvironment`).
@@ -116,13 +123,14 @@ export async function runControlledSync(
   if (!target) throw new WorkerDbError("The authorized job does not exist");
   if (target.connection_id !== args.connectionId)
     throw new WorkerDbError("The authorized job belongs to another connection");
+  const expected = CONTROLLED_JOB[scope.provider];
   if (
-    target.kind !== "full" ||
-    target.trigger !== "manual" ||
+    target.kind !== expected.kind ||
+    !expected.triggers.includes(target.trigger) ||
     target.status !== "queued" ||
     target.attempts !== 0
   )
-    throw new WorkerDbError("The authorized job is not a queued, untouched manual Full Sync");
+    throw new WorkerDbError(`The authorized job is not a queued, untouched ${expected.label}`);
   const preflight = await scopedPreflight(db, scope);
   const before = await queueFingerprint(sql, args.jobId);
   const report: ControlledReport = {

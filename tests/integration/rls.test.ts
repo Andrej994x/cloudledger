@@ -349,6 +349,51 @@ describe("role permissions", () => {
   });
 });
 
+describe("access taken away while a member is signed in", () => {
+  // The next request of the same session. What an open page already shows is CX-J-01
+  // (docs/progress/UI_UX_BACKLOG.md).
+  it("a role, a client and the membership stop counting with the next read", async () => {
+    const member = await createTestUser("access-changes");
+    await addMember(orgA, member, "cloud_engineer", "restricted", [a1.clientId, a2.clientId]);
+    const rows = async (table: "resources" | "cost_records" | "security_findings") => {
+      const { data, error } = await member.client.from(table).select("client_id");
+      expect(error, table).toBeNull();
+      return [...new Set(data!.map((r) => r.client_id))].sort();
+    };
+    const both = [a1.clientId, a2.clientId].sort();
+    expect(await rows("resources")).toEqual(both);
+    expect(await rows("cost_records")).toEqual(both);
+    expect(await rows("security_findings")).toEqual(both);
+
+    const { error: clientError } = await ownerA.client
+      .from("client_members")
+      .delete()
+      .eq("client_id", a2.clientId)
+      .eq("user_id", member.id);
+    expect(clientError).toBeNull();
+    expect(await rows("resources")).toEqual([a1.clientId]);
+    expect(await rows("security_findings")).toEqual([a1.clientId]);
+
+    // Finance reads costs, but no security findings.
+    const membership = () => ({ organization_id: orgA, user_id: member.id });
+    const { error: roleError } = await ownerA.client
+      .from("organization_members")
+      .update({ role: "finance" })
+      .match(membership());
+    expect(roleError).toBeNull();
+    expect(await rows("security_findings")).toEqual([]);
+    expect(await rows("cost_records")).toEqual([a1.clientId]);
+
+    const { error: removeError } = await ownerA.client
+      .from("organization_members")
+      .delete()
+      .match(membership());
+    expect(removeError).toBeNull();
+    expect(await rows("resources")).toEqual([]);
+    expect(await rows("cost_records")).toEqual([]);
+  });
+});
+
 describe("membership and privilege escalation", () => {
   it("members cannot elevate their own role", async () => {
     const { data } = await engineerA.client

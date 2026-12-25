@@ -96,6 +96,9 @@ const AZURE_TYPE_LABELS: Record<string, string> = {
   "microsoft.web/connections": "API Connection",
   "microsoft.automation/automationaccounts/runbooks": "Automation Runbook",
   "microsoft.visualstudio/account": "Azure DevOps Organization",
+  // The billing link of a customer directory, not the directory itself.
+  "microsoft.azureactivedirectory/ciamdirectories": "Microsoft Entra External ID Tenant",
+  "microsoft.azureactivedirectory/b2cdirectories": "Azure AD B2C Tenant",
 };
 
 const AZURE_NAMESPACE_CATEGORY: [RegExp, ResourceCategory][] = [

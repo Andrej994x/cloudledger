@@ -7,6 +7,7 @@ import { DataTable } from "@/components/shared/data-table";
 import { ExportCsvButton, FilterBar, MultiFilter, SearchInput } from "@/components/shared/filters";
 import { ErrorState } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
+import { usePrincipalNames, type PrincipalRef } from "@/features/identity/principal-names";
 import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
@@ -24,6 +25,7 @@ import {
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
 import { useHref } from "@/lib/data/workspace-context";
+import type { PrincipalLookup } from "@/lib/domain/directory-read";
 import { ARM_SCOPE_LABEL, armScopeLevel, type ArmScopeLevel } from "@/lib/domain/arm-scope";
 import type { ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
 
@@ -41,6 +43,13 @@ const PRINCIPAL_TYPE: Record<string, string> = {
   Device: "Device",
 };
 
+interface ManagedIdentity {
+  id: string;
+  name: string;
+  clientId: string;
+  connectionId: string;
+}
+
 /** User-assigned managed identities of the inventory by their principal id. */
 function useManagedIdentities(clientId: string | null) {
   const q = useRepoQuery(["resources", "managed-identities", clientId], async (r) => {
@@ -50,23 +59,27 @@ function useManagedIdentities(clientId: string | null) {
       withProperties: true,
       pageSize: 500,
     });
-    return new Map(
-      rows.flatMap((x) => {
-        const id = str(x.properties?.principalId);
-        return id ? [[id.toLowerCase(), { id: x.id, name: x.name }] as const] : [];
-      }),
-    );
+    const byPrincipal = new Map<string, ManagedIdentity[]>();
+    for (const x of rows) {
+      const id = str(x.properties?.principalId)?.toLowerCase();
+      if (!id) continue;
+      const { id: resource, name, clientId: client, connectionId } = x;
+      const entry = { id: resource, name, clientId: client, connectionId };
+      byPrincipal.set(id, [...(byPrincipal.get(id) ?? []), entry]);
+    }
+    return byPrincipal;
   });
-  return q.data ?? new Map<string, { id: string; name: string }>();
+  return q.data ?? new Map<string, ManagedIdentity[]>();
 }
 
 /**
  * C2: Azure role assignments (Azure RBAC) as Microsoft lists them for each subscription:
- * principal id and type, role, scope and condition. Principals are shown by id; CloudLedger does
- * not look names up (no Microsoft Graph). Only a user-assigned managed identity of the inventory
- * is named: its stored `principalId` is Microsoft's id of the same principal. This is not "effective access": deny assignments,
- * group membership, Microsoft Entra roles, classic administrators and data-plane access are
- * outside this list.
+ * principal id and type, role, scope and condition. A name is shown only for a certain match: the
+ * same client, tenant, principal type and object id in the connected Microsoft Entra directory
+ * (`principalName`), or a user-assigned managed identity in the inventory of the same client and
+ * tenant whose stored `principalId` is that id. Otherwise the id stays, with the reason. This is
+ * not "effective access": deny assignments, group membership, Microsoft Entra roles, classic administrators and
+ * data-plane access are outside this list.
  */
 export function AccessRbac({ clientId }: { clientId: string | null }) {
   const [view, setView] = useState<ProviderRecordView>("current");
@@ -78,6 +91,34 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
     [subscriptions],
   );
   const assignments = records.rows.filter((r) => r.source === "role_assignment");
+  const connectionOf = useMemo(
+    () => new Map(subscriptions.map((s) => [s.id, s.connectionId])),
+    [subscriptions],
+  );
+  const ref = (r: ProviderRecord): PrincipalRef | null => {
+    const id = str(r.data.principalId);
+    return id
+      ? {
+          id,
+          type: r.state,
+          clientId: r.clientId,
+          connectionId: connectionOf.get(r.subscriptionId) ?? null,
+        }
+      : null;
+  };
+  const directory = usePrincipalNames(
+    assignments.flatMap((r) => ref(r) ?? []),
+    connections.connections,
+    clientId,
+  );
+  const named = (r: ProviderRecord) => {
+    const p = ref(r);
+    return p && directory.lookup(p);
+  };
+  const nameText = (r: ProviderRecord) => {
+    const n = named(r);
+    return n?.kind === "name" ? `${n.name} ${n.secondary ?? ""}` : "";
+  };
   const roleName = useMemo(() => {
     const m = new Map<string, string>();
     for (const d of records.rows)
@@ -88,8 +129,20 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
   const resources = useResourcesByKey(assignments.map((r) => r.resourceKey));
   const href = useHref();
   const identities = useManagedIdentities(clientId);
-  const identity = (r: ProviderRecord) =>
-    identities.get((str(r.data.principalId) ?? "").toLowerCase());
+  const tenantOf = (connectionId: string) =>
+    connections.connections.find((c) => c.id === connectionId)?.externalTenantId?.toLowerCase();
+  const identity = (r: ProviderRecord) => {
+    const p = ref(r);
+    if (!p?.connectionId || p.type !== "ServicePrincipal") return undefined;
+    const tenant = tenantOf(p.connectionId);
+    return identities
+      .get(p.id.toLowerCase())
+      ?.find(
+        (i) =>
+          i.clientId === p.clientId &&
+          (i.connectionId === p.connectionId || (!!tenant && tenantOf(i.connectionId) === tenant)),
+      );
+  };
   const [types, setTypes] = useState<string[]>([]);
   const [scopes, setScopes] = useState<string[]>([]);
   const [search, setSearch] = useState("");
@@ -103,7 +156,7 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
       (!types.length || types.includes(r.state ?? "")) &&
       (!scopes.length || scopes.includes(levelOf(r))) &&
       (!q ||
-        [identity(r)?.name, str(r.data.principalId), role(r), str(r.data.scope)]
+        [identity(r)?.name, nameText(r), str(r.data.principalId), role(r), str(r.data.scope)]
           .join(" ")
           .toLowerCase()
           .includes(q))
@@ -116,13 +169,15 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
       header: "Principal",
       cell: ({ row: { original: r } }) => (
         <div className="text-xs">
-          {identity(r) && (
+          {identity(r) ? (
             <p className="text-sm font-medium wrap-anywhere">
               <Link href={href(`/inventory/${identity(r)!.id}`)} className="hover:underline">
                 {identity(r)!.name}
               </Link>{" "}
               <span className="text-xs font-normal text-muted-foreground">managed identity</span>
             </p>
+          ) : (
+            <PrincipalName lookup={named(r)} />
           )}
           <p className="font-mono break-all">
             <span className="font-sans text-muted-foreground">Id </span>
@@ -207,9 +262,11 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
       <MicrosoftSource href="https://learn.microsoft.com/azure/role-based-access-control/role-assignments-list-rest">
         Azure role assignments that apply to each subscription, as Microsoft lists them (including
         assignments inherited from management groups). Microsoft&apos;s list contains the id and
-        type of each principal, not its name. Names of users, groups and applications are in
-        Microsoft Entra ID, which CloudLedger has no permission to read, so the id is shown; a
-        managed identity from your inventory is named. This is not effective access: deny
+        type of each principal, not its name.{" "}
+        {directory.allowed
+          ? "Names come from the client's optional Microsoft Graph connection and are shown only when tenant, type and object ID match; otherwise the id stays, with the reason."
+          : "Your role does not include names from Microsoft Entra ID, so the id is shown."}{" "}
+        A managed identity from your inventory is named. This is not effective access: deny
         assignments, group membership, Microsoft Entra roles, classic administrators and data-plane
         permissions are not included.
       </MicrosoftSource>
@@ -225,7 +282,7 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
         <SearchInput
           value={search}
           onChange={setSearch}
-          placeholder="Search principal id, role, scope…"
+          placeholder="Search principal, role, scope…"
         />
         <MultiFilter
           label="Principal type"
@@ -282,5 +339,19 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
         />
       )}
     </section>
+  );
+}
+
+/** The directory name of a principal, or why only its id is shown. */
+function PrincipalName({ lookup }: { lookup: PrincipalLookup | null }) {
+  if (!lookup) return null;
+  if (lookup.kind === "id")
+    return lookup.reason ? <p className="text-muted-foreground">{lookup.reason}</p> : null;
+  return (
+    <div data-testid="principal-name">
+      <p className="text-sm font-medium wrap-anywhere">{lookup.name}</p>
+      {lookup.secondary && <p className="wrap-anywhere">{lookup.secondary}</p>}
+      {lookup.note && <p className="text-muted-foreground">{lookup.note}</p>}
+    </div>
   );
 }

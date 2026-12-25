@@ -57,7 +57,7 @@ test.describe("on a touch phone", () => {
       const open = page.getByRole("button", { name: "Open navigation" });
       await open.tap();
       const links = page.getByRole("dialog").getByRole("navigation").getByRole("link");
-      await expect(links).toHaveCount(18);
+      await expect(links).toHaveCount(19);
       const names = await links.allInnerTexts();
       await page.keyboard.press("Escape");
       for (const label of names) {
@@ -108,7 +108,7 @@ test.describe("on a touch phone", () => {
       "descending",
     );
     await page.getByRole("button", { name: "Next page" }).tap();
-    await expect(page.getByText("51–100 of 123")).toBeVisible();
+    await expect(page.getByText("51–100 of 125")).toBeVisible();
     await box.locator("tbody tr").first().getByRole("link").first().tap();
     await expect(page).toHaveURL(/\/demo\/inventory\/.+/);
   });

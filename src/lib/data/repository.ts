@@ -24,6 +24,7 @@ import type {
   FindingSource,
   FindingStatus,
   GovernancePolicy,
+  GraphConnection,
   HealthEvent,
   HealthState,
   HistoryEntry,
@@ -51,6 +52,13 @@ import type {
   SyncJob,
   SyncStateOverview,
 } from "@/lib/domain/types";
+import type {
+  CredentialAlert,
+  DirectoryCounts,
+  DirectoryName,
+  DirectoryObject,
+  DirectoryQuery,
+} from "@/lib/domain/directory";
 import type { Permission, Role } from "@/lib/permissions";
 
 /**
@@ -301,10 +309,25 @@ export interface EstateRepository {
 
   // reference data
   listClients(opts?: { includeArchived?: boolean }): Promise<Client[]>;
+  /** Azure connections only. */
   listConnections(clientId?: string | null): Promise<Connection[]>;
   listSubscriptions(clientId?: string | null): Promise<Subscription[]>;
   listEnvironments(): Promise<Environment[]>;
   listProjects(clientId?: string | null): Promise<Project[]>;
+
+  // Microsoft Entra directory (optional Microsoft Graph connections; needs `identity.view`)
+  listGraphConnections(clientId?: string | null): Promise<GraphConnection[]>;
+  /**
+   * Stored objects Microsoft still returned, per Graph connection. Says nothing without the
+   * source's complete read: callers show a count only together with that read's date.
+   */
+  directoryCounts(clientId?: string | null): Promise<Map<string, DirectoryCounts>>;
+  /** Applications with a credential near or past its end date, one entry each. */
+  listCredentialAlerts(clientId?: string | null): Promise<CredentialAlert[]>;
+  /** Null when the connection is not visible to the reader. */
+  searchDirectory(query: DirectoryQuery): Promise<Page<DirectoryObject> | null>;
+  /** Directory objects of one client by object id, from every Graph connection it has. */
+  directoryNames(clientId: string, objectIds: readonly string[]): Promise<DirectoryName[]>;
 
   // inventory & topology
   listResources(query: ResourceQuery): Promise<Page<Resource>>;

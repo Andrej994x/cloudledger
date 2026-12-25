@@ -49,7 +49,7 @@ export async function GET(request: NextRequest) {
   // transaction can continue it.
   const live = await getLiveSession(supabase);
   if (!live) return to("/login?next=/app/connections");
-  if (live.aal !== "aal2") return to(mfaPath("/app/connections/new"));
+  if (live.aal !== "aal2") return to(mfaPath("/app/connections/new?type=azure"));
 
   const admin = createAdminClient();
   const stateHash = sha256Hex(saved.state);

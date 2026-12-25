@@ -1,0 +1,56 @@
+import { expect, test, type Page } from "@playwright/test";
+import "./support/env";
+
+/**
+ * Several Microsoft Entra directories of one client, in the public demo (synthetic data): the
+ * reader chooses one, links open the right one, and a directory Azure names but nobody connected
+ * is shown as that. Northstar has two directories; Meridian has one more in Azure only.
+ */
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem("cloudledger.demo.tour.v1", "done"));
+});
+
+const overflow = (page: Page) =>
+  page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+for (const width of [1280, 375]) {
+  test(`choosing a directory at ${width}px shows its users only`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/demo/identity?tab=users");
+    const choose = page.getByRole("region", { name: "Choose a directory" });
+    await expect(choose).toBeVisible({ timeout: 20_000 });
+    // No list is opened by itself.
+    await expect(page.locator("main table")).toHaveCount(0);
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+
+    await choose.getByRole("button", { name: /^Northstar Customers/ }).click();
+    await expect(page).toHaveURL(/connection=/);
+    const main = page.locator("main");
+    await expect(main.getByText("@northstar-customers.example").first()).toBeVisible();
+    await expect(main.getByText("@northstar.example")).toHaveCount(0);
+    // Why the email of customers is empty is said, not guessed.
+    await expect(main.getByText(/Email can be empty although/).first()).toBeVisible();
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+
+    // The choice is in the address: it survives a reload and the other tabs.
+    await page.reload();
+    await expect(main.getByText("@northstar-customers.example").first()).toBeVisible();
+    await page.getByRole("tab", { name: "Applications" }).click();
+    await expect(page.getByRole("combobox", { name: "Directory" })).toContainText(
+      "Northstar Customers",
+    );
+  });
+}
+
+test("a directory Azure names is shown as not connected, with source and limits", async ({
+  page,
+}) => {
+  await page.goto("/demo/identity");
+  const found = page.getByRole("region", { name: /not connected/i });
+  await expect(found).toContainText("meridian-shoppers.example", { timeout: 20_000 });
+  await expect(found).toContainText("Azure inventory, resource type");
+  await expect(found).toContainText("Not connected to Microsoft Graph");
+  await expect(found).toContainText("This list can be incomplete");
+  // A connected directory is not listed there again.
+  await expect(found).not.toContainText("northstar-customers.example");
+});

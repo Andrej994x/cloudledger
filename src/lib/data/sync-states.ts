@@ -1,7 +1,9 @@
+import { DIRECTORY_CAPABILITIES } from "@/lib/domain/directory";
 import {
   CAPABILITIES,
   type CapabilityRun,
   type ConnectionSyncState,
+  type SourceCapability,
   type SyncJob,
   type SyncStateOverview,
 } from "@/lib/domain/types";
@@ -28,13 +30,17 @@ export function syncStatesOf(
       (j) => j.finishedAt && j.status !== "queued" && j.status !== "running",
     ).length;
     const finished = mine.filter((j) => j.finishedAt && FINISHED.has(j.status)).sort(finishedOrder);
-    const run = (j: SyncJob, k: (typeof CAPABILITIES)[number]): CapabilityRun => ({
+    const run = (j: SyncJob, k: SourceCapability): CapabilityRun => ({
       jobId: j.id,
       finishedAt: j.finishedAt!,
       result: j.capabilityResults[k]!,
     });
     const capabilities: ConnectionSyncState["capabilities"] = {};
-    for (const k of CAPABILITIES) {
+    // Identity jobs exist only on Microsoft Graph connections, and no other kind does there.
+    const sources: readonly SourceCapability[] = mine.some((j) => j.kind === "identity")
+      ? DIRECTORY_CAPABILITIES
+      : CAPABILITIES;
+    for (const k of sources) {
       const read = finished.find(
         (j) => j.capabilityResults[k] && j.capabilityResults[k].status !== "skipped",
       );

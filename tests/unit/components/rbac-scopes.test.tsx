@@ -11,11 +11,12 @@ const GONE = `${SUB}/resourcegroups/rg-app/providers/microsoft.compute/virtualma
 const assignment = (id: string, scope: string | null, scopeLevel: string): ProviderRecord =>
   ({
     id,
+    clientId: "c1",
     subscriptionId: "s1",
     source: "role_assignment",
     resourceKey: scope?.toLowerCase() ?? null,
     title: null,
-    state: "User",
+    state: id === "rg" ? "ServicePrincipal" : id === "mg" ? "Group" : "User",
     providerTime: null,
     data: { principalId: `principal-${id}`, scope, scopeLevel, roleDefinitionName: "reader" },
     notReturnedSince: null,
@@ -35,16 +36,33 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/app/security",
   useSearchParams: () => new URLSearchParams(),
 }));
+const azure = { displayName: "Azure", status: "active", capabilities: {} };
+const identityIn = { clientId: "c1", connectionId: "az1" };
 vi.mock("@/lib/data/hooks", () => ({
-  useConnections: () => ({ data: [] }),
-  useSubscriptions: () => ({ data: [] }),
+  useConnections: () => ({
+    data: [
+      { ...azure, id: "az1", clientId: "c1", externalTenantId: "T1" },
+      { ...azure, id: "az2", clientId: "c1", externalTenantId: "t1" },
+      { ...azure, id: "az3", clientId: "c1", externalTenantId: "t2" },
+      { ...azure, id: "az9", clientId: "c2", externalTenantId: "t1" },
+    ],
+  }),
+  useGraphConnections: () => ({ data: [], isError: false }),
+  useSubscriptions: () => ({ data: [{ id: "s1", displayName: "Prod", connectionId: "az1" }] }),
   useRepoQuery: (key: unknown[]) => ({
     data:
       key[0] === "resources-by-key"
         ? new Map([[VM, resource({ id: "r1", name: "vm1", externalId: VM })]])
         : key[1] === "managed-identities"
-          ? new Map([["principal-rg", { id: "id1", name: "id-deploy" }]])
-          : rows,
+          ? new Map(
+              ["rg", "vm", "gone", "mg"].map((id) => [
+                `principal-${id}`,
+                [{ id: "id1", name: "id-deploy", ...identityIn }],
+              ]),
+            )
+          : key[0] === "directory"
+            ? undefined
+            : rows,
     error: null,
     isLoading: false,
     refetch: vi.fn(),
@@ -108,8 +126,27 @@ describe("role assignment scopes (D-4)", () => {
     cleanup();
     const other = row("sub");
     expect(other.queryByText("managed identity")).toBeNull();
-    expect(screen.getByText(/CloudLedger has no permission to read/)).toBeInTheDocument();
+    // No Microsoft Graph connection: the id stays, and the page says where names come from.
+    expect(other.getByText("principal-sub")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Names come from the client's optional Microsoft Graph connection/),
+    ).toBeInTheDocument();
     expect(screen.getByText(/This is not effective access/)).toBeInTheDocument();
+  });
+  it("a managed identity of another client, tenant or principal type gives no name", () => {
+    const shown = (where: typeof identityIn) => {
+      Object.assign(identityIn, where);
+      const found = row("rg").queryByRole("link", { name: "id-deploy" }) !== null;
+      cleanup();
+      return found;
+    };
+    expect(shown({ clientId: "c1", connectionId: "az2" })).toBe(true);
+    expect(shown({ clientId: "c1", connectionId: "az3" })).toBe(false);
+    expect(shown({ clientId: "c2", connectionId: "az9" })).toBe(false);
+    expect(shown({ clientId: "c1", connectionId: "unknown" })).toBe(false);
+    Object.assign(identityIn, { clientId: "c1", connectionId: "az1" });
+    // The same id on an assignment for a group.
+    expect(row("mg").queryByRole("link", { name: "id-deploy" })).toBeNull();
   });
   it("while the inventory lookup is loading or failed, nothing is called missing", () => {
     render(<ResourceRef resourceKey={VM} resources={undefined} />);

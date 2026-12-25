@@ -1,10 +1,13 @@
 import { admin, leaseClient } from "../integration/helpers";
 import { createAzureReaderFactory, processNextJob, runMaintenance } from "@/lib/sync/worker";
+import { createGraphReaderFactory } from "@/lib/sync/graph-reader";
 import { loopbackArmFetch, mockEntraTokenProvider } from "./mock-entra";
+import { loopbackGraphFetch, mockGraphTokenProvider } from "./mock-graph-server";
 
 /**
  * One Worker process of the isolated fixture: the production claim, lease, engine and
- * credential decryption, with Microsoft replaced by the loopback mock (MOCK_AZURE_URL).
+ * credential decryption, with Microsoft replaced by the loopback mock (MOCK_AZURE_URL, and
+ * MOCK_GRAPH_URL for Microsoft Graph; without it a Graph job fails, it never leaves loopback).
  * Backoff sleeps are shortened (capped at 50 ms) and recorded; Retry-After values are still
  * honoured for scheduling follow-ups. Prints one JSON line per job and a final summary.
  *
@@ -17,8 +20,11 @@ const maintenance = args.includes("--maintenance");
 const maxJobs = args.includes("--max-jobs") ? Number(args[args.indexOf("--max-jobs") + 1]) : NaN;
 const scope = args.includes("--scope") ? args[args.indexOf("--scope") + 1] : undefined;
 const base = process.env.MOCK_AZURE_URL;
-if (!base || !/^http:\/\/127\.0\.0\.1:\d+$/.test(base))
-  throw new Error("MOCK_AZURE_URL must be a loopback URL");
+const LOOPBACK = /^http:\/\/127\.0\.0\.1:\d+$/;
+if (!base || !LOOPBACK.test(base)) throw new Error("MOCK_AZURE_URL must be a loopback URL");
+const graphBase = process.env.MOCK_GRAPH_URL;
+if (graphBase !== undefined && !LOOPBACK.test(graphBase))
+  throw new Error("MOCK_GRAPH_URL must be a loopback URL");
 
 const waits: number[] = [];
 // Peak memory of this Worker process, sampled every 100 ms (scale evidence).
@@ -31,16 +37,22 @@ const sample = () => {
 const sampler = setInterval(sample, 100);
 sampler.unref();
 const emit = (line: unknown) => process.stdout.write(`${JSON.stringify(line)}\n`);
+const sleep = async (ms: number) => {
+  waits.push(ms);
+  await new Promise((r) => setTimeout(r, Math.min(ms, 50)));
+};
 const readerFactory = createAzureReaderFactory({
   tokenProvider: mockEntraTokenProvider(base),
-  transport: {
-    fetch: loopbackArmFetch(base),
-    sleep: async (ms) => {
-      waits.push(ms);
-      await new Promise((r) => setTimeout(r, Math.min(ms, 50)));
-    },
-  },
+  transport: { fetch: loopbackArmFetch(base), sleep },
 });
+const graphReaderFactory = graphBase
+  ? createGraphReaderFactory({
+      tokenProvider: mockGraphTokenProvider(graphBase),
+      transport: { fetch: loopbackGraphFetch(graphBase), sleep },
+    })
+  : async () => {
+      throw new Error("this run has no mock Microsoft Graph");
+    };
 
 async function main() {
   const db = admin();
@@ -53,6 +65,7 @@ async function main() {
       leaseClient,
       workerId,
       readerFactory,
+      graphReaderFactory,
       heartbeatMs: 1_000,
       ...(scope ? { scopeConnectionId: scope } : {}),
     });

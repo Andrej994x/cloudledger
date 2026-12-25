@@ -167,15 +167,25 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
   const now = useNow();
   const budgets = useBudgetStatuses(clientId);
   const base = useRepoQuery(["actions", clientId], async (r) => {
-    const [findings, recommendations, connections, syncStates, healthEvents, rawAlerts] =
-      await Promise.all([
-        r.listFindings({ clientId, statuses: [...ACTIVE_FINDING_STATUSES] }),
-        r.listRecommendations({ clientId, statuses: [...ACTIVE_RECOMMENDATION_STATUSES] }),
-        r.listConnections(clientId),
-        r.getSyncStates(clientId),
-        r.listHealthEvents({ clientId, activeOnly: true }),
-        r.listMonitorAlerts({ clientId, statuses: ["open", "acknowledged", "in_progress"] }),
-      ]);
+    const [
+      findings,
+      recommendations,
+      connections,
+      syncStates,
+      healthEvents,
+      rawAlerts,
+      graphConnections,
+    ] = await Promise.all([
+      r.listFindings({ clientId, statuses: [...ACTIVE_FINDING_STATUSES] }),
+      r.listRecommendations({ clientId, statuses: [...ACTIVE_RECOMMENDATION_STATUSES] }),
+      r.listConnections(clientId),
+      r.getSyncStates(clientId),
+      r.listHealthEvents({ clientId, activeOnly: true }),
+      r.listMonitorAlerts({ clientId, statuses: ["open", "acknowledged", "in_progress"] }),
+      r.listGraphConnections(clientId),
+    ]);
+    // Empty for a member without `identity.view`: the database decides.
+    const credentialAlerts = graphConnections.length ? await r.listCredentialAlerts(clientId) : [];
     // Alert targets are ARM ids: resolve them to inventory resources (scope filter, links).
     const keys = [
       ...new Set(rawAlerts.map((a) => a.targetResourceKey).filter((k): k is string => !!k)),
@@ -213,6 +223,8 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
       healthEvents,
       alerts,
       resources,
+      graphConnections,
+      credentialAlerts,
     };
   });
 
@@ -233,6 +245,10 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
       connections: keep
         ? base.data.connections.filter((c) => keep.connection(c.id))
         : base.data.connections,
+      // A directory belongs to a tenant, not to a subscription, project or environment.
+      graphConnections: keep ? [] : base.data.graphConnections,
+      credentialAlerts: keep ? [] : base.data.credentialAlerts,
+      credentialAlertDays: organization.settings.credential_alert_days,
       syncStates: keep
         ? base.data.syncStates.filter((s) => keep.connection(s.connectionId))
         : base.data.syncStates,
@@ -241,7 +257,7 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
       resources: new Map(base.data.resources.map((r) => [r.id, r])),
       staleAfterHours: organization.settings.stale_after_hours,
     });
-  }, [base.data, budgets.data, organization.settings.stale_after_hours, scope, now]);
+  }, [base.data, budgets.data, organization.settings, scope, now]);
 
   return {
     items,

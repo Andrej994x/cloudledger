@@ -41,6 +41,7 @@ export const dataSettingsSchema = z
   .object({
     syncIntervalHours: int(1, 168),
     staleAfterHours: int(2, 336),
+    credentialAlertDays: int(8, 180),
     metricsDays: int(7, 400),
     changesDays: int(30, 730),
     syncEventsDays: int(7, 365),

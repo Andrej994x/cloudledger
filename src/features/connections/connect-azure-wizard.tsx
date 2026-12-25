@@ -36,10 +36,13 @@ import {
 import { useClients, useWorkspaceKey } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
+import { azureSourcesHealth, type AccessHealth } from "@/lib/domain/access-health";
 import { AZURE_ROLES, nonReadDisclosure } from "@/lib/domain/azure-roles";
 import { withStepUp } from "@/lib/mfa/step-up";
-import { cn } from "@/lib/utils";
+import { AccessHealthView } from "./access-health";
 import { CapabilityCheckList } from "./capability-status";
+import { ConnectionBasics } from "./setup-guide";
+import { OptionCard, WizardError, WizardSteps } from "./wizard-parts";
 import { servicePrincipalSchema, type ServicePrincipalInput } from "@/lib/validation/connections";
 import {
   connectServicePrincipal,
@@ -74,7 +77,7 @@ const CONSENT_ERRORS: Record<string, string> = {
 };
 
 /** Roles the read-only service principal needs, with what each one unlocks. */
-const ROLES = [
+export const ROLES = [
   {
     role: AZURE_ROLES.reader.role,
     scope: "each subscription",
@@ -111,6 +114,7 @@ export function ConnectAzureWizard({
   const [serverError, setServerError] = useState<string | null>(
     consentError ? (CONSENT_ERRORS[consentError] ?? CONSENT_ERRORS.invalid!) : null,
   );
+  const [health, setHealth] = useState<AccessHealth | null>(null);
   const [pending, startTransition] = useTransition();
 
   const form = useForm<ServicePrincipalInput, unknown, FormValues>({
@@ -189,6 +193,7 @@ export function ConnectAzureWizard({
       const res = await withStepUp(() => connectServicePrincipal(values));
       if (!res.ok) {
         setServerError(res.error);
+        setHealth(res.health ?? null);
         if (res.field && res.field in values)
           form.setError(res.field as keyof FormValues, { message: res.error });
         return;
@@ -206,8 +211,6 @@ export function ConnectAzureWizard({
     });
   });
 
-  const stepIndex = STEPS.findIndex((s) => s.id === step);
-
   return (
     <>
       <PageHeader
@@ -221,31 +224,8 @@ export function ConnectAzureWizard({
           </Button>
         }
       />
-      <ol className="mb-6 flex flex-wrap gap-2" aria-label="Progress">
-        {STEPS.map((s, i) => (
-          <li
-            key={s.id}
-            aria-current={s.id === step ? "step" : undefined}
-            className={cn(
-              "flex items-center gap-2 rounded-full border px-3 py-1 text-xs",
-              i < stepIndex && "border-success/40 text-success",
-              s.id === step && "border-primary bg-primary/5 font-medium text-primary",
-              i > stepIndex && "text-muted-foreground",
-            )}
-          >
-            <span className="tabular-nums">{i + 1}</span> {s.label}
-          </li>
-        ))}
-      </ol>
-
-      {serverError && (
-        <p
-          role="alert"
-          className="mb-4 max-w-2xl rounded-md border border-danger/30 bg-danger/5 p-3 text-sm text-danger"
-        >
-          {serverError}
-        </p>
-      )}
+      <WizardSteps steps={STEPS} current={step} />
+      <WizardError health={health && { azure: health }}>{serverError}</WizardError>
 
       {step === "details" && (
         <Card className="max-w-2xl">
@@ -306,14 +286,16 @@ export function ConnectAzureWizard({
             </FormField>
             <fieldset className="grid gap-2">
               <legend className="mb-1 text-sm font-medium">How should CloudLedger sign in?</legend>
-              <MethodOption
+              <OptionCard
+                name="method"
                 checked={method === "service_principal"}
                 onSelect={() => setMethod("service_principal")}
                 icon={KeyRound}
                 title="Service principal"
                 description="You create an app registration in the client's tenant and give CloudLedger its client secret. Works everywhere."
               />
-              <MethodOption
+              <OptionCard
+                name="method"
                 checked={method === "multi_tenant_consent"}
                 onSelect={() => setMethod("multi_tenant_consent")}
                 disabled={!consentAvailable}
@@ -350,6 +332,7 @@ export function ConnectAzureWizard({
             </div>
           </CardHeader>
           <CardContent className="grid gap-5 text-sm">
+            {method === "service_principal" && <ConnectionBasics model="two" service="azure" />}
             {method === "service_principal" ? (
               <ol className="grid list-decimal gap-2 pl-5">
                 <li>
@@ -544,6 +527,10 @@ export function ConnectAzureWizard({
             </div>
           </CardHeader>
           <CardContent className="grid gap-4 text-sm">
+            <AccessHealthView
+              service="Azure"
+              health={azureSourcesHealth(result.capabilities, result.subscriptions.length)}
+            />
             {result.subscriptions.length > 0 && (
               <ul className="grid gap-1.5">
                 {result.subscriptions.map((s) => (
@@ -585,45 +572,5 @@ export function ConnectAzureWizard({
         </Card>
       )}
     </>
-  );
-}
-
-function MethodOption({
-  checked,
-  onSelect,
-  disabled,
-  icon: Icon,
-  title,
-  description,
-}: {
-  checked: boolean;
-  onSelect: () => void;
-  disabled?: boolean;
-  icon: typeof KeyRound;
-  title: string;
-  description: string;
-}) {
-  return (
-    <label
-      className={cn(
-        "flex cursor-pointer items-start gap-3 rounded-md border p-3 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
-        checked && "border-primary bg-primary/5",
-        disabled && "cursor-not-allowed opacity-60",
-      )}
-    >
-      <input
-        type="radio"
-        name="method"
-        className="sr-only"
-        checked={checked}
-        disabled={disabled}
-        onChange={onSelect}
-      />
-      <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-      <span>
-        <span className="block text-sm font-medium">{title}</span>
-        <span className="block text-xs text-muted-foreground">{description}</span>
-      </span>
-    </label>
   );
 }

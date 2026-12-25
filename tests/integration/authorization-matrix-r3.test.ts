@@ -57,6 +57,15 @@ interface TableInfo {
 
 let tables: TableInfo[] = [];
 let orgA: string;
+interface Entity {
+  client: string;
+  connection: string;
+  subscription: string;
+  resource: string;
+  /** The client's Microsoft Graph connection and one user it holds. */
+  graph: string;
+  object: string;
+}
 let orgB: string;
 let ownerB: TestUser;
 const members = {} as Record<(typeof ROLES)[number], TestUser>;
@@ -65,8 +74,8 @@ let outsider: TestUser;
 /** Restricted members of B, assigned to `target` only. */
 const restricted: TestUser[] = [];
 /** B's entities: the busiest client (assigned to the restricted members) and another one. */
-let target: { client: string; connection: string; subscription: string; resource: string };
-let other: { client: string; connection: string; subscription: string; resource: string };
+let target: Entity;
+let other: Entity;
 
 async function catalog(): Promise<TableInfo[]> {
   const rows = await db<
@@ -178,9 +187,7 @@ beforeAll(async () => {
   }
   tables = await catalog();
 
-  const entities = await db<
-    { client: string; connection: string; subscription: string; resource: string }[]
-  >`
+  const entities = await db<Omit<Entity, "graph" | "object">[]>`
     select c.client_id as client, s.connection_id as connection, s.id as subscription,
            c.resource_id as resource
       from public.cost_records c
@@ -188,8 +195,17 @@ beforeAll(async () => {
      where c.organization_id = ${orgB} and c.resource_id is not null
      group by 1, 2, 3, 4
      order by count(*) desc`;
-  target = entities[0]!;
-  other = entities.find((e) => e.client !== target.client)!;
+  // The two clients whose demo data includes a Microsoft Graph connection.
+  const directories = await db<{ client: string; graph: string; object: string }[]>`
+    select client_id as client, connection_id as graph, min(object_id::text) as object
+      from public.directory_objects
+     where organization_id = ${orgB} and object_type = 'user' group by 1, 2`;
+  const full = entities.flatMap((e) => {
+    const d = directories.find((x) => x.client === e.client);
+    return d ? [{ ...e, ...d }] : [];
+  });
+  target = full[0]!;
+  other = full.find((e) => e.client !== target.client)!;
   // Demo-seeded connections are synthetic, which no one can manage; make the two used here real
   // (no credential is stored) so the connection functions have something to refuse.
   await db`update public.cloud_connections
@@ -317,6 +333,8 @@ const TENANT_ARGS = [
   "p_org",
   "p_client",
   "p_connection_id",
+  "p_source",
+  "p_connection",
   "p_resource",
   "p_subscription",
   "p_session_id",
@@ -363,6 +381,15 @@ function argValue(name: string, e: Entities): unknown {
     p_org: orgB,
     p_client: e.client,
     p_connection_id: e.connection,
+    p_source: e.connection,
+    p_other_id: e.graph,
+    p_connection: e.graph,
+    p_object_ids: [e.object],
+    p_type: "application",
+    p_query: "",
+    p_filter: "returned",
+    p_limit: 50,
+    p_offset: 0,
     p_resource: e.resource,
     p_subscription: e.subscription,
     p_session_id: sessionOf(ownerB.id),
@@ -383,6 +410,13 @@ function argValue(name: string, e: Entities): unknown {
     p_iv: "TEST_ONLY_x",
     p_auth_tag: "TEST_ONLY_x",
     p_ciphertext: "TEST_ONLY_x",
+    p_source_revision: 1,
+    p_updated_at: null,
+    p_other_updated_at: null,
+    p_other_key_version: 1,
+    p_other_iv: "TEST_ONLY_x",
+    p_other_auth_tag: "TEST_ONLY_x",
+    p_other_ciphertext: "TEST_ONLY_x",
     p_expires_at: null,
     p_subscription_count: 0,
   };
@@ -461,6 +495,8 @@ describe("catalog-driven function matrix (R3b)", () => {
     const clientScoped = [
       "p_client",
       "p_connection_id",
+      "p_source",
+      "p_connection",
       "p_resource",
       "p_subscription",
       "p_assignments",
