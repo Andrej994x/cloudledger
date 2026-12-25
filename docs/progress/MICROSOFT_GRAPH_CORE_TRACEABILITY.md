@@ -433,6 +433,27 @@ Rows marked **Live open** show how CloudLedger treats an answer that nobody has 
 - **Client secrets only**, as before. Microsoft recommends certificates for production.
 - **No request was sent to Microsoft.** How long a new role or consent takes, and the exact answers without consent, are open.
 
+### Results of the checks
+
+On disposable databases with synthetic data, after the corrections of section 15. These numbers replace those of section 11.
+
+| Suite                                                           | Tests                      | Result and when                                                             |
+| --------------------------------------------------------------- | -------------------------- | --------------------------------------------------------------------------- |
+| Unit / component                                                | 1,296 / 293                | passed on the final version                                                 |
+| pgTAP                                                           | 832 assertions, 36 files   | passed on the final migration                                               |
+| Schema lint, generated types                                    | -                          | clean, identical, on the final migration                                    |
+| Integration, complete                                           | 601 (13 skipped by design) | passed on the final migration                                               |
+| Upgrade from the schema before Graph and from Graph Core        | 2 starting points          | passed on the final migration                                               |
+| Isolated acceptance, no route to a network                      | 30                         | passed on the final version                                                 |
+| Isolated browser acceptance                                     | 26                         | passed on the final version                                                 |
+| Accessibility and overflow (Chromium)                           | 55                         | 1 failed first (below), corrected and repeated                              |
+| Connection screens, all viewports, Chromium, Firefox and WebKit | 108                        | the 30 runs of the new screens failed first (below), corrected and repeated |
+| Browser (Chromium), complete                                    | -                          | not repeated locally; CI runs it                                            |
+
+**Found by the browser:** the ways to choose an application had an invisible radio button. The card could be used, but it did not
+look like a choice, and which one was chosen was shown only by color. The radio button is visible now. On a phone the table of
+permissions scrolls sideways, with a shadow at its edge; this was not judged on a physical device.
+
 ## 15. Independent review of the two models (Codex CLI, 2026-12-25)
 
 An AI agent other than the author read this change only (`30cae28..4866fd2`) in a separate read-only copy, in three parts: database
