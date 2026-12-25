@@ -920,6 +920,11 @@ describe("Azure and Graph are independent", () => {
   it("a worker error outside the engine, at the last attempt, does the same", async () => {
     const jobId = await queue(c1);
     await sql`update public.sync_jobs set attempts = max_attempts - 1 where id = ${jobId}`;
+    // The clock of the earlier worker was ahead: its date says nothing about this job.
+    await sql`update public.cloud_connections
+                 set capabilities = jsonb_set(capabilities, '{directory_users,checkedAt}',
+                                              to_jsonb(now() + interval '4 minutes'))
+               where id = ${c1.id}`;
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     const res = await work(jobId, async () => {
       throw new Error("not a provider answer");
@@ -931,6 +936,63 @@ describe("Azure and Graph are independent", () => {
     expect(job!.status).toBe("failed");
     expect(Object.values(await caps(c1)).map((x) => x.status)).toEqual(Array(4).fill("error"));
     expect((await read(c1)).outcome.status).toBe("succeeded");
+  });
+
+  it("a list read only by an earlier attempt of the job is not current either", async () => {
+    const jobId = await queue(c1);
+    let stopped = false;
+    const factory = createGraphReaderFactory({
+      tokenProvider: graph.tokenProvider,
+      transport: {
+        maxRetries: 0,
+        fetch: async (input, init) => {
+          if (String(input).includes("/groups") && !stopped) {
+            stopped = true;
+            await sql`update public.sync_jobs set heartbeat_at = now() - interval '1 hour'
+                       where id = ${jobId}`;
+            await db.rpc("recover_stale_sync_jobs");
+          }
+          return graph.fetch(input, init);
+        },
+      },
+    });
+    expect((await work(jobId, factory)).recorded).toBe(false);
+    const first = await caps(c1);
+    expect(first.directory_users!.status).toBe("available");
+    const [job] = await sql<{ status: string }[]>`
+      update public.sync_jobs set run_after = '2000-01-01', attempts = max_attempts - 1
+       where id = ${jobId} returning status`;
+    expect(job!.status).toBe("queued");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    await work(jobId, async () => {
+      throw new Error("not a provider answer");
+    });
+    errors.mockRestore();
+    const last = await caps(c1);
+    expect(last.directory_users!.status).toBe("error");
+    expect(last.directory_users!.lastCompleteAt).toBe(first.directory_users!.lastCompleteAt);
+    expect((await read(c1)).outcome.status).toBe("succeeded");
+  });
+
+  it("recovering a job while its connection is being disconnected blocks neither", async () => {
+    const jobId = await queue(c1);
+    await sql`update public.sync_jobs
+                 set status = 'running', attempts = max_attempts, started_at = now(),
+                     locked_at = now() - interval '1 hour'
+               where id = ${jobId}`;
+    // Disconnecting locks the connection first and its jobs afterwards; recovery the other way.
+    let recovery: PromiseLike<{ data: number | null; error: unknown }> | undefined;
+    await sql.begin(async (tx) => {
+      await tx`select 1 from public.cloud_connections where id = ${c1.id} for update`;
+      recovery = Promise.resolve(db.rpc("recover_stale_sync_jobs"));
+      await new Promise((r) => setTimeout(r, 200));
+      await tx`update public.sync_jobs set status = 'cancelled'
+                where connection_id = ${c1.id} and status in ('queued', 'running')`;
+    });
+    expect(await recovery).toMatchObject({ data: 1, error: null });
+    const [job] = await sql<{ status: string }[]>`
+      select status from public.sync_jobs where id = ${jobId}`;
+    expect(job!.status).toBe("failed");
   });
 
   it("a connection disconnected during the read stores nothing more", async () => {

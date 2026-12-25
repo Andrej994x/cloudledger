@@ -5,7 +5,7 @@
 -- Every id, tenant and address is invented.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(159);
+select plan(161);
 
 -- Fixture: organizations O1 (clients A and B) and O2 (client C). Tenant T1 is connected to A and
 -- B of O1 and to C of O2; tenant T2 to A only.
@@ -632,13 +632,20 @@ select is((select count(*)::int from public.cloud_connections where id = '000000
 -- 11b. A job that ends for good without its engine: lists it did not reach do not pass as read
 update public.cloud_connections set capabilities = jsonb_build_object(
     'directory_users', jsonb_build_object('status', 'available', 'checkedAt', now(), 'lastCompleteAt', now()),
-    'directory_groups', jsonb_build_object('status', 'available', 'checkedAt', now() - interval '1 day', 'lastCompleteAt', '2026-12-20T10:00:00.000Z'),
+    'directory_groups', jsonb_build_object('status', 'available', 'checkedAt', now() + interval '1 minute', 'lastCompleteAt', '2026-12-20T10:00:00.000Z'),
     'directory_applications', jsonb_build_object('status', 'missing_permission', 'checkedAt', now() - interval '1 day'))
  where id = '00000000-0000-4000-8000-0000000035e5';
 delete from public.sync_jobs where connection_id = '00000000-0000-4000-8000-0000000035e5';
 insert into public.sync_jobs (organization_id, client_id, connection_id, kind, trigger, status, started_at, locked_at, attempts, max_attempts)
 select organization_id, client_id, id, 'identity', 'manual', 'running', now() - interval '2 hours', now() - interval '2 hours', 3, 3
   from public.cloud_connections where id = '00000000-0000-4000-8000-0000000035e5';
+-- This attempt stored the users; the groups come from an earlier attempt of the same job, with a
+-- date of a worker whose clock was ahead.
+insert into private.directory_reads (connection_id, capability, job_id, claim_generation)
+select j.connection_id, v.cap, j.id, j.claim_generation - v.back
+  from public.sync_jobs j, (values ('directory_users', 0), ('directory_groups', 1)) v(cap, back)
+ where j.connection_id = '00000000-0000-4000-8000-0000000035e5'
+on conflict (connection_id, capability) do update set job_id = excluded.job_id, claim_generation = excluded.claim_generation;
 create function pg_temp.lists() returns text language sql as $$
   select string_agg(cap || '=' || coalesce(c.capabilities -> cap ->> 'status', '-'), ' ' order by cap)
     from public.cloud_connections c, unnest(private.directory_capabilities()) cap
@@ -651,6 +658,15 @@ select is(pg_temp.lists(), 'directory_applications=missing_permission directory_
   'only the lists it did not reach are marked; a refused one stays refused');
 select is((select capabilities #>> '{directory_groups,lastCompleteAt}' from public.cloud_connections where id = '00000000-0000-4000-8000-0000000035e5'),
   '2026-12-20T10:00:00.000Z', 'with the date of the last complete read');
+
+select is((select string_agg(r.capability, ' ' order by r.capability) from private.directory_reads r
+             join public.sync_jobs j on j.id = r.job_id and j.connection_id = r.connection_id and j.claim_generation = r.claim_generation
+            where r.connection_id = '00000000-0000-4000-8000-0000000035e1'),
+  'directory_applications directory_service_principals directory_users',
+  'a stored list records the attempt that read it; the groups, whose read was refused above, do not');
+select ok(not has_table_privilege('authenticated', 'private.directory_reads', 'select')
+          and not has_table_privilege('service_role', 'private.directory_reads', 'insert, update, delete'),
+  'and only the database writes that record');
 
 -- 12. The schedule, and disconnecting through the function
 delete from public.sync_jobs where connection_id = '00000000-0000-4000-8000-0000000035e5';

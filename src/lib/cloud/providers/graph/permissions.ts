@@ -1,4 +1,4 @@
-import type { PermissionCheck } from "@/lib/domain/directory";
+import { POSSIBLY_ANOTHER_API, type PermissionCheck } from "@/lib/domain/directory";
 import reference from "./app-permissions.json";
 import { REQUIRED_PERMISSIONS } from "./requests";
 
@@ -110,10 +110,7 @@ export function checkAssignments(
       continue;
     }
     const kind = classifyPermission(name);
-    if (kind === "write")
-      write.add(
-        ambiguous ? `${name} (possibly of another API that is also named ${GRAPH_NAME})` : name,
-      );
+    if (kind === "write") write.add(ambiguous ? `${name} ${POSSIBLY_ANOTHER_API}` : name);
     else if (ambiguous) {
       unclear.add(`${name} (more than one API is named ${GRAPH_NAME})`);
       held.add(name);

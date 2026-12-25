@@ -15,6 +15,7 @@ import {
   parsePermissionCheck,
   TYPE_OF_CAPABILITY,
   writePermissionMessage,
+  writeUnreadMessage,
   type DirectoryCapabilities,
   type DirectoryCapability,
   type DirectoryObjectType,
@@ -233,7 +234,7 @@ class IdentityRun {
     }
     const message = writePermissionMessage(check.write);
     await this.log("error", message, "permissions: write permission found; nothing read");
-    this.markUnread("Not read: the application has permissions that allow changes.");
+    this.markUnread(writeUnreadMessage(check.write));
     await this.finishConnection("error", message, false);
     return this.fail(message, true);
   }
@@ -246,7 +247,7 @@ class IdentityRun {
       message,
       "permissions: earlier write permission not cleared; nothing read",
     );
-    this.markUnread("Not read: the application has permissions that allow changes.");
+    this.markUnread(writeUnreadMessage(earlier.write));
     await this.finishConnection("error", message, false);
     return this.fail(message, permanent);
   }

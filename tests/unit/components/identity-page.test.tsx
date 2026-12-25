@@ -11,6 +11,7 @@ import type { EstateRepository, Workspace } from "@/lib/data/repository";
 import { ScopeProvider } from "@/lib/data/scope-context";
 import { WorkspaceProvider } from "@/lib/data/workspace-context";
 import { generateDemoDataset } from "@/lib/demo";
+import { POSSIBLY_ANOTHER_API } from "@/lib/domain/directory";
 import type { GraphConnection } from "@/lib/domain/types";
 import { ROLE_PERMISSIONS, type Role } from "@/lib/permissions";
 
@@ -378,7 +379,15 @@ describe("Clients and connections", () => {
     ],
     [
       { result: "write", checkedAt: "2026-12-24T10:00:00Z", write: ["Mail.Send"] },
-      /allow changes or actions: Mail\.Send/,
+      /application has permissions that allow changes or actions: Mail\.Send/,
+    ],
+    [
+      {
+        result: "write",
+        checkedAt: "2026-12-24T10:00:00Z",
+        write: [`Mail.Send ${POSSIBLY_ANOTHER_API}`],
+      },
+      /application may have permissions that allow changes or actions: Mail\.Send \(possibly of another API/,
     ],
   ])("details say what the permission check established: %j", (check, text) => {
     const permissionCheck = check && {

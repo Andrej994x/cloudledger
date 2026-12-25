@@ -112,8 +112,23 @@ export function parsePermissionCheck(v: unknown): PermissionCheck | null {
 export const PERMISSION_CHECK_LIMIT =
   "The check covers Microsoft API permissions granted to the application itself. Microsoft Entra roles, Azure roles and ownership given to the application are not visible to it.";
 
+/** Added to a write permission when it is not certain that it is one of Microsoft Graph's. */
+export const POSSIBLY_ANOTHER_API = "(possibly of another API that is also named Microsoft Graph)";
+
+/** True when the check could not tell whose the write permissions are. Refused all the same. */
+export function writeUncertain(names: readonly string[]): boolean {
+  return names.some((n) => n.endsWith(POSSIBLY_ANOTHER_API));
+}
+
 export function writePermissionMessage(names: readonly string[]): string {
-  return `The connected application has permissions that allow changes or actions: ${nameSome(names)}. CloudLedger does not read with it. Remove them in Microsoft Entra and try again.`;
+  return writeUncertain(names)
+    ? `The connected application may have permissions that allow changes or actions: ${nameSome(names)}. This cannot be ruled out, so CloudLedger does not read with it. Remove them in Microsoft Entra and try again.`
+    : `The connected application has permissions that allow changes or actions: ${nameSome(names)}. CloudLedger does not read with it. Remove them in Microsoft Entra and try again.`;
+}
+
+/** Why a list was not read with such an application. */
+export function writeUnreadMessage(names: readonly string[]): string {
+  return `Not read: the application ${writeUncertain(names) ? "may have" : "has"} permissions that allow changes.`;
 }
 
 function nameSome(names: readonly string[]): string {

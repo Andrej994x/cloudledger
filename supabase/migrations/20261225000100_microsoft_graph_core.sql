@@ -429,21 +429,41 @@ revoke all on function private.directory_capabilities() from public, anon, authe
 revoke all on function private.provider_capabilities(text) from public, anon, authenticated;
 grant execute on function private.directory_capabilities() to authenticated;
 
+-- Which attempt of which job last stored each list. The clocks of worker and database, and a
+-- second attempt of the same job, make the dates alone unfit to tell.
+create table private.directory_reads (
+  connection_id uuid not null references public.cloud_connections (id) on delete cascade,
+  capability text not null,
+  job_id uuid not null,
+  claim_generation integer not null,
+  primary key (connection_id, capability)
+);
+alter table private.directory_reads enable row level security;
+revoke all on private.directory_reads from public, anon, authenticated, service_role;
+
 -- A job can end without its engine: its worker stopped for good, or failed outside it. The lists
--- it was to read and did not reach keep their data and date, but no longer pass as read by the
--- latest attempt. A list read by this job, and one that Microsoft refused, stay as they are.
+-- it was to read and its last attempt did not store keep their data and date, but no longer pass
+-- as read by the latest attempt. A list that Microsoft refused stays as it is.
 -- Before the update, because the job's own lease ends with it.
 create or replace function private.mark_unread_directory_lists()
 returns trigger
 language plpgsql
 security definer
 set search_path = ''
+set lock_timeout = '500ms'
 as $$
 begin
-  if not exists (select 1 from public.cloud_connections c
-                  where c.id = new.connection_id and c.status <> 'disabled') then
+  -- Disconnecting locks the connection first and its jobs afterwards. Waiting for it here would
+  -- block both, and the lists of a disconnected connection say so anyway.
+  begin
+    perform 1 from public.cloud_connections c
+      where c.id = new.connection_id and c.status <> 'disabled' for update;
+    if not found then
+      return new;
+    end if;
+  exception when lock_not_available then
     return new;
-  end if;
+  end;
   update public.cloud_connections c
      set capabilities = coalesce(c.capabilities, '{}'::jsonb) || (
            select coalesce(jsonb_object_agg(l.cap, jsonb_strip_nulls(jsonb_build_object(
@@ -455,8 +475,9 @@ begin
             where (coalesce(cardinality(new.retry_capabilities), 0) = 0
                    or l.cap = any (new.retry_capabilities))
               and coalesce(c.capabilities -> l.cap ->> 'status', 'unknown') in ('available', 'unknown')
-              and coalesce((c.capabilities -> l.cap ->> 'checkedAt')::timestamptz, '-infinity')
-                  < coalesce(new.started_at, now()))
+              and not exists (select 1 from private.directory_reads r
+                               where r.connection_id = c.id and r.capability = l.cap
+                                 and r.job_id = new.id and r.claim_generation = old.claim_generation))
    where c.id = new.connection_id;
   return new;
 end;
@@ -930,6 +951,10 @@ declare
   creds_marked integer := 0;
   -- The format the engine writes at the end of the job.
   read_at text := to_char(p_now at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+  cap text := case p_object_type when 'user' then 'directory_users'
+                                 when 'group' then 'directory_groups'
+                                 when 'application' then 'directory_applications'
+                                 when 'service_principal' then 'directory_service_principals' end;
 begin
   j := private.sync_job_for_write(p_job_id);
   if j.kind <> 'identity' then
@@ -1044,12 +1069,12 @@ begin
   -- step must not leave new rows beside an old date.
   update public.cloud_connections
      set capabilities = coalesce(capabilities, '{}'::jsonb) || jsonb_build_object(
-           case p_object_type when 'user' then 'directory_users'
-                              when 'group' then 'directory_groups'
-                              when 'application' then 'directory_applications'
-                              else 'directory_service_principals' end,
-           jsonb_build_object('status', 'available', 'checkedAt', read_at, 'lastCompleteAt', read_at))
+           cap, jsonb_build_object('status', 'available', 'checkedAt', read_at, 'lastCompleteAt', read_at))
    where id = j.connection_id;
+  insert into private.directory_reads (connection_id, capability, job_id, claim_generation)
+  values (j.connection_id, cap, j.id, j.claim_generation)
+  on conflict (connection_id, capability) do update
+     set job_id = excluded.job_id, claim_generation = excluded.claim_generation;
 
   delete from private.sync_snapshot_rows r
    where r.job_id = j.id and r.kind = 'directory_object' and r.payload ->> 'object_type' = p_object_type;

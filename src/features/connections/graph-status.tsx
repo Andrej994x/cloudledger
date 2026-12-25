@@ -21,6 +21,7 @@ import {
   joinNames,
   PERMISSION_CHECK_LIMIT,
   writePermissionMessage,
+  writeUncertain,
   type DirectoryCapabilities,
   type PermissionCheck,
 } from "@/lib/domain/directory";
@@ -88,7 +89,9 @@ export function PermissionCheckView({ check }: { check: PermissionCheck | null }
               }
               data-testid="permission-check"
             >
-              {RESULT_TITLE[check.result]}
+              {check.result === "write" && writeUncertain(check.write)
+                ? "Possibly permissions that allow changes"
+                : RESULT_TITLE[check.result]}
             </Badge>
             <span className="text-xs text-muted-foreground">
               {formatDate(check.checkedAt, { time: true })} UTC
