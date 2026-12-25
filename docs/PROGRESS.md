@@ -16,8 +16,8 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 
 ## Current state (2026-12-25)
 
-- **Microsoft Graph Core phase 1 implemented (2026-12-25):** on `feature/microsoft-graph-core`, waiting for
-  review. A separate, optional, read-only connection with the customer's own application; Identity,
+- **Microsoft Graph Core phase 1 implemented (2026-12-25):** on `feature/microsoft-graph-core`, reviewed by an
+  independent AI agent and corrected, waiting for the owner. A separate, optional, read-only connection with the customer's own application; Identity,
   names in Azure role assignments, Clients, Action Center, notices and a report. Tested with synthetic
   data only: the live test (GR-02) and the release conditions are open. Migration `20261225000100` is
   not applied to the development database. [Plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md),

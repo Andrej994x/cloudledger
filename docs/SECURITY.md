@@ -49,7 +49,8 @@ issue).
 - **An application that can change something is refused (GR-10).** The application permissions Microsoft
   returns are compared with its published reference before the connection is stored and in every
   synchronization. Entra directory roles, Azure roles, ownership and delegated permissions are not
-  visible to this check, and the interface says so
+  visible to this check, and the interface says so. A finding stays until a later check shows that the
+  permission is gone; a check that cannot be made does not clear it
   ([guide](./ENTRA_CONNECTION_GUIDE.md#what-cloudledger-can-and-cannot-check-about-the-application-gr-10)).
 - Configuration evidence for the security rules (SQL firewall and auditing, App Service
   configuration, diagnostic settings, backup items) is read with `GET` through the same

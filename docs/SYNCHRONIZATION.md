@@ -421,14 +421,23 @@ connection never gets this kind, and a Graph connection never gets an Azure one.
    and nothing is read.
 2. **Four lists, independent of each other.** One failure does not stop the others.
 3. **A list is stored only after it was read to its end** (`sync_stage_rows`, then
-   `sync_commit_directory` in one transaction). A failed, incomplete or refused read keeps the last
-   complete list. An empty user list is a failed read, because every tenant has at least one user.
+   `sync_commit_directory` in one transaction, which also stores the date of the read). A failed,
+   incomplete or refused read keeps the last complete list. An empty user list is a failed read,
+   because every tenant has at least one user.
 4. **Objects missing from a complete read** get `not_returned_since`, never "deleted".
 5. **Throttling:** `Retry-After` is honoured. A longer wait is stored per tenant and application, shared
-   by every connection that uses the same pair, and the unread lists are retried later.
+   by every connection that uses the same pair, and the unread lists are retried later. A postponed
+   list keeps its data and date and is shown as not read again, not as current.
 6. **Credential notices** are written after the commit (30 days or the organization's value, 7 days,
    expired; once each). The first read sends one summary. A daily check covers dates that pass between
    reads.
+7. **When a person is needed.** The connection becomes `error`, and leaves the schedule, only when
+   repeating cannot help: sign-in refused, a permission that allows changes, or all four lists refused.
+   Failed reads of all lists and an unreachable Microsoft Entra ID leave it `degraded`, so the follow-up
+   and the schedule try again.
+8. **A job that ends without its engine** (the worker stopped for good, or failed outside it): when it
+   becomes `failed`, the database marks the lists it did not reach as not read (trigger
+   `sync_jobs_unread_lists`). While it can still be repeated, nothing changes.
 
 ## Outcome and capability status
 

@@ -195,7 +195,11 @@ do yet, so nothing is mistaken for a feature.
   not Entra directory roles, Azure roles, ownership or delegated permissions. It needs
   `Application.Read.All`; without it the result is "Not checked", not "read only". Names come from
   Microsoft's published reference of 2026-12-24, so a newer permission is shown as unknown until the
-  reference is updated.
+  reference is updated. The reference covers Microsoft Graph only: permissions of any other API are
+  "could not tell".
+- **An open page keeps what it already shows.** If a role or a client is taken from a member, the database
+  refuses the next request, but names already loaded stay on the open page until it is reloaded or asks
+  again. This applies to every module and is not new with Microsoft Graph.
 - **No memberships, owners, sign-ins, roles, licenses or multifactor state.** The number of members of a
   group is not known.
 - **A list is stored only when it was read to its end.** An interrupted read keeps the last complete one

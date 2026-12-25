@@ -67,17 +67,18 @@ If a check fails, nothing is stored.
 Microsoft returns the application permissions that were granted to the application as ids. CloudLedger
 translates them with Microsoft's published permission reference.
 
-| Result         | When                                                                                                                                | What happens                       |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| Read only      | Every permission is a known read permission of Microsoft Graph                                                                      | Connected; further ones are listed |
-| Allows changes | At least one permission can change something or act in the tenant, for example `User.ReadWrite.All` or `Mail.Send`                  | Refused; the permission is named   |
-| Could not tell | An id that is not in the stored reference, a permission of another Microsoft API, or one whose name does not say (`Sites.Selected`) | Connected; the permission is named |
-| Not checked    | `Application.Read.All` is missing, or the check failed                                                                              | Connected; shown as not checked    |
+| Result         | When                                                                                                                                                                     | What happens                       |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------- |
+| Read only      | Every permission is a known read permission of Microsoft Graph                                                                                                           | Connected; further ones are listed |
+| Allows changes | At least one permission can change something or act in the tenant, for example `User.ReadWrite.All` or `Mail.Send`                                                       | Refused; the permission is named   |
+| Could not tell | An id that is not in the stored reference, a permission of another API (even if its id equals one of Microsoft Graph), or one whose name does not say (`Sites.Selected`) | Connected; the permission is named |
+| Not checked    | `Application.Read.All` is missing, or the check failed                                                                                                                   | Connected; shown as not checked    |
 
 The check is repeated in every synchronization. If a write permission appears later, the
 synchronization stops, reads nothing and says so, until a later check shows that it is gone. If the
-check itself is no longer possible because `Application.Read.All` was removed, grant it again or
-replace the secret; both repeat the check.
+check itself is no longer possible because `Application.Read.All` was removed, grant it again and
+select **Sync now**. Replacing the secret repeats the check too, but it does not clear an earlier
+finding when the check is not possible: the replacement is then refused.
 
 **Not visible in this check:** Entra directory roles, Azure roles, ownership of objects and delegated
 permissions. "Read only" therefore speaks about application permissions only, never about everything

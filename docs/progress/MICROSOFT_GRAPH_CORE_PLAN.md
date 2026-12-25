@@ -1,6 +1,7 @@
 # Microsoft Graph Core: technical and implementation plan
 
-> **Status: phase 1 (G0 to G6) implemented on 2026-12-25 from the plan at commit `fb5e996`, waiting for independent review.**
+> **Status: the code of phase 1 (G0 to G6) was implemented on 2026-12-25 from the plan at commit `fb5e996` and reviewed by an
+> independent AI agent. G6 stays open until the legal review, the public texts and the owner's review are done.**
 > No request was sent to Microsoft Graph or Azure. The live test (G7), GR-02 and phase 2 are open. What was built, how it
 > was checked and what is missing: [traceability](./MICROSOFT_GRAPH_CORE_TRACEABILITY.md).
 >
