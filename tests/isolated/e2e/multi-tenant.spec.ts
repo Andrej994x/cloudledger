@@ -374,14 +374,12 @@ test("C2–C6: client summaries, map badges, project scope, audit filter, alert 
   // Back to the whole organization for the rest of the test.
   await page.evaluate(() => window.localStorage.clear());
 
-  // Audit Log: the alert workflow change (MT-E) is listed and filterable.
+  // Audit Log: the alert workflow change (MT-E) is listed and filterable by its readable name.
+  const change = "Alert workflow status changed";
   await page.goto("/app/audit");
   await page.getByRole("combobox", { name: "Action" }).click();
-  await page.getByRole("option", { name: "monitor_alert.status_changed" }).click();
-  await expect(page.getByText("monitor_alert.status_changed").first()).toBeVisible({
-    timeout: 30_000,
-  });
-  await expect(page.locator("table")).toContainText("monitor_alert.status_changed");
+  await page.getByRole("option", { name: change }).click();
+  await expect(page.locator("table").getByText(change).first()).toBeVisible({ timeout: 30_000 });
 
   // Notifications: the Sev1 alert notification links to Monitoring › Alerts.
   await page.goto("/app/notifications");

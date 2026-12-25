@@ -116,8 +116,8 @@ export async function seedOrganizations(): Promise<Seeded> {
  * and made due now, which stands in for the time a queued retry waits.
  */
 export async function queueJob(
-  c: SeededConnection,
-  kind: "full" | "costs",
+  c: Pick<SeededConnection, "orgId" | "clientId" | "connectionId">,
+  kind: "full" | "costs" | "identity",
   trigger: "manual" | "scheduled" | "initial" | "retry",
   priority: number,
 ) {
@@ -164,7 +164,12 @@ export interface WorkerLine {
 }
 
 /** Runs `count` Worker processes at once until the queue is empty; returns their reports. */
-export async function runWorkers(count: number, mockUrl: string, extra: string[] = []) {
+export async function runWorkers(
+  count: number,
+  mockUrl: string,
+  extra: string[] = [],
+  env: Record<string, string> = {},
+) {
   const runs = Array.from({ length: count }, (_, i) => {
     const id = `iso-w${i + 1}`;
     return new Promise<{ lines: WorkerLine[]; code: number | null; stderr: string }>((resolve) => {
@@ -178,7 +183,10 @@ export async function runWorkers(count: number, mockUrl: string, extra: string[]
           id,
           ...extra,
         ],
-        { env: { ...process.env, MOCK_AZURE_URL: mockUrl }, stdio: ["ignore", "pipe", "pipe"] },
+        {
+          env: { ...process.env, ...env, MOCK_AZURE_URL: mockUrl },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
       );
       let out = "";
       let stderr = "";

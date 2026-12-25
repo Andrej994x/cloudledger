@@ -1,0 +1,356 @@
+import { writeFileSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { LiveRepository } from "@/lib/data/live-repository";
+import { directoryRead, principalName } from "@/lib/domain/directory-read";
+import { sealCredential } from "@/lib/encryption/vault";
+import type { MockGraph } from "../graph/mock-graph";
+import {
+  addMember,
+  admin,
+  createTestUser,
+  rawDb,
+  TEST_PASSWORD,
+  type TestUser,
+} from "../integration/helpers";
+import { ALL_CONNECTIONS } from "./azure-fixtures";
+import {
+  azureOf,
+  buildMockGraph,
+  GRAPH_CONNECTIONS,
+  graphApp,
+  graphSecret,
+  marker,
+  rbacPrincipal,
+  tenantId,
+  TENANTS,
+  USERS,
+  type TenantKey,
+} from "./graph-fixtures";
+import {
+  mockControl,
+  queueJob,
+  requireIsolated,
+  runWorkers,
+  seedOrganizations,
+  type Seeded,
+} from "./harness";
+import { startMockAzure } from "./mock-azure";
+import { startMockGraph } from "./mock-graph-server";
+
+/**
+ * Microsoft Graph Core in the network-isolated fixture: three organizations, five clients, five
+ * Entra tenants and seven Graph connections (one tenant serves three clients in two
+ * organizations) beside the five Azure connections, read by three Worker processes at the same
+ * time through the production queue, credential decryption, engine and transports. Microsoft is
+ * the loopback mock: this proves isolation and failure handling, not behaviour of the real
+ * service. The seeded state is left for tests/isolated/e2e/graph.spec.ts.
+ */
+requireIsolated();
+
+interface GraphConn {
+  client: string;
+  tenant: TenantKey;
+  orgId: string;
+  clientId: string;
+  connectionId: string;
+}
+
+const db = admin();
+const sql = rawDb();
+const EVIDENCE: Record<string, unknown> = {};
+let seeded: Seeded;
+let analyst: TestUser;
+let graph: MockGraph;
+let azureMock: ReturnType<typeof startMockAzure>;
+let graphMock: ReturnType<typeof startMockGraph>;
+let azureUrl: string;
+let graphUrl: string;
+let conns: GraphConn[];
+
+const azureConn = (key: string) =>
+  seeded.orgs.flatMap((o) => o.connections).find((c) => c.fixture.key === key)!;
+const graphConn = (client: string, tenant: TenantKey) =>
+  conns.find((c) => c.client === client && c.tenant === tenant)!;
+const work = (n: number) => runWorkers(n, azureUrl, [], { MOCK_GRAPH_URL: graphUrl });
+
+async function states(c: GraphConn) {
+  const { data } = await db
+    .from("cloud_connections")
+    .select("status, status_message, capabilities")
+    .eq("id", c.connectionId)
+    .single();
+  return {
+    status: data!.status,
+    message: data!.status_message,
+    caps: data!.capabilities as Record<string, { status?: string; lastCompleteAt?: string }>,
+  };
+}
+
+async function namesOf(c: GraphConn) {
+  const rows = await sql<{ display_name: string; tenant_id: string }[]>`
+    select display_name, tenant_id from public.directory_objects
+     where connection_id = ${c.connectionId} order by 1`;
+  return rows;
+}
+
+beforeAll(async () => {
+  await sql`update public.sync_jobs set status = 'cancelled' where status in ('queued','running')`;
+  await sql`delete from private.provider_quota_waits`;
+  graph = buildMockGraph();
+  azureMock = startMockAzure();
+  graphMock = startMockGraph(graph);
+  azureUrl = `http://127.0.0.1:${await azureMock.ready}`;
+  graphUrl = await graphMock.ready;
+  seeded = await seedOrganizations();
+  analyst = await createTestUser("iso-t2-analyst");
+  await addMember(seeded.orgs[1]!.id, analyst, "security_analyst");
+  conns = [];
+  for (const g of GRAPH_CONNECTIONS) {
+    const azure = azureConn(g.client);
+    const { data, error } = await db
+      .from("cloud_connections")
+      .insert({
+        organization_id: azure.orgId,
+        client_id: azure.clientId,
+        provider: "microsoft_graph",
+        display_name: `${marker(g.tenant)} directory`,
+        auth_method: "service_principal",
+        external_tenant_id: tenantId(g.tenant),
+        application_id: graphApp(g.tenant),
+        status: "pending",
+      })
+      .select("id")
+      .single();
+    if (error) throw error;
+    const sealed = sealCredential(data.id, {
+      type: "client_secret",
+      clientSecret: graphSecret(g.tenant),
+    });
+    await sql`insert into private.cloud_credentials
+                (connection_id, organization_id, key_version, iv, auth_tag, ciphertext)
+              values (${data.id}, ${azure.orgId}, ${sealed.keyVersion}, ${sealed.iv},
+                      ${sealed.authTag}, ${sealed.ciphertext})`;
+    conns.push({ ...g, orgId: azure.orgId, clientId: azure.clientId, connectionId: data.id });
+  }
+  writeFileSync(
+    "/tmp/cloudledger-isolated-graph-state.json",
+    JSON.stringify(
+      {
+        password: TEST_PASSWORD,
+        users: {
+          t1Owner: seeded.orgs[0]!.owner,
+          t2Owner: seeded.orgs[1]!.owner,
+          t3Owner: seeded.orgs[2]!.owner,
+          t1Restricted: seeded.restricted,
+          t2Analyst: analyst,
+          t2Finance: seeded.finance,
+          t3Viewer: seeded.viewer,
+        },
+        connections: conns,
+        orgs: seeded.orgs.map((o) => ({ key: o.key, id: o.id })),
+      },
+      (k, v) => (k === "client" && typeof v === "object" ? undefined : v),
+    ),
+  );
+}, 180_000);
+
+afterAll(async () => {
+  writeFileSync("/tmp/cloudledger-isolated-graph-evidence.json", JSON.stringify(EVIDENCE, null, 2));
+  await Promise.all([azureMock?.close(), graphMock?.close()]);
+  await sql.end();
+});
+
+describe("GR-A: Azure and Microsoft Graph in one queue", () => {
+  it("three Workers read five Azure and seven Graph connections once each", async () => {
+    const ids: string[] = [];
+    for (const c of ALL_CONNECTIONS)
+      ids.push(await queueJob(azureConn(c.connection.key), "full", "initial", 2));
+    for (const c of conns) ids.push(await queueJob(c, "identity", "initial", 2));
+    const run = await work(3);
+    expect(run.stderr).toBe("");
+    expect(run.codes).toEqual([0, 0, 0]);
+    expect(run.jobs.map((j) => j.jobId).sort()).toEqual([...ids].sort());
+    expect(run.jobs.filter((j) => j.status !== "succeeded")).toEqual([]);
+    const calls = await mockControl(azureUrl).calls();
+    EVIDENCE["GR-A"] = {
+      workersUsed: new Set(run.jobs.map((j) => j.workerId)).size,
+      graphRequests: graph.calls.length,
+      graphMethods: [...new Set(graph.calls.map((c) => c.method))],
+      azureRequests: calls.length,
+    };
+    expect(calls.filter((c) => c.crossTenant)).toEqual([]);
+    // Every Graph request was a GET with a token of its own tenant and application.
+    expect(new Set(graph.calls.map((c) => `${c.method} ${c.status}`))).toEqual(
+      new Set(["GET 200"]),
+    );
+    for (const c of graph.calls) {
+      const t = TENANTS.find((x) => tenantId(x) === c.tenant)!;
+      expect(c.app).toBe(graphApp(t));
+    }
+  }, 300_000);
+
+  it("each connection holds exactly its own tenant, completely", async () => {
+    for (const c of conns) {
+      const rows = await namesOf(c);
+      expect(rows.length).toBeGreaterThan(USERS + 5);
+      expect(rows.filter((r) => !r.display_name.startsWith(marker(c.tenant)))).toEqual([]);
+      expect(new Set(rows.map((r) => r.tenant_id))).toEqual(new Set([tenantId(c.tenant)]));
+      const s = await states(c);
+      expect(s.status).toBe("active");
+      expect(Object.values(s.caps).every((x) => x.status === "available")).toBe(true);
+    }
+    const [wrong] = await sql<{ n: number }[]>`
+      select count(*)::int as n from public.directory_objects o
+        join public.cloud_connections c on c.id = o.connection_id
+       where o.organization_id <> c.organization_id or o.client_id <> c.client_id
+          or o.tenant_id <> c.external_tenant_id`;
+    expect(wrong!.n).toBe(0);
+  });
+});
+
+describe("GR-B: who sees which directory", () => {
+  const visible = async (u: TestUser) => {
+    const { data } = await u.client.from("directory_objects").select("connection_id").limit(5000);
+    return [...new Set((data ?? []).map((r) => r.connection_id))].sort();
+  };
+  const idsOf = (list: GraphConn[]) => list.map((c) => c.connectionId).sort();
+
+  it("owners their organization, a restricted engineer one client, Finance and Viewer nothing", async () => {
+    const [t1, t2, t3] = seeded.orgs;
+    const inOrg = (id: string) => idsOf(conns.filter((c) => c.orgId === id));
+    expect(await visible(t1!.owner)).toEqual(inOrg(t1!.id));
+    expect(await visible(t2!.owner)).toEqual(inOrg(t2!.id));
+    expect(await visible(t3!.owner)).toEqual(inOrg(t3!.id));
+    expect(await visible(analyst)).toEqual(inOrg(t2!.id));
+    // Client Alpha only: the copy of tenant A1 that Client Beta holds stays hidden.
+    expect(await visible(seeded.restricted)).toEqual([graphConn("t1c1", "a1").connectionId]);
+    expect(await visible(seeded.finance)).toEqual([]);
+    expect(await visible(seeded.viewer)).toEqual([]);
+  });
+
+  it("manipulated connection, client and organization ids return nothing", async () => {
+    const target = graphConn("t2c2", "a1");
+    // The same tenant is connected in the attacker's own organization; it opens nothing here.
+    for (const u of [seeded.orgs[0]!.owner, seeded.restricted, seeded.finance, seeded.viewer]) {
+      const search = await u.client.rpc("directory_search", {
+        p_connection: target.connectionId,
+        p_type: "user",
+        p_query: "",
+        p_filter: "returned",
+        p_limit: 50,
+        p_offset: 0,
+      });
+      expect(search.data).toBeNull();
+      const names = await u.client.rpc("directory_names", {
+        p_client: target.clientId,
+        p_object_ids: [rbacPrincipal(azureOf("a1").subscriptions[0]!.id)],
+      });
+      expect(names.data ?? []).toEqual([]);
+      const summary = await u.client.rpc("directory_summary", { p_org: target.orgId });
+      expect(JSON.stringify(summary.data ?? [])).not.toContain(target.connectionId);
+    }
+  });
+
+  it("Azure principals get the name of their own tenant, never of another with the same id", async () => {
+    for (const org of seeded.orgs) {
+      const repo = new LiveRepository(org.owner.client as never, org.id, org.owner.id);
+      const graphs = await repo.listGraphConnections(null);
+      const azure = await repo.listConnections(null);
+      for (const c of org.connections) {
+        const own = TENANTS.find((t) => tenantId(t) === c.fixture.tenantId)!;
+        const principal = rbacPrincipal(c.fixture.subscriptions[0]!.id);
+        const names = await repo.directoryNames(c.clientId, [principal]);
+        const found = principalName(
+          { id: principal, type: "ServicePrincipal" },
+          azure.find((a) => a.id === c.connectionId)!,
+          graphs.filter((g) => g.clientId === c.clientId),
+          names,
+          new Date(),
+          48,
+        );
+        expect(found).toMatchObject({ kind: "name", name: `${marker(own)} Deployment` });
+      }
+    }
+  });
+});
+
+describe("GR-C: one tenant's failure", () => {
+  it("a revoked secret, a throttled list and a refused list stay where they happened", async () => {
+    const before = new Map(
+      await Promise.all(conns.map(async (c) => [c.connectionId, await namesOf(c)] as const)),
+    );
+    graph.tenants.get(tenantId("a2"))!.apps[graphApp("a2")]!.signIn = "removed";
+    graph.fault(tenantId("b1"), "users", {
+      status: 429,
+      code: "TooManyRequests",
+      retryAfterSeconds: 600,
+    });
+    graph.tenants.get(tenantId("c1"))!.apps[graphApp("c1")]!.permissions = [
+      "User.ReadBasic.All",
+      "Application.Read.All",
+    ];
+    for (const c of ALL_CONNECTIONS)
+      await queueJob(azureConn(c.connection.key), "full", "manual", 0);
+    for (const c of conns) await queueJob(c, "identity", "manual", 0);
+    const run = await work(3);
+    expect(run.codes).toEqual([0, 0, 0]);
+    const status = new Map<string, string>();
+    for (const j of run.jobs) {
+      const { data } = await db
+        .from("sync_jobs")
+        .select("connection_id, kind")
+        .eq("id", j.jobId!)
+        .single();
+      status.set(`${data!.kind}:${data!.connection_id}`, j.status!);
+    }
+    EVIDENCE["GR-C"] = Object.fromEntries(
+      conns.map((c) => [`${c.client}/${c.tenant}`, status.get(`identity:${c.connectionId}`)]),
+    );
+    const of = (c: GraphConn) => status.get(`identity:${c.connectionId}`);
+    expect(of(graphConn("t1c2", "a2"))).toBe("failed");
+    expect(of(graphConn("t2c1", "b1"))).toBe("partial");
+    expect(of(graphConn("t3c1", "c1"))).toBe("partial");
+    for (const c of conns.filter((x) => x.tenant === "a1" || x.tenant === "b2"))
+      expect(of(c)).toBe("succeeded");
+    // Azure of the same clients did not notice.
+    for (const c of ALL_CONNECTIONS)
+      expect(status.get(`full:${azureConn(c.connection.key).connectionId}`)).toBe("succeeded");
+    // Nothing was lost or marked as no longer returned.
+    for (const c of conns) expect(await namesOf(c)).toEqual(before.get(c.connectionId));
+    const [missing] = await sql<{ n: number }[]>`
+      select count(*)::int as n from public.directory_objects
+       where connection_id = any(${conns.map((c) => c.connectionId)}::uuid[])
+         and not_returned_since is not null`;
+    expect(missing!.n).toBe(0);
+    const repo = new LiveRepository(
+      seeded.orgs[2]!.owner.client as never,
+      seeded.orgs[2]!.id,
+      seeded.orgs[2]!.owner.id,
+    );
+    const [refused] = await repo.listGraphConnections(null);
+    expect(directoryRead(refused!, "group", new Date(), 48)).toMatchObject({
+      denied: true,
+      hasCompleteRead: true,
+    });
+    expect((await states(graphConn("t1c2", "a2"))).status).toBe("error");
+  }, 300_000);
+
+  it("recovers with the next read; the refused list stays for the browser check", async () => {
+    graph.tenants.get(tenantId("a2"))!.apps[graphApp("a2")]!.signIn = undefined;
+    graph.fault(tenantId("b1"), "users", null);
+    // The ten minutes Microsoft asked for have passed, for the tenant and for the connection.
+    await sql`delete from private.provider_quota_waits`;
+    await sql`
+      update public.cloud_connections
+         set capabilities = jsonb_set(capabilities, '{directory_users,waitUntil}',
+                                      to_jsonb('2020-01-01T00:00:00Z'::text))
+       where id = ${graphConn("t2c1", "b1").connectionId}`;
+    await sql`update public.sync_jobs set status = 'cancelled' where status = 'queued'`;
+    for (const c of conns) await queueJob(c, "identity", "manual", 0);
+    const run = await work(2);
+    expect(run.codes).toEqual([0, 0]);
+    expect(run.jobs.filter((j) => j.status === "succeeded").length).toBe(conns.length - 1);
+    for (const c of conns.filter((x) => x.tenant !== "c1"))
+      expect((await states(c)).status).toBe("active");
+  }, 300_000);
+});
