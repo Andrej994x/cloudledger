@@ -1791,7 +1791,7 @@ describe("C1: Azure synchronization reliability", () => {
         let claimed: string | null = null;
         await sql
           .begin(async (tx) => {
-            const rows = await tx`select id from public.claim_sync_job('c1-claim-test', 3)`;
+            const rows = await tx`select id from public.claim_sync_job('c1-claim-test', 4)`;
             claimed = (rows[0]?.id as string | undefined) ?? null;
             throw new Rollback();
           })
@@ -1846,14 +1846,14 @@ describe("C1: Azure synchronization reliability", () => {
       try {
         // The first claim stays uncommitted while the second one runs.
         const first = sql.begin(async (tx) => {
-          const rows = await tx`select id from public.claim_sync_job('c1-race-1', 3)`;
+          const rows = await tx`select id from public.claim_sync_job('c1-race-1', 4)`;
           firstClaimed();
           await gate;
           return rows.map((r) => r.id as string);
         });
         await claimedFirst;
         const second = sql.begin(async (tx) =>
-          (await tx`select id from public.claim_sync_job('c1-race-2', 3)`).map(
+          (await tx`select id from public.claim_sync_job('c1-race-2', 4)`).map(
             (r) => r.id as string,
           ),
         );

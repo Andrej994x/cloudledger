@@ -58,6 +58,30 @@ export function safeAzureCode(code: unknown): string | null {
   return typeof code === "string" && AZURE_CODES.has(code) ? code : "Other";
 }
 
+/** Microsoft Graph error codes CloudLedger may report; anything else becomes "Other". */
+const GRAPH_CODES = new Set([
+  "Authentication_ExpiredToken",
+  "Authentication_MissingOrMalformed",
+  "Authorization_IdentityNotFound",
+  "Authorization_RequestDenied",
+  "BadRequest",
+  "InvalidAuthenticationToken",
+  "NetworkError",
+  "Request_BadRequest",
+  "Request_ResourceNotFound",
+  "Request_UnsupportedQuery",
+  "ResourceNotFound",
+  "ServiceNotAvailable",
+  "Timeout",
+  "TooManyRequests",
+  "UnknownError",
+]);
+
+export function safeGraphCode(code: unknown): string | null {
+  if (code == null || code === "") return null;
+  return typeof code === "string" && GRAPH_CODES.has(code) ? code : "Other";
+}
+
 /** SQLSTATE (5 alphanumerics) or PostgREST code (PGRST + 3 digits); anything else is unknown. */
 export function safeDbCode(error: unknown): string {
   const code =
@@ -80,6 +104,9 @@ const ERROR_NAMES = new Set([
   "URIError",
   "AzureApiError",
   "AzureAuthError",
+  "GraphApiError",
+  "GraphAuthError",
+  "GraphReadOnlyViolationError",
   "ReadOnlyViolationError",
   "CredentialDecryptionError",
   "LeaseLostError",

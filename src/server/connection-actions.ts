@@ -2,13 +2,11 @@
 
 import { randomUUID } from "node:crypto";
 import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
 import type { ConnectionCheck } from "@/lib/cloud/providers/azure/probes";
 import { sealCredential } from "@/lib/encryption/vault";
 import { appUrl } from "@/lib/env/public";
 import { serverEnv } from "@/lib/env/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { createClient, getAuthenticatedUser } from "@/lib/supabase/server";
 import {
   consentStartSchema,
   replaceSecretSchema,
@@ -19,6 +17,15 @@ import {
 } from "@/lib/validation/connections";
 import { checkAzureAccess } from "@/server/azure-access";
 import { recordConnectionCheck } from "@/server/connection-check";
+import {
+  authed,
+  manageable,
+  queueInitialSync,
+  RATE_LIMITED_RESULT,
+  rateLimited,
+  SAME_APPLICATION_CODE,
+  SAME_APPLICATION_ERROR,
+} from "@/server/connection-guards";
 import { getLiveSession } from "@/server/live-session";
 import { hasRecentMfa, isStepUpError, STEP_UP_RESULT } from "@/server/mfa";
 import { CONSENT_COOKIE, consentCookieOptions, type ConsentState } from "@/server/azure-consent";
@@ -54,36 +61,10 @@ const SESSION_ENDED_RESULT = {
   error: "Your session has ended. Sign in again; nothing was sent to Azure.",
 };
 
-async function authed(next: string) {
-  const supabase = await createClient();
-  const user = await getAuthenticatedUser(supabase);
-  if (!user) redirect(`/login?next=${encodeURIComponent(next)}`);
-  return { supabase, user };
-}
-
-type UserDb = Awaited<ReturnType<typeof createClient>>;
-
-async function rateLimited(supabase: UserDb) {
-  const { data } = await supabase.rpc("check_rate_limit", {
-    p_action: "connections.validate",
-    p_limit: 15,
-    p_window_seconds: 3600,
-  });
-  return data !== true;
-}
-
 function insertError(code: string | undefined): string {
   if (code === "23505") return "This tenant and application are already connected for this client.";
   if (code === "22023") return "Demo workspaces cannot hold real cloud connections.";
   return "You do not have permission to connect cloud accounts for this client.";
-}
-
-async function queueInitialSync(supabase: UserDb, connectionId: string) {
-  const { error } = await supabase.rpc("request_sync", {
-    p_connection_id: connectionId,
-    p_kind: "full",
-  });
-  return !error;
 }
 
 /** Wizard path 1: an existing service principal (tenant ID, application ID, client secret). */
@@ -96,13 +77,12 @@ export async function connectServicePrincipal(
     return { ok: false, error: issue?.message ?? "Check the form", field: String(issue?.path[0]) };
   }
   const v = parsed.data;
-  const { supabase, user } = await authed("/app/connections/new");
+  const { supabase, user } = await authed("/app/connections/new?type=azure");
   // Step-up first: nothing is sent to Azure without a recent authenticator code.
   if (!(await hasRecentMfa(supabase))) return STEP_UP_RESULT;
   // And only for a session the database still considers live (A08-NV-3, IR-05).
   if (!(await getLiveSession(supabase))) return SESSION_ENDED_RESULT;
-  if (await rateLimited(supabase))
-    return { ok: false, error: "Too many connection attempts. Try again in an hour." };
+  if (await rateLimited(supabase)) return RATE_LIMITED_RESULT;
 
   // Cheap pre-check before contacting Azure; the binding check is repeated by the database
   // in the same transaction that stores the connection and its credential.
@@ -152,6 +132,8 @@ export async function connectServicePrincipal(
     if (isStepUpError(error)) return STEP_UP_RESULT;
     if (error.code === "42501")
       return { ok: false, error: "Choose a client you can manage.", field: "clientId" };
+    if (error.code === SAME_APPLICATION_CODE)
+      return { ok: false, error: SAME_APPLICATION_ERROR, field: "applicationId" };
     if (error.code === "23505" || error.code === "22023")
       return { ok: false, error: insertError(error.code) };
     return { ok: false, error: "The connection could not be saved. Nothing was saved." };
@@ -167,17 +149,6 @@ export async function connectServicePrincipal(
   };
 }
 
-async function manageable(supabase: UserDb, connectionId: string) {
-  const { data } = await supabase.rpc("can_manage_connection", { p_connection_id: connectionId });
-  if (data !== true) return null;
-  const { data: conn } = await supabase
-    .from("cloud_connections")
-    .select("id, organization_id, client_id, auth_method, external_tenant_id, application_id")
-    .eq("id", connectionId)
-    .maybeSingle();
-  return conn;
-}
-
 /** Replaces the client secret of a service-principal connection (after validating it). */
 export async function replaceConnectionSecret(input: ReplaceSecretInput): Promise<ConnectResult> {
   const parsed = replaceSecretSchema.safeParse(input);
@@ -187,11 +158,11 @@ export async function replaceConnectionSecret(input: ReplaceSecretInput): Promis
   const { supabase } = await authed("/app/connections");
   if (!(await hasRecentMfa(supabase))) return STEP_UP_RESULT;
   if (!(await getLiveSession(supabase))) return SESSION_ENDED_RESULT;
-  if (await rateLimited(supabase))
-    return { ok: false, error: "Too many connection attempts. Try again in an hour." };
+  if (await rateLimited(supabase)) return RATE_LIMITED_RESULT;
   const conn = await manageable(supabase, v.connectionId);
   if (
     !conn ||
+    conn.provider !== "azure" ||
     conn.auth_method !== "service_principal" ||
     !conn.external_tenant_id ||
     !conn.application_id
@@ -291,7 +262,7 @@ export async function startAzureConsent(
   const env = serverEnv();
   if (!env.AZURE_MULTITENANT_CLIENT_ID || !env.AZURE_MULTITENANT_CLIENT_SECRET)
     return { ok: false, error: "Multi-tenant consent is not configured on this server." };
-  const { supabase, user } = await authed("/app/connections/new");
+  const { supabase, user } = await authed("/app/connections/new?type=azure");
   // One transaction that re-checks `connections.manage` on the client for the caller.
   const { data: connectionId, error } = await supabase.rpc("start_consent_connection", {
     p_client: parsed.data.clientId,

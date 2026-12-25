@@ -111,6 +111,7 @@ beforeEach(() => {
         id: CONN,
         organization_id: "o",
         client_id: "c",
+        provider: "azure",
         auth_method: "service_principal",
         external_tenant_id: "t",
         application_id: "a",

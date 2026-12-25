@@ -1,13 +1,16 @@
 /**
- * One controlled Full Sync (development only; PL-02, docs/progress/C2_C6_REAL_AZURE_PLAN.md):
+ * One controlled synchronization of one connection, Azure (Full Sync) or Microsoft Graph
+ * (development only; PL-02, docs/progress/C2_C6_REAL_AZURE_PLAN.md and
+ * docs/progress/MICROSOFT_GRAPH_CORE_PLAN.md):
  *
  *   pnpm sync:controlled --connection <id> --job <authorized job id> --preflight
  *                         # check the scope and the job, fingerprint the queue, change nothing
  *   pnpm sync:controlled --connection <id> --job <authorized job id>
  *                         # claim and run exactly that job, then verify the queue is unchanged
  *
- * Runs only the given queued, untouched manual Full Sync of the given connection, which must be
- * the only connection of its client and organization and the job first in its queue. No
+ * Runs only the given queued, untouched manual synchronization of the given connection, which
+ * must be the only connection of its provider in its client and organization and the job first in
+ * its queue. No
  * polling, maintenance, scheduled syncs, retention, email delivery or follow-up scheduling: a
  * follow-up the job asks for stays recorded on the job and is not queued. Every other queued or
  * running job is fingerprinted before and after.

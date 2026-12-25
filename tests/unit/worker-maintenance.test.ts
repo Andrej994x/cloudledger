@@ -45,6 +45,7 @@ describe("runMaintenance", () => {
       "recover_stale_sync_jobs",
       "enqueue_scheduled_syncs",
       "schedule_pending_sync_follow_ups",
+      "notify_expiring_credentials",
       "apply_retention",
       "avatar_orphans",
     ]);

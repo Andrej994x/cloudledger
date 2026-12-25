@@ -67,6 +67,7 @@ describe("scoped maintenance", () => {
       "recover_stale_sync_jobs",
       "enqueue_scheduled_syncs",
       "schedule_pending_sync_follow_ups",
+      "notify_expiring_credentials",
       "apply_retention",
       "avatar_orphans",
     ]);
@@ -80,14 +81,14 @@ describe("claiming in scoped mode", () => {
     const { db, calls } = rpcDb(() => ({ data: [], error: null }));
     expect(await processNextJob({ ...base, db, scopeConnectionId: SCOPE })).toBeNull();
     expect(calls).toEqual([
-      ["claim_sync_job_scoped", { p_worker: "w", p_connection_id: SCOPE, p_contract: 3 }],
+      ["claim_sync_job_scoped", { p_worker: "w", p_connection_id: SCOPE, p_contract: 4 }],
     ]);
   });
 
   it("claims from the whole queue without a scope, as before", async () => {
     const { db, calls } = rpcDb(() => ({ data: [], error: null }));
     expect(await processNextJob({ ...base, db })).toBeNull();
-    expect(calls).toEqual([["claim_sync_job", { p_worker: "w", p_contract: 3 }]]);
+    expect(calls).toEqual([["claim_sync_job", { p_worker: "w", p_contract: 4 }]]);
   });
 
   it("never runs a job of another connection", async () => {
@@ -143,6 +144,7 @@ describe("resolving the scope", () => {
       connectionStatus: "pending",
       organizationId: OTHER,
       organizationName: "C1 Acceptance Testing",
+      provider: "azure",
     });
   });
 
@@ -158,7 +160,7 @@ describe("resolving the scope", () => {
         tableDb({ ...org, cloud_connections: { ...conn, provider: "aws" } }),
         SCOPE,
       ),
-    ).rejects.toThrow(/not an Azure connection/);
+    ).rejects.toThrow(/neither an Azure nor a Microsoft Graph connection/);
     await expect(resolveWorkerScope(tableDb({ cloud_connections: conn }), SCOPE)).rejects.toThrow(
       /organization could not be read/,
     );
@@ -173,7 +175,7 @@ describe("resolving the scope", () => {
       { p_connection_id: SCOPE },
     );
     for (const reason of [
-      "the scoped connection must be the only connection in its client and organization",
+      "the scoped connection must be the only connection of its provider in its client and organization",
       "the organization's data cannot be attributed to the scoped connection alone",
     ])
       await expect(
