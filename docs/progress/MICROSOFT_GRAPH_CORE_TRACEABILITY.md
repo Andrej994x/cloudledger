@@ -510,4 +510,11 @@ stated above. The test now looks for the new links by their exact names.
 
 **Added:** INT-S "the order of the live test" follows plan 7.4 with synthetic answers: an Azure connection that was read and has a
 waiting cost retry; Graph refused without consent, with nothing stored; Graph added without a secret; exactly one controlled job.
-The Azure connection, its stored secret, jobs, subscriptions and resources are compared as whole rows before and after.
+The Azure connection, its stored secret, jobs, subscriptions and resources are compared before and after, every column except the
+mark of the shared application and the time of that change. Other Azure tables are not compared there.
+
+### Fourth round: the corrections of the third (`878101f..093ca71`)
+
+The corrections hold. Two points, both corrected: with an expired or rejected stored secret the text gave two places for the new
+secret ("here" and the Azure connection; low; ACT "a new secret is advised only when it is the reason" now covers it), and plan 7.4
+and this section claimed a little more than the check and the tests show. The wording is narrower now.

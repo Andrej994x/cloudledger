@@ -312,8 +312,14 @@ describe("one new application for both", () => {
 
 describe("adding a service to a connected application", () => {
   it.each([
-    ["secret_expired", /Replace the secret of the Azure connection first/],
-    ["secret_rejected", /Replace the secret of the Azure connection first/],
+    [
+      "secret_expired",
+      /^The stored client secret has expired .*Replace the secret of the Azure connection first, then add/,
+    ],
+    [
+      "secret_rejected",
+      /^Microsoft Entra ID rejected the stored client secret\. Replace the secret of the Azure/,
+    ],
     ["credential_rejected", /The Azure connection is unchanged\. Possible cause: the secret/],
     ["application_disabled", /disabled .*The Azure connection is unchanged\.$/],
     ["application_not_found", /does not exist .*The Azure connection is unchanged\.$/],
@@ -329,6 +335,8 @@ describe("adding a service to a connected application", () => {
     const res = await add();
     expect(res).toMatchObject({ ok: false, health: { graph: { state: "sign_in_failed" } } });
     expect((res as { error: string }).error).toMatch(text);
+    // Nothing is entered in this form: no text may send the person "here" with a secret.
+    expect(JSON.stringify(res)).not.toMatch(/replace it here|Enter the secret/);
     expect(stored()).toEqual([]);
   });
 

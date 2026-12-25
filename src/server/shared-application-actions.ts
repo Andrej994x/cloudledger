@@ -464,31 +464,33 @@ export async function connectWithStoredApplication(
     clientId: source.application_id,
     clientSecret: stored.clientSecret,
   };
-  /** The next step for a sign-in Microsoft refused: a new secret only when the secret is the reason. */
-  const nextStep = (message: string) => {
+  /**
+   * A new secret is advised only when Microsoft named the secret as the reason. These sentences
+   * replace the shared ones, whose "here" means the connection that holds the secret.
+   */
+  const refused = (message: string, failure?: Parameters<typeof failedCheckHealth>[1]): Failure => {
     const reason = signInReason(message);
-    if (reason === "secret_expired" || reason === "secret_rejected")
-      return `Replace the secret of the ${NAME[from]} connection first, then add ${NAME[target]}.`;
-    const kept = `${NAME[target]} was not connected. ${unchanged}`;
-    return reason === "credential_rejected"
-      ? `${kept} Possible cause: the secret expired or was deleted. Check it in Microsoft Entra before you replace it.`
-      : kept;
+    const replace = `Replace the secret of the ${NAME[from]} connection first, then add ${NAME[target]}.`;
+    const secret =
+      reason === "secret_expired"
+        ? `The stored client secret has expired (AADSTS7000222). Create a new one in Microsoft Entra. ${replace}`
+        : reason === "secret_rejected"
+          ? `Microsoft Entra ID rejected the stored client secret. ${replace}`
+          : null;
+    const cause =
+      reason === "credential_rejected"
+        ? " Possible cause: the secret expired or was deleted. Check it in Microsoft Entra before you replace it."
+        : "";
+    const health = failure && {
+      ...failedCheckHealth(target === "azure" ? "azure" : "graph", failure),
+      ...(secret ? { detail: secret } : {}),
+    };
+    return {
+      ok: false,
+      ...(health ? { health: target === "azure" ? { azure: health } : { graph: health } } : {}),
+      error: secret ?? `${message} ${NAME[target]} was not connected. ${unchanged}${cause}`,
+    };
   };
-  const refused = (
-    message: string,
-    failure?: Parameters<typeof failedCheckHealth>[1],
-  ): Failure => ({
-    ok: false,
-    ...(failure
-      ? {
-          health:
-            target === "azure"
-              ? { azure: failedCheckHealth("azure", failure) }
-              : { graph: failedCheckHealth("graph", failure) },
-        }
-      : {}),
-    error: `${message} ${nextStep(message)}`,
-  });
   const store = () =>
     share(supabase, {
       sourceId: source.id,

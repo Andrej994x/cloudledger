@@ -676,9 +676,9 @@ after. No worker runs. Any difference stops the procedure.
 3. Fingerprint of the Azure connection (status, dates, stored secret, subscriptions, data, jobs) and of every other job.
 4. In CloudLedger: the Azure connection → "Add Microsoft Graph with this application". Two-step verification, a name and the
    confirmation that the whole tenant is read; **no secret is entered**. **This check already sends requests to Microsoft**: one
-   sign-in, the application's own permissions and one row of each of the four lists, which is discarded. If Microsoft refuses all
-   four lists, or the application may change something, nothing is stored. If it refuses only some, the connection is stored and
-   those sources say so.
+   sign-in, the application's own permissions (all of them) and one row of each of the four lists, which is discarded; a temporary
+   problem can cause repeated requests. If Microsoft refuses all four lists, or the application may change something, nothing is
+   stored. If it refuses only some, the connection is stored and the answer names them.
 5. The Azure connection and all other jobs must be unchanged. Preflight, then one controlled identity job.
 6. Comparison with the Entra admin center: number of users, groups, app registrations and enterprise applications; five samples
    of each; every credential date; names in Azure RBAC against the Azure portal.
@@ -686,13 +686,14 @@ after. No worker runs. Any difference stops the procedure.
 8. Later, each approved separately: consent removed (Graph shows "Missing permission or consent", earlier data stays, Azure
    works); Graph disconnected and connected again without a secret; the secret replaced for both, last.
 
-`User.ReadBasic.All` (4.3, GR-02) and the group properties are decided in this test. The order of steps 4, 5 and 7 is rehearsed
-with synthetic answers in `shared-application.test.ts` ("the order of the live test"). That does not replace the live test.
+`User.ReadBasic.All` (4.3, GR-02) and the group properties are decided in this test. The order of steps 4 and 5 is rehearsed
+with synthetic answers in `shared-application.test.ts` ("the order of the live test"). The logs of step 7 are checked in the live
+test itself. The rehearsal does not replace the live test.
 
 **Tenant B, separately**
 
 1. Its own App Registration, permissions and consent, in **another organization of CloudLedger**: the controlled command accepts
-   only an organization with one Graph connection, whose data can come from nowhere else.
+   only an organization with one Graph connection, whose data can come from nowhere else, also not from one deleted earlier.
 2. Steps 1 to 7 as above, with the fingerprint of tenant A before and after: nothing of A may change.
 3. Isolation with real sessions: a member of A sees nothing of B and the reverse, on the pages, in search, in reports, in exports
    and when the address of an object is opened directly; names in Azure RBAC never come from the other tenant.

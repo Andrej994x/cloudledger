@@ -279,7 +279,10 @@ describe("Microsoft Graph for an existing Azure connection", () => {
       priority: 5,
     });
     expect(waiting.error).toBeNull();
-    /** Everything Azure has, byte for byte; `shared_application` is the one intended change. */
+    /**
+     * The connection, its stored secret, jobs, subscriptions and resources, every column. Left out:
+     * `shared_application`, the one intended change, and the time of the change itself.
+     */
     const azureState = async () =>
       JSON.stringify(
         await sql`
