@@ -57,7 +57,7 @@ test.describe("on a touch phone", () => {
       const open = page.getByRole("button", { name: "Open navigation" });
       await open.tap();
       const links = page.getByRole("dialog").getByRole("navigation").getByRole("link");
-      await expect(links).toHaveCount(18);
+      await expect(links).toHaveCount(19);
       const names = await links.allInnerTexts();
       await page.keyboard.press("Escape");
       for (const label of names) {

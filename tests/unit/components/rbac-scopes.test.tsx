@@ -37,6 +37,7 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/lib/data/hooks", () => ({
   useConnections: () => ({ data: [] }),
+  useGraphConnections: () => ({ data: [], isError: false }),
   useSubscriptions: () => ({ data: [] }),
   useRepoQuery: (key: unknown[]) => ({
     data:
@@ -44,7 +45,9 @@ vi.mock("@/lib/data/hooks", () => ({
         ? new Map([[VM, resource({ id: "r1", name: "vm1", externalId: VM })]])
         : key[1] === "managed-identities"
           ? new Map([["principal-rg", { id: "id1", name: "id-deploy" }]])
-          : rows,
+          : key[0] === "directory"
+            ? undefined
+            : rows,
     error: null,
     isLoading: false,
     refetch: vi.fn(),
@@ -108,7 +111,11 @@ describe("role assignment scopes (D-4)", () => {
     cleanup();
     const other = row("sub");
     expect(other.queryByText("managed identity")).toBeNull();
-    expect(screen.getByText(/CloudLedger has no permission to read/)).toBeInTheDocument();
+    // No Microsoft Graph connection: the id stays, and the page says where names come from.
+    expect(other.getByText("principal-sub")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Names come from the client's optional Microsoft Graph connection/),
+    ).toBeInTheDocument();
     expect(screen.getByText(/This is not effective access/)).toBeInTheDocument();
   });
   it("while the inventory lookup is loading or failed, nothing is called missing", () => {

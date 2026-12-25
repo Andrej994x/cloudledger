@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ReportBody } from "@/features/reports/report-view";
 import type { ReportCsv } from "@/features/reports/report-parts";
@@ -8,8 +8,8 @@ import { DemoRepository, memoryOverlayStore } from "@/lib/data/demo-repository";
 import type { EstateRepository, Workspace } from "@/lib/data/repository";
 import { WorkspaceProvider } from "@/lib/data/workspace-context";
 import { generateDemoDataset } from "@/lib/demo";
-import type { Connection, ReportType } from "@/lib/domain/types";
-import { PERMISSIONS } from "@/lib/permissions";
+import type { Connection, GraphConnection, ReportType } from "@/lib/domain/types";
+import { PERMISSIONS, ROLE_PERMISSIONS, type Role } from "@/lib/permissions";
 
 /**
  * O-3: a report section never disappears and an unread source never becomes a zero. The reports
@@ -55,7 +55,11 @@ const never = () => new Promise(() => {});
 const unread = async () =>
   (await repo.listConnections(null)).map((c): Connection => ({ ...c, capabilities: {} }));
 
-function show(type: ReportType, overrides: Overrides = {}) {
+function show(
+  type: ReportType,
+  overrides: Overrides = {},
+  { role = "owner", ...over }: { role?: Role } & Partial<ReportParams> = {},
+) {
   let csv: ReportCsv | null = null;
   let ready = false;
   const params: ReportParams = {
@@ -66,12 +70,16 @@ function show(type: ReportType, overrides: Overrides = {}) {
     environment: null,
     from: "2026-11-01",
     to: "2026-11-30",
+    ...over,
   };
   render(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
-      <WorkspaceProvider workspace={workspace} repository={withReads(overrides)}>
+      <WorkspaceProvider
+        workspace={{ ...workspace, role, permissions: ROLE_PERMISSIONS[role] }}
+        repository={withReads(overrides)}
+      >
         <ReportBody
           params={params}
           toolbar={(c, r) => {
@@ -217,5 +225,125 @@ describe("a source nobody read is not a zero (O-3)", () => {
     expect(tile(s, "High severity (Microsoft)")).toHaveTextContent(/\)0$/);
     expect(screen.getByText("No current findings open in your workflow.")).toBeInTheDocument();
     expect(report.csv()!.rows).toHaveLength(0);
+  });
+});
+
+/** Plan 6.4: no list of people, states instead of zeros, and nothing without `identity.view`. */
+describe("Microsoft identity report", () => {
+  const LINE = "Application credentials (Microsoft Entra ID)";
+  const people = async () => {
+    const [g] = await repo.listGraphConnections(null);
+    const users = await repo.searchDirectory({
+      connectionId: g!.id,
+      type: "user",
+      search: "",
+      filter: "returned",
+      page: 1,
+      pageSize: 100,
+    });
+    return users!.rows.flatMap((u) => [u.displayName!, u.userPrincipalName!]);
+  };
+  const graphUnread = async () =>
+    (await repo.listGraphConnections(null)).map((c): GraphConnection => ({
+      ...c,
+      capabilities: {},
+    }));
+
+  it("lists each tenant's counts and applications, and no person", async () => {
+    const report = show("identity");
+    const lists = await section("Lists per tenant");
+    expect(lists.getAllByText("Users").length).toBeGreaterThan(1);
+    expect(lists.getByText(/Microsoft Graph is not connected for /)).toBeInTheDocument();
+    // The refused list has a word and a reason, never a zero.
+    const refused = lists.getByText(/Group\.ReadBasic\.All/).closest("tr")!;
+    expect(refused).toHaveTextContent("Unavailable");
+    expect(refused).not.toHaveTextContent(/\b0\b/);
+    const credentials = await section("Application credentials");
+    expect(credentials.getAllByText(/Client secret:|Certificate:/).length).toBeGreaterThan(0);
+    const csv = report.csv()!;
+    const text = csv.rows
+      .map((r) => csv.columns.map((c) => String(c.value(r) ?? "")).join("|"))
+      .join("\n");
+    const page = document.body.textContent!;
+    const names = await people();
+    expect(names.length).toBeGreaterThan(5);
+    for (const n of names) {
+      expect(text).not.toContain(n);
+      expect(page).not.toContain(n);
+    }
+    expect(page).not.toContain("NaN");
+  });
+
+  it("a list nobody read is not a zero, on the page and in the file", async () => {
+    const report = show("identity", {
+      listGraphConnections: graphUnread,
+      listCredentialAlerts: () => Promise.resolve([]),
+    });
+    const lists = await section("Lists per tenant");
+    expect(lists.getAllByText("Not read yet").length).toBeGreaterThan(3);
+    const credentials = await section("Application credentials");
+    expect(credentials.getByText(/Not included, because there is no complete read/)).toBeVisible();
+    expect(credentials.queryByText("None in the last complete read.")).toBeNull();
+    const csv = report.csv()!;
+    const count = csv.columns.find((c) => c.header === "Count")!;
+    expect(new Set(csv.rows.map((r) => count.value(r)))).toEqual(new Set(["Not read yet"]));
+  });
+
+  it("a failed read is named and there is no file", async () => {
+    const report = show("identity", { directoryCounts: fails });
+    expect((await screen.findAllByText("This section could not be loaded")).length).toBe(1);
+    expect(report.csv()).toBeNull();
+  });
+
+  it("without Microsoft Graph it says what is needed", async () => {
+    show("identity", { listGraphConnections: () => Promise.resolve([]) });
+    expect(
+      await screen.findByText(/needs the optional Microsoft Graph connection/),
+    ).toBeInTheDocument();
+  });
+
+  it("is not divided by subscription, project or environment", async () => {
+    show("identity", {}, { subscription: "s1" });
+    expect(
+      await screen.findByText(/a directory belongs to a tenant|belongs to a tenant/),
+    ).toBeVisible();
+  });
+
+  it.each(["finance", "viewer"] as const)(
+    "%s: nothing is asked and nothing is shown",
+    async (role) => {
+      const asked = vi.fn(() => Promise.resolve([]));
+      const o = { directoryCounts: asked, listCredentialAlerts: asked };
+      show("identity", o, { role });
+      expect(
+        await screen.findByText("Your role does not include this report."),
+      ).toBeInTheDocument();
+      show("executive", o, { role });
+      await screen.findAllByRole("heading", { name: "Budgets" });
+      expect(screen.queryByRole("heading", { name: LINE })).toBeNull();
+      expect(asked).not.toHaveBeenCalled();
+    },
+  );
+
+  it("Executive summary: one line with the numbers Microsoft's dates give", async () => {
+    show("executive");
+    const s = await section(LINE);
+    expect(s.getByText(/by the dates Microsoft returned/)).toBeInTheDocument();
+  });
+
+  it("Executive summary: unread is unknown, a failed read is named, no connection is no line", async () => {
+    show("executive", {
+      listGraphConnections: graphUnread,
+      listCredentialAlerts: () => Promise.resolve([]),
+    });
+    expect((await section(LINE)).getByText(/^Unknown/)).toBeInTheDocument();
+    cleanup();
+    show("executive", { listCredentialAlerts: fails });
+    expect((await section(LINE)).getByText("This section could not be loaded")).toBeInTheDocument();
+    expect(await screen.findByText(/^Not in this report, because/)).toHaveTextContent(LINE);
+    cleanup();
+    show("executive", { listGraphConnections: () => Promise.resolve([]) });
+    await section("Budgets");
+    expect(screen.queryByRole("heading", { name: LINE })).toBeNull();
   });
 });

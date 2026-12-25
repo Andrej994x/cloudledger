@@ -59,6 +59,7 @@ import { addDays, todayISO } from "@/lib/domain/dates";
 import { formatCurrency, formatDate, relativeTime } from "@/lib/domain/format";
 import type { Client, Project, Subscription } from "@/lib/domain/types";
 import type { Permission } from "@/lib/permissions";
+import { ClientIdentityCard } from "@/features/identity/client-identity-card";
 import { ProjectDialog } from "@/features/projects/project-dialog";
 import { ConnectionsPending } from "@/features/shared/connections-lookup";
 import {
@@ -220,6 +221,7 @@ function ClientDetail({ client: c }: { client: Client }) {
           <SpendCard clientId={c.id} />
           <ContactCard client={c} />
           <MicrosoftSummaryCard clientId={c.id} />
+          <ClientIdentityCard clientId={c.id} />
         </TabsContent>
         <TabsContent value="cloud" className="mt-4">
           <CloudCard clientId={c.id} />

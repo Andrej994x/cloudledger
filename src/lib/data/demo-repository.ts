@@ -19,6 +19,13 @@ import type {
 } from "@/lib/domain/types";
 import type { DemoDataset } from "@/lib/demo";
 import {
+  demoCredentialAlerts,
+  demoDirectoryCounts,
+  demoDirectoryNames,
+  demoDirectorySearch,
+} from "@/lib/demo/directory";
+import type { DirectoryQuery } from "@/lib/domain/directory";
+import {
   DemoActionUnavailableError,
   UNASSIGNED,
   sanitizeSearch,
@@ -265,6 +272,38 @@ export class DemoRepository implements EstateRepository {
   }
   async listConnections(clientId?: string | null) {
     return this.data.connections.filter((c) => !clientId || c.clientId === clientId);
+  }
+  private inClient<T extends { clientId: string }>(rows: readonly T[], clientId?: string | null) {
+    return rows.filter((r) => !clientId || r.clientId === clientId);
+  }
+  async listGraphConnections(clientId?: string | null) {
+    return this.inClient(this.data.graphConnections, clientId);
+  }
+  async directoryCounts(clientId?: string | null) {
+    return demoDirectoryCounts(
+      this.inClient(this.data.graphConnections, clientId),
+      this.data.directoryObjects,
+    );
+  }
+  async listCredentialAlerts(clientId?: string | null) {
+    return demoCredentialAlerts(
+      this.inClient(this.data.directoryObjects, clientId),
+      Date.now(),
+      this.data.organization.settings.credential_alert_days,
+    );
+  }
+  async searchDirectory(q: DirectoryQuery) {
+    if (!this.data.graphConnections.some((c) => c.id === q.connectionId)) return null;
+    const rows = demoDirectorySearch(
+      this.data.directoryObjects,
+      q,
+      Date.now(),
+      this.data.organization.settings.credential_alert_days,
+    );
+    return paginate(rows, q.page, q.pageSize);
+  }
+  async directoryNames(clientId: string, objectIds: readonly string[]) {
+    return demoDirectoryNames(this.data.directoryObjects, clientId, objectIds);
   }
   async listSubscriptions(clientId?: string | null) {
     return this.data.subscriptions.filter((s) => !clientId || s.clientId === clientId);
@@ -779,7 +818,9 @@ export class DemoRepository implements EstateRepository {
   /** The same rules as connection_sync_states, over the in-memory jobs. */
   async getSyncStates(clientId?: string | null): Promise<SyncStateOverview> {
     return syncStatesOf(
-      this.data.connections.filter((c) => !clientId || c.clientId === clientId).map((c) => c.id),
+      this.inClient([...this.data.connections, ...this.data.graphConnections], clientId).map(
+        (c) => c.id,
+      ),
       this.data.syncJobs,
     );
   }

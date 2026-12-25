@@ -1,5 +1,7 @@
 import type { BudgetStatus } from "./budgets";
 import { readableSummary } from "./connection-state";
+import { daysUntil, DEFAULT_CREDENTIAL_ALERT_DAYS, type CredentialAlert } from "./directory";
+import { directoryRead, disconnectedText } from "./directory-read";
 import { formatDate } from "./format";
 import {
   CAPABILITY_SHORT,
@@ -7,17 +9,21 @@ import {
   formatAge,
   listCapabilities,
   listCapabilitiesShort,
+  staleDirectoryLists,
+  type CapabilityFreshness,
 } from "./freshness";
 import { alertMicrosoftState, teamStatusLabel, type MicrosoftState } from "./record-state";
 import type {
   Budget,
   Connection,
   Finding,
+  GraphConnection,
   HealthEvent,
   MonitorAlert,
   Recommendation,
   Resource,
   Severity,
+  SourceCapability,
   ConnectionSyncState,
 } from "./types";
 
@@ -25,7 +31,8 @@ import type {
  * The Action Center lists what needs the customer's attention across clients (OD-C03-10): current
  * Microsoft records (Defender for Cloud, Azure Advisor) still open in the customer's workflow,
  * Resource Health issues, budget thresholds crossed, failed or stale synchronization and expiring
- * credentials. Items are facts with their source; CloudLedger adds no score, ranking or advice.
+ * credentials (CloudLedger's own, and those of applications in Microsoft Entra ID by the dates
+ * Microsoft returned). Items are facts with their source; CloudLedger adds no score, ranking or advice.
  * The list is ordered by date, newest first.
  */
 export type ActionKind =
@@ -94,6 +101,12 @@ export interface ActionInputs {
   recommendations: readonly Recommendation[];
   budgets: readonly { budget: Budget; status: BudgetStatus }[];
   connections: readonly Connection[];
+  /** Optional Microsoft Graph connections; independent of the Azure ones. */
+  graphConnections?: readonly GraphConnection[];
+  /** One entry per application with a credential near or past its end date (GR-06). */
+  credentialAlerts?: readonly CredentialAlert[];
+  /** Days before an end date from which it is listed (organization setting). */
+  credentialAlertDays?: number;
   /** Per-connection synchronization state (exact per connection, CX-C1-R2-03). */
   syncStates: readonly ConnectionSyncState[];
   healthEvents: readonly HealthEvent[];
@@ -209,14 +222,15 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
   }
 
   const lastFinished = new Map(input.syncStates.map((s) => [s.connectionId, s.lastFinished]));
-  for (const c of input.connections) {
-    // C1-13: stale data, from each capability's last complete result and the current time,
-    // whether or not any synchronization runs. A disabled connection is the user's choice.
-    const fresh =
-      c.status === "disabled" ? null : connectionFreshness(c, input.now, input.staleAfterHours);
-    if (fresh?.state === "stale") {
-      const oldest = fresh.stale[0]!;
-      const stale = fresh.stale.map((f) => f.capability);
+  const alertDays = input.credentialAlertDays ?? DEFAULT_CREDENTIAL_ALERT_DAYS;
+  /** The state of one connection itself: the same rules for Azure and for Microsoft Graph. */
+  const connectionItems = (
+    c: Connection | GraphConnection,
+    staleReads: readonly CapabilityFreshness<SourceCapability>[],
+  ) => {
+    if (staleReads.length) {
+      const oldest = staleReads[0]!;
+      const stale = staleReads.map((f) => f.capability);
       const becameStale = new Date(
         Date.parse(oldest.lastCompleteAt!) + input.staleAfterHours * 3_600_000,
       ).toISOString();
@@ -231,7 +245,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
             : `${stale.length} data sources (${listCapabilitiesShort(stale)}) were last read completely longer ago`
         } than the ${input.staleAfterHours}-hour threshold (oldest: ${formatAge(oldest.ageHours!)}). Stored data is still shown as of its last complete read.`,
         ...NO_STATE,
-        detail: fresh.stale
+        detail: staleReads
           .map(
             (f) =>
               `${CAPABILITY_SHORT[f.capability]}: last complete read ${formatDate(f.lastCompleteAt, { time: true })} UTC`,
@@ -263,7 +277,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
     }
     if (c.credentialExpiresAt) {
       const days = (new Date(c.credentialExpiresAt).getTime() - now) / 86_400_000;
-      if (days < 30) {
+      if (days < alertDays) {
         items.push({
           id: `credential:${c.id}`,
           kind: "credential",
@@ -281,6 +295,72 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         });
       }
     }
+  };
+  for (const c of input.connections) {
+    // C1-13: stale data, from each capability's last complete result and the current time,
+    // whether or not any synchronization runs. A disabled connection is the user's choice.
+    const fresh =
+      c.status === "disabled" ? null : connectionFreshness(c, input.now, input.staleAfterHours);
+    connectionItems(c, fresh?.state === "stale" ? fresh.stale : []);
+  }
+  for (const c of input.graphConnections ?? [])
+    if (c.status !== "disabled")
+      connectionItems(c, staleDirectoryLists(c, input.now, input.staleAfterHours));
+
+  // Application credentials (GR-06): one item per application, by Microsoft's end date only. The
+  // item ends when a complete read no longer returns the credential; a list that is old, refused
+  // or of a disconnected connection keeps it and says so.
+  const graph = new Map((input.graphConnections ?? []).map((c) => [c.id, c]));
+  for (const a of input.credentialAlerts ?? []) {
+    const c = graph.get(a.connectionId);
+    if (!c) continue;
+    const days = daysUntil(a.firstEndAt, input.now);
+    const expired = Date.parse(a.firstEndAt) <= now;
+    const first = a.credentials[0];
+    const kind = first?.kind === "certificate" ? "certificate" : "client secret";
+    const read = directoryRead(c, a.type, input.now, input.staleAfterHours);
+    const old =
+      disconnectedText(c) ??
+      (read.state === "complete"
+        ? null
+        : `${read.reason ? `${read.reason} ` : ""}The date is from the last complete read, ${formatDate(read.lastCompleteAt, { time: true })} UTC; whether it still applies is not known.`);
+    items.push({
+      id: `app-credential:${a.connectionId}:${a.appKey}`,
+      kind: "credential",
+      severity: null,
+      title: `${a.displayName ?? a.appKey}: ${kind} ${
+        expired
+          ? days < 0
+            ? `expired ${-days} day${days === -1 ? "" : "s"} ago`
+            : "expired today"
+          : days === 0
+            ? "expires in less than a day"
+            : `expires in ${days} day${days === 1 ? "" : "s"}`
+      }`,
+      why: `Microsoft returned ${formatDate(a.firstEndAt)} as the end date${
+        a.credentials.length > 1
+          ? `; ${a.credentials.length} credentials of this application are in this period`
+          : ""
+      }.${old ? ` ${old}` : ""}`,
+      microsoft: {
+        state: old ? "not_reported" : "active",
+        label: old ? "Not confirmed by a current read" : "Returned by Microsoft Entra ID",
+        readAt: a.lastSeenAt,
+      },
+      team: null,
+      detail: a.credentials
+        .map(
+          (k) =>
+            `${k.kind === "certificate" ? "Certificate" : "Client secret"} ${k.displayName ?? k.keyId ?? "without a name"}: ${formatDate(k.endAt, { time: true })} UTC`,
+        )
+        .join("\n"),
+      clientId: a.clientId,
+      resourceId: null,
+      href: `/identity?tab=applications${a.type === "service_principal" ? "&view=enterprise" : ""}&connection=${a.connectionId}&q=${encodeURIComponent(a.appKey)}`,
+      detectedAt: new Date(
+        Math.min(now, Date.parse(a.firstEndAt) - alertDays * 86_400_000),
+      ).toISOString(),
+    });
   }
 
   for (const h of input.healthEvents) {

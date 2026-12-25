@@ -22,6 +22,7 @@ import {
 import {
   useClientMap,
   useConnections,
+  useGraphConnections,
   useRefreshOnSyncFinished,
   useRepoMutation,
   useRepoQuery,
@@ -38,6 +39,7 @@ import { DetailsPopover, StoredText } from "@/features/shared/read-details";
 import { connectionStatusMessage, readableSummary } from "@/lib/domain/connection-state";
 import { StartedCell } from "./started-cell";
 import { ConnectionManagement } from "./connection-management";
+import { GraphConnectionCard, GraphConnectionDetail } from "./graph-status";
 import {
   CAPABILITIES,
   type Connection,
@@ -69,6 +71,7 @@ export function ConnectionsPage() {
   const href = useHref();
   const clients = useClientMap();
   const connections = useConnections(clientId);
+  const graph = useGraphConnections(clientId);
   const allSubs = useSubscriptions(clientId);
   // Exact per-connection state from the database, polled fast while a job is queued or running
   // and otherwise once a minute, so a scheduled or automatic job that starts and finishes
@@ -85,22 +88,23 @@ export function ConnectionsPage() {
   const [selected, setSelected] = useQueryParam("connection");
   const sync = useRepoMutation((r, id: string) => r.requestSync(id), {
     success: "Synchronization queued",
-    invalidate: ["sync-jobs", "sync-states", "connections"],
+    invalidate: ["sync-jobs", "sync-states", "connections", "graph-connections"],
   });
   const current = connections.data?.find((c) => c.id === selected) ?? null;
+  const currentGraph = graph.data?.find((c) => c.id === selected) ?? null;
 
   return (
     <>
       <PageHeader
         scoped="client"
         title="Cloud connections"
-        description="Read-only connections to client cloud tenants. CloudLedger only reads; it never creates, changes or deletes cloud resources."
+        description="Read-only connections to client tenants: Azure, and optionally Microsoft Entra ID through Microsoft Graph. CloudLedger only reads; it never creates, changes or deletes anything there."
         actions={
           can("connections.manage") &&
           (mode === "live" ? (
             <Button size="sm" asChild>
               <Link href={href("/connections/new")}>
-                <Plus aria-hidden /> Connect Azure
+                <Plus aria-hidden /> Add connection
               </Link>
             </Button>
           ) : (
@@ -109,15 +113,16 @@ export function ConnectionsPage() {
               onClick={() =>
                 toast.info("Not available in the public demo", {
                   description:
-                    "Connecting a real Azure tenant needs an account. The demo never touches real cloud credentials.",
+                    "Connecting a real tenant needs an account. The demo never touches real cloud credentials.",
                 })
               }
             >
-              <Plus aria-hidden /> Connect Azure
+              <Plus aria-hidden /> Add connection
             </Button>
           ))
         }
       />
+      <h2 className="mb-3 text-base font-semibold">Azure</h2>
       {connections.error ? (
         <ErrorState error={connections.error} onRetry={() => void connections.refetch()} />
       ) : connections.isLoading ? (
@@ -125,13 +130,13 @@ export function ConnectionsPage() {
       ) : !connections.data?.length ? (
         <EmptyState
           icon={Cable}
-          title="No connections yet"
+          title="No Azure connection yet"
           description="Connect a client's Azure tenant with a read-only service principal or multi-tenant consent."
           action={
             can("connections.manage") &&
             mode === "live" && (
               <Button size="sm" asChild>
-                <Link href={href("/connections/new")}>Connect Azure</Link>
+                <Link href={href("/connections/new?type=azure")}>Connect Azure</Link>
               </Button>
             )
           }
@@ -254,6 +259,45 @@ export function ConnectionsPage() {
           })}
         </div>
       )}
+      <h2 className="mt-8 mb-1 text-base font-semibold">Microsoft Graph</h2>
+      <p className="mb-3 text-sm text-muted-foreground">
+        Optional. Users, groups and applications of Microsoft Entra ID, through a separate
+        application. Azure works without it.
+      </p>
+      {graph.error ? (
+        <ErrorState error={graph.error} onRetry={() => void graph.refetch()} />
+      ) : graph.isLoading ? (
+        <LoadingBlock rows={2} />
+      ) : !graph.data?.length ? (
+        <p className="rounded-lg border border-dashed px-4 py-3 text-sm text-muted-foreground">
+          {clientId
+            ? "Microsoft Graph is not connected for this client."
+            : "Microsoft Graph is not connected for any client."}{" "}
+          {can("connections.manage") && mode === "live" && (
+            <Link
+              href={href("/connections/new?type=graph")}
+              className="font-medium text-primary hover:underline"
+            >
+              Connect Microsoft Graph
+            </Link>
+          )}
+        </p>
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {graph.data.map((c) => (
+            <GraphConnectionCard
+              key={c.id}
+              connection={c}
+              client={clients.get(c.clientId)?.name ?? "Client"}
+              state={syncStateOf(states.data, c.id)}
+              statesLoaded={!!states.data}
+              syncing={sync.isPending}
+              onSync={() => sync.mutate(c.id)}
+              onOpen={() => setSelected(c.id)}
+            />
+          ))}
+        </div>
+      )}
       <Card className="mt-6">
         <CardHeader>
           <div>
@@ -267,17 +311,25 @@ export function ConnectionsPage() {
           <JobsTable
             jobs={jobs.data ?? []}
             loading={jobs.isLoading}
-            connections={connections.data ?? []}
+            connections={[...(connections.data ?? []), ...(graph.data ?? [])]}
           />
         </CardContent>
       </Card>
-      <Sheet open={!!current} onOpenChange={(o) => !o && setSelected(null)}>
+      <Sheet open={!!current || !!currentGraph} onOpenChange={(o) => !o && setSelected(null)}>
         <SheetContent className="w-full overflow-y-auto sm:max-w-lg">
           {current && (
             <ConnectionDetail
               connection={current}
               state={syncStateOf(states.data, current.id)}
               manageable={mode === "live" && can("connections.manage") && !current.isSynthetic}
+              onRemoved={() => setSelected(null)}
+            />
+          )}
+          {currentGraph && (
+            <GraphConnectionDetail
+              connection={currentGraph}
+              state={syncStateOf(states.data, currentGraph.id)}
+              manageable={mode === "live" && can("connections.manage") && !currentGraph.isSynthetic}
               onRemoved={() => setSelected(null)}
             />
           )}
@@ -294,7 +346,7 @@ function JobsTable({
 }: {
   jobs: SyncJob[];
   loading: boolean;
-  connections: Connection[];
+  connections: Pick<Connection, "id" | "displayName">[];
 }) {
   const name = new Map(connections.map((c) => [c.id, c.displayName]));
   return (
@@ -321,7 +373,11 @@ function JobsTable({
         {
           accessorKey: "kind",
           header: "Kind",
-          cell: ({ getValue }) => <span className="capitalize">{String(getValue())}</span>,
+          cell: ({ getValue }) => (
+            <span className="capitalize">
+              {getValue() === "identity" ? "Microsoft Entra ID" : String(getValue())}
+            </span>
+          ),
         },
         {
           accessorKey: "trigger",

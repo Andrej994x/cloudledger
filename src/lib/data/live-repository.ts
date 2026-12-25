@@ -12,6 +12,7 @@ import type {
   Resource,
   SavedViewPage,
 } from "@/lib/domain/types";
+import type { DirectoryName, DirectoryQuery } from "@/lib/domain/directory";
 import { MFA_REQUIRED_CODE, STEP_UP_CODE } from "@/lib/mfa/step-up";
 import type { Role } from "@/lib/permissions";
 import type { Database, Json } from "@/types/database";
@@ -177,9 +178,81 @@ export class LiveRepository implements EstateRepository {
       .from("cloud_connections")
       .select("*")
       .eq("organization_id", this.orgId)
+      .neq("provider", "microsoft_graph")
       .order("display_name");
     if (clientId) q = q.eq("client_id", clientId);
     return check(await q).map(m.toConnection);
+  }
+
+  // ------------------------------------------------------------------ Microsoft Entra directory
+  async listGraphConnections(clientId?: string | null) {
+    let q = this.db
+      .from("cloud_connections")
+      .select("*")
+      .eq("organization_id", this.orgId)
+      .eq("provider", "microsoft_graph")
+      .order("display_name");
+    if (clientId) q = q.eq("client_id", clientId);
+    return check(await q).map(m.toGraphConnection);
+  }
+
+  async directoryCounts(clientId?: string | null) {
+    return m.toDirectoryCounts(
+      check(
+        await this.db.rpc("directory_summary", {
+          p_org: this.orgId,
+          ...(clientId ? { p_client: clientId } : {}),
+        }),
+      ),
+    );
+  }
+
+  async listCredentialAlerts(clientId?: string | null) {
+    return m.toCredentialAlerts(
+      check(
+        await this.db.rpc("directory_credential_alerts", {
+          p_org: this.orgId,
+          ...(clientId ? { p_client: clientId } : {}),
+        }),
+      ),
+    );
+  }
+
+  async searchDirectory(q: DirectoryQuery) {
+    const size = Math.min(q.pageSize ?? 50, 1000);
+    const res = await this.db.rpc("directory_search", {
+      p_connection: q.connectionId,
+      p_type: q.type,
+      p_query: sanitizeSearch(q.search),
+      p_filter: q.filter ?? "returned",
+      p_limit: size,
+      p_offset: ((q.page ?? 1) - 1) * size,
+    });
+    if (res.error) fail(res.error);
+    const page = res.data as { total: number; rows: Record<string, unknown>[] } | null;
+    return page && { total: page.total, rows: page.rows.map(m.toDirectoryObject) };
+  }
+
+  async directoryNames(clientId: string, objectIds: readonly string[]): Promise<DirectoryName[]> {
+    const ids = [...new Set(objectIds.map((x) => x.toLowerCase()))];
+    const batches: string[][] = [];
+    for (let i = 0; i < ids.length; i += 1000) batches.push(ids.slice(i, i + 1000));
+    const rows = await Promise.all(
+      batches.map(async (p_object_ids) =>
+        check(await this.db.rpc("directory_names", { p_client: clientId, p_object_ids })),
+      ),
+    );
+    return rows.flat().map((r) => ({
+      connectionId: r.connection_id,
+      tenantId: r.tenant_id,
+      type: r.object_type as DirectoryName["type"],
+      objectId: r.object_id,
+      displayName: r.display_name,
+      userPrincipalName: r.user_principal_name,
+      subType: r.sub_type,
+      lastSeenAt: r.last_seen_at,
+      notReturnedSince: r.not_returned_since,
+    }));
   }
 
   async listSubscriptions(clientId?: string | null) {

@@ -7,6 +7,7 @@
  */
 
 import type { Role } from "@/lib/permissions";
+import type { DirectoryCapabilities, DirectoryCapability, PermissionCheck } from "./directory";
 
 export const PROVIDERS = ["azure", "aws", "gcp", "digitalocean", "hetzner"] as const;
 export type Provider = (typeof PROVIDERS)[number];
@@ -102,6 +103,8 @@ export const CAPABILITIES = [
   "maintenance",
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
+/** A source of any connection: the Azure capabilities and the Microsoft Entra directory lists. */
+export type SourceCapability = Capability | DirectoryCapability;
 /** `partial`: the capability ran but its result is known to be incomplete (B2-W1). */
 export type CapabilityState =
   "available" | "partial" | "missing_permission" | "unsupported" | "error" | "unknown";
@@ -142,7 +145,8 @@ export type SyncKind =
   | "validate"
   | "changes"
   | "governance"
-  | "monitoring";
+  | "monitoring"
+  | "identity";
 
 export type OrganizationType = "msp" | "consulting" | "internal_it" | "other";
 
@@ -150,6 +154,8 @@ export interface OrganizationSettings {
   sync_interval_hours: number;
   stale_after_hours: number;
   retention_days: { metrics: number; changes: number; sync_events: number; notifications: number };
+  /** Days before its end date a credential is first announced (GR-06); 30 when absent. */
+  credential_alert_days?: number;
 }
 
 export interface Organization {
@@ -196,6 +202,24 @@ export interface Connection {
   lastSyncAt: string | null;
   lastSuccessfulSyncAt: string | null;
   createdAt: string;
+}
+
+/**
+ * An optional Microsoft Graph connection: one Microsoft Entra tenant read with the customer's own
+ * application. Kept apart from `Connection` (Azure), so an Azure page can never count it as an
+ * Azure source and the other way round.
+ */
+export interface GraphConnection extends Omit<
+  Connection,
+  "provider" | "authMethod" | "capabilities"
+> {
+  provider: "microsoft_graph";
+  authMethod: "service_principal" | "synthetic";
+  capabilities: DirectoryCapabilities;
+  /** What the last check of the application's own permissions established; null before one. */
+  permissionCheck: PermissionCheck | null;
+  /** When it was disconnected; its data is kept for 30 days from then (GR-05). */
+  disconnectedAt: string | null;
 }
 
 export interface Subscription {
@@ -571,7 +595,7 @@ export interface SyncJob {
   stage: string | null;
   capabilityResults: Partial<
     Record<
-      Capability,
+      SourceCapability,
       { status: "succeeded" | "partial" | "skipped" | "failed"; message?: string; count?: number }
     >
   >;
@@ -584,13 +608,13 @@ export interface SyncJob {
    * For an automatic retry (trigger "retry"): the capabilities it was queued to read again.
    * Null for other jobs and for retries queued before this was recorded (CX-C1-R-04).
    */
-  retryCapabilities: Capability[] | null;
+  retryCapabilities: SourceCapability[] | null;
   startedAt: string | null;
   finishedAt: string | null;
 }
 
 /** A capability's result in one job. */
-export type CapabilityRunResult = NonNullable<SyncJob["capabilityResults"][Capability]>;
+export type CapabilityRunResult = NonNullable<SyncJob["capabilityResults"][SourceCapability]>;
 
 /** A queued or running job of a connection (at most one per kind). */
 export interface ActiveSyncJob {
@@ -601,7 +625,7 @@ export interface ActiveSyncJob {
   runAfter: string;
   stage: string | null;
   progress: number;
-  retryCapabilities: Capability[] | null;
+  retryCapabilities: SourceCapability[] | null;
 }
 
 /** A capability's result in a finished job, with the job it belongs to. */
@@ -629,7 +653,7 @@ export interface ConnectionSyncState {
   } | null;
   capabilities: Partial<
     Record<
-      Capability,
+      SourceCapability,
       {
         /** The latest finished job that read the capability; a skip is never a read. */
         lastRead?: CapabilityRun;
@@ -670,9 +694,11 @@ export type NotificationCategory =
   | "credential_expiring"
   | "infrastructure_change"
   | "recommendation"
-  | "monitor_alert";
+  | "monitor_alert"
+  | "app_credential_expiry";
 /**
- * Categories CloudLedger produces today (the synchronization's `notify`), and so the only ones
+ * Categories CloudLedger produces today (the synchronization's `notify` and the worker's
+ * credential notices), and so the only ones
  * offered as delivery preferences (F-04, OD-30-7). `cost_anomaly` remains only on earlier
  * notifications: anomaly detection was retired by the V1 product contract (PC-1).
  */
@@ -682,6 +708,8 @@ export const NOTIFICATION_CATEGORIES: NotificationCategory[] = [
   "resource_health",
   "monitor_alert",
   "sync_failed",
+  "credential_expiring",
+  "app_credential_expiry",
 ];
 
 /**
@@ -690,7 +718,6 @@ export const NOTIFICATION_CATEGORIES: NotificationCategory[] = [
  * shown), and any notification of these categories stays in the inbox and its filter.
  */
 export const DEFERRED_NOTIFICATION_CATEGORIES: NotificationCategory[] = [
-  "credential_expiring",
   "infrastructure_change",
   "recommendation",
 ];
@@ -793,7 +820,8 @@ export type ReportType =
   | "operational_health"
   | "infrastructure_changes"
   | "optimization"
-  | "governance";
+  | "governance"
+  | "identity";
 
 export interface Page<T> {
   rows: T[];

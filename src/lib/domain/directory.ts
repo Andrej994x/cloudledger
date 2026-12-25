@@ -1,0 +1,360 @@
+import type { CapabilityStatus } from "./types";
+
+/**
+ * Microsoft Entra directory data read through Microsoft Graph (Microsoft Graph Core, phase 1):
+ * what is stored, what each source is called, and what may be said about it. Everything shown is
+ * Microsoft's own value or a date comparison; there is no CloudLedger judgement here (PC-15).
+ */
+
+export const DIRECTORY_OBJECT_TYPES = [
+  "user",
+  "group",
+  "application",
+  "service_principal",
+] as const;
+export type DirectoryObjectType = (typeof DIRECTORY_OBJECT_TYPES)[number];
+
+/** The four sources of a Graph connection; each has its own permission, result and date. */
+export const DIRECTORY_CAPABILITIES = [
+  "directory_users",
+  "directory_groups",
+  "directory_applications",
+  "directory_service_principals",
+] as const;
+export type DirectoryCapability = (typeof DIRECTORY_CAPABILITIES)[number];
+
+export const CAPABILITY_OF_TYPE: Record<DirectoryObjectType, DirectoryCapability> = {
+  user: "directory_users",
+  group: "directory_groups",
+  application: "directory_applications",
+  service_principal: "directory_service_principals",
+};
+
+export const TYPE_OF_CAPABILITY: Record<DirectoryCapability, DirectoryObjectType> = {
+  directory_users: "user",
+  directory_groups: "group",
+  directory_applications: "application",
+  directory_service_principals: "service_principal",
+};
+
+export function isDirectoryCapability(v: unknown): v is DirectoryCapability {
+  return typeof v === "string" && (DIRECTORY_CAPABILITIES as readonly string[]).includes(v);
+}
+
+/** Microsoft's names of the lists, as the Microsoft Entra admin center shows them. */
+export const DIRECTORY_LABEL: Record<DirectoryObjectType, string> = {
+  user: "Users",
+  group: "Groups",
+  application: "App registrations",
+  service_principal: "Enterprise applications",
+};
+
+/** The same names inside a sentence. */
+export const DIRECTORY_SHORT: Record<DirectoryObjectType, string> = {
+  user: "users",
+  group: "groups",
+  application: "app registrations",
+  service_principal: "enterprise applications",
+};
+
+/** The Microsoft Graph application permission each list needs. */
+export const DIRECTORY_PERMISSION: Record<DirectoryObjectType, string> = {
+  user: "User.ReadBasic.All",
+  group: "Group.ReadBasic.All",
+  application: "Application.Read.All",
+  service_principal: "Application.Read.All",
+};
+
+/** The roles Microsoft names for granting tenant-wide consent to Graph application permissions. */
+export const CONSENT_ROLES = "Privileged Role Administrator or Global Administrator";
+
+export type DirectoryCapabilities = Partial<Record<DirectoryCapability, CapabilityStatus>>;
+
+/**
+ * What the last check of the connected application's own permissions established (GR-10).
+ * read_only: every permission it holds only reads, by Microsoft's published names;
+ * unclear: at least one could not be classified; write: at least one allows changes or actions;
+ * not_checked: the list of its permissions could not be read.
+ */
+export type PermissionResult = "read_only" | "unclear" | "write" | "not_checked";
+
+export interface PermissionCheck {
+  result: PermissionResult;
+  checkedAt: string;
+  /** Permissions that allow changes or actions; the connection is refused or stopped. */
+  write: string[];
+  /** Read permissions CloudLedger does not need. */
+  extraRead: string[];
+  /** Permissions whose effect cannot be told from Microsoft's published name. */
+  unclear: string[];
+  /** Required permissions the application does not hold. */
+  missing: string[];
+}
+
+export function parsePermissionCheck(v: unknown): PermissionCheck | null {
+  if (!v || typeof v !== "object") return null;
+  const r = v as Record<string, unknown>;
+  const results: readonly unknown[] = ["read_only", "unclear", "write", "not_checked"];
+  if (!results.includes(r.result) || typeof r.checkedAt !== "string") return null;
+  const list = (x: unknown) =>
+    Array.isArray(x) ? x.filter((s): s is string => typeof s === "string") : [];
+  return {
+    result: r.result as PermissionResult,
+    checkedAt: r.checkedAt,
+    write: list(r.write),
+    extraRead: list(r.extraRead),
+    unclear: list(r.unclear),
+    missing: list(r.missing),
+  };
+}
+
+/** What the check cannot see, whatever its result. Always shown next to it. */
+export const PERMISSION_CHECK_LIMIT =
+  "The check covers Microsoft API permissions granted to the application itself. Microsoft Entra roles, Azure roles and ownership given to the application are not visible to it.";
+
+export function writePermissionMessage(names: readonly string[]): string {
+  return `The connected application has permissions that allow changes or actions: ${nameSome(names)}. CloudLedger does not read with it. Remove them in Microsoft Entra and try again.`;
+}
+
+function nameSome(names: readonly string[]): string {
+  return names.length <= 5
+    ? joinNames(names)
+    : `${names.slice(0, 5).join(", ")} and ${names.length - 5} more`;
+}
+
+export function joinNames(names: readonly string[]): string {
+  return names.length <= 1
+    ? (names[0] ?? "")
+    : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+export interface DirectorySummary {
+  /** active: every source read by a synchronization is complete; error: none could be read. */
+  status: "active" | "degraded" | "error";
+  message: string | null;
+  unavailable: DirectoryObjectType[];
+  /** Sources with a synchronization result. */
+  collected: number;
+}
+
+/**
+ * A Graph connection's state from the persisted state of its four sources (the rule of
+ * `capabilitySummary`, S-3). A directory source is read completely or not at all, so there is no
+ * partial state.
+ */
+export function directorySummary(
+  capabilities: DirectoryCapabilities | null | undefined,
+): DirectorySummary {
+  const unavailable: DirectoryObjectType[] = [];
+  const denied: DirectoryObjectType[] = [];
+  let collected = 0;
+  for (const type of DIRECTORY_OBJECT_TYPES) {
+    const s = capabilities?.[CAPABILITY_OF_TYPE[type]];
+    if (!s || s.source === "connection_check" || s.status === "unknown") continue;
+    collected++;
+    if (s.status === "available") continue;
+    unavailable.push(type);
+    if (s.status === "missing_permission") denied.push(type);
+  }
+  const failed = unavailable.filter((t) => !denied.includes(t));
+  const parts = [
+    denied.length ? `No permission: ${joinNames(denied.map((t) => DIRECTORY_SHORT[t]))}` : null,
+    failed.length
+      ? `${denied.length ? "latest" : "Latest"} read failed: ${joinNames(failed.map((t) => DIRECTORY_SHORT[t]))}`
+      : null,
+  ].filter((p): p is string => p !== null);
+  return {
+    status:
+      collected > 0 && unavailable.length === collected
+        ? "error"
+        : unavailable.length
+          ? "degraded"
+          : "active",
+    message: parts.length ? parts.join("; ") : null,
+    unavailable,
+    collected,
+  };
+}
+
+/** One stored secret or certificate: an id, a name and dates. There is never a value. */
+export interface DirectoryCredential {
+  kind: "secret" | "certificate";
+  keyId: string | null;
+  displayName: string | null;
+  /** Microsoft's usage values of a certificate, for example "Sign, Verify". */
+  usage: string | null;
+  startAt: string | null;
+  endAt: string | null;
+  renewedByMicrosoft: boolean;
+  notReturnedSince: string | null;
+}
+
+export interface DirectoryObject {
+  id: string;
+  clientId: string;
+  connectionId: string;
+  tenantId: string;
+  type: DirectoryObjectType;
+  objectId: string;
+  displayName: string | null;
+  userPrincipalName: string | null;
+  mail: string | null;
+  appId: string | null;
+  subType: string | null;
+  properties: DirectoryProperties;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  notReturnedSince: string | null;
+  credentials: DirectoryCredential[];
+}
+
+/** Microsoft's values as returned; the database accepts no other keys. */
+export interface DirectoryProperties {
+  givenName?: string | null;
+  surname?: string | null;
+  description?: string | null;
+  groupTypes?: string[] | null;
+  securityEnabled?: boolean | null;
+  mailEnabled?: boolean | null;
+  createdDateTime?: string | null;
+  signInAudience?: string | null;
+  accountEnabled?: boolean | null;
+  appOwnerOrganizationId?: string | null;
+  /** Microsoft's type of a special object (for example an agent identity), when it sent one. */
+  odataType?: string | null;
+  secretsReturned?: boolean;
+  certificatesReturned?: boolean;
+  /** Requested properties Microsoft left out of its answer. */
+  notReturned?: string[];
+}
+
+export const DIRECTORY_FILTERS = [
+  "returned",
+  "not_returned",
+  "expired",
+  "expiring",
+  "no_end_date",
+  "no_credentials",
+  "credentials_not_returned",
+  "security",
+  "microsoft365",
+  "managed_identity",
+] as const;
+export type DirectoryFilter = (typeof DIRECTORY_FILTERS)[number];
+
+/** The filters that mean something for each list. */
+export const FILTERS_OF_TYPE: Record<DirectoryObjectType, readonly DirectoryFilter[]> = {
+  user: ["returned", "not_returned"],
+  group: ["returned", "security", "microsoft365", "not_returned"],
+  application: [
+    "returned",
+    "expired",
+    "expiring",
+    "no_end_date",
+    "no_credentials",
+    "credentials_not_returned",
+    "not_returned",
+  ],
+  service_principal: [
+    "returned",
+    "expired",
+    "expiring",
+    "no_end_date",
+    "no_credentials",
+    "credentials_not_returned",
+    "managed_identity",
+    "not_returned",
+  ],
+};
+
+export interface DirectoryQuery {
+  connectionId: string;
+  type: DirectoryObjectType;
+  search?: string;
+  filter?: DirectoryFilter;
+  page?: number;
+  pageSize?: number;
+}
+
+/** Stored objects of a connection still returned by Microsoft. Shown only with a complete read. */
+export type DirectoryCounts = Record<DirectoryObjectType, number>;
+
+/** One application with credentials near or past their end date (GR-06). */
+export interface CredentialAlert {
+  connectionId: string;
+  clientId: string;
+  /** Application (client) ID, or the object id when Microsoft returned none. */
+  appKey: string;
+  appId: string | null;
+  displayName: string | null;
+  type: "application" | "service_principal";
+  objectId: string;
+  firstEndAt: string;
+  lastSeenAt: string;
+  credentials: {
+    type: "application" | "service_principal";
+    kind: "secret" | "certificate";
+    keyId: string | null;
+    displayName: string | null;
+    endAt: string;
+  }[];
+}
+
+/** A stored directory object looked up by its object id, for Azure role assignments. */
+export interface DirectoryName {
+  connectionId: string;
+  tenantId: string;
+  type: DirectoryObjectType;
+  objectId: string;
+  displayName: string | null;
+  userPrincipalName: string | null;
+  subType: string | null;
+  lastSeenAt: string;
+  notReturnedSince: string | null;
+}
+
+export const DEFAULT_CREDENTIAL_ALERT_DAYS = 30;
+
+/**
+ * Where a credential's end date lies compared with now. A comparison of two dates, not an
+ * assessment: an expired credential says nothing about whether the application still uses it.
+ */
+export type CredentialTiming = "expired" | "week" | "soon" | "later" | "no_end_date" | "managed";
+
+const DAY_MS = 86_400_000;
+
+export function credentialTiming(
+  c: Pick<DirectoryCredential, "endAt" | "renewedByMicrosoft">,
+  now: Date,
+  alertDays: number,
+): CredentialTiming {
+  if (c.renewedByMicrosoft) return "managed";
+  const end = c.endAt ? Date.parse(c.endAt) : Number.NaN;
+  if (!Number.isFinite(end)) return "no_end_date";
+  const left = end - now.getTime();
+  if (left <= 0) return "expired";
+  if (left <= 7 * DAY_MS) return "week";
+  return left <= alertDays * DAY_MS ? "soon" : "later";
+}
+
+/** Full days between now and the end date: positive ahead, negative past. */
+export function daysUntil(endAt: string, now: Date): number {
+  const days = (Date.parse(endAt) - now.getTime()) / DAY_MS;
+  return days >= 0 ? Math.floor(days) : -Math.floor(-days);
+}
+
+/** Microsoft's kind of a group, from `groupTypes` and `securityEnabled`. */
+export function groupKinds(p: DirectoryProperties): string[] {
+  const kinds: string[] = [];
+  if (p.groupTypes?.includes("Unified")) kinds.push("Microsoft 365");
+  if (p.securityEnabled) kinds.push("Security");
+  if (p.mailEnabled && !p.groupTypes?.includes("Unified"))
+    kinds.push(p.securityEnabled ? "Mail-enabled" : "Distribution");
+  if (p.groupTypes?.includes("DynamicMembership")) kinds.push("Dynamic membership");
+  return kinds;
+}
+
+/** "#microsoft.graph.agentIdentity" → "agentIdentity"; Microsoft's own word, unchanged. */
+export function specialType(p: DirectoryProperties): string | null {
+  return p.odataType ? p.odataType.replace(/^#?microsoft\.graph\./, "") : null;
+}

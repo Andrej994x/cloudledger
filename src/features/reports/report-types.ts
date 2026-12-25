@@ -72,6 +72,13 @@ export const REPORT_TYPES: Record<
     permission: "governance.view",
     usesPeriod: false,
   },
+  identity: {
+    label: "Microsoft identity",
+    description:
+      "Counts of users, groups and applications per connected Microsoft Entra tenant, and applications with expired or expiring credentials, with the date of each read. No list of people.",
+    permission: "identity.view",
+    usesPeriod: false,
+  },
 };
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);

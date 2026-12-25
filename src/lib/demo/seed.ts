@@ -21,6 +21,8 @@ type Insert<T extends keyof Database["public"]["Tables"]> = TablesInsert<T>;
 export interface DemoSeedRows {
   clients: Insert<"clients">[];
   connections: Insert<"cloud_connections">[];
+  directoryObjects: Insert<"directory_objects">[];
+  directoryCredentials: Insert<"directory_credentials">[];
   subscriptions: Insert<"cloud_subscriptions">[];
   projects: Insert<"projects">[];
   /** Additional environments; the organization's default environments are reused by name. */
@@ -115,7 +117,7 @@ export function buildDemoSeedRows(data: DemoDataset, target: DemoSeedTarget): De
       created_at: c.createdAt,
       created_by: target.ownerId,
     })),
-    connections: data.connections.map((c) => ({
+    connections: [...data.connections, ...data.graphConnections].map((c) => ({
       id: id(c.id),
       organization_id: org,
       client_id: id(c.clientId),
@@ -135,7 +137,52 @@ export function buildDemoSeedRows(data: DemoDataset, target: DemoSeedTarget): De
       last_successful_sync_at: c.lastSuccessfulSyncAt,
       created_at: c.createdAt,
       created_by: target.ownerId,
+      permission_check: "permissionCheck" in c ? json(c.permissionCheck) : null,
+      disconnected_at: null,
     })),
+    directoryObjects: data.directoryObjects.map((o) => ({
+      id: id(o.id),
+      organization_id: org,
+      client_id: id(o.clientId),
+      connection_id: id(o.connectionId),
+      tenant_id: o.tenantId,
+      object_type: o.type,
+      object_id: o.objectId,
+      display_name: o.displayName,
+      user_principal_name: o.userPrincipalName,
+      mail: o.mail,
+      app_id: o.appId,
+      sub_type: o.subType,
+      properties: json(o.properties),
+      first_seen_at: o.firstSeenAt,
+      last_seen_at: o.lastSeenAt,
+      not_returned_since: o.notReturnedSince,
+      created_at: o.firstSeenAt,
+      updated_at: o.lastSeenAt,
+    })),
+    directoryCredentials: data.directoryObjects.flatMap((o) =>
+      o.credentials.map((c) => ({
+        id: id(`credential:${o.id}:${c.keyId}`),
+        organization_id: org,
+        client_id: id(o.clientId),
+        connection_id: id(o.connectionId),
+        object_type: o.type,
+        object_id: o.objectId,
+        credential_key: c.keyId!,
+        key_id: c.keyId,
+        kind: c.kind,
+        usage: c.usage,
+        display_name: c.displayName,
+        start_at: c.startAt,
+        end_at: c.endAt,
+        renewed_by_microsoft: c.renewedByMicrosoft,
+        first_seen_at: o.firstSeenAt,
+        last_seen_at: o.lastSeenAt,
+        not_returned_since: c.notReturnedSince,
+        created_at: o.firstSeenAt,
+        updated_at: o.lastSeenAt,
+      })),
+    ),
     subscriptions: data.subscriptions.map((s) => ({
       id: id(s.id),
       organization_id: org,
@@ -585,6 +632,8 @@ export function demoSeedPayload(seed: DemoSeedRows) {
     clients: seed.clients,
     environments: seed.environments,
     cloud_connections: seed.connections,
+    directory_objects: seed.directoryObjects,
+    directory_credentials: seed.directoryCredentials,
     cloud_subscriptions: seed.subscriptions,
     projects: seed.projects,
     classification_rules: seed.classificationRules,

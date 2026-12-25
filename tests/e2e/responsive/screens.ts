@@ -138,7 +138,7 @@ const CONNECT: Screen[] = (["details", "prepare", "credentials", "errors"] as co
     id: `connect-azure-${step}`,
     route: "/app/connections/new",
     access: "first-client",
-    path: "/app/connections/new",
+    path: "/app/connections/new?type=azure",
     prepare: async (page) => {
       await page.getByRole("combobox", { name: "Client", exact: true }).click();
       await page.getByRole("option").first().click();
@@ -154,6 +154,25 @@ const CONNECT: Screen[] = (["details", "prepare", "credentials", "errors"] as co
   }),
 );
 
+/** The steps of "Connect Microsoft Graph" before Microsoft would be contacted. */
+const CONNECT_GRAPH: Screen[] = (["scope", "prepare", "credentials", "errors"] as const).map(
+  (step, i) => ({
+    id: `connect-graph-${step}`,
+    route: "/app/connections/new",
+    access: "first-client",
+    path: "/app/connections/new?type=graph",
+    prepare: async (page) => {
+      if (i >= 1) await page.getByRole("button", { name: /^Continue/ }).click();
+      if (i >= 2) await page.getByRole("button", { name: /^Enter credentials/ }).click();
+      if (i >= 3) {
+        await page.getByLabel("Directory (tenant) ID").fill("not-a-guid");
+        await page.getByRole("button", { name: "Check and connect" }).click();
+        await page.getByText("Enter a GUID").first().waitFor();
+      }
+    },
+  }),
+);
+
 const REPORTS = [
   "executive",
   "client_infrastructure",
@@ -163,9 +182,10 @@ const REPORTS = [
   "infrastructure_changes",
   "optimization",
   "governance",
+  "identity",
 ] as const;
 
-/** The 18 modules, their tabs and detail pages. The same for the demo and the product. */
+/** The 19 modules, their tabs and detail pages. The same for the demo and the product. */
 function modules(access: "demo" | "dense" | "sparse" | "viewer"): Screen[] {
   const base = access === "demo" ? "/demo" : "/app";
   const m = (id: string, path: string, extra: Partial<Screen> = {}): Screen => ({
@@ -185,6 +205,7 @@ function modules(access: "demo" | "dense" | "sparse" | "viewer"): Screen[] {
     m("costs", "/costs"),
     m("budgets", "/budgets"),
     m("security", "/security"),
+    m("identity", "/identity"),
     m("monitoring", "/monitoring"),
     m("changes", "/changes"),
     m("recommendations", "/recommendations"),
@@ -205,6 +226,16 @@ function modules(access: "demo" | "dense" | "sparse" | "viewer"): Screen[] {
   const tabs: Screen[] = [
     m("security-plans", "/security?tab=plans"),
     m("security-access", "/security?tab=access"),
+    m("identity-users", "/identity?tab=users"),
+    m("identity-groups", "/identity?tab=groups"),
+    m("identity-applications", "/identity?tab=applications"),
+    m("identity-enterprise", "/identity?tab=applications&view=enterprise"),
+    m("identity-details", "/identity?tab=applications", {
+      prepare: async (page) => {
+        await page.locator("main tbody button").first().click();
+        await page.getByRole("dialog").waitFor();
+      },
+    }),
     m("monitoring-alerts", "/monitoring?tab=alerts"),
     m("monitoring-backup", "/monitoring?tab=backup"),
     m("monitoring-updates", "/monitoring?tab=updates"),
@@ -249,6 +280,7 @@ function modules(access: "demo" | "dense" | "sparse" | "viewer"): Screen[] {
 export const SCREENS: Screen[] = [
   ...PUBLIC,
   ...CONNECT,
+  ...CONNECT_GRAPH,
   ...modules("demo"),
   ...modules("dense"),
   ...modules("sparse"),

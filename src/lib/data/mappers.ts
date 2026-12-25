@@ -1,7 +1,17 @@
 import { decodeHTMLStrict } from "entities";
 import { serviceEnd } from "@/lib/domain/health-event";
+import {
+  isDirectoryCapability,
+  parsePermissionCheck,
+  type CredentialAlert,
+  type DirectoryCounts,
+  type DirectoryObject,
+} from "@/lib/domain/directory";
 import type {
   ActivityLogEntry,
+  CapabilityStatus,
+  GraphConnection,
+  SourceCapability,
   ForecastPoint,
   MonitorAlert,
   ProviderRecord,
@@ -90,6 +100,99 @@ export function toClient(r: Row<"clients">): Client {
     archivedAt: r.archived_at,
     createdAt: r.created_at,
   };
+}
+
+/** A Microsoft Graph connection; `listConnections` never returns one. */
+export function toGraphConnection(r: Row<"cloud_connections">): GraphConnection {
+  const capabilities: GraphConnection["capabilities"] = {};
+  for (const [k, v] of Object.entries(obj(r.capabilities)))
+    if (isDirectoryCapability(k) && v) capabilities[k] = v as CapabilityStatus;
+  const { provider: _p, authMethod, capabilities: _c, ...common } = toConnection(r);
+  return {
+    ...common,
+    provider: "microsoft_graph",
+    authMethod: authMethod === "synthetic" ? "synthetic" : "service_principal",
+    capabilities,
+    permissionCheck: parsePermissionCheck(r.permission_check),
+    disconnectedAt: r.disconnected_at,
+  };
+}
+
+const list = (v: unknown): Record<string, unknown>[] =>
+  Array.isArray(v) ? (v as Record<string, unknown>[]) : [];
+
+/** One row of `directory_search`. */
+export function toDirectoryObject(r: Record<string, unknown>): DirectoryObject {
+  return {
+    id: String(r.id),
+    clientId: String(r.client_id),
+    connectionId: String(r.connection_id),
+    tenantId: String(r.tenant_id),
+    type: r.object_type as DirectoryObject["type"],
+    objectId: String(r.object_id),
+    displayName: str(r.display_name),
+    userPrincipalName: str(r.user_principal_name),
+    mail: str(r.mail),
+    appId: str(r.app_id),
+    subType: str(r.sub_type),
+    properties: obj(r.properties as Json) as DirectoryObject["properties"],
+    firstSeenAt: String(r.first_seen_at),
+    lastSeenAt: String(r.last_seen_at),
+    notReturnedSince: str(r.not_returned_since),
+    credentials: list(r.credentials).map((c) => ({
+      kind: c.kind === "certificate" ? "certificate" : "secret",
+      keyId: str(c.key_id),
+      displayName: str(c.display_name),
+      usage: str(c.usage),
+      startAt: str(c.start_at),
+      endAt: str(c.end_at),
+      renewedByMicrosoft: c.renewed_by_microsoft === true,
+      notReturnedSince: str(c.not_returned_since),
+    })),
+  };
+}
+
+/** `directory_credential_alerts`: one entry per application. */
+export function toCredentialAlerts(v: Json): CredentialAlert[] {
+  const appType = (t: unknown) =>
+    t === "service_principal" ? ("service_principal" as const) : ("application" as const);
+  return list(v).map((a) => ({
+    connectionId: String(a.connection_id),
+    clientId: String(a.client_id),
+    appKey: String(a.app_key),
+    appId: str(a.app_id),
+    displayName: str(a.display_name),
+    type: appType(a.object_type),
+    objectId: String(a.object_id),
+    firstEndAt: String(a.first_end_at),
+    lastSeenAt: String(a.last_seen_at),
+    credentials: list(a.credentials).map((c) => ({
+      type: appType(c.object_type),
+      kind: c.kind === "certificate" ? ("certificate" as const) : ("secret" as const),
+      keyId: str(c.key_id),
+      displayName: str(c.display_name),
+      endAt: String(c.end_at),
+    })),
+  }));
+}
+
+/** `directory_summary`: stored counts per Graph connection. */
+export function toDirectoryCounts(v: Json): Map<string, DirectoryCounts> {
+  const n = (x: unknown) => (typeof x === "number" ? x : 0);
+  return new Map(
+    Object.entries(obj(v)).map(([id, raw]) => {
+      const c = raw as Record<string, unknown>;
+      return [
+        id,
+        {
+          user: n(c.users),
+          group: n(c.groups),
+          application: n(c.applications),
+          service_principal: n(c.service_principals),
+        },
+      ];
+    }),
+  );
 }
 
 export function toConnection(r: Row<"cloud_connections">): Connection {
@@ -458,8 +561,9 @@ export function toSyncJob(r: Row<"sync_jobs">): SyncJob {
   };
 }
 
-const isCapability = (c: unknown): c is Capability =>
-  typeof c === "string" && (CAPABILITIES as readonly string[]).includes(c);
+const isCapability = (c: unknown): c is SourceCapability =>
+  (typeof c === "string" && (CAPABILITIES as readonly string[]).includes(c)) ||
+  isDirectoryCapability(c);
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
 function toCapabilityRun(v: unknown): CapabilityRun | undefined {

@@ -136,6 +136,12 @@ export function useConnections(clientId?: string | null) {
   return useRepoQuery(["connections", clientId ?? null], (r) => r.listConnections(clientId));
 }
 
+export function useGraphConnections(clientId?: string | null) {
+  return useRepoQuery(["graph-connections", clientId ?? null], (r) =>
+    r.listGraphConnections(clientId),
+  );
+}
+
 export function useMembers() {
   return useRepoQuery(["members"], (r) => r.listMembers());
 }

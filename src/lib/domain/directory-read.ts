@@ -1,0 +1,213 @@
+import {
+  CAPABILITY_OF_TYPE,
+  CONSENT_ROLES,
+  DIRECTORY_OBJECT_TYPES,
+  DIRECTORY_PERMISSION,
+  DIRECTORY_SHORT,
+  type DirectoryName,
+  type DirectoryObjectType,
+} from "./directory";
+import { formatDate } from "./format";
+import { formatAge } from "./freshness";
+import { connectionRead } from "./read-coverage";
+import type { SourceReadState } from "./read-status";
+import type { Connection, GraphConnection } from "./types";
+
+/**
+ * What may be said about one list of one Microsoft Entra tenant: whether it was read, when, and
+ * why not. Same rules as `sourceRead` for Azure (C7.3): a count or "none" is only shown for a
+ * complete read, always with its date, and a failed read never replaces the stored data.
+ */
+export interface DirectoryRead {
+  connectionId: string;
+  type: DirectoryObjectType;
+  state: SourceReadState;
+  /** The latest attempt was refused by Microsoft (HTTP 403). */
+  denied: boolean;
+  /** Why the latest attempt did not complete, in one sentence; null when it did. */
+  reason: string | null;
+  /** The stored message, unchanged. */
+  message: string | null;
+  lastAttemptAt: string | null;
+  lastCompleteAt: string | null;
+  hasCompleteRead: boolean;
+  ageHours: number | null;
+}
+
+export function directoryRead(
+  c: Pick<GraphConnection, "id" | "capabilities">,
+  type: DirectoryObjectType,
+  now: Date,
+  staleAfterHours: number,
+): DirectoryRead {
+  const status = c.capabilities[CAPABILITY_OF_TYPE[type]];
+  const read = connectionRead(status, now, staleAfterHours);
+  const bySync = !!status && status.source !== "connection_check" && status.status !== "unknown";
+  const failed = bySync && status.status !== "available";
+  const denied = failed && status.status === "missing_permission";
+  const age = read.completeAt ? (now.getTime() - Date.parse(read.completeAt)) / 3_600_000 : null;
+  return {
+    connectionId: c.id,
+    type,
+    state:
+      read.outcome === "complete"
+        ? read.stale
+          ? "stale"
+          : read.latestIncomplete
+            ? "outdated"
+            : "complete"
+        : read.outcome === "not_collected"
+          ? "not_read"
+          : "unavailable",
+    denied,
+    reason: !failed
+      ? null
+      : denied
+        ? `Microsoft refused access to ${DIRECTORY_SHORT[type]}. Needed: ${DIRECTORY_PERMISSION[type]} as an application permission with admin consent by a ${CONSENT_ROLES}.`
+        : status.waitUntil
+          ? "Microsoft Graph limited the requests."
+          : "The last read failed.",
+    message: failed ? (status.message ?? null) : null,
+    lastAttemptAt: bySync ? (status.checkedAt ?? null) : null,
+    lastCompleteAt: read.completeAt,
+    hasCompleteRead: read.outcome === "complete",
+    ageHours: age !== null && Number.isFinite(age) ? age : null,
+  };
+}
+
+export function directoryReads(
+  c: Pick<GraphConnection, "id" | "capabilities">,
+  now: Date,
+  staleAfterHours: number,
+): DirectoryRead[] {
+  return DIRECTORY_OBJECT_TYPES.map((t) => directoryRead(c, t, now, staleAfterHours));
+}
+
+const when = (iso: string | null) => (iso ? formatDate(iso, { time: true }) : "an unknown time");
+
+/** Why the list is missing or old; null when the last read is complete and current. */
+export function directoryReadText(r: DirectoryRead): string | null {
+  switch (r.state) {
+    case "complete":
+      return null;
+    case "not_read":
+      return "Connected. The first read has not finished.";
+    case "stale":
+      return `Last complete read ${when(r.lastCompleteAt)}${
+        r.ageHours === null ? "" : `, ${formatAge(r.ageHours)} ago`
+      }.${r.reason ? ` ${r.reason}` : ""}`;
+    case "outdated":
+      return `${r.reason ?? "The last read failed."} Showing data of ${when(r.lastCompleteAt)}.`;
+    default:
+      return `${r.reason ?? "The last read failed."} Nothing was read yet.`;
+  }
+}
+
+/** "Microsoft returned no groups on 24 Dec 2026, 10:00." Only for a complete read. */
+export function directoryEmptyText(r: DirectoryRead): string {
+  return `Microsoft returned no ${DIRECTORY_SHORT[r.type]} on ${when(r.lastCompleteAt)}.`;
+}
+
+/** Days a disconnected connection's data is kept (GR-05). */
+export const DIRECTORY_RETENTION_DAYS = 30;
+
+/** Said wherever data of a disconnected connection is shown; null while it is connected. */
+export function disconnectedText(
+  c: Pick<GraphConnection, "status" | "disconnectedAt">,
+): string | null {
+  if (c.status !== "disabled") return null;
+  if (!c.disconnectedAt) return "Disconnected. The data shown is no longer updated.";
+  const until = new Date(
+    Date.parse(c.disconnectedAt) + DIRECTORY_RETENTION_DAYS * 86_400_000,
+  ).toISOString();
+  return `Disconnected on ${formatDate(c.disconnectedAt)}. The data shown is no longer updated and is deleted after ${formatDate(until)}.`;
+}
+
+// ---------------------------------------------------------------- names in Azure RBAC (plan 5.4)
+
+/** Azure RBAC's principal types that Microsoft Graph Core reads. */
+const TYPE_OF_PRINCIPAL: Record<string, Exclude<DirectoryObjectType, "application">> = {
+  User: "user",
+  Group: "group",
+  ServicePrincipal: "service_principal",
+};
+
+export type PrincipalLookup =
+  | {
+      kind: "name";
+      name: string;
+      secondary: string | null;
+      /** Why the name may be out of date; null when the last complete read returned it. */
+      note: string | null;
+    }
+  /** The id stays, with the reason; null when Core does not read this type at all. */
+  | { kind: "id"; reason: string | null };
+
+/**
+ * The name of an Azure role assignment's principal, only when the match is certain: same client
+ * (the caller passes one client's data), the tenant of the Azure connection equals the tenant of
+ * the Graph connection, the principal type equals the object type, and the object id is equal.
+ * A service principal is matched by its own object id, never by an app registration. Everything
+ * else keeps the id and says why.
+ */
+export function principalName(
+  principal: { id: string; type: string | null },
+  azure: Pick<Connection, "externalTenantId"> | undefined,
+  graph: readonly GraphConnection[],
+  names: readonly DirectoryName[],
+  now: Date,
+  staleAfterHours: number,
+): PrincipalLookup {
+  const type = principal.type ? TYPE_OF_PRINCIPAL[principal.type] : undefined;
+  if (!type) return { kind: "id", reason: null };
+  const tenant = azure?.externalTenantId?.toLowerCase();
+  if (!tenant) return { kind: "id", reason: "The tenant of the Azure connection is not known" };
+  // The active connection first; a disconnected one still holds data for 30 days.
+  const connection = graph
+    .filter((g) => g.externalTenantId?.toLowerCase() === tenant)
+    .sort((a, b) => Number(a.status === "disabled") - Number(b.status === "disabled"))[0];
+  if (!connection)
+    return {
+      kind: "id",
+      reason: graph.length
+        ? "Microsoft Graph is not connected for this tenant"
+        : "Microsoft Graph is not connected",
+    };
+  const read = directoryRead(connection, type, now, staleAfterHours);
+  const id = principal.id.toLowerCase();
+  const match = names.find(
+    (n) =>
+      n.connectionId === connection.id &&
+      n.tenantId.toLowerCase() === tenant &&
+      n.type === type &&
+      n.objectId.toLowerCase() === id,
+  );
+  if (match?.displayName || match?.userPrincipalName) {
+    const old =
+      !!match.notReturnedSince || connection.status === "disabled" || read.state !== "complete";
+    return {
+      kind: "name",
+      name: (match.displayName ?? match.userPrincipalName)!,
+      secondary: match.displayName ? match.userPrincipalName : null,
+      note: old ? `Last seen on ${formatDate(match.lastSeenAt)}` : null,
+    };
+  }
+  if (match) return { kind: "id", reason: "Microsoft returned no name" };
+  if (connection.status === "disabled")
+    return { kind: "id", reason: "Microsoft Graph is disconnected" };
+  if (read.denied) return { kind: "id", reason: `No permission to read ${DIRECTORY_SHORT[type]}` };
+  if (!read.hasCompleteRead)
+    return {
+      kind: "id",
+      reason:
+        read.state === "not_read"
+          ? `${capital(DIRECTORY_SHORT[type])} have not been read yet`
+          : `${capital(DIRECTORY_SHORT[type])} could not be read`,
+    };
+  return {
+    kind: "id",
+    reason: `Not found in the last complete read (${formatDate(read.lastCompleteAt)})`,
+  };
+}
+
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

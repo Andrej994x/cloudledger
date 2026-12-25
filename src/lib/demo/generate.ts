@@ -33,6 +33,7 @@ import type {
   SecureScore,
   FindingStatus,
   GovernancePolicy,
+  GraphConnection,
   HealthEvent,
   HistoryEntry,
   Invitation,
@@ -51,8 +52,10 @@ import type {
   Subscription,
   SyncJob,
 } from "@/lib/domain/types";
+import type { DirectoryObject } from "@/lib/domain/directory";
 import { NOTIFICATION_CATEGORIES } from "@/lib/domain/types";
 import type { DemoResourceSpec } from "./builder";
+import { generateDirectory } from "./directory";
 import { demoEstate } from "./estate";
 import { hash32, Rng, stableUuid } from "./prng";
 import { generateExpansion } from "./expansion";
@@ -87,6 +90,9 @@ export interface DemoDataset {
   invitations: Invitation[];
   clients: Client[];
   connections: Connection[];
+  /** Synthetic Microsoft Entra directories (see ./directory). */
+  graphConnections: GraphConnection[];
+  directoryObjects: DirectoryObject[];
   subscriptions: Subscription[];
   environments: Environment[];
   projects: Project[];
@@ -1838,7 +1844,11 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
   changes.sort((a, b) => b.detectedAt.localeCompare(a.detectedAt));
 
   // ---------------------------------------------------------------- synchronization jobs
-  const syncJobs: SyncJob[] = [];
+  const { graphConnections, directoryObjects, directoryJobs } = generateDirectory(now, (key) => ({
+    id: clientId(key),
+    tenantId: tenantByClient.get(clientId(key))!,
+  }));
+  const syncJobs: SyncJob[] = [...directoryJobs];
   for (const c of estate) {
     const conn = connections.find((x) => x.id === stableUuid(`connection:${c.key}`))!;
     const resCount = active.filter((r) => r.clientId === conn.clientId).length;
@@ -2057,6 +2067,16 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       readAt: null,
       createdAt: ago(0, 2.9),
     }),
+    notification("northstar-app-credential", {
+      clientId: clientId("northstar"),
+      category: "app_credential_expiry",
+      severity: "info",
+      title: "northstar-deploy-pipeline: a credential expires within 7 days",
+      body: "Microsoft returned the end date in the last complete read of Microsoft Entra ID.",
+      linkPath: "/identity?tab=applications",
+      readAt: null,
+      createdAt: ago(0, 2),
+    }),
     notification("portal-dev-https", {
       clientId: clientId("northstar"),
       category: "infrastructure_change",
@@ -2141,6 +2161,17 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
         clientId: c.clientId,
         metadata: { name: c.displayName, provider: "azure" },
         createdAt: ago(FIRST_SYNC_DAYS_AGO, 1.2 - i * 0.1),
+      }),
+    ),
+    ...graphConnections.map((c) =>
+      audit(`conn-${c.id}`, {
+        actorLabel: label("marco"),
+        action: "connection.created",
+        targetType: "connection",
+        targetId: c.id,
+        clientId: c.clientId,
+        metadata: { name: c.displayName, provider: c.provider },
+        createdAt: c.createdAt,
       }),
     ),
     ...connections.map((c, i) =>
@@ -2403,6 +2434,8 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
     invitations,
     clients,
     connections,
+    graphConnections,
+    directoryObjects,
     subscriptions,
     environments,
     projects,

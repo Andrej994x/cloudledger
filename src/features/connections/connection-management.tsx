@@ -30,34 +30,65 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useWorkspaceKey } from "@/lib/data/hooks";
-import type { Connection } from "@/lib/domain/types";
+import type { Connection, GraphConnection } from "@/lib/domain/types";
 import { withStepUp } from "@/lib/mfa/step-up";
 import { replaceSecretSchema, type ReplaceSecretInput } from "@/lib/validation/connections";
 import {
   deleteConnection,
   replaceConnectionSecret,
   revokeConnectionCredential,
+  type ConnectResult,
 } from "@/server/connection-actions";
+import { replaceGraphSecret, type GraphConnectResult } from "@/server/graph-connection-actions";
 
 type Values = z.output<typeof replaceSecretSchema>;
+
+const TEXT = {
+  azure: {
+    replace:
+      "CloudLedger verifies the new secret before replacing the stored one. Delete the old secret in Azure afterwards.",
+    revokeButton: "Revoke credential",
+    revokeTitle: "Revoke the stored credential?",
+    revoke:
+      "The encrypted secret is destroyed and synchronization stops. Data already synced is kept. Provide a new secret to resume.",
+    revokeAction: "Revoke",
+    revoked: "Credential revoked",
+    remove:
+      "CloudLedger deletes this connection, its credential and all data synced through it (inventory, costs, findings). Nothing changes in Azure. This cannot be undone.",
+  },
+  microsoft_graph: {
+    replace:
+      "CloudLedger tests the new secret against the same tenant and application before it replaces the stored one. Stored data continues. Delete the old secret in Microsoft Entra afterwards.",
+    revokeButton: "Disconnect",
+    revokeTitle: "Disconnect Microsoft Graph?",
+    revoke:
+      "The stored credential is destroyed and reading stops at once. Data already read is kept for 30 days and marked as disconnected, then deleted. The Azure connection is not affected. The application and its admin consent stay in the customer's tenant: to remove them, delete the application in Microsoft Entra under App registrations.",
+    revokeAction: "Disconnect",
+    revoked: "Microsoft Graph disconnected",
+    remove:
+      "CloudLedger deletes this connection, its credential and all users, groups and applications read through it. The Azure connection is not affected. The application and its admin consent stay in the customer's tenant: to remove them, delete the application in Microsoft Entra under App registrations. This cannot be undone.",
+  },
+} as const;
 
 /** Credential lifecycle for a real connection (live workspaces, connections.manage only). */
 export function ConnectionManagement({
   connection: c,
   onRemoved,
 }: {
-  connection: Connection;
+  connection: Connection | GraphConnection;
   onRemoved: () => void;
 }) {
+  const text = TEXT[c.provider === "microsoft_graph" ? "microsoft_graph" : "azure"];
   const qc = useQueryClient();
   const ns = useWorkspaceKey();
   const [dialog, setDialog] = useState<"replace" | "revoke" | "delete" | null>(null);
   const [pending, startTransition] = useTransition();
   const refresh = () =>
     Promise.all(
-      ["connections", "sync-jobs", "subscriptions"].map((k) =>
-        qc.invalidateQueries({ queryKey: [...ns, k] }),
-      ),
+      (c.provider === "microsoft_graph"
+        ? ["graph-connections", "directory", "sync-jobs", "sync-states"]
+        : ["connections", "sync-jobs", "subscriptions"]
+      ).map((k) => qc.invalidateQueries({ queryKey: [...ns, k] })),
     );
 
   const form = useForm<ReplaceSecretInput, unknown, Values>({
@@ -68,7 +99,11 @@ export function ConnectionManagement({
 
   const replace = form.handleSubmit((values) =>
     startTransition(async () => {
-      const res = await withStepUp(() => replaceConnectionSecret(values));
+      const res = await withStepUp<ConnectResult | GraphConnectResult>(() =>
+        c.provider === "microsoft_graph"
+          ? replaceGraphSecret(values)
+          : replaceConnectionSecret(values),
+      );
       if (!res.ok) {
         form.setError("clientSecret", { message: res.error });
         return;
@@ -106,7 +141,7 @@ export function ConnectionManagement({
         )}
         {c.authMethod === "service_principal" && c.status !== "disabled" && (
           <Button size="sm" variant="outline" onClick={() => setDialog("revoke")}>
-            <Ban aria-hidden /> Revoke credential
+            <Ban aria-hidden /> {text.revokeButton}
           </Button>
         )}
         <Button
@@ -123,10 +158,7 @@ export function ConnectionManagement({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Replace client secret</DialogTitle>
-            <DialogDescription>
-              CloudLedger verifies the new secret before replacing the stored one. Delete the old
-              secret in Azure afterwards.
-            </DialogDescription>
+            <DialogDescription>{text.replace}</DialogDescription>
           </DialogHeader>
           <CredentialForm className="grid gap-4" onSubmit={replace}>
             <fieldset disabled={pending} className="grid gap-4">
@@ -167,11 +199,8 @@ export function ConnectionManagement({
       <AlertDialog open={dialog === "revoke"} onOpenChange={(o) => !o && setDialog(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Revoke the stored credential?</AlertDialogTitle>
-            <AlertDialogDescription>
-              The encrypted secret is destroyed and synchronization stops. Data already synced is
-              kept. Provide a new secret to resume.
-            </AlertDialogDescription>
+            <AlertDialogTitle>{text.revokeTitle}</AlertDialogTitle>
+            <AlertDialogDescription>{text.revoke}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -179,10 +208,10 @@ export function ConnectionManagement({
               disabled={pending}
               onClick={(e) => {
                 e.preventDefault();
-                run(() => revokeConnectionCredential(c.id), "Credential revoked");
+                run(() => revokeConnectionCredential(c.id), text.revoked);
               }}
             >
-              Revoke
+              {text.revokeAction}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -192,10 +221,7 @@ export function ConnectionManagement({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {c.displayName}?</AlertDialogTitle>
-            <AlertDialogDescription>
-              CloudLedger deletes this connection, its credential and all data synced through it
-              (inventory, costs, findings). Nothing changes in Azure. This cannot be undone.
-            </AlertDialogDescription>
+            <AlertDialogDescription>{text.remove}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>

@@ -61,6 +61,7 @@ test.describe("first run", () => {
 
     // The wizard validates identifiers locally before anything is sent to Microsoft.
     await page.goto("/app/connections/new");
+    await page.getByRole("link", { name: /Inventory, costs, security/ }).click();
     await page.getByRole("combobox", { name: "Client", exact: true }).click();
     await page.getByRole("option", { name: "Contoso E2E" }).click();
     await page.getByLabel("Connection name").fill("Contoso production tenant");
@@ -77,5 +78,20 @@ test.describe("first run", () => {
     await expect(page.getByText("Enter a GUID").first()).toBeVisible();
     // Still on the credentials step: nothing was submitted.
     await expect(page.getByLabel("Client secret value")).toBeVisible();
+
+    // Microsoft Graph is a separate, optional choice with its own steps and confirmation.
+    await page.goto("/app/connections/new");
+    await page.getByRole("link", { name: /Microsoft Graph/ }).click();
+    await expect(page.getByText("This covers the whole tenant")).toBeVisible();
+    await page.getByRole("button", { name: /^Continue/ }).click();
+    await page.getByRole("button", { name: /^Enter credentials/ }).click();
+    await page.getByLabel("Directory (tenant) ID").fill("not-a-guid");
+    await page.getByRole("button", { name: "Check and connect" }).click();
+    await expect(page.getByText("Enter a GUID").first()).toBeVisible();
+    await expect(page.getByText(/^Confirm that the whole tenant may be read/)).toBeVisible();
+
+    // Not connected is a state of its own, not an empty list.
+    await page.goto("/app/identity");
+    await expect(page.getByText("Microsoft Graph is not connected", { exact: true })).toBeVisible();
   });
 });

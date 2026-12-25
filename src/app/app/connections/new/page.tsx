@@ -1,10 +1,15 @@
+import { ChooseConnection } from "@/features/connections/choose-connection";
 import { ConnectAzureWizard } from "@/features/connections/connect-azure-wizard";
+import { ConnectGraphWizard } from "@/features/connections/connect-graph-wizard";
 import { serverEnv } from "@/lib/env/server";
 
-export const metadata = { title: "Connect Azure" };
+export const metadata = { title: "Add connection" };
 
 export default async function Page(props: PageProps<"/app/connections/new">) {
-  const { consent } = await props.searchParams;
+  const { consent, type } = await props.searchParams;
+  if (type === "graph") return <ConnectGraphWizard />;
+  // The Microsoft consent callback returns here with `consent` and continues with Azure.
+  if (type !== "azure" && consent === undefined) return <ChooseConnection />;
   const env = serverEnv();
   return (
     <ConnectAzureWizard
