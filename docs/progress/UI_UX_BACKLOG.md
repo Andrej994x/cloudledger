@@ -25,6 +25,8 @@ C7 is not accepted until each of them meets it:
 
 This extends the [integrity contract](../DATA_INTEGRITY_CONTRACT.md) and does not replace it.
 
+CX-J-01 is a task for the whole application and has [its own section](#application-wide-task-data-already-on-an-open-page-cx-j-01).
+
 ## Items
 
 | ID               | Where                                                                                                | Current behavior                                                                                                                             | What C7 should achieve                                                                           | Limits                                                                                       |
@@ -91,3 +93,43 @@ Open proposals that need an owner decision, because they add a read or a permiss
 - **Names of users, groups and applications in Azure RBAC:** decided. The owner approved Microsoft Graph Core on
   2026-12-24 as a separate, optional, read-only connection (GR-01, [plan](./MICROSOFT_GRAPH_CORE_PLAN.md)).
   Implemented on 2026-12-25 and tested with synthetic data; the live test is open.
+
+## Application-wide task: data already on an open page (CX-J-01)
+
+Recorded 2026-12-25 by decision of the owner, after the independent review of Microsoft Graph Core. **Not started; it needs its
+own approval.** It concerns all modules and is older than Microsoft Graph Core.
+
+**What happens.** An owner changes a member's role, takes a client away or removes the member while that member has CloudLedger
+open:
+
+- **New requests are refused.** The database checks the current role and clients on every request and returns an error or no
+  rows. Nothing that was not already loaded can be read. This works today and is tested in
+  `tests/integration/rls.test.ts` ("access taken away while a member is signed in").
+- **Data already loaded can stay on the screen.** The browser is not told about the change. Names, amounts and findings stay
+  on the open page until it is reloaded or asks again, and data of pages visited shortly before is still in the memory of the
+  tab. The menu and buttons keep the old role until a reload; using them is refused.
+
+**Why it matters.** Someone who lost access can go on reading what is on their screen. It is not a way to new data, and no
+change can take back what a person has already seen or copied.
+
+**Cause in the code.** `src/features/live/live-root.tsx` keeps the role and permissions until the page is loaded again
+(`staleTime: Infinity`). `src/components/providers.tsx` keeps loaded data and does not ask again when the window gets the focus.
+No part of the cache key in `src/lib/data/hooks.ts` changes with the member's access.
+
+**What the task should achieve**
+
+1. An open page learns within a short, stated time that the member's role, clients or membership changed, also after the
+   computer slept or was offline.
+2. It then drops all loaded data of the organization, open details, search results and prepared reports included, and loads
+   again with the current access. A refused request never leaves the earlier data beside its error.
+3. A removed member leaves the organization's pages.
+4. Unsaved input is not lost without a message when the access did not change.
+5. The same behavior in all modules, reports and print views, from one shared place.
+
+**To decide first:** how the page learns of it (asking at intervals and on focus, or a message from the server), how long is
+acceptable, and what it costs in requests.
+
+**Tests it needs:** in the browser with two sessions, a member with an open page and an owner who changes the role, takes the
+client away and removes the member; for at least Identity, Costs, Microsoft security, a report and an open detail.
+
+**Limits:** row level security stays the protection; this task never replaces it.
