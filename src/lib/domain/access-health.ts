@@ -366,22 +366,30 @@ function storedHealth(
     return health("not_checked", "Not synchronized since the connection or its secret changed.");
   const result = sources();
   // A stopped connection whose sources do not explain why carries its own message.
-  return c.status === "error" && (result.state === "ok" || result.state === "not_checked")
-    ? health("failed", "The synchronization stopped before anything was read.", {
-        checks: ["The details show what stopped it."],
-        detail: c.statusMessage,
-      })
-    : result;
+  if (c.status !== "error" || (result.state !== "ok" && result.state !== "not_checked"))
+    return result;
+  const temporary = TEMPORARY.test(c.statusMessage ?? "");
+  return health(
+    temporary ? "temporary" : "failed",
+    "The synchronization stopped before anything was read.",
+    {
+      checks: [
+        temporary ? "Select Sync now again in a few minutes." : "The details show what stopped it.",
+      ],
+      detail: c.statusMessage,
+    },
+  );
 }
 
 export function azureHealth(
-  c: Pick<Connection, "status" | "statusMessage" | "capabilities" | "lastSyncAt">,
+  c: Pick<Connection, "status" | "statusMessage" | "capabilities" | "lastSuccessfulSyncAt">,
   subscriptions: number | null,
 ): AccessHealth {
-  // The stored list is filled by the first synchronization. Until then its being empty says
-  // nothing about what Azure returned to the check (CX-Z-01).
+  // The stored list being empty is Azure's answer only after a synchronization read it. Before the
+  // first one (CX-Z-01), and after one that stopped before the list, it says nothing (CX-Q-01).
+  const read = !!c.lastSuccessfulSyncAt && (c.status === "active" || c.status === "degraded");
   return storedHealth(c, c.capabilities, () =>
-    azureSourcesHealth(c.capabilities, c.lastSyncAt ? subscriptions : null),
+    azureSourcesHealth(c.capabilities, read ? subscriptions : null),
   );
 }
 

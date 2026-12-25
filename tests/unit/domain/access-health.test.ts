@@ -56,7 +56,7 @@ const azure = (o: Partial<Connection> = {}, subscriptions: number | null = 1) =>
     {
       status: "active",
       statusMessage: null,
-      lastSyncAt: "2026-12-25T10:00:00Z",
+      lastSuccessfulSyncAt: "2026-12-25T10:00:00Z",
       capabilities: azureCaps(),
       ...o,
     },
@@ -223,7 +223,7 @@ describe("the state of a service", () => {
     expect(azure({ status: "degraded", capabilities: {} }, 0)).toMatchObject(none);
     expect(azureSourcesHealth({}, 0)).toMatchObject(none);
     // The stored list is empty before the first synchronization, whatever the check found (CX-Z-01).
-    const fresh = { status: "pending", lastSyncAt: null } as const;
+    const fresh = { status: "pending", lastSuccessfulSyncAt: null } as const;
     expect(azure({ ...fresh, capabilities: { inventory: checked("available") } }, 0)).toMatchObject(
       {
         state: "not_checked",
@@ -238,6 +238,23 @@ describe("the state of a service", () => {
         .state,
     ).toBe("temporary");
   });
+
+  it.each([
+    ["Azure Resource Manager could not be reached (network error)", "temporary"],
+    ["Azure returned an unexpected answer", "failed"],
+  ])(
+    "a synchronization that stopped before the list proves no absence (CX-Q-01): %s",
+    (m, state) => {
+      const stopped = { statusMessage: m, capabilities: { inventory: checked("available") } };
+      // `status` is error after the stop, and pending once the secret was replaced.
+      for (const lastSuccessfulSyncAt of [null, "2026-12-24T10:00:00Z"])
+        expect(azure({ ...stopped, status: "error", lastSuccessfulSyncAt }, 0)).toMatchObject({
+          state,
+          detail: m,
+        });
+      expect(azure({ ...stopped, status: "pending" }, 0).state).toBe("not_checked");
+    },
+  );
 
   it.each([
     ["only checked", checked("available")],

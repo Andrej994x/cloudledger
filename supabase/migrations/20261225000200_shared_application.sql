@@ -23,8 +23,14 @@ comment on column public.cloud_connections.shared_application is
 -- ---------------------------------------------------------------------------------------------
 -- The other connection that uses the same application
 -- ---------------------------------------------------------------------------------------------
--- cloud_connections_identity_uidx allows one row per client, provider, tenant and application, so
--- there is at most one.
+-- One row per client, provider, tenant and application, so there is at most one. The first index for
+-- it (cloud_connections_identity_uidx) compares letter case. Every function stores the ids in lower
+-- case, but members could once insert rows directly. If two such rows exist, this statement stops
+-- the migration and nothing of it is applied: which of them to keep is the customer's decision.
+create unique index cloud_connections_identity_ci_uidx
+  on public.cloud_connections (client_id, provider, lower(external_tenant_id), lower(application_id))
+  where external_tenant_id is not null;
+
 create or replace function private.application_partner(c public.cloud_connections)
 returns uuid
 language sql
@@ -145,7 +151,9 @@ begin
         ciphertext = excluded.ciphertext, rotated_at = null, created_at = now(),
         revision = nextval('private.credential_revision_seq');
   update public.cloud_connections
-     set credential_updated_at = now(), credential_expires_at = p_expires_at,
+     -- The time of the write, not of the transaction: replace_shared_credential recognizes a
+     -- replaced secret by it.
+     set credential_updated_at = clock_timestamp(), credential_expires_at = p_expires_at,
          status = case when status in ('disabled', 'error') then 'pending' else status end,
          status_message = case when status in ('disabled', 'error') then null else status_message end
    where id = c.id;

@@ -5,7 +5,7 @@
 -- tests/integration/shared-application.test.ts. Every id, tenant and address is invented.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(89);
+select plan(93);
 
 -- Fixture: organization O1 (clients A and B) and O2 (client C).
 insert into auth.users (id, email) values
@@ -118,6 +118,15 @@ select ok(not has_function_privilege('authenticated', f, 'execute') and not has_
                     'private.store_connection_credential(public.cloud_connections,integer,text,text,text,timestamptz)']) f;
 select ok(not has_column_privilege('authenticated', 'public.cloud_connections', 'shared_application', 'update'),
           'a member cannot set the choice directly');
+select ok((select indisunique and pg_get_indexdef(indexrelid) like '%lower(external_tenant_id), lower(application_id)%'
+             from pg_index where indexrelid = 'public.cloud_connections_identity_ci_uidx'::regclass),
+          'one row per client, service, tenant and application, whatever the letter case');
+select throws_ok($$ insert into public.cloud_connections (organization_id, client_id, provider, display_name, auth_method,
+    external_tenant_id, application_id)
+  select organization_id, client_id, provider, 'Letter case', auth_method, external_tenant_id, app
+    from public.cloud_connections cross join (values ('ABCDEF00-0000-4000-8000-000000000001'), ('abcdef00-0000-4000-8000-000000000001')) v(app)
+   where id = pg_temp.id('d1') $$, '23505', null,
+  'so two rows never stand for one application');
 select ok(not has_table_privilege('authenticated', 'public.cloud_connections', 'insert')
           and not has_any_column_privilege('authenticated', 'public.cloud_connections', 'insert'),
           'nor add a connection without the functions, which store the ids in lower case');
@@ -229,6 +238,16 @@ select is((select count(distinct credential_expires_at)::int from public.cloud_c
   'both show the new expiry date');
 select is((select count(*)::int from public.audit_logs where action = 'connection.credentials_replaced'
             and target_id in (pg_temp.id('d1')::text, pg_temp.id('e1')::text)), 2, 'and both are audited');
+create temp table first_swap as select pg_temp.stored_at('d1') as d, pg_temp.stored_at('e1') as e;
+grant select on first_swap to authenticated;
+set local role authenticated;
+select pg_temp.as_user(1);
+select pg_temp.swap('d1', 'e1', 'newer');
+select throws_ok($$ select public.replace_shared_credential(pg_temp.id('d1'), d, 1, 'iv', 'tag', 'older',
+  pg_temp.id('e1'), e, 1, 'iv', 'tag', 'older', null) from first_swap $$, 'CLG02', null,
+  'a secret replaced a moment ago, even in the same transaction, is recognized');
+reset role;
+select is(pg_temp.cipher('d1') || ' ' || pg_temp.cipher('e1'), 'newer-d1 newer-e1', 'and the newer secret stays');
 
 -- 7. Disconnecting Microsoft Graph
 insert into public.directory_objects (organization_id, client_id, connection_id, tenant_id, object_type, object_id, display_name, first_seen_at, last_seen_at)
@@ -241,7 +260,7 @@ reset role;
 select is(pg_temp.state('d1') || ' ' || pg_temp.state('e1'), 'active|true|azure disabled|true|microsoft_graph', 'Azure stays active');
 select ok((select status_message not like '%new secret%' from public.cloud_connections where id = pg_temp.id('e1')),
   'and nobody is asked for a new secret, which would stop Azure');
-select is(coalesce(pg_temp.cipher('e1'), 'none') || ' ' || pg_temp.cipher('d1'), 'none new-d1', 'only the Graph copy is deleted');
+select is(coalesce(pg_temp.cipher('e1'), 'none') || ' ' || pg_temp.cipher('d1'), 'none newer-d1', 'only the Graph copy is deleted');
 select is((select string_agg(kind || ':' || status, ',' order by kind) from public.sync_jobs
             where connection_id in (pg_temp.id('d1'), pg_temp.id('e1'))), 'costs:queued,identity:cancelled', 'only its job is cancelled');
 set local role authenticated;
