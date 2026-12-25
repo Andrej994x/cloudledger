@@ -5,7 +5,7 @@
 -- tests/integration/shared-application.test.ts. Every id, tenant and address is invented.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(93);
+select plan(94);
 
 -- Fixture: organization O1 (clients A and B) and O2 (client C).
 insert into auth.users (id, email) values
@@ -248,6 +248,14 @@ select throws_ok($$ select public.replace_shared_credential(pg_temp.id('d1'), d,
   'a secret replaced a moment ago, even in the same transaction, is recognized');
 reset role;
 select is(pg_temp.cipher('d1') || ' ' || pg_temp.cipher('e1'), 'newer-d1 newer-e1', 'and the newer secret stays');
+-- The clock of the server was set back: the stored time still moves on.
+update public.cloud_connections set credential_updated_at = now() + interval '1 hour' where id in (pg_temp.id('d1'), pg_temp.id('e1'));
+create temp table ahead as select pg_temp.stored_at('d1') as d;
+set local role authenticated;
+select pg_temp.as_user(1);
+select pg_temp.swap('d1', 'e1', 'newer');
+reset role;
+select ok((select pg_temp.stored_at('d1') > d from ahead), 'the time of a secret only moves forward');
 
 -- 7. Disconnecting Microsoft Graph
 insert into public.directory_objects (organization_id, client_id, connection_id, tenant_id, object_type, object_id, display_name, first_seen_at, last_seen_at)

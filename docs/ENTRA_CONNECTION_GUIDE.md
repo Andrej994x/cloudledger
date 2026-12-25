@@ -173,16 +173,16 @@ the application can do.
 
 ## Messages
 
-| Message                                                        | Likely cause                                                                                                 |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| The Microsoft Entra tenant was not found.                      | Typo in the tenant ID                                                                                        |
-| The application does not exist in this tenant                  | Wrong application ID, or the application is in another tenant                                                |
-| Microsoft Entra ID rejected the client secret.                 | Possibly the Secret ID was entered instead of the value                                                      |
-| The client secret has expired                                  | Create a new secret and replace it in CloudLedger                                                            |
-| Signed in, but Microsoft refused all four lists.               | Possibly permissions missing, delegated instead of application, or no admin consent yet                      |
-| The connected application has permissions that allow changes … | A permission that can change something; remove it in Entra and try again                                     |
-| This application is already used for the other connection      | Choose One App Registration if it belongs to the same client; otherwise use another application              |
-| Too many connection attempts. Try again in an hour.            | 15 checks per user and hour, for Azure and Microsoft Graph together; the confirmation step uses a second one |
+| Message                                                        | Likely cause                                                                                                                    |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| The Microsoft Entra tenant was not found.                      | Typo in the tenant ID                                                                                                           |
+| The application does not exist in this tenant                  | Wrong application ID, or the application is in another tenant                                                                   |
+| Microsoft Entra ID rejected the client secret.                 | Possibly the Secret ID was entered instead of the value                                                                         |
+| The client secret has expired                                  | Create a new secret and replace it in CloudLedger                                                                               |
+| Signed in, but Microsoft refused all four lists.               | Possibly permissions missing, delegated instead of application, or no admin consent yet                                         |
+| The connected application has permissions that allow changes … | A permission that can change something; remove it in Entra and try again                                                        |
+| This application cannot be connected here.                     | One application serves Azure and Graph for one client only, by choosing One App Registration; otherwise use another application |
+| Too many connection attempts. Try again in an hour.            | 15 checks per user and hour, for Azure and Microsoft Graph together; the confirmation step uses a second one                    |
 
 A new role assignment or consent can take a few minutes to take effect.
 

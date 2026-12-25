@@ -656,40 +656,51 @@ removal takes effect. Phase 2: also that `wids` reaches the ID token, and the re
 
 ### 7.4 Live test plan (later, separate approval)
 
-**Before:** implementation merged or approved for testing, independent review of 5.6, backup of the development database,
-owner approval for the migration, for one new connection and for **one** controlled job.
+**Owner's decision (2026-12-25):** the first test uses **one App Registration**: the application of the existing Azure
+connection also reads Microsoft Graph (GR-11), in tenant A. Tenant B is tested separately, including isolation. This replaces
+the earlier recommendation to begin with two applications.
 
-**Phase 1: customer managed, with the owner's tenant**
+**Each of these needs its own approval:** backup, test restore and migrations; the check of Microsoft Graph (step 4); **one**
+controlled job (step 5); every later job, removal of consent or replacement of the secret.
 
-The owner chooses the model before the test. **Recommended: two App Registrations**, because the existing Azure connection
-and its secret are then not involved at all. The other model needs new permissions on the application that already reads
-Azure, and is a second, separately approved test.
+**Before:** CI green on the exact commit; backup of the development database, restored into a copy without network and compared
+table by table; both migrations rehearsed on that copy; then applied, with existing data and waiting jobs compared before and
+after. No worker runs. Any difference stops the procedure.
 
-1. The existing Azure connection stays as it is.
-2. The owner registers a **new, separate** Graph application in the same tenant, with only the three application permissions,
-   and grants consent.
-3. The owner adds the Graph connection to the **same CloudLedger client** as the Azure connection, because names in Azure RBAC
-   are resolved only within one client. The owner enters the secret in the CloudLedger form, never in chat, terminal or Git.
-4. Preflight: scope, exact job, fingerprint of all other queued jobs.
-5. One controlled identity job.
-6. Comparison with the Entra admin center: number of users, groups, app registrations and enterprise applications; five
-   samples of each; every credential date; RBAC names against the Azure portal.
-7. The owner removes one permission: only that source changes to "No permission" and the data stays. Then restores it. This
-   needs a second controlled job, approved separately.
-8. Check: other jobs unchanged, Azure data unchanged, no secret or name in logs.
+**Tenant A, one App Registration**
 
-`User.ReadBasic.All` (4.3) and the group properties are decided in this test.
+1. In Entra the owner checks that the secret of the application is valid; if CloudLedger holds no expiry date, it cannot warn.
+2. The owner adds the **application** permissions `User.ReadBasic.All`, `Group.ReadBasic.All` and `Application.Read.All` to the
+   same App Registration and grants admin consent. The Azure role stays as it is. A permission that allows changes makes
+   CloudLedger refuse the connection (GR-10).
+3. Fingerprint of the Azure connection (status, dates, stored secret, subscriptions, data, jobs) and of every other job.
+4. In CloudLedger: the Azure connection → "Add Microsoft Graph with this application". Two-step verification, a name and the
+   confirmation that the whole tenant is read; **no secret is entered**. **This check already sends requests to Microsoft**: one
+   sign-in, the application's own permissions and one row of each of the four lists, which is discarded. If Microsoft refuses all
+   four lists, or the application may change something, nothing is stored. If it refuses only some, the connection is stored and
+   those sources say so.
+5. The Azure connection and all other jobs must be unchanged. Preflight, then one controlled identity job.
+6. Comparison with the Entra admin center: number of users, groups, app registrations and enterprise applications; five samples
+   of each; every credential date; names in Azure RBAC against the Azure portal.
+7. Check: other jobs and Azure data unchanged, no secret or name in logs.
+8. Later, each approved separately: consent removed (Graph shows "Missing permission or consent", earlier data stays, Azure
+   works); Graph disconnected and connected again without a secret; the secret replaced for both, last.
 
-**One App Registration (GR-11), its own approval**
+`User.ReadBasic.All` (4.3, GR-02) and the group properties are decided in this test. The order of steps 4, 5 and 7 is rehearsed
+with synthetic answers in `shared-application.test.ts` ("the order of the live test"). That does not replace the live test.
 
-1. The owner adds the three application permissions to the application of the existing Azure connection and grants consent.
-2. Preflight as above, with a fingerprint of the Azure connection: status, dates, subscriptions, jobs.
-3. In CloudLedger: One App Registration → the existing Azure connection. No secret is entered. **The check sends requests to
-   Microsoft, also without a synchronization.**
-4. The Azure connection and all other jobs must be unchanged. Then one controlled identity job.
-5. The owner removes the consent: Graph shows "Missing permission or consent", Azure stays as it is.
-6. Disconnecting Graph: Azure keeps its credential. Then connecting it again without a secret.
-7. Replacing the secret changes both. This also ends the use of the old secret, so it comes last and needs its own approval.
+**Tenant B, separately**
+
+1. Its own App Registration, permissions and consent, in **another organization of CloudLedger**: the controlled command accepts
+   only an organization with one Graph connection, whose data can come from nowhere else.
+2. Steps 1 to 7 as above, with the fingerprint of tenant A before and after: nothing of A may change.
+3. Isolation with real sessions: a member of A sees nothing of B and the reverse, on the pages, in search, in reports, in exports
+   and when the address of an object is opened directly; names in Azure RBAC never come from the other tenant.
+4. Isolation between two **clients of one organization** is not covered by this. It is proven with synthetic data only (7.1); a
+   live test of it needs a decision on how the second job is run.
+
+**Two App Registrations** stay supported and are tested live afterwards, if the owner wants it: the same steps with a separate
+application, whose secret is entered in the form of CloudLedger, never in chat, terminal or Git.
 
 **What one tenant does not prove:** large directories and throttling, other tenants' policies (Conditional Access, consent
 restrictions), several tenants of one client, isolation between real customers, licence differences. Isolation between

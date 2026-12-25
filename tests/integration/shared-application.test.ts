@@ -7,6 +7,7 @@ import { azureHealth, graphHealth } from "@/lib/domain/access-health";
 import { LiveRepository } from "@/lib/data/live-repository";
 import { loadCredential } from "@/lib/encryption/vault";
 import { createGraphReaderFactory } from "@/lib/sync/graph-reader";
+import { runControlledSync } from "@/lib/sync/controlled-sync";
 import { processNextJob } from "@/lib/sync/worker";
 import type * as GraphAccess from "@/server/graph-access";
 import { group, MockGraph, REQUIRED, user } from "../graph/mock-graph";
@@ -143,6 +144,14 @@ async function connections(clientId: string) {
   return data!.length;
 }
 
+const graphReaders = createGraphReaderFactory({
+  tokenProvider: entra.tokenProvider,
+  transport: {
+    fetch: (i, init) => entra.fetch(i, init),
+    maxRetries: 0,
+    sleep: async () => {},
+  },
+});
 /** Runs every queued job with the production worker; each reader signs in with its own copy. */
 async function work() {
   const done: Record<string, string> = {};
@@ -164,14 +173,7 @@ async function work() {
         reader.graph = [vm("vm-shared")];
         return reader;
       },
-      graphReaderFactory: createGraphReaderFactory({
-        tokenProvider: entra.tokenProvider,
-        transport: {
-          fetch: (i, init) => entra.fetch(i, init),
-          maxRetries: 0,
-          sleep: async () => {},
-        },
-      }),
+      graphReaderFactory: graphReaders,
       heartbeatMs: 60_000,
       log: () => {},
     });
@@ -250,6 +252,105 @@ afterAll(async () => {
 });
 
 describe("Microsoft Graph for an existing Azure connection", () => {
+  /**
+   * The order of the first live test (plan 7.4): an organization with one Azure connection that has
+   * been read, whose cost retry waits; Graph is added without a secret; then exactly one
+   * controlled job. Microsoft is synthetic here.
+   */
+  it("the order of the live test: no secret, one controlled Graph job, Azure unchanged", async () => {
+    const person = await createTestUser("shared-live-order");
+    caller = person;
+    const orgId = await createOrg(person, "Shared live order");
+    const clientId = await client(orgId, "Shared live client");
+    const a = application([]);
+    const first = await connectSharedApplication(input(clientId, a));
+    if (!first.ok || !first.azure.connected) throw new Error(JSON.stringify(first));
+    const azureId = first.azure.connectionId;
+    await work();
+    await sql`update public.cloud_connections
+                 set status = 'degraded', status_message = '1 capability incomplete: costs'
+               where id = ${azureId}`;
+    const waiting = await db.from("sync_jobs").insert({
+      organization_id: orgId,
+      client_id: clientId,
+      connection_id: azureId,
+      kind: "costs",
+      trigger: "retry",
+      priority: 5,
+    });
+    expect(waiting.error).toBeNull();
+    /** Everything Azure has, byte for byte; `shared_application` is the one intended change. */
+    const azureState = async () =>
+      JSON.stringify(
+        await sql`
+          select to_jsonb(c) - 'shared_application' - 'updated_at' as connection,
+                 (select to_jsonb(k) from private.cloud_credentials k where k.connection_id = c.id) as secret,
+                 (select jsonb_agg(to_jsonb(j) order by j.id) from public.sync_jobs j where j.connection_id = c.id) as jobs,
+                 (select jsonb_agg(to_jsonb(s) order by s.id) from public.cloud_subscriptions s where s.connection_id = c.id) as subscriptions,
+                 (select jsonb_agg(to_jsonb(r) order by r.id) from public.resources r where r.client_id = c.client_id) as resources
+            from public.cloud_connections c where c.id = ${azureId}`,
+      );
+    const before = await azureState();
+    expect(before).toContain('"kind":"costs"');
+    expect(before).toContain("vm-shared");
+    const add = (confirmed: typeof CONFIRMED) =>
+      connectWithStoredApplication({
+        sourceId: azureId,
+        displayName: "Live order (Microsoft Graph)",
+        sharedIdentity: true,
+        wholeTenant: true,
+        confirmed,
+      });
+
+    // Before the permissions and the consent: refused, and nothing is stored or marked as shared.
+    expect(await add(CONFIRMED)).toMatchObject({
+      ok: false,
+      health: { graph: { state: "missing_access" } },
+    });
+    expect(await connections(clientId)).toBe(1);
+    expect((await row(azureId)).shared_application).toBe(false);
+    expect(await azureState()).toBe(before);
+
+    a.app.permissions = [...REQUIRED];
+    const added = await add(CONFIRMED);
+    if (!added.ok || !added.graph?.connected) throw new Error(JSON.stringify(added));
+    expect(JSON.stringify(added)).not.toContain(a.secret);
+    const graphId = added.graph.connectionId;
+    expect(await secretOf(graphId)).toBe(a.secret);
+    expect(await jobsOf(graphId)).toEqual(["identity:queued"]);
+    expect(await azureState()).toBe(before);
+
+    // The controlled command accepts exactly this job and never opens an Azure reader.
+    const [job] = await sql<{ id: string }[]>`
+      select id from public.sync_jobs where connection_id = ${graphId}`;
+    const run = (preflight: boolean) =>
+      runControlledSync({
+        db,
+        sql,
+        leaseClient,
+        workerId: "shared-controlled",
+        readerFactory: async () => {
+          throw new Error("Azure must not be read");
+        },
+        graphReaderFactory: graphReaders,
+        args: { connectionId: graphId, jobId: job!.id, preflight },
+        log: () => {},
+      });
+    expect((await run(true)).run).toBeUndefined();
+    expect(await jobsOf(graphId)).toEqual(["identity:queued"]);
+    expect((await run(false)).run).toMatchObject({
+      recorded: true,
+      status: "succeeded",
+      queueUnchanged: true,
+      followUpJobs: 0,
+    });
+    expect(await azureState()).toBe(before);
+    const [{ n }] = await sql<{ n: number }[]>`
+      select count(*)::int n from public.directory_objects where connection_id = ${graphId}`;
+    expect(n).toBeGreaterThan(0);
+    await expect(run(false)).rejects.toThrow(/queued, untouched/);
+  }, 60_000);
+
   it("is added with the stored secret; the Azure connection keeps everything", async () => {
     const a = application();
     // The Azure connection as it exists today: created on its own, read and with a queued job.

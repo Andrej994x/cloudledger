@@ -214,7 +214,7 @@ describe("connecting", () => {
   });
 
   it.each([
-    ["CLG01", "applicationId", /already serves the other Microsoft connection/],
+    ["CLG01", "applicationId", /^This application cannot be connected here\. In one organization/],
     ["23505", "tenantId", /already has a Microsoft Graph connection/],
     ["42501", "clientId", /client you can manage/],
   ])("the database refuses with %s", async (code, field, text) => {

@@ -151,9 +151,10 @@ begin
         ciphertext = excluded.ciphertext, rotated_at = null, created_at = now(),
         revision = nextval('private.credential_revision_seq');
   update public.cloud_connections
-     -- The time of the write, not of the transaction: replace_shared_credential recognizes a
-     -- replaced secret by it.
-     set credential_updated_at = clock_timestamp(), credential_expires_at = p_expires_at,
+     -- Later than the time before it, whatever the clock says: replace_shared_credential recognizes
+     -- a replaced secret by it.
+     set credential_updated_at = greatest(clock_timestamp(), credential_updated_at + interval '1 microsecond'),
+         credential_expires_at = p_expires_at,
          status = case when status in ('disabled', 'error') then 'pending' else status end,
          status_message = case when status in ('disabled', 'error') then null else status_message end
    where id = c.id;

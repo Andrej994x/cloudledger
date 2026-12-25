@@ -61,7 +61,7 @@ test.describe("first run", () => {
 
     // The wizard validates identifiers locally before anything is sent to Microsoft.
     await page.goto("/app/connections/new");
-    await page.getByRole("link", { name: /Inventory, costs, security/ }).click();
+    await page.getByRole("link", { name: "Connect Azure", exact: true }).click();
     await page.getByRole("combobox", { name: "Client", exact: true }).click();
     await page.getByRole("option", { name: "Contoso E2E" }).click();
     await page.getByLabel("Connection name").fill("Contoso production tenant");
@@ -81,7 +81,7 @@ test.describe("first run", () => {
 
     // Microsoft Graph is a separate, optional choice with its own steps and confirmation.
     await page.goto("/app/connections/new");
-    await page.getByRole("link", { name: /Microsoft Graph/ }).click();
+    await page.getByRole("link", { name: "Connect Microsoft Graph", exact: true }).click();
     await expect(page.getByText("This covers the whole tenant")).toBeVisible();
     await page.getByRole("button", { name: /^Continue/ }).click();
     await page.getByRole("button", { name: /^Enter credentials/ }).click();

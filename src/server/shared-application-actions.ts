@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import type { ConnectionCheck } from "@/lib/cloud/providers/azure/probes";
 import { failedCheckHealth, type AccessHealth } from "@/lib/domain/access-health";
+import { signInReason } from "@/lib/domain/sign-in";
 import {
   parsePermissionCheck,
   writePermissionMessage,
@@ -463,9 +464,18 @@ export async function connectWithStoredApplication(
     clientId: source.application_id,
     clientSecret: stored.clientSecret,
   };
+  /** The next step for a sign-in Microsoft refused: a new secret only when the secret is the reason. */
+  const nextStep = (message: string) => {
+    const reason = signInReason(message);
+    if (reason === "secret_expired" || reason === "secret_rejected")
+      return `Replace the secret of the ${NAME[from]} connection first, then add ${NAME[target]}.`;
+    const kept = `${NAME[target]} was not connected. ${unchanged}`;
+    return reason === "credential_rejected"
+      ? `${kept} Possible cause: the secret expired or was deleted. Check it in Microsoft Entra before you replace it.`
+      : kept;
+  };
   const refused = (
     message: string,
-    signIn: string,
     failure?: Parameters<typeof failedCheckHealth>[1],
   ): Failure => ({
     ok: false,
@@ -477,10 +487,7 @@ export async function connectWithStoredApplication(
               : { graph: failedCheckHealth("graph", failure) },
         }
       : {}),
-    error:
-      signIn === "rejected"
-        ? `${message} Replace the secret of the ${NAME[from]} connection first, then add ${NAME[target]}.`
-        : `${message} ${NAME[target]} was not connected. ${unchanged}`,
+    error: `${message} ${nextStep(message)}`,
   });
   const store = () =>
     share(supabase, {
@@ -493,7 +500,7 @@ export async function connectWithStoredApplication(
 
   if (target === "azure") {
     const access = await checkAzureAccess(credentials, { probe: true });
-    if (!access.ok) return refused(access.message, access.signIn, access);
+    if (!access.ok) return refused(access.message, access);
     const added = await store();
     if (!added.ok) return added;
     return { ok: true, azure: await azureSide(supabase, user.id, added.id, access) };
@@ -502,14 +509,13 @@ export async function connectWithStoredApplication(
   if (!access.ok) {
     if (partner && access.permissions)
       await recordPermissionCheck(partner.id, user.id, access.permissions);
-    return refused(access.message, access.signIn, access);
+    return refused(access.message, access);
   }
   // GR-10: a write permission once found counts until a check shows that it is gone.
   const earlier = parsePermissionCheck(partner?.permission_check);
   if (earlier?.result === "write" && access.permissions.result === "not_checked")
     return refused(
       `${writePermissionMessage(earlier.write)} Whether that changed could not be checked now: the check needs Application.Read.All with admin consent.`,
-      access.permissions.result,
     );
   const added = await store();
   if (!added.ok) return added;

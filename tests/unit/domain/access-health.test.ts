@@ -51,17 +51,18 @@ const azureCaps = (over: Partial<Record<Capability, S>> = {}): Partial<Record<Ca
   >),
   ...over,
 });
-const azure = (o: Partial<Connection> = {}, subscriptions: number | null = 1) =>
-  azureHealth(
-    {
-      status: "active",
-      statusMessage: null,
-      lastSuccessfulSyncAt: "2026-12-25T10:00:00Z",
-      capabilities: azureCaps(),
-      ...o,
-    },
-    subscriptions,
-  );
+const azure = (o: Partial<Connection> = {}, subscriptions: number | null = 1) => {
+  const c = {
+    status: "active" as Connection["status"],
+    statusMessage: null,
+    // Every finished run sets the first, also one that read nothing; the second only one that read.
+    lastSyncAt: "2026-12-25T10:00:00Z",
+    lastSuccessfulSyncAt: "2026-12-25T10:00:00Z",
+    capabilities: azureCaps(),
+    ...o,
+  };
+  return azureHealth(c, subscriptions);
+};
 const graph = (o: Partial<GraphConnection> = {}) =>
   graphHealth({
     status: "active",

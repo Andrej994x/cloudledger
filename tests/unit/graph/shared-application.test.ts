@@ -311,6 +311,27 @@ describe("one new application for both", () => {
 });
 
 describe("adding a service to a connected application", () => {
+  it.each([
+    ["secret_expired", /Replace the secret of the Azure connection first/],
+    ["secret_rejected", /Replace the secret of the Azure connection first/],
+    ["credential_rejected", /The Azure connection is unchanged\. Possible cause: the secret/],
+    ["application_disabled", /disabled .*The Azure connection is unchanged\.$/],
+    ["application_not_found", /does not exist .*The Azure connection is unchanged\.$/],
+    ["tenant_not_found", /The Azure connection is unchanged\.$/],
+  ] as const)("%s: a new secret is advised only when it is the reason", async (reason, text) => {
+    connections = [row(AZURE, "azure")];
+    checkGraphAccess.mockResolvedValue({
+      ok: false,
+      reason: "other",
+      signIn: "rejected",
+      message: SIGN_IN_MESSAGE[reason],
+    });
+    const res = await add();
+    expect(res).toMatchObject({ ok: false, health: { graph: { state: "sign_in_failed" } } });
+    expect((res as { error: string }).error).toMatch(text);
+    expect(stored()).toEqual([]);
+  });
+
   it("Graph is added to Azure with the stored secret; Azure is not touched", async () => {
     connections = [row(AZURE, "azure")];
     const res = await add();

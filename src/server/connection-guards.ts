@@ -51,7 +51,8 @@ export async function manageable(supabase: UserDb, connectionId: string) {
  */
 export const SAME_APPLICATION_CODE = "CLG01";
 export const SAME_APPLICATION_ERROR =
-  "This application already serves the other Microsoft connection of this tenant. One application can serve Azure and Microsoft Graph only within one client, through Add connection, One App Registration. Otherwise use a separate application.";
+  // States the rule, not that another connection exists: the person may not see every client.
+  "This application cannot be connected here. In one organization, an application serves Azure and Microsoft Graph for one client only, through Add connection, One App Registration. Use a separate application, or ask an owner or administrator who sees every client.";
 
 /** The database's code for the two connections of one application having changed meanwhile. */
 export const SHARED_CREDENTIAL_CODE = "CLG02";
