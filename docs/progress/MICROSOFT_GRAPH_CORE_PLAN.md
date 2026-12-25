@@ -663,6 +663,9 @@ the earlier recommendation to begin with two applications.
 **Each of these needs its own approval:** backup, test restore and migrations; the check of Microsoft Graph (step 4); **one**
 controlled job (step 5); every later job, removal of consent or replacement of the secret.
 
+**Status (2026-12-25):** backup, test restore, rehearsal and both migrations are done on the development database; all existing data
+and the waiting jobs are unchanged. Nothing was sent to Microsoft Graph. Next: step 4, not approved yet.
+
 **Before:** CI green on the exact commit; backup of the development database, restored into a copy without network and compared
 table by table; both migrations rehearsed on that copy; then applied, with existing data and waiting jobs compared before and
 after. No worker runs. Any difference stops the procedure.
@@ -690,15 +693,42 @@ after. No worker runs. Any difference stops the procedure.
 with synthetic answers in `shared-application.test.ts` ("the order of the live test"). The logs of step 7 are checked in the live
 test itself. The rehearsal does not replace the live test.
 
-**Tenant B, separately**
+**Tenant B, separately: isolation with real data, in two parts (owner, 2026-12-25)**
 
-1. Its own App Registration, permissions and consent, in **another organization of CloudLedger**: the controlled command accepts
-   only an organization with one Graph connection, whose data can come from nowhere else, also not from one deleted earlier.
-2. Steps 1 to 7 as above, with the fingerprint of tenant A before and after: nothing of A may change.
-3. Isolation with real sessions: a member of A sees nothing of B and the reverse, on the pages, in search, in reports, in exports
-   and when the address of an object is opened directly; names in Azure RBAC never come from the other tenant.
-4. Isolation between two **clients of one organization** is not covered by this. It is proven with synthetic data only (7.1); a
-   live test of it needs a decision on how the second job is run.
+Both parts compare real users, groups and applications of two tenants, with real sessions of members. The owner creates the
+members and signs in; CloudLedger's developers and agents enter no password. Each connection and each job has its own approval.
+
+_Part 1: between two organizations._ Tenant B is connected in **another organization of CloudLedger**, with its own App
+Registration, permissions and consent. Steps 1 to 7 as above. The controlled command can already do this.
+
+_Part 2: between two clients of one organization._ The organization of tenant A gets a second client, and that client gets a
+Microsoft Graph connection to tenant B. The application of part 1 can be used again. Three members are needed: one who sees only
+the first client, one who sees only the second (both with a role that opens Identity, for example Security Analyst), and the owner.
+
+**Condition for part 2, a separate decision:** the controlled command refuses an organization with a second Microsoft Graph
+connection (`private.scoped_worker_connection`), and the normal worker may not run, because it would take the protected jobs.
+Proposed: for Microsoft Graph the connection has to be the only one of its provider in its **client**, no longer in its
+organization; for Azure the rule stays. Every directory row carries its connection, and the database lets a job write only for its
+own connection (`enforce_directory_row`, `enforce_own_lease_row`; pgTAP `035`). This needs a small migration and its tests, first on a
+disposable database; it is not implemented.
+
+Checked in both parts and in both directions:
+
+| Check                                                                                                       | Expected                                                                             |
+| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Identity: overview, users, groups, applications                                                             | Only the own tenant; the numbers equal those of that tenant in Entra                 |
+| Search, filters, reports and exports                                                                        | No name, address or ID of the other tenant                                           |
+| Address of an object, connection or report of the other side, opened directly                               | Not found, as for something that does not exist                                      |
+| Data interface with the member's own session (people, groups, applications, credentials, connections, jobs) | No row of the other side                                                             |
+| Names in Azure RBAC                                                                                         | An ID of the other tenant stays an ID, with the reason                               |
+| Notices of expiring credentials, Action Center                                                              | Only for members who can see that client                                             |
+| Synchronization, then disconnecting, of one side                                                            | The other side's rows, stored secret, status and jobs are identical before and after |
+| Part 2 only: the owner                                                                                      | Sees both clients, each with its own tenant, never mixed                             |
+| Part 2 only: access to a client taken away                                                                  | Nothing of it after the page is loaded again (a page that is already open: CX-J-01)  |
+
+**One row of the other side that is visible anywhere is a security defect: the test stops and no further tenant is connected.**
+Known and expected in part 2: an administrator limited to some clients can conclude from a refusal that an application is in use
+(G-1).
 
 **Two App Registrations** stay supported and are tested live afterwards, if the owner wants it: the same steps with a separate
 application, whose secret is entered in the form of CloudLedger, never in chat, terminal or Git.
