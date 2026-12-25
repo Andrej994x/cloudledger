@@ -152,8 +152,11 @@ describe("checking an application", () => {
     expect(c.result).toBe("unclear");
     expect(c.unclear).toContain("User.Read.All (more than one API is named Microsoft Graph)");
     expect(c.missing).toEqual([]);
-    expect(checkAssignments([...graph("Mail.ReadWrite"), namesake], AT)).toMatchObject({
+    // A write can belong to the real one: refused, without claiming that it does.
+    const write = { ...graph("Mail.ReadWrite")[0]!, resourceId: "other-1" };
+    expect(checkAssignments([...graph(...REQUIRED_PERMISSIONS), write], AT)).toMatchObject({
       result: "write",
+      write: ["Mail.ReadWrite (possibly of another API that is also named Microsoft Graph)"],
     });
   });
 

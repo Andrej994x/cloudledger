@@ -91,11 +91,12 @@ export function checkAssignments(
   const unclear = new Set<string>();
   const held = new Set<string>();
   // The list can only be read with a permission of the real Microsoft Graph, so it is always
-  // among the APIs with that name. A second one with the same name makes its reads uncertain; a
-  // write stays a refusal, because it can belong to the real one.
+  // among the APIs with that name. A second one with the same name makes its reads uncertain. A
+  // write is still refused, because it can belong to the real one, and says that this is not sure.
   const sameName = new Set(
     assignments.filter((a) => a.resourceDisplayName === GRAPH_NAME).map((a) => a.resourceId),
   );
+  const ambiguous = sameName.size > 1;
   for (const a of assignments) {
     const name = NAMES[a.appRoleId];
     const graph = a.resourceDisplayName === GRAPH_NAME;
@@ -109,8 +110,11 @@ export function checkAssignments(
       continue;
     }
     const kind = classifyPermission(name);
-    if (kind === "write") write.add(name);
-    else if (sameName.size > 1) {
+    if (kind === "write")
+      write.add(
+        ambiguous ? `${name} (possibly of another API that is also named ${GRAPH_NAME})` : name,
+      );
+    else if (ambiguous) {
       unclear.add(`${name} (more than one API is named ${GRAPH_NAME})`);
       held.add(name);
     } else if (kind === "unclear") unclear.add(name);

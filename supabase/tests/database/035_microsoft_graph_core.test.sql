@@ -5,7 +5,7 @@
 -- Every id, tenant and address is invented.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(156);
+select plan(159);
 
 -- Fixture: organizations O1 (clients A and B) and O2 (client C). Tenant T1 is connected to A and
 -- B of O1 and to C of O2; tenant T2 to A only.
@@ -628,6 +628,29 @@ select is((select count(*)::int from public.directory_objects where connection_i
   'the directory goes with its connection');
 select is((select count(*)::int from public.cloud_connections where id = '00000000-0000-4000-8000-0000000035d1'), 1,
   'the Azure connection of the client stays');
+
+-- 11b. A job that ends for good without its engine: lists it did not reach do not pass as read
+update public.cloud_connections set capabilities = jsonb_build_object(
+    'directory_users', jsonb_build_object('status', 'available', 'checkedAt', now(), 'lastCompleteAt', now()),
+    'directory_groups', jsonb_build_object('status', 'available', 'checkedAt', now() - interval '1 day', 'lastCompleteAt', '2026-12-20T10:00:00.000Z'),
+    'directory_applications', jsonb_build_object('status', 'missing_permission', 'checkedAt', now() - interval '1 day'))
+ where id = '00000000-0000-4000-8000-0000000035e5';
+delete from public.sync_jobs where connection_id = '00000000-0000-4000-8000-0000000035e5';
+insert into public.sync_jobs (organization_id, client_id, connection_id, kind, trigger, status, started_at, locked_at, attempts, max_attempts)
+select organization_id, client_id, id, 'identity', 'manual', 'running', now() - interval '2 hours', now() - interval '2 hours', 3, 3
+  from public.cloud_connections where id = '00000000-0000-4000-8000-0000000035e5';
+create function pg_temp.lists() returns text language sql as $$
+  select string_agg(cap || '=' || coalesce(c.capabilities -> cap ->> 'status', '-'), ' ' order by cap)
+    from public.cloud_connections c, unnest(private.directory_capabilities()) cap
+   where c.id = '00000000-0000-4000-8000-0000000035e5';
+$$;
+select public.recover_stale_sync_jobs(600);
+select is((select status from public.sync_jobs where connection_id = '00000000-0000-4000-8000-0000000035e5'),
+  'failed', 'a job without a sign of life and without an attempt left has failed');
+select is(pg_temp.lists(), 'directory_applications=missing_permission directory_groups=error directory_service_principals=error directory_users=available',
+  'only the lists it did not reach are marked; a refused one stays refused');
+select is((select capabilities #>> '{directory_groups,lastCompleteAt}' from public.cloud_connections where id = '00000000-0000-4000-8000-0000000035e5'),
+  '2026-12-20T10:00:00.000Z', 'with the date of the last complete read');
 
 -- 12. The schedule, and disconnecting through the function
 delete from public.sync_jobs where connection_id = '00000000-0000-4000-8000-0000000035e5';

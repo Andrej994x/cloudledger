@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AzureThrottledError } from "@/lib/cloud/providers/azure/transport";
 import { LiveRepository } from "@/lib/data/live-repository";
 import { directoryRead, principalName } from "@/lib/domain/directory-read";
@@ -867,6 +867,70 @@ describe("Azure and Graph are independent", () => {
       select status, locked_by from public.sync_jobs where id = ${jobId}`;
     expect(job).toEqual({ status: "running", locked_by: "another-worker" });
     await sql`update public.sync_jobs set status = 'cancelled' where id = ${jobId}`;
+  });
+
+  it("a worker that stopped for good leaves no unread list as current", async () => {
+    const before = await caps(c1);
+    expect(before.directory_groups!.status).toBe("available");
+    const jobId = await queue(c1);
+    let stopped = false;
+    let recovered: number | null = null;
+    const factory = createGraphReaderFactory({
+      tokenProvider: graph.tokenProvider,
+      transport: {
+        maxRetries: 0,
+        fetch: async (input, init) => {
+          if (String(input).includes("/groups") && !stopped) {
+            stopped = true;
+            // As maintenance finds it later: no sign of life, and no attempt left.
+            await sql`update public.sync_jobs
+                         set attempts = max_attempts, heartbeat_at = now() - interval '1 hour'
+                       where id = ${jobId}`;
+            recovered = (await db.rpc("recover_stale_sync_jobs")).data;
+          }
+          return graph.fetch(input, init);
+        },
+      },
+    });
+    const res = await work(jobId, factory);
+    expect(recovered).toBe(1);
+    expect(res.recorded).toBe(false);
+    const after = await caps(c1);
+    // The user list was read by this job; the others only by an earlier one.
+    expect(after.directory_users!.status).toBe("available");
+    expect(after.directory_users!.lastCompleteAt).not.toBe(before.directory_users!.lastCompleteAt);
+    const c = (
+      await new LiveRepository(owner2.client, org2, owner2.id).listGraphConnections(c1.clientId)
+    ).find((x) => x.id === c1.id)!;
+    for (const type of ["group", "application", "service_principal"] as const)
+      expect(directoryRead(c, type, new Date(), 48)).toMatchObject({
+        state: "outdated",
+        message: "The last synchronization stopped before this list was read.",
+        hasCompleteRead: true,
+      });
+    expect(directoryRead(c, "group", new Date(), 48).lastCompleteAt).toBe(
+      before.directory_groups!.lastCompleteAt,
+    );
+    // The connection stays on the schedule, and a complete read clears it.
+    expect((await row(c1)).status).toBe("active");
+    expect((await read(c1)).outcome.status).toBe("succeeded");
+    expect(Object.values(await caps(c1)).map((x) => x.status)).toEqual(Array(4).fill("available"));
+  });
+
+  it("a worker error outside the engine, at the last attempt, does the same", async () => {
+    const jobId = await queue(c1);
+    await sql`update public.sync_jobs set attempts = max_attempts - 1 where id = ${jobId}`;
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await work(jobId, async () => {
+      throw new Error("not a provider answer");
+    });
+    errors.mockRestore();
+    expect(res.outcome.status).toBe("failed");
+    const [job] = await sql<{ status: string }[]>`
+      select status from public.sync_jobs where id = ${jobId}`;
+    expect(job!.status).toBe("failed");
+    expect(Object.values(await caps(c1)).map((x) => x.status)).toEqual(Array(4).fill("error"));
+    expect((await read(c1)).outcome.status).toBe("succeeded");
   });
 
   it("a connection disconnected during the read stores nothing more", async () => {

@@ -428,6 +428,43 @@ $$;
 revoke all on function private.directory_capabilities() from public, anon, authenticated;
 revoke all on function private.provider_capabilities(text) from public, anon, authenticated;
 grant execute on function private.directory_capabilities() to authenticated;
+
+-- A job can end without its engine: its worker stopped for good, or failed outside it. The lists
+-- it was to read and did not reach keep their data and date, but no longer pass as read by the
+-- latest attempt. A list read by this job, and one that Microsoft refused, stay as they are.
+-- Before the update, because the job's own lease ends with it.
+create or replace function private.mark_unread_directory_lists()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not exists (select 1 from public.cloud_connections c
+                  where c.id = new.connection_id and c.status <> 'disabled') then
+    return new;
+  end if;
+  update public.cloud_connections c
+     set capabilities = coalesce(c.capabilities, '{}'::jsonb) || (
+           select coalesce(jsonb_object_agg(l.cap, jsonb_strip_nulls(jsonb_build_object(
+                    'status', 'error',
+                    'message', 'The last synchronization stopped before this list was read.',
+                    'checkedAt', to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                    'lastCompleteAt', c.capabilities -> l.cap ->> 'lastCompleteAt'))), '{}'::jsonb)
+             from unnest(private.directory_capabilities()) as l(cap)
+            where (coalesce(cardinality(new.retry_capabilities), 0) = 0
+                   or l.cap = any (new.retry_capabilities))
+              and coalesce(c.capabilities -> l.cap ->> 'status', 'unknown') in ('available', 'unknown')
+              and coalesce((c.capabilities -> l.cap ->> 'checkedAt')::timestamptz, '-infinity')
+                  < coalesce(new.started_at, now()))
+   where c.id = new.connection_id;
+  return new;
+end;
+$$;
+revoke all on function private.mark_unread_directory_lists() from public, anon, authenticated;
+create trigger sync_jobs_unread_lists before update of status on public.sync_jobs
+  for each row when (new.kind = 'identity' and old.status = 'running' and new.status = 'failed')
+  execute function private.mark_unread_directory_lists();
 grant execute on function private.provider_capabilities(text) to authenticated;
 
 create or replace function public.sync_retry_superseded(p_job_id uuid)
