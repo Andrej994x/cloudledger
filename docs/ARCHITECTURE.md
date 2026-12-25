@@ -134,7 +134,10 @@ flowchart LR
   shares the queue, lease, vault and schedule with Azure. The Azure contract above is not widened by it:
   directory lists are a separate capability list (`src/lib/domain/directory.ts`). Only
   `src/lib/sync/graph-reader.ts` turns a stored Graph connection into a token, chosen by the connection
-  model; an application managed by CloudLedger (phase 2) would be one more case there.
+  model; an application managed by CloudLedger (phase 2) would be one more case there. A customer may use
+  one application for both services of a client (GR-11): that is one identity behind two connections, each
+  with its own sealed copy of the secret, status and jobs, so nothing in the worker depends on it
+  ([plan 3.9](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#39-one-or-two-app-registrations-gr-11)).
 
 ## Important trade-offs
 

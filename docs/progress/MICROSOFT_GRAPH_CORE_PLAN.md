@@ -7,6 +7,10 @@
 >
 > **Owner decisions, 2026-12-24:** GR-01, GR-03 to GR-07 and GR-10 are decided ([8.3](#83-owner-decisions)). The rest of this
 > document is the plan as it was approved; statements about "today" describe the state before the implementation.
+>
+> **Extended on 2026-12-25 (GR-11):** the customer chooses between **one** App Registration for Azure and Graph and **two**
+> separate ones. The model, its limits and the reasons are in [3.9](#39-one-or-two-app-registrations-gr-11). Where an
+> earlier part said that the applications are always different, it now points there.
 
 Microsoft Graph is not Azure Resource Graph. Resource Graph is an Azure Resource Manager query service that CloudLedger
 already reads with the Reader role. Microsoft Graph is a different API with its own permissions, and it holds the
@@ -23,9 +27,9 @@ directory of a Microsoft Entra tenant: users, groups and applications.
 
 **The plan in short**
 
-1. Graph becomes a **second, optional connection** beside Azure, with its own application, permissions, status, credential
-   and synchronization. The existing worker and queue are reused.
-2. **The first implementation is customer managed only:** the customer registers a separate application for Graph and enters
+1. Graph becomes a **second, optional connection** beside Azure, with its own permissions, status, stored credential and
+   synchronization, and with its own application unless the customer chooses one for both ([3.9](#39-one-or-two-app-registrations-gr-11)). The existing worker and queue are reused.
+2. **The first implementation is customer managed only:** the customer registers the application for Graph and enters
    its data in CloudLedger. The **CloudLedger-managed** model is a second phase, designed here and added later without
    changing the first ([3.2](#32-two-phases-for-graph-onboarding), [3.6](#36-how-phase-2-is-added-without-tying-phase-1-to-it-or-the-reverse-p)).
 3. Three read permissions are enough for Core: `User.ReadBasic.All`, `Group.ReadBasic.All`, `Application.Read.All`. The
@@ -121,11 +125,11 @@ flowchart LR
 - **A second worker is not needed.** The worker picks the reader and the sync engine by provider. Directory reads are
   small: 100,000 users are about 101 requests.
 
-| Alternative considered                     | Why not                                                                                                                                                                 |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Separate table for Graph connections       | Copies the vault, jobs, fencing, audit and revocation, all of which were reviewed and tested for `cloud_connections`                                                    |
-| `provider = 'azure'` plus a service column | Any query that forgets the new column would treat Graph as Azure. A new provider value fails safely                                                                     |
-| One application for Azure and Graph        | Against the owner's requirement, and one leaked credential would open both. The database refuses the same application for both ([5.2](#52-changes-to-existing-objects)) |
+| Alternative considered                                    | Why not                                                                                                                                                                                                             |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Separate table for Graph connections                      | Copies the vault, jobs, fencing, audit and revocation, all of which were reviewed and tested for `cloud_connections`                                                                                                |
+| `provider = 'azure'` plus a service column                | Any query that forgets the new column would treat Graph as Azure. A new provider value fails safely                                                                                                                 |
+| One application for Azure and Graph as the **only** model | One leaked credential would open both. Since GR-11 the customer may choose it for one client; two applications stay possible and are named as the better separation ([3.9](#39-one-or-two-app-registrations-gr-11)) |
 
 ### 3.2 Two phases for Graph onboarding
 
@@ -147,13 +151,13 @@ on each other.
 | Azure connection                                             | Graph connection    | Registrations the customer creates | When                                                |
 | ------------------------------------------------------------ | ------------------- | ---------------------------------- | --------------------------------------------------- |
 | Customer managed                                             | None                | 1                                  | Works today [C]                                     |
-| Customer managed                                             | Customer managed    | 2, always different applications   | **Phase 1**                                         |
+| Customer managed                                             | Customer managed    | 2, or 1 for both (GR-11)           | **Phase 1**                                         |
 | None                                                         | Customer managed    | 1                                  | **Phase 1**                                         |
 | CloudLedger managed (code exists [C], never tested live [L]) | Customer managed    | 1                                  | Phase 1 allows it; Azure's own live test stays open |
 | Any or none                                                  | CloudLedger managed | 0 or 1                             | Phase 2                                             |
 
-Two registrations for a client with both connections are a deliberate cost of phase 1. Phase 2 removes it for customers who
-prefer that.
+Two registrations keep the two services apart. Since 2026-12-25 a customer who accepts one shared identity can use one
+([3.9](#39-one-or-two-app-registrations-gr-11)).
 
 ### 3.3 Separate grants
 
@@ -168,7 +172,8 @@ prefer that.
 
 **In Microsoft Entra, by the customer**
 
-1. Register a new application, single tenant, without a redirect address. It is **not** the application used for Azure.
+1. Register a new application, single tenant, without a redirect address. With two App Registrations it is **not** the
+   application used for Azure; with one, the existing Azure application can be used ([3.9](#39-one-or-two-app-registrations-gr-11)).
 2. Add the three Microsoft Graph permissions of [4.1](#41-endpoints) as **application** permissions, not delegated ones.
 3. An administrator from 3.3 grants admin consent.
 4. Create a client secret and note its expiry date.
@@ -268,7 +273,8 @@ customer workflow attached and is read again completely.
   refuse, because a client may have more tenants. Names in Azure RBAC then resolve only for subscriptions of the same
   tenant.
 - At most one active Graph connection per client and tenant.
-- The same application id cannot be used for Azure and for Graph in one tenant.
+- The same application id is used for Azure and for Graph only within one client and only by explicit choice (GR-11,
+  [3.9](#39-one-or-two-app-registrations-gr-11)). Every other combination inside the organization is refused.
 
 ### 3.8 Credentials in production
 
@@ -282,6 +288,58 @@ customer workflow attached and is read again completely.
 
 **Recommendation [P].** Phase 1 uses the client secret and the existing vault, without a new credential type. The choice for
 CloudLedger's own application belongs to phase 2 and follows the hosting decision of phase C10.
+
+### 3.9 One or two App Registrations (GR-11)
+
+Owner decision, 2026-12-25. A client can use two applications, as planned at first, or one for both services. Azure only and
+Graph only stay possible.
+
+**The model: one identity, two connections.** Nothing is merged. With one application, Azure and Graph are still two rows in
+`cloud_connections`, each with its own status, sources, jobs, data, retention and **its own sealed copy of the same secret**.
+What they share is the identity in Microsoft Entra. The worker, the queue and the lease rules do not change.
+
+| Alternative                                                | Why not                                                                                                                                      |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| One connection with two services                           | Every rule that keeps a Graph failure away from Azure (status, jobs, retention, disconnecting) would have to be written again inside one row |
+| One stored credential that both connections point to       | Disconnecting one service would either stop the other or need a counter of users of the secret; the encryption is bound to one connection id |
+| Two copies without a link                                  | Replacing one leaves the other with the old secret. It works until the old one is deleted in Entra and then stops, long after the cause      |
+| Recognizing a shared application automatically, everywhere | The same application in two clients would open the directory of the whole tenant for both without anybody having chosen it                   |
+
+**Rules and where they are enforced**
+
+| Question                             | Answer                                                                                                                                                                                                                                                                                                   | Enforced by                                                                                                              |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| When may one application serve both? | Same organization, same client, same tenant, both connections customer managed, and both marked `shared_application` by an explicit choice. Otherwise refused (`CLG01`)                                                                                                                                  | Trigger `enforce_connection_identity`                                                                                    |
+| Adding Graph to an existing Azure    | The stored secret is opened in memory, checked against Graph and stored again, sealed for the new connection. It is not shown and not entered. Tenant, application, client and organization come from the existing connection, not from the request. Nothing of the existing one changes except the mark | `get_shareable_credential` (server only, live session with second factor, right to manage), `connect_shared_application` |
+| The secret changes during the check  | The write names the revision that was checked. Another revision: nothing is stored (`CLG02`)                                                                                                                                                                                                             | `connect_shared_application`                                                                                             |
+| Replacing the secret                 | Both copies in one transaction, or neither. Replacing only one is refused. The secret belongs to the application, so one accepted sign-in proves it for both. If either service rejects it, or neither can confirm it, nothing changes. A missing role or consent does not block                         | `replace_shared_credential`, `replace_connection_credential`, `replaceSharedSecret`                                      |
+| Disconnecting one                    | Deletes its own copy and cancels its own jobs. The other keeps its copy, status and jobs                                                                                                                                                                                                                 | `revoke_connection_access`                                                                                               |
+| Connecting it again                  | With the secret the other one still holds; the same row and its data continue. If both are disconnected, one gets a new secret first                                                                                                                                                                     | `connect_shared_application`                                                                                             |
+| Replacing and disconnecting at once  | They run one after the other. A disconnected service is never switched on by a replacement of the other                                                                                                                                                                                                  | Lock per client, tenant and application, taken before any row                                                            |
+| A write permission (GR-10)           | Graph is refused as before. A new application found to have one is stored for neither service. An existing Azure connection goes on: its reading is limited by the Azure role, and CloudLedger cannot take the permission away                                                                           | `connectSharedApplication`, `connectWithStoredApplication`                                                               |
+| Existing customers                   | No row, credential or job is changed by the migration. Existing connections count as not shared                                                                                                                                                                                                          | Migration `20261225000200`, upgrade test                                                                                 |
+
+**What one application means for security.** Whoever gets the secret can use everything approved for the application: the Azure
+role on its subscriptions and the directory of the whole tenant. Two sealed copies do not change that; they only keep the two
+connections independent inside CloudLedger. The form says it before the choice, asks for a confirmation, and the connection
+shows it afterwards. Two applications are named as the better separation.
+
+**What disconnecting changes.** In CloudLedger: the copy of the secret, the jobs and the reading of one service. In Microsoft:
+nothing. The application, the secret, the role assignments and the consent stay until somebody removes them there. With a shared
+application the dialog also says not to delete the application or its secret while the other service uses it.
+
+**What the user sees** (second request of the owner, 2026-12-25)
+
+- **Short facts in each step** (what is needed, Azure role, Graph permissions with admin consent, why not Delegated, optional) and
+  the detailed steps behind **View guide**, for the chosen model only. The steps were compared with Microsoft's pages on
+  2026-12-25 and link to them.
+- **One state for each service**, in the check, on the card and in the details: read completely; access confirmed, not read yet;
+  missing permission or consent; sign-in failed; temporary problem; partly read; not checked yet; could not be read; refused;
+  disconnected.
+- **No guessed reasons.** A reason is stated only when Microsoft named it. Otherwise the text says "Possible causes" and what to
+  look at. The stored answer is under "Details", without tokens or secrets.
+
+**Not changed:** the three permissions, `GET` only, the retention, who sees Identity. No broader Microsoft permission was added.
 
 ---
 
@@ -385,18 +443,18 @@ One table for the four object types keeps the RBAC lookup and the search to one 
 
 ### 5.2 Changes to existing objects
 
-| Object                                    | Change                                                                                                                                                 |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `cloud_connections.provider`              | Add `microsoft_graph`; adjust `enforce_connection_mode`, which accepts Graph only with `auth_method = 'service_principal'` in phase 1                  |
-| New trigger on `cloud_connections`        | Refuses the same application id for an Azure and a Graph connection in one tenant, and a second active Graph connection for the same client and tenant |
-| `sync_jobs.kind`                          | Add `identity`; a trigger allows it only for Graph connections, and Azure kinds only for Azure                                                         |
-| `request_sync`, `enqueue_scheduled_syncs` | Choose the kind by provider                                                                                                                            |
-| Capability functions                      | A list per provider: `directory_users`, `directory_groups`, `directory_applications`, `directory_service_principals`                                   |
-| `provider_quota_waits`                    | Scope `microsoft_graph`, keyed by tenant and application                                                                                               |
-| `enforce_sync_lease`                      | An identity job may write only directory tables; an Azure job may not write them. This is what makes 5.6 safe                                          |
-| Worker contract 3 → 4                     | An old worker can no longer claim jobs. Migration and worker are released together, as `DEPLOYMENT_READINESS.md` already requires [C]                  |
-| Notification category, report type        | Add `app_credential_expiry` and `identity`                                                                                                             |
-| Audit                                     | Record the provider when a connection is created or deleted. Today it is missing [C]                                                                   |
+| Object                                    | Change                                                                                                                                                                                                                                                    |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cloud_connections.provider`              | Add `microsoft_graph`; adjust `enforce_connection_mode`, which accepts Graph only with `auth_method = 'service_principal'` in phase 1                                                                                                                     |
+| New trigger on `cloud_connections`        | Refuses the same application id for an Azure and a Graph connection in one tenant, unless both are of one client and marked `shared_application` (GR-11, migration `20261225000200`), and a second active Graph connection for the same client and tenant |
+| `sync_jobs.kind`                          | Add `identity`; a trigger allows it only for Graph connections, and Azure kinds only for Azure                                                                                                                                                            |
+| `request_sync`, `enqueue_scheduled_syncs` | Choose the kind by provider                                                                                                                                                                                                                               |
+| Capability functions                      | A list per provider: `directory_users`, `directory_groups`, `directory_applications`, `directory_service_principals`                                                                                                                                      |
+| `provider_quota_waits`                    | Scope `microsoft_graph`, keyed by tenant and application                                                                                                                                                                                                  |
+| `enforce_sync_lease`                      | An identity job may write only directory tables; an Azure job may not write them. This is what makes 5.6 safe                                                                                                                                             |
+| Worker contract 3 → 4                     | An old worker can no longer claim jobs. Migration and worker are released together, as `DEPLOYMENT_READINESS.md` already requires [C]                                                                                                                     |
+| Notification category, report type        | Add `app_credential_expiry` and `identity`                                                                                                                                                                                                                |
+| Audit                                     | Record the provider when a connection is created or deleted. Today it is missing [C]                                                                                                                                                                      |
 
 **Migrations are new files.** The frozen C2–C6 migration is not edited [C]. The migration refuses to run while a job is
 running and **does not change any queued job**. A test compares all queued jobs before and after.
@@ -489,18 +547,19 @@ and an independent review **before** the live test.
 
 ### 6.1 Connect
 
-**Connections > Add connection** first asks **what** to connect: Azure, or Microsoft Entra ID through Microsoft Graph, marked
-"Optional". The Azure form stays as it is. Phase 1 for Graph:
+**Connections > Add connection** first asks for **one or two App Registrations** (GR-11). Two: "Connect Azure" and "Connect
+Microsoft Graph" lead to the separate forms, also for a client that needs only one of them. One: the form of 3.9. The Azure
+form keeps its steps. The Graph form:
 
 | Step | What the user sees                                                                                                                                                                                                           |
 | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1    | What will be read, the three permissions in plain words, "This covers the whole tenant", and who may consent                                                                                                                 |
-| 2    | Guide for Microsoft Entra: separate application, application permissions, admin consent, secret                                                                                                                              |
+| 2    | Guide for Microsoft Entra: application permissions, admin consent, secret; short facts in the step, the detailed steps behind "View guide"                                                                                   |
 | 3    | Client, name, tenant id, application (client) id, secret value, expiry date                                                                                                                                                  |
 | 4    | Confirmation if the tenant differs from the client's Azure tenant, or is already used by another client the user can see. A user with access to some clients only gets a neutral note for every tenant (CX-B-01, 2026-12-25) |
 | 5    | Result per source, with each missing permission by name; the first read is queued                                                                                                                                            |
 
-There is no choice between two models in phase 1, and no "coming soon" option. In phase 2 a step "CloudLedger's application or
+There is no choice between "your application" and "CloudLedger's application" in phase 1, and no "coming soon" option. In phase 2 a step "CloudLedger's application or
 your own" is added before step 2, and the first choice leads to the flow of 3.5.
 
 ### 6.2 After connecting
@@ -569,7 +628,7 @@ is never shown as zero [C].
 | Isolation       | One synthetic estate: two organizations, several clients, three tenants, several subscriptions per tenant, one tenant in two clients and in two organizations. Each role, a restricted member and manipulated ids for every new table, function and page                            | pgTAP, integration   |
 | RBAC names      | Each condition of 5.4 missing on its own leads to the id. App registration id is not accepted as service principal id                                                                                                                                                               | Unit, integration    |
 | Synchronization | Interrupted read keeps old data; one refused source; empty result; removed and returned object; lost lease; Azure and Graph jobs at the same time, one failing                                                                                                                      | Integration          |
-| Combinations    | Azure only, Graph only, both; customer-managed Graph beside both existing Azure models; Graph removed while Azure continues, and the reverse                                                                                                                                        | Integration, browser |
+| Combinations    | Azure only, Graph only, both; customer-managed Graph beside both existing Azure models; Graph removed while Azure continues, and the reverse; **one and two App Registrations** ([3.9](#39-one-or-two-app-registrations-gr-11))                                                     | Integration, browser |
 | Migration       | Upgrade from the current schema with queued jobs: every job unchanged; old worker refused                                                                                                                                                                                           | Integration          |
 | Interface       | Every state of 6.2 in Identity, Security, Clients, Connections, Action Center; keyboard, axe, phone widths                                                                                                                                                                          | Browser              |
 | Reports         | Screen, print, PDF and CSV with connected, refused, stale and missing Graph                                                                                                                                                                                                         | Browser              |
@@ -602,6 +661,10 @@ owner approval for the migration, for one new connection and for **one** control
 
 **Phase 1: customer managed, with the owner's tenant**
 
+The owner chooses the model before the test. **Recommended: two App Registrations**, because the existing Azure connection
+and its secret are then not involved at all. The other model needs new permissions on the application that already reads
+Azure, and is a second, separately approved test.
+
 1. The existing Azure connection stays as it is.
 2. The owner registers a **new, separate** Graph application in the same tenant, with only the three application permissions,
    and grants consent.
@@ -616,6 +679,17 @@ owner approval for the migration, for one new connection and for **one** control
 8. Check: other jobs unchanged, Azure data unchanged, no secret or name in logs.
 
 `User.ReadBasic.All` (4.3) and the group properties are decided in this test.
+
+**One App Registration (GR-11), its own approval**
+
+1. The owner adds the three application permissions to the application of the existing Azure connection and grants consent.
+2. Preflight as above, with a fingerprint of the Azure connection: status, dates, subscriptions, jobs.
+3. In CloudLedger: One App Registration → the existing Azure connection. No secret is entered. **The check sends requests to
+   Microsoft, also without a synchronization.**
+4. The Azure connection and all other jobs must be unchanged. Then one controlled identity job.
+5. The owner removes the consent: Graph shows "Missing permission or consent", Azure stays as it is.
+6. Disconnecting Graph: Azure keeps its credential. Then connecting it again without a secret.
+7. Replacing the secret changes both. This also ends the use of the old secret, so it comes last and needs its own approval.
 
 **What one tenant does not prove:** large directories and throttling, other tenants' policies (Conditional Access, consent
 restrictions), several tenants of one client, isolation between real customers, licence differences. Isolation between
@@ -633,20 +707,26 @@ refused, **also after the tenant has consented**; consent removed in Entra; conn
 
 ### 8.1 Risks
 
-| Risk                                                                                                      | Answer                                                                                               |
-| --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Phase 2: someone binds a foreign tenant through the shared application                                    | Administrator proof (3.5). Without it phase 2 is not released. Phase 1 has no shared application     |
-| Phase 2: one CloudLedger credential opens the directories of all consenting customers                     | Not present in phase 1. In phase 2: certificate or federation, separate from the Azure application   |
-| Personal data of the customer's employees                                                                 | Own permission, few properties, short retention, no people in reports, Privacy Policy before release |
-| The customer configures the application wrongly (delegated permissions, no consent, too many permissions) | Guide in the form, check per source before storing, missing and extra permissions named              |
-| `User.ReadBasic.All` does not work for applications                                                       | First live check; owner decides about the alternative                                                |
-| Changes to the queue touch protected jobs                                                                 | The migration changes no job; proven by a before and after comparison                                |
-| An existing Azure screen treats Graph as Azure                                                            | `listConnections` stays Azure only; full Azure regression                                            |
-| Phase 2: administrators distrust an unverified application                                                | Publisher verification; needs a verified Microsoft partner account [M]                               |
+| Risk                                                                                                      | Answer                                                                                                                                                                                  |
+| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Phase 2: someone binds a foreign tenant through the shared application                                    | Administrator proof (3.5). Without it phase 2 is not released. Phase 1 has no application that is shared between customers                                                              |
+| Phase 2: one CloudLedger credential opens the directories of all consenting customers                     | Not present in phase 1. In phase 2: certificate or federation, separate from the Azure application                                                                                      |
+| One App Registration: an exposed secret opens Azure and the directory                                     | Cannot be removed, only chosen. Said before the choice, confirmed by the user, shown on the connection; two applications stay available ([3.9](#39-one-or-two-app-registrations-gr-11)) |
+| Personal data of the customer's employees                                                                 | Own permission, few properties, short retention, no people in reports, Privacy Policy before release                                                                                    |
+| The customer configures the application wrongly (delegated permissions, no consent, too many permissions) | Guide in the form, check per source before storing, missing and extra permissions named                                                                                                 |
+| `User.ReadBasic.All` does not work for applications                                                       | First live check; owner decides about the alternative                                                                                                                                   |
+| Changes to the queue touch protected jobs                                                                 | The migration changes no job; proven by a before and after comparison                                                                                                                   |
+| An existing Azure screen treats Graph as Azure                                                            | `listConnections` stays Azure only; full Azure regression                                                                                                                               |
+| Phase 2: administrators distrust an unverified application                                                | Publisher verification; needs a verified Microsoft partner account [M]                                                                                                                  |
 
 ### 8.2 Limitations of Core
 
-- Phase 1 needs a second app registration by a customer who already connected Azure.
+- With one App Registration, Azure and Graph share one identity: an exposed secret, a deleted application or a policy that
+  blocks it affects both. It is not an isolated setup.
+- One application is shared within one client only. For a tenant used by several clients, each has its own applications.
+- The Azure-only form does not check Graph permissions. A write permission of a shared application is seen once Graph is
+  checked, not before.
+- A shared secret that expires is listed for both connections.
 - No guest or disabled marking for users, no memberships, no owners.
 - Dates are as fresh as the last complete read, not live.
 - Disconnecting in CloudLedger does not remove the consent in the customer's tenant.
@@ -670,6 +750,7 @@ operation, AWS and Google Cloud. Group memberships are a possible later addition
 | **GR-08** | Phase 2: credential of CloudLedger's own applications                                                                                                                       | Later: certificate or federation, together with hosting                                                                                                                                                                                                                                                                             |
 | **GR-09** | Phase 2: tenant that owns CloudLedger's applications, and publisher verification                                                                                            | Later: one company tenant, separate from test tenants                                                                                                                                                                                                                                                                               |
 | **GR-10** | The connected application also holds a **write** permission. The integrity contract (I-12) says that roles with write actions are refused; 3.4 only names extra permissions | **Approved by the owner, 2026-12-24:** refuse the connection for a write permission; name extra read permissions without refusing. What cannot be checked is stated, not assumed ([guide](../ENTRA_CONNECTION_GUIDE.md#what-cloudledger-can-and-cannot-check-about-the-application-gr-10))                                          |
+| **GR-11** | One App Registration for Azure and Graph, or two                                                                                                                            | **Decided by the owner, 2026-12-25:** both, chosen by the customer. One application may be one that is already connected for Azure. Sharing an identity is said openly and never shown as isolation ([3.9](#39-one-or-two-app-registrations-gr-11))                                                                                 |
 
 Open: GR-02 (needs the live test), and GR-08 and GR-09, which phase 1 does not need.
 

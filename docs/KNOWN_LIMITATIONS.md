@@ -218,8 +218,19 @@ do yet, so nothing is mistaken for a feature.
 - **Directory data of an active connection that keeps failing is not deleted by time**; only data no
   longer returned or of a disconnected connection is (30 days).
 - **The same application can be used in two organizations of CloudLedger.** Only within one organization
-  is the use of one application for both Azure and Graph refused; saying more would disclose another
+  is the use of one application for both Azure and Graph checked; saying more would disclose another
   organization's connection.
+- **One App Registration is one identity (GR-11).** If the customer uses one application for Azure and
+  Microsoft Graph, an exposed secret, a deleted application or a policy against it affects both. Two
+  applications separate them. Status, data, synchronizations and disconnecting are separate in both models.
+- **One application serves one client.** A tenant used by several clients needs applications for each.
+- **A write permission of a shared application stops Graph, not Azure.** The Azure form does not look at
+  Graph permissions, and an existing Azure connection goes on when one is found later.
+- **The expiry of a shared secret is listed twice**, once for each connection.
+- **Disconnecting changes nothing in Microsoft Entra or Azure.** Roles, consent, application and secret
+  stay until they are removed there.
+- **The reason of a failed check is not always known.** Where Microsoft does not name it, CloudLedger lists
+  possible causes.
 - **The tenant's name is not shown**, only its ID: the name needs a further permission.
 - **Client secrets only.** Certificates and federation, and an application managed by CloudLedger, are the
   second phase.

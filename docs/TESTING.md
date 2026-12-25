@@ -196,6 +196,13 @@ commit RPC fences, retention, `monitoring.manage`). Unit: `azure-sources`, `azur
 (the exact forecast POST path is the only new write-shaped request the guard allows),
 `azure-probes`, `domain/forecast`, `domain/c2c6-presentation`.
 
+**One or two App Registrations (GR-11).** `shared-application` uses the real server actions, sessions and
+database functions with synthetic answers of Microsoft: Graph added to an existing Azure connection,
+separate failures, a secret replaced for both or neither, a replacement and a disconnect at the same
+moment, disconnecting and connecting again in both directions, and other clients, members and
+organizations. `upgrade-shared-application` runs from the schema before it. pgTAP `036_shared_application`;
+unit `graph/shared-application`, `domain/access-health`, `components/shared-connection`.
+
 **Microsoft Graph Core.** `graph-identity` drives the real queue, lease, engine and commit functions
 against a mock directory (`tests/graph/mock-graph.ts`): several tenants, one tenant in two clients and
 in two organizations, every role and a restricted member, the same object id in two tenants, complete,

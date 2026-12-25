@@ -1,26 +1,62 @@
-# Microsoft Entra ID connection guide (Microsoft Graph)
+# Microsoft Entra ID connection guide (Azure and Microsoft Graph)
 
-An optional, separate connection that lets CloudLedger read the directory of a Microsoft Entra
-tenant: users, groups, app registrations and enterprise applications, including the dates of their
-credentials. Azure works without it.
+How to prepare one or two App Registrations for CloudLedger. The Azure part in detail:
+[AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md). Microsoft Graph is optional: it lets CloudLedger
+read the directory of a Microsoft Entra tenant (users, groups, app registrations and enterprise
+applications, including the dates of their credentials). Azure works without it.
 
-> **Status:** implemented on 2026-12-25 for the customer's own application (phase 1) and tested with
-> synthetic data only. **No request has been sent to the real Microsoft Graph yet.** The live test is
-> described in the [plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#74-live-test-plan-later-separate-approval).
+> **Status:** implemented on 2026-12-25 for the customer's own application (phase 1), with one or two App
+> Registrations (GR-11), and tested with synthetic data only. **No request has been sent to the real
+> Microsoft Graph yet.** The live test is described in the
+> [plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#74-live-test-plan-later-separate-approval).
 
-## Before you connect
+The same steps are in the application: **Connections → Add connection → View guide**. They follow the
+number of App Registrations you chose.
+
+## One or two App Registrations
+
+|                                            | Two applications                       | One application                                                                |
+| ------------------------------------------ | -------------------------------------- | ------------------------------------------------------------------------------ |
+| In Microsoft Entra                         | One for Azure, one for Microsoft Graph | One for both                                                                   |
+| Tenant ID, client ID, secret               | Two client IDs and two secrets         | One client ID and one secret                                                   |
+| If the secret is exposed                   | It opens only its own service          | **It opens both:** everything approved for Azure and for Microsoft Graph       |
+| Approval in Microsoft                      | Separate                               | Separate too: an Azure role gives no Graph permission, and the other way round |
+| Status, data, synchronizations             | Separate                               | Separate                                                                       |
+| Replacing the secret                       | For each on its own                    | Always for both, or for neither                                                |
+| Disconnecting one                          | The other continues                    | The other continues; its copy of the secret stays                              |
+| Deleting the application or its old secret | Stops one service                      | Stops both                                                                     |
+
+**One application is not an isolated setup.** The two services share one identity in Microsoft Entra.
+Choose two applications if an exposed secret must not open both.
+
+One application can serve both only for **one client**, and only when that was chosen in CloudLedger. If
+the same application is entered elsewhere in the organization, it is refused.
+
+## Azure roles and Microsoft Graph permissions are different
+
+|                 | Azure                                                        | Microsoft Graph                                                                                                        |
+| --------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| What it is      | An Azure RBAC role: `Reader`                                 | Application permissions with admin consent                                                                             |
+| Reach           | Only the subscriptions on which it is assigned               | The whole tenant                                                                                                       |
+| Who approves it | Someone who may assign roles on the subscription             | A Privileged Role Administrator or Global Administrator. An Application Administrator cannot approve these permissions |
+| Without it      | Azure shows what is missing; Microsoft Graph is not affected | The list stays unavailable; Azure is not affected                                                                      |
+
+**Why Application and not Delegated permissions:** a Delegated permission works on behalf of a person who
+is signed in. CloudLedger synchronizes in the background, when nobody is signed in to Microsoft, so the
+permission must belong to the application itself. That is also why it is not limited to what one person
+may see ([Microsoft: permission types](https://learn.microsoft.com/en-us/entra/identity-platform/permissions-consent-overview)).
+
+## Before you connect Microsoft Graph
 
 - **The access covers the whole tenant.** Microsoft does not divide the directory by subscription or
   by CloudLedger client. If the tenant belongs to several clients, everyone who may see one of them
   in CloudLedger sees the people, groups and applications of all of them.
-- **Who approves it in Microsoft Entra:** a Privileged Role Administrator or Global Administrator. An
-  Application Administrator cannot approve these permissions.
 - **Who connects it in CloudLedger:** an Owner or Administrator with a recent authenticator code.
 - **Who sees the data:** Owner, Administrator, Cloud Engineer and Security Analyst, each only for the
   clients they may see. Finance and Viewer see that a connection exists, but no name and no count.
 - What is stored and for how long: [PRIVACY.md](./PRIVACY.md#microsoft-graph).
 
-## Permissions
+### Permissions
 
 | Application permission | What it opens                                                              | Status                                                                      |
 | ---------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
@@ -28,42 +64,90 @@ credentials. Azure works without it.
 | `Group.ReadBasic.All`  | Name, description and type of every group, without members                 | Documented                                                                  |
 | `Application.Read.All` | App registrations, enterprise applications and their credentials' metadata | Documented; also needed to read the connected application's own permissions |
 
-They must be **application** permissions, not delegated ones. Do not add others: CloudLedger refuses
-an application that can change something, and it never asks for more by itself. If Microsoft refuses
-`User.ReadBasic.All`, the other lists still work and Users shows "No permission". Do not add
-`User.Read.All`; that is an open owner decision.
+Do not add others: CloudLedger refuses to read the directory with an application that can change
+something, and it never asks for more by itself. If Microsoft refuses `User.ReadBasic.All`, the other
+lists still work and Users shows "No permission". Do not add `User.Read.All`; that is an open owner
+decision.
 
-## In Microsoft Entra
+## In Microsoft Entra and Azure
 
-1. **App registrations → New registration.** Name it, for example, `CloudLedger-Graph-Reader`;
-   _Accounts in this organizational directory only_; no redirect URI. Use a **new** application, never
-   the one of the Azure connection.
-2. From **Overview**, copy the **Directory (tenant) ID** and the **Application (client) ID**.
-3. **API permissions → Add a permission → Microsoft Graph → Application permissions.** Add the three
-   permissions above. The delegated `User.Read` that Entra adds by default is not used and can be
-   removed.
-4. **Grant admin consent** for the tenant. Each of the three rows must then say "Granted".
-5. **Certificates & secrets → New client secret.** Choose an expiry and copy the secret **Value**
-   (not the Secret ID). It is shown only once.
+Compared with Microsoft's pages on 2026-12-25. If a page has changed, the page is right.
 
-Do not assign an Azure role or an Entra directory role to this application.
+1. **Register the application**
+   ([Microsoft](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app)). Entra ID →
+   App registrations → New registration. Single tenant only, no redirect URI. For two applications do this
+   twice, for example `CloudLedger-Reader` and `CloudLedger-Graph-Reader`. Copy the **Directory (tenant) ID**
+   and the **Application (client) ID** from the Overview page.
+2. **Create a client secret**
+   ([Microsoft](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-credentials)). Certificates &
+   secrets → Client secrets → New client secret. Copy the secret **Value**, not the Secret ID; it is shown
+   only once. Microsoft recommends an expiry of less than 12 months.
+3. **Azure: assign the role**
+   ([Microsoft](https://learn.microsoft.com/en-us/azure/role-based-access-control/role-assignments-portal)). In the
+   Azure portal: the subscription → Access control (IAM) → Add → Add role assignment → `Reader` → Members →
+   User, group, or service principal → the application. For every subscription to monitor.
+4. **Microsoft Graph: add the permissions**
+   ([Microsoft](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-configure-app-access-web-apis)).
+   API permissions → Add a permission → Microsoft Graph → **Application permissions** → the three permissions
+   above. The delegated `User.Read` that Entra adds by default is not used and can be removed.
+5. **Microsoft Graph: grant admin consent**
+   ([Microsoft](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/grant-admin-consent)). On the same
+   page: Grant admin consent for the tenant. Each permission must then have the type **Application** and show
+   that consent was granted. A permission added later needs consent again.
+
+With two applications, step 3 is for the Azure application only and steps 4 and 5 for the Graph
+application only. Do not assign an Entra directory role to either.
 
 ## In CloudLedger
 
-1. **Connections → Add connection → Microsoft Graph.**
-2. Read what will be read, and prepare the application as above.
-3. Choose the client and enter the tenant ID, application ID, secret value and, if you like, the date
-   on which the secret expires.
-4. Confirm the warnings, if there are any: the tenant is already used by another client you can see,
-   or this client's Azure connection belongs to another tenant. If you have access to some clients
-   only, a note appears for **every** tenant: CloudLedger does not tell you whether a client you cannot
-   see uses it. If the tenant may belong to more than one client, ask an owner or administrator who
-   sees every client first.
-5. **Check and connect.** Before anything is stored, CloudLedger requests a token from exactly that tenant,
-   checks the application's own permissions and reads one entry of each list. At least one list must
-   be readable. Then the secret is encrypted and stored, and the first synchronization is queued.
+**Connections → Add connection** offers two ways:
 
-If a check fails, nothing is stored.
+- **Two App Registrations: Connect Azure** or **Connect Microsoft Graph**, each with its own application, one
+  after the other in any order. This is also the way to connect only one of the services.
+- **One App Registration: Use one application.** Then choose between:
+  - **an application that is already connected**, for Azure or for Microsoft Graph. The stored secret is
+    used again; it is not shown and does not have to be entered. The existing connection, its data and its
+    jobs stay as they are;
+  - **a new application.** Enter the client, a name, both IDs, the secret value and, if you like, its expiry
+    date.
+
+Then:
+
+1. Confirm the warnings, if there are any: one secret will open both services, the whole tenant may be read, the tenant is
+   already used by another client you can see, or this client's Azure connection belongs to another tenant. If
+   you have access to some clients only, a note appears for **every** tenant: CloudLedger does not tell you
+   whether a client you cannot see uses it. If the tenant may belong to more than one client, ask an owner
+   or administrator who sees every client first.
+2. **Check and connect.** Before anything is stored, CloudLedger requests a token from exactly that tenant and
+   checks each service on its own. For Microsoft Graph it checks the application's own permissions and reads
+   one entry of each list.
+3. A service that passes is connected and its first synchronization is queued. With one application, a service
+   that does not pass is not connected and its reason is shown; the other one is connected anyway. If neither
+   passes, nothing is stored.
+
+**Exception:** if the application of a shared setup is found to hold a permission that allows changes, nothing
+is stored for either service, because the same secret would be stored for Azure too.
+
+## What the states mean
+
+Azure and Microsoft Graph each show their own state, in the check, on the card of the connection and in its
+details. A state says what Microsoft answered. Where Microsoft does not name the reason, CloudLedger says
+**"Possible causes"** and what to look at; it does not choose one.
+
+| State                          | Meaning                                                                       | What to do                                                                    |
+| ------------------------------ | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Read completely                | Every source answered in the last synchronization                             | Nothing                                                                       |
+| Access confirmed, not read yet | Small test requests worked; the first synchronization has not finished        | Wait for it                                                                   |
+| Missing permission or consent  | Microsoft refused at least one source. The needed role or permission is named | Check the role assignment (Azure), or the permission type and consent (Graph) |
+| Sign-in failed                 | Microsoft Entra ID did not accept the application, the secret or the tenant   | Compare the IDs, or replace the secret                                        |
+| Temporary problem              | Limits, a timeout or a service problem. Nothing was refused                   | Wait for the next synchronization                                             |
+| Partly read                    | Some sources were read completely, others not, and nothing was refused        | The details name the answer for each source                                   |
+| Not checked yet                | No check and no synchronization has finished                                  | Wait, or select **Sync now**                                                  |
+| Could not be read              | Nothing was read, and the answers do not name one reason                      | Look at the details and try again                                             |
+| Refused: allows changes        | Microsoft Graph only: the application holds, or may hold, a write permission  | Remove the permission in Microsoft Entra                                      |
+| Disconnected                   | CloudLedger holds no secret for this connection                               | Connect it again                                                              |
+
+**Details** shows the stored answer for each source. It never contains a token or a secret.
 
 ## What CloudLedger can and cannot check about the application (GR-10)
 
@@ -89,26 +173,40 @@ the application can do.
 
 ## Messages
 
-| Message                                                        | Likely cause                                                                            |
-| -------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| The Microsoft Entra tenant was not found.                      | Typo in the tenant ID                                                                   |
-| The application does not exist in this tenant                  | Wrong application ID, or the application is in another tenant                           |
-| Microsoft Entra ID rejected the client secret.                 | The Secret ID was entered instead of the value                                          |
-| The client secret has expired                                  | Create a new secret and replace it in CloudLedger                                       |
-| Signed in, but Microsoft refused all four lists.               | Permissions missing, delegated instead of application, or no admin consent yet          |
-| The connected application has permissions that allow changes … | A permission that can change something; remove it in Entra and try again                |
-| This application is already used for the other connection      | Azure and Microsoft Graph need two applications                                         |
-| Too many connection attempts. Try again in an hour.            | 15 checks per user and hour, shared with Azure; the confirmation step uses a second one |
+| Message                                                        | Likely cause                                                                                                 |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| The Microsoft Entra tenant was not found.                      | Typo in the tenant ID                                                                                        |
+| The application does not exist in this tenant                  | Wrong application ID, or the application is in another tenant                                                |
+| Microsoft Entra ID rejected the client secret.                 | Possibly the Secret ID was entered instead of the value                                                      |
+| The client secret has expired                                  | Create a new secret and replace it in CloudLedger                                                            |
+| Signed in, but Microsoft refused all four lists.               | Possibly permissions missing, delegated instead of application, or no admin consent yet                      |
+| The connected application has permissions that allow changes … | A permission that can change something; remove it in Entra and try again                                     |
+| This application is already used for the other connection      | Choose One App Registration if it belongs to the same client; otherwise use another application              |
+| Too many connection attempts. Try again in an hour.            | 15 checks per user and hour, for Azure and Microsoft Graph together; the confirmation step uses a second one |
 
-A new consent can take a few minutes to take effect.
+A new role assignment or consent can take a few minutes to take effect.
 
 ## Replacing the secret, disconnecting, deleting
 
-- **Replace secret:** the new one is checked against the same tenant and application first. Until it
-  is accepted, the stored one stays.
-- **Disconnect:** deletes the stored secret and stops reading. The data stays visible with its date
-  and is deleted after 30 days. Replacing the secret connects it again.
-- **Delete:** deletes the connection and all its directory data at once.
-- The consent and the application stay in the customer's tenant until the customer removes them there.
+**Replacing the secret.** Create the new secret in Entra first and keep the old one until CloudLedger has
+accepted the new one. It is checked against the same tenant and application. Until it is accepted, the
+stored one stays. With one application, both services get the new secret in one step or neither does; then
+CloudLedger says for each service whether it answered.
 
-None of these touches the Azure connection, and nothing done to the Azure connection touches this one.
+**Disconnecting one service** changes this in CloudLedger: its copy of the secret is deleted, its waiting jobs
+are cancelled and it is no longer read. The other service is not touched. Directory data stays visible with its date
+and is deleted after 30 days.
+
+**What stays in Microsoft Entra and Azure**, until somebody removes it there:
+
+| Disconnected in CloudLedger         | Still in Microsoft                                                                   | To take the access back                                                                                                      |
+| ----------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| Azure                               | The application, its secret and the role assignments                                 | [Remove the role assignment](https://learn.microsoft.com/en-us/azure/role-based-access-control/role-assignments-remove)      |
+| Microsoft Graph                     | The application, its secret, its permissions and the consent                         | [Revoke the consent](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-application-permissions)        |
+| One service of a shared application | The same, and **the application and its secret are still used** by the other service | Remove only the role, or only the consent. **Do not delete the application or its secret:** that stops the other service too |
+
+**Connecting it again.** With one application, the disconnected service is connected again with the secret the
+other one still has, and continues with its earlier data. If both are disconnected, enter a secret for one of
+them first, then connect the other again. With its own application, replacing the secret connects it again.
+
+**Deleting** a connection deletes it and all its data at once. The other one is not touched.

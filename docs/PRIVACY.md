@@ -58,7 +58,8 @@ retention (below) or with the connection.
 ## Microsoft Graph
 
 A separate, optional, read-only connection (GR-01), implemented on 2026-12-25 for the customer's own
-application ([guide](./ENTRA_CONNECTION_GUIDE.md)). It is **not released**: no real directory has been
+application ([guide](./ENTRA_CONNECTION_GUIDE.md)), separate from the one for Azure or, by the customer's
+choice, the same one (GR-11). It is **not released**: no real directory has been
 read, and the legal review below comes first.
 
 **The access covers the whole tenant.** The Azure Reader role is granted per subscription. The Graph

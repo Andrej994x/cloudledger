@@ -137,7 +137,9 @@ organizations, a client with two tenants, and a client with Graph only. GR-A: th
 read each connection once, completely, and store only its own tenant. GR-B: who sees which directory
 through signed-in users, manipulated connection, client and organization ids, and names of Azure
 principals when the same object id exists in another tenant. GR-C: a revoked secret, a throttled list
-and a refused list stay where they happened, Azure is untouched, and the next read recovers.
+and a refused list stay where they happened, Azure is untouched, and the next read recovers. GR-D: one
+client uses one application for Azure and Graph; each is disconnected and connected again while the other
+goes on in separate Worker processes.
 `tests/isolated/e2e/graph.spec.ts` then opens 14 pages for seven users and searches each for names of
 tenants the user may not see. It needs the data of GR, so run the Vitest acceptance first. Evidence:
 `/tmp/cloudledger-isolated-graph-evidence.json` in the runner.

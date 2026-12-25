@@ -415,7 +415,8 @@ stage has its own capability status, freshness, coverage and the statistics
 
 A Microsoft Graph connection has one job kind, `identity`, on the same queue, lease and schedule. The
 worker chooses the engine by the connection's provider (`src/lib/sync/identity-engine.ts`); an Azure
-connection never gets this kind, and a Graph connection never gets an Azure one.
+connection never gets this kind, and a Graph connection never gets an Azure one. This is the same with one
+App Registration for both (GR-11): two connections, two jobs, and a failure of one does not reach the other.
 
 1. **Sign-in and own permissions.** If the application can change something (GR-10), the job ends here
    and nothing is read.

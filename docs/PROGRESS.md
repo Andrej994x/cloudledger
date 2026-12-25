@@ -16,6 +16,12 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 
 ## Current state (2026-12-25)
 
+- **One or two App Registrations (GR-11, 2026-12-25):** on the same branch and draft pull request. A client can
+  use one application for Azure and Microsoft Graph, also the one of an existing Azure connection, or two
+  separate ones; status, data and synchronizations stay separate. New guidance in the forms and one clear
+  state for each service. Synthetic data only; migration `20261225000200` is not applied to the development
+  database. [Design](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#39-one-or-two-app-registrations-gr-11),
+  [requirements and limits](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md#14-one-or-two-app-registrations-gr-11-2026-12-25).
 - **Microsoft Graph Core phase 1 implemented (2026-12-25):** on `feature/microsoft-graph-core`, reviewed by an
   independent AI agent and corrected, waiting for the owner. A separate, optional, read-only connection with the customer's own application; Identity,
   names in Azure role assignments, Clients, Action Center, notices and a report. Tested with synthetic

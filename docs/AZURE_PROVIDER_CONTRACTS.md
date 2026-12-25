@@ -18,8 +18,9 @@ covered by synthetic fixtures (EV-S) modelled on documentation. Some downstream 
 also covered by recorded normalized records (EV-N). No raw responses (EV-R) exist. Evidence
 classes are defined in the [integrity contract](./DATA_INTEGRITY_CONTRACT.md) (I-11).
 
-**Microsoft Graph (P-31 to P-35)** is a different API with its own connection, application and
-permissions ([guide](./ENTRA_CONNECTION_GUIDE.md)). Code: `src/lib/cloud/providers/graph/`; `requests.ts`
+**Microsoft Graph (P-31 to P-35)** is a different API with its own connection and
+permissions ([guide](./ENTRA_CONNECTION_GUIDE.md)); the customer uses one application for it or shares the
+Azure one (GR-11), which adds no request and no permission. Code: `src/lib/cloud/providers/graph/`; `requests.ts`
 holds every request CloudLedger can send. **None of these sources has been read live.** All evidence is
 synthetic and modelled on documentation (EV-S).
 
