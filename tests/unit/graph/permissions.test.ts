@@ -12,7 +12,11 @@ import { REQUIRED_PERMISSIONS } from "@/lib/cloud/providers/graph/requests";
 const NAMES = Object.entries(reference.applicationPermissions);
 const idOf = (name: string) => NAMES.find(([, n]) => n === name)![0];
 const graph = (...names: string[]) =>
-  names.map((n) => ({ appRoleId: idOf(n), resourceDisplayName: "Microsoft Graph" }));
+  names.map((n) => ({
+    appRoleId: idOf(n),
+    resourceDisplayName: "Microsoft Graph",
+    resourceId: "graph-1",
+  }));
 const AT = "2026-12-24T10:00:00.000Z";
 
 describe("Microsoft's permission names", () => {
@@ -96,17 +100,24 @@ describe("checking an application", () => {
 
   it("what cannot be classified is unclear, never read-only", () => {
     const base = graph(...REQUIRED_PERMISSIONS);
-    const unknown = { appRoleId: "00000000-0000-4000-8000-00000000abcd" };
+    const unknown = {
+      appRoleId: "00000000-0000-4000-8000-00000000abcd",
+      resourceId: "other-1" as string | null,
+    };
     for (const [extra, text] of [
       [graph("Sites.Selected")[0]!, "Sites.Selected"],
       [
-        { ...unknown, resourceDisplayName: "Microsoft Graph" },
+        { ...unknown, resourceDisplayName: "Microsoft Graph", resourceId: "graph-1" },
         `Unknown permission ${unknown.appRoleId}`,
       ],
       [{ ...unknown, resourceDisplayName: "Contoso API" }, "A permission of Contoso API"],
       [{ ...unknown, resourceDisplayName: null }, "A permission of another API"],
       [
-        { appRoleId: idOf("Mail.Read"), resourceDisplayName: "Office 365 Exchange Online" },
+        {
+          ...unknown,
+          appRoleId: idOf("Mail.Read"),
+          resourceDisplayName: "Office 365 Exchange Online",
+        },
         "A permission of Office 365 Exchange Online (same id as Microsoft Graph's Mail.Read)",
       ],
     ] as const) {
@@ -117,7 +128,11 @@ describe("checking an application", () => {
   });
 
   it("a write id of Microsoft Graph on another API is unclear and named, not established", () => {
-    const other = { appRoleId: idOf("Mail.ReadWrite"), resourceDisplayName: "Contoso API" };
+    const other = {
+      appRoleId: idOf("Mail.ReadWrite"),
+      resourceDisplayName: "Contoso API",
+      resourceId: "other-1",
+    };
     const c = checkAssignments([...graph(...REQUIRED_PERMISSIONS), other], AT);
     expect(c.result).toBe("unclear");
     expect(c.write).toEqual([]);
@@ -131,9 +146,26 @@ describe("checking an application", () => {
     });
   });
 
+  it("a second API that calls itself Microsoft Graph makes its reads uncertain", () => {
+    const namesake = { ...graph("User.Read.All")[0]!, resourceId: "other-1" };
+    const c = checkAssignments([...graph(...REQUIRED_PERMISSIONS), namesake], AT);
+    expect(c.result).toBe("unclear");
+    expect(c.unclear).toContain("User.Read.All (more than one API is named Microsoft Graph)");
+    expect(c.missing).toEqual([]);
+    expect(checkAssignments([...graph("Mail.ReadWrite"), namesake], AT)).toMatchObject({
+      result: "write",
+    });
+  });
+
   it("a required permission of another API does not count as held", () => {
     const c = checkAssignments(
-      [{ appRoleId: idOf("Application.Read.All"), resourceDisplayName: "Contoso API" }],
+      [
+        {
+          appRoleId: idOf("Application.Read.All"),
+          resourceDisplayName: "Contoso API",
+          resourceId: "other-1",
+        },
+      ],
       AT,
     );
     expect(c.missing).toContain("Application.Read.All");
@@ -142,7 +174,7 @@ describe("checking an application", () => {
   it("an unreadable assignment makes the check impossible instead of clean", () => {
     expect(parseAssignments([{ appRoleId: "X" }, { resourceId: "1" }])).toBeNull();
     expect(parseAssignments([{ appRoleId: "ABC" }])).toEqual([
-      { appRoleId: "abc", resourceDisplayName: null },
+      { appRoleId: "abc", resourceDisplayName: null, resourceId: null },
     ]);
   });
 });

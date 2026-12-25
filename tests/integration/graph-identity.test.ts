@@ -176,6 +176,15 @@ const caps = async (c: Conn) =>
     { status?: string; message?: string; lastCompleteAt?: string; waitUntil?: string }
   >;
 
+/** As if the time Microsoft asked for had passed. */
+async function endWaits(c: Conn) {
+  await sql`delete from private.provider_quota_waits`;
+  await sql`update public.cloud_connections
+               set capabilities = (select jsonb_object_agg(k, v - 'waitUntil' - 'throttled')
+                                     from jsonb_each(capabilities) e(k, v))
+             where id = ${c.id}`;
+}
+
 async function names(c: Conn, type: string, returned = true) {
   const rows = await sql<{ display_name: string }[]>`
     select display_name from public.directory_objects
@@ -553,11 +562,34 @@ describe("partial, failed and limited reads keep what is known", () => {
     expect((await read(b2)).outcome.status).toBe("succeeded");
     expect(graph.calls.length).toBeGreaterThan(from);
     graph.fault(T1, "groups", null);
-    await sql`delete from private.provider_quota_waits`;
-    await sql`update public.cloud_connections set capabilities = capabilities #- '{directory_groups,waitUntil}'
-               where id = ${a1.id}`;
+    await endWaits(a1);
     await cancelQueued(a1);
     await cancelQueued(b1);
+  });
+
+  it("postponed by a wait another connection got: the lists do not pass as just read", async () => {
+    const before = await caps(b1);
+    await sql`insert into private.provider_quota_waits (identity_key, scope, connection_id, wait_until)
+              select private.job_quota_identity(j, 'microsoft_graph'), 'microsoft_graph', ${a1.id},
+                     now() + interval '20 minutes'
+                from public.sync_jobs j where j.connection_id = ${a1.id} limit 1`;
+    const from = graph.calls.length;
+    const res = await read(b1);
+    await sql`delete from private.provider_quota_waits`;
+    await cancelQueued(b1);
+    expect(graph.calls).toHaveLength(from);
+    expect(res.outcome.status).toBe("partial");
+    const c = (
+      await new LiveRepository(owner1.client, org1, owner1.id).listGraphConnections(b1.clientId)
+    ).find((x) => x.id === b1.id)!;
+    expect(directoryRead(c, "user", new Date(), 48)).toMatchObject({
+      state: "outdated",
+      reason: "Microsoft Graph limited the requests.",
+      lastCompleteAt: before.directory_users!.lastCompleteAt,
+    });
+    await endWaits(b1);
+    expect((await read(b1)).outcome.status).toBe("succeeded");
+    expect((await row(b1)).status).toBe("active");
   });
 
   it("short throttling waits at least as long as Microsoft asks and then completes", async () => {

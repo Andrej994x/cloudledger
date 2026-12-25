@@ -103,6 +103,20 @@ describe.runIf(PHASE === "seed")("Graph Core upgrade: seed before the migration"
       expect(error).toBeNull();
       jobs.push(data!.id);
     }
+    // The migration itself, while one of the jobs runs: refused as a whole.
+    const migration = readFileSync(
+      join("supabase", "migrations", `${GRAPH}_microsoft_graph_core.sql`),
+      "utf8",
+    );
+    await sql`update public.sync_jobs set status = 'running' where id = ${jobs[0]!}`;
+    const one = await sql.reserve();
+    await expect(one.unsafe(migration)).rejects.toThrow(/a synchronization job is running/);
+    await one.unsafe("rollback");
+    one.release();
+    const [added] = await sql`select to_regclass('public.directory_objects') as t`;
+    expect(added).toEqual({ t: null });
+    await sql`update public.sync_jobs set status = 'queued' where id = ${jobs[0]!}`;
+
     const state: State = {
       org,
       demoOrg,

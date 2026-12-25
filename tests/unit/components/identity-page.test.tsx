@@ -235,6 +235,23 @@ describe("Identity lists", () => {
       expect(gone.lines[1]).toContain("no longer updated");
     });
 
+    it.each([
+      ["tab=applications", "Reporting export"],
+      ["tab=applications&view=enterprise", "ServicePrincipalId|Type"],
+    ])("applications (%s) are exported with ids and credentials", async (query, expected) => {
+      nav.params = `${query}&connection=${full().id}`;
+      show(<IdentityPage />);
+      const button = await screen.findByRole("button", { name: /CSV/i });
+      await waitFor(() => expect(button).toBeEnabled());
+      fireEvent.click(button);
+      await waitFor(() => expect(files).toHaveLength(1));
+      const text = await files[0]!.text;
+      expect(text).toMatch(/^.?Name,Application \(client\) ID,Object ID,/);
+      expect(text.split(/\r?\n/)[0]).toMatch(/,Credentials,Tenant ID,/);
+      expect(text).toMatch(new RegExp(expected));
+      expect(text).toMatch(/Client secret: 20\d\d-|Certificate: 20\d\d-|renewed by Microsoft/);
+    });
+
     it("an export that ends early is a partial file", async () => {
       const list = (q: Parameters<EstateRepository["searchDirectory"]>[0]) =>
         repo.searchDirectory(q);

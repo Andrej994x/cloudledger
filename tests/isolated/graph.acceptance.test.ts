@@ -210,7 +210,12 @@ describe("GR-A: Azure and Microsoft Graph in one queue", () => {
 
 describe("GR-B: who sees which directory", () => {
   const visible = async (u: TestUser) => {
-    const { data } = await u.client.from("directory_objects").select("connection_id").limit(5000);
+    const { data, error } = await u.client
+      .from("directory_objects")
+      .select("connection_id")
+      .limit(5000);
+    // An error must not pass as "sees nothing".
+    expect(error).toBeNull();
     return [...new Set((data ?? []).map((r) => r.connection_id))].sort();
   };
   const idsOf = (list: GraphConn[]) => list.map((c) => c.connectionId).sort();
@@ -240,14 +245,15 @@ describe("GR-B: who sees which directory", () => {
         p_limit: 50,
         p_offset: 0,
       });
-      expect(search.data).toBeNull();
+      expect(search).toMatchObject({ data: null, error: null });
       const names = await u.client.rpc("directory_names", {
         p_client: target.clientId,
         p_object_ids: [rbacPrincipal(azureOf("a1").subscriptions[0]!.id)],
       });
-      expect(names.data ?? []).toEqual([]);
+      expect(names).toMatchObject({ data: [], error: null });
       const summary = await u.client.rpc("directory_summary", { p_org: target.orgId });
-      expect(JSON.stringify(summary.data ?? [])).not.toContain(target.connectionId);
+      expect(summary.error).toBeNull();
+      expect(JSON.stringify(summary.data)).not.toContain(target.connectionId);
     }
   });
 

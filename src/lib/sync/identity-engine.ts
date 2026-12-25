@@ -268,19 +268,25 @@ class IdentityRun {
   /**
    * The job ends before any list is read. Each list keeps its data and the date of its last
    * complete read, but no longer passes as read by the latest attempt. A missing permission
-   * stays named: this run learned nothing about it.
+   * stays named: this run learned nothing about it. The same holds for one list that Microsoft
+   * asked to wait for.
    */
-  private markUnread(message: string) {
-    for (const type of DIRECTORY_OBJECT_TYPES) {
+  private markUnread(
+    message: string,
+    types: readonly DirectoryObjectType[] = DIRECTORY_OBJECT_TYPES,
+    until?: string,
+  ) {
+    for (const type of types) {
       const cap = CAPABILITY_OF_TYPE[type];
       const previous = this.previous[cap];
       if (previous?.status === "missing_permission") continue;
+      const waitUntil = until ?? previous?.waitUntil;
       this.capabilities[cap] = {
         status: "error",
         message,
         checkedAt: this.now.toISOString(),
         ...(previous?.lastCompleteAt ? { lastCompleteAt: previous.lastCompleteAt } : {}),
-        ...(previous?.waitUntil ? { waitUntil: previous.waitUntil } : {}),
+        ...(waitUntil ? { waitUntil } : {}),
         ...(previous?.throttled ? { throttled: true } : {}),
       };
     }
@@ -300,6 +306,7 @@ class IdentityRun {
       const message = `Not read in this run: Microsoft Graph asked CloudLedger to wait until ${until}`;
       this.results[cap] = { status: "skipped", message };
       this.transient.set(cap, wait);
+      this.markUnread(message, [type], until);
       await this.log("info", `${label}: ${message}`, `${cap}: skipped, provider wait`);
       return;
     }

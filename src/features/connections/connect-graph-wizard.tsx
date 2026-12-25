@@ -282,7 +282,8 @@ export function ConnectGraphWizard() {
             </ol>
             <p className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
               Do not add permissions that allow changes, such as names with ReadWrite. CloudLedger
-              checks the application&apos;s permissions and does not connect with one that has them.
+              refuses an application when it finds one. If the permissions cannot be checked, the
+              connection says &quot;Not checked&quot; instead of read-only.
             </p>
             <div className="flex justify-between">
               <Button type="button" variant="ghost" onClick={() => setStep("scope")}>

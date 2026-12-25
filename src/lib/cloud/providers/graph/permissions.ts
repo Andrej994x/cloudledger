@@ -62,6 +62,8 @@ const GRAPH_NAME = "Microsoft Graph";
 export interface AppRoleAssignment {
   appRoleId: string;
   resourceDisplayName: string | null;
+  /** The API's object id in the tenant. */
+  resourceId: string | null;
 }
 
 /** The rows of `appRoleAssignments`, or null when one has no role id. */
@@ -74,6 +76,7 @@ export function parseAssignments(rows: readonly unknown[]): AppRoleAssignment[] 
       appRoleId: r.appRoleId.toLowerCase(),
       resourceDisplayName:
         typeof r.resourceDisplayName === "string" ? r.resourceDisplayName.slice(0, 120) : null,
+      resourceId: typeof r.resourceId === "string" ? r.resourceId.toLowerCase() : null,
     });
   }
   return out;
@@ -87,6 +90,12 @@ export function checkAssignments(
   const extraRead = new Set<string>();
   const unclear = new Set<string>();
   const held = new Set<string>();
+  // The list can only be read with a permission of the real Microsoft Graph, so it is always
+  // among the APIs with that name. A second one with the same name makes its reads uncertain; a
+  // write stays a refusal, because it can belong to the real one.
+  const sameName = new Set(
+    assignments.filter((a) => a.resourceDisplayName === GRAPH_NAME).map((a) => a.resourceId),
+  );
   for (const a of assignments) {
     const name = NAMES[a.appRoleId];
     const graph = a.resourceDisplayName === GRAPH_NAME;
@@ -101,7 +110,10 @@ export function checkAssignments(
     }
     const kind = classifyPermission(name);
     if (kind === "write") write.add(name);
-    else if (kind === "unclear") unclear.add(name);
+    else if (sameName.size > 1) {
+      unclear.add(`${name} (more than one API is named ${GRAPH_NAME})`);
+      held.add(name);
+    } else if (kind === "unclear") unclear.add(name);
     else {
       held.add(name);
       if (!(REQUIRED_PERMISSIONS as readonly string[]).includes(name)) extraRead.add(name);

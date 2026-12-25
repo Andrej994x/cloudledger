@@ -115,7 +115,9 @@ describe("Connect Microsoft Graph", () => {
     show();
     click(/^Continue/);
     expect(screen.getByText(/Do not use the application of the Azure connection/)).toBeVisible();
-    expect(screen.getByText(/does not connect with one that has them/)).toBeInTheDocument();
+    expect(screen.getByText(/refuses an application when it finds one/)).toHaveTextContent(
+      /If the permissions cannot be checked, the connection says .Not checked. instead of read-only/,
+    );
     expect(document.body.textContent).not.toContain("User.Read.All");
   });
 
