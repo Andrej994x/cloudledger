@@ -344,12 +344,16 @@ describe("GR-C: one tenant's failure", () => {
   it("recovers with the next read; the refused list stays for the browser check", async () => {
     graph.tenants.get(tenantId("a2"))!.apps[graphApp("a2")]!.signIn = undefined;
     graph.fault(tenantId("b1"), "users", null);
-    // The ten minutes Microsoft asked for have passed, for the tenant and for the connection.
+    // The ten minutes Microsoft asked for have passed, for the tenant and for every list that
+    // waited for them, the postponed ones included.
     await sql`delete from private.provider_quota_waits`;
     await sql`
       update public.cloud_connections
-         set capabilities = jsonb_set(capabilities, '{directory_users,waitUntil}',
-                                      to_jsonb('2020-01-01T00:00:00Z'::text))
+         set capabilities = (
+           select jsonb_object_agg(k, case when v ? 'waitUntil'
+                    then jsonb_set(v, '{waitUntil}', to_jsonb('2020-01-01T00:00:00Z'::text))
+                    else v end)
+             from jsonb_each(capabilities) e(k, v))
        where id = ${graphConn("t2c1", "b1").connectionId}`;
     await sql`update public.sync_jobs set status = 'cancelled' where status = 'queued'`;
     for (const c of conns) await queueJob(c, "identity", "manual", 0);
