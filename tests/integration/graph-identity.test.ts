@@ -993,6 +993,17 @@ describe("Azure and Graph are independent", () => {
     const [job] = await sql<{ status: string }[]>`
       select status from public.sync_jobs where id = ${jobId}`;
     expect(job!.status).toBe("failed");
+    // It was locked and then not disconnected: the next maintenance run marks the lists.
+    await db.rpc("enqueue_scheduled_syncs");
+    const marked = await row(c1);
+    expect(Object.values(await caps(c1)).map((x) => x.status)).toEqual(Array(4).fill("error"));
+    await db.rpc("enqueue_scheduled_syncs");
+    expect((await row(c1)).updated_at).toBe(marked.updated_at);
+    await sql`update public.sync_jobs set status = 'cancelled' where status = 'queued'`;
+    expect((await read(c1)).outcome.status).toBe("succeeded");
+    await db.rpc("enqueue_scheduled_syncs");
+    expect(Object.values(await caps(c1)).map((x) => x.status)).toEqual(Array(4).fill("available"));
+    await sql`update public.sync_jobs set status = 'cancelled' where status = 'queued'`;
   });
 
   it("a connection disconnected during the read stores nothing more", async () => {
