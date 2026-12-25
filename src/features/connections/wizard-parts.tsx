@@ -4,7 +4,7 @@ import type { LucideIcon } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { FormField } from "@/components/shared/form-field";
-import { LoadingBlock } from "@/components/shared/states";
+import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Select,
@@ -121,12 +121,13 @@ export function WizardSteps<T extends string>({
 }
 
 /** Why the last attempt did not connect; with the answer of each service when a check failed. */
+export type ServiceHealth = { azure?: AccessHealth; graph?: AccessHealth };
 export function WizardError({
   children,
   health,
 }: {
   children: ReactNode;
-  health?: { azure?: AccessHealth; graph?: AccessHealth } | null;
+  health?: ServiceHealth | null;
 }) {
   if (!children) return null;
   return (
@@ -196,6 +197,9 @@ export function ClientField({
 }) {
   const clients = useClients();
   if (clients.isLoading) return <LoadingBlock rows={1} />;
+  // Not "create a client": the list is unknown, not empty.
+  if (clients.error && !clients.data)
+    return <ErrorState error={clients.error} onRetry={() => void clients.refetch()} />;
   if (!clients.data?.length)
     return (
       <p className="text-sm text-muted-foreground">

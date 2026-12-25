@@ -84,6 +84,8 @@ const SESSION_ENDED: Failure = {
   error: "Your session has ended. Sign in again; nothing was sent to Microsoft.",
 };
 const NOT_STORED = "The credential could not be stored securely.";
+const SECRET_CHANGED =
+  "The secret of this application was replaced meanwhile, so Microsoft Graph was not connected with it. Add it to the Azure connection; the secret is not entered again.";
 const NOT_MANAGEABLE = "You cannot change this connection.";
 const WARNINGS_UNKNOWN: Failure = {
   ok: false,
@@ -110,7 +112,7 @@ async function connectionsOf(supabase: UserDb, c: ApplicationIds) {
   const { data, error } = await supabase
     .from("cloud_connections")
     .select(
-      "id, client_id, provider, auth_method, external_tenant_id, application_id, status, permission_check",
+      "id, client_id, provider, auth_method, external_tenant_id, application_id, status, permission_check, credential_updated_at",
     )
     .eq("client_id", c.clientId);
   if (error || !data) return null;
@@ -317,7 +319,10 @@ export async function connectSharedApplication(
     : notConnected("graph", graph);
   if (graph.ok) {
     const stored = await loadShareableCredential(source.id, user.id, live.sessionId);
-    if (stored.ok) {
+    if (stored.ok && stored.clientSecret !== v.clientSecret)
+      // Replaced by somebody else since it was checked: the answer above is about another secret.
+      second = { connected: false, error: SECRET_CHANGED };
+    else if (stored.ok) {
       const added = await share(supabase, {
         sourceId: source.id,
         stored,
@@ -557,14 +562,30 @@ export async function replaceSharedSecret(input: ReplaceSecretInput): Promise<Sh
     checkGraphAccess(credentials),
   ]);
   const unchanged = "The previous secret is unchanged for both.";
-  const failures = [graph, azure].filter((r) => !r.ok);
-  const rejected = failures.find((r) => r.signIn === "rejected");
-  if (rejected)
-    return { ok: false, error: `${rejected.message} ${unchanged}`, field: "clientSecret" };
-  if (failures.filter((r) => r.signIn === "unknown").length === 2)
+  const checks = [
+    { service: "azure", name: NAME.azure, check: azure },
+    { service: "graph", name: NAME.microsoft_graph, check: graph },
+  ] as const;
+  const failures = checks.flatMap(({ check, ...c }) => (check.ok ? [] : [{ ...c, check }]));
+  const health = Object.fromEntries(
+    failures.map((f) => [f.service, failedCheckHealth(f.service, f.check)]),
+  ) as NonNullable<Failure["health"]>;
+  const rejected = failures.filter((f) => f.check.signIn === "rejected").map((f) => f.name);
+  if (rejected.length > 0) {
+    const accepted = checks.filter((c) => c.check.ok || c.check.signIn === "accepted");
+    return {
+      ok: false,
+      error: `Microsoft rejected the sign-in for ${rejected.join(" and ")}${
+        accepted.length > 0 ? ` and accepted it for ${accepted[0]!.name}` : ""
+      }. ${unchanged}`,
+      health,
+    };
+  }
+  if (failures.filter((f) => f.check.signIn === "unknown").length === 2)
     return {
       ok: false,
       error: `Microsoft could not confirm the new secret now. ${unchanged} Try again in a few minutes.`,
+      health,
     };
 
   let error;
@@ -573,11 +594,14 @@ export async function replaceSharedSecret(input: ReplaceSecretInput): Promise<Sh
     const copy = sealedArgs(partner.id, v.clientSecret);
     ({ error } = await supabase.rpc("replace_shared_credential", {
       p_connection_id: conn.id,
+      // As read before the check: a secret stored since then is not overwritten.
+      p_updated_at: conn.credential_updated_at!,
       p_key_version: own.version,
       p_iv: own.iv,
       p_auth_tag: own.tag,
       p_ciphertext: own.ciphertext,
       p_other_id: partner.id,
+      p_other_updated_at: partner.credential_updated_at!,
       p_other_key_version: copy.version,
       p_other_iv: copy.iv,
       p_other_auth_tag: copy.tag,

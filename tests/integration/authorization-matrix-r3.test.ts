@@ -411,6 +411,8 @@ function argValue(name: string, e: Entities): unknown {
     p_auth_tag: "TEST_ONLY_x",
     p_ciphertext: "TEST_ONLY_x",
     p_source_revision: 1,
+    p_updated_at: null,
+    p_other_updated_at: null,
     p_other_key_version: 1,
     p_other_iv: "TEST_ONLY_x",
     p_other_auth_tag: "TEST_ONLY_x",

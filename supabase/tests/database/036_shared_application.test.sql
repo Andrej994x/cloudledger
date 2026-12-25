@@ -5,7 +5,7 @@
 -- tests/integration/shared-application.test.ts. Every id, tenant and address is invented.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(86);
+select plan(89);
 
 -- Fixture: organization O1 (clients A and B) and O2 (client C).
 insert into auth.users (id, email) values
@@ -49,6 +49,7 @@ create function pg_temp.cred(p_n text) returns void language sql as $$
   insert into private.cloud_credentials (connection_id, organization_id, key_version, iv, auth_tag, ciphertext)
   select id, organization_id, 1, 'iv-' || p_n, 'tag-' || p_n, 'old-' || p_n
     from public.cloud_connections where id = pg_temp.id(p_n);
+  update public.cloud_connections set credential_updated_at = now() - interval '1 day' where id = pg_temp.id(p_n);
 $$;
 create function pg_temp.rev(p_n text) returns bigint language sql security definer as $$
   select revision from private.cloud_credentials where connection_id = pg_temp.id(p_n) $$;
@@ -75,9 +76,11 @@ $$;
 create function pg_temp.share(p_source text, p_rev bigint, p_id text) returns uuid language sql as $$
   select public.connect_shared_application(pg_temp.id(p_source), p_rev, pg_temp.id(p_id), 'Other side',
                                            1, 'iv', 'tag', 'copy-' || p_id) $$;
+create function pg_temp.stored_at(p_a text) returns timestamptz language sql security definer as $$
+  select credential_updated_at from public.cloud_connections where id = pg_temp.id(p_a) $$;
 create function pg_temp.swap(p_a text, p_b text, p_cipher text default 'new') returns void language sql as $$
-  select public.replace_shared_credential(pg_temp.id(p_a), 1, 'iv', 'tag', p_cipher || '-' || p_a,
-    pg_temp.id(p_b), 1, 'iv', 'tag', p_cipher || '-' || p_b, '2027-06-01T00:00:00Z') $$;
+  select public.replace_shared_credential(pg_temp.id(p_a), pg_temp.stored_at(p_a), 1, 'iv', 'tag', p_cipher || '-' || p_a,
+    pg_temp.id(p_b), pg_temp.stored_at(p_b), 1, 'iv', 'tag', p_cipher || '-' || p_b, '2027-06-01T00:00:00Z') $$;
 create function pg_temp.single(p_a text) returns void language sql as $$
   select public.replace_connection_credential(pg_temp.id(p_a), 1, 'iv', 'tag', 'single-' || p_a, '2027-09-01T00:00:00Z') $$;
 
@@ -108,13 +111,16 @@ select ok(has_function_privilege('service_role', 'public.get_shareable_credentia
 select ok(has_function_privilege('authenticated', f, 'execute') and not has_function_privilege('anon', f, 'execute'),
           f || ' needs a sign-in')
   from unnest(array['public.connect_shared_application(uuid,bigint,uuid,text,integer,text,text,text)',
-                    'public.replace_shared_credential(uuid,integer,text,text,text,uuid,integer,text,text,text,timestamptz)']) f;
+                    'public.replace_shared_credential(uuid,timestamptz,integer,text,text,text,uuid,timestamptz,integer,text,text,text,timestamptz)']) f;
 select ok(not has_function_privilege('authenticated', f, 'execute') and not has_function_privilege('service_role', f, 'execute'),
           f || ' is internal')
   from unnest(array['private.application_partner(public.cloud_connections)', 'private.lock_application(uuid)',
                     'private.store_connection_credential(public.cloud_connections,integer,text,text,text,timestamptz)']) f;
 select ok(not has_column_privilege('authenticated', 'public.cloud_connections', 'shared_application', 'update'),
           'a member cannot set the choice directly');
+select ok(not has_table_privilege('authenticated', 'public.cloud_connections', 'insert')
+          and not has_any_column_privilege('authenticated', 'public.cloud_connections', 'insert'),
+          'nor add a connection without the functions, which store the ids in lower case');
 
 -- 3. Reading the stored secret for the check
 select is((select ciphertext || '|' || (revision = pg_temp.rev('d1')) from public.get_shareable_credential(
@@ -197,8 +203,12 @@ select pg_temp.as_user(1);
 select throws_ok($$ select pg_temp.single('d1') $$, 'CLG02', null, 'the Azure secret is not replaced alone');
 select throws_ok($$ select pg_temp.single('e1') $$, 'CLG02', null, 'nor the Graph secret');
 select throws_ok($$ select pg_temp.swap('d1', 'd5') $$, 'CLG02', null, 'nor with a connection of another application');
-select throws_ok($$ select public.replace_shared_credential(pg_temp.id('d1'), 1, 'iv', 'tag', 'x', null, 1, 'iv', 'tag', 'y', null) $$,
-  'CLG02', null, 'nor with an unnamed one');
+select throws_ok($$ select public.replace_shared_credential(pg_temp.id('d1'), pg_temp.stored_at('d1'), 1, 'iv', 'tag', 'x',
+  null, null, 1, 'iv', 'tag', 'y', null) $$, 'CLG02', null, 'nor with an unnamed one');
+select throws_ok(format($$ select public.replace_shared_credential(pg_temp.id('d1'), pg_temp.stored_at('d1') - %L::interval, 1, 'iv', 'tag', 'x',
+  pg_temp.id('e1'), pg_temp.stored_at('e1') - %L::interval, 1, 'iv', 'tag', 'y', null) $$, a, b), 'CLG02', null,
+  'nor when a secret was replaced since the new one was checked')
+  from (values ('1 microsecond', '0'), ('0', '1 microsecond')) v(a, b);
 select pg_temp.as_user(2);
 select throws_ok($$ select pg_temp.swap('d1', 'e1') $$, '42501', null, 'an administrator of another client cannot replace it');
 select pg_temp.as_user(1, '2 hours');

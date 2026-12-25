@@ -343,7 +343,7 @@ export function ConnectSharedWizard({ sourceId }: { sourceId?: string }) {
             </div>
           </CardHeader>
           <CardContent className="grid gap-5 text-sm">
-            <ConnectionBasics model="one" service="both" />
+            <ConnectionBasics model="one" service={target} existing={!!source} />
             {source ? (
               <p>
                 In the client&apos;s tenant, use the application{" "}

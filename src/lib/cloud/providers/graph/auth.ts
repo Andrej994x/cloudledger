@@ -6,11 +6,9 @@ import type { GraphTokenProvider } from "./transport";
 
 const GRAPH_SCOPE = "https://graph.microsoft.com/.default";
 
-export type GraphAuthReason = Exclude<SignInReason, "credential_rejected">;
-
 /** A sign-in failure of a Graph connection, reduced to a reason: no secret is ever echoed. */
 export class GraphAuthError extends Error {
-  constructor(readonly reason: GraphAuthReason) {
+  constructor(readonly reason: SignInReason) {
     super(SIGN_IN_MESSAGE[reason]);
     this.name = "GraphAuthError";
   }
@@ -32,8 +30,9 @@ export function classifyGraphAuthError(e: unknown): GraphAuthError {
   if (codes.has(700016)) return new GraphAuthError("application_not_found");
   if (codes.has(7000112)) return new GraphAuthError("application_disabled");
   if (codes.has(90002) || codes.has(900023)) return new GraphAuthError("tenant_not_found");
-  if (codes.has(7000215) || oauthError === "invalid_client")
-    return new GraphAuthError("secret_rejected");
+  if (codes.has(7000215)) return new GraphAuthError("secret_rejected");
+  // Rejected for certain, but Microsoft did not say whether by the application or its secret.
+  if (oauthError === "invalid_client") return new GraphAuthError("credential_rejected");
   return new GraphAuthError(unreachable ? "unreachable" : "unknown");
 }
 

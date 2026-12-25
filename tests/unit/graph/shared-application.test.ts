@@ -143,6 +143,7 @@ const input: SharedApplicationInput = {
 };
 const row = (id: string, provider: string, more: Row = {}): Row => ({
   id,
+  credential_updated_at: `at:${id}`,
   organization_id: "org",
   client_id: CLIENT,
   provider,
@@ -187,7 +188,12 @@ beforeEach(() => {
     connect_shared_application: ok(GRAPH),
   };
   rpc.mockImplementation(async (name) => answers[name] ?? ok());
-  loadShareableCredential.mockResolvedValue({ ok: true, revision: 7, clientSecret: STORED });
+  // After a new application was stored it is read back; that must be the secret that was checked.
+  loadShareableCredential.mockImplementation(async () => ({
+    ok: true,
+    revision: 7,
+    clientSecret: called("create_service_principal_connection").length > 0 ? SECRET : STORED,
+  }));
   checkAzureAccess.mockResolvedValue(AZURE_OK);
   checkGraphAccess.mockResolvedValue(GRAPH_OK);
 });
@@ -243,6 +249,19 @@ describe("one new application for both", () => {
       health: { azure: { state: "sign_in_failed" }, graph: { state: "sign_in_failed" } },
     });
     expect(stored()).toEqual([]);
+  });
+
+  it("a secret replaced since the check is not used for Microsoft Graph (CX-Y-02)", async () => {
+    loadShareableCredential.mockResolvedValue({ ok: true, revision: 8, clientSecret: STORED });
+    const res = await connectSharedApplication(input);
+    expect(res).toMatchObject({
+      ok: true,
+      azure: { connected: true },
+      graph: { connected: false },
+    });
+    expect(JSON.stringify(res)).toMatch(/replaced meanwhile/);
+    expect(called("connect_shared_application")).toEqual([]);
+    expect(recordGraphCheck).not.toHaveBeenCalled();
   });
 
   it("the second connection failing leaves the first one connected", async () => {
@@ -396,6 +415,10 @@ describe("replacing the shared secret", () => {
     const [args] = called("replace_shared_credential");
     expect([args!.p_connection_id, args!.p_other_id].sort()).toEqual([AZURE, GRAPH]);
     expect(args!.p_ciphertext).not.toBe(args!.p_other_ciphertext);
+    // The stored secrets it replaces are named as they were read before the check (CX-X-03).
+    const at: Record<string, string> = { [AZURE]: `at:${AZURE}`, [GRAPH]: `at:${GRAPH}` };
+    expect(args!.p_updated_at).toBe(at[args!.p_connection_id as string]);
+    expect(args!.p_other_updated_at).toBe(at[args!.p_other_id as string]);
     expect(synced()).toBe(2);
   });
 
@@ -408,6 +431,10 @@ describe("replacing the shared secret", () => {
     checkGraphAccess.mockResolvedValue(gr);
     const res = await replace();
     expect((res as { error: string }).error).toContain("unchanged for both");
+    // Each service that did not accept it has its own answer; no field is blamed (CX-Y-03).
+    const health = (res as { health: object }).health;
+    expect(Object.keys(health)).toEqual([...(az.ok ? [] : ["azure"]), ...(gr.ok ? [] : ["graph"])]);
+    expect(res).not.toHaveProperty("field");
     expect(stored()).toEqual([]);
     expect(synced()).toBe(0);
   });

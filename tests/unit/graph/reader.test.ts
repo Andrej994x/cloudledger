@@ -201,6 +201,12 @@ describe("credentials", () => {
 });
 
 describe("sign-in failures", () => {
+  it("a rejection without a code does not blame the secret (CX-Y-05)", () => {
+    const e = classifyGraphAuthError(new Error("invalid_client: rejected"));
+    expect(e).toMatchObject({ reason: "credential_rejected", permanent: true });
+    expect(e.message).toMatch(/application ID or/i);
+  });
+
   it.each([
     [7000222, "secret_expired", true, false],
     [7000215, "secret_rejected", true, false],

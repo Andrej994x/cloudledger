@@ -145,7 +145,8 @@ flowchart LR
   isolation of the identity**, and the interface says so before the choice. Two applications separate the
   two.
 - **The two copies change together** (`replace_shared_credential`), one change at a time for each
-  application. Replacing only one is refused (`CLG02`), so no copy keeps an old secret unnoticed.
+  application. Replacing only one is refused (`CLG02`), so no copy keeps an old secret unnoticed,
+  and so is a replacement that was checked before another one was stored.
 - **Using the stored secret again** is the only case in which a request of a signed-in user opens a stored
   credential. `get_shareable_credential` is callable by the server only, needs a live session with a second
   factor and the right to manage that connection, and locks both. The secret stays in the server's

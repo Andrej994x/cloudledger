@@ -15,7 +15,13 @@ import {
   signInReason,
   type SignInReason,
 } from "@/lib/domain/sign-in";
-import type { Capability, CapabilityStatus, Connection, GraphConnection } from "@/lib/domain/types";
+import {
+  CAPABILITIES,
+  type Capability,
+  type CapabilityStatus,
+  type Connection,
+  type GraphConnection,
+} from "@/lib/domain/types";
 
 /**
  * One understandable state per service (GR-11 UX): what Microsoft answered, "possible cause" only
@@ -39,9 +45,10 @@ const lists = (s: (k: string) => S): DirectoryCapabilities => ({
   directory_service_principals: s("service_principals"),
 });
 const azureCaps = (over: Partial<Record<Capability, S>> = {}): Partial<Record<Capability, S>> => ({
-  inventory: synced("available"),
-  costs: synced("available"),
-  advisor: synced("available"),
+  ...(Object.fromEntries(CAPABILITIES.map((c) => [c, synced("available")])) as Record<
+    Capability,
+    S
+  >),
   ...over,
 });
 const azure = (o: Partial<Connection> = {}, subscriptions: number | null = 1) =>
@@ -49,7 +56,6 @@ const azure = (o: Partial<Connection> = {}, subscriptions: number | null = 1) =>
     {
       status: "active",
       statusMessage: null,
-      authMethod: "service_principal",
       lastSyncAt: "2026-12-25T10:00:00Z",
       capabilities: azureCaps(),
       ...o,
@@ -209,19 +215,46 @@ describe("the state of a service", () => {
     }
   });
 
-  it("no visible subscription is a fact only when Azure was asked", () => {
-    expect(azure({ status: "pending", capabilities: {} }, 0)).toMatchObject({
+  it("no visible subscription is a fact only after a synchronization or from the check", () => {
+    const none = {
       state: "missing_access",
       summary: expect.stringContaining("returned no subscription") as string,
-    });
-    const consent = { authMethod: "multi_tenant_consent", lastSyncAt: null } as const;
-    expect(azure({ ...consent, status: "pending", capabilities: {} }, 0).state).toBe("not_checked");
+    };
+    expect(azure({ status: "degraded", capabilities: {} }, 0)).toMatchObject(none);
+    expect(azureSourcesHealth({}, 0)).toMatchObject(none);
+    // The stored list is empty before the first synchronization, whatever the check found (CX-Z-01).
+    const fresh = { status: "pending", lastSyncAt: null } as const;
+    expect(azure({ ...fresh, capabilities: { inventory: checked("available") } }, 0)).toMatchObject(
+      {
+        state: "not_checked",
+        title: "Access confirmed, not read yet",
+      },
+    );
+    expect(azure({ ...fresh, capabilities: {} }, 0).state).toBe("not_checked");
     // The list of subscriptions is still loading, or it could not be read.
-    expect(azure({ status: "pending", capabilities: {} }, null).state).toBe("not_checked");
+    expect(azure({ status: "degraded", capabilities: {} }, null).state).toBe("not_checked");
     expect(
       azure({ status: "degraded", capabilities: { inventory: synced("error", "HTTP 503") } }, 0)
         .state,
     ).toBe("temporary");
+  });
+
+  it.each([
+    ["only checked", checked("available")],
+    ["without any result", undefined],
+    ["unknown", synced("unknown")],
+  ])("a source %s beside read ones is never part of a complete read (CX-Z-02)", (_n, rest) => {
+    const g = graph({
+      capabilities: {
+        ...lists(() => rest as S),
+        directory_users: synced("available"),
+      },
+    });
+    expect(g.state).toBe("partial");
+    expect(g.summary).toMatch(/^1 of 4 sources were read completely\. Not read yet: /);
+    const a = azure({ capabilities: { inventory: synced("available"), costs: rest as S } });
+    expect(a).toMatchObject({ state: "partial" });
+    expect(a.summary).toContain(`Not read yet: ${CAPABILITIES.length - 1} sources`);
   });
 
   it("a stopped connection with good earlier results is not shown as read", () => {

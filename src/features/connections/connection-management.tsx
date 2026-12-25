@@ -46,6 +46,7 @@ import { replaceGraphSecret, type GraphConnectResult } from "@/server/graph-conn
 import { replaceSharedSecret, type SharedReplaceResult } from "@/server/shared-application-actions";
 import { AccessHealthView } from "./access-health";
 import { sharedWizardPath } from "./application-section";
+import { WizardError, type ServiceHealth } from "./wizard-parts";
 
 type Values = z.output<typeof replaceSecretSchema>;
 
@@ -109,6 +110,17 @@ const SHARED_TEXT = {
 const SHARED_REPLACE =
   "This application serves Azure and Microsoft Graph, so the secret is replaced for both connections or for neither. Create the new secret in Microsoft Entra first and keep the old one: delete it only after both connections have synchronized with the new one.";
 
+type Refused = Extract<ConnectResult | GraphConnectResult | SharedReplaceResult, { ok: false }>;
+/** The answer of each service to a secret; the separate connections have only their own. */
+function refusedServices(
+  res: Refused,
+  provider: "azure" | "microsoft_graph",
+): ServiceHealth | null {
+  if (!("health" in res) || !res.health) return null;
+  if (!("state" in res.health)) return res.health;
+  return provider === "azure" ? { azure: res.health } : { graph: res.health };
+}
+
 /** Credential lifecycle for a real connection (live workspaces, connections.manage only). */
 export function ConnectionManagement({
   connection: c,
@@ -129,6 +141,12 @@ export function ConnectionManagement({
   const ns = useWorkspaceKey();
   const [dialog, setDialog] = useState<"replace" | "answers" | "revoke" | "delete" | null>(null);
   const [answers, setAnswers] = useState<Record<"azure" | "graph", AccessHealth | null>>();
+  /** What each service answered to a secret that was not accepted. */
+  const [refusal, setRefusal] = useState<{ error: string; health: ServiceHealth } | null>(null);
+  const openReplace = () => {
+    setRefusal(null);
+    setDialog("replace");
+  };
   const [pending, startTransition] = useTransition();
   const refresh = () =>
     Promise.all(
@@ -151,6 +169,7 @@ export function ConnectionManagement({
   const replace = form.handleSubmit((values) =>
     startTransition(async () => {
       const both = !!shared;
+      setRefusal(null);
       const res = await withStepUp<ConnectResult | GraphConnectResult | SharedReplaceResult>(() =>
         both
           ? replaceSharedSecret(values)
@@ -159,7 +178,9 @@ export function ConnectionManagement({
             : replaceConnectionSecret(values),
       );
       if (!res.ok) {
-        form.setError("clientSecret", { message: res.error });
+        const health = refusedServices(res, provider);
+        if (health) setRefusal({ error: res.error, health });
+        else form.setError("clientSecret", { message: res.error });
         return;
       }
       form.reset({ connectionId: c.id, clientSecret: "", secretExpiresOn: "" });
@@ -170,7 +191,16 @@ export function ConnectionManagement({
           setAnswers({ azure: res.azure.problem, graph: res.graph.problem });
           setDialog("answers");
         }
-        toast.success("Secret replaced for Azure and Microsoft Graph");
+        const waiting = [
+          ...(res.azure.syncQueued ? [] : ["Azure"]),
+          ...(res.graph.syncQueued ? [] : ["Microsoft Graph"]),
+        ];
+        toast.success("Secret replaced for Azure and Microsoft Graph", {
+          description:
+            waiting.length === 0
+              ? "A synchronization was queued for each."
+              : `No synchronization was queued for ${waiting.join(" and ")}. Select Sync now there.`,
+        });
       } else
         toast.success("Secret replaced", {
           description: res.syncQueued ? "A synchronization was queued." : undefined,
@@ -204,7 +234,7 @@ export function ConnectionManagement({
               </Link>
             </Button>
           ) : (
-            <Button size="sm" variant="outline" onClick={() => setDialog("replace")}>
+            <Button size="sm" variant="outline" onClick={openReplace}>
               <KeyRound aria-hidden /> {shared ? "Replace secret for both" : "Replace secret"}
             </Button>
           ))}
@@ -233,6 +263,7 @@ export function ConnectionManagement({
             </DialogTitle>
             <DialogDescription>{shared ? SHARED_REPLACE : text.replace}</DialogDescription>
           </DialogHeader>
+          {refusal && <WizardError health={refusal.health}>{refusal.error}</WizardError>}
           <CredentialForm className="grid gap-4" onSubmit={replace}>
             <fieldset disabled={pending} className="grid gap-4">
               <FormField

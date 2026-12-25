@@ -350,7 +350,10 @@ describe("one application, two independent services", () => {
       clientSecret: "TEST_ONLY_wrong",
       secretExpiresOn: "",
     });
-    expect(wrong).toMatchObject({ ok: false, field: "clientSecret" });
+    expect(wrong).toMatchObject({
+      ok: false,
+      health: { azure: { state: "sign_in_failed" }, graph: { state: "sign_in_failed" } },
+    });
     expect([await envelope(s.azureId), await envelope(s.graphId)]).toEqual(before);
 
     s.app.secret = "TEST_ONLY_second";
@@ -376,6 +379,34 @@ describe("one application, two independent services", () => {
     const done = await work();
     expect(done[s.graphId]).toBe("succeeded");
     expect(done[s.azureId]).toMatch(/succeeded|partial/);
+    await remove(s.azureId, s.graphId);
+  }, 60_000);
+
+  it("of two replacements at the same moment the older check never wins (CX-X-03)", async () => {
+    const s = await shared(alpha);
+    const replaceWith = (clientSecret: string) =>
+      replaceSharedSecret({ connectionId: s.azureId, clientSecret, secretExpiresOn: "" });
+    // The first administrator's check is answered, but not stored yet, when the second one is done.
+    let release = () => {};
+    const waiting = new Promise<void>((resolve) => (release = resolve));
+    s.app.secret = "TEST_ONLY_older";
+    const answer = await checkAzureAccess({
+      tenantId: TENANT,
+      clientId: s.id,
+      clientSecret: "TEST_ONLY_older",
+    });
+    checkAzureAccess.mockImplementationOnce(async () => {
+      await waiting;
+      return answer;
+    });
+    const older = replaceWith("TEST_ONLY_older");
+    await vi.waitFor(() => expect(checkAzureAccess).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 300));
+    s.app.secret = "TEST_ONLY_newer";
+    expect(await replaceWith("TEST_ONLY_newer")).toMatchObject({ ok: true });
+    release();
+    expect(await older).toMatchObject({ ok: false });
+    for (const id of [s.azureId, s.graphId]) expect(await secretOf(id)).toBe("TEST_ONLY_newer");
     await remove(s.azureId, s.graphId);
   }, 60_000);
 

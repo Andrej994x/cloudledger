@@ -35,6 +35,8 @@ vi.mock("@/server/connection-actions", () => ({
   deleteConnection: vi.fn(),
 }));
 vi.mock("@/server/graph-connection-actions", () => ({ replaceGraphSecret: vi.fn() }));
+const success = vi.fn();
+vi.mock("sonner", () => ({ toast: { success, error: vi.fn() } }));
 const CLIENT = "00000000-0000-4000-8000-0000000000b1";
 vi.mock("@/lib/data/scope-context", () => ({ useScope: () => ({ clientId: CLIENT }) }));
 
@@ -44,6 +46,7 @@ const { ConnectionManagement } = await import("@/features/connections/connection
 const { ApplicationSection } = await import("@/features/connections/application-section");
 const { AccessHealthLine, AccessHealthView } = await import("@/features/connections/access-health");
 const { ConnectionBasics } = await import("@/features/connections/setup-guide");
+const { ClientField } = await import("@/features/connections/wizard-parts");
 
 const TENANT = "00000000-0000-4000-8000-0000000000d1";
 const APP = "00000000-0000-4000-8000-0000000000e1";
@@ -71,6 +74,7 @@ const graph = (o: Partial<GraphConnection> = {}) =>
     permissionCheck: null,
     ...o,
   }) as GraphConnection;
+const listClients = vi.fn<() => Promise<{ id: string; name: string }[]>>();
 let rows: { azure: Connection[]; graph: GraphConnection[] };
 
 function show(node: ReactNode) {
@@ -84,7 +88,7 @@ function show(node: ReactNode) {
     memberships: [],
   } as unknown as Workspace;
   const repository = {
-    listClients: async () => [{ id: CLIENT, name: "Contoso Ltd" }],
+    listClients,
     listConnections: async () => rows.azure,
     listGraphConnections: async () => rows.graph,
   } as unknown as EstateRepository;
@@ -145,6 +149,7 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", NoResizeObserver);
   vi.clearAllMocks();
   rows = { azure: [], graph: [] };
+  listClients.mockResolvedValue([{ id: CLIENT, name: "Contoso Ltd" }]);
   connectNew.mockResolvedValue({ ok: true, azure: azureSide, graph: graphSide });
   connectStored.mockResolvedValue({ ok: true, graph: graphSide });
 });
@@ -213,6 +218,31 @@ describe("guidance in the wizards", () => {
     // Step numbers follow the chosen services without a gap.
     const numbers = [...body.matchAll(/(\d)\. (?:Register|Create|Azure:|Microsoft Graph:)/g)];
     expect(numbers.map((m) => Number(m[1]))).toEqual(service === "both" ? [1, 2, 3, 4] : [1, 2, 3]);
+  });
+
+  it.each(["azure", "graph"] as const)(
+    "a connected application, adding %s: only its approval, no new application or secret (CX-Z-03)",
+    (service) => {
+      show(<ConnectionBasics model="one" service={service} existing />);
+      expect(screen.getByText(/^Nothing to enter: the IDs and the secret/)).toBeVisible();
+      const guide = open();
+      const body = screen.getByRole("dialog").textContent ?? "";
+      expect(guide.getByRole("heading", { name: "1. Find the application" })).toBeVisible();
+      expect(body).toMatch(/Do not register another application and do not create another secret/);
+      expect(body).not.toMatch(/New registration|New client secret/);
+      expect(body.includes("2. Azure: assign the role")).toBe(service === "azure");
+      expect(body.includes("2. Microsoft Graph: add")).toBe(service === "graph");
+      expect(body).toMatch(/Whoever obtains the secret can use everything approved for Azure and/);
+    },
+  );
+
+  it("a failed list of clients is not shown as no client (CX-Z-05)", async () => {
+    listClients.mockRejectedValueOnce(new Error("x"));
+    show(<ClientField id="c" value="" onChange={() => {}} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load this data");
+    expect(screen.queryByText(/Create a client first/)).toBeNull();
+    click("Try again");
+    expect(await screen.findByLabelText("Client")).toBeVisible();
   });
 
   it("links to Microsoft's own pages, opened separately and announced", () => {
@@ -401,6 +431,60 @@ describe("managing a connection", () => {
     expect(within(answers).getByTestId("access-graph")).toHaveTextContent("Missing permission");
     expect(within(answers).queryByTestId("access-azure")).toBeNull();
     expect(replaceAzure).not.toHaveBeenCalled();
+  });
+
+  it("a rejected secret names each service and keeps the form (CX-Y-03)", async () => {
+    replaceShared.mockResolvedValue({
+      ok: false,
+      error: "Microsoft rejected the sign-in for Microsoft Graph and accepted it for Azure.",
+      health: { graph: noConsent.health },
+    });
+    manage(azure(), graph());
+    click("Replace secret for both");
+    type("New client secret value", "TEST_ONLY_new");
+    click("Verify and replace");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("accepted it for Azure");
+    expect(within(alert).getByTestId("access-graph")).toBeVisible();
+    expect(screen.getByLabelText("New client secret value")).not.toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+  });
+
+  it("a refused secret of a separate application shows the state of its own service", async () => {
+    replaceAzure.mockResolvedValue({
+      ok: false,
+      error: SIGN_IN_MESSAGE.secret_expired,
+      health: failedCheckHealth("azure", {
+        reason: "invalid_credentials",
+        message: SIGN_IN_MESSAGE.secret_expired,
+      }),
+    });
+    manage(azure(), null);
+    click("Replace secret");
+    type("New client secret value", "TEST_ONLY_new");
+    click("Verify and replace");
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByTestId("access-azure")).toHaveTextContent("Sign-in failed");
+    expect(within(alert).queryByTestId("access-graph")).toBeNull();
+  });
+
+  it("says for which service no synchronization was queued (CX-Y-04)", async () => {
+    replaceShared.mockResolvedValue({
+      ok: true,
+      azure: { problem: null, syncQueued: true },
+      graph: { problem: null, syncQueued: false },
+    });
+    manage(azure(), graph());
+    click("Replace secret for both");
+    type("New client secret value", "TEST_ONLY_new");
+    click("Verify and replace");
+    await waitFor(() =>
+      expect(success).toHaveBeenCalledWith(expect.any(String), {
+        description: "No synchronization was queued for Microsoft Graph. Select Sync now there.",
+      }),
+    );
   });
 
   it("a disconnected service is reconnected with the shared secret, not with a new one", () => {

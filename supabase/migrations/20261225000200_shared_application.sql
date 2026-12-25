@@ -279,9 +279,12 @@ $$;
 
 -- Both connections of one application, or neither. Both must hold a secret now: a connection that
 -- was disconnected meanwhile is never switched on again by replacing the secret of the other.
+-- `p_updated_at` and `p_other_updated_at` are the times of the two stored secrets as they were
+-- before the new one was checked with Microsoft: of two replacements at the same moment, the later
+-- one is refused, so an older secret never silently takes the place of a newer one.
 create or replace function public.replace_shared_credential(
-  p_connection_id uuid, p_key_version integer, p_iv text, p_auth_tag text, p_ciphertext text,
-  p_other_id uuid, p_other_key_version integer, p_other_iv text, p_other_auth_tag text,
+  p_connection_id uuid, p_updated_at timestamptz, p_key_version integer, p_iv text, p_auth_tag text,
+  p_ciphertext text, p_other_id uuid, p_other_updated_at timestamptz, p_other_key_version integer, p_other_iv text, p_other_auth_tag text,
   p_other_ciphertext text, p_expires_at timestamptz default null)
 returns void
 language plpgsql
@@ -297,6 +300,8 @@ begin
   select * into other from public.cloud_connections
    where id = private.application_partner(conn) for update;
   if not found or p_other_id is null or other.id <> p_other_id
+     or conn.credential_updated_at is distinct from p_updated_at
+     or other.credential_updated_at is distinct from p_other_updated_at
      or (select count(*) from private.cloud_credentials c where c.connection_id in (conn.id, other.id)) <> 2 then
     raise exception 'The connections of this application changed' using errcode = 'CLG02';
   end if;
@@ -356,11 +361,11 @@ revoke all on function public.get_shareable_credential(uuid, uuid, uuid) from pu
 grant execute on function public.get_shareable_credential(uuid, uuid, uuid) to service_role;
 revoke all on function
   public.connect_shared_application(uuid, bigint, uuid, text, integer, text, text, text),
-  public.replace_shared_credential(uuid, integer, text, text, text, uuid, integer, text, text, text, timestamptz)
+  public.replace_shared_credential(uuid, timestamptz, integer, text, text, text, uuid, timestamptz, integer, text, text, text, timestamptz)
 from public, anon;
 grant execute on function
   public.connect_shared_application(uuid, bigint, uuid, text, integer, text, text, text),
-  public.replace_shared_credential(uuid, integer, text, text, text, uuid, integer, text, text, text, timestamptz)
+  public.replace_shared_credential(uuid, timestamptz, integer, text, text, text, uuid, timestamptz, integer, text, text, text, timestamptz)
 to authenticated;
 
 commit;

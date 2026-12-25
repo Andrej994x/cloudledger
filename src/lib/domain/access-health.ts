@@ -192,12 +192,18 @@ const sourcesOf = <K extends SourceCapability>(
     return status ? [{ cap, status }] : [];
   });
 
+/** Names of a few sources; more than that are counted, and the page lists each of them. */
+const namesOrCount = (caps: readonly SourceCapability[]) =>
+  caps.length > 4 ? `${caps.length} sources` : listCapabilitiesShort([...caps]);
+
 /** The state of a service from its sources; `needed` names what a refused source needs. */
-function sourcesHealth(
+function sourcesHealth<K extends SourceCapability>(
   service: Service,
-  all: readonly Source[],
+  expected: readonly K[],
+  capabilities: Partial<Record<K, CapabilityStatus>> | undefined,
   needed: (refused: readonly Source[]) => string,
 ): AccessHealth {
+  const all = sourcesOf(expected, capabilities);
   const synced = all.filter((s) => isSynced(s.status));
   const checkedOnly = synced.length === 0;
   const sources = checkedOnly
@@ -209,9 +215,12 @@ function sourcesHealth(
       "not_checked",
       synced.length > 0
         ? "Microsoft reports that none of the sources is available for this scope."
-        : "Nothing is known yet: no check and no synchronization has finished.",
+        : "Nothing is known yet: no source was confirmed and no synchronization has finished.",
       { detail: details(synced) },
     );
+  // After a synchronization, a source with only a check, or with nothing, was not read (CX-Z-02).
+  const unread = checkedOnly ? [] : expected.filter((cap) => !synced.some((s) => s.cap === cap));
+  const notYet = unread.length > 0 ? ` Not read yet: ${namesOrCount(unread)}.` : "";
   const is = (state: CapabilityStatus["status"]) =>
     sources.filter((s) => s.status.status === state);
   const ok = is("available");
@@ -224,7 +233,7 @@ function sourcesHealth(
       "missing_access",
       `Microsoft refused access to ${names(refused)}. ${needed(refused)}${
         others > 0 ? ` ${ok.length} of the ${others} other sources ${read}.` : ""
-      }`,
+      }${notYet}`,
       {
         causes: [...MISSING[service].causes],
         checks: [...MISSING[service].checks],
@@ -242,7 +251,13 @@ function sourcesHealth(
           "Access was confirmed with small test requests. The first synchronization has not finished, so nothing is known about the data.",
           { title: "Access confirmed, not read yet" },
         )
-      : health("ok", `${NAME[service]} answered for every source in the last synchronization.`);
+      : unread.length > 0
+        ? health(
+            "partial",
+            `${ok.length} of ${ok.length + unread.length} sources were read completely.${notYet}`,
+            { checks: ["Select Sync now, or wait for the next full synchronization."] },
+          )
+        : health("ok", `${NAME[service]} answered for every source in the last synchronization.`);
   const temporary = open.filter((s) => isTemporary(s.status));
   if (temporary.length === open.length && ok.length === 0)
     return health(
@@ -258,7 +273,7 @@ function sourcesHealth(
       "partial",
       `${ok.length} of ${sources.length} sources ${checkedOnly ? "answered the check" : "were read completely"}. Not complete: ${names(open)}.${
         temporary.length === open.length ? " The reason is temporary." : ""
-      }`,
+      }${notYet}`,
       {
         checks: ["The details name the answer for each source. Earlier data stays."],
         detail: details(open),
@@ -306,7 +321,7 @@ export function azureSourcesHealth(
     (s) => s?.status === "error" || s?.status === "missing_permission",
   );
   if (subscriptions === 0 && !failed) return noSubscription();
-  return sourcesHealth("azure", sourcesOf(CAPABILITIES, capabilities), azureNeeds);
+  return sourcesHealth("azure", CAPABILITIES, capabilities, azureNeeds);
 }
 
 /** Microsoft Graph's lists, together with the check of the application's own permissions. */
@@ -315,7 +330,7 @@ export function graphSourcesHealth(
   permissions: PermissionCheck | null,
 ): AccessHealth {
   if (permissions?.result === "write") return refusedHealth(permissions);
-  return sourcesHealth("graph", sourcesOf(DIRECTORY_CAPABILITIES, capabilities), graphNeeds);
+  return sourcesHealth("graph", DIRECTORY_CAPABILITIES, capabilities, graphNeeds);
 }
 
 function refusedHealth(check: PermissionCheck): AccessHealth {
@@ -360,13 +375,13 @@ function storedHealth(
 }
 
 export function azureHealth(
-  c: Pick<Connection, "status" | "statusMessage" | "capabilities" | "authMethod" | "lastSyncAt">,
+  c: Pick<Connection, "status" | "statusMessage" | "capabilities" | "lastSyncAt">,
   subscriptions: number | null,
 ): AccessHealth {
-  // With tenant consent, Azure is asked for its subscriptions only by the first synchronization.
-  const asked = c.authMethod !== "multi_tenant_consent" || c.lastSyncAt !== null;
+  // The stored list is filled by the first synchronization. Until then its being empty says
+  // nothing about what Azure returned to the check (CX-Z-01).
   return storedHealth(c, c.capabilities, () =>
-    azureSourcesHealth(c.capabilities, asked ? subscriptions : null),
+    azureSourcesHealth(c.capabilities, c.lastSyncAt ? subscriptions : null),
   );
 }
 

@@ -1321,7 +1321,7 @@ isOneToOne: false
 { Args: { "p_auth_tag": string,"p_ciphertext": string,"p_connection_id": string,"p_expires_at"?: string,"p_iv": string,"p_key_version": number }; Returns: undefined
                            },
 "replace_shared_credential":
-{ Args: { "p_auth_tag": string,"p_ciphertext": string,"p_connection_id": string,"p_expires_at"?: string,"p_iv": string,"p_key_version": number,"p_other_auth_tag": string,"p_other_ciphertext": string,"p_other_id": string,"p_other_iv": string,"p_other_key_version": number }; Returns: undefined
+{ Args: { "p_auth_tag": string,"p_ciphertext": string,"p_connection_id": string,"p_expires_at"?: string,"p_iv": string,"p_key_version": number,"p_other_auth_tag": string,"p_other_ciphertext": string,"p_other_id": string,"p_other_iv": string,"p_other_key_version": number,"p_other_updated_at": string,"p_updated_at": string }; Returns: undefined
                            },
 "request_sync":
 { Args: { "p_connection_id": string,"p_kind"?: string }; Returns: string

@@ -20,28 +20,32 @@ import { GraphPermissionNames, PermissionTable } from "./wizard-parts";
 export type ApplicationModel = "one" | "two";
 /** What is being connected now. */
 export type GuideService = "azure" | "graph" | "both";
+interface GuideProps {
+  model: ApplicationModel;
+  service: GuideService;
+  /** The application is connected already: only the approval for `service` is new. */
+  existing?: boolean;
+}
 
 /**
  * Short guidance inside the wizards, with the detailed steps behind "View guide" (GR-11 UX).
  * Both follow the chosen model, so nobody reads steps for an application they do not use.
  */
-export function ConnectionBasics({
-  model,
-  service,
-}: {
-  model: ApplicationModel;
-  service: GuideService;
-}) {
+export function ConnectionBasics({ model, service, existing = false }: GuideProps) {
   const facts: [string, ReactNode][] = [
     [
       "You need",
-      <>
-        Directory (tenant) ID, Application (client) ID and a client secret{" "}
-        {model === "one"
-          ? "of one application that serves both"
-          : `of an application only for ${service === "graph" ? "Microsoft Graph" : "Azure"}`}
-        .
-      </>,
+      existing ? (
+        "Nothing to enter: the IDs and the secret of the connected application are used. Only the approval below is new."
+      ) : (
+        <>
+          Directory (tenant) ID, Application (client) ID and a client secret{" "}
+          {model === "one"
+            ? "of one application that serves both"
+            : `of an application only for ${service === "graph" ? "Microsoft Graph" : "Azure"}`}
+          .
+        </>
+      ),
     ],
   ];
   if (service !== "graph")
@@ -68,7 +72,7 @@ export function ConnectionBasics({
     );
   facts.push([
     "Optional",
-    service === "azure"
+    service === "azure" && !existing
       ? "Microsoft Graph is not needed. Azure works without it."
       : "Azure works without Microsoft Graph, also when its approval is missing.",
   ]);
@@ -83,16 +87,18 @@ export function ConnectionBasics({
         ))}
       </dl>
       <div>
-        <SetupGuide model={model} service={service} />
+        <SetupGuide model={model} service={service} existing={existing} />
       </div>
     </section>
   );
 }
 
 /** The detailed steps in Microsoft Entra and Azure, with Microsoft's own pages. */
-export function SetupGuide({ model, service }: { model: ApplicationModel; service: GuideService }) {
+export function SetupGuide({ model, service, existing = false }: GuideProps) {
   const azure = service !== "graph";
   const graph = service !== "azure";
+  /** The first step after the application and its secret. */
+  const next = existing ? 2 : 3;
   return (
     <Sheet>
       <SheetTrigger asChild>
@@ -103,9 +109,11 @@ export function SetupGuide({ model, service }: { model: ApplicationModel; servic
       <SheetContent className="w-full overflow-y-auto sm:max-w-xl">
         <SheetHeader>
           <SheetTitle>
-            {model === "one"
-              ? "Guide: one App Registration for Azure and Microsoft Graph"
-              : `Guide: an App Registration for ${azure ? "Azure" : "Microsoft Graph"}`}
+            {existing
+              ? `Guide: add ${azure ? "Azure" : "Microsoft Graph"} to the connected application`
+              : model === "one"
+                ? "Guide: one App Registration for Azure and Microsoft Graph"
+                : `Guide: an App Registration for ${azure ? "Azure" : "Microsoft Graph"}`}
           </SheetTitle>
           <SheetDescription>
             Steps in the client&apos;s Microsoft tenant. Compared with Microsoft&apos;s
@@ -115,14 +123,24 @@ export function SetupGuide({ model, service }: { model: ApplicationModel; servic
         <div className="grid gap-6 px-5 pt-4 pb-6 text-sm">
           <Part title="What you need">
             <ul className="grid list-disc gap-1.5 pl-5">
-              <li>
-                <strong>Directory (tenant) ID</strong> and <strong>Application (client) ID</strong>:
-                on the Overview page of the App Registration.
-              </li>
-              <li>
-                <strong>Client secret value</strong>: shown once, when it is created. The Secret ID
-                next to it is something else.
-              </li>
+              {existing ? (
+                <li>
+                  The application that is already connected. Its IDs and its secret are not entered
+                  again.
+                </li>
+              ) : (
+                <>
+                  <li>
+                    <strong>Directory (tenant) ID</strong> and{" "}
+                    <strong>Application (client) ID</strong>: on the Overview page of the App
+                    Registration.
+                  </li>
+                  <li>
+                    <strong>Client secret value</strong>: shown once, when it is created. The Secret
+                    ID next to it is something else.
+                  </li>
+                </>
+              )}
               <li>
                 Somebody who may approve it:{" "}
                 {azure &&
@@ -133,42 +151,56 @@ export function SetupGuide({ model, service }: { model: ApplicationModel; servic
             </ul>
           </Part>
 
-          <Part
-            title="1. Register the application"
-            docs={[["Register an application", "register"]]}
-          >
-            <ol className="grid list-decimal gap-1.5 pl-5">
-              <li>
+          {existing ? (
+            <Part title="1. Find the application">
+              <p>
                 In the Microsoft Entra admin center, open{" "}
-                <Path>Entra ID → App registrations → New registration</Path>.
-              </li>
-              <li>
-                Enter a name, for example{" "}
-                <code>{azure ? "CloudLedger-Reader" : "CloudLedger-Graph-Reader"}</code>. Under
-                Supported account types, choose <strong>Single tenant only</strong>. No redirect
-                URI.
-              </li>
-              <li>
-                Select <strong>Register</strong> and copy the two IDs from the Overview page.
-              </li>
-            </ol>
-          </Part>
+                <Path>Entra ID → App registrations → All applications</Path> and search for the
+                Application (client) ID that CloudLedger shows. Do not register another application
+                and do not create another secret.
+              </p>
+            </Part>
+          ) : (
+            <>
+              <Part
+                title="1. Register the application"
+                docs={[["Register an application", "register"]]}
+              >
+                <ol className="grid list-decimal gap-1.5 pl-5">
+                  <li>
+                    In the Microsoft Entra admin center, open{" "}
+                    <Path>Entra ID → App registrations → New registration</Path>.
+                  </li>
+                  <li>
+                    Enter a name, for example{" "}
+                    <code>{azure ? "CloudLedger-Reader" : "CloudLedger-Graph-Reader"}</code>. Under
+                    Supported account types, choose <strong>Single tenant only</strong>. No redirect
+                    URI.
+                  </li>
+                  <li>
+                    Select <strong>Register</strong> and copy the two IDs from the Overview page.
+                  </li>
+                </ol>
+              </Part>
 
-          <Part title="2. Create a client secret" docs={[["Add a client secret", "secret"]]}>
-            <ol className="grid list-decimal gap-1.5 pl-5">
-              <li>
-                Open <Path>Certificates &amp; secrets → Client secrets → New client secret</Path>.
-              </li>
-              <li>Choose when it expires. Microsoft recommends less than 12 months.</li>
-              <li>
-                Copy the <strong>Value</strong>. Microsoft never shows it again.
-              </li>
-            </ol>
-          </Part>
+              <Part title="2. Create a client secret" docs={[["Add a client secret", "secret"]]}>
+                <ol className="grid list-decimal gap-1.5 pl-5">
+                  <li>
+                    Open{" "}
+                    <Path>Certificates &amp; secrets → Client secrets → New client secret</Path>.
+                  </li>
+                  <li>Choose when it expires. Microsoft recommends less than 12 months.</li>
+                  <li>
+                    Copy the <strong>Value</strong>. Microsoft never shows it again.
+                  </li>
+                </ol>
+              </Part>
+            </>
+          )}
 
           {azure && (
             <Part
-              title="3. Azure: assign the role"
+              title={`${next}. Azure: assign the role`}
               docs={[["Assign Azure roles", "assignRole"]]}
               note="For every subscription to monitor. CloudLedger reads only those."
             >
@@ -193,7 +225,7 @@ export function SetupGuide({ model, service }: { model: ApplicationModel; servic
 
           {graph && (
             <Part
-              title={`${azure ? 4 : 3}. Microsoft Graph: add the permissions and grant consent`}
+              title={`${azure ? next + 1 : next}. Microsoft Graph: add the permissions and grant consent`}
               docs={[
                 ["Add permissions", "addPermissions"],
                 ["Grant admin consent", "adminConsent"],
@@ -241,7 +273,7 @@ export function SetupGuide({ model, service }: { model: ApplicationModel; servic
             <Part
               title="What each permission opens"
               docs={[["Permissions reference", "permissionReference"]]}
-              note="If Microsoft refuses one, its list stays empty and the others are read. CloudLedger never asks for more on its own."
+              note="If Microsoft refuses one, that list is not read and the others are. Data read earlier stays, with its date. CloudLedger never asks for more on its own."
             >
               <PermissionTable />
             </Part>
