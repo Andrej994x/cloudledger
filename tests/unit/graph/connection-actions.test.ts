@@ -20,13 +20,16 @@ let answers: Record<string, Result>;
 let connections: Record<string, unknown>[];
 let single: Record<string, unknown> | null;
 let connectionsFail = false;
+let member: Result;
 const from = (table: string) => {
   const result = () =>
     table === "clients"
       ? ok({ id: CLIENT, organization_id: "org" })
-      : connectionsFail
-        ? refused("57014")
-        : ok(single && table === "cloud_connections" ? single : connections);
+      : table === "organization_members"
+        ? member
+        : connectionsFail
+          ? refused("57014")
+          : ok(single && table === "cloud_connections" ? single : connections);
   const proxy: unknown = new Proxy(
     {},
     {
@@ -94,6 +97,7 @@ beforeEach(() => {
   connections = [];
   single = null;
   connectionsFail = false;
+  member = ok({ client_access: "all" });
   answers = {
     check_rate_limit: ok(true),
     can_create_connection: ok(true),
@@ -170,6 +174,32 @@ describe("connecting", () => {
       confirmed: ["other_tenant", "tenant_in_other_clients"],
     });
     expect(second.ok).toBe(true);
+  });
+
+  // Whether the database really hides the other client: tests/integration/graph-tenant-notice.
+  it("a member who does not see every client confirms a note that names nobody (CX-B-01)", async () => {
+    member = ok({ client_access: "restricted" });
+    const first = await connectMicrosoftGraph(input);
+    if (first.ok) throw new Error("connected without the note");
+    expect(first.confirm!.map((w) => w.code)).toEqual(["unseen_clients"]);
+    expect(first.confirm![0]!.text).toMatch(/This note appears for every tenant/);
+    expect(first.confirm![0]!.text).not.toContain(TENANT);
+    expect(checkGraphAccess).not.toHaveBeenCalled();
+    expect((await connectMicrosoftGraph({ ...input, confirmed: ["unseen_clients"] })).ok).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    ["their access cannot be read", () => refused("57014")],
+    ["they are no longer a member", () => ok(null)],
+  ])("nothing is asked or stored when %s", async (_what, answer) => {
+    member = answer();
+    const res = await connectMicrosoftGraph(input);
+    expect(res).toMatchObject({ ok: false });
+    expect(res).not.toHaveProperty("confirm");
+    expect(checkGraphAccess).not.toHaveBeenCalled();
+    expect(called("create_graph_connection")).toEqual([]);
   });
 
   it("a failed check stores nothing and names the field", async () => {

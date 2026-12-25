@@ -28,7 +28,8 @@ the owner's review are open (rows O-06, O-08).
 **Test names.** pgTAP `035` = `supabase/tests/database/035_microsoft_graph_core.test.sql`; INT =
 `tests/integration/graph-identity.test.ts`; UPG = `tests/integration/upgrade-graph-core.test.ts`; MATRIX =
 `tests/integration/authorization-matrix-r3.test.ts`; ISO = `tests/isolated/graph.acceptance.test.ts`; ISO-UI =
-`tests/isolated/e2e/graph.spec.ts`; unit tests are in `tests/unit/graph`, `tests/unit/domain`, `tests/unit/components` and
+`tests/isolated/e2e/graph.spec.ts`; `graph-tenant-notice` =
+`tests/integration/graph-tenant-notice.test.ts`; unit tests are in `tests/unit/graph`, `tests/unit/domain`, `tests/unit/components` and
 `tests/unit/reports`. "Migration" = `supabase/migrations/20261225000100_microsoft_graph_core.sql`.
 
 ## 1. Connection and architecture (plan 3)
@@ -42,7 +43,7 @@ the owner's review are open (rows O-06, O-08).
 | C-05 | Never the same application for Azure and Graph in one tenant                                                       | Migration, error `CLG01`; `connection-guards.ts`                                                      | pgTAP `035` (both directions, other client, letter case)                                                                                            | Local, see G-1     |
 | C-06 | At most one active Graph connection per client and tenant                                                          | Migration (`cloud_connections_one_graph_uidx`)                                                        | pgTAP `035`                                                                                                                                         | Local              |
 | C-07 | Tenant and application of a connection never change                                                                | Migration (trigger)                                                                                   | pgTAP `035`                                                                                                                                         | Local              |
-| C-08 | Same tenant in several clients: own connection each, clear warning (GR-04)                                         | `warningsFor` in `graph-connection-actions.ts`; wizard step "Confirm"                                 | `connection-actions`, `connect-graph-wizard`; pgTAP `035`; ISO GR-A                                                                                 | Synthetic, see G-2 |
+| C-08 | Same tenant in several clients: own connection each, clear warning (GR-04)                                         | `warningsFor` in `graph-connection-actions.ts`; wizard step "Confirm"                                 | `connection-actions`, `connect-graph-wizard`, `graph-tenant-notice`; pgTAP `035`; ISO GR-A                                                          | Synthetic, see G-2 |
 | C-09 | Another tenant than the client's Azure tenant: confirmation, no refusal                                            | As C-08                                                                                               | `connection-actions`, `connect-graph-wizard`                                                                                                        | Local              |
 | C-10 | Before storing: token from exactly that tenant, one row per list, at least one readable                            | `checkGraphAccess` in `graph-access.ts`; `graphTokenProvider`                                         | `access`, `connection-actions`                                                                                                                      | Live open          |
 | C-11 | A missing permission is named; the other lists still work                                                          | As C-10; `identity-engine.ts`                                                                         | `access`; INT "a refused list keeps its data and date"                                                                                              | Live open          |
@@ -211,12 +212,13 @@ component, pgTAP, integration and browser tests; the isolated acceptance is not 
 
 | Suite                                       | Tests                      | Result and when                                                                                                                      |
 | ------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Unit                                        | 1,214                      | passed; only the migration, an integration test and documents changed afterwards                                                     |
-| Component                                   | 259                        | passed, as above                                                                                                                     |
+| Unit                                        | 1,217                      | passed, after the change for the shared tenant                                                                                       |
+| Component                                   | 259                        | passed, after the change for the shared tenant                                                                                       |
 | pgTAP                                       | 739 assertions, 35 files   | passed on the final migration                                                                                                        |
 | Schema lint, generated types                | -                          | clean, identical, on the final migration                                                                                             |
 | Integration, complete                       | 581 (10 skipped by design) | passed after the second round of corrections, before the last changes of the migration                                               |
 | Integration, Graph, worker, queue and roles | 108 (4 skipped by design)  | passed on the final migration                                                                                                        |
+| Integration, shared tenant and isolation    | 58                         | passed, with the change for the shared tenant (`graph-tenant-notice`, `rls`)                                                         |
 | Upgrade with waiting jobs                   | 2 scenarios                | passed on the final migration                                                                                                        |
 | Isolated acceptance, no route to a network  | 27                         | 1 failed first: the test did not know that a postponed list keeps its own wait (CX-R-01). Test corrected, all 27 repeated and passed |
 | Isolated browser acceptance                 | 23                         | passed; the Graph part was repeated after the corrected test and passed                                                              |
@@ -249,9 +251,12 @@ sign-in service, which asks Cloudflare's public test service for the CAPTCHA. Bo
 **Partly done**
 
 - **G-1, same application (C-05):** refused within one organization of CloudLedger. If another organization uses the
-  application, CloudLedger does not say so, because that would disclose the other organization's connection.
-- **G-2, warning about a shared tenant (C-08):** names only clients the member can see. If the tenant is used by a client
-  they cannot see, or by another organization, there is no warning, for the same reason.
+  application, CloudLedger does not say so, because that would disclose the other organization's connection. Inside the
+  organization the refusal tells an administrator limited to some clients that this exact pair of tenant and application is
+  in use, without naming a client. Accepted: the alternative is one application that opens both.
+- **G-2, warning about a shared tenant (C-08):** names only clients the member can see. An administrator limited to some
+  clients gets a neutral note for every tenant, with the same words whether or not a hidden client uses it (CX-B-01, section
+  13). So nobody is told that a hidden client, or another organization, uses the tenant.
 - **U-03** large directory, **N-07** email: see the rows.
 - **Failing connection:** data of an active connection that keeps failing stays, with its date, until it is disconnected or
   deleted. GR-05 covers data no longer returned and disconnected connections only.
@@ -274,7 +279,8 @@ copy of the branch. It ran nothing: no test, database or network call. The autho
 changing anything. After the corrections the agent read them again, in six short rounds; the last one found nothing new.
 
 **Result:** 41 findings. 26 were confirmed defects (7 high, 18 medium, 1 low), nine of them in the corrections of this review or
-left open by them. 10 were missing tests or claims stronger than their tests. 5 were not defects, deliberate choices or risks.
+left open by them. 10 were missing tests or claims stronger than their tests. 5 were not defects, deliberate choices or risks;
+the owner decided two of those afterwards (CX-B-01 and CX-J-01, below).
 
 **How it was divided:** connection and secrets; reading and data states; isolation in the database and in the application; names in
 Azure RBAC; migration, worker and queue, with all 21 replaced database functions compared one by one; Identity, notices and
@@ -326,10 +332,35 @@ their tests exist (pgTAP `035` 8b; `print.spec.ts`, Letter sideways).
 
 ### Not a defect, or a risk
 
-| Id      | Codex  | Assessment                                                                                                                                                                                    |
-| ------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| CX-B-01 | High   | No warning when a client the member cannot see uses the same tenant. This follows plan 6.1 step 4 and is gap G-2. A neutral hint inside the same organization is possible; **owner decision** |
-| CX-J-01 | High   | An open page keeps names it already loaded after the role or client is taken away; the database refuses the next request. True for every module since before this phase; **owner decision**   |
-| CX-L-02 | Medium | Risk, not observed: a second API named "Microsoft Graph". Its reads are now "could not tell"                                                                                                  |
-| CX-H-03 | Medium | A paging link without a selection is followed. Microsoft documents that the link carries the original parameters and must be used unchanged. Part of the live test                            |
-| CX-B-03 | Low    | The CSV of role assignments has ids without a reason. Deliberate: [PRIVACY.md](../PRIVACY.md) says that it contains ids, not names                                                            |
+| Id      | Codex  | Assessment                                                                                                                                                                                                                                                      |
+| ------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CX-B-01 | High   | **Decided by the owner and done after the review.** There was no warning when a client the member cannot see uses the same tenant. See "The shared tenant" below                                                                                                |
+| CX-J-01 | High   | **Decided by the owner: a separate task for the whole application**, not part of this phase. New requests are refused, but names already loaded can stay on an open page. [Task](./UI_UX_BACKLOG.md#application-wide-task-data-already-on-an-open-page-cx-j-01) |
+| CX-L-02 | Medium | Risk, not observed: a second API named "Microsoft Graph". Its reads are now "could not tell"                                                                                                                                                                    |
+| CX-H-03 | Medium | A paging link without a selection is followed. Microsoft documents that the link carries the original parameters and must be used unchanged. Part of the live test                                                                                              |
+| CX-B-03 | Low    | The CSV of role assignments has ids without a reason. Deliberate: [PRIVACY.md](../PRIVACY.md) says that it contains ids, not names                                                                                                                              |
+
+### The shared tenant (CX-B-01, decided 2026-12-25)
+
+**Question:** may CloudLedger warn only when a client the member cannot see already uses the tenant? **No.** An administrator
+can be limited to some clients. The warning comes before Microsoft is contacted, so no application or secret is needed to
+get there: they could enter any tenant id and read from the answer whether a hidden client uses it. The missing name does not
+help; the answer itself is the information.
+
+**Chosen:** the note depends only on the member's own access, never on the tenant.
+
+| Who                                     | Tenant used by a client they can see | Used by a hidden client    | Used by nobody, or only by another organization |
+| --------------------------------------- | ------------------------------------ | -------------------------- | ----------------------------------------------- |
+| Owner or administrator with all clients | Warning with the name                | Does not occur             | No question                                     |
+| Administrator limited to some clients   | Warning with the name, and the note  | The note, and nothing else | The same note, word for word                    |
+
+The note says that it appears for every tenant, that CloudLedger does not tell whether a hidden client uses this one, that the
+copy holds the whole tenant, and whom to ask. It has to be confirmed. No query looks for hidden clients. If the member's own
+access cannot be read, nothing is sent or stored.
+
+**Checked** in `graph-tenant-notice` with the real Server Function, the member's own session and row level security; only the
+authenticator step, the session check and Microsoft are replaced. The complete answers for the hidden and the unused tenant
+are equal, before and after confirming. As a counter-check the note was made conditional for one run: the test failed.
+
+**What stays:** the note cannot say that there is a problem, only that there may be one. Whoever sees every client
+gets the name instead.

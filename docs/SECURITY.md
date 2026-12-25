@@ -135,12 +135,17 @@ flowchart LR
 - **Names in Azure role assignments** need the same organization, client, tenant, principal type and
   object id. The same object id in another tenant never matches.
 - **One application, one purpose:** within an organization the database refuses the same application for
-  the Azure and the Microsoft Graph connection of one tenant (`CLG01`).
+  the Azure and the Microsoft Graph connection of one tenant (`CLG01`). An administrator limited to
+  some clients can learn from this refusal that a tenant and application pair is in use somewhere in
+  the organization. It needs both exact ids and names no client; allowing the pair would be worse.
+- **A shared tenant is never confirmed for a hidden client:** the warning before connecting is built from
+  rows the caller can read. An administrator limited to some clients gets the same note for every
+  tenant, so tenant ids cannot be tried out to find the tenants of other clients (CX-B-01).
 - **Logs, job events and the audit log** contain statuses, allowlisted codes and counts, never a name, an
   address, a token or a secret. Secret hints, keys and thumbprints are dropped while parsing.
 - Tests: `supabase/tests/database/035_microsoft_graph_core.test.sql`,
-  `tests/integration/graph-identity.test.ts`, `tests/integration/authorization-matrix-r3.test.ts`,
-  `tests/isolated/graph.acceptance.test.ts`.
+  `tests/integration/graph-identity.test.ts`, `tests/integration/graph-tenant-notice.test.ts`,
+  `tests/integration/authorization-matrix-r3.test.ts`, `tests/isolated/graph.acceptance.test.ts`.
 
 ### Secret-key call sites and live sessions (R3)
 

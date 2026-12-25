@@ -149,17 +149,23 @@ describe("Connect Microsoft Graph", () => {
     connect.mockResolvedValueOnce({
       ok: false,
       error: "Confirm",
-      confirm: [{ code: "tenant_in_other_clients", text: "This tenant is already used by Two." }],
+      confirm: [
+        { code: "tenant_in_other_clients", text: "This tenant is already used by Two." },
+        { code: "unseen_clients", text: "You see only some clients." },
+      ],
     });
     show();
     await fill();
     click("Check and connect");
     expect(await screen.findByText("This tenant is already used by Two.")).toBeInTheDocument();
+    expect(screen.getByText("You see only some clients.")).toBeInTheDocument();
     expect(screen.getByText(/Nothing was sent to Microsoft or saved yet/)).toBeInTheDocument();
     expect(connect).toHaveBeenCalledOnce();
     await confirm();
     await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
-    expect(connect.mock.calls[1]![0]).toMatchObject({ confirmed: ["tenant_in_other_clients"] });
+    expect(connect.mock.calls[1]![0]).toMatchObject({
+      confirmed: ["tenant_in_other_clients", "unseen_clients"],
+    });
   });
 
   it("going back and submitting another tenant drops an earlier confirmation", async () => {

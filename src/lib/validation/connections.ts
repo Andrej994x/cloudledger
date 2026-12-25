@@ -36,7 +36,11 @@ export const servicePrincipalSchema = connectionDetailsSchema.extend({
 export type ServicePrincipalInput = z.input<typeof servicePrincipalSchema>;
 
 /** Facts the person has to confirm before a tenant is read (plan 3.7, GR-04). */
-export const GRAPH_WARNINGS = ["other_tenant", "tenant_in_other_clients"] as const;
+export const GRAPH_WARNINGS = [
+  "other_tenant",
+  "tenant_in_other_clients",
+  "unseen_clients",
+] as const;
 export type GraphWarningCode = (typeof GRAPH_WARNINGS)[number];
 
 export const graphConnectionSchema = connectionDetailsSchema.extend({

@@ -492,13 +492,13 @@ and an independent review **before** the live test.
 **Connections > Add connection** first asks **what** to connect: Azure, or Microsoft Entra ID through Microsoft Graph, marked
 "Optional". The Azure form stays as it is. Phase 1 for Graph:
 
-| Step | What the user sees                                                                                                       |
-| ---- | ------------------------------------------------------------------------------------------------------------------------ |
-| 1    | What will be read, the three permissions in plain words, "This covers the whole tenant", and who may consent             |
-| 2    | Guide for Microsoft Entra: separate application, application permissions, admin consent, secret                          |
-| 3    | Client, name, tenant id, application (client) id, secret value, expiry date                                              |
-| 4    | Confirmation if the tenant differs from the client's Azure tenant, or is already used by another client the user can see |
-| 5    | Result per source, with each missing permission by name; the first read is queued                                        |
+| Step | What the user sees                                                                                                                                                                                                           |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | What will be read, the three permissions in plain words, "This covers the whole tenant", and who may consent                                                                                                                 |
+| 2    | Guide for Microsoft Entra: separate application, application permissions, admin consent, secret                                                                                                                              |
+| 3    | Client, name, tenant id, application (client) id, secret value, expiry date                                                                                                                                                  |
+| 4    | Confirmation if the tenant differs from the client's Azure tenant, or is already used by another client the user can see. A user with access to some clients only gets a neutral note for every tenant (CX-B-01, 2026-12-25) |
+| 5    | Result per source, with each missing permission by name; the first read is queued                                                                                                                                            |
 
 There is no choice between two models in phase 1, and no "coming soon" option. In phase 2 a step "CloudLedger's application or
 your own" is added before step 2, and the first choice leads to the flow of 3.5.

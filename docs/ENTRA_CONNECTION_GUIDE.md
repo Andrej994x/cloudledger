@@ -55,7 +55,10 @@ Do not assign an Azure role or an Entra directory role to this application.
 3. Choose the client and enter the tenant ID, application ID, secret value and, if you like, the date
    on which the secret expires.
 4. Confirm the warnings, if there are any: the tenant is already used by another client you can see,
-   or this client's Azure connection belongs to another tenant.
+   or this client's Azure connection belongs to another tenant. If you have access to some clients
+   only, a note appears for **every** tenant: CloudLedger does not tell you whether a client you cannot
+   see uses it. If the tenant may belong to more than one client, ask an owner or administrator who
+   sees every client first.
 5. **Check and connect.** Before anything is stored, CloudLedger requests a token from exactly that tenant,
    checks the application's own permissions and reads one entry of each list. At least one list must
    be readable. Then the secret is encrypted and stored, and the first synchronization is queued.
