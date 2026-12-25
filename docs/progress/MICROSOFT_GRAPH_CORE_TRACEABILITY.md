@@ -206,19 +206,21 @@ None was removed or weakened. These changed because the rule they describe chang
 
 ## 11. Results of the checks (2026-12-25)
 
-On disposable databases with synthetic data. Each full suite ran once. What failed was corrected and only the affected
-tests were repeated, so no single run shows everything green. CI runs unit, component, pgTAP, integration and browser tests
-again; the isolated acceptance is not part of CI.
+On disposable databases with synthetic data. The numbers are those after the independent review (section 13). CI runs unit,
+component, pgTAP, integration and browser tests; the isolated acceptance is not part of CI.
 
-| Suite                                      | Tests                      | First full run           | After corrections                   |
-| ------------------------------------------ | -------------------------- | ------------------------ | ----------------------------------- |
-| Unit                                       | 1,193                      | all passed               | -                                   |
-| Component                                  | 253                        | 9 failed, all in tests   | the failed files repeated, passed   |
-| pgTAP                                      | 699 assertions, 35 files   | all passed               | -                                   |
-| Integration                                | 587 (10 skipped by design) | 4 failed, all in tests   | the affected files repeated, passed |
-| Browser (Chromium)                         | 540                        | 6 failed                 | the affected files repeated, passed |
-| Isolated acceptance, no route to a network | 27                         | 1 failed, in the test    | `graph.acceptance` repeated, passed |
-| Isolated browser acceptance                | 23                         | 1 failed, in an old test | that test repeated, passed          |
+| Suite                                       | Tests                      | Result and when                                                                                                                      |
+| ------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Unit                                        | 1,214                      | passed; only the migration, an integration test and documents changed afterwards                                                     |
+| Component                                   | 259                        | passed, as above                                                                                                                     |
+| pgTAP                                       | 739 assertions, 35 files   | passed on the final migration                                                                                                        |
+| Schema lint, generated types                | -                          | clean, identical, on the final migration                                                                                             |
+| Integration, complete                       | 581 (10 skipped by design) | passed after the second round of corrections, before the last changes of the migration                                               |
+| Integration, Graph, worker, queue and roles | 108 (4 skipped by design)  | passed on the final migration                                                                                                        |
+| Upgrade with waiting jobs                   | 2 scenarios                | passed on the final migration                                                                                                        |
+| Isolated acceptance, no route to a network  | 27                         | 1 failed first: the test did not know that a postponed list keeps its own wait (CX-R-01). Test corrected, all 27 repeated and passed |
+| Isolated browser acceptance                 | 23                         | passed; the Graph part was repeated after the corrected test and passed                                                              |
+| Browser (Chromium), complete                | 540                        | before the review: 6 failed, corrected, the affected files repeated and passed. Not repeated locally after the review; CI repeats it |
 
 Defects of this phase that the checks and the review found, all corrected:
 
@@ -229,8 +231,6 @@ Defects of this phase that the checks and the review found, all corrected:
 
 One browser failure (`sparse-dashboard`) and one in the repetition (`wrong credentials`) came from a slow answer of the local
 sign-in service, which asks Cloudflare's public test service for the CAPTCHA. Both passed when repeated.
-
-The upgrade tests (UPG and the earlier C2 to C6 upgrade) ran before the last corrections; the migration has not changed since.
 
 ## 12. Not implemented, partly implemented or not verified
 
@@ -271,7 +271,10 @@ The upgrade tests (UPG and the earlier C2 to C6 upgrade) ran before the last cor
 
 An AI agent other than the author read the code, the migration, the tests, the plan and this matrix in a separate read-only
 copy of the branch. It ran nothing: no test, database or network call. The author checked every finding in the code before
-changing anything. After the corrections the agent read them again, in five short rounds.
+changing anything. After the corrections the agent read them again, in six short rounds; the last one found nothing new.
+
+**Result:** 41 findings. 26 were confirmed defects (7 high, 18 medium, 1 low), nine of them in the corrections of this review or
+left open by them. 10 were missing tests or claims stronger than their tests. 5 were not defects, deliberate choices or risks.
 
 **How it was divided:** connection and secrets; reading and data states; isolation in the database and in the application; names in
 Azure RBAC; migration, worker and queue, with all 21 replaced database functions compared one by one; Identity, notices and
