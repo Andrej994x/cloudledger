@@ -26,6 +26,7 @@ const ROUTES = [
   "/app/connections/new",
   "/app/connections/new?type=azure",
   "/app/connections/new?type=graph",
+  "/app/connections/new?type=shared",
   "/app/identity",
   "/app/reports",
   "/app/notifications",

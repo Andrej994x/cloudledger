@@ -31,19 +31,24 @@ import {
 import { useScope } from "@/lib/data/scope-context";
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
+import { azureHealth } from "@/lib/domain/access-health";
 import { formatDate, relativeTime } from "@/lib/domain/format";
 import { connectionFreshness, type CapabilityFreshness } from "@/lib/domain/freshness";
 import { sourceRead, type SourceRead } from "@/lib/domain/read-status";
 import { SourceStateBadge } from "@/features/shared/capability-read-state";
 import { DetailsPopover, StoredText } from "@/features/shared/read-details";
 import { connectionStatusMessage, readableSummary } from "@/lib/domain/connection-state";
+import { applicationPartner, isGraph, sameTenant } from "@/lib/domain/shared-application";
 import { StartedCell } from "./started-cell";
+import { AccessHealthLine, AccessHealthView } from "./access-health";
+import { ApplicationSection } from "./application-section";
 import { ConnectionManagement } from "./connection-management";
 import { GraphConnectionCard, GraphConnectionDetail } from "./graph-status";
 import {
   CAPABILITIES,
   type Connection,
   type ConnectionSyncState,
+  type GraphConnection,
   type Subscription,
   type SyncJob,
 } from "@/lib/domain/types";
@@ -63,6 +68,10 @@ const AUTH_LABEL: Record<Connection["authMethod"], string> = {
   multi_tenant_consent: "Multi-tenant app consent",
   synthetic: "Synthetic demo data",
 };
+
+/** Null while the list is not known, so that "none" is never shown for it. */
+const visibleSubscriptions = (list: readonly Subscription[] | undefined, connectionId: string) =>
+  list ? list.filter((s) => s.connectionId === connectionId).length : null;
 
 export function ConnectionsPage() {
   const { clientId } = useScope();
@@ -92,6 +101,17 @@ export function ConnectionsPage() {
   });
   const current = connections.data?.find((c) => c.id === selected) ?? null;
   const currentGraph = graph.data?.find((c) => c.id === selected) ?? null;
+  // Unknown while the other list is loading or could not be read; never shown as "none".
+  const applicationOf = (c: Connection | GraphConnection) => {
+    const others: readonly (Connection | GraphConnection)[] | undefined = isGraph(c)
+      ? connections.data
+      : graph.data;
+    const partner = others && applicationPartner(c, others);
+    return {
+      partner,
+      separate: !partner && !!others?.some((o) => sameTenant(c, o) && o.status !== "disabled"),
+    };
+  };
 
   return (
     <>
@@ -175,7 +195,11 @@ export function ConnectionsPage() {
                     <ConnectionStatusBadge status={c.status} />
                   </div>
                 </div>
-                <div className="mt-2">
+                <div className="mt-2 grid gap-1.5">
+                  <AccessHealthLine
+                    service="Azure"
+                    health={azureHealth(c, visibleSubscriptions(allSubs.data, c.id))}
+                  />
                   <ConnectionReadNotes
                     connection={c}
                     staleAfterHours={organization.settings.stale_after_hours}
@@ -261,8 +285,8 @@ export function ConnectionsPage() {
       )}
       <h2 className="mt-8 mb-1 text-base font-semibold">Microsoft Graph</h2>
       <p className="mb-3 text-sm text-muted-foreground">
-        Optional. Users, groups and applications of Microsoft Entra ID, through a separate
-        application. Azure works without it.
+        Optional. Users, groups and applications of Microsoft Entra ID, through its own App
+        Registration or the one of Azure. Azure works without it.
       </p>
       {graph.error ? (
         <ErrorState error={graph.error} onRetry={() => void graph.refetch()} />
@@ -275,7 +299,7 @@ export function ConnectionsPage() {
             : "Microsoft Graph is not connected for any client."}{" "}
           {can("connections.manage") && mode === "live" && (
             <Link
-              href={href("/connections/new?type=graph")}
+              href={href("/connections/new")}
               className="font-medium text-primary hover:underline"
             >
               Connect Microsoft Graph
@@ -320,6 +344,7 @@ export function ConnectionsPage() {
           {current && (
             <ConnectionDetail
               connection={current}
+              {...applicationOf(current)}
               state={syncStateOf(states.data, current.id)}
               manageable={mode === "live" && can("connections.manage") && !current.isSynthetic}
               onRemoved={() => setSelected(null)}
@@ -328,6 +353,7 @@ export function ConnectionsPage() {
           {currentGraph && (
             <GraphConnectionDetail
               connection={currentGraph}
+              {...applicationOf(currentGraph)}
               state={syncStateOf(states.data, currentGraph.id)}
               manageable={mode === "live" && can("connections.manage") && !currentGraph.isSynthetic}
               onRemoved={() => setSelected(null)}
@@ -423,11 +449,15 @@ function JobsTable({
 
 function ConnectionDetail({
   connection: c,
+  partner,
+  separate,
   state,
   manageable,
   onRemoved,
 }: {
   connection: Connection;
+  partner: GraphConnection | Connection | null | undefined;
+  separate: boolean;
   state: ConnectionSyncState;
   manageable: boolean;
   onRemoved: () => void;
@@ -487,6 +517,10 @@ function ConnectionDetail({
           />
           <Detail label="Connected" value={formatDate(c.createdAt)} />
         </dl>
+        <AccessHealthView
+          service="Azure"
+          health={azureHealth(c, visibleSubscriptions(subs.data, c.id))}
+        />
         <section>
           <h3 className="mb-2 font-medium">Data sources</h3>
           <p className="mb-3 text-xs text-muted-foreground">
@@ -528,7 +562,10 @@ function ConnectionDetail({
             )}
           </ul>
         </section>
-        {manageable && <ConnectionManagement connection={c} onRemoved={onRemoved} />}
+        <ApplicationSection connection={c} {...{ partner, separate, manageable }} />
+        {manageable && (
+          <ConnectionManagement connection={c} partner={partner} onRemoved={onRemoved} />
+        )}
         <p className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
           Credentials are encrypted at rest (AES-256-GCM) and never shown again after they are
           saved. CloudLedger only reads from Azure.

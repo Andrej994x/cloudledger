@@ -12,32 +12,32 @@ import type { z } from "zod";
 import { CredentialForm } from "@/components/shared/credential-form";
 import { FormField } from "@/components/shared/form-field";
 import { PageHeader } from "@/components/shared/page-header";
-import { EmptyState, LoadingBlock } from "@/components/shared/states";
+import { EmptyState } from "@/components/shared/states";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { TableScroll } from "@/components/ui/table";
 import { useClients, useWorkspaceKey } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
+import { graphSourcesHealth, type AccessHealth } from "@/lib/domain/access-health";
 import { CONSENT_ROLES } from "@/lib/domain/directory";
 import { withStepUp } from "@/lib/mfa/step-up";
-import { cn } from "@/lib/utils";
 import { graphConnectionSchema, type GraphConnectionInput } from "@/lib/validation/connections";
-import {
-  connectMicrosoftGraph,
-  type GraphConnectResult,
-  type GraphWarning,
-} from "@/server/graph-connection-actions";
+import { connectMicrosoftGraph, type GraphConnectResult } from "@/server/graph-connection-actions";
+import type { GraphWarning } from "@/server/graph-warnings";
+import { AccessHealthView } from "./access-health";
 import { GraphCheckList, PermissionCheckView } from "./graph-status";
+import { ConnectionBasics, SetupGuide } from "./setup-guide";
+import {
+  ClientField,
+  ConfirmCheckbox,
+  GraphPermissionNames,
+  PermissionTable,
+  WarningList,
+  WholeTenantNote,
+  WizardError,
+  WizardSteps,
+} from "./wizard-parts";
 
 type Step = "scope" | "prepare" | "credentials" | "confirm" | "done";
 type FormValues = z.output<typeof graphConnectionSchema>;
@@ -49,26 +49,6 @@ const STEPS: { id: Step; label: string }[] = [
   { id: "confirm", label: "Confirm" },
   { id: "done", label: "Result" },
 ];
-
-/** The three permissions of Graph Core and what each one opens in the tenant (plan 4.1). */
-export const GRAPH_PERMISSIONS = [
-  {
-    permission: "User.ReadBasic.All",
-    shows: "Name, user principal name and email address of every user",
-    opens: "The basic profile of every user in the tenant, with email address and photo",
-  },
-  {
-    permission: "Group.ReadBasic.All",
-    shows: "Name, description, type and email address of every group",
-    opens: "Basic properties of every group. No members and no content",
-  },
-  {
-    permission: "Application.Read.All",
-    shows:
-      "App registrations and enterprise applications, with the names and dates of their secrets and certificates",
-    opens: "Every application in the tenant with all its properties. Never a secret value",
-  },
-] as const;
 
 /** Connect Microsoft Entra ID through the customer's own application (phase 1, plan 6.1). */
 export function ConnectGraphWizard() {
@@ -83,6 +63,7 @@ export function ConnectGraphWizard() {
   const [warnings, setWarnings] = useState<GraphWarning[]>([]);
   const [result, setResult] = useState<Extract<GraphConnectResult, { ok: true }> | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [health, setHealth] = useState<AccessHealth | null>(null);
   const [pending, startTransition] = useTransition();
   const form = useForm<GraphConnectionInput, unknown, FormValues>({
     resolver: zodResolver(graphConnectionSchema),
@@ -136,6 +117,7 @@ export function ConnectGraphWizard() {
         }
         setStep("credentials");
         setServerError(res.error);
+        setHealth(res.health ?? null);
         if (res.field && res.field in values)
           form.setError(res.field as keyof FormValues, { message: res.error });
         return;
@@ -153,7 +135,6 @@ export function ConnectGraphWizard() {
     });
   });
 
-  const stepIndex = STEPS.findIndex((s) => s.id === step);
   const text = (name: "displayName" | "tenantId" | "applicationId" | "clientSecret") =>
     form.register(name);
 
@@ -170,31 +151,8 @@ export function ConnectGraphWizard() {
           </Button>
         }
       />
-      <ol className="mb-6 flex flex-wrap gap-2" aria-label="Progress">
-        {STEPS.map((s, i) => (
-          <li
-            key={s.id}
-            aria-current={s.id === step ? "step" : undefined}
-            className={cn(
-              "flex items-center gap-2 rounded-full border px-3 py-1 text-xs",
-              i < stepIndex && "border-success/40 text-success",
-              s.id === step && "border-primary bg-primary/5 font-medium text-primary",
-              i > stepIndex && "text-muted-foreground",
-            )}
-          >
-            <span className="tabular-nums">{i + 1}</span> {s.label}
-          </li>
-        ))}
-      </ol>
-
-      {serverError && (
-        <p
-          role="alert"
-          className="mb-4 max-w-2xl rounded-md border border-danger/30 bg-danger/5 p-3 text-sm text-danger"
-        >
-          {serverError}
-        </p>
-      )}
+      <WizardSteps steps={STEPS} current={step} />
+      <WizardError health={health && { graph: health }}>{serverError}</WizardError>
 
       {step === "scope" && (
         <Card className="max-w-3xl">
@@ -202,21 +160,15 @@ export function ConnectGraphWizard() {
             <div>
               <CardTitle>What CloudLedger will read</CardTitle>
               <CardDescription>
-                Separate from the Azure connection: another application, other permissions and
-                another credential. Azure works without it.
+                With its own App Registration, separate from Azure: other permissions and another
+                credential. Azure works without it.
               </CardDescription>
             </div>
           </CardHeader>
           <CardContent className="grid gap-5 text-sm">
+            <ConnectionBasics model="two" service="graph" />
             <PermissionTable />
-            <div className="rounded-md border border-warning/40 bg-warning-soft p-3">
-              <p className="font-medium">This covers the whole tenant</p>
-              <p className="text-muted-foreground">
-                Microsoft does not divide the directory by subscription. If the tenant belongs to
-                several clients, everyone who may see this client in CloudLedger will see the
-                people, groups and applications of all of them.
-              </p>
-            </div>
+            <WholeTenantNote />
             <p>
               <strong>Who can approve it:</strong> a {CONSENT_ROLES}. An Application Administrator
               cannot approve these permissions.
@@ -246,6 +198,9 @@ export function ConnectGraphWizard() {
             </div>
           </CardHeader>
           <CardContent className="grid gap-5 text-sm">
+            <div>
+              <SetupGuide model="two" service="graph" />
+            </div>
             <ol className="grid list-decimal gap-2 pl-5">
               <li>
                 Open <strong>App registrations → New registration</strong>. Name it for example{" "}
@@ -255,13 +210,7 @@ export function ConnectGraphWizard() {
               <li>
                 Under <strong>API permissions → Add a permission → Microsoft Graph</strong>, choose{" "}
                 <strong>Application permissions</strong> (not delegated) and add{" "}
-                {GRAPH_PERMISSIONS.map((p, i) => (
-                  <span key={p.permission}>
-                    {i > 0 && (i === GRAPH_PERMISSIONS.length - 1 ? " and " : ", ")}
-                    <code>{p.permission}</code>
-                  </span>
-                ))}
-                .
+                <GraphPermissionNames />.
               </li>
               <li>
                 Remove the delegated <code>User.Read</code> that Microsoft adds by default; it is
@@ -318,42 +267,18 @@ export function ConnectGraphWizard() {
               }}
             >
               <fieldset disabled={pending} className="grid gap-4">
-                {clients.isLoading ? (
-                  <LoadingBlock rows={1} />
-                ) : !clients.data?.length ? (
-                  <p className="text-sm text-muted-foreground">
-                    Create a client first on the{" "}
-                    <Link className="underline" href="/app/clients">
-                      Clients
-                    </Link>{" "}
-                    page.
-                  </p>
-                ) : (
-                  <FormField label="Client" htmlFor="g-client" error={err.clientId?.message}>
-                    <Controller
-                      control={form.control}
-                      name="clientId"
-                      render={({ field }) => (
-                        <Select value={field.value} onValueChange={field.onChange}>
-                          <SelectTrigger
-                            id="g-client"
-                            className="w-full"
-                            aria-invalid={!!err.clientId}
-                          >
-                            <SelectValue placeholder="Choose a client" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {clients.data.map((c) => (
-                              <SelectItem key={c.id} value={c.id}>
-                                {c.name}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      )}
+                <Controller
+                  control={form.control}
+                  name="clientId"
+                  render={({ field }) => (
+                    <ClientField
+                      id="g-client"
+                      value={field.value}
+                      onChange={field.onChange}
+                      error={err.clientId?.message}
                     />
-                  </FormField>
-                )}
+                  )}
+                />
                 <FormField
                   label="Connection name"
                   htmlFor="g-name"
@@ -419,26 +344,14 @@ export function ConnectGraphWizard() {
                   control={form.control}
                   name="wholeTenant"
                   render={({ field }) => (
-                    <div className="grid gap-1">
-                      <div className="flex items-start gap-2 pointer-coarse:min-h-10">
-                        <Checkbox
-                          id="g-whole"
-                          className="mt-0.5"
-                          checked={field.value === true}
-                          onCheckedChange={(v) => field.onChange(v === true ? true : undefined)}
-                          aria-invalid={!!err.wholeTenant}
-                          aria-describedby={err.wholeTenant ? "g-whole-error" : undefined}
-                        />
-                        <label htmlFor="g-whole" className="text-sm">
-                          The whole tenant may be read, and shown to members who can see this client
-                        </label>
-                      </div>
-                      {err.wholeTenant && (
-                        <p id="g-whole-error" className="text-xs text-danger">
-                          {err.wholeTenant.message}
-                        </p>
-                      )}
-                    </div>
+                    <ConfirmCheckbox
+                      id="g-whole"
+                      checked={field.value === true}
+                      onChange={(v) => field.onChange(v ? true : undefined)}
+                      error={err.wholeTenant?.message}
+                    >
+                      The whole tenant may be read, and shown to members who can see this client
+                    </ConfirmCheckbox>
                   )}
                 />
               </fieldset>
@@ -472,16 +385,7 @@ export function ConnectGraphWizard() {
             </div>
           </CardHeader>
           <CardContent className="grid gap-4 text-sm">
-            <ul className="grid gap-3">
-              {warnings.map((w) => (
-                <li
-                  key={w.code}
-                  className="rounded-md border border-warning/40 bg-warning-soft p-3"
-                >
-                  {w.text}
-                </li>
-              ))}
-            </ul>
+            <WarningList warnings={warnings} />
             <div className="flex flex-wrap justify-between gap-2">
               <Button
                 type="button"
@@ -524,6 +428,10 @@ export function ConnectGraphWizard() {
             </div>
           </CardHeader>
           <CardContent className="grid gap-5 text-sm">
+            <AccessHealthView
+              service="Microsoft Graph"
+              health={graphSourcesHealth(result.sources, result.permissions)}
+            />
             <section aria-labelledby="graph-check-title" className="grid gap-2">
               <h3 id="graph-check-title" className="font-medium">
                 Access per list
@@ -546,31 +454,5 @@ export function ConnectGraphWizard() {
         </Card>
       )}
     </>
-  );
-}
-
-function PermissionTable() {
-  return (
-    <TableScroll>
-      <table className="w-full text-left text-sm">
-        <caption className="sr-only">Microsoft Graph application permissions</caption>
-        <thead className="text-xs text-muted-foreground">
-          <tr>
-            <th className="py-1 pr-4 font-medium">Permission</th>
-            <th className="py-1 pr-4 font-medium">CloudLedger shows</th>
-            <th className="py-1 font-medium">The permission opens</th>
-          </tr>
-        </thead>
-        <tbody>
-          {GRAPH_PERMISSIONS.map((p) => (
-            <tr key={p.permission} className="border-t align-top">
-              <td className="py-2 pr-4 font-mono text-xs">{p.permission}</td>
-              <td className="min-w-48 py-2 pr-4">{p.shows}</td>
-              <td className="min-w-48 py-2 text-muted-foreground">{p.opens}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </TableScroll>
   );
 }

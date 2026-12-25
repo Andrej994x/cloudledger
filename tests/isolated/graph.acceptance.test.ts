@@ -19,6 +19,7 @@ import {
   GRAPH_CONNECTIONS,
   graphApp,
   graphSecret,
+  isShared,
   marker,
   rbacPrincipal,
   tenantId,
@@ -42,7 +43,7 @@ import { startMockGraph } from "./mock-graph-server";
  * Entra tenants and seven Graph connections (one tenant serves three clients in two
  * organizations) beside the five Azure connections, read by three Worker processes at the same
  * time through the production queue, credential decryption, engine and transports. Microsoft is
- * the loopback mock: this proves isolation and failure handling, not behaviour of the real
+ * the loopback mock. Client t2c2 uses one application for both (GR-11). This proves isolation and failure handling, not behaviour of the real
  * service. The seeded state is left for tests/isolated/e2e/graph.spec.ts.
  */
 requireIsolated();
@@ -107,6 +108,14 @@ beforeAll(async () => {
   conns = [];
   for (const g of GRAPH_CONNECTIONS) {
     const azure = azureConn(g.client);
+    const shared = isShared(g.client, g.tenant);
+    if (shared) {
+      const { error } = await db
+        .from("cloud_connections")
+        .update({ shared_application: true })
+        .eq("id", azure.connectionId);
+      if (error) throw error;
+    }
     const { data, error } = await db
       .from("cloud_connections")
       .insert({
@@ -117,6 +126,7 @@ beforeAll(async () => {
         auth_method: "service_principal",
         external_tenant_id: tenantId(g.tenant),
         application_id: graphApp(g.tenant),
+        shared_application: shared,
         status: "pending",
       })
       .select("id")
@@ -363,4 +373,74 @@ describe("GR-C: one tenant's failure", () => {
     for (const c of conns.filter((x) => x.tenant !== "c1"))
       expect((await states(c)).status).toBe("active");
   }, 300_000);
+});
+
+describe("GR-D: one application for Azure and Microsoft Graph (GR-11)", () => {
+  const connection = async (id: string) =>
+    (await db.from("cloud_connections").select("*").eq("id", id).single()).data!;
+
+  it("each service was read with its own sealed copy of one secret", async () => {
+    const ids = [graphConn("t2c2", "b2").connectionId, azureConn("t2c2").connectionId];
+    const [g, a] = [await connection(ids[0]!), await connection(ids[1]!)];
+    expect([a.application_id, a.external_tenant_id]).toEqual([
+      g.application_id,
+      g.external_tenant_id,
+    ]);
+    const stored = await sql<{ ciphertext: string }[]>`
+      select ciphertext from private.cloud_credentials where connection_id = any(${ids}::uuid[])`;
+    expect(new Set(stored.map((s) => s.ciphertext)).size).toBe(2);
+    expect([a.status, g.status]).toEqual(["active", "active"]);
+  });
+
+  it.each(["graph", "azure"] as const)(
+    "disconnecting %s in separate Worker processes does not stop the other",
+    async (side) => {
+      const owner = seeded.orgs[1]!.owner;
+      const g = graphConn("t2c2", "b2");
+      const a = azureConn("t2c2");
+      const [off, on] = side === "graph" ? [g, a] : [a, g];
+      const [offKind, onKind] =
+        side === "graph" ? (["identity", "full"] as const) : (["full", "identity"] as const);
+      const names = await namesOf(g);
+      const stopped = await queueJob(off, offKind, "manual", 0);
+      const kept = await queueJob(on, onKind, "manual", 0);
+      const { error } = await owner.client.rpc("revoke_connection_access", {
+        p_connection_id: off.connectionId,
+      });
+      expect(error).toBeNull();
+      const run = await work(2);
+      expect(run.codes).toEqual([0, 0]);
+      expect(run.jobs.map((j) => [j.jobId, j.status])).toEqual([[kept, "succeeded"]]);
+      const { data: job } = await db.from("sync_jobs").select("status").eq("id", stopped).single();
+      expect(job!.status).toBe("cancelled");
+      expect((await connection(on.connectionId)).status).toBe("active");
+      expect((await connection(off.connectionId)).status).toBe("disabled");
+      expect(await namesOf(g)).toEqual(names);
+
+      // Resumed with the secret the application still has; its data was kept.
+      const [source] = await sql<{ revision: number }[]>`
+        select revision::int from private.cloud_credentials
+         where connection_id = ${on.connectionId}`;
+      const sealed = sealCredential(off.connectionId, {
+        type: "client_secret",
+        clientSecret: graphSecret("b2"),
+      });
+      const resumed = await owner.client.rpc("connect_shared_application", {
+        p_source: on.connectionId,
+        p_source_revision: source!.revision,
+        p_id: off.connectionId,
+        p_display_name: "ignored",
+        p_key_version: sealed.keyVersion,
+        p_iv: sealed.iv,
+        p_auth_tag: sealed.authTag,
+        p_ciphertext: sealed.ciphertext,
+      });
+      expect(resumed.error).toBeNull();
+      const again = await queueJob(off, offKind, "manual", 0);
+      const second = await work(1);
+      expect(second.jobs.map((j) => [j.jobId, j.status])).toEqual([[again, "succeeded"]]);
+      expect((await connection(off.connectionId)).status).toBe("active");
+    },
+    300_000,
+  );
 });

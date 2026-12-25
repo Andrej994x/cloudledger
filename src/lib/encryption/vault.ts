@@ -15,8 +15,9 @@ import {
  * Credential vault: encrypts provider secrets with the configured key. Sealed envelopes are
  * written by database functions that the signed-in user calls with their own session
  * (`create_service_principal_connection`, `replace_connection_credential`), so the caller's
- * permission is checked in the same transaction as the write. Reading (sync worker) and key
- * rotation use service-role-only functions.
+ * permission is checked in the same transaction as the write. Reading (sync worker, and
+ * `loadShareableCredential` for one application used twice) and key rotation use
+ * service-role-only functions.
  *
  * Plaintext secrets exist only in memory for the duration of a request or sync job.
  */
@@ -66,6 +67,47 @@ export async function loadCredential(connectionId: string): Promise<CredentialPa
     authTag: row.auth_tag,
     ciphertext: row.ciphertext,
   });
+}
+
+export type ShareableCredential =
+  | { ok: true; revision: number; clientSecret: string }
+  | { ok: false; reason: "session" | "not_allowed" | "none" | "failed" };
+
+/**
+ * The stored secret of a connection, for checking and connecting the other Microsoft service with
+ * the same application (GR-11). The database locks the caller's live aal2 session and re-checks
+ * that they may manage the connection now; the later write is tied to `revision`. The result
+ * stays in memory on the server: never return, log or store it.
+ */
+export async function loadShareableCredential(
+  connectionId: string,
+  actor: string,
+  sessionId: string,
+): Promise<ShareableCredential> {
+  const { data, error } = await createAdminClient().rpc("get_shareable_credential", {
+    p_connection_id: connectionId,
+    p_actor: actor,
+    p_session_id: sessionId,
+  });
+  if (error)
+    return {
+      ok: false,
+      reason:
+        error.code === "CL002" ? "session" : error.code === "42501" ? "not_allowed" : "failed",
+    };
+  const row = data?.[0];
+  if (!row) return { ok: false, reason: "none" };
+  try {
+    const { clientSecret } = openCredential(connectionId, {
+      keyVersion: row.key_version,
+      iv: row.iv,
+      authTag: row.auth_tag,
+      ciphertext: row.ciphertext,
+    });
+    return { ok: true, revision: row.revision, clientSecret };
+  } catch {
+    return { ok: false, reason: "failed" };
+  }
 }
 
 /**

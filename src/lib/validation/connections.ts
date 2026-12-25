@@ -55,6 +55,27 @@ export const graphConnectionSchema = connectionDetailsSchema.extend({
 });
 export type GraphConnectionInput = z.input<typeof graphConnectionSchema>;
 
+const sharedIdentity = z.literal(true, {
+  message: "Confirm that one secret will open both Azure and Microsoft Graph",
+});
+
+/** One new application for Azure and Microsoft Graph of one client (GR-11). */
+export const sharedApplicationSchema = graphConnectionSchema.extend({ sharedIdentity });
+export type SharedApplicationInput = z.input<typeof sharedApplicationSchema>;
+
+/**
+ * The other service with the application of an existing connection. Tenant, application, client
+ * and secret come from that connection. `wholeTenant` is required when Microsoft Graph is added.
+ */
+export const storedApplicationSchema = z.object({
+  sourceId: z.string().uuid("Choose a connection"),
+  displayName: connectionDetailsSchema.shape.displayName,
+  sharedIdentity,
+  wholeTenant: z.boolean().default(false),
+  confirmed: graphConnectionSchema.shape.confirmed,
+});
+export type StoredApplicationInput = z.input<typeof storedApplicationSchema>;
+
 export const replaceSecretSchema = z.object({
   connectionId: z.string().uuid(),
   clientSecret: clientSecretSchema,

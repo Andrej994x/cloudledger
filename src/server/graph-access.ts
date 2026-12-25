@@ -16,6 +16,7 @@ import {
 } from "@/lib/domain/directory";
 import type { CapabilityStatus } from "@/lib/domain/types";
 import { createAdminClient } from "@/lib/supabase/admin";
+import type { SignIn } from "@/server/azure-access";
 import type { Json } from "@/types/database";
 
 export type GraphAccessCheck =
@@ -24,6 +25,7 @@ export type GraphAccessCheck =
       ok: false;
       reason: "tenant" | "application" | "secret" | "permission" | "other";
       message: string;
+      signIn: SignIn;
       /** The check that found a write permission, so a stored connection can remember it. */
       permissions?: PermissionCheck;
     };
@@ -55,6 +57,7 @@ export async function checkGraphAccess(
         ok: false,
         reason: "permission",
         message: writePermissionMessage(permissions.write),
+        signIn: "accepted",
         permissions,
       };
 
@@ -88,6 +91,7 @@ export async function checkGraphAccess(
       return {
         ok: false,
         reason: denied ? "permission" : "other",
+        signIn: "accepted",
         message: denied
           ? `Signed in, but Microsoft refused all four lists. Add ${[...new Set(Object.values(DIRECTORY_PERMISSION))].join(", ")} as application permissions and let a ${CONSENT_ROLES} grant admin consent. A new consent can take a few minutes.`
           : "Signed in, but no list could be read. Try again in a few minutes.",
@@ -111,14 +115,21 @@ export async function checkGraphAccess(
                 ? "secret"
                 : "other",
         message: e.message,
+        signIn: e.permanent ? "rejected" : "unknown",
       };
     if (isRejectedToken(e))
       return {
         ok: false,
         reason: "other",
+        signIn: "unknown",
         message: "Microsoft Graph rejected the application's sign-in. Try again in a few minutes.",
       };
-    return { ok: false, reason: "other", message: "Microsoft Graph could not be reached." };
+    return {
+      ok: false,
+      reason: "other",
+      message: "Microsoft Graph could not be reached.",
+      signIn: "unknown",
+    };
   }
 }
 

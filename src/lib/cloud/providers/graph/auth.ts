@@ -1,37 +1,17 @@
 import "server-only";
 import { ClientSecretCredential } from "@azure/identity";
 import { entraErrorFacts } from "@/lib/cloud/providers/azure/auth";
+import { SIGN_IN_MESSAGE, type SignInReason } from "@/lib/domain/sign-in";
 import type { GraphTokenProvider } from "./transport";
 
 const GRAPH_SCOPE = "https://graph.microsoft.com/.default";
 
-export type GraphAuthReason =
-  | "secret_expired"
-  | "secret_rejected"
-  | "application_not_found"
-  | "application_disabled"
-  | "tenant_not_found"
-  | "unreachable"
-  | "unknown";
-
-const TEXT: Record<GraphAuthReason, string> = {
-  secret_expired:
-    "The client secret has expired (AADSTS7000222). Create a new secret in Microsoft Entra and replace it here.",
-  secret_rejected:
-    "Microsoft Entra ID rejected the client secret. Enter the secret's value, not its ID.",
-  application_not_found:
-    "The application does not exist in this Microsoft Entra tenant (AADSTS700016).",
-  application_disabled:
-    "The application is disabled in this Microsoft Entra tenant (AADSTS7000112).",
-  tenant_not_found: "The Microsoft Entra tenant was not found.",
-  unreachable: "Microsoft Entra ID could not be reached.",
-  unknown: "Signing in to Microsoft Entra ID failed.",
-};
+export type GraphAuthReason = Exclude<SignInReason, "credential_rejected">;
 
 /** A sign-in failure of a Graph connection, reduced to a reason: no secret is ever echoed. */
 export class GraphAuthError extends Error {
   constructor(readonly reason: GraphAuthReason) {
-    super(TEXT[reason]);
+    super(SIGN_IN_MESSAGE[reason]);
     this.name = "GraphAuthError";
   }
 

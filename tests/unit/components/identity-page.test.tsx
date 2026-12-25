@@ -137,7 +137,7 @@ describe("Identity overview", () => {
     expect(await screen.findByText("Microsoft Graph is not connected")).toBeVisible();
     expect(screen.getByRole("link", { name: "Connect Microsoft Graph" })).toHaveAttribute(
       "href",
-      "/app/connections/new?type=graph",
+      "/app/connections/new",
     );
   });
   it("not connected, Security Analyst: no connect button", async () => {
@@ -417,7 +417,13 @@ function GraphConnectionDetailOpen(p: {
   return (
     <Sheet open>
       <SheetContent>
-        <GraphConnectionDetail {...p} manageable={false} onRemoved={() => {}} />
+        <GraphConnectionDetail
+          {...p}
+          partner={null}
+          separate={false}
+          manageable={false}
+          onRemoved={() => {}}
+        />
       </SheetContent>
     </Sheet>
   );

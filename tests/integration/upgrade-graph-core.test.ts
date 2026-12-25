@@ -151,11 +151,14 @@ describe.runIf(PHASE === "verify")("Graph Core upgrade: verify after the migrati
       const [r] = await sql.unsafe<{ n: number }[]>(`select count(*)::int as n from public."${t}"`);
       expect([t, r!.n]).toEqual([t, 0]);
     }
-    const rows = await sql<{ disconnected_at: Date | null; permission_check: unknown }[]>`
-      select disconnected_at, permission_check from public.cloud_connections
+    const rows = await sql<
+      { disconnected_at: Date | null; permission_check: unknown; shared_application: boolean }[]
+    >`
+      select disconnected_at, permission_check, shared_application from public.cloud_connections
        where organization_id = ${s.org}`;
     expect(rows).toHaveLength(2);
     expect(rows.every((r) => r.disconnected_at === null && r.permission_check === null)).toBe(true);
+    expect(rows.every((r) => r.shared_application === false)).toBe(true);
     const [days] = await sql<{ d: number }[]>`select private.credential_alert_days(${s.org}) as d`;
     expect(days!.d).toBe(30);
   });

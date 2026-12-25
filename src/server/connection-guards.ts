@@ -45,10 +45,18 @@ export async function manageable(supabase: UserDb, connectionId: string) {
   return conn;
 }
 
-/** The database's code for "one application for both Azure and Microsoft Graph". */
+/**
+ * The database's code for one application used for both Azure and Microsoft Graph without that
+ * having been chosen, or by two clients. The text names no client: the caller may not see it.
+ */
 export const SAME_APPLICATION_CODE = "CLG01";
 export const SAME_APPLICATION_ERROR =
-  "This application is already used for the other Microsoft connection of this tenant. Azure and Microsoft Graph need two separate applications, so that neither can open what the other reads.";
+  "This application already serves the other Microsoft connection of this tenant. One application can serve Azure and Microsoft Graph only within one client, through Add connection, One App Registration. Otherwise use a separate application.";
+
+/** The database's code for the two connections of one application having changed meanwhile. */
+export const SHARED_CREDENTIAL_CODE = "CLG02";
+export const SHARED_CREDENTIAL_ERROR =
+  "This application serves both Azure and Microsoft Graph for this client, and one of the two connections changed meanwhile. Nothing was changed. Reload the page and try again.";
 
 export async function queueInitialSync(supabase: UserDb, connectionId: string) {
   const { error } = await supabase.rpc("request_sync", {

@@ -118,6 +118,7 @@ const APP_PAGES = [
   "/app/connections/new",
   "/app/connections/new?type=azure",
   "/app/connections/new?type=graph",
+  "/app/connections/new?type=shared",
   "/app/identity",
   "/app/reports",
   "/app/notifications",
@@ -140,6 +141,19 @@ test("signed-in pages have no accessibility violations", async ({ page }) => {
     await page.waitForTimeout(750);
     for (const v of await scan(page))
       found.push(`${route} ${v.id} (${v.impact}): ${JSON.stringify(v.nodes.slice(0, 3))}`);
+  }
+  // The approvals of the shared application, then the open guide (GR-11).
+  await page.goto("/app/connections/new?type=shared");
+  await page.getByRole("radio", { name: /A new application/ }).check();
+  await page.getByRole("button", { name: /^Continue/ }).click();
+  for (const step of ["approvals", "guide"]) {
+    if (step === "guide") {
+      await page.getByRole("button", { name: "View guide" }).click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await page.waitForTimeout(500);
+    }
+    for (const v of await scan(page))
+      found.push(`shared ${step} ${v.id} (${v.impact}): ${JSON.stringify(v.nodes.slice(0, 3))}`);
   }
   expect(found).toEqual([]);
 });

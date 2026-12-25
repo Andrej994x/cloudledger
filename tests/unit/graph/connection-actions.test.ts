@@ -208,12 +208,13 @@ describe("connecting", () => {
       ok: false,
       error: "Rejected",
       field: "clientSecret",
+      health: expect.objectContaining({ state: "failed", summary: "Rejected" }) as object,
     });
     expect(called("create_graph_connection")).toEqual([]);
   });
 
   it.each([
-    ["CLG01", "applicationId", /two separate applications/],
+    ["CLG01", "applicationId", /already serves the other Microsoft connection/],
     ["23505", "tenantId", /already has a Microsoft Graph connection/],
     ["42501", "clientId", /client you can manage/],
   ])("the database refuses with %s", async (code, field, text) => {
@@ -253,6 +254,7 @@ describe("replacing the secret", () => {
     expect(await replace()).toEqual({
       ok: false,
       error: "Rejected. The previous secret is unchanged.",
+      health: expect.objectContaining({ state: "failed", summary: "Rejected." }) as object,
     });
     expect(called("replace_connection_credential")).toEqual([]);
   });

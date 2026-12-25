@@ -181,14 +181,14 @@ isOneToOne: false
                   ]
                 },"cloud_connections": {
                   Row: {
-                    "application_id": string | null,"auth_method": string,"capabilities": NonNullable<Json>,"client_id": string,"consent_verified_at": string | null,"created_at": string,"created_by": string | null,"credential_expires_at": string | null,"credential_updated_at": string | null,"disconnected_at": string | null,"display_name": string,"external_tenant_id": string | null,"external_tenant_name": string | null,"id": string,"is_synthetic": boolean,"last_successful_sync_at": string | null,"last_sync_at": string | null,"last_validated_at": string | null,"organization_id": string,"permission_check": Json | null,"provider": string,"status": string,"status_message": string | null,"updated_at": string
+                    "application_id": string | null,"auth_method": string,"capabilities": NonNullable<Json>,"client_id": string,"consent_verified_at": string | null,"created_at": string,"created_by": string | null,"credential_expires_at": string | null,"credential_updated_at": string | null,"disconnected_at": string | null,"display_name": string,"external_tenant_id": string | null,"external_tenant_name": string | null,"id": string,"is_synthetic": boolean,"last_successful_sync_at": string | null,"last_sync_at": string | null,"last_validated_at": string | null,"organization_id": string,"permission_check": Json | null,"provider": string,"shared_application": boolean,"status": string,"status_message": string | null,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "application_id"?: string | null,"auth_method": string,"capabilities"?: NonNullable<Json>,"client_id": string,"consent_verified_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"credential_expires_at"?: string | null,"credential_updated_at"?: string | null,"disconnected_at"?: string | null,"display_name": string,"external_tenant_id"?: string | null,"external_tenant_name"?: string | null,"id"?: string,"is_synthetic"?: boolean,"last_successful_sync_at"?: string | null,"last_sync_at"?: string | null,"last_validated_at"?: string | null,"organization_id": string,"permission_check"?: Json | null,"provider": string,"status"?: string,"status_message"?: string | null,"updated_at"?: string
+                    "application_id"?: string | null,"auth_method": string,"capabilities"?: NonNullable<Json>,"client_id": string,"consent_verified_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"credential_expires_at"?: string | null,"credential_updated_at"?: string | null,"disconnected_at"?: string | null,"display_name": string,"external_tenant_id"?: string | null,"external_tenant_name"?: string | null,"id"?: string,"is_synthetic"?: boolean,"last_successful_sync_at"?: string | null,"last_sync_at"?: string | null,"last_validated_at"?: string | null,"organization_id": string,"permission_check"?: Json | null,"provider": string,"shared_application"?: boolean,"status"?: string,"status_message"?: string | null,"updated_at"?: string
                   }
                   Update: {
-                    "application_id"?: string | null,"auth_method"?: string,"capabilities"?: NonNullable<Json>,"client_id"?: string,"consent_verified_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"credential_expires_at"?: string | null,"credential_updated_at"?: string | null,"disconnected_at"?: string | null,"display_name"?: string,"external_tenant_id"?: string | null,"external_tenant_name"?: string | null,"id"?: string,"is_synthetic"?: boolean,"last_successful_sync_at"?: string | null,"last_sync_at"?: string | null,"last_validated_at"?: string | null,"organization_id"?: string,"permission_check"?: Json | null,"provider"?: string,"status"?: string,"status_message"?: string | null,"updated_at"?: string
+                    "application_id"?: string | null,"auth_method"?: string,"capabilities"?: NonNullable<Json>,"client_id"?: string,"consent_verified_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"credential_expires_at"?: string | null,"credential_updated_at"?: string | null,"disconnected_at"?: string | null,"display_name"?: string,"external_tenant_id"?: string | null,"external_tenant_name"?: string | null,"id"?: string,"is_synthetic"?: boolean,"last_successful_sync_at"?: string | null,"last_sync_at"?: string | null,"last_validated_at"?: string | null,"organization_id"?: string,"permission_check"?: Json | null,"provider"?: string,"shared_application"?: boolean,"status"?: string,"status_message"?: string | null,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -1211,6 +1211,9 @@ isOneToOne: false
 "complete_notification_email":
 { Args: { "p_error"?: string,"p_id": string,"p_ok": boolean }; Returns: undefined
                            },
+"connect_shared_application":
+{ Args: { "p_auth_tag": string,"p_ciphertext": string,"p_display_name": string,"p_id": string,"p_iv": string,"p_key_version": number,"p_source": string,"p_source_revision": number }; Returns: string
+                           },
 "connection_sync_states":
 { Args: { "p_client"?: string,"p_org": string }; Returns: Json
                            },
@@ -1264,6 +1267,11 @@ isOneToOne: false
               "auth_tag": string,"ciphertext": string,"iv": string,"key_version": number
             }[]
                            },
+"get_shareable_credential":
+{ Args: { "p_actor": string,"p_connection_id": string,"p_session_id": string }; Returns: {
+              "auth_tag": string,"ciphertext": string,"iv": string,"key_version": number,"revision": number
+            }[]
+                           },
 "inventory_facets":
 { Args: { "p_client"?: string,"p_environment"?: string,"p_org": string,"p_project"?: string,"p_subscription"?: string }; Returns: {
               "count": number,"facet": string,"value": string
@@ -1311,6 +1319,9 @@ isOneToOne: false
                            },
 "replace_connection_credential":
 { Args: { "p_auth_tag": string,"p_ciphertext": string,"p_connection_id": string,"p_expires_at"?: string,"p_iv": string,"p_key_version": number }; Returns: undefined
+                           },
+"replace_shared_credential":
+{ Args: { "p_auth_tag": string,"p_ciphertext": string,"p_connection_id": string,"p_expires_at"?: string,"p_iv": string,"p_key_version": number,"p_other_auth_tag": string,"p_other_ciphertext": string,"p_other_id": string,"p_other_iv": string,"p_other_key_version": number }; Returns: undefined
                            },
 "request_sync":
 { Args: { "p_connection_id": string,"p_kind"?: string }; Returns: string

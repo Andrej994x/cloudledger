@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { cookies } from "next/headers";
 import type { ConnectionCheck } from "@/lib/cloud/providers/azure/probes";
+import { failedCheckHealth, type AccessHealth } from "@/lib/domain/access-health";
 import { sealCredential } from "@/lib/encryption/vault";
 import { appUrl } from "@/lib/env/public";
 import { serverEnv } from "@/lib/env/server";
@@ -25,6 +26,8 @@ import {
   rateLimited,
   SAME_APPLICATION_CODE,
   SAME_APPLICATION_ERROR,
+  SHARED_CREDENTIAL_CODE,
+  SHARED_CREDENTIAL_ERROR,
 } from "@/server/connection-guards";
 import { getLiveSession } from "@/server/live-session";
 import { hasRecentMfa, isStepUpError, STEP_UP_RESULT } from "@/server/mfa";
@@ -52,7 +55,14 @@ export type ConnectResult =
       /** Connect-time read-only result per capability (G-02); absent when not checked. */
       capabilities?: ConnectionCheck;
     }
-  | { ok: false; error: string; field?: string; stepUp?: true };
+  | {
+      ok: false;
+      error: string;
+      field?: string;
+      stepUp?: true;
+      /** What Microsoft answered, when the check failed. */
+      health?: AccessHealth;
+    };
 
 type SimpleResult = { ok: true } | { ok: false; error: string; stepUp?: true };
 
@@ -104,6 +114,7 @@ export async function connectServicePrincipal(
           : access.reason === "invalid_credentials"
             ? "clientSecret"
             : undefined,
+      health: failedCheckHealth("azure", access),
     };
   }
   // The envelope is bound to the connection id (AAD), so the id is chosen here.
@@ -174,7 +185,13 @@ export async function replaceConnectionSecret(input: ReplaceSecretInput): Promis
     clientId: conn.application_id,
     clientSecret: v.clientSecret,
   });
-  if (!access.ok) return { ok: false, error: access.message, field: "clientSecret" };
+  if (!access.ok)
+    return {
+      ok: false,
+      error: access.message,
+      field: "clientSecret",
+      health: failedCheckHealth("azure", access),
+    };
   let sealed;
   try {
     sealed = sealCredential(conn.id, { type: "client_secret", clientSecret: v.clientSecret });
@@ -198,7 +215,9 @@ export async function replaceConnectionSecret(input: ReplaceSecretInput): Promis
       error:
         error.code === "42501"
           ? "You cannot change the credentials of this connection."
-          : "The credential could not be stored securely. The previous credential is unchanged.",
+          : error.code === SHARED_CREDENTIAL_CODE
+            ? SHARED_CREDENTIAL_ERROR
+            : "The credential could not be stored securely. The previous credential is unchanged.",
     };
   const syncQueued = await queueInitialSync(supabase, conn.id);
   return { ok: true, connectionId: conn.id, subscriptions: access.subscriptions, syncQueued };

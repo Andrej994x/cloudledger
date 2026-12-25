@@ -173,6 +173,32 @@ const CONNECT_GRAPH: Screen[] = (["scope", "prepare", "credentials", "errors"] a
   }),
 );
 
+/** The steps of "One App Registration" with a new application, and its guide (GR-11). */
+const CONNECT_SHARED: Screen[] = (
+  ["application", "approvals", "guide", "credentials", "errors"] as const
+).map((step) => ({
+  id: `connect-shared-${step}`,
+  route: "/app/connections/new",
+  access: "first-client",
+  path: "/app/connections/new?type=shared",
+  prepare: async (page) => {
+    await page.getByRole("radio", { name: /A new application/ }).check();
+    if (step === "application") return;
+    await page.getByRole("button", { name: /^Continue/ }).click();
+    if (step === "approvals") return;
+    if (step === "guide") {
+      await page.getByRole("button", { name: "View guide" }).click();
+      await page.getByRole("dialog").waitFor();
+      return;
+    }
+    await page.getByRole("button", { name: /^Continue/ }).click();
+    if (step === "credentials") return;
+    await page.getByLabel("Directory (tenant) ID").fill("not-a-guid");
+    await page.getByRole("button", { name: "Check and connect" }).click();
+    await page.getByText("Enter a GUID").first().waitFor();
+  },
+}));
+
 const REPORTS = [
   "executive",
   "client_infrastructure",
@@ -281,6 +307,7 @@ export const SCREENS: Screen[] = [
   ...PUBLIC,
   ...CONNECT,
   ...CONNECT_GRAPH,
+  ...CONNECT_SHARED,
   ...modules("demo"),
   ...modules("dense"),
   ...modules("sparse"),

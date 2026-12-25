@@ -66,7 +66,7 @@ export function ClientIdentityCard({ clientId }: { clientId: string }) {
             Microsoft Graph is not connected for this client.{" "}
             {mode === "live" && can("connections.manage") && (
               <Link
-                href={href("/connections/new?type=graph")}
+                href={href("/connections/new")}
                 className="font-medium text-primary hover:underline"
               >
                 Connect Microsoft Graph

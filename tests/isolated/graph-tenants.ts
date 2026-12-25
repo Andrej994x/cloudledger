@@ -12,9 +12,18 @@ export type TenantKey = (typeof TENANTS)[number];
 const FIXTURES = ORGANIZATIONS.flatMap((o) => o.connections);
 export const azureOf = (t: TenantKey) => FIXTURES.find((c) => c.tenantId.startsWith(t.repeat(4)))!;
 export const tenantId = (t: TenantKey) => azureOf(t).tenantId;
-/** A separate application: never the one of the Azure connection. */
-export const graphApp = (t: TenantKey) => `${t.repeat(4)}-0000-4000-8000-${t}${"f".repeat(10)}`;
-export const graphSecret = (t: TenantKey) => `TEST_ONLY_mock_graph_${t}`;
+/** Tenants whose client uses one application for Azure and Microsoft Graph (GR-11). */
+export const SHARED_TENANTS: readonly TenantKey[] = ["b2"];
+/** The Graph connection of the shared application; other clients have their own (GR-04). */
+export const isShared = (client: string, t: TenantKey) =>
+  SHARED_TENANTS.includes(t) && azureOf(t).key === client;
+/** A separate application, unless the tenant's client shares the one of its Azure connection. */
+export const graphApp = (t: TenantKey) =>
+  SHARED_TENANTS.includes(t)
+    ? azureOf(t).appId
+    : `${t.repeat(4)}-0000-4000-8000-${t}${"f".repeat(10)}`;
+export const graphSecret = (t: TenantKey) =>
+  SHARED_TENANTS.includes(t) ? azureOf(t).secret : `TEST_ONLY_mock_graph_${t}`;
 export const marker = (t: TenantKey) => `DIR-${t.toUpperCase()}`;
 
 /** Client (by Azure fixture key) → tenants it connects through Microsoft Graph. */

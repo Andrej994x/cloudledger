@@ -134,7 +134,7 @@ export function IdentityPage() {
             mode === "live" &&
             can("connections.manage") && (
               <Button asChild size="sm" variant="outline">
-                <Link href={href("/connections/new?type=graph")}>Connect Microsoft Graph</Link>
+                <Link href={href("/connections/new")}>Connect Microsoft Graph</Link>
               </Button>
             )
           }

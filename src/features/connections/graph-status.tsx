@@ -13,6 +13,7 @@ import { SourceStateBadge } from "@/features/shared/capability-read-state";
 import { DetailsPopover } from "@/features/shared/read-details";
 import { useNow } from "@/lib/data/use-now";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
+import { graphHealth } from "@/lib/domain/access-health";
 import {
   CAPABILITY_OF_TYPE,
   DIRECTORY_LABEL,
@@ -32,7 +33,9 @@ import {
   type DirectoryRead,
 } from "@/lib/domain/directory-read";
 import { formatDate, relativeTime } from "@/lib/domain/format";
-import type { ConnectionSyncState, GraphConnection } from "@/lib/domain/types";
+import type { Connection, ConnectionSyncState, GraphConnection } from "@/lib/domain/types";
+import { AccessHealthLine, AccessHealthView } from "./access-health";
+import { ApplicationSection } from "./application-section";
 import { CAPABILITY_STATE, CONNECTION_CHECK_NOTE } from "./capability-status";
 import { ConnectionManagement } from "./connection-management";
 import { activeJobOf } from "./job-state";
@@ -175,6 +178,7 @@ export function GraphConnectionCard({
         </div>
       </div>
       <div className="mt-2 grid gap-1 text-xs text-muted-foreground">
+        <AccessHealthLine service="Microsoft Graph" health={graphHealth(c)} />
         {note && <p className="text-warning">{note}</p>}
         {!note && c.statusMessage && <p className="wrap-anywhere">{c.statusMessage}</p>}
         {!note && !c.statusMessage && open.map((r) => <p key={r.type}>{directoryReadText(r)}</p>)}
@@ -248,11 +252,15 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 
 export function GraphConnectionDetail({
   connection: c,
+  partner,
+  separate,
   state,
   manageable,
   onRemoved,
 }: {
   connection: GraphConnection;
+  partner: Connection | GraphConnection | null | undefined;
+  separate: boolean;
   state: ConnectionSyncState;
   manageable: boolean;
   onRemoved: () => void;
@@ -299,6 +307,7 @@ export function GraphConnectionDetail({
             </div>
           ))}
         </dl>
+        <AccessHealthView service="Microsoft Graph" health={graphHealth(c)} />
         <section>
           <h3 className="mb-2 font-medium">Lists</h3>
           <p className="mb-3 text-xs text-muted-foreground">
@@ -312,11 +321,13 @@ export function GraphConnectionDetail({
           </ul>
         </section>
         <PermissionCheckView check={c.permissionCheck} />
-        {manageable && <ConnectionManagement connection={c} onRemoved={onRemoved} />}
+        <ApplicationSection connection={c} {...{ partner, separate, manageable }} />
+        {manageable && (
+          <ConnectionManagement connection={c} partner={partner} onRemoved={onRemoved} />
+        )}
         <p className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
-          Separate from the Azure connection: its own application, permissions and credential.
-          Disconnecting it does not affect Azure. The credential is encrypted at rest (AES-256-GCM)
-          and never shown again.
+          Its permissions are separate from the Azure roles, and disconnecting it does not affect
+          Azure. The credential is encrypted at rest (AES-256-GCM) and never shown again.
         </p>
       </div>
     </>

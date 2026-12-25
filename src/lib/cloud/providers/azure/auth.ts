@@ -1,5 +1,6 @@
 import "server-only";
 import { ClientSecretCredential } from "@azure/identity";
+import { AZURE_TENANT_NOT_FOUND, SIGN_IN_MESSAGE } from "@/lib/domain/sign-in";
 import type { TokenProvider } from "./transport";
 
 const ARM_SCOPE = "https://management.azure.com/.default";
@@ -59,12 +60,11 @@ const REJECTED_TENANT_CODES = new Set([90002, 900023]);
 export function classifyAuthError(e: unknown): AzureAuthError {
   const { codes, oauthError, unreachable } = entraErrorFacts(e);
   if ([...codes].some((c) => REJECTED_CREDENTIAL_CODES.has(c)) || oauthError === "invalid_client")
-    return rejectedCredential();
+    return rejectedCredential(codes);
   if ([...codes].some((c) => REJECTED_TENANT_CODES.has(c)))
-    return new AzureAuthError("The directory (tenant) ID was not found.", "tenant_not_found");
-  if (unreachable)
-    return new AzureAuthError("Microsoft Entra ID could not be reached.", "unreachable");
-  return new AzureAuthError("Signing in to Microsoft Entra ID failed.", "unknown");
+    return new AzureAuthError(AZURE_TENANT_NOT_FOUND, "tenant_not_found");
+  if (unreachable) return new AzureAuthError(SIGN_IN_MESSAGE.unreachable, "unreachable");
+  return new AzureAuthError(SIGN_IN_MESSAGE.unknown, "unknown");
 }
 
 /** What a failed token request says for certain: error codes, OAuth error, and reachability. */
@@ -91,11 +91,16 @@ export function entraErrorFacts(e: unknown): {
   return { codes, oauthError, unreachable };
 }
 
-function rejectedCredential() {
-  return new AzureAuthError(
-    "Microsoft Entra ID rejected the application ID or client secret (wrong, expired or for another tenant).",
-    "invalid_credentials",
-  );
+/** Names what Microsoft's code says about the rejection; without a code, only that it was one. */
+function rejectedCredential(codes: ReadonlySet<number>) {
+  const reason = codes.has(7000222)
+    ? "secret_expired"
+    : codes.has(700016)
+      ? "application_not_found"
+      : codes.has(7000215)
+        ? "secret_rejected"
+        : "credential_rejected";
+  return new AzureAuthError(SIGN_IN_MESSAGE[reason], "invalid_credentials");
 }
 
 /** The structured fields of an `@azure/identity` `AuthenticationError`, if present. */

@@ -164,7 +164,7 @@ test("connecting without a way to Microsoft stores nothing", async ({ page }) =>
     .select("id", { count: "exact", head: true });
   await enter(page, "t3Owner");
   await page.goto("/app/connections/new");
-  await page.getByRole("link", { name: /Microsoft Graph/ }).click();
+  await page.getByRole("link", { name: "Connect Microsoft Graph" }).click();
   await page.getByRole("button", { name: /^Continue/ }).click();
   await page.getByRole("button", { name: /^Enter credentials/ }).click();
   await page.getByLabel("Client", { exact: true }).click();
@@ -188,3 +188,72 @@ test("connecting without a way to Microsoft stores nothing", async ({ page }) =>
     .select("id", { count: "exact", head: true });
   expect(after.count).toBe(before.count);
 });
+
+test("one new application: without a way to Microsoft nothing is stored for either", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const count = async () =>
+    (await admin().from("cloud_connections").select("id", { count: "exact", head: true })).count;
+  const before = await count();
+  await enter(page, "t3Owner");
+  await page.goto("/app/connections/new");
+  await page.getByRole("link", { name: "Use one application" }).click();
+  await expect(page.getByText("One identity for both")).toBeVisible();
+  await page.getByRole("radio", { name: /A new application/ }).check();
+  await page.getByRole("button", { name: /^Continue/ }).click();
+  await page.getByRole("button", { name: /^Continue/ }).click();
+  await page.getByLabel("Client", { exact: true }).click();
+  await page.getByRole("option").first().click();
+  await page.getByLabel("Connection name").fill("Unreachable");
+  await page.getByLabel("Directory (tenant) ID").fill("d1d1d1d1-0000-4000-8000-d1d1d1d1d1d1");
+  await page.getByLabel("Application (client) ID").fill("d1d1d1d1-0000-4000-8000-d1eeeeeeeeee");
+  await page.getByLabel("Client secret value").fill("TEST_ONLY_unreachable");
+  await page.getByLabel(/whole tenant may be read/).check();
+  await page.getByLabel(/One secret will open both/).check();
+  await page.getByRole("button", { name: "Check and connect" }).click();
+  await page.getByRole("button", { name: "Confirm and connect" }).click();
+  // Each service answers for itself: a temporary problem, not a missing permission.
+  for (const service of ["azure", "graph"])
+    await expect(page.getByTestId(`access-${service}`)).toContainText("Temporary problem", {
+      timeout: 60_000,
+    });
+  expect(await count()).toBe(before);
+  expect(await page.content()).not.toContain("TEST_ONLY_unreachable");
+});
+
+for (const width of [1280, 375]) {
+  test(`a shared application at ${width}px: identity, consequences and guide`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width, height: 800 });
+    await enter(page, "t2Owner");
+    const c = conn("t2c2", "b2");
+    await page.goto(`/app/connections?connection=${c.connectionId}`);
+    const sheet = page.getByRole("dialog");
+    await expect(sheet.getByTestId("access-graph")).toContainText("Read completely");
+    await expect(sheet.getByRole("region", { name: "App Registration" })).toContainText(
+      /One App Registration, also used by .*separate; the identity is not/,
+    );
+    await sheet.getByRole("button", { name: "Disconnect Microsoft Graph" }).click();
+    const ask = page.getByRole("alertdialog");
+    await expect(ask).toContainText("Azure continues with the same application");
+    await expect(ask).toContainText("Do not delete the application or its secret");
+    await ask.getByRole("button", { name: "Cancel" }).click();
+
+    await page.goto("/app/connections/new?type=shared");
+    await page.getByRole("radio", { name: /A new application/ }).check();
+    await page.getByRole("button", { name: /^Continue/ }).click();
+    await page.getByRole("button", { name: "View guide" }).click();
+    const guide = page.getByRole("dialog");
+    await expect(guide.getByRole("heading", { name: /3\. Azure: assign the role/ })).toBeVisible();
+    // Reachable to its end, and nothing is wider than the screen.
+    await guide.getByRole("heading", { name: "Taking the access back" }).scrollIntoViewIfNeeded();
+    await expect(guide.getByRole("link", { name: /Revoke consent/ })).toBeVisible();
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: "View guide" })).toBeFocused();
+  });
+}
