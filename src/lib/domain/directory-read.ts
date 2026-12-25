@@ -34,8 +34,19 @@ export interface DirectoryRead {
   ageHours: number | null;
 }
 
+/** What `directoryRead` needs to know of a connection. */
+export type ReadableConnection = Pick<
+  GraphConnection,
+  "id" | "capabilities" | "status" | "statusMessage" | "lastSyncAt"
+>;
+
+/**
+ * A synchronization can stop before any list is read: sign-in refused, a write permission, an
+ * unusable credential. It is recorded on the connection, not on the lists, so a list whose own
+ * latest answer was fine must still say that the latest attempt did not reach it.
+ */
 export function directoryRead(
-  c: Pick<GraphConnection, "id" | "capabilities">,
+  c: ReadableConnection,
   type: DirectoryObjectType,
   now: Date,
   staleAfterHours: number,
@@ -45,6 +56,7 @@ export function directoryRead(
   const bySync = !!status && status.source !== "connection_check" && status.status !== "unknown";
   const failed = bySync && status.status !== "available";
   const denied = failed && status.status === "missing_permission";
+  const stopped = !denied && c.status === "error";
   const age = read.completeAt ? (now.getTime() - Date.parse(read.completeAt)) / 3_600_000 : null;
   return {
     connectionId: c.id,
@@ -53,22 +65,24 @@ export function directoryRead(
       read.outcome === "complete"
         ? read.stale
           ? "stale"
-          : read.latestIncomplete
+          : read.latestIncomplete || stopped
             ? "outdated"
             : "complete"
-        : read.outcome === "not_collected"
+        : read.outcome === "not_collected" && !stopped
           ? "not_read"
           : "unavailable",
     denied,
-    reason: !failed
-      ? null
-      : denied
-        ? `Microsoft refused access to ${DIRECTORY_SHORT[type]}. Needed: ${DIRECTORY_PERMISSION[type]} as an application permission with admin consent by a ${CONSENT_ROLES}.`
-        : status.waitUntil
-          ? "Microsoft Graph limited the requests."
-          : "The last read failed.",
-    message: failed ? (status.message ?? null) : null,
-    lastAttemptAt: bySync ? (status.checkedAt ?? null) : null,
+    reason: stopped
+      ? "Synchronization is stopped for this connection."
+      : !failed
+        ? null
+        : denied
+          ? `Microsoft refused access to ${DIRECTORY_SHORT[type]}. Needed: ${DIRECTORY_PERMISSION[type]} as an application permission with admin consent by a ${CONSENT_ROLES}.`
+          : status.waitUntil
+            ? "Microsoft Graph limited the requests."
+            : "The last read failed.",
+    message: stopped ? c.statusMessage : failed ? (status.message ?? null) : null,
+    lastAttemptAt: stopped ? c.lastSyncAt : bySync ? (status.checkedAt ?? null) : null,
     lastCompleteAt: read.completeAt,
     hasCompleteRead: read.outcome === "complete",
     ageHours: age !== null && Number.isFinite(age) ? age : null,
@@ -76,7 +90,7 @@ export function directoryRead(
 }
 
 export function directoryReads(
-  c: Pick<GraphConnection, "id" | "capabilities">,
+  c: ReadableConnection,
   now: Date,
   staleAfterHours: number,
 ): DirectoryRead[] {

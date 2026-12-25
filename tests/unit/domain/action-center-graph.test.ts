@@ -42,7 +42,14 @@ const alert = (over: Partial<CredentialAlert> = {}): CredentialAlert => ({
   firstEndAt: day(5),
   lastSeenAt: day(-0.1),
   credentials: [
-    { type: "application", kind: "secret", keyId: "k1", displayName: "ci", endAt: day(5) },
+    {
+      type: "application",
+      kind: "secret",
+      keyId: "k1",
+      displayName: "ci",
+      endAt: day(5),
+      confirmed: true,
+    },
   ],
   ...over,
 });
@@ -68,13 +75,14 @@ describe("application credentials", () => {
       credentialAlerts: [
         alert({
           credentials: [
-            { type: "application", kind: "secret", keyId: "k1", displayName: "ci", endAt: day(5) },
+            alert().credentials[0]!,
             {
               type: "service_principal",
               kind: "certificate",
               keyId: "k2",
               displayName: null,
               endAt: day(9),
+              confirmed: true,
             },
           ],
         }),
@@ -116,6 +124,44 @@ describe("application credentials", () => {
       expect(item.why).toContain("whether it still applies is not known");
     },
   );
+
+  it("a credential the latest complete read left out is not called returned", () => {
+    const credentials = [{ ...alert().credentials[0]!, confirmed: false }];
+    const item = items({ credentialAlerts: [alert({ credentials })] })[0]!;
+    expect(item.microsoft).toMatchObject({
+      state: "not_reported",
+      label: "Not confirmed by a current read",
+    });
+    expect(item.why).toContain("left out this application's client secrets");
+  });
+
+  it("one application with credentials of two lists: each list's state counts", () => {
+    const app = alert().credentials[0]!;
+    const item = items({
+      credentialAlerts: [
+        alert({ credentials: [app, { ...app, type: "service_principal", keyId: "k2" }] }),
+      ],
+      graphConnections: [
+        graph({
+          capabilities: {
+            directory_applications: {
+              status: "available",
+              checkedAt: day(0),
+              lastCompleteAt: day(0),
+            },
+            directory_service_principals: {
+              status: "error",
+              checkedAt: day(0),
+              lastCompleteAt: day(-1),
+            },
+          },
+        }),
+      ],
+    }).find((i) => i.id.startsWith("app-credential"))!;
+    expect(item.microsoft).toMatchObject({ state: "not_reported" });
+    expect(item.why).toContain("The dates from enterprise applications are from the last complete");
+    expect(item.why).not.toContain("dates from app registrations");
+  });
 
   it("a disconnected connection keeps the item with its date", () => {
     const item = items({

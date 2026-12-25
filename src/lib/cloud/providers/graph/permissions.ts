@@ -12,7 +12,9 @@ import { REQUIRED_PERMISSIONS } from "./requests";
  *   read    the operation is one of Microsoft's read operations;
  *   write   any other known operation: it changes something or acts in the tenant;
  *   unclear the name does not tell (access chosen elsewhere, processing, exporting), the id is
- *           not in the reference, or the permission belongs to another Microsoft API.
+ *           not in the reference, or the permission belongs to another API. Role ids are chosen
+ *           per API, so Graph's reference proves nothing about another one, even where an id is
+ *           the same; that id is named, because some Microsoft APIs do reuse Graph's.
  */
 
 const NAMES = reference.applicationPermissions as Readonly<Record<string, string>>;
@@ -88,17 +90,18 @@ export function checkAssignments(
   for (const a of assignments) {
     const name = NAMES[a.appRoleId];
     const graph = a.resourceDisplayName === GRAPH_NAME;
-    const api = a.resourceDisplayName ?? "another Microsoft API";
-    if (!name) {
-      unclear.add(graph ? `Unknown permission ${a.appRoleId}` : `A permission of ${api}`);
+    if (!graph) {
+      const api = a.resourceDisplayName ?? "another API";
+      unclear.add(`A permission of ${api}${name ? ` (same id as Microsoft Graph's ${name})` : ""}`);
       continue;
     }
-    // Some Microsoft APIs reuse Graph's role ids: a known write stays a write anywhere, while a
-    // read of another API is not confirmed by Graph's reference.
+    if (!name) {
+      unclear.add(`Unknown permission ${a.appRoleId}`);
+      continue;
+    }
     const kind = classifyPermission(name);
-    const label = graph ? name : `${name} (${api})`;
-    if (kind === "write") write.add(label);
-    else if (kind === "unclear" || !graph) unclear.add(label);
+    if (kind === "write") write.add(name);
+    else if (kind === "unclear") unclear.add(name);
     else {
       held.add(name);
       if (!(REQUIRED_PERMISSIONS as readonly string[]).includes(name)) extraRead.add(name);

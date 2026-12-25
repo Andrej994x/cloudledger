@@ -140,7 +140,9 @@ export interface DirectorySummary {
 /**
  * A Graph connection's state from the persisted state of its four sources (the rule of
  * `capabilitySummary`, S-3). A directory source is read completely or not at all, so there is no
- * partial state.
+ * partial state. "error" stops the schedule and every follow-up until a person acts, so it is
+ * kept for the case only a person can end: Microsoft refuses every list. Failed reads of all four
+ * lists, for example while Microsoft Graph is unavailable, stay "degraded" and are tried again.
  */
 export function directorySummary(
   capabilities: DirectoryCapabilities | null | undefined,
@@ -165,7 +167,7 @@ export function directorySummary(
   ].filter((p): p is string => p !== null);
   return {
     status:
-      collected > 0 && unavailable.length === collected
+      collected > 0 && denied.length === collected
         ? "error"
         : unavailable.length
           ? "degraded"
@@ -297,7 +299,20 @@ export interface CredentialAlert {
     keyId: string | null;
     displayName: string | null;
     endAt: string;
+    /** False when the last complete read left out this application's list of that kind. */
+    confirmed: boolean;
   }[];
+}
+
+/** Said wherever an alert shows a credential the last complete read did not confirm. */
+export function unconfirmedText(a: Pick<CredentialAlert, "credentials">): string | null {
+  const kinds = new Set(a.credentials.filter((c) => !c.confirmed).map((c) => c.kind));
+  if (!kinds.size) return null;
+  const names = [
+    ...(kinds.has("secret") ? ["client secrets"] : []),
+    ...(kinds.has("certificate") ? ["certificates"] : []),
+  ];
+  return `Microsoft's latest answer left out this application's ${joinNames(names)}; whether their dates still apply is not known.`;
 }
 
 /** A stored directory object looked up by its object id, for Azure role assignments. */
@@ -343,15 +358,22 @@ export function daysUntil(endAt: string, now: Date): number {
   return days >= 0 ? Math.floor(days) : -Math.floor(-days);
 }
 
-/** Microsoft's kind of a group, from `groupTypes` and `securityEnabled`. */
-export function groupKinds(p: DirectoryProperties): string[] {
+/**
+ * Microsoft's kind of a group, from `groupTypes`, `securityEnabled` and `mailEnabled`. A kind
+ * that follows from the absence of something is only named when Microsoft returned that property.
+ */
+export function groupKindText(p: DirectoryProperties): string {
   const kinds: string[] = [];
-  if (p.groupTypes?.includes("Unified")) kinds.push("Microsoft 365");
-  if (p.securityEnabled) kinds.push("Security");
-  if (p.mailEnabled && !p.groupTypes?.includes("Unified"))
-    kinds.push(p.securityEnabled ? "Mail-enabled" : "Distribution");
+  const unified = p.groupTypes?.includes("Unified");
+  const secure = p.securityEnabled ?? null;
+  if (unified) kinds.push("Microsoft 365");
+  if (secure) kinds.push("Security");
+  if (p.mailEnabled && unified === false && secure !== null)
+    kinds.push(secure ? "Mail-enabled" : "Distribution");
   if (p.groupTypes?.includes("DynamicMembership")) kinds.push("Dynamic membership");
-  return kinds;
+  const complete = !!p.groupTypes && secure !== null && (p.mailEnabled ?? null) !== null;
+  if (!kinds.length) return complete ? "No type" : "Not returned";
+  return complete ? kinds.join(", ") : `${kinds.join(", ")} (not every property returned)`;
 }
 
 /** "#microsoft.graph.agentIdentity" → "agentIdentity"; Microsoft's own word, unchanged. */

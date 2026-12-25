@@ -24,6 +24,8 @@ export type GraphAccessCheck =
       ok: false;
       reason: "tenant" | "application" | "secret" | "permission" | "other";
       message: string;
+      /** The check that found a write permission, so a stored connection can remember it. */
+      permissions?: PermissionCheck;
     };
 
 /**
@@ -52,7 +54,8 @@ export async function checkGraphAccess(
       return {
         ok: false,
         reason: "permission",
-        message: `${writePermissionMessage(permissions.write)} Nothing was saved.`,
+        message: writePermissionMessage(permissions.write),
+        permissions,
       };
 
     const entries = await Promise.all(
@@ -139,12 +142,25 @@ export async function recordGraphCheck(
       p_actor: actor,
       p_capabilities: check.sources as unknown as Json,
     });
-    await admin.rpc("record_permission_check", {
-      p_connection_id: connectionId,
-      p_actor: actor,
-      p_check: check.permissions as unknown as Json,
-    });
   } catch {
     // Shown as not checked until the first synchronization.
+  }
+  await recordPermissionCheck(connectionId, actor, check.permissions);
+}
+
+/** The database keeps an earlier write finding when this check could not be made (GR-10). */
+export async function recordPermissionCheck(
+  connectionId: string,
+  actor: string,
+  check: PermissionCheck,
+): Promise<void> {
+  try {
+    await createAdminClient().rpc("record_permission_check", {
+      p_connection_id: connectionId,
+      p_actor: actor,
+      p_check: check as unknown as Json,
+    });
+  } catch {
+    // The next synchronization repeats the check before it reads anything.
   }
 }

@@ -90,7 +90,7 @@ describe("checking an application before it is stored", () => {
       const res = await check();
       expect(res).toMatchObject({ ok: false, reason: "permission" });
       expect((res as { message: string }).message).toContain(name);
-      expect((res as { message: string }).message).toContain("Nothing was saved");
+      expect(res).toMatchObject({ permissions: { result: "write", write: [name] } });
       expect(graph.calls.every((c) => c.source === "permissions")).toBe(true);
     },
   );

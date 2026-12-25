@@ -487,6 +487,10 @@ export function demoCredentialAlerts(
         keyId: c.keyId,
         displayName: c.displayName,
         endAt: c.endAt!,
+        confirmed:
+          (c.kind === "secret"
+            ? o.properties.secretsReturned
+            : o.properties.certificatesReturned) === true,
       })),
     );
     entry.credentials.sort((a, b) => a.endAt.localeCompare(b.endAt));

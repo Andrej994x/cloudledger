@@ -86,7 +86,8 @@ const countOf = (read: DirectoryRead, counts: DirectoryCounts | undefined) =>
 
 /** The lists that hold credentials, and what may be missing from an answer about them. */
 function credentialNote(reads: readonly DirectoryRead[]): {
-  confirmed: boolean;
+  /** Whether the lists that hold credentials were read completely: all, some or none. */
+  read: "all" | "some" | "none";
   note: string | null;
 } {
   const lists = reads.filter((r) => r.type === "application" || r.type === "service_principal");
@@ -99,7 +100,7 @@ function credentialNote(reads: readonly DirectoryRead[]): {
     old.length ? `Data may be out of date: ${names(old)}.` : null,
   ].filter((x): x is string => x !== null);
   return {
-    confirmed: lists.length > 0 && unread.length === 0,
+    read: unread.length === 0 ? "all" : unread.length < lists.length ? "some" : "none",
     note: parts.length ? parts.join(" ") : null,
   };
 }
@@ -220,9 +221,11 @@ export function useIdentityReport(p: ReportParams): Built | null {
           <SimpleTable
             rows={alerts}
             empty={
-              credentials.confirmed
+              credentials.read === "all"
                 ? "None in the last complete read."
-                : "None in the lists that were read completely."
+                : credentials.read === "some"
+                  ? "None in the lists that were read completely."
+                  : "Unknown: no list with application credentials was read completely yet."
             }
             columns={[
               { header: "Application", cell: (a) => a.displayName ?? "Name not returned" },
@@ -242,6 +245,7 @@ export function useIdentityReport(p: ReportParams): Built | null {
                       <li key={`${c.keyId ?? "none"}-${i}`}>
                         {KIND_LABEL[c.kind]}:{" "}
                         {endDateText({ endAt: c.endAt, renewedByMicrosoft: false }, now)}
+                        {!c.confirmed && ` (${NOT_CONFIRMED})`}
                       </li>
                     ))}
                   </ul>
@@ -261,6 +265,8 @@ export function useIdentityReport(p: ReportParams): Built | null {
     ),
   };
 }
+
+const NOT_CONFIRMED = "not in the latest answer; may no longer apply";
 
 interface CsvRow {
   record: "List" | "Application credential";
@@ -305,7 +311,7 @@ function csvRows(
         credential: KIND_LABEL[c.kind],
         endAt: c.endAt,
         readAt: a.lastSeenAt,
-        note: "",
+        note: c.confirmed ? "" : NOT_CONFIRMED,
       })),
     ),
   ];
@@ -355,7 +361,7 @@ export function useIdentityLine(p: ReportParams): Extra {
             ? "Unknown: applications have no complete read."
             : alerts.length
               ? `${alerts.length} application${alerts.length === 1 ? " has" : "s have"} a credential that ends within ${alertDays} days or ended in the last ${alertDays} days (${expired} already ended), by the dates Microsoft returned.`
-              : `No application credential ends within ${alertDays} days or ended in the last ${alertDays} days${read.confirmed ? "" : " in the lists that were read completely"}, by the dates Microsoft returned.`}
+              : `No application credential ends within ${alertDays} days or ended in the last ${alertDays} days${read.read === "all" ? "" : " in the lists that were read completely"}, by the dates Microsoft returned.`}
           {oldest && ` Oldest read used: ${formatDate(oldest, { time: true })} UTC.`}
           {oldest && read.note && ` ${read.note}`}
           {connections.some((c) => c.status === "disabled") &&

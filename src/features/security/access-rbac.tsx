@@ -43,6 +43,13 @@ const PRINCIPAL_TYPE: Record<string, string> = {
   Device: "Device",
 };
 
+interface ManagedIdentity {
+  id: string;
+  name: string;
+  clientId: string;
+  connectionId: string;
+}
+
 /** User-assigned managed identities of the inventory by their principal id. */
 function useManagedIdentities(clientId: string | null) {
   const q = useRepoQuery(["resources", "managed-identities", clientId], async (r) => {
@@ -52,23 +59,26 @@ function useManagedIdentities(clientId: string | null) {
       withProperties: true,
       pageSize: 500,
     });
-    return new Map(
-      rows.flatMap((x) => {
-        const id = str(x.properties?.principalId);
-        return id ? [[id.toLowerCase(), { id: x.id, name: x.name }] as const] : [];
-      }),
-    );
+    const byPrincipal = new Map<string, ManagedIdentity[]>();
+    for (const x of rows) {
+      const id = str(x.properties?.principalId)?.toLowerCase();
+      if (!id) continue;
+      const { id: resource, name, clientId: client, connectionId } = x;
+      const entry = { id: resource, name, clientId: client, connectionId };
+      byPrincipal.set(id, [...(byPrincipal.get(id) ?? []), entry]);
+    }
+    return byPrincipal;
   });
-  return q.data ?? new Map<string, { id: string; name: string }>();
+  return q.data ?? new Map<string, ManagedIdentity[]>();
 }
 
 /**
  * C2: Azure role assignments (Azure RBAC) as Microsoft lists them for each subscription:
  * principal id and type, role, scope and condition. A name is shown only for a certain match: the
  * same client, tenant, principal type and object id in the connected Microsoft Entra directory
- * (`principalName`), or a user-assigned managed identity of the inventory whose stored
- * `principalId` is that id. Otherwise the id stays, with the reason. This is not "effective
- * access": deny assignments, group membership, Microsoft Entra roles, classic administrators and
+ * (`principalName`), or a user-assigned managed identity in the inventory of the same client and
+ * tenant whose stored `principalId` is that id. Otherwise the id stays, with the reason. This is
+ * not "effective access": deny assignments, group membership, Microsoft Entra roles, classic administrators and
  * data-plane access are outside this list.
  */
 export function AccessRbac({ clientId }: { clientId: string | null }) {
@@ -119,8 +129,20 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
   const resources = useResourcesByKey(assignments.map((r) => r.resourceKey));
   const href = useHref();
   const identities = useManagedIdentities(clientId);
-  const identity = (r: ProviderRecord) =>
-    identities.get((str(r.data.principalId) ?? "").toLowerCase());
+  const tenantOf = (connectionId: string) =>
+    connections.connections.find((c) => c.id === connectionId)?.externalTenantId?.toLowerCase();
+  const identity = (r: ProviderRecord) => {
+    const p = ref(r);
+    if (!p?.connectionId || p.type !== "ServicePrincipal") return undefined;
+    const tenant = tenantOf(p.connectionId);
+    return identities
+      .get(p.id.toLowerCase())
+      ?.find(
+        (i) =>
+          i.clientId === p.clientId &&
+          (i.connectionId === p.connectionId || (!!tenant && tenantOf(i.connectionId) === tenant)),
+      );
+  };
   const [types, setTypes] = useState<string[]>([]);
   const [scopes, setScopes] = useState<string[]>([]);
   const [search, setSearch] = useState("");

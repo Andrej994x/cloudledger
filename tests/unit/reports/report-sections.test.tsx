@@ -283,7 +283,8 @@ describe("Microsoft identity report", () => {
     expect(lists.getAllByText("Not read yet").length).toBeGreaterThan(3);
     const credentials = await section("Application credentials");
     expect(credentials.getByText(/Not included, because there is no complete read/)).toBeVisible();
-    expect(credentials.queryByText("None in the last complete read.")).toBeNull();
+    expect(credentials.queryByText(/^None/)).toBeNull();
+    expect(credentials.getByText(/^Unknown: no list with application credentials/)).toBeVisible();
     const csv = report.csv()!;
     const count = csv.columns.find((c) => c.header === "Count")!;
     expect(new Set(csv.rows.map((r) => count.value(r)))).toEqual(new Set(["Not read yet"]));

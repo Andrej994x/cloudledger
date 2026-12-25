@@ -494,6 +494,34 @@ describe("partial, failed and limited reads keep what is known", () => {
     expect((await row(a1)).status).toBe("active");
   });
 
+  it("all four lists failing for a while: kept data, and the follow-up reads them", async () => {
+    const before = await caps(b2);
+    const sources = ["users", "groups", "applications", "servicePrincipals"] as const;
+    for (const s of sources) graph.fault(T2, s, { status: 503, code: "serviceNotAvailable" });
+    const res = await read(b2);
+    for (const s of sources) graph.fault(T2, s, null);
+    expect(res.outcome.status).toBe("failed");
+    const c = await row(b2);
+    // "error" would exclude the connection from the follow-up and from the schedule.
+    expect(c.status).toBe("degraded");
+    expect((await caps(b2)).directory_users).toMatchObject({
+      status: "error",
+      lastCompleteAt: before.directory_users!.lastCompleteAt,
+    });
+    const { data: retry } = await db
+      .from("sync_jobs")
+      .select("id, retry_capabilities")
+      .eq("follow_up_of", res.jobId)
+      .single();
+    expect(retry!.retry_capabilities).toHaveLength(4);
+    await db
+      .from("sync_jobs")
+      .update({ run_after: "2000-01-01T00:00:00Z", priority: 0 })
+      .eq("id", retry!.id);
+    expect((await work(retry!.id)).outcome.status).toBe("succeeded");
+    expect((await row(b2)).status).toBe("active");
+  });
+
   it("an object no longer returned is marked, and unmarked when it comes back", async () => {
     const t = graph.tenants.get(T1)!;
     const kept = t.users;
@@ -559,7 +587,10 @@ describe("the application's own permissions and sign-in", () => {
     expect(c.status).toBe("error");
     expect(c.status_message).toContain("User.ReadWrite.All");
     expect(c.permission_check).toMatchObject({ result: "write", write: ["User.ReadWrite.All"] });
-    expect((await caps(d3)).directory_users).toEqual(before.directory_users);
+    expect((await caps(d3)).directory_users).toMatchObject({
+      status: "error",
+      lastCompleteAt: before.directory_users!.lastCompleteAt,
+    });
     expect(await names(d3, "user")).toEqual(["Three Person"]);
     // Corrected in Microsoft Entra: the next synchronization reads again.
     expect((await read(d3)).outcome.status).toBe("succeeded");
@@ -625,6 +656,64 @@ describe("the application's own permissions and sign-in", () => {
       expect((await read(d3)).outcome.status).toBe("succeeded");
     },
   );
+});
+
+describe("sign-in and the check, continued", () => {
+  it("Microsoft Entra unreachable: lists are not called current, and the schedule goes on", async () => {
+    const before = await caps(d3);
+    const app = graph.tenants.get(T3)!.apps[APP2]!;
+    app.signIn = "unreachable";
+    const res = await read(d3);
+    delete app.signIn;
+    await cancelQueued(d3);
+    expect(res.outcome.status).toBe("failed");
+    expect(res.outcome.permanent ?? false).toBe(false);
+    expect((await row(d3)).status).toBe("degraded");
+    const c = (
+      await new LiveRepository(owner2.client, org2, owner2.id).listGraphConnections(d3.clientId)
+    )[0]!;
+    expect(directoryRead(c, "user", new Date(), 48)).toMatchObject({
+      state: "outdated",
+      lastCompleteAt: before.directory_users!.lastCompleteAt,
+    });
+    await sql`update public.cloud_connections set last_sync_at = now() - interval '9 days'
+               where id = ${d3.id}`;
+    await sql`select public.enqueue_scheduled_syncs()`;
+    const { data } = await db
+      .from("sync_jobs")
+      .select("trigger")
+      .eq("connection_id", d3.id)
+      .eq("status", "queued");
+    expect(data).toEqual([{ trigger: "scheduled" }]);
+    await sql`update public.sync_jobs set status = 'cancelled' where status = 'queued'`;
+    expect((await read(d3)).outcome.status).toBe("succeeded");
+    expect((await row(d3)).status).toBe("active");
+  });
+
+  it("the name of another API reaches neither the job events nor the audit log", async () => {
+    const app = graph.tenants.get(T3)!.apps[APP2]!;
+    app.extraAssignments = [
+      {
+        appRoleId: id(900),
+        resourceId: id(901),
+        resourceDisplayName: "Private payroll",
+      },
+    ];
+    const from = logs.length;
+    const res = await read(d3);
+    delete app.extraAssignments;
+    expect(res.outcome.status).toBe("succeeded");
+    expect((await row(d3)).permission_check).toMatchObject({
+      result: "unclear",
+      unclear: ["A permission of Private payroll"],
+    });
+    const [kept] = await sql<{ events: number; audits: number }[]>`
+      select (select count(*)::int from public.sync_job_events where message ilike '%payroll%') events,
+             (select count(*)::int from public.audit_logs where metadata::text ilike '%payroll%') audits`;
+    expect(kept).toEqual({ events: 0, audits: 0 });
+    expect(logs.slice(from).join(" ")).not.toContain("payroll");
+    await read(d3);
+  });
 });
 
 describe("Azure and Graph are independent", () => {
@@ -728,7 +817,19 @@ describe("Azure and Graph are independent", () => {
     expect(await names(c1, "group")).not.toContain("Taken over group");
     const after = await row(c1);
     expect(after.last_successful_sync_at).toBe(before.last_successful_sync_at);
-    expect(after.capabilities).toEqual(before.capabilities);
+    // The user list was stored completely before the takeover, so its date went with it; the
+    // lists after it keep theirs.
+    const [was, is] = [before, after].map((r) => r.capabilities as Record<string, unknown>);
+    expect({ ...is, directory_users: null }).toEqual({ ...was, directory_users: null });
+    const [stored] = await sql<{ at: Date }[]>`
+      select max(last_seen_at) at from public.directory_objects
+       where connection_id = ${c1.id} and object_type = 'user'`;
+    expect(is!.directory_users).toEqual({
+      status: "available",
+      checkedAt: stored!.at.toISOString(),
+      lastCompleteAt: stored!.at.toISOString(),
+    });
+    expect(is!.directory_users).not.toEqual(was!.directory_users);
     // The new holder decides the outcome; the former one leaves the job running.
     const [job] = await sql<{ status: string; locked_by: string }[]>`
       select status, locked_by from public.sync_jobs where id = ${jobId}`;

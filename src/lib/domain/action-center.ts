@@ -1,6 +1,12 @@
 import type { BudgetStatus } from "./budgets";
 import { readableSummary } from "./connection-state";
-import { daysUntil, DEFAULT_CREDENTIAL_ALERT_DAYS, type CredentialAlert } from "./directory";
+import {
+  daysUntil,
+  DEFAULT_CREDENTIAL_ALERT_DAYS,
+  DIRECTORY_SHORT,
+  unconfirmedText,
+  type CredentialAlert,
+} from "./directory";
 import { directoryRead, disconnectedText } from "./directory-read";
 import { formatDate } from "./format";
 import {
@@ -318,12 +324,25 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
     const expired = Date.parse(a.firstEndAt) <= now;
     const first = a.credentials[0];
     const kind = first?.kind === "certificate" ? "certificate" : "client secret";
-    const read = directoryRead(c, a.type, input.now, input.staleAfterHours);
+    // One application can have credentials from two lists; each is judged by its own list.
+    const reads = [...new Set(a.credentials.map((k) => k.type))].map((t) =>
+      directoryRead(c, t, input.now, input.staleAfterHours),
+    );
+    const notCurrent = reads.filter((r) => r.state !== "complete");
     const old =
       disconnectedText(c) ??
-      (read.state === "complete"
-        ? null
-        : `${read.reason ? `${read.reason} ` : ""}The date is from the last complete read, ${formatDate(read.lastCompleteAt, { time: true })} UTC; whether it still applies is not known.`);
+      ([
+        ...notCurrent.map(
+          (r) =>
+            `${r.reason ? `${r.reason} ` : ""}The ${reads.length > 1 ? `dates from ${DIRECTORY_SHORT[r.type]} are` : "date is"} from the last complete read, ${formatDate(r.lastCompleteAt, { time: true })} UTC; whether ${reads.length > 1 ? "they still apply" : "it still applies"} is not known.`,
+        ),
+        unconfirmedText({
+          credentials: a.credentials.filter((k) => !notCurrent.some((r) => r.type === k.type)),
+        }),
+      ]
+        .filter(Boolean)
+        .join(" ") ||
+        null);
     items.push({
       id: `app-credential:${a.connectionId}:${a.appKey}`,
       kind: "credential",

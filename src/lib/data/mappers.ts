@@ -172,6 +172,7 @@ export function toCredentialAlerts(v: Json): CredentialAlert[] {
       keyId: str(c.key_id),
       displayName: str(c.display_name),
       endAt: String(c.end_at),
+      confirmed: c.confirmed === true,
     })),
   }));
 }

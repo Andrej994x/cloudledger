@@ -40,7 +40,11 @@ export class GraphReadClient implements GraphReader {
     for (const value of await this.transport.readAll(request)) {
       const row = parseDirectoryRow(type, value);
       if (!row)
-        throw new GraphIncompleteError("malformed", request.operation, "a row had no object ID");
+        throw new GraphIncompleteError(
+          "malformed",
+          request.operation,
+          "a row had no object ID or an unreadable credential",
+        );
       rows.set(row.object_id, row);
     }
     // The application that signed in lives in this tenant, so a tenant without a single user is

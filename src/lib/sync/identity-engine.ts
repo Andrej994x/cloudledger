@@ -225,13 +225,15 @@ class IdentityRun {
         "info",
         check.result === "read_only"
           ? "Permission check: only read permissions were found"
-          : `Permission check: could not be confirmed as read-only: ${joinNames(check.unclear)}`,
+          : // The names stay on the connection: they can include a name the customer gave an API.
+            `Permission check: could not be confirmed as read-only: ${check.unclear.length} permission${check.unclear.length === 1 ? "" : "s"} could not be classified`,
         `permissions: ${check.result}`,
       );
       return null;
     }
     const message = writePermissionMessage(check.write);
     await this.log("error", message, "permissions: write permission found; nothing read");
+    this.markUnread("Not read: the application has permissions that allow changes.");
     await this.finishConnection("error", message, false);
     return this.fail(message, true);
   }
@@ -244,6 +246,7 @@ class IdentityRun {
       message,
       "permissions: earlier write permission not cleared; nothing read",
     );
+    this.markUnread("Not read: the application has permissions that allow changes.");
     await this.finishConnection("error", message, false);
     return this.fail(message, permanent);
   }
@@ -254,9 +257,33 @@ class IdentityRun {
       ? `Access removed in Microsoft Entra. ${auth.message}`
       : describe(e);
     await this.log("error", `Sign-in failed: ${message}`, `sign-in: failed (${errorClass(e)})`);
-    await this.finishConnection("error", message, false);
     // A rejected token or a refused credential does not get better by repeating the job.
-    return this.fail(message, auth ? auth.permanent : true);
+    const permanent = auth ? auth.permanent : true;
+    this.markUnread(`Microsoft Entra sign-in failed: ${message}`);
+    // While Microsoft Entra cannot be reached, the schedule keeps trying: nothing is refused.
+    await this.finishConnection(permanent ? "error" : "degraded", message, false);
+    return this.fail(message, permanent);
+  }
+
+  /**
+   * The job ends before any list is read. Each list keeps its data and the date of its last
+   * complete read, but no longer passes as read by the latest attempt. A missing permission
+   * stays named: this run learned nothing about it.
+   */
+  private markUnread(message: string) {
+    for (const type of DIRECTORY_OBJECT_TYPES) {
+      const cap = CAPABILITY_OF_TYPE[type];
+      const previous = this.previous[cap];
+      if (previous?.status === "missing_permission") continue;
+      this.capabilities[cap] = {
+        status: "error",
+        message,
+        checkedAt: this.now.toISOString(),
+        ...(previous?.lastCompleteAt ? { lastCompleteAt: previous.lastCompleteAt } : {}),
+        ...(previous?.waitUntil ? { waitUntil: previous.waitUntil } : {}),
+        ...(previous?.throttled ? { throttled: true } : {}),
+      };
+    }
   }
 
   // ------------------------------------------------------------------ one list

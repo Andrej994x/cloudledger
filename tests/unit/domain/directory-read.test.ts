@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { DirectoryName } from "@/lib/domain/directory";
+import {
+  directorySummary,
+  groupKindText,
+  type DirectoryCapabilities,
+  type DirectoryName,
+} from "@/lib/domain/directory";
 import {
   directoryEmptyText,
   directoryRead,
@@ -35,6 +40,43 @@ const readOf = (s?: CapabilityStatus, type: "user" | "group" = "group") =>
     NOW,
     STALE,
   );
+
+describe("state of the connection", () => {
+  const all = (s: CapabilityStatus): DirectoryCapabilities => ({
+    directory_users: s,
+    directory_groups: s,
+    directory_applications: s,
+    directory_service_principals: s,
+  });
+  it("four failed reads are tried again; only four refusals stop the schedule", () => {
+    expect(directorySummary(all({ status: "error", checkedAt: at(1) })).status).toBe("degraded");
+    expect(directorySummary(all({ status: "missing_permission" })).status).toBe("error");
+    expect(
+      directorySummary({
+        ...all({ status: "missing_permission" }),
+        directory_users: { status: "error" },
+      }).status,
+    ).toBe("degraded");
+    expect(directorySummary(all({ status: "available" })).status).toBe("active");
+  });
+});
+
+describe("type of a group", () => {
+  it.each([
+    [{ groupTypes: ["Unified"], securityEnabled: false, mailEnabled: true }, "Microsoft 365"],
+    [{ groupTypes: [], securityEnabled: true, mailEnabled: false }, "Security"],
+    [{ groupTypes: [], securityEnabled: true, mailEnabled: true }, "Security, Mail-enabled"],
+    [{ groupTypes: [], securityEnabled: false, mailEnabled: true }, "Distribution"],
+    [{ groupTypes: [], securityEnabled: false, mailEnabled: false }, "No type"],
+    // What Microsoft left out is never read as "no".
+    [{ mailEnabled: true }, "Not returned"],
+    [{ groupTypes: [], mailEnabled: true }, "Not returned"],
+    [{ securityEnabled: true, mailEnabled: true }, "Security (not every property returned)"],
+    [{}, "Not returned"],
+  ])("%j is %s", (properties, text) => {
+    expect(groupKindText(properties)).toBe(text);
+  });
+});
 
 describe("state of one list", () => {
   it("connected but not read yet", () => {
@@ -72,6 +114,36 @@ describe("state of one list", () => {
     expect(r).toMatchObject({ state: "outdated", hasCompleteRead: true, denied: false });
     expect(directoryReadText(r)).toMatch(/^The last read failed\. Showing data of .*2026/);
     expect(r.message).toContain("503");
+  });
+
+  it("a stopped connection: lists are not called complete, with its own reason and attempt", () => {
+    const read = (capabilities: Record<string, CapabilityStatus>) =>
+      directoryRead(
+        graph(capabilities, {
+          status: "error",
+          statusMessage: "The client secret has expired",
+          lastSyncAt: at(1),
+        }),
+        "group",
+        NOW,
+        STALE,
+      );
+    const older = read({
+      directory_groups: { status: "available", checkedAt: at(20), lastCompleteAt: at(20) },
+    });
+    expect(older).toMatchObject({
+      state: "outdated",
+      hasCompleteRead: true,
+      message: "The client secret has expired",
+      lastAttemptAt: at(1),
+      lastCompleteAt: at(20),
+    });
+    expect(directoryReadText(older)).toMatch(/^Synchronization is stopped .* Showing data of /);
+    expect(read({})).toMatchObject({ state: "unavailable", hasCompleteRead: false });
+    // A missing permission is the more useful reason and stays.
+    expect(
+      directoryReadText(read({ directory_groups: { status: "missing_permission" } })),
+    ).toContain("Group.ReadBasic.All");
   });
 
   it("limited requests are named as such", () => {

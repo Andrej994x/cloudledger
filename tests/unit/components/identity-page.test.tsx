@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GraphConnectionCard, GraphConnectionDetail } from "@/features/connections/graph-status";
@@ -178,6 +178,78 @@ describe("Identity lists", () => {
     expect(await screen.findByRole("button", { name: /CSV/i })).toBeInTheDocument();
   });
 
+  describe("the file", () => {
+    const files: { name: string; text: Promise<string> }[] = [];
+    beforeEach(() => {
+      files.length = 0;
+      let blob: Blob | null = null;
+      URL.createObjectURL = vi.fn((b: Blob) => ((blob = b), "blob:x"));
+      URL.revokeObjectURL = vi.fn();
+      vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+        this: HTMLAnchorElement,
+      ) {
+        // jsdom has no Blob.text().
+        const reader = new FileReader();
+        const text = new Promise<string>((done) => {
+          reader.onload = () => done(reader.result as string);
+        });
+        reader.readAsText(blob!);
+        files.push({ name: this.download, text });
+      });
+    });
+    const exported = async (o: Overrides) => {
+      nav.params = `tab=groups&connection=${full().id}`;
+      show(<IdentityPage />, o);
+      const button = await screen.findByRole("button", { name: /CSV/i });
+      await waitFor(() => expect(button).toBeEnabled());
+      fireEvent.click(button);
+      await waitFor(() => expect(files).toHaveLength(1));
+      return { name: files[0]!.name, lines: (await files[0]!.text).trim().split(/\r?\n/) };
+    };
+
+    it("says when the list is complete, old or no longer updated", async () => {
+      const now = await exported({});
+      expect(now.lines[0]).toMatch(/Last complete read of the list,State of the list$/);
+      expect(now.lines[1]).toMatch(/,Complete$/);
+      const c = full();
+      const groups = c.capabilities.directory_groups!;
+      files.length = 0;
+      cleanup();
+      const failed = await exported(
+        connections([
+          {
+            ...c,
+            capabilities: {
+              ...c.capabilities,
+              directory_groups: { ...groups, status: "error", message: "HTTP 503" },
+            },
+          },
+        ]),
+      );
+      expect(failed.lines[1]).toContain("The last read failed. Showing data of");
+      files.length = 0;
+      cleanup();
+      const gone = await exported(
+        connections([{ ...c, status: "disabled", disconnectedAt: new Date().toISOString() }]),
+      );
+      expect(gone.lines[1]).toContain("no longer updated");
+    });
+
+    it("an export that ends early is a partial file", async () => {
+      const list = (q: Parameters<EstateRepository["searchDirectory"]>[0]) =>
+        repo.searchDirectory(q);
+      const cut = await exported({
+        searchDirectory: async (q: Parameters<EstateRepository["searchDirectory"]>[0]) =>
+          (q.pageSize ?? 0) < 500
+            ? list(q)
+            : q.page === 1
+              ? { ...(await list(q))!, total: 9_999 }
+              : { rows: [], total: 9_999 },
+      });
+      expect(cut.name).toContain("partial");
+    });
+  });
+
   it("a refused list asks for nothing and explains itself", async () => {
     nav.params = `tab=groups&connection=${refused().id}`;
     const searchDirectory = vi.fn();
@@ -307,6 +379,7 @@ describe("Clients and connections", () => {
     );
     expect(screen.getByText(text)).toBeInTheDocument();
     if (check) expect(screen.getByText(/ownership given to the application/)).toBeInTheDocument();
+    else expect(screen.queryByText(/only read permissions/i)).toBeNull();
   });
 });
 

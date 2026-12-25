@@ -296,6 +296,28 @@ end;
 $$;
 revoke all on function private.enforce_directory_row() from public, anon, authenticated;
 
+-- The same boundary for deleting. Retention, disconnecting and cascades run without a lease.
+create or replace function private.enforce_directory_delete()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  lease record;
+begin
+  select * into lease from private.request_sync_lease();
+  if lease.job_id is not null and not exists (
+       select 1 from public.sync_jobs j
+        where j.id = lease.job_id and j.connection_id = old.connection_id) then
+    raise exception 'A synchronization job writes only the directory of its own connection'
+      using errcode = '42501';
+  end if;
+  return old;
+end;
+$$;
+revoke all on function private.enforce_directory_delete() from public, anon, authenticated;
+
 do $$
 declare
   t text;
@@ -307,6 +329,8 @@ begin
                    t || '_immutable', t);
     execute format('create trigger %I before insert or update on public.%I for each row execute function private.enforce_directory_row()',
                    t || '_row', t);
+    execute format('create trigger %I before delete on public.%I for each row execute function private.enforce_directory_delete()',
+                   t || '_delete', t);
     execute format('create trigger enforce_sync_lease before insert or update or delete on public.%I for each statement execute function private.enforce_sync_lease()', t);
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from public, anon, authenticated', t);
@@ -867,6 +891,8 @@ declare
   marked integer := 0;
   creds integer := 0;
   creds_marked integer := 0;
+  -- The format the engine writes at the end of the job.
+  read_at text := to_char(p_now at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 begin
   j := private.sync_job_for_write(p_job_id);
   if j.kind <> 'identity' then
@@ -977,6 +1003,17 @@ begin
     get diagnostics creds_marked = row_count;
   end if;
 
+  -- The list and the date of its complete read belong together: a job that ends before its last
+  -- step must not leave new rows beside an old date.
+  update public.cloud_connections
+     set capabilities = coalesce(capabilities, '{}'::jsonb) || jsonb_build_object(
+           case p_object_type when 'user' then 'directory_users'
+                              when 'group' then 'directory_groups'
+                              when 'application' then 'directory_applications'
+                              else 'directory_service_principals' end,
+           jsonb_build_object('status', 'available', 'checkedAt', read_at, 'lastCompleteAt', read_at))
+   where id = j.connection_id;
+
   delete from private.sync_snapshot_rows r
    where r.job_id = j.id and r.kind = 'directory_object' and r.payload ->> 'object_type' = p_object_type;
   return jsonb_build_object('written', written, 'not_returned', marked,
@@ -1021,7 +1058,9 @@ revoke all on function public.create_graph_connection(uuid, uuid, text, text, te
 grant execute on function public.create_graph_connection(uuid, uuid, text, text, text, integer, text, text, text, timestamptz)
   to authenticated;
 
--- The permission check of a Graph connection made while connecting or replacing the secret.
+-- The permission check of a Graph connection made while connecting or replacing the secret. A
+-- write permission once found counts until a check shows that it is gone (GR-10): a check that
+-- could not be made never replaces it.
 create or replace function public.record_permission_check(
   p_connection_id uuid, p_actor uuid, p_check jsonb)
 returns void
@@ -1035,6 +1074,9 @@ begin
   conn := private.lock_manageable_connection_for(p_connection_id, p_actor);
   if conn.provider <> 'microsoft_graph' or p_check is null or jsonb_typeof(p_check) <> 'object' then
     raise exception 'Invalid permission check' using errcode = '22023';
+  end if;
+  if conn.permission_check ->> 'result' = 'write' and p_check ->> 'result' = 'not_checked' then
+    return;
   end if;
   update public.cloud_connections set permission_check = p_check where id = conn.id;
 end;
@@ -1238,7 +1280,8 @@ begin
 end;
 $$;
 
--- The organization's first threshold in days.
+-- The organization's first threshold in days. A signed-in caller learns it only for an
+-- organization they belong to; jobs and maintenance call it without a user.
 create or replace function private.credential_alert_days(p_org uuid)
 returns integer
 language sql
@@ -1247,7 +1290,10 @@ security definer
 set search_path = ''
 as $$
   select coalesce((select private.org_setting_int(o.settings, '{credential_alert_days}', 8, 180)
-                     from public.organizations o where o.id = p_org), 30);
+                     from public.organizations o
+                    where o.id = p_org
+                      and ((select auth.uid()) is null
+                           or o.id in (select private.orgs_with_permission('org.view')))), 30);
 $$;
 revoke all on function private.credential_alert_days(uuid) from public, anon, authenticated;
 grant execute on function private.credential_alert_days(uuid) to authenticated;
@@ -1280,7 +1326,8 @@ $$;
 
 -- One entry per application (app registration and enterprise application with the same
 -- application id together) with a credential that expires within the organization's threshold or
--- expired within the same period. Dates as Microsoft returned them in the last complete read.
+-- expired within the same period. Dates as Microsoft returned them. `confirmed` is false when the
+-- last complete read returned the application but left out its list of that kind.
 create or replace function public.directory_credential_alerts(p_org uuid, p_client uuid default null)
 returns jsonb
 language sql
@@ -1290,7 +1337,8 @@ as $$
   with due as (
     select k.connection_id, k.client_id, coalesce(o.app_id, o.object_id) app_key, o.app_id,
            o.object_type, o.object_id, o.display_name, k.kind, k.key_id, k.credential_key,
-           k.display_name credential_name, k.end_at, k.last_seen_at
+           k.display_name credential_name, k.end_at, k.last_seen_at,
+           k.last_seen_at >= o.last_seen_at confirmed
       from public.directory_credentials k
       join public.directory_objects o on o.connection_id = k.connection_id
        and o.object_type = k.object_type and o.object_id = k.object_id
@@ -1308,7 +1356,8 @@ as $$
                                          object_id))[1] object_id,
            min(end_at) first_end_at, min(last_seen_at) last_seen_at,
            jsonb_agg(jsonb_build_object('object_type', object_type, 'kind', kind, 'key_id', key_id,
-                                        'display_name', credential_name, 'end_at', end_at)
+                                        'display_name', credential_name, 'end_at', end_at,
+                                        'confirmed', confirmed)
                      order by end_at, credential_key) credentials
       from due group by connection_id, client_id, app_key
   )
@@ -1451,6 +1500,15 @@ alter table public.notification_preferences add constraint notification_preferen
                       'sync_failed', 'credential_expiring', 'infrastructure_change',
                       'recommendation', 'monitor_alert', 'app_credential_expiry'));
 
+-- These notices name an application of the directory, so they follow the directory itself: whoever
+-- loses the role or the client no longer reads the ones they already received. Every other
+-- category keeps its rule.
+alter policy notifications_select on public.notifications
+  using (user_id = (select auth.uid())
+         and organization_id in (select private.orgs_with_permission('notifications.view'))
+         and (category <> 'app_credential_expiry'
+              or client_id in (select private.accessible_client_ids('identity.view'))));
+
 -- What was announced, so that every stage of a credential is announced once, whatever happens to
 -- the notifications themselves. Holds identifiers only.
 create table private.credential_notices (
@@ -1496,8 +1554,8 @@ as $$
 declare
   conn public.cloud_connections;
   days integer;
-  fresh text[] := '{}';
-  known text[] := '{}';
+  fresh text[] := '{}'::text[];
+  known text[] := '{}'::text[];
   t text;
   cap text;
   summary_apps integer := 0;
@@ -1528,7 +1586,8 @@ begin
     from (
       select coalesce(o.app_id, o.object_id) app_key, o.display_name app_name, k.object_type,
              k.object_type || ':' || k.object_id || ':' || k.kind || ':' || k.credential_key subject,
-             k.end_at, private.credential_stage(k.end_at) stage, k.last_seen_at seen
+             k.end_at, private.credential_stage(k.end_at) stage, k.last_seen_at seen,
+             k.last_seen_at >= o.last_seen_at confirmed
         from public.directory_credentials k
         join public.directory_objects o on o.connection_id = k.connection_id
          and o.object_type = k.object_type and o.object_id = k.object_id
@@ -1563,9 +1622,10 @@ begin
   end if;
 
   for r in
-    select d.app_key, max(d.app_name) app_name, d.stage, min(d.end_at) end_at, count(*) n, min(d.seen) seen
+    select d.app_key, max(d.app_name) app_name, d.stage, min(d.end_at) end_at, count(*) n, min(d.seen) seen,
+           bool_and(d.confirmed) confirmed
       from jsonb_to_recordset(due) d(app_key text, app_name text, object_type text, stage text,
-                                     end_at timestamptz, seen timestamptz)
+                                     end_at timestamptz, seen timestamptz, confirmed boolean)
      where d.object_type = any (known)
      group by d.app_key, d.stage
      order by min(d.end_at), d.app_key
@@ -1577,8 +1637,11 @@ begin
                            when 'week' then case when r.n = 1 then 'expires within 7 days' else 'expire within 7 days' end
                            else case when r.n = 1 then 'expires' else 'expire' end || ' within ' || days || ' days' end, 200),
       left('Microsoft returned ' || to_char(r.end_at at time zone 'UTC', 'DD Mon YYYY HH24:MI')
-           || ' UTC as the ' || case when r.n = 1 then '' else 'earliest ' end || 'end date (last complete read '
-           || to_char(r.seen at time zone 'UTC', 'DD Mon YYYY HH24:MI') || ' UTC).', 1000),
+           || ' UTC as the ' || case when r.n = 1 then '' else 'earliest ' end || 'end date ('
+           || case when r.confirmed then 'last complete read ' else 'last returned ' end
+           || to_char(r.seen at time zone 'UTC', 'DD Mon YYYY HH24:MI') || ' UTC).'
+           || case when r.confirmed then ''
+                   else ' The latest read left out this list, so whether the date still applies is not known.' end, 1000),
       '/identity?tab=applications',
       'app-credential:' || conn.id || ':' || r.app_key || ':' || r.stage || ':'
         || extract(epoch from r.end_at)::bigint, 'identity.view');

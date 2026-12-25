@@ -29,6 +29,7 @@ import {
   DIRECTORY_LABEL,
   DIRECTORY_SHORT,
   joinNames,
+  unconfirmedText,
   type CredentialAlert,
   type DirectoryCounts,
   type DirectoryObjectType,
@@ -251,6 +252,7 @@ function ListOf({
       key={`${connection.id}|${type}|${search ?? ""}`}
       type={type}
       read={read}
+      disconnected={disconnectedText(connection)}
       search={search}
     />
   );
@@ -342,6 +344,9 @@ function TenantCard({
             Tenant <span className="font-mono text-xs break-all">{c.externalTenantId}</span>
           </CardDescription>
           {disconnected && <p className="mt-1 text-xs text-warning">{disconnected}</p>}
+          {c.status === "error" && c.statusMessage && (
+            <p className="mt-1 text-xs wrap-anywhere text-warning">{c.statusMessage}</p>
+          )}
         </div>
       </CardHeader>
       <CardContent className="grid gap-5">
@@ -481,6 +486,11 @@ function CredentialSection({
                     {a.credentials.length > 1 &&
                       ` · ${a.credentials.length} credentials in this period`}
                   </span>
+                  {unconfirmedText(a) && (
+                    <span className="basis-full text-xs text-muted-foreground">
+                      {unconfirmedText(a)}
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>

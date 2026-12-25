@@ -4,8 +4,8 @@ import type { DirectoryObjectType, DirectoryProperties } from "@/lib/domain/dire
 /**
  * Microsoft Graph rows → the rows CloudLedger stores. Built field by field from an allowlist, so
  * a secret's hint, its text, a certificate's key and its thumbprint never leave this module: they
- * are not copied anywhere. A row without an object id is not usable and makes the whole read
- * malformed; nothing is skipped silently.
+ * are not copied anywhere. A row without an object id, or with an unusable credential entry,
+ * makes the whole read malformed: a skipped entry would look like a credential that is gone.
  */
 
 export interface DirectoryCredentialRow {
@@ -60,7 +60,7 @@ const EXPECTED: Record<DirectoryObjectType, readonly string[]> = {
   ],
 };
 
-/** Null when the row has no usable object id. */
+/** Null when the row has no usable object id, or a credential entry that is not an object. */
 export function parseDirectoryRow(type: DirectoryObjectType, value: unknown): DirectoryRow | null {
   if (!value || typeof value !== "object") return null;
   const r = value as Raw;
@@ -106,7 +106,9 @@ export function parseDirectoryRow(type: DirectoryObjectType, value: unknown): Di
       };
     case "application":
     case "service_principal": {
-      const { credentials, secretsReturned, certificatesReturned } = parseCredentials(r);
+      const parsed = parseCredentials(r);
+      if (!parsed) return null;
+      const { credentials, secretsReturned, certificatesReturned } = parsed;
       return {
         ...row,
         app_id: text(r.appId)?.toLowerCase() ?? null,
@@ -138,22 +140,25 @@ export function parseDirectoryRow(type: DirectoryObjectType, value: unknown): Di
  * A SAML signing certificate appears as three entries: a "Sign" key, a "Verify" key with the same
  * certificate identifier and dates, and a password with the "Sign" key's id. They are one
  * certificate, so they become one row, and the password is not counted as a client secret.
+ *
+ * Null when an entry is not an object.
  */
 export function parseCredentials(r: Raw): {
   credentials: DirectoryCredentialRow[];
   secretsReturned: boolean;
   certificatesReturned: boolean;
-} {
-  const keys = Array.isArray(r.keyCredentials) ? (r.keyCredentials as (Raw | null)[]) : null;
-  const secrets = Array.isArray(r.passwordCredentials)
-    ? (r.passwordCredentials as (Raw | null)[])
+} | null {
+  const isEntry = (v: unknown): v is Raw => !!v && typeof v === "object" && !Array.isArray(v);
+  const keys: unknown[] | null = Array.isArray(r.keyCredentials) ? r.keyCredentials : null;
+  const secrets: unknown[] | null = Array.isArray(r.passwordCredentials)
+    ? r.passwordCredentials
     : null;
+  if (!(keys ?? []).every(isEntry) || !(secrets ?? []).every(isEntry)) return null;
   const credentials: DirectoryCredentialRow[] = [];
   const signing = new Set<string>();
 
   const groups = new Map<string, Raw[]>();
-  (keys ?? []).forEach((k, i) => {
-    if (!k || typeof k !== "object") return;
+  ((keys ?? []) as Raw[]).forEach((k, i) => {
     if (k.usage === "Sign" && typeof k.keyId === "string") signing.add(k.keyId.toLowerCase());
     const identifier = typeof k.customKeyIdentifier === "string" ? k.customKeyIdentifier : null;
     // Joined only as a Sign/Verify pair of the same certificate with the same dates.
@@ -184,8 +189,7 @@ export function parseCredentials(r: Raw): {
     });
   }
 
-  for (const p of secrets ?? []) {
-    if (!p || typeof p !== "object") continue;
+  for (const p of (secrets ?? []) as Raw[]) {
     const id = keyId(p);
     if (id && signing.has(id)) continue;
     credentials.push({

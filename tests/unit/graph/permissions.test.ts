@@ -104,10 +104,10 @@ describe("checking an application", () => {
         `Unknown permission ${unknown.appRoleId}`,
       ],
       [{ ...unknown, resourceDisplayName: "Contoso API" }, "A permission of Contoso API"],
-      [{ ...unknown, resourceDisplayName: null }, "A permission of another Microsoft API"],
+      [{ ...unknown, resourceDisplayName: null }, "A permission of another API"],
       [
         { appRoleId: idOf("Mail.Read"), resourceDisplayName: "Office 365 Exchange Online" },
-        "Mail.Read (Office 365 Exchange Online)",
+        "A permission of Office 365 Exchange Online (same id as Microsoft Graph's Mail.Read)",
       ],
     ] as const) {
       const c = checkAssignments([...base, extra], AT);
@@ -116,12 +116,19 @@ describe("checking an application", () => {
     }
   });
 
-  it("a known write id stays a write under another API's name", () => {
-    const c = checkAssignments(
-      [{ appRoleId: idOf("Mail.ReadWrite"), resourceDisplayName: "Office 365 Exchange Online" }],
-      AT,
-    );
-    expect(c.result).toBe("write");
+  it("a write id of Microsoft Graph on another API is unclear and named, not established", () => {
+    const other = { appRoleId: idOf("Mail.ReadWrite"), resourceDisplayName: "Contoso API" };
+    const c = checkAssignments([...graph(...REQUIRED_PERMISSIONS), other], AT);
+    expect(c.result).toBe("unclear");
+    expect(c.write).toEqual([]);
+    expect(c.unclear).toEqual([
+      "A permission of Contoso API (same id as Microsoft Graph's Mail.ReadWrite)",
+    ]);
+    // On Microsoft Graph itself the same id refuses the connection, whatever else is unclear.
+    expect(checkAssignments([other, ...graph("Mail.ReadWrite")], AT)).toMatchObject({
+      result: "write",
+      write: ["Mail.ReadWrite"],
+    });
   });
 
   it("a required permission of another API does not count as held", () => {

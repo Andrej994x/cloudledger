@@ -19,11 +19,14 @@ const rpc = vi.fn<(name: string, args?: Record<string, unknown>) => Promise<Resu
 let answers: Record<string, Result>;
 let connections: Record<string, unknown>[];
 let single: Record<string, unknown> | null;
+let connectionsFail = false;
 const from = (table: string) => {
   const result = () =>
     table === "clients"
       ? ok({ id: CLIENT, organization_id: "org" })
-      : ok(single && table === "cloud_connections" ? single : connections);
+      : connectionsFail
+        ? refused("57014")
+        : ok(single && table === "cloud_connections" ? single : connections);
   const proxy: unknown = new Proxy(
     {},
     {
@@ -64,7 +67,12 @@ const GOOD = {
 };
 const checkGraphAccess = vi.fn<(i: unknown) => Promise<unknown>>();
 const recordGraphCheck = vi.fn(async () => {});
-vi.mock("@/server/graph-access", () => ({ checkGraphAccess, recordGraphCheck }));
+const recordPermissionCheck = vi.fn<(...a: unknown[]) => Promise<void>>(async () => {});
+vi.mock("@/server/graph-access", () => ({
+  checkGraphAccess,
+  recordGraphCheck,
+  recordPermissionCheck,
+}));
 
 const { connectMicrosoftGraph, replaceGraphSecret } =
   await import("@/server/graph-connection-actions");
@@ -85,6 +93,7 @@ beforeEach(() => {
   live.mockResolvedValue({});
   connections = [];
   single = null;
+  connectionsFail = false;
   answers = {
     check_rate_limit: ok(true),
     can_create_connection: ok(true),
@@ -103,6 +112,15 @@ describe("connecting", () => {
     expect(JSON.stringify(rpc.mock.calls)).not.toContain("TEST_ONLY_secret");
     expect(JSON.stringify(res)).not.toContain("TEST_ONLY_secret");
     expect(recordGraphCheck).toHaveBeenCalledOnce();
+  });
+
+  it("without knowing who else uses the tenant nothing is asked or stored (GR-04)", async () => {
+    connectionsFail = true;
+    const res = await connectMicrosoftGraph(input);
+    expect(res).toMatchObject({ ok: false });
+    expect((res as { error: string }).error).toContain("could not check which clients");
+    expect(checkGraphAccess).not.toHaveBeenCalled();
+    expect(called("create_graph_connection")).toEqual([]);
   });
 
   it("without the whole-tenant confirmation nothing is asked", async () => {
@@ -206,6 +224,43 @@ describe("replacing the secret", () => {
       ok: false,
       error: "Rejected. The previous secret is unchanged.",
     });
+    expect(called("replace_connection_credential")).toEqual([]);
+  });
+
+  const WRITE = { ...GOOD.permissions, result: "write", write: ["User.ReadWrite.All"] };
+  const stored = { ...WRITE, checkedAt: "2026-12-24T10:00:00Z" };
+
+  it("a check that could not be made does not lift an earlier write finding (GR-10)", async () => {
+    single = { ...graphConn, permission_check: stored };
+    checkGraphAccess.mockResolvedValue({
+      ...GOOD,
+      permissions: { ...GOOD.permissions, result: "not_checked" },
+    });
+    const res = await replace();
+    expect(res.ok).toBe(false);
+    expect((res as { error: string }).error).toContain("User.ReadWrite.All");
+    expect((res as { error: string }).error).toContain("The previous secret is unchanged");
+    expect(called("replace_connection_credential")).toEqual([]);
+    expect(called("request_sync")).toEqual([]);
+    expect(recordGraphCheck).not.toHaveBeenCalled();
+  });
+
+  it("a check that shows it is gone accepts the new secret", async () => {
+    single = { ...graphConn, permission_check: stored };
+    expect((await replace()).ok).toBe(true);
+    expect(called("replace_connection_credential")).toHaveLength(1);
+  });
+
+  it("a write permission found while replacing is remembered on the connection", async () => {
+    single = graphConn;
+    checkGraphAccess.mockResolvedValue({
+      ok: false,
+      reason: "permission",
+      message: "Write.",
+      permissions: WRITE,
+    });
+    expect((await replace()).ok).toBe(false);
+    expect(recordPermissionCheck).toHaveBeenCalledWith(CONN, expect.any(String), WRITE);
     expect(called("replace_connection_credential")).toEqual([]);
   });
 

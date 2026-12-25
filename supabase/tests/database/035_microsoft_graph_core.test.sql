@@ -5,7 +5,7 @@
 -- Every id, tenant and address is invented.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(121);
+select plan(156);
 
 -- Fixture: organizations O1 (clients A and B) and O2 (client C). Tenant T1 is connected to A and
 -- B of O1 and to C of O2; tenant T2 to A only.
@@ -127,7 +127,7 @@ select pg_temp.job('b2', 'e2', 'identity');
 select pg_temp.job('b3', 'e3', 'identity');
 select pg_temp.job('b4', 'e4', 'identity');
 select pg_temp.job('b5', 'd1', 'full');
-create temp table t_base as select now() - interval '3 hours' t0;
+create temp table t_base as select date_trunc('milliseconds', now()) - interval '3 hours' t0;
 
 select pg_temp.lease('b1');
 select throws_ok($$ select pg_temp.commit_read('b1', 'user', '[]', (select t0 from t_base)) $$, '22023', null,
@@ -150,6 +150,12 @@ select is((select count(*)::int from public.directory_objects where connection_i
   'an object that is no longer returned is kept and marked, never called deleted');
 select is((select display_name from public.directory_objects where object_id = 'aaaa0002'
             and connection_id = '00000000-0000-4000-8000-0000000035e1'), 'Jon Renamed', 'a returned object is updated');
+select is((select capabilities -> 'directory_users' ->> 'status' || '|' ||
+                  ((capabilities -> 'directory_users' ->> 'lastCompleteAt')::timestamptz = (select t0 + interval '1 hour' from t_base))::text
+             from public.cloud_connections where id = '00000000-0000-4000-8000-0000000035e1'), 'available|true',
+  'the date of the complete read is stored together with its rows, not at the end of the job');
+select is((select capabilities ? 'directory_groups' from public.cloud_connections where id = '00000000-0000-4000-8000-0000000035e1'), false,
+  'a list whose commit was refused gets no date');
 select throws_ok($$ select pg_temp.commit_read('b1', 'group', jsonb_build_array(
     pg_temp.obj('group', 'gggg0001', 'G', '{"properties":{"passwordCredentials":["x"]}}')), (select t0 from t_base)) $$,
   '23514', null, 'a property outside the allowlist is never stored');
@@ -205,6 +211,10 @@ select throws_ok($$ insert into public.directory_objects (organization_id, clien
     object_id, first_seen_at, last_seen_at) values ('00000000-0000-4000-8000-0000000035a1', '00000000-0000-4000-8000-0000000035c1',
     '00000000-0000-4000-8000-0000000035e1', '35353535-0000-4000-8000-000000000001', 'user', 'y', now(), now()) $$,
   '42501', null, 'a job writes only the directory of its own connection');
+select throws_ok($$ delete from public.directory_objects where connection_id = '00000000-0000-4000-8000-0000000035e1' $$,
+  '42501', null, 'and deletes nothing of another one');
+select throws_ok($$ delete from public.directory_credentials where connection_id = '00000000-0000-4000-8000-0000000035e1' $$,
+  '42501', null, 'nor its credentials');
 select pg_temp.lease('b3');
 select pg_temp.commit_read('b3', 'user', jsonb_build_array(pg_temp.obj('user', 'aaaa0001', 'Other tenant person')), (select t0 from t_base));
 select pg_temp.lease('b4');
@@ -387,6 +397,7 @@ create function pg_temp.notices(p_user int) returns int language sql as $$
   select count(*)::int from public.notifications where category = 'app_credential_expiry'
      and user_id = ('00000000-0000-4000-8000-0000000035f' || p_user)::uuid;
 $$;
+update public.cloud_connections set capabilities = '{}' where id = '00000000-0000-4000-8000-0000000035e1';
 select public.notify_expiring_credentials();
 select is(pg_temp.notices(1), 0, 'nothing is announced without a complete read');
 select pg_temp.mark_read('e1');
@@ -417,8 +428,71 @@ select is((select count(*)::int from public.notifications where category = 'cred
 update public.organizations set settings = settings || '{"credential_alert_days": 60}' where id = '00000000-0000-4000-8000-0000000035a1';
 select is(private.credential_alert_days('00000000-0000-4000-8000-0000000035a1'), 60, 'the first threshold is an organization setting');
 select is(private.credential_alert_days('00000000-0000-4000-8000-0000000035a2'), 30, 'with 30 days when it was never set');
+select pg_temp.as_user(8);
+select is(private.credential_alert_days('00000000-0000-4000-8000-0000000035a1'), 30, 'another organization''s setting is not told');
+select pg_temp.as_user(1);
+select is(private.credential_alert_days('00000000-0000-4000-8000-0000000035a1'), 60, 'a member''s own is');
+select set_config('request.jwt.claims', '{}', true);
 select throws_ok($$ update public.organizations set settings = settings || '{"credential_alert_days": 7}'
   where id = '00000000-0000-4000-8000-0000000035a1' $$, '23514', null, 'it stays above the fixed 7-day stage');
+
+-- 8b. One credential through every stage while time passes. now() is fixed inside a transaction,
+-- so the stored dates move back instead; the credential and its earlier notices stay the same.
+update public.organizations set settings = settings || '{"credential_alert_days": 30}' where id = '00000000-0000-4000-8000-0000000035a1';
+create function pg_temp.days_pass(n int) returns void language plpgsql as $$
+begin
+  update public.directory_credentials set end_at = end_at - make_interval(days => n)
+   where connection_id = '00000000-0000-4000-8000-0000000035e1';
+  update private.credential_notices set end_at = end_at - make_interval(days => n)
+   where connection_id = '00000000-0000-4000-8000-0000000035e1' and subject <> 'connection';
+end;
+$$;
+create function pg_temp.told() returns text language plpgsql as $$
+begin
+  perform public.notify_expiring_credentials();
+  perform public.notify_expiring_credentials();
+  return coalesce((select string_agg(substr(title, 17), ' | ' order by title collate "C") from public.notifications
+                    where category = 'app_credential_expiry' and title like 'No credentials: %'
+                      and user_id = '00000000-0000-4000-8000-0000000035f1'), 'nothing');
+end;
+$$;
+create function pg_temp.add_cred(p_object text, p_kind text, p_key text, p_end timestamptz) returns void language sql as $$
+  insert into public.directory_credentials (organization_id, client_id, connection_id, object_type, object_id,
+      credential_key, key_id, kind, end_at, first_seen_at, last_seen_at)
+  select organization_id, client_id, connection_id, object_type, object_id, p_key, p_key, p_kind, p_end,
+         first_seen_at, last_seen_at
+    from public.directory_objects
+   where connection_id = '00000000-0000-4000-8000-0000000035e1' and object_type = 'application' and object_id = p_object;
+$$;
+select pg_temp.add_cred('app-3', 'secret', 'k9', now() + interval '40 days');
+select is(pg_temp.told(), 'nothing', 'nothing before the first threshold');
+select pg_temp.days_pass(11);
+select is(pg_temp.told(), 'a credential expires within 30 days', 'the first threshold is announced once');
+select pg_temp.days_pass(10);
+select is(pg_temp.told(), 'a credential expires within 30 days', 'nothing between two stages');
+select pg_temp.days_pass(13);
+select is(pg_temp.told(), 'a credential expires within 30 days | a credential expires within 7 days', 'then 7 days, once');
+select pg_temp.days_pass(7);
+select is(pg_temp.told(), 'a credential expires within 30 days | a credential expires within 7 days | a credential has expired',
+  'then the expiry, once');
+select pg_temp.days_pass(20);
+select is(pg_temp.told(), 'a credential expires within 30 days | a credential expires within 7 days | a credential has expired',
+  'and nothing afterwards');
+delete from public.notifications where category = 'app_credential_expiry' and organization_id = '00000000-0000-4000-8000-0000000035a1';
+select pg_temp.add_cred('app-3', 'secret', 'k10', now() + interval '45 days');
+select is(pg_temp.told(), 'nothing', 'a replacement with a later end date is not announced yet');
+update public.organizations set settings = settings || '{"credential_alert_days": 60}' where id = '00000000-0000-4000-8000-0000000035a1';
+select is(pg_temp.told(), 'a credential expires within 60 days', 'a longer threshold announces what it now covers');
+update public.organizations set settings = settings || '{"credential_alert_days": 30}' where id = '00000000-0000-4000-8000-0000000035a1';
+select pg_temp.days_pass(20);
+select is(pg_temp.told(), 'a credential expires within 60 days', 'a shorter one does not repeat it');
+update public.directory_credentials set not_returned_since = now() where credential_key = 'k10';
+select pg_temp.days_pass(20);
+select is(pg_temp.told(), 'a credential expires within 60 days', 'a credential Microsoft no longer returns is not announced');
+delete from public.directory_credentials where credential_key in ('k9', 'k10');
+update public.organizations set settings = settings || '{"credential_alert_days": 60}' where id = '00000000-0000-4000-8000-0000000035a1';
+update public.directory_credentials set end_at = now() - interval '3 days' where credential_key = 'k2';
+update public.directory_credentials set end_at = now() + interval '3 days' where credential_key = 'k3';
 
 -- 9. Credentials that Microsoft no longer returned, and lists it left out
 select pg_temp.lease('b1');
@@ -430,7 +504,84 @@ select pg_temp.commit_read('b1', 'application', jsonb_build_array(
   (select t0 + interval '2 hours' from t_base));
 select is((select count(*)::int from public.directory_credentials where credential_key = 'k2' and not_returned_since is null), 1,
   'a list Microsoft left out changes nothing');
+-- The kept credential is still shown, but never as confirmed by the latest read.
+select pg_temp.as_user(1);
+create function pg_temp.confirmed(p_key text) returns text language sql as $$
+  select string_agg(c ->> 'confirmed', ',') from jsonb_array_elements(
+      public.directory_credential_alerts('00000000-0000-4000-8000-0000000035a1')) a,
+    jsonb_array_elements(a -> 'credentials') c where c ->> 'key_id' = p_key;
+$$;
+select is(pg_temp.confirmed('k2'), 'false', 'its alert says that the latest read did not confirm it');
+select is(pg_temp.confirmed('k3'), 'true', 'a returned one is confirmed');
+update public.directory_credentials set end_at = now() + interval '2 days' where credential_key = 'k2';
+delete from public.notifications where category = 'app_credential_expiry' and organization_id = '00000000-0000-4000-8000-0000000035a1';
+select public.notify_expiring_credentials();
+select ok((select bool_and(body like '%last returned%The latest read left out this list%') from public.notifications
+            where category = 'app_credential_expiry' and title like 'Legacy portal:%'), 'and so does its notice');
+
+-- 9b. A write permission once found is not replaced by a check that could not be made (GR-10)
+create function pg_temp.checked(p_result text) returns text language plpgsql as $$
+begin
+  perform public.record_permission_check('00000000-0000-4000-8000-0000000035e1', '00000000-0000-4000-8000-0000000035f1',
+    jsonb_build_object('result', p_result, 'checkedAt', now()));
+  return (select permission_check ->> 'result' from public.cloud_connections where id = '00000000-0000-4000-8000-0000000035e1');
+end;
+$$;
+select is(pg_temp.checked('write'), 'write', 'a write permission is recorded');
+select is(pg_temp.checked('not_checked'), 'write', 'a check that could not be made keeps it');
+select is(pg_temp.checked('read_only'), 'read_only', 'a check that shows it is gone clears it');
 select pg_temp.lease(null);
+
+-- The name of another API can be the name of a customer's application.
+update public.cloud_connections set permission_check = '{"result":"unclear","checkedAt":"2026-12-25T11:00:00Z","unclear":["A permission of Private payroll"]}'
+ where id = '00000000-0000-4000-8000-0000000035e1';
+select is((select count(*)::int from public.audit_logs where metadata::text ilike '%payroll%'), 0,
+  'the result of the check is not copied into the audit log');
+
+-- 9c. Notices name an application, so they follow the member's current role and clients
+delete from public.notifications where organization_id = '00000000-0000-4000-8000-0000000035a1';
+insert into public.notifications (organization_id, client_id, user_id, category, severity, title, dedupe_key)
+select '00000000-0000-4000-8000-0000000035a1', '00000000-0000-4000-8000-0000000035c1', u, c, 'info', 'Billing sync', c
+  from unnest(array['app_credential_expiry', 'sync_failed']) c,
+       unnest(array['00000000-0000-4000-8000-0000000035f4', '00000000-0000-4000-8000-0000000035f7']::uuid[]) u;
+create function pg_temp.reads(n int) returns text language plpgsql as $$
+declare
+  r text;
+begin
+  perform pg_temp.as_user(n);
+  set local role authenticated;
+  r := (select string_agg(category, ',' order by category) from public.notifications);
+  reset role;
+  perform set_config('request.jwt.claims', '{}', true);
+  return coalesce(r, 'nothing');
+end;
+$$;
+select is(pg_temp.reads(4), 'app_credential_expiry,sync_failed', 'an analyst reads both notices');
+update public.organization_members set role = 'viewer' where user_id = '00000000-0000-4000-8000-0000000035f4';
+select is(pg_temp.reads(4), 'sync_failed', 'as a viewer no longer the one that names an application');
+update public.organization_members set role = 'security_analyst' where user_id = '00000000-0000-4000-8000-0000000035f4';
+select is(pg_temp.reads(7), 'app_credential_expiry,sync_failed', 'a restricted analyst reads those of their client');
+update public.client_members set client_id = '00000000-0000-4000-8000-0000000035c2'
+ where user_id = '00000000-0000-4000-8000-0000000035f7';
+select is(pg_temp.reads(7), 'sync_failed', 'and not after the client is taken away');
+set local role authenticated;
+select is(pg_temp.sees(7), '1/0', 'the directory follows at the same moment');
+reset role;
+update public.client_members set client_id = '00000000-0000-4000-8000-0000000035c1'
+ where user_id = '00000000-0000-4000-8000-0000000035f7';
+delete from public.organization_members where user_id = '00000000-0000-4000-8000-0000000035f7';
+set local role authenticated;
+select is(pg_temp.sees(7), '0/0', 'a removed member sees nothing');
+reset role;
+-- A member of two organizations, with Identity in one of them only.
+insert into public.organization_members (organization_id, user_id, role, client_access)
+values ('00000000-0000-4000-8000-0000000035a1', '00000000-0000-4000-8000-0000000035f8', 'viewer', 'all');
+set local role authenticated;
+select is(pg_temp.sees(8), '1/0', 'the role of one organization opens nothing in the other');
+reset role;
+select set_config('request.jwt.claims', '{}', true);
+delete from public.organization_members where user_id = '00000000-0000-4000-8000-0000000035f8'
+   and organization_id = '00000000-0000-4000-8000-0000000035a1';
 
 -- 10. Retention (GR-05)
 update public.directory_objects set not_returned_since = now() - interval '29 days'
@@ -477,6 +628,26 @@ select is((select count(*)::int from public.directory_objects where connection_i
   'the directory goes with its connection');
 select is((select count(*)::int from public.cloud_connections where id = '00000000-0000-4000-8000-0000000035d1'), 1,
   'the Azure connection of the client stays');
+
+-- 12. The schedule, and disconnecting through the function
+delete from public.sync_jobs where connection_id = '00000000-0000-4000-8000-0000000035e5';
+update public.cloud_connections set status = 'degraded', last_sync_at = now() - interval '3 days'
+ where id = '00000000-0000-4000-8000-0000000035e5';
+select public.enqueue_scheduled_syncs();
+select is((select string_agg(kind || '|' || trigger || '|' || status, ',') from public.sync_jobs
+            where connection_id = '00000000-0000-4000-8000-0000000035e5'), 'identity|scheduled|queued',
+  'the schedule reads a Graph connection again, also after failed reads');
+select is((select count(*)::int from private.cloud_credentials where connection_id = '00000000-0000-4000-8000-0000000035e5'), 1,
+  'its credential is stored');
+select pg_temp.as_user(1);
+set local role authenticated;
+select lives_ok($$ select public.revoke_connection_access('00000000-0000-4000-8000-0000000035e5') $$, 'an owner disconnects it');
+reset role;
+select set_config('request.jwt.claims', '{}', true);
+select is((select count(*)::int from private.cloud_credentials where connection_id = '00000000-0000-4000-8000-0000000035e5'), 0,
+  'the stored credential is deleted');
+select is((select c.status || '|' || j.status from public.cloud_connections c join public.sync_jobs j on j.connection_id = c.id
+            where c.id = '00000000-0000-4000-8000-0000000035e5'), 'disabled|cancelled', 'and its waiting job is cancelled');
 
 select * from finish();
 rollback;

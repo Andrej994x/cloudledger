@@ -20,6 +20,12 @@ function reader(pages: Record<string, unknown[]>) {
   );
 }
 
+const credentialsOf = (r: Parameters<typeof parseCredentials>[0]) => {
+  const parsed = parseCredentials(r);
+  if (!parsed) throw new Error("unreadable credential entry");
+  return parsed;
+};
+
 describe("rows", () => {
   it("keeps Microsoft's values and the difference between null and left out", () => {
     const row = parseDirectoryRow("user", {
@@ -53,6 +59,18 @@ describe("rows", () => {
     await expect(
       reader({ groups: [{ id: "1" }, { displayName: "x" }] }).read("group"),
     ).rejects.toThrow(/a row had no object ID/);
+  });
+
+  it.each([
+    ["passwordCredentials", [null]],
+    ["passwordCredentials", [{ keyId: "k1", endDateTime: "2027-01-01T00:00:00Z" }, "text"]],
+    ["keyCredentials", [[]]],
+  ])("an unreadable entry in %s makes the read incomplete, not shorter", async (list, entries) => {
+    const other = list === "keyCredentials" ? "passwordCredentials" : "keyCredentials";
+    const row = { id: "1", appId: "a", [other]: [], [list]: entries };
+    await expect(reader({ applications: [row] }).read("application")).rejects.toThrow(
+      /an unreadable credential/,
+    );
   });
 
   it("an empty user list is not a complete read; other lists may be empty", async () => {
@@ -109,7 +127,7 @@ describe("credentials", () => {
 
   it("a SAML signing certificate is one certificate and no client secret", () => {
     const cert = { customKeyIdentifier: "HASH", startDateTime: START, endDateTime: END };
-    const { credentials } = parseCredentials({
+    const { credentials } = credentialsOf({
       keyCredentials: [
         { ...cert, keyId: "SIGN", type: "X509CertAndPassword", usage: "Sign" },
         { ...cert, keyId: "VERIFY", type: "AsymmetricX509Cert", usage: "Verify" },
@@ -135,7 +153,7 @@ describe("credentials", () => {
 
   it("two certificates are not joined when their dates or purpose do not form one pair", () => {
     const pair = (a: object, b: object) =>
-      parseCredentials({ keyCredentials: [a, b], passwordCredentials: [] }).credentials;
+      credentialsOf({ keyCredentials: [a, b], passwordCredentials: [] }).credentials;
     const c = { customKeyIdentifier: "HASH", startDateTime: START, endDateTime: END };
     expect(
       pair(
@@ -155,19 +173,19 @@ describe("credentials", () => {
   });
 
   it("a list left out is not returned, an empty one is empty", () => {
-    expect(parseCredentials({ passwordCredentials: [] })).toMatchObject({
+    expect(credentialsOf({ passwordCredentials: [] })).toMatchObject({
       credentials: [],
       secretsReturned: true,
       certificatesReturned: false,
     });
-    expect(parseCredentials({ passwordCredentials: null, keyCredentials: [] })).toMatchObject({
+    expect(credentialsOf({ passwordCredentials: null, keyCredentials: [] })).toMatchObject({
       secretsReturned: false,
       certificatesReturned: true,
     });
   });
 
   it("a missing or unusable end date stays unknown", () => {
-    const { credentials } = parseCredentials({
+    const { credentials } = credentialsOf({
       passwordCredentials: [{ keyId: "a" }, { keyId: "b", endDateTime: "soon" }],
     });
     expect(credentials.map((c) => c.end_at)).toEqual([null, null]);
@@ -175,7 +193,7 @@ describe("credentials", () => {
 
   it("an entry without an id gets a stable key", () => {
     const read = () =>
-      parseCredentials({ passwordCredentials: [{ endDateTime: END }] }).credentials[0]!;
+      credentialsOf({ passwordCredentials: [{ endDateTime: END }] }).credentials[0]!;
     expect(read().key_id).toBeNull();
     expect(read().credential_key).toMatch(/^derived:[0-9a-f]{64}$/);
     expect(read().credential_key).toBe(read().credential_key);

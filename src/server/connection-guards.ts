@@ -38,7 +38,7 @@ export async function manageable(supabase: UserDb, connectionId: string) {
   const { data: conn } = await supabase
     .from("cloud_connections")
     .select(
-      "id, organization_id, client_id, provider, auth_method, external_tenant_id, application_id",
+      "id, organization_id, client_id, provider, auth_method, external_tenant_id, application_id, permission_check",
     )
     .eq("id", connectionId)
     .maybeSingle();

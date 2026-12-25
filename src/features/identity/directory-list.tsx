@@ -32,7 +32,7 @@ import {
   DIRECTORY_LABEL,
   DIRECTORY_SHORT,
   FILTERS_OF_TYPE,
-  groupKinds,
+  groupKindText,
   specialType,
   type DirectoryFilter,
   type DirectoryObject,
@@ -83,10 +83,13 @@ function filterLabel(filter: DirectoryFilter, alertDays: number): string {
 export function DirectoryList({
   type,
   read,
+  disconnected,
   search: initialSearch,
 }: {
   type: DirectoryObjectType;
   read: DirectoryRead;
+  /** Said in the file as well: the data of a disconnected connection is no longer updated. */
+  disconnected: string | null;
   search?: string;
 }) {
   const repo = useRepository();
@@ -169,13 +172,20 @@ export function DirectoryList({
             <ExportCsvButton<DirectoryObject>
               name={DIRECTORY_SHORT[type].replaceAll(" ", "-")}
               disabled={!total}
-              columns={csvColumns(type)}
+              columns={csvColumns(type, disconnected ?? directoryReadText(read), read)}
               load={async () => {
                 const rows: DirectoryObject[] = [];
                 for (let p = 1; ; p++) {
                   const next = await repo.searchDirectory({ ...query, page: p, pageSize: 500 });
                   rows.push(...(next?.rows ?? []));
-                  if (!next?.rows.length || rows.length >= next.total) return rows;
+                  if (next && rows.length >= next.total) return rows;
+                  if (!next?.rows.length)
+                    return {
+                      rows,
+                      partial: next
+                        ? `${rows.length} of ${next.total} rows. The list changed during the export; export it again.`
+                        : `${rows.length} rows. The connection is no longer available to you.`,
+                    };
                 }
               }}
             />
@@ -288,12 +298,7 @@ function columnsOf(
     case "group":
       return [
         name,
-        column(
-          "kind",
-          "Type",
-          (o) => small(groupKinds(o.properties).join(", ") || "Not returned"),
-          "min-w-32",
-        ),
+        column("kind", "Type", (o) => small(groupKindText(o.properties)), "min-w-32"),
         column(
           "mail",
           "Email",
@@ -320,7 +325,12 @@ function columnsOf(
   }
 }
 
-function csvColumns(type: DirectoryObjectType): CsvColumn<DirectoryObject>[] {
+/** `state` is why the list is old or no longer updated; null when it is complete and current. */
+function csvColumns(
+  type: DirectoryObjectType,
+  state: string | null,
+  read: DirectoryRead,
+): CsvColumn<DirectoryObject>[] {
   const app = type === "application" || type === "service_principal";
   return [
     { header: "Name", value: (o) => o.displayName ?? "" },
@@ -330,7 +340,7 @@ function csvColumns(type: DirectoryObjectType): CsvColumn<DirectoryObject>[] {
     { header: "Object ID", value: (o) => o.objectId },
     ...(type === "group"
       ? [
-          { header: "Type", value: (o: DirectoryObject) => groupKinds(o.properties).join(", ") },
+          { header: "Type", value: (o: DirectoryObject) => groupKindText(o.properties) },
           { header: "Email", value: (o: DirectoryObject) => o.mail ?? "" },
         ]
       : []),
@@ -362,6 +372,8 @@ function csvColumns(type: DirectoryObjectType): CsvColumn<DirectoryObject>[] {
     { header: "Tenant ID", value: (o) => o.tenantId },
     { header: "Last returned by Microsoft", value: (o) => o.lastSeenAt },
     { header: "Not returned since", value: (o) => o.notReturnedSince ?? "" },
+    { header: "Last complete read of the list", value: () => read.lastCompleteAt ?? "" },
+    { header: "State of the list", value: () => state ?? "Complete" },
   ];
 }
 
@@ -399,7 +411,7 @@ function DirectoryDetails({ object: o }: { object: DirectoryObject }) {
     );
   if (o.type === "group")
     facts.push(
-      ["Type", groupKinds(p).join(", ") || "Not returned"],
+      ["Type", groupKindText(p)],
       ["Email", value("mail", o.mail)],
       ["Description", value("description", p.description)],
     );

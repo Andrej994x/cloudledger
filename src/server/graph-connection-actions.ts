@@ -2,7 +2,12 @@
 
 import { randomUUID } from "node:crypto";
 import { sealCredential } from "@/lib/encryption/vault";
-import type { DirectoryCapabilities, PermissionCheck } from "@/lib/domain/directory";
+import {
+  parsePermissionCheck,
+  writePermissionMessage,
+  type DirectoryCapabilities,
+  type PermissionCheck,
+} from "@/lib/domain/directory";
 import {
   graphConnectionSchema,
   replaceSecretSchema,
@@ -20,7 +25,12 @@ import {
   SAME_APPLICATION_ERROR,
   type UserDb,
 } from "@/server/connection-guards";
-import { checkGraphAccess, recordGraphCheck, type GraphAccessCheck } from "@/server/graph-access";
+import {
+  checkGraphAccess,
+  recordGraphCheck,
+  recordPermissionCheck,
+  type GraphAccessCheck,
+} from "@/server/graph-access";
 import { getLiveSession } from "@/server/live-session";
 import { hasRecentMfa, isStepUpError, STEP_UP_RESULT } from "@/server/mfa";
 
@@ -63,17 +73,19 @@ const SESSION_ENDED = {
 /**
  * What the person should know before this tenant is read for this client. Only connections the
  * caller can see are considered, so nothing about other clients or organizations is disclosed.
+ * Null when it could not be found out; then nothing may be connected without the warning.
  */
 async function warningsFor(
   supabase: UserDb,
   input: { clientId: string; organizationId: string; tenantId: string },
-): Promise<GraphWarning[]> {
-  const { data } = await supabase
+): Promise<GraphWarning[] | null> {
+  const { data, error } = await supabase
     .from("cloud_connections")
     .select("provider, client_id, external_tenant_id, status, clients(name)")
     .eq("organization_id", input.organizationId)
     .neq("status", "disabled");
-  const rows = data ?? [];
+  if (error || !data) return null;
+  const rows = data;
   const tenant = input.tenantId.toLowerCase();
   const inTenant = (r: (typeof rows)[number]) => r.external_tenant_id?.toLowerCase() === tenant;
   const warnings: GraphWarning[] = [];
@@ -106,7 +118,8 @@ function accessError(access: Extract<GraphAccessCheck, { ok: false }>) {
     permission: undefined,
     other: undefined,
   }[access.reason];
-  return { ok: false as const, error: access.message, ...(field ? { field } : {}) };
+  const error = access.permissions ? `${access.message} Nothing was saved.` : access.message;
+  return { ok: false as const, error, ...(field ? { field } : {}) };
 }
 
 export async function connectMicrosoftGraph(
@@ -137,6 +150,12 @@ export async function connectMicrosoftGraph(
     organizationId: client.organization_id,
     tenantId: v.tenantId,
   });
+  if (!warnings)
+    return {
+      ok: false,
+      error:
+        "CloudLedger could not check which clients already use this tenant. Nothing was sent to Microsoft or saved. Try again.",
+    };
   if (warnings.some((w) => !v.confirmed.includes(w.code)))
     return { ok: false, error: "Confirm the points below to continue.", confirm: warnings };
 
@@ -220,8 +239,18 @@ export async function replaceGraphSecret(input: ReplaceSecretInput): Promise<Gra
     clientId: conn.application_id,
     clientSecret: v.clientSecret,
   });
-  if (!access.ok)
+  if (!access.ok) {
+    // The finding is about the application, not the secret, so it also holds for this connection.
+    if (access.permissions) await recordPermissionCheck(conn.id, user.id, access.permissions);
     return { ok: false, error: `${access.message} The previous secret is unchanged.` };
+  }
+  // GR-10: a write permission once found counts until a check shows that it is gone.
+  const earlier = parsePermissionCheck(conn.permission_check);
+  if (earlier?.result === "write" && access.permissions.result === "not_checked")
+    return {
+      ok: false,
+      error: `${writePermissionMessage(earlier.write)} Whether that changed could not be checked now: the check needs Application.Read.All with admin consent. The previous secret is unchanged.`,
+    };
   let sealed;
   try {
     sealed = sealCredential(conn.id, { type: "client_secret", clientSecret: v.clientSecret });
