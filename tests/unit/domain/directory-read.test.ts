@@ -268,9 +268,21 @@ describe("names of Azure RBAC principals (plan 5.4)", () => {
     expect(look(o as unknown as Parameters<typeof look>[0])).toEqual({ kind: "id", reason });
   });
 
-  it("types Core does not read keep the id without a reason", () => {
-    for (const type of ["ForeignGroup", "Device", "Unknown", null])
-      expect(look({ type })).toEqual({ kind: "id", reason: null });
+  it.each(["ForeignGroup", "Device", "AgentUser"])(
+    "%s: a type Core does not read keeps the id and names the type, whatever the connection",
+    (type) => {
+      const reason = `Name not available: Microsoft lists the type as ${type}. CloudLedger reads names only for users, groups and service principals.`;
+      // An object with the same id under another type is no match, and connecting changes nothing.
+      expect(look({ type, names: [name({ type: "group" })] })).toEqual({ kind: "id", reason });
+      expect(look({ type, graph: [] })).toEqual({ kind: "id", reason });
+    },
+  );
+
+  it("a principal without a type keeps the id and says so", () => {
+    expect(look({ type: null })).toEqual({
+      kind: "id",
+      reason: "Name not available: Microsoft did not report the principal type",
+    });
   });
 
   it("an old name says when it was last seen", () => {

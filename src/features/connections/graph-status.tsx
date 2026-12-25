@@ -38,6 +38,7 @@ import { AccessHealthLine, AccessHealthView } from "./access-health";
 import { ApplicationSection } from "./application-section";
 import { CAPABILITY_STATE, CONNECTION_CHECK_NOTE } from "./capability-status";
 import { ConnectionManagement } from "./connection-management";
+import { CredentialExpiry, credentialExpiryText } from "./credential-expiry";
 import { activeJobOf } from "./job-state";
 
 /** Result of the connect-time check, one row per list. */
@@ -195,13 +196,7 @@ export function GraphConnectionCard({
         <Fact label="Lists">
           {complete} of {reads.length} read completely
         </Fact>
-        <Fact label="Credential expires">
-          {c.credentialExpiresAt
-            ? formatDate(c.credentialExpiresAt)
-            : c.isSynthetic
-              ? "Not applicable"
-              : "Not reported"}
-        </Fact>
+        <Fact label="Credential expires">{credentialExpiryText(c)}</Fact>
       </dl>
       {job && (
         <div className="mt-4">
@@ -275,10 +270,6 @@ export function GraphConnectionDetail({
     ["Tenant ID", <Mono key="t">{c.externalTenantId ?? "—"}</Mono>],
     ["Application (client) ID", <Mono key="a">{c.applicationId ?? "—"}</Mono>],
     [
-      "Credential expires",
-      c.credentialExpiresAt ? formatDate(c.credentialExpiresAt) : "Not reported",
-    ],
-    [
       "Last sync finished",
       state.lastFinished
         ? `${formatDate(state.lastFinished.finishedAt, { time: true })} · ${state.lastFinished.status}`
@@ -306,6 +297,12 @@ export function GraphConnectionDetail({
               <dd>{value}</dd>
             </div>
           ))}
+          <div className="col-span-2 min-w-0">
+            <dt className="text-xs text-muted-foreground">Credential expires</dt>
+            <dd>
+              <CredentialExpiry connection={c} partner={partner} />
+            </dd>
+          </div>
         </dl>
         <AccessHealthView service="Microsoft Graph" health={graphHealth(c)} />
         <section>

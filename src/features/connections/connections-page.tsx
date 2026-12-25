@@ -60,6 +60,7 @@ import {
 } from "./capability-status";
 import { CapabilityFreshnessLine, ConnectionReadNotes } from "./freshness";
 import { useNow } from "@/lib/data/use-now";
+import { CredentialExpiry, credentialExpiryText } from "./credential-expiry";
 import { activeJobOf, fullSyncBlocked, syncStateOf } from "./job-state";
 import { SubscriptionStateBadge, SubscriptionStates } from "@/features/shared/subscription-state";
 
@@ -235,13 +236,7 @@ export function ConnectionsPage() {
                   </div>
                   <div>
                     <dt className="text-muted-foreground">Credential expires</dt>
-                    <dd className="font-medium">
-                      {c.credentialExpiresAt
-                        ? formatDate(c.credentialExpiresAt)
-                        : c.isSynthetic
-                          ? "Not applicable"
-                          : "Not reported"}
-                    </dd>
+                    <dd className="font-medium">{credentialExpiryText(c)}</dd>
                   </div>
                 </dl>
                 {job && (
@@ -516,6 +511,12 @@ function ConnectionDetail({
             hint="Complete or partial; see each capability's last complete result"
           />
           <Detail label="Connected" value={formatDate(c.createdAt)} />
+          <div className="col-span-2 min-w-0">
+            <dt className="text-xs text-muted-foreground">Credential expires</dt>
+            <dd>
+              <CredentialExpiry connection={c} partner={partner} />
+            </dd>
+          </div>
         </dl>
         <AccessHealthView
           service="Azure"

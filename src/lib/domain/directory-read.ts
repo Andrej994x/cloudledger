@@ -154,7 +154,7 @@ export type PrincipalLookup =
       /** Why the name may be out of date; null when the last complete read returned it. */
       note: string | null;
     }
-  /** The id stays, with the reason; null when Core does not read this type at all. */
+  /** The id stays, with the reason; null while names are loading or the role has no access. */
   | { kind: "id"; reason: string | null };
 
 /**
@@ -173,7 +173,13 @@ export function principalName(
   staleAfterHours: number,
 ): PrincipalLookup {
   const type = principal.type ? TYPE_OF_PRINCIPAL[principal.type] : undefined;
-  if (!type) return { kind: "id", reason: null };
+  if (!type)
+    return {
+      kind: "id",
+      reason: principal.type
+        ? `Name not available: Microsoft lists the type as ${principal.type}. CloudLedger reads names only for users, groups and service principals.`
+        : "Name not available: Microsoft did not report the principal type",
+    };
   const tenant = azure?.externalTenantId?.toLowerCase();
   if (!tenant) return { kind: "id", reason: "The tenant of the Azure connection is not known" };
   // The active connection first; a disconnected one still holds data for 30 days.

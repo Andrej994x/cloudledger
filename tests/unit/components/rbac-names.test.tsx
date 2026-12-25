@@ -114,6 +114,33 @@ describe("directory names in Azure role assignments", () => {
     expect((await screen.findAllByText("No permission to read users")).length).toBeGreaterThan(0);
   });
 
+  it("a foreign group keeps its id and says why, without a claim about the group", async () => {
+    const id = "00000000-0000-4000-8000-0000000000f9";
+    show(full().clientId, {
+      listProviderRecords: (async (
+        ...args: Parameters<EstateRepository["listProviderRecords"]>
+      ) => {
+        const rows = await repo.listProviderRecords(...args);
+        const first = rows.find((r) => r.source === "role_assignment");
+        if (!first) return rows;
+        const foreign = {
+          ...first,
+          id: "foreign",
+          state: "ForeignGroup",
+          data: { ...first.data, principalId: id },
+        };
+        return [foreign, ...rows];
+      }) as never,
+    });
+    await screen.findAllByTestId("principal-name");
+    const cell = screen.getByText(id).closest("td")!;
+    expect(within(cell).getByText("Foreign group")).toBeInTheDocument();
+    expect(cell).toHaveTextContent(
+      "Name not available: Microsoft lists the type as ForeignGroup. CloudLedger reads names only for users, groups and service principals.",
+    );
+    expect(cell).not.toHaveTextContent(/tenant|external|partner|deleted/i);
+  });
+
   it("a failed lookup leaves the ids and says so", async () => {
     show(full().clientId, { directoryNames: () => Promise.reject(new Error("x")) });
     expect((await screen.findAllByText("Names could not be loaded")).length).toBeGreaterThan(0);

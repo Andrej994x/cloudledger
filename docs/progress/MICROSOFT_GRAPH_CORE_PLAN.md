@@ -496,7 +496,7 @@ principal**, not of the app registration. Otherwise the id stays, with the reaso
 | Id, "Microsoft Graph is not connected" | No Graph connection for this tenant                                     |
 | Id, "No permission to read users"      | The source is refused                                                   |
 | Id, "Not found in the last read"       | Complete read without this object                                       |
-| Id only                                | Types that Core does not read (foreign groups, devices)                 |
+| Id, "Name not available: …"            | A type that Core does not read, named as Microsoft lists it, or no type |
 
 The page keeps its statement that this is not effective access.
 

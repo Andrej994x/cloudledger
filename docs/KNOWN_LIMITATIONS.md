@@ -30,7 +30,8 @@ do yet, so nothing is mistaken for a feature.
 - **Azure RBAC principals are ids for the Azure connection.** A name comes from the optional Microsoft
   Graph connection of the same organization, client and tenant, or, for a user-assigned managed
   identity, from the inventory. Without a sure match the id stays, with the reason. Foreign groups and
-  devices are never named. The list shows stored role assignments, not effective access. Members without
+  devices are never named; the page says that CloudLedger does not read names for that type and claims
+  nothing else about them. The list shows stored role assignments, not effective access. Members without
   the Identity permission see ids only, and the RBAC CSV contains ids.
 - **Service Health "Ended" is not Microsoft's status (O-1).** Event history calls maintenance and
   advisories "Ended" once their impact window has passed, although Microsoft may still return
@@ -226,6 +227,10 @@ do yet, so nothing is mistaken for a feature.
 - **One application serves one client.** A tenant used by several clients needs applications for each.
 - **A write permission of a shared application stops Graph, not Azure.** The Azure form does not look at
   Graph permissions, and an existing Azure connection goes on when one is found later.
+- **CloudLedger cannot tell which Entra secret it stores.** It keeps the secret's value without a key ID, and
+  Microsoft lists key IDs, names and dates without values. "Credential expires" is therefore only the date a
+  person entered with the secret, otherwise "Not known", also when Identity lists a single secret of that
+  application. No date is chosen by assumption.
 - **The expiry of a shared secret is listed twice**, once for each connection.
 - **Disconnecting changes nothing in Microsoft Entra or Azure.** Roles, consent, application and secret
   stay until they are removed there.
