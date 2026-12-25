@@ -211,6 +211,15 @@ const REPORTS = [
   "identity",
 ] as const;
 
+/** With several directories one is chosen first; with one directory its list is already open. */
+async function chooseDirectory(page: Page) {
+  const choose = page.getByRole("region", { name: "Choose a directory" });
+  const table = page.locator("main tbody tr").first();
+  await choose.or(table).first().waitFor({ timeout: 20_000 });
+  if (await choose.isVisible()) await choose.getByRole("button").first().click();
+  await table.waitFor({ timeout: 20_000 });
+}
+
 /** The 19 modules, their tabs and detail pages. The same for the demo and the product. */
 function modules(access: "demo" | "dense" | "sparse" | "viewer"): Screen[] {
   const base = access === "demo" ? "/demo" : "/app";
@@ -252,12 +261,16 @@ function modules(access: "demo" | "dense" | "sparse" | "viewer"): Screen[] {
   const tabs: Screen[] = [
     m("security-plans", "/security?tab=plans"),
     m("security-access", "/security?tab=access"),
-    m("identity-users", "/identity?tab=users"),
-    m("identity-groups", "/identity?tab=groups"),
-    m("identity-applications", "/identity?tab=applications"),
-    m("identity-enterprise", "/identity?tab=applications&view=enterprise"),
+    m("identity-choose", "/identity?tab=users"),
+    m("identity-users", "/identity?tab=users", { prepare: chooseDirectory }),
+    m("identity-groups", "/identity?tab=groups", { prepare: chooseDirectory }),
+    m("identity-applications", "/identity?tab=applications", { prepare: chooseDirectory }),
+    m("identity-enterprise", "/identity?tab=applications&view=enterprise", {
+      prepare: chooseDirectory,
+    }),
     m("identity-details", "/identity?tab=applications", {
       prepare: async (page) => {
+        await chooseDirectory(page);
         await page.locator("main tbody button").first().click();
         await page.getByRole("dialog").waitFor();
       },

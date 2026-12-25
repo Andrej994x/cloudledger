@@ -256,6 +256,7 @@ export const DIRECTORY_FILTERS = [
   "security",
   "microsoft365",
   "managed_identity",
+  "registered_here",
 ] as const;
 export type DirectoryFilter = (typeof DIRECTORY_FILTERS)[number];
 
@@ -274,6 +275,7 @@ export const FILTERS_OF_TYPE: Record<DirectoryObjectType, readonly DirectoryFilt
   ],
   service_principal: [
     "returned",
+    "registered_here",
     "expired",
     "expiring",
     "no_end_date",

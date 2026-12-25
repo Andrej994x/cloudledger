@@ -177,6 +177,29 @@ describe("connecting", () => {
   });
 
   // Whether the database really hides the other client: tests/integration/graph-tenant-notice.
+  it("a second directory of the client is connected; the same one is refused before Microsoft", async () => {
+    const graph = (tenant: string, client = CLIENT) => ({
+      provider: "microsoft_graph",
+      client_id: client,
+      external_tenant_id: tenant,
+      status: "active",
+      clients: { name: "Second client" },
+    });
+    connections = [graph("00000000-0000-4000-8000-0000000000f9")];
+    expect((await connectMicrosoftGraph(input)).ok).toBe(true);
+    expect(called("create_graph_connection")).toHaveLength(1);
+    vi.clearAllMocks();
+    connections = [graph(TENANT.toUpperCase())];
+    const again = await connectMicrosoftGraph(input);
+    expect(again).toMatchObject({
+      ok: false,
+      field: "tenantId",
+      error: expect.stringContaining("already has a Microsoft Graph connection") as string,
+    });
+    expect(checkGraphAccess).not.toHaveBeenCalled();
+    expect(called("create_graph_connection")).toEqual([]);
+  });
+
   it("a member who does not see every client confirms a note that names nobody (CX-B-01)", async () => {
     member = ok({ client_access: "restricted" });
     const first = await connectMicrosoftGraph(input);

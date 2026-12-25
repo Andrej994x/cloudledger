@@ -104,6 +104,16 @@ describe("application credentials", () => {
     );
   });
 
+  it("names the directory only when the client has several", () => {
+    expect(items()[0]!.why).not.toContain("Directory:");
+    const other = { ...graph(), id: "g2", displayName: "Customers" };
+    const [item] = items({ graphConnections: [graph(), other] });
+    expect(item!.why).toContain(` Directory: ${graph().displayName}.`);
+    expect(item!.href).toContain("connection=g1");
+    const elsewhere = { ...other, clientId: "another-client", displayName: "Hidden" };
+    expect(items({ graphConnections: [graph(), elsewhere] })[0]!.why).not.toContain("Directory:");
+  });
+
   it("an expired one says for how long", () => {
     expect(items({ credentialAlerts: [alert({ firstEndAt: day(-3) })] })[0]!.title).toBe(
       "Billing sync: client secret expired 3 days ago",

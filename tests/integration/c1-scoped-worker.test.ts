@@ -282,6 +282,58 @@ describe("C1: development-only scoped worker", () => {
     await finish(azure.connectionId);
   });
 
+  it("accepts each directory of a client by itself and claims only that one's job", async () => {
+    const azure = await soleConnection();
+    const directories = await db
+      .from("cloud_connections")
+      .insert(
+        ["Staff", "Customers"].map((name) => ({
+          organization_id: azure.orgId,
+          client_id: azure.clientId,
+          provider: "microsoft_graph" as const,
+          display_name: name,
+          auth_method: "service_principal",
+          external_tenant_id: randomUUID(),
+          application_id: randomUUID(),
+          status: "active",
+        })),
+      )
+      .select("id");
+    if (directories.error) throw directories.error;
+    const [staff, customers] = directories.data.map((d) => d.id) as [string, string];
+    const queued = async (connectionId: string) => {
+      const { data, error } = await db
+        .from("sync_jobs")
+        .insert({
+          organization_id: azure.orgId,
+          client_id: azure.clientId,
+          connection_id: connectionId,
+          kind: "identity",
+          trigger: "manual",
+          status: "queued",
+          run_after: "2000-01-01T00:00:00Z",
+        })
+        .select("id")
+        .single();
+      if (error) throw error;
+      return data.id;
+    };
+    const staffJob = await queued(staff);
+    const customersJob = await queued(customers);
+    // The Azure connection stays the only one of its provider and keeps its own rule.
+    for (const id of [azure.connectionId, staff, customers])
+      await expect(resolveWorkerScope(db, id)).resolves.toMatchObject({ connectionId: id });
+    const claimed = await db.rpc("claim_sync_job_scoped", {
+      p_worker: "scoped-test",
+      p_connection_id: customers,
+      p_contract: 4,
+    });
+    expect(claimed.error).toBeNull();
+    expect((claimed.data ?? []).map((j) => j.id)).toEqual([customersJob]);
+    expect(await jobById(staffJob)).toMatchObject({ status: "queued", attempts: 0 });
+    for (const id of [staff, customers]) await finish(id);
+  });
+
   it("is reserved to the worker: client roles cannot call the scoped functions", async () => {
     const a = await soleConnection();
     const id = a.connectionId;

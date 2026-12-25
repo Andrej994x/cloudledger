@@ -188,9 +188,9 @@ do yet, so nothing is mistaken for a feature.
 
 ### Microsoft Graph (Identity)
 
-- **Not verified with Microsoft.** Everything was tested with synthetic responses. Whether
-  `User.ReadBasic.All` returns the user list, how fast a new consent takes effect, page sizes and
-  throttling need the live test ([plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#73-what-mocks-cannot-prove)).
+- **Hardly verified with Microsoft.** One real directory was read once (2026-12-25): the three permissions
+  returned all four lists there. It was not yet compared with the Microsoft Entra admin center. Another tenant, a
+  customer directory, how fast a new consent takes effect, large lists and throttling are not verified ([plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#73-what-mocks-cannot-prove)).
 - **The access covers a whole tenant.** CloudLedger cannot limit it to one client or subscription.
 - **The permission check has limits (GR-10).** It sees the application permissions Microsoft returns,
   not Entra directory roles, Azure roles, ownership or delegated permissions. It needs
@@ -237,6 +237,12 @@ do yet, so nothing is mistaken for a feature.
 - **The reason of a failed check is not always known.** Where Microsoft does not name it, CloudLedger lists
   possible causes.
 - **The tenant's name is not shown**, only its ID: the name needs a further permission.
+- **Other directories of a client can stay unknown.** CloudLedger names one only if it is linked to an Azure
+  subscription it reads. The others are added with their tenant ID
+  ([what Microsoft offers](./AZURE_PROVIDER_CONTRACTS.md#finding-further-directories)).
+- **The sign-in address of customers is not read.** In an Azure AD B2C or External ID directory it is outside the
+  basic profile that `User.ReadBasic.All` returns. An empty email does not mean that the person has none.
+- **The same person in two directories is two entries.** They are never merged, also not by email address.
 - **Client secrets only.** Certificates and federation, and an application managed by CloudLedger, are the
   second phase.
 

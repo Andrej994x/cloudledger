@@ -6,8 +6,8 @@ read the directory of a Microsoft Entra tenant (users, groups, app registrations
 applications, including the dates of their credentials). Azure works without it.
 
 > **Status:** implemented on 2026-12-25 for the customer's own application (phase 1), with one or two App
-> Registrations (GR-11), and tested with synthetic data only. **No request has been sent to the real
-> Microsoft Graph yet.** The live test is described in the
+> Registrations (GR-11), and tested with synthetic data. **One real directory was read once**, on 2026-12-25;
+> the comparison with the Microsoft Entra admin center is still open. The live test is described in the
 > [plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#74-live-test-plan-later-separate-approval).
 
 The same steps are in the application: **Connections → Add connection → View guide**. They follow the

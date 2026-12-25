@@ -3,6 +3,7 @@
 import { ContactRound, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useRef } from "react";
 import { ConnectionStatusBadge } from "@/components/shared/badges";
 import { PageHeader } from "@/components/shared/page-header";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
@@ -26,6 +27,11 @@ import { useScope } from "@/lib/data/scope-context";
 import { useNow } from "@/lib/data/use-now";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import {
+  CUSTOMER_EMAIL_NOTE,
+  isCustomerDirectory,
+  type DirectoryKind,
+} from "@/lib/domain/customer-directories";
+import {
   DIRECTORY_LABEL,
   DIRECTORY_SHORT,
   joinNames,
@@ -39,15 +45,26 @@ import {
   directoryReads,
   directoryReadText,
   disconnectedText,
+  lastReadText,
   type DirectoryRead,
 } from "@/lib/domain/directory-read";
 import { formatDate, formatNumber } from "@/lib/domain/format";
 import type { GraphConnection } from "@/lib/domain/types";
+import {
+  AddDirectoryButton,
+  DirectoryIdentity,
+  FoundDirectories,
+  useAzureDirectories,
+  useCanConnect,
+} from "./directories";
 import { DirectoryList } from "./directory-list";
 import { endDateText, KIND_LABEL, useAlertDays } from "./directory-view";
 
 const TABS = ["overview", "users", "groups", "applications"] as const;
 type Tab = (typeof TABS)[number];
+
+/** The selector's entry for the overview of every directory in scope. */
+const ALL = "all";
 
 const TYPE_OF_TAB: Record<Exclude<Tab, "overview" | "applications">, DirectoryObjectType> = {
   users: "user",
@@ -55,22 +72,26 @@ const TYPE_OF_TAB: Record<Exclude<Tab, "overview" | "applications">, DirectoryOb
 };
 
 /**
- * Identity: Microsoft Entra users, groups and applications of each connected tenant (Microsoft
+ * Identity: Microsoft Entra users, groups and applications of each connected directory (Microsoft
  * Graph Core). Everything is shown per connection, because each one is a tenant of its own:
- * counts of two tenants are never added. A number appears only for a list that was read
- * completely, with the date of that read.
+ * people of two directories are never merged and counts never added. With more than one directory
+ * the reader chooses; the page never opens somebody else's list instead. A number appears only
+ * for a list that was read completely, with the date of that read.
  */
 export function IdentityPage() {
-  const { clientId } = useScope();
+  const { clientId, setClientId } = useScope();
   const can = useCan();
   const href = useHref();
-  const { mode } = useWorkspace();
-  const graph = useGraphConnections(clientId);
+  // Every directory the reader can see, so that a link to one outside the scope can say so.
+  const graph = useGraphConnections(null);
+  const { found, failed, checked, kindOf } = useAzureDirectories(clientId);
+  const canConnect = useCanConnect();
   const clients = useClientMap();
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
   const allowed = can("identity.view");
+  const selector = useRef<HTMLButtonElement>(null);
 
   const tabParam = params.get("tab");
   const tab: Tab = TABS.find((t) => t === tabParam) ?? "overview";
@@ -118,7 +139,8 @@ export function IdentityPage() {
         <LoadingBlock rows={6} />
       </>
     );
-  if (!graph.data.length)
+  const inScope = graph.data.filter((c) => !clientId || c.clientId === clientId);
+  if (!inScope.length)
     return (
       <>
         {header}
@@ -131,24 +153,39 @@ export function IdentityPage() {
               : "Microsoft Graph is not connected for any client you can see. Azure works without it."
           }
           action={
-            mode === "live" &&
-            can("connections.manage") && (
+            canConnect && (
               <Button asChild size="sm" variant="outline">
                 <Link href={href("/connections/new")}>Connect Microsoft Graph</Link>
               </Button>
             )
           }
         />
+        <div className="mt-6">
+          <FoundDirectories
+            found={found}
+            failed={failed}
+            clientName={clientId ? undefined : (id) => clients.get(id)?.name ?? "Client"}
+          />
+        </div>
       </>
     );
 
-  const connections = [...graph.data].sort(
+  const clientName = (c: Pick<GraphConnection, "clientId">) =>
+    clients.get(c.clientId)?.name ?? "Client";
+  const connections = [...inScope].sort(
     (a, b) =>
       Number(a.status === "disabled") - Number(b.status === "disabled") ||
-      (clients.get(a.clientId)?.name ?? "").localeCompare(clients.get(b.clientId)?.name ?? ""),
+      clientName(a).localeCompare(clientName(b)) ||
+      a.displayName.localeCompare(b.displayName),
   );
-  const current = connections.find((c) => c.id === params.get("connection")) ?? connections[0]!;
-  const clientName = (c: GraphConnection) => clients.get(c.clientId)?.name ?? "Client";
+  const wanted = params.get("connection");
+  const chosen = wanted
+    ? (connections.find((c) => c.id === wanted) ?? null)
+    : connections.length === 1
+      ? connections[0]!
+      : null;
+  const elsewhere =
+    wanted && !chosen ? (graph.data.find((c) => c.id === wanted) ?? null) : undefined;
 
   return (
     <>
@@ -167,71 +204,193 @@ export function IdentityPage() {
           <TabsTrigger value="groups">Groups</TabsTrigger>
           <TabsTrigger value="applications">Applications</TabsTrigger>
         </TabsList>
-        {tab !== "overview" && (
+        {elsewhere !== undefined && (
+          <p
+            role="status"
+            className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-warning/40 bg-warning-soft p-3 text-sm"
+          >
+            {elsewhere ? (
+              <>
+                <span>
+                  This directory belongs to {clientName(elsewhere)}, not to the selected client.
+                </span>
+                <Button size="sm" variant="outline" onClick={() => setClientId(elsewhere.clientId)}>
+                  Switch to {clientName(elsewhere)}
+                </Button>
+              </>
+            ) : (
+              "This directory is not available. It was removed, or you have no access to its client."
+            )}
+          </p>
+        )}
+        {(connections.length > 1 || (chosen && tab !== "overview")) && (
           <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
             {connections.length > 1 ? (
-              <Select value={current.id} onValueChange={(v) => go({ connection: v, q: null })}>
-                <SelectTrigger size="sm" aria-label="Tenant" className="w-full sm:w-80">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {connections.map((c) => (
-                    <SelectItem key={c.id} value={c.id}>
-                      {clientName(c)} · {c.displayName}
-                      {c.status === "disabled" ? " (disconnected)" : ""}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <>
+                <span id="directory-label" className="font-medium">
+                  Directory
+                </span>
+                <Select
+                  value={chosen?.id ?? (tab === "overview" ? ALL : "")}
+                  onValueChange={(v) => go({ connection: v === ALL ? null : v, q: null })}
+                >
+                  <SelectTrigger
+                    ref={selector}
+                    size="sm"
+                    aria-labelledby="directory-label"
+                    className="w-full sm:w-80"
+                  >
+                    <SelectValue placeholder="Choose a directory" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {tab === "overview" && (
+                      <SelectItem value={ALL}>All {connections.length} directories</SelectItem>
+                    )}
+                    {connections.map((c) => (
+                      <SelectItem key={c.id} value={c.id}>
+                        {clientId ? "" : `${clientName(c)} · `}
+                        {c.displayName}
+                        {c.status === "disabled" ? " (disconnected)" : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </>
             ) : (
               <span className="font-medium">
-                {clientName(current)} · {current.displayName}
+                {clientName(chosen!)} · {chosen!.displayName}
               </span>
             )}
-            <span className="min-w-0 text-xs text-muted-foreground">
-              Tenant <span className="font-mono break-all">{current.externalTenantId}</span>
-            </span>
-            {disconnectedText(current) && (
-              <p className="basis-full text-xs text-warning">{disconnectedText(current)}</p>
+            {chosen && tab !== "overview" && (
+              <span className="min-w-0 text-xs text-muted-foreground">
+                <DirectoryIdentity connection={chosen} kind={kindOf(chosen)} />
+              </span>
+            )}
+            {chosen && tab !== "overview" && disconnectedText(chosen) && (
+              <p className="basis-full text-xs text-warning">{disconnectedText(chosen)}</p>
             )}
           </div>
         )}
         <TabsContent value="overview">
           <Overview
             connections={connections}
+            shown={chosen ? [chosen] : connections}
             clientName={clientName}
             clientId={clientId}
+            kindOf={kindOf}
             onOpen={go}
           />
+          <div className="mt-6 grid gap-4">
+            <FoundDirectories
+              found={found}
+              failed={failed}
+              checked={checked}
+              clientName={clientId ? undefined : (id) => clientName({ clientId: id })}
+            />
+            <div>
+              <AddDirectoryButton clientId={clientId} />
+            </div>
+          </div>
         </TabsContent>
-        {(["users", "groups"] as const).map((t) => (
-          <TabsContent key={t} value={t}>
-            <ListOf connection={current} type={TYPE_OF_TAB[t]} />
+        {tab !== "overview" && !chosen && (
+          <TabsContent value={tab}>
+            <ChooseDirectory
+              connections={connections}
+              clientName={clientName}
+              kindOf={kindOf}
+              onChoose={(id) => {
+                // The buttons disappear with the choice; the selector names what was chosen.
+                selector.current?.focus();
+                go({ connection: id, q: null });
+              }}
+            />
           </TabsContent>
-        ))}
-        <TabsContent value="applications">
-          <Segmented
-            className="mb-4"
-            aria-label="Kind of application"
-            value={enterprise ? "enterprise" : "registrations"}
-            onValueChange={(v) => go({ view: v === "enterprise" ? "enterprise" : null })}
-          >
-            <SegmentedItem value="registrations">App registrations</SegmentedItem>
-            <SegmentedItem value="enterprise">Enterprise applications</SegmentedItem>
-          </Segmented>
-          <p className="mb-4 text-xs text-muted-foreground">
-            {enterprise
-              ? "Enterprise applications are the applications present in this tenant, including Microsoft's own, vendors' and managed identities. Azure role assignments point to their object ID."
-              : "App registrations are the applications defined in this tenant. The application (client) ID identifies the application; the object ID identifies this entry."}
-          </p>
-          <ListOf
-            connection={current}
-            type={enterprise ? "service_principal" : "application"}
-            search={params.get("q") ?? undefined}
-          />
-        </TabsContent>
+        )}
+        {chosen &&
+          (["users", "groups"] as const).map((t) => (
+            <TabsContent key={t} value={t}>
+              {t === "users" && isCustomerDirectory(kindOf(chosen)) && (
+                <p className="mb-4 text-xs text-muted-foreground">{CUSTOMER_EMAIL_NOTE}</p>
+              )}
+              <ListOf connection={chosen} type={TYPE_OF_TAB[t]} />
+            </TabsContent>
+          ))}
+        {chosen && (
+          <TabsContent value="applications">
+            <Segmented
+              className="mb-4"
+              aria-label="Kind of application"
+              value={enterprise ? "enterprise" : "registrations"}
+              onValueChange={(v) => go({ view: v === "enterprise" ? "enterprise" : null })}
+            >
+              <SegmentedItem value="registrations">App registrations</SegmentedItem>
+              <SegmentedItem value="enterprise">Enterprise applications</SegmentedItem>
+            </Segmented>
+            <p className="mb-4 text-xs text-muted-foreground">
+              {enterprise
+                ? "Enterprise applications are the applications present in this directory, including Microsoft's own, vendors' and managed identities. The filter “Registered in this directory” keeps those defined here. Azure role assignments point to their object ID."
+                : "App registrations are the applications defined in this directory. The application (client) ID identifies the application; the object ID identifies this entry."}
+            </p>
+            <ListOf
+              connection={chosen}
+              type={enterprise ? "service_principal" : "application"}
+              search={params.get("q") ?? undefined}
+            />
+          </TabsContent>
+        )}
       </Tabs>
     </>
+  );
+}
+
+/** Several directories and none chosen: which one, instead of the first one by chance. */
+function ChooseDirectory({
+  connections,
+  clientName,
+  kindOf,
+  onChoose,
+}: {
+  connections: readonly GraphConnection[];
+  clientName: (c: GraphConnection) => string;
+  kindOf: (c: GraphConnection) => DirectoryKind | null;
+  onChoose: (connectionId: string) => void;
+}) {
+  const { organization } = useWorkspace();
+  const now = useNow();
+  return (
+    <section aria-labelledby="choose-directory" className="grid gap-3">
+      <div>
+        <h2 id="choose-directory" className="font-medium">
+          Choose a directory
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          Each directory has its own users, groups and applications. They are never shown together.
+        </p>
+      </div>
+      <ul className="grid gap-3 md:grid-cols-2">
+        {connections.map((c) => (
+          <li key={c.id}>
+            <button
+              type="button"
+              onClick={() => onChoose(c.id)}
+              className="grid h-full w-full content-start gap-1 rounded-lg border bg-card p-4 text-left text-sm outline-none hover:border-primary/40 focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <span className="flex flex-wrap items-center gap-2 font-medium">
+                <span className="wrap-anywhere">{c.displayName}</span>
+                <ConnectionStatusBadge status={c.status} />
+              </span>
+              <span className="text-xs text-muted-foreground">{clientName(c)}</span>
+              <span className="text-xs text-muted-foreground">
+                <DirectoryIdentity connection={c} kind={kindOf(c)} />
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {lastReadText(directoryReads(c, now, organization.settings.stale_after_hours))}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -269,13 +428,18 @@ const TAB_OF_TYPE: Record<DirectoryObjectType, { tab: string; view: string | nul
 
 function Overview({
   connections,
+  shown,
   clientName,
   clientId,
+  kindOf,
   onOpen,
 }: {
   connections: GraphConnection[];
+  /** The chosen directory, or all of them. */
+  shown: GraphConnection[];
   clientName: (c: GraphConnection) => string;
   clientId: string | null;
+  kindOf: (c: GraphConnection) => DirectoryKind | null;
   onOpen: Open;
 }) {
   const { organization } = useWorkspace();
@@ -295,11 +459,12 @@ function Overview({
         .sort();
   return (
     <div className="grid gap-4">
-      {connections.map((c) => (
+      {shown.map((c) => (
         <TenantCard
           key={c.id}
           connection={c}
           client={clientName(c)}
+          kind={kindOf(c)}
           reads={directoryReads(c, now, organization.settings.stale_after_hours)}
           counts={counts.isError ? "failed" : counts.data?.get(c.id)}
           alerts={alerts.isError ? "failed" : alerts.data?.filter((a) => a.connectionId === c.id)}
@@ -318,6 +483,7 @@ function Overview({
 function TenantCard({
   connection: c,
   client,
+  kind,
   reads,
   counts,
   alerts,
@@ -325,6 +491,7 @@ function TenantCard({
 }: {
   connection: GraphConnection;
   client: string;
+  kind: DirectoryKind | null;
   reads: DirectoryRead[];
   counts: DirectoryCounts | "failed" | undefined;
   alerts: CredentialAlert[] | "failed" | undefined;
@@ -341,8 +508,9 @@ function TenantCard({
             {c.isSynthetic && <Badge variant="muted">Synthetic</Badge>}
           </CardTitle>
           <CardDescription>
-            Tenant <span className="font-mono text-xs break-all">{c.externalTenantId}</span>
+            <DirectoryIdentity connection={c} kind={kind} />
           </CardDescription>
+          <p className="mt-0.5 text-xs text-muted-foreground">{lastReadText(reads)}</p>
           {disconnected && <p className="mt-1 text-xs text-warning">{disconnected}</p>}
           {c.status === "error" && c.statusMessage && (
             <p className="mt-1 text-xs wrap-anywhere text-warning">{c.statusMessage}</p>

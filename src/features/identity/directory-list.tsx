@@ -76,6 +76,7 @@ function filterLabel(filter: DirectoryFilter, alertDays: number): string {
     security: "Security groups",
     microsoft365: "Microsoft 365 groups",
     managed_identity: "Managed identities",
+    registered_here: "Registered in this directory",
   }[filter];
 }
 
@@ -502,8 +503,8 @@ function DirectoryDetails({ object: o }: { object: DirectoryObject }) {
         )}
         {o.type === "user" && (
           <p className="text-xs text-muted-foreground">
-            Only the basic profile is read. Whether the account is enabled or a guest is not part of
-            it.
+            Only the basic profile is read. Whether the account is enabled or a guest, and the
+            address a customer of a customer directory signs in with, are not part of it.
           </p>
         )}
       </div>

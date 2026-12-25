@@ -703,6 +703,16 @@ export class ResourceGroup {
     );
   }
 
+  /** The billing link of a customer directory (Microsoft Entra External ID). */
+  externalTenant(name: string, tenantId: string, opts: ResourceOptions = {}): string {
+    return this.add(
+      "Microsoft.AzureActiveDirectory/ciamDirectories",
+      name,
+      { tenantId, domainName: name },
+      { sku: { name: "Standard", tier: "A0" }, service: "Microsoft Entra External ID", ...opts },
+    );
+  }
+
   privateEndpoint(
     name: string,
     subnet: string,

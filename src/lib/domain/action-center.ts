@@ -317,6 +317,11 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
   // item ends when a complete read no longer returns the credential; a list that is old, refused
   // or of a disconnected connection keeps it and says so.
   const graph = new Map((input.graphConnections ?? []).map((c) => [c.id, c]));
+  /** Named only where the client has more than one directory to look for the application in. */
+  const directoryName = (c: GraphConnection) =>
+    [...graph.values()].filter((g) => g.clientId === c.clientId).length > 1
+      ? ` Directory: ${c.displayName}.`
+      : "";
   for (const a of input.credentialAlerts ?? []) {
     const c = graph.get(a.connectionId);
     if (!c) continue;
@@ -360,7 +365,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         a.credentials.length > 1
           ? `; ${a.credentials.length} credentials of this application are in this period`
           : ""
-      }.${old ? ` ${old}` : ""}`,
+      }.${directoryName(c)}${old ? ` ${old}` : ""}`,
       microsoft: {
         state: old ? "not_reported" : "active",
         label: old ? "Not confirmed by a current read" : "Returned by Microsoft Entra ID",

@@ -13,8 +13,9 @@ import { stableUuid } from "./prng";
 
 /**
  * Synthetic Microsoft Entra directories for the demo: invented people of the reserved
- * `.example` domains. One client is fully read, one has a refused list, one is not connected, so
- * that every state of the Identity module can be seen without any call to Microsoft.
+ * `.example` domains. One client has two directories, one has a refused list and a directory that
+ * is not connected, one has none, so that every state of the Identity module can be seen without
+ * any call to Microsoft.
  */
 
 const DAY = 86_400_000;
@@ -24,6 +25,8 @@ interface TenantSpec {
   clientId: string;
   tenantId: string;
   tenantName: string;
+  /** Name of the connection; by default the first word of the tenant name. */
+  connectionName?: string;
   domain: string;
   /** [object id seed, given name, surname]; seeds match the demo's Azure role assignments. */
   people: [string, string, string][];
@@ -38,6 +41,37 @@ interface TenantSpec {
     credentials: ["secret" | "certificate", string | null, number | null][];
   }[];
   groupsRefused?: boolean;
+  /** Accounts of a customer directory: Microsoft's basic profile carries no email address. */
+  customers?: [string, string][];
+}
+
+/** The second directory of the first client: a customer directory (External ID). */
+function northstarCustomers(clientId: string): TenantSpec {
+  return {
+    key: "northstar-customers",
+    clientId,
+    tenantId: stableUuid("tenant:northstar-customers"),
+    tenantName: "Northstar Customers",
+    connectionName: "Northstar Customers",
+    domain: "northstar-customers.example",
+    // The same person and address as in the first directory: another account, never merged.
+    people: [["nsc-admin", "Mara", "Keller"]],
+    customers: [
+      ["nsc-1", "Paul Winkler"],
+      ["nsc-2", "Ines Carvalho"],
+      ["nsc-3", "Omar Haddad"],
+      ["nsc-4", "Greta Sorensen"],
+    ],
+    groups: [{ seed: "nsc-group-pilot", name: "Portal pilot customers", kind: "security" }],
+    apps: [
+      {
+        name: "Customer portal sign-in",
+        principal: "nsc-sp-portal",
+        registration: true,
+        credentials: [["secret", "portal", 210]],
+      },
+    ],
+  };
 }
 
 function northstar(clientId: string, tenantId: string): TenantSpec {
@@ -171,6 +205,7 @@ export function generateDirectory(
     new Date(now.getTime() + days * DAY - hours * 3_600_000).toISOString();
   const specs = [
     northstar(clientOf("northstar").id, clientOf("northstar").tenantId),
+    northstarCustomers(clientOf("northstar").id),
     meridian(clientOf("meridian").id, clientOf("meridian").tenantId),
   ];
   const out: DemoDirectory = { graphConnections: [], directoryObjects: [], directoryJobs: [] };
@@ -213,6 +248,14 @@ export function generateDirectory(
         }),
       );
     }
+    for (const [seed, displayName] of s.customers ?? [])
+      objects.push(
+        object("user", seed, {
+          displayName,
+          userPrincipalName: `${stableUuid(seed)}@${s.domain}`,
+          properties: { givenName: null, surname: null },
+        }),
+      );
     for (const g of s.groups)
       objects.push(
         object("group", g.seed, {
@@ -293,7 +336,7 @@ export function generateDirectory(
       id: connectionId,
       clientId: s.clientId,
       provider: "microsoft_graph",
-      displayName: `${s.tenantName.split(" ")[0]} Entra ID`,
+      displayName: s.connectionName ?? `${s.tenantName.split(" ")[0]} Entra ID`,
       authMethod: "synthetic",
       externalTenantId: s.tenantId,
       externalTenantName: s.tenantName,
@@ -408,6 +451,8 @@ export function demoDirectorySearch(
         return !!o.properties.groupTypes?.includes("Unified");
       case "managed_identity":
         return o.subType === "ManagedIdentity";
+      case "registered_here":
+        return o.properties.appOwnerOrganizationId?.toLowerCase() === o.tenantId.toLowerCase();
       case "no_credentials":
         return (
           !!o.properties.secretsReturned &&

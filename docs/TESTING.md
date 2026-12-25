@@ -2,11 +2,11 @@
 
 | Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-25)                        |
 | ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | ----------------------------------------- |
-| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 1,193 in 97 files                         |
-| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 253 in 35 files                           |
-| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 699 assertions in 35 files                |
-| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 587 in 55 files                           |
-| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 540 in 27 files, with the responsive part |
+| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 1,322 in 100 files                        |
+| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 320 in 37 files                           |
+| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 842 assertions in 36 files                |
+| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 624 in 59 files                           |
+| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 555 in 28 files, with the responsive part |
 | Responsive          | `tests/e2e/responsive/*.spec.ts`     | Production build + local Supabase  | `pnpm test:responsive`  | up to 513 per browser (2026-12-22)        |
 
 Counts are what the suites reported on the date shown; `pnpm test` and the CI logs are the
@@ -202,6 +202,11 @@ separate failures, a secret replaced for both or neither, a replacement and a di
 moment, disconnecting and connecting again in both directions, and other clients, members and
 organizations. `upgrade-shared-application` runs from the schema before it. pgTAP `036_shared_application`;
 unit `graph/shared-application`, `domain/access-health`, `components/shared-connection`.
+
+**Several directories of one client.** `graph-identity` ("two directories of one client"): the same person in both stays
+two entries, one with a wrong secret fails alone, each has its own job, and a directory Azure names is found only by members who may see
+that client. `c1-scoped-worker` and pgTAP `032`: a controlled job takes only its own directory. `upgrade-several-directories` runs from
+`20261225000200`. Unit `domain/customer-directories`; component `identity-page`, `connect-graph-wizard`, `report-sections`.
 
 **Microsoft Graph Core.** `graph-identity` drives the real queue, lease, engine and commit functions
 against a mock directory (`tests/graph/mock-graph.ts`): several tenants, one tenant in two clients and

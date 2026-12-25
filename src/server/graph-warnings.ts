@@ -21,11 +21,12 @@ export interface GraphWarning {
  * tenant ID can be tried here, before an application or a secret is checked (CX-B-01).
  *
  * Null when it could not be found out; then nothing may be connected without the warning.
+ * `connected`: this client already reads this directory, so another connection would be refused.
  */
 export async function warningsFor(
   supabase: UserDb,
   input: { clientId: string; organizationId: string; tenantId: string; userId: string },
-): Promise<GraphWarning[] | null> {
+): Promise<{ warnings: GraphWarning[]; connected: boolean } | null> {
   const [{ data: rows, error }, { data: member, error: memberError }] = await Promise.all([
     supabase
       .from("cloud_connections")
@@ -66,7 +67,16 @@ export async function warningsFor(
       code: "unseen_clients",
       text: "You see only the clients you were given access to. This note appears for every tenant, because CloudLedger does not tell you whether a client you cannot see uses this one. The connection holds a copy of the whole tenant: members who may see only this client will see all its people, groups and applications. If the tenant may belong to more than one client, ask an owner or administrator who sees every client first.",
     });
-  return warnings;
+  return {
+    warnings,
+    connected: rows.some(
+      (r) =>
+        r.client_id === input.clientId &&
+        r.provider === "microsoft_graph" &&
+        r.status !== "disabled" &&
+        inTenant(r),
+    ),
+  };
 }
 
 export function accessError(access: Extract<GraphAccessCheck, { ok: false }>) {

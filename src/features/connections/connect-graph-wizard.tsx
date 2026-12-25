@@ -6,7 +6,7 @@ import { ArrowLeft, ArrowRight, Building2, CheckCircle2, ShieldCheck } from "luc
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import { Controller, useForm } from "react-hook-form";
+import { Controller, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import type { z } from "zod";
 import { CredentialForm } from "@/components/shared/credential-form";
@@ -16,11 +16,24 @@ import { EmptyState } from "@/components/shared/states";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { useClients, useWorkspaceKey } from "@/lib/data/hooks";
+import { DirectoryIdentity, useAzureDirectories } from "@/features/identity/directories";
+import { useClients, useGraphConnections, useWorkspaceKey } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
 import { graphSourcesHealth, type AccessHealth } from "@/lib/domain/access-health";
-import { CONSENT_ROLES } from "@/lib/domain/directory";
+import {
+  CUSTOMER_EMAIL_NOTE,
+  DIRECTORY_KIND_LABEL,
+  DISCOVERY_LIMIT,
+  foundSource,
+  foundStatus,
+  isCustomerDirectory,
+  tenantIdOf,
+  type DirectoryKind,
+  type FoundDirectory,
+} from "@/lib/domain/customer-directories";
+import { CONSENT_ROLES, joinNames } from "@/lib/domain/directory";
+import type { GraphConnection } from "@/lib/domain/types";
 import { withStepUp } from "@/lib/mfa/step-up";
 import { graphConnectionSchema, type GraphConnectionInput } from "@/lib/validation/connections";
 import { connectMicrosoftGraph, type GraphConnectResult } from "@/server/graph-connection-actions";
@@ -50,8 +63,18 @@ const STEPS: { id: Step; label: string }[] = [
   { id: "done", label: "Result" },
 ];
 
-/** Connect Microsoft Entra ID through the customer's own application (phase 1, plan 6.1). */
-export function ConnectGraphWizard() {
+/**
+ * Connect a Microsoft Entra directory through the customer's own application (phase 1, plan 6.1):
+ * the first of a client, or one more. The address may suggest a client and a tenant ID; both can
+ * be changed, and a directory Azure does not name is added by typing its tenant ID.
+ */
+export function ConnectGraphWizard({
+  initialClientId,
+  initialTenantId,
+}: {
+  initialClientId?: string;
+  initialTenantId?: string;
+}) {
   const { organization } = useWorkspace();
   const can = useCan();
   const { clientId: scopedClient } = useScope();
@@ -71,9 +94,9 @@ export function ConnectGraphWizard() {
     // the first click would be lost.
     mode: "onSubmit",
     defaultValues: {
-      clientId: scopedClient ?? "",
+      clientId: initialClientId ?? scopedClient ?? "",
       displayName: "",
-      tenantId: "",
+      tenantId: initialTenantId ?? "",
       applicationId: "",
       clientSecret: "",
       secretExpiresOn: "",
@@ -81,6 +104,18 @@ export function ConnectGraphWizard() {
     },
   });
   const err = form.formState.errors;
+  const [clientId, tenantId] = useWatch({ control: form.control, name: ["clientId", "tenantId"] });
+  const graph = useGraphConnections(clientId || null);
+  const { found, checked, kindOf } = useAzureDirectories(clientId || null);
+  // Without a chosen client nothing is said about any client's directories.
+  const connected = clientId
+    ? (graph.data ?? []).filter((c) => c.clientId === clientId && c.status !== "disabled")
+    : [];
+  const suggested = clientId ? found.filter((d) => d.clientId === clientId) : [];
+  const same = tenantIdOf(tenantId);
+  const fromSuggestion =
+    !!same && (same === tenantIdOf(initialTenantId) || suggested.some((d) => d.tenantId === same));
+  const customer = isCustomerDirectory(suggested.find((d) => d.tenantId === same)?.kind);
 
   if (organization.isDemo)
     return (
@@ -107,6 +142,15 @@ export function ConnectGraphWizard() {
 
   const submit = form.handleSubmit((values) => {
     setServerError(null);
+    const twice = connected.find(
+      (c) => c.externalTenantId?.toLowerCase() === values.tenantId.toLowerCase(),
+    );
+    if (twice) {
+      form.setError("tenantId", {
+        message: `This client already has a connection for this directory: ${twice.displayName}.`,
+      });
+      return;
+    }
     startTransition(async () => {
       const res = await withStepUp(() => connectMicrosoftGraph(values));
       if (!res.ok) {
@@ -141,7 +185,7 @@ export function ConnectGraphWizard() {
   return (
     <>
       <PageHeader
-        title="Connect Microsoft Graph"
+        title={connected.length ? "Add another directory" : "Connect Microsoft Graph"}
         description="Optional. Reads users, groups and applications of one Microsoft Entra tenant. CloudLedger only reads and never changes anything there."
         actions={
           <Button asChild size="sm" variant="ghost">
@@ -166,9 +210,22 @@ export function ConnectGraphWizard() {
             </div>
           </CardHeader>
           <CardContent className="grid gap-5 text-sm">
+            {connected.length > 0 && (
+              <p className="rounded-md border bg-muted/40 p-3">
+                This client already has{" "}
+                {connected.length === 1
+                  ? "1 directory connected"
+                  : `${connected.length} directories connected`}
+                : {joinNames(connected.map((c) => c.displayName))}. The new one gets its own
+                connection, App Registration and secret, and is read on its own.
+              </p>
+            )}
             <ConnectionBasics model="two" service="graph" />
             <PermissionTable />
             <WholeTenantNote />
+            {(customer || connected.length > 0) && (
+              <p className="text-muted-foreground">{CUSTOMER_EMAIL_NOTE}</p>
+            )}
             <p>
               <strong>Who can approve it:</strong> a {CONSENT_ROLES}. An Application Administrator
               cannot approve these permissions.
@@ -192,8 +249,8 @@ export function ConnectGraphWizard() {
             <div>
               <CardTitle>Register a separate application</CardTitle>
               <CardDescription>
-                In the client&apos;s tenant, in the Microsoft Entra admin center. Do not use the
-                application of the Azure connection.
+                In the directory that will be read, in the Microsoft Entra admin center. Do not use
+                the application of the Azure connection.
               </CardDescription>
             </div>
           </CardHeader>
@@ -202,6 +259,11 @@ export function ConnectGraphWizard() {
               <SetupGuide model="two" service="graph" />
             </div>
             <ol className="grid list-decimal gap-2 pl-5">
+              <li>
+                Sign in to the directory that will be read. If you work in several, switch with{" "}
+                <strong>Settings → Directories + subscriptions</strong>. A customer directory
+                (External ID or Azure AD B2C) is a directory of its own.
+              </li>
               <li>
                 Open <strong>App registrations → New registration</strong>. Name it for example{" "}
                 <code>CloudLedger-Graph-Reader</code>; accounts in this organizational directory
@@ -274,16 +336,30 @@ export function ConnectGraphWizard() {
                     <ClientField
                       id="g-client"
                       value={field.value}
-                      onChange={field.onChange}
+                      onChange={(id) => {
+                        // A tenant ID suggested for one client is not carried to another one.
+                        if (id !== field.value && fromSuggestion) form.setValue("tenantId", "");
+                        field.onChange(id);
+                      }}
                       error={err.clientId?.message}
                     />
                   )}
+                />
+                <KnownDirectories
+                  connected={connected}
+                  suggested={suggested}
+                  checked={!!clientId && checked}
+                  kindOf={kindOf}
+                  current={same}
+                  onUse={(id) =>
+                    form.setValue("tenantId", id, { shouldValidate: form.formState.isSubmitted })
+                  }
                 />
                 <FormField
                   label="Connection name"
                   htmlFor="g-name"
                   error={err.displayName?.message}
-                  hint="For example “Contoso Entra ID”."
+                  hint="For example “Contoso Entra ID”. It tells this directory apart from others."
                 >
                   <Input id="g-name" {...text("displayName")} aria-invalid={!!err.displayName} />
                 </FormField>
@@ -291,6 +367,7 @@ export function ConnectGraphWizard() {
                   label="Directory (tenant) ID"
                   htmlFor="g-tenant"
                   error={err.tenantId?.message}
+                  hint="Of the directory to read. It can differ from the tenant of Azure."
                 >
                   <Input
                     id="g-tenant"
@@ -454,5 +531,82 @@ export function ConnectGraphWizard() {
         </Card>
       )}
     </>
+  );
+}
+
+/** What is known about the chosen client's directories, next to the field for the tenant ID. */
+function KnownDirectories({
+  connected,
+  suggested,
+  checked,
+  kindOf,
+  current,
+  onUse,
+}: {
+  connected: readonly GraphConnection[];
+  suggested: readonly FoundDirectory[];
+  /** Azure's inventory was looked at for this client. */
+  checked: boolean;
+  kindOf: (c: GraphConnection) => DirectoryKind | null;
+  current: string | null;
+  onUse: (tenantId: string) => void;
+}) {
+  if (!connected.length && !suggested.length && !checked) return null;
+  return (
+    <section
+      aria-label="Directories of this client"
+      className="grid gap-3 rounded-md border bg-muted/40 p-3 text-xs"
+    >
+      {connected.length > 0 && (
+        <div className="grid gap-1">
+          <h3 className="font-medium">Already connected</h3>
+          <ul className="grid gap-1 text-muted-foreground">
+            {connected.map((c) => (
+              <li key={c.id}>
+                <span className="wrap-anywhere text-foreground">{c.displayName}</span> ·{" "}
+                <DirectoryIdentity connection={c} kind={kindOf(c)} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {!suggested.length && checked && (
+        <p className="text-muted-foreground">
+          No further directory was found in the Azure inventory. {DISCOVERY_LIMIT}
+        </p>
+      )}
+      {suggested.length > 0 && (
+        <div className="grid gap-1">
+          <h3 className="font-medium">Found in Azure, not connected</h3>
+          <ul className="grid gap-2 text-muted-foreground">
+            {suggested.map((d) => (
+              <li key={d.tenantId} className="flex flex-wrap items-center justify-between gap-2">
+                <span className="min-w-0">
+                  <span className="wrap-anywhere text-foreground">{d.name}</span> ·{" "}
+                  {DIRECTORY_KIND_LABEL[d.kind]} ·{" "}
+                  <span className="font-mono break-all">{d.tenantId}</span>
+                  <span className="block wrap-anywhere">Source: {foundSource(d)}</span>
+                  <span className="block">Status: {foundStatus(d)}</span>
+                </span>
+                {d.tenantId === current ? (
+                  <span className="font-medium text-foreground">Entered below</span>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    aria-label={`Use this tenant ID: ${d.name}`}
+                    onClick={() => onUse(d.tenantId)}
+                  >
+                    Use this tenant ID
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+          <p className="text-muted-foreground">{DISCOVERY_LIMIT}</p>
+        </div>
+      )}
+    </section>
   );
 }

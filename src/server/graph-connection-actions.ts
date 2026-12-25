@@ -64,6 +64,9 @@ const SESSION_ENDED = {
   error: "Your session has ended. Sign in again; nothing was sent to Microsoft.",
 };
 
+const ALREADY_CONNECTED =
+  "This client already has a Microsoft Graph connection for this tenant. If its secret no longer works, replace the secret instead.";
+
 export async function connectMicrosoftGraph(
   input: GraphConnectionInput,
 ): Promise<GraphConnectResult> {
@@ -87,18 +90,21 @@ export async function connectMicrosoftGraph(
   if (allowed !== true || !client)
     return { ok: false, error: "Choose a client you can manage.", field: "clientId" };
 
-  const warnings = await warningsFor(supabase, {
+  const checked = await warningsFor(supabase, {
     clientId: v.clientId,
     organizationId: client.organization_id,
     tenantId: v.tenantId,
     userId: user.id,
   });
-  if (!warnings)
+  if (!checked)
     return {
       ok: false,
       error:
         "CloudLedger could not check which clients already use this tenant. Nothing was sent to Microsoft or saved. Try again.",
     };
+  // The database refuses it as well; this says so before anything is sent to Microsoft.
+  if (checked.connected) return { ok: false, error: ALREADY_CONNECTED, field: "tenantId" };
+  const { warnings } = checked;
   if (warnings.some((w) => !v.confirmed.includes(w.code)))
     return { ok: false, error: "Confirm the points below to continue.", confirm: warnings };
 
@@ -138,8 +144,7 @@ export async function connectMicrosoftGraph(
       case "23505":
         return {
           ok: false,
-          error:
-            "This client already has a Microsoft Graph connection for this tenant. If it is disconnected, replace its secret instead.",
+          error: ALREADY_CONNECTED,
           field: "tenantId",
         };
       case "22023":

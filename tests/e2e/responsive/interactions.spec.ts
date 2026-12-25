@@ -108,7 +108,7 @@ test.describe("on a touch phone", () => {
       "descending",
     );
     await page.getByRole("button", { name: "Next page" }).tap();
-    await expect(page.getByText("51–100 of 123")).toBeVisible();
+    await expect(page.getByText("51–100 of 125")).toBeVisible();
     await box.locator("tbody tr").first().getByRole("link").first().tap();
     await expect(page).toHaveURL(/\/demo\/inventory\/.+/);
   });

@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { DirectoryIdentity } from "@/features/identity/directories";
 import { SourceStateBadge } from "@/features/shared/capability-read-state";
 import { DetailsPopover } from "@/features/shared/read-details";
 import { useNow } from "@/lib/data/use-now";
@@ -26,6 +27,7 @@ import {
   type DirectoryCapabilities,
   type PermissionCheck,
 } from "@/lib/domain/directory";
+import type { DirectoryKind } from "@/lib/domain/customer-directories";
 import {
   directoryReads,
   directoryReadText,
@@ -133,6 +135,7 @@ export function PermissionCheckView({ check }: { check: PermissionCheck | null }
 export function GraphConnectionCard({
   connection: c,
   client,
+  kind = null,
   state,
   statesLoaded,
   syncing,
@@ -141,6 +144,8 @@ export function GraphConnectionCard({
 }: {
   connection: GraphConnection;
   client: string;
+  /** What Azure says about this directory; null when it says nothing. */
+  kind?: DirectoryKind | null;
   state: ConnectionSyncState;
   statesLoaded: boolean;
   syncing: boolean;
@@ -170,7 +175,7 @@ export function GraphConnectionCard({
           </button>
           <p className="text-xs text-muted-foreground">{client} · Microsoft Graph · Optional</p>
           <p className="text-xs text-muted-foreground">
-            Tenant <span className="font-mono break-all">{c.externalTenantId}</span>
+            <DirectoryIdentity connection={c} kind={kind} />
           </p>
         </div>
         <div className="flex items-center gap-1.5">

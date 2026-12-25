@@ -19,9 +19,9 @@ import { ROLE_PERMISSIONS, type Role } from "@/lib/permissions";
  * Identity screens (plan 6.2) on the synthetic directories: every state has its own words, a
  * number exists only for a complete read, and a role without `identity.view` causes no request.
  */
-const nav = vi.hoisted(() => ({ params: "" }));
+const nav = vi.hoisted(() => ({ params: "", replace: vi.fn(), push: vi.fn() }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+  useRouter: () => ({ replace: nav.replace, push: nav.push }),
   usePathname: () => "/app/identity",
   useSearchParams: () => new URLSearchParams(nav.params),
 }));
@@ -46,11 +46,14 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   nav.params = "";
+  nav.replace.mockClear();
+  nav.push.mockClear();
   window.localStorage.clear();
 });
 
 type Overrides = Partial<Record<keyof EstateRepository, (...args: never[]) => unknown>>;
 function show(node: ReactNode, o: Overrides = {}, role: Role = "owner") {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const repository = new Proxy(repo, {
     get(target, key, receiver) {
       const replaced = o[key as keyof EstateRepository];
@@ -59,18 +62,19 @@ function show(node: ReactNode, o: Overrides = {}, role: Role = "owner") {
       return typeof value === "function" ? value.bind(target) : value;
     },
   }) as EstateRepository;
-  return render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
+  const page = (as: Role) => (
+    <QueryClientProvider client={client}>
       <WorkspaceProvider
-        workspace={{ ...workspace, role, permissions: ROLE_PERMISSIONS[role] }}
+        workspace={{ ...workspace, role: as, permissions: ROLE_PERMISSIONS[as] }}
         repository={repository}
       >
         <ScopeProvider storageKey="test">{node}</ScopeProvider>
       </WorkspaceProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(page(role));
+  /** The same open page, with everything it has loaded, for a member whose role was changed. */
+  return { ...view, changeRole: (to: Role) => view.rerender(page(to)) };
 }
 const connections = (rows: GraphConnection[]) => ({
   listGraphConnections: () => Promise.resolve(rows),
@@ -292,10 +296,207 @@ describe("Identity lists", () => {
     expect(sheet.getByText("Object ID")).toBeInTheDocument();
   });
 
-  it("a connection id of another workspace falls back to an own one", async () => {
+  it("a connection id the reader cannot see is said so; no other directory takes its place", async () => {
     nav.params = "tab=users&connection=00000000-0000-4000-8000-00000000ffff";
+    const searchDirectory = vi.fn();
+    show(<IdentityPage />, { searchDirectory });
+    expect(await screen.findByText(/^This directory is not available\./)).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Choose a directory" })).toBeVisible();
+    expect(searchDirectory).not.toHaveBeenCalled();
+  });
+});
+
+/** Several directories of one client, and those Azure names without a connection (plan 3.10). */
+describe("Several directories", () => {
+  /** The client with two directories: its organization's and its customers'. */
+  const two = () => {
+    const c = graph.find((g) => graph.filter((x) => x.clientId === g.clientId).length === 2)!;
+    const own = graph.filter((g) => g.clientId === c.clientId);
+    const customers = own.find((g) => /Customers/.test(g.displayName))!;
+    return { clientId: c.clientId, customers, staff: own.find((g) => g !== customers)! };
+  };
+  const scopeTo = (clientId: string) =>
+    window.localStorage.setItem("test", JSON.stringify({ clientId }));
+  const FOUND = "meridian-shoppers.example";
+
+  it("a list needs a chosen directory: nothing is read and nothing is mixed before", async () => {
+    const { clientId, customers, staff } = two();
+    scopeTo(clientId);
+    nav.params = "tab=users";
+    const searchDirectory = vi.fn();
+    show(<IdentityPage />, { searchDirectory });
+    expect(await screen.findByRole("combobox", { name: "Directory" })).toHaveTextContent(
+      "Choose a directory",
+    );
+    expect(searchDirectory).not.toHaveBeenCalled();
+    for (const c of [customers, staff])
+      expect(screen.getAllByText(c.displayName).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(customers.displayName) }));
+    expect(nav.replace).toHaveBeenLastCalledWith(
+      `/app/identity?tab=users&connection=${customers.id}`,
+      { scroll: false },
+    );
+    // The button goes away with the choice; the keyboard focus is on what names it now.
+    expect(screen.getByRole("combobox", { name: "Directory" })).toHaveFocus();
+  });
+
+  it("a found directory leaves the open page when the role no longer includes Identity", async () => {
+    const { changeRole } = show(<ClientIdentityCard clientId={refused().clientId} />);
+    expect(await screen.findByText(FOUND)).toBeVisible();
+    changeRole("viewer");
+    await waitFor(() => expect(screen.queryByText(FOUND)).toBeNull());
+  });
+
+  it("the same person in two directories is two accounts; each list asks only its own", async () => {
+    const { clientId, customers, staff } = two();
+    scopeTo(clientId);
+    const asked: string[] = [];
+    const searchDirectory = (q: Parameters<EstateRepository["searchDirectory"]>[0]) => {
+      asked.push(q.connectionId);
+      return repo.searchDirectory(q);
+    };
+    const upn = async (c: GraphConnection) => {
+      asked.length = 0;
+      nav.params = `tab=users&connection=${c.id}`;
+      show(<IdentityPage />, { searchDirectory });
+      const names = await screen.findAllByRole("button", { name: /Mara Keller/ });
+      expect(new Set(asked)).toEqual(new Set([c.id]));
+      expect(names.length).toBeGreaterThan(0);
+      const domain = document.body.textContent!;
+      cleanup();
+      return domain;
+    };
+    const first = await upn(staff);
+    const second = await upn(customers);
+    expect(first).toContain("@northstar.example");
+    expect(first).not.toContain("@northstar-customers.example");
+    expect(second).toContain("@northstar-customers.example");
+    expect(second).not.toContain("@northstar.example");
+  });
+
+  it("a customer directory explains the missing email address", async () => {
+    const { clientId, customers, staff } = two();
+    scopeTo(clientId);
+    const note = /^In a customer directory, the address a customer signs in with/;
+    nav.params = `tab=users&connection=${customers.id}`;
     show(<IdentityPage />);
-    expect(await screen.findByRole("combobox", { name: "Tenant" })).toBeInTheDocument();
+    expect(await screen.findByText(note)).toBeVisible();
+    cleanup();
+    nav.params = `tab=users&connection=${staff.id}`;
+    show(<IdentityPage />);
+    await screen.findAllByRole("button", { name: /Keller/ });
+    expect(screen.queryByText(note)).toBeNull();
+  });
+
+  it("one that fails does not touch the other: own state, counts and dates", async () => {
+    const { clientId, customers, staff } = two();
+    scopeTo(clientId);
+    const error = { status: "error" as const, message: "HTTP 503", checkedAt: null };
+    const broken: GraphConnection = {
+      ...customers,
+      status: "error",
+      lastSuccessfulSyncAt: null,
+      capabilities: Object.fromEntries(
+        Object.keys(customers.capabilities).map((k) => [k, error]),
+      ) as unknown as GraphConnection["capabilities"],
+    };
+    show(<IdentityPage />, connections([broken, staff]));
+    const good = await tenant(staff);
+    await waitFor(() =>
+      expect(within(good.getByTestId("list-user")).getByTitle(/^As of/)).toHaveTextContent(
+        /^[1-9]\d*$/,
+      ),
+    );
+    const bad = await tenant(broken);
+    expect(within(bad.getByTestId("list-user")).queryByText(/^\d+$/)).toBeNull();
+    expect(bad.getByText(/No list was read completely yet/)).toBeInTheDocument();
+    expect(graphStatusWord([broken, staff])).toBe("needs attention (1 of 2 directories)");
+    expect(graphStatusWord([customers, staff])).toBe("connected (2 directories)");
+  });
+
+  it("a link to another client's directory names that client and offers to switch", async () => {
+    const { customers, staff } = two();
+    const other = graph.find((g) => g.clientId !== staff.clientId)!;
+    scopeTo(other.clientId);
+    nav.params = `tab=users&connection=${customers.id}`;
+    const searchDirectory = vi.fn();
+    show(<IdentityPage />, { searchDirectory });
+    expect(await screen.findByText(/^This directory belongs to .*, not to/)).toBeVisible();
+    expect(screen.getByRole("button", { name: /^Switch to / })).toBeVisible();
+    expect(
+      searchDirectory.mock.calls.some(
+        ([q]) => (q as { connectionId: string }).connectionId === customers.id,
+      ),
+    ).toBe(false);
+  });
+
+  it("a found directory has its source, its state and a way to connect it", async () => {
+    show(<IdentityPage />);
+    const s = within(await screen.findByRole("region", { name: "Found in Azure, not connected" }));
+    const item = s.getByText(FOUND).closest("li")!;
+    expect(item).toHaveTextContent(
+      "Source: Azure inventory, resource type Microsoft.AzureActiveDirectory/ciamDirectories",
+    );
+    expect(item).toHaveTextContent(
+      /Status: Not connected to Microsoft Graph\. Azure last returned the link on/,
+    );
+    const link = within(item).getByRole("link", { name: `Connect ${FOUND}` });
+    const query = new URL(link.getAttribute("href")!, "http://x").searchParams;
+    expect(query.get("type")).toBe("graph");
+    expect(query.get("client")).toBe(refused().clientId);
+    expect(item).toHaveTextContent(query.get("tenant")!);
+    expect(s.getByText(/This list can be incomplete/)).toBeVisible();
+    // The connected directory that Azure names as well is not listed as found.
+    expect(s.queryByText(/northstar-customers/)).toBeNull();
+    expect(screen.getByRole("link", { name: "Add another directory" })).toBeVisible();
+  });
+
+  it("Security Analyst: sees it, but no way to connect", async () => {
+    show(<IdentityPage />, {}, "security_analyst");
+    expect(await screen.findByText(FOUND)).toBeVisible();
+    expect(screen.queryByRole("link", { name: /^Connect |Add another/ })).toBeNull();
+    expect(screen.getByText(/An owner or administrator can connect one/)).toBeVisible();
+  });
+
+  it("nothing found is not 'there is none', and a failed look is not 'nothing found'", async () => {
+    show(<IdentityPage />, { listResources: () => Promise.resolve({ rows: [], total: 0 }) });
+    expect(await screen.findByTestId("found-none")).toHaveTextContent(
+      /No further directory was found in the Azure inventory\. This list can be incomplete/,
+    );
+    cleanup();
+    show(<IdentityPage />, { listResources: () => Promise.reject(new Error("x")) });
+    expect(
+      await screen.findByText(/^Whether Azure names further directories could not be checked/),
+    ).toBeVisible();
+    expect(screen.queryByTestId("found-none")).toBeNull();
+  });
+
+  it.each(["finance", "viewer"] as const)(
+    "%s: the client page names no found directory and asks for none",
+    async (role) => {
+      const listResources = vi.fn(() => Promise.resolve({ rows: [], total: 0 }));
+      show(<ClientIdentityCard clientId={refused().clientId} />, { listResources }, role);
+      const card = within(await screen.findByTestId("client-identity"));
+      expect(await card.findByText(refused().displayName)).toBeInTheDocument();
+      expect(listResources).not.toHaveBeenCalled();
+      expect(card.queryByText(FOUND)).toBeNull();
+      expect(card.queryByRole("link", { name: /directory/ })).toBeNull();
+    },
+  );
+
+  it("client page: both directories in one place, each with its state and last read", async () => {
+    const { clientId, customers, staff } = two();
+    show(
+      <ClientIdentityCard clientId={clientId} />,
+      connections([{ ...customers, status: "error" }, staff]),
+    );
+    const bad = within(await screen.findByTestId(`directory-${customers.id}`));
+    const good = within(screen.getByTestId(`directory-${staff.id}`));
+    expect(bad.getByText("Error")).toBeInTheDocument();
+    expect(good.getByText("Connected")).toBeInTheDocument();
+    expect(good.getByText(/Last complete read|lists read completely/)).toBeInTheDocument();
+    fireEvent.click(good.getByRole("button", { name: `Open Identity: ${staff.displayName}` }));
+    expect(nav.push).toHaveBeenLastCalledWith(`/app/identity?connection=${staff.id}`);
   });
 });
 
@@ -312,8 +513,12 @@ describe("Clients and connections", () => {
   it("client page: counts for a role with Identity", async () => {
     show(<ClientIdentityCard clientId={full().clientId} />);
     const card = within(await screen.findByTestId("client-identity"));
-    expect(await card.findByRole("button", { name: "Open Identity" })).toBeInTheDocument();
-    expect(await card.findByText(/applications? with a credential that ends/)).toBeInTheDocument();
+    expect(
+      await card.findByRole("button", { name: `Open Identity: ${full().displayName}` }),
+    ).toBeInTheDocument();
+    expect(
+      (await card.findAllByText(/applications? with a credential that ends/)).length,
+    ).toBeGreaterThan(0);
   });
 
   it("client page: a Viewer sees the state but no names, counts or requests", async () => {
@@ -324,8 +529,10 @@ describe("Clients and connections", () => {
       "viewer",
     );
     const card = within(await screen.findByTestId("client-identity"));
-    expect(await card.findByText(/Your role does not include users, groups/)).toBeInTheDocument();
-    expect(card.queryByRole("button", { name: "Open Identity" })).toBeNull();
+    expect(
+      (await card.findAllByText(/Your role does not include users, groups/)).length,
+    ).toBeGreaterThan(0);
+    expect(card.queryByRole("button", { name: /^Open Identity/ })).toBeNull();
     expect(asked).not.toHaveBeenCalled();
   });
 

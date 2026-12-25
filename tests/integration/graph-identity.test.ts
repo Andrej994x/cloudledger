@@ -3,6 +3,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AzureThrottledError } from "@/lib/cloud/providers/azure/transport";
 import { LiveRepository } from "@/lib/data/live-repository";
 import { directoryRead, principalName } from "@/lib/domain/directory-read";
+import {
+  DIRECTORY_RESOURCE_TYPES,
+  linkedDirectories,
+  unconnectedDirectories,
+} from "@/lib/domain/customer-directories";
 import { sealCredential } from "@/lib/encryption/vault";
 import { createGraphReaderFactory } from "@/lib/sync/graph-reader";
 import { processNextJob } from "@/lib/sync/worker";
@@ -602,6 +607,228 @@ describe("partial, failed and limited reads keep what is known", () => {
     });
     expect((await read(b2)).outcome.status).toBe("succeeded");
     expect(waits.some((w) => w >= 7000)).toBe(true);
+  });
+});
+
+/** Owner request 2026-12-25: an organization's directory and a customer directory of one client. */
+describe("two directories of one client", () => {
+  const repo = (u: TestUser, org: string) => new LiveRepository(u.client, org, u.id);
+
+  it("the same person in both stays two accounts, never merged by address", async () => {
+    // The very same sign-in name and address in tenant 1 and tenant 2.
+    const same = { mail: "mila.adams@one.example", userPrincipalName: "mila.adams@one.example" };
+    graph.tenants.get(T2)!.users.push({ ...user(id(50), "Mila Adams", "one.example"), ...same });
+    await read(b1);
+    await read(b2);
+    const rows = await sql<{ connection_id: string; tenant_id: string; object_id: string }[]>`
+      select connection_id, tenant_id, object_id from public.directory_objects
+       where client_id = ${b1.clientId} and object_type = 'user' and display_name = 'Mila Adams'
+       order by tenant_id`;
+    expect(rows).toEqual([
+      { connection_id: b1.id, tenant_id: T1, object_id: SHARED_ID },
+      { connection_id: b2.id, tenant_id: T2, object_id: id(50) },
+    ]);
+    // Each list holds its own directory only, whatever is searched for.
+    const owner = repo(owner1, org1);
+    for (const [c, object] of [
+      [b1, SHARED_ID],
+      [b2, id(50)],
+    ] as const) {
+      const page = await owner.searchDirectory({
+        connectionId: c.id,
+        type: "user",
+        search: "mila",
+      });
+      expect(page!.rows.map((r) => [r.connectionId, r.objectId])).toEqual([[c.id, object]]);
+    }
+  });
+
+  it("one with a wrong secret fails alone: the other is read, with its own state and dates", async () => {
+    const before = { b1: await row(b1), b2: await row(b2) };
+    const kept = await names(b2, "user");
+    graph.tenants.get(T2)!.apps[APP]!.secret = "changed-in-entra";
+    // Both wait at the same time; neither job waits for the other's result.
+    const [bad, good] = [await queue(b2), await queue(b1)];
+    const outcomes = new Map<string, string>();
+    for (let i = 0; i < 2; i++) {
+      const res = await processNextJob({
+        db,
+        leaseClient,
+        workerId: "graph-test",
+        readerFactory: async () => {
+          throw new Error("a Graph job must never build an Azure reader");
+        },
+        graphReaderFactory: readerFactory,
+        heartbeatMs: 60_000,
+        log: (m) => logs.push(m),
+      });
+      outcomes.set(res!.jobId, res!.outcome.status);
+    }
+    graph.tenants.get(T2)!.apps[APP]!.secret = `mock-secret-${T2}`;
+    expect(outcomes.get(bad)).toBe("failed");
+    expect(outcomes.get(good)).toBe("succeeded");
+    const after = { b1: await row(b1), b2: await row(b2) };
+    expect(after.b1.status).toBe("active");
+    expect(Date.parse(after.b1.last_successful_sync_at!)).toBeGreaterThan(
+      Date.parse(before.b1.last_successful_sync_at!),
+    );
+    expect(after.b2.status).toBe("error");
+    expect(after.b2.last_successful_sync_at).toBe(before.b2.last_successful_sync_at);
+    expect(await names(b2, "user")).toEqual(kept);
+    // The good secret again: read by its own job, without touching the first directory.
+    await cancelQueued(b2);
+    expect((await read(b2)).outcome.status).toBe("succeeded");
+    expect((await row(b2)).status).toBe("active");
+    expect((await row(b1)).updated_at).toBe(after.b1.updated_at);
+  });
+
+  it("two directories are synchronized on request, each with its own job", async () => {
+    for (const c of [b1, b2]) await cancelQueued(c);
+    const asked = await Promise.all(
+      [b1, b2].map((c) =>
+        owner1.client.rpc("request_sync", { p_connection_id: c.id, p_kind: "full" }),
+      ),
+    );
+    expect(asked.map((a) => a.error)).toEqual([null, null]);
+    const { data } = await db
+      .from("sync_jobs")
+      .select("connection_id, kind")
+      .in("connection_id", [b1.id, b2.id])
+      .eq("status", "queued");
+    expect(data!.map((j) => j.connection_id).sort()).toEqual([b1.id, b2.id].sort());
+    expect(new Set(data!.map((j) => j.kind))).toEqual(new Set(["identity"]));
+    for (const c of [b1, b2]) await cancelQueued(c);
+    // Neither a viewer nor another organization's owner can ask.
+    for (const u of [viewer, owner2]) {
+      const refused = await u.client.rpc("request_sync", {
+        p_connection_id: b2.id,
+        p_kind: "full",
+      });
+      expect(refused.error).not.toBeNull();
+    }
+  });
+
+  it("the filter for applications registered in the directory uses that directory's tenant", async () => {
+    const principals = graph.tenants.get(T2)!.servicePrincipals;
+    principals.push(
+      servicePrincipal(id(41), id(141), "Two own app", { appOwnerOrganizationId: T2 }),
+      servicePrincipal(id(42), id(142), "Of tenant one", { appOwnerOrganizationId: T1 }),
+    );
+    await read(b2);
+    const q = {
+      connectionId: b2.id,
+      type: "service_principal",
+      filter: "registered_here",
+    } as const;
+    const page = await repo(owner1, org1).searchDirectory(q);
+    expect(page!.rows.map((r) => r.displayName)).toEqual(["Two own app"]);
+    expect(page!.total).toBe(1);
+    expect(
+      (await repo(owner1, org1).searchDirectory({ ...q, search: "nothing like it" }))!.rows,
+    ).toEqual([]);
+    // "_" is searched for as it is written, as everywhere else in this list.
+    const found = async (search: string) =>
+      (await repo(owner1, org1).searchDirectory({ ...q, search }))!.rows.map((r) => r.displayName);
+    expect(await found("own app")).toEqual(["Two own app"]);
+    expect(await found("own_app")).toEqual([]);
+    for (const [u, org] of [
+      [viewer, org1],
+      [restricted, org1],
+      [owner2, org2],
+    ] as const)
+      expect((await repo(u, org).searchDirectory(q))?.rows ?? []).toEqual([]);
+  });
+
+  it("a directory Azure names is found only by those who may see that client", async () => {
+    const FOUND_A = "c1000000-0000-4000-8000-0000000000f1";
+    const FOUND_B = "c1000000-0000-4000-8000-0000000000f2";
+    const subscriptions: string[] = [];
+    const link = async (clientId: string, connectionId: string, tenant: string, name: string) => {
+      const sub = await db
+        .from("cloud_subscriptions")
+        .insert({
+          organization_id: org1,
+          client_id: clientId,
+          connection_id: connectionId,
+          provider: "azure",
+          external_id: randomUUID(),
+          display_name: name,
+        })
+        .select("id")
+        .single();
+      if (sub.error) throw sub.error;
+      subscriptions.push(sub.data.id);
+      const { error } = await db.from("resources").insert({
+        organization_id: org1,
+        client_id: clientId,
+        connection_id: connectionId,
+        subscription_id: sub.data.id,
+        provider: "azure",
+        external_id: `/subscriptions/x/resourceGroups/rg/providers/Microsoft.AzureActiveDirectory/ciamDirectories/${name}`,
+        name,
+        provider_type: "microsoft.azureactivedirectory/ciamdirectories",
+        category: "identity",
+        region: "europe",
+        resource_group: "rg",
+        properties: { tenantId: tenant },
+      });
+      if (error) throw error;
+    };
+    const azureB = await db
+      .from("cloud_connections")
+      .insert({
+        organization_id: org1,
+        client_id: b1.clientId,
+        provider: "azure",
+        display_name: "Azure B",
+        auth_method: "service_principal",
+        external_tenant_id: T1,
+        application_id: randomUUID(),
+        status: "active",
+      })
+      .select("id")
+      .single();
+    if (azureB.error) throw azureB.error;
+    await link(a1.clientId, azureA, FOUND_A, "shop-a.example");
+    await link(b1.clientId, azureB.data.id, FOUND_B, "shop-b.example");
+    // Tenant 2 is linked as well, but the client reads it already.
+    await link(b1.clientId, azureB.data.id, T2.toUpperCase(), "connected.example");
+    const found = async (u: TestUser, org: string, clientId: string | null = null) => {
+      const r = repo(u, org);
+      const [page, azure, connected] = await Promise.all([
+        r.listResources({
+          clientId,
+          providerTypes: DIRECTORY_RESOURCE_TYPES,
+          withProperties: true,
+          pageSize: 500,
+        }),
+        r.listConnections(clientId),
+        r.listGraphConnections(clientId),
+      ]);
+      return unconnectedDirectories(linkedDirectories(page.rows), azure, connected).map(
+        (d) => d.tenantId,
+      );
+    };
+    expect((await found(owner1, org1)).sort()).toEqual([FOUND_A, FOUND_B]);
+    expect(await found(owner1, org1, b1.clientId)).toEqual([FOUND_B]);
+    expect(await found(restricted, org1)).toEqual([FOUND_A]);
+    // A manipulated client id in the address gives nothing.
+    expect(await found(restricted, org1, b1.clientId)).toEqual([]);
+    expect(await found(owner2, org2)).toEqual([]);
+    expect(await found(owner2, org1)).toEqual([]);
+    // The next tests read this Azure connection with subscriptions of their own.
+    for (const [table, column] of [
+      ["resources", "subscription_id"],
+      ["cloud_subscriptions", "id"],
+    ] as const) {
+      const { error } = await db
+        .from(table)
+        .delete()
+        .in(column as "id", subscriptions);
+      expect(error).toBeNull();
+    }
+    const removed = await db.from("cloud_connections").delete().eq("id", azureB.data.id);
+    expect(removed.error).toBeNull();
   });
 });
 

@@ -41,13 +41,14 @@ export interface WorkerScope {
 
 /**
  * Looks the scoped connection up and refuses (fail closed) when it does not exist, cannot be
- * read, is synthetic or of an unknown provider, or fails the database's scope check: it must be
- * the only connection of its provider in its client and organization, and the organization's
- * audit trail must show no other one ever created or deleted there. (Azure and Microsoft Graph
- * jobs write different tables, enforced by the database, so the other provider is no risk.) A scoped job runs the normal engine, which
- * also writes client- and organization-wide records (recommendations, budget alerts); these
+ * read, is synthetic or of an unknown provider, or fails the database's scope check. An Azure
+ * connection must be the only one of its provider in its client and organization, and the
+ * organization's audit trail must show no other one ever created or deleted there: an Azure job
+ * also writes client- and organization-wide records (recommendations, budget alerts), and these
  * rules keep those writes within data that came from this connection (CX-C1-SW-01,
- * CX-C1-SW-R1-02). Nothing is written.
+ * CX-C1-SW-R1-02). A Microsoft Graph connection may stand beside others, because its job writes
+ * only rows of its own connection (enforced by the database); its own creation must be on record.
+ * Nothing is written.
  */
 export async function resolveWorkerScope(db: Db, connectionId: string): Promise<WorkerScope> {
   const { data, error } = await db

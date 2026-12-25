@@ -208,13 +208,14 @@ export async function connectSharedApplication(
   if (allowed !== true || !client)
     return { ok: false, error: "Choose a client you can manage.", field: "clientId" };
   const existing = await connectionsOf(supabase, v);
-  const warnings = await warningsFor(supabase, {
+  const checked = await warningsFor(supabase, {
     clientId: v.clientId,
     organizationId: client.organization_id,
     tenantId: v.tenantId,
     userId: user.id,
   });
-  if (!existing || !warnings) return WARNINGS_UNKNOWN;
+  if (!existing || !checked) return WARNINGS_UNKNOWN;
+  const { warnings } = checked;
   if (existing.length > 0)
     return {
       ok: false,
@@ -223,6 +224,8 @@ export async function connectSharedApplication(
         : "This application has a disconnected connection for this client. Replace its secret on the connections page to connect it again, then add the other service there.",
       field: "applicationId",
     };
+  // Another application already reads this directory for this client: said before anything is sent.
+  if (checked.connected) return { ok: false, error: OTHER_GRAPH_CONNECTION, field: "tenantId" };
   if (warnings.some((w) => !v.confirmed.includes(w.code)))
     return { ok: false, error: "Confirm the points below to continue.", confirm: warnings };
 
@@ -435,13 +438,15 @@ export async function connectWithStoredApplication(
         error: "Confirm that the whole tenant may be read and shown for this client",
         field: "wholeTenant",
       };
-    const warnings = await warningsFor(supabase, {
+    const checked = await warningsFor(supabase, {
       clientId: source.client_id,
       organizationId: source.organization_id,
       tenantId: source.external_tenant_id,
       userId: user.id,
     });
-    if (!warnings) return WARNINGS_UNKNOWN;
+    if (!checked) return WARNINGS_UNKNOWN;
+    if (checked.connected) return { ok: false, error: OTHER_GRAPH_CONNECTION };
+    const { warnings } = checked;
     if (warnings.some((w) => !v.confirmed.includes(w.code)))
       return { ok: false, error: "Confirm the points below to continue.", confirm: warnings };
   }

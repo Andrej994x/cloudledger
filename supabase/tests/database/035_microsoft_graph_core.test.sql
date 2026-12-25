@@ -5,7 +5,7 @@
 -- Every id, tenant and address is invented.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(161);
+select plan(165);
 
 -- Fixture: organizations O1 (clients A and B) and O2 (client C). Tenant T1 is connected to A and
 -- B of O1 and to C of O2; tenant T2 to A only.
@@ -406,6 +406,11 @@ select is(pg_temp.notices(1), 1, 'the first complete read makes one summary, not
 select is((select title from public.notifications where category = 'app_credential_expiry'
             and user_id = '00000000-0000-4000-8000-0000000035f1'),
   '2 applications have credentials that expired or expire soon', 'it counts applications');
+select ok((select bool_and(body like 'First read of ' || c.display_name || '.%'
+                  and link_path = '/identity?connection=' || c.id)
+            from public.notifications n, public.cloud_connections c
+           where n.category = 'app_credential_expiry' and n.organization_id = c.organization_id
+             and c.id = '00000000-0000-4000-8000-0000000035e1'), 'it names the directory and opens its overview, which shows both kinds of applications');
 select is(pg_temp.notices(5) + pg_temp.notices(6), 0, 'members without Identity are not notified');
 select is(pg_temp.notices(7), 1, 'a restricted analyst is notified for their client');
 select public.notify_expiring_credentials();
@@ -416,12 +421,38 @@ select public.notify_expiring_credentials();
 select is((select title from public.notifications where category = 'app_credential_expiry'
             and user_id = '00000000-0000-4000-8000-0000000035f1'), 'Billing sync: a credential expires within 7 days',
   'a later stage is announced once per application');
+select ok((select bool_and(body like 'Directory: ' || c.display_name || '. Microsoft returned %'
+                  and link_path = '/identity?tab=applications&connection=' || c.id)
+            from public.notifications n, public.cloud_connections c
+           where n.category = 'app_credential_expiry' and n.organization_id = c.organization_id
+             and c.id = '00000000-0000-4000-8000-0000000035e1'), 'and it says in which directory');
 select is((select distinct severity from public.notifications where category = 'app_credential_expiry'
             and organization_id = '00000000-0000-4000-8000-0000000035a1'), 'info',
   'CloudLedger adds no severity');
 delete from public.notifications where category = 'app_credential_expiry' and organization_id = '00000000-0000-4000-8000-0000000035a1';
 select public.notify_expiring_credentials();
 select is(pg_temp.notices(1), 0, 'a deleted notice does not come back');
+-- The link opens the list that holds the credential; for both lists, the overview.
+create function pg_temp.link_after(p_app interval, p_sp interval) returns text language plpgsql as $$
+begin
+  update public.directory_credentials set end_at = now() + case object_type when 'application' then p_app else p_sp end
+   where connection_id = '00000000-0000-4000-8000-0000000035e1' and object_id in ('app-1', 'sp-1');
+  perform public.notify_expiring_credentials();
+  return (select string_agg(distinct replace(link_path, '00000000-0000-4000-8000-0000000035e1', 'e1'), ' ')
+            from public.notifications where category = 'app_credential_expiry' and title like 'Billing sync%'
+             and user_id = '00000000-0000-4000-8000-0000000035f1');
+end;
+$$;
+create temp table t_ends as select object_type, object_id, credential_key, end_at from public.directory_credentials
+ where connection_id = '00000000-0000-4000-8000-0000000035e1';
+select is(pg_temp.link_after('300 days', '5 days'), '/identity?tab=applications&view=enterprise&connection=e1',
+  'an enterprise application''s credential opens the enterprise applications');
+delete from public.notifications where category = 'app_credential_expiry' and organization_id = '00000000-0000-4000-8000-0000000035a1';
+select is(pg_temp.link_after('4 days', '4 days'), '/identity?connection=e1', 'credentials in both lists open the overview');
+delete from public.notifications where category = 'app_credential_expiry' and organization_id = '00000000-0000-4000-8000-0000000035a1';
+update public.directory_credentials k set end_at = t.end_at from t_ends t
+ where k.connection_id = '00000000-0000-4000-8000-0000000035e1' and k.object_type = t.object_type
+   and k.object_id = t.object_id and k.credential_key = t.credential_key;
 select is((select count(*)::int from public.notifications where category = 'credential_expiring'
             and title = 'Credential of Third tenant expires within 7 days'
             and user_id = '00000000-0000-4000-8000-0000000035f1'), 1, 'the connection''s own credential is announced too');

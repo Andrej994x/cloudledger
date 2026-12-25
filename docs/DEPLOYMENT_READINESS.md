@@ -107,7 +107,7 @@ Implemented on 2026-12-25, not released. Before it is offered to customers:
   CloudLedger asks for the Reader role only; `/privacy` does not mention directory data.
 - ☐ Outgoing access from the web server **and** the worker to `graph.microsoft.com` (443); both already
   need `login.microsoftonline.com`.
-- ☐ Migrations `20261225000100` and `20261225000200` and the matching worker released together (above).
+- ☐ Migrations `20261225000100`, `20261225000200` and `20261225000300` and the matching worker released together (above).
 - ☐ The permission reference `src/lib/cloud/providers/graph/app-permissions.json` compared with
   Microsoft's current one, as part of the register review.
 

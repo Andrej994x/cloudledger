@@ -39,6 +39,14 @@ const SUBJECTS: { name: string; tenants: TenantKey[] }[] = [
   { name: "t2Finance", tenants: [] },
   { name: "t3Viewer", tenants: [] },
 ];
+/** Connections of the clients a user can see: client keys start with their organization. */
+const ownConnections = (name: string, tenants: readonly TenantKey[]) =>
+  state.connections.filter(
+    (c) =>
+      c.client.startsWith(name.slice(0, 2)) &&
+      tenants.includes(c.tenant) &&
+      (name !== "t1Restricted" || c.client === "t1c1"),
+  );
 const TO = new Date().toISOString().slice(0, 10);
 const FROM = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
 const PAGES = [
@@ -103,6 +111,14 @@ for (const s of SUBJECTS) {
     }
     expect(found).toEqual({});
     expect(seen.size > 0).toBe(s.tenants.length > 0);
+    // One chosen directory shows its own people only, also when others are permitted as well.
+    for (const c of ownConnections(s.name, s.tenants)) {
+      await page.goto(`/app/identity?tab=users&connection=${c.connectionId}`);
+      await expect(page.getByText(`${marker(c.tenant)} Person`).first()).toBeVisible();
+      const text = await pageText(page);
+      for (const t of TENANTS.filter((x) => x !== c.tenant))
+        expect(text, `${c.tenant} shows ${t}`).not.toContain(`${marker(t)} Person`);
+    }
     await page.goto("/app/identity");
     if (s.tenants.length === 0)
       await expect(page.getByText("Your role does not include Identity")).toBeVisible();

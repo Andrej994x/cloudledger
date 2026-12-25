@@ -8,9 +8,9 @@
  *   pnpm sync:controlled --connection <id> --job <authorized job id>
  *                         # claim and run exactly that job, then verify the queue is unchanged
  *
- * Runs only the given queued, untouched manual synchronization of the given connection, which
- * must be the only connection of its provider in its client and organization and the job first in
- * its queue. No
+ * Runs only the given queued, untouched manual synchronization of the given connection, and the
+ * job must be first in its queue. An Azure connection must be the only one of its provider in its
+ * client and organization; a Microsoft Graph connection may be one of several directories. No
  * polling, maintenance, scheduled syncs, retention, email delivery or follow-up scheduling: a
  * follow-up the job asks for stays recorded on the job and is not queued. Every other queued or
  * running job is fingerprinted before and after.

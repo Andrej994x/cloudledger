@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Workspace } from "@/lib/data/repository";
 import { WorkspaceProvider } from "@/lib/data/workspace-context";
@@ -13,6 +13,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 const CLIENT = vi.hoisted(() => "00000000-0000-4000-8000-0000000000b1");
+const OTHER_CLIENT = vi.hoisted(() => "00000000-0000-4000-8000-0000000000b2");
 const TENANT = "00000000-0000-4000-8000-0000000000d1";
 const connect = vi.fn<(v: Record<string, unknown>) => Promise<unknown>>();
 vi.mock("@/server/graph-connection-actions", () => ({
@@ -22,12 +23,62 @@ vi.mock("@/server/graph-connection-actions", () => ({
 vi.mock("@/server/connection-actions", () => ({}));
 vi.mock("@/lib/data/hooks", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
-  useClients: () => ({ data: [{ id: CLIENT, name: "Contoso" }], isLoading: false }),
+  useClients: () => ({
+    data: [
+      { id: CLIENT, name: "Contoso" },
+      { id: OTHER_CLIENT, name: "Fabrikam" },
+    ],
+    isLoading: false,
+  }),
 }));
 vi.mock("@/lib/data/scope-context", () => ({ useScope: () => ({ clientId: CLIENT }) }));
 const { ConnectGraphWizard } = await import("@/features/connections/connect-graph-wizard");
 
-function show({ role = "owner", isDemo = false }: { role?: Role; isDemo?: boolean } = {}) {
+const APP = "00000000-0000-4000-8000-0000000000e1";
+const FOUND = "00000000-0000-4000-8000-0000000000d7";
+/** What the reader may see: one connected directory and one that Azure names. */
+const several = {
+  listGraphConnections: () =>
+    Promise.resolve([
+      {
+        id: "g1",
+        clientId: CLIENT,
+        displayName: "Contoso staff",
+        externalTenantId: TENANT,
+        status: "active",
+        capabilities: {},
+      },
+    ]),
+  listConnections: () => Promise.resolve([]),
+  listResources: () =>
+    Promise.resolve({
+      total: 1,
+      rows: [
+        {
+          id: "r1",
+          clientId: CLIENT,
+          name: "shoppers.example",
+          providerType: "Microsoft.AzureActiveDirectory/ciamDirectories",
+          properties: { tenantId: FOUND },
+          lastSeenAt: "2026-12-20T10:00:00Z",
+          deletedAt: null,
+          missingSince: null,
+        },
+      ],
+    }),
+};
+function show({
+  role = "owner",
+  isDemo = false,
+  repository = {},
+  ...props
+}: {
+  role?: Role;
+  isDemo?: boolean;
+  repository?: object;
+  initialClientId?: string;
+  initialTenantId?: string;
+} = {}) {
   const workspace = {
     mode: "live",
     basePath: "/app",
@@ -39,8 +90,8 @@ function show({ role = "owner", isDemo = false }: { role?: Role; isDemo?: boolea
   } as unknown as Workspace;
   return render(
     <QueryClientProvider client={new QueryClient()}>
-      <WorkspaceProvider workspace={workspace} repository={{} as never}>
-        <ConnectGraphWizard />
+      <WorkspaceProvider workspace={workspace} repository={repository as never}>
+        <ConnectGraphWizard {...props} />
       </WorkspaceProvider>
     </QueryClientProvider>,
   );
@@ -207,6 +258,111 @@ describe("Connect Microsoft Graph", () => {
     );
     expect(secretField()).toHaveAttribute("aria-invalid", "true");
     expect(secretField().type).toBe("password");
+  });
+
+  describe("one more directory of the same client", () => {
+    const toForm = () => {
+      click(/^Continue/);
+      click(/^Enter credentials/);
+    };
+    const tenant = () => screen.getByLabelText("Directory (tenant) ID") as HTMLInputElement;
+
+    it("says what is connected, what Azure names with source and status, and fills its ID", async () => {
+      show({ repository: several });
+      expect(
+        await screen.findByRole("heading", { name: "Add another directory" }),
+      ).toBeInTheDocument();
+      expect(screen.getByText(/already has 1 directory connected/)).toHaveTextContent(
+        "Contoso staff",
+      );
+      click(/^Continue/);
+      expect(screen.getByText(/Directories \+ subscriptions/)).toBeInTheDocument();
+      click(/^Enter credentials/);
+      const known = within(
+        await screen.findByRole("region", { name: "Directories of this client" }),
+      );
+      expect(known.getByText("Contoso staff")).toBeInTheDocument();
+      expect(
+        known.getByText(/^Source: Azure inventory, resource type .*ciamDirectories$/),
+      ).toBeInTheDocument();
+      expect(known.getByText(/^Status: Not connected to Microsoft Graph/)).toBeInTheDocument();
+      expect(known.getByText(/This list can be incomplete/)).toBeInTheDocument();
+      expect(tenant().value).toBe("");
+      fireEvent.click(known.getByRole("button", { name: "Use this tenant ID: shoppers.example" }));
+      expect(tenant().value).toBe(FOUND);
+      expect(connect).not.toHaveBeenCalled();
+    });
+
+    it("any other tenant ID can be typed in", async () => {
+      show({ repository: several });
+      await screen.findByRole("heading", { name: "Add another directory" });
+      toForm();
+      const other = "00000000-0000-4000-8000-0000000000d9";
+      const type = (label: string, value: string) =>
+        fireEvent.change(screen.getByLabelText(label), { target: { value } });
+      type("Connection name", "Typed in");
+      type("Directory (tenant) ID", other);
+      type("Application (client) ID", APP);
+      type("Client secret value", "TEST_ONLY_secret");
+      fireEvent.click(screen.getByRole("checkbox", { name: /whole tenant may be read/ }));
+      click("Check and connect");
+      await waitFor(() => expect(connect).toHaveBeenCalledOnce());
+      expect(connect.mock.calls[0]![0]).toMatchObject({ clientId: CLIENT, tenantId: other });
+    });
+
+    it("an already connected directory is refused in the form and nothing is sent", async () => {
+      show({ repository: several });
+      await screen.findByRole("heading", { name: "Add another directory" });
+      await fill();
+      click("Check and connect");
+      expect(
+        (await screen.findAllByText(/already has a connection for this directory: Contoso staff/))
+          .length,
+      ).toBeGreaterThan(0);
+      expect(connect).not.toHaveBeenCalled();
+    });
+
+    it("the link from a found directory fills the client and the tenant ID, never more", async () => {
+      show({ repository: several, initialClientId: CLIENT, initialTenantId: FOUND });
+      await screen.findByRole("heading", { name: "Add another directory" });
+      toForm();
+      expect(tenant().value).toBe(FOUND);
+      expect(screen.getByText("Entered below")).toBeInTheDocument();
+      expect(secretField().value).toBe("");
+      expect(
+        (
+          screen.getByRole("checkbox", { name: /whole tenant may be read/ }) as HTMLElement
+        ).getAttribute("aria-checked"),
+      ).toBe("false");
+    });
+
+    it("a tenant ID suggested for one client is not carried to another; a typed one stays", async () => {
+      // Missing in jsdom; the open list calls it.
+      Element.prototype.scrollIntoView = vi.fn();
+      const pick = async (name: string) => {
+        fireEvent.click(screen.getByLabelText("Client", { exact: true }));
+        fireEvent.click(await screen.findByRole("option", { name }));
+      };
+      show({ repository: several, initialClientId: CLIENT, initialTenantId: FOUND });
+      await screen.findByRole("heading", { name: "Add another directory" });
+      toForm();
+      await pick("Fabrikam");
+      expect(tenant().value).toBe("");
+      const typed = "00000000-0000-4000-8000-0000000000d9";
+      fireEvent.change(tenant(), { target: { value: typed } });
+      await pick("Contoso");
+      expect(tenant().value).toBe(typed);
+    });
+
+    it("a failed look at Azure does not stop the form and claims nothing", async () => {
+      show({
+        repository: { ...several, listResources: () => Promise.reject(new Error("x")) },
+      });
+      await screen.findByRole("heading", { name: "Add another directory" });
+      toForm();
+      expect(tenant()).toBeInTheDocument();
+      expect(screen.queryByText(/No further directory was found/)).toBeNull();
+    });
   });
 
   it("not in a demo workspace and not without permission", () => {

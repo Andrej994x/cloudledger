@@ -2,7 +2,7 @@
 
 > **Status: the code of phase 1 (G0 to G6) was implemented on 2026-12-25 from the plan at commit `fb5e996` and reviewed by an
 > independent AI agent. G6 stays open until the legal review, the public texts and the owner's review are done.**
-> No request was sent to Microsoft Graph or Azure. The live test (G7), GR-02 and phase 2 are open. What was built, how it
+> One real directory was read once on 2026-12-25 (7.4). The rest of the live test (G7), GR-02 and phase 2 are open. What was built, how it
 > was checked and what is missing: [traceability](./MICROSOFT_GRAPH_CORE_TRACEABILITY.md).
 >
 > **Owner decisions, 2026-12-24:** GR-01, GR-03 to GR-07 and GR-10 are decided ([8.3](#83-owner-decisions)). The rest of this
@@ -341,6 +341,38 @@ application the dialog also says not to delete the application or its secret whi
 
 **Not changed:** the three permissions, `GET` only, the retention, who sees Identity. No broader Microsoft permission was added.
 
+### 3.10 Several directories of one client
+
+Owner request, 2026-12-25. A client can have an organizational directory and, for example, a separate Azure AD B2C or
+External ID directory for its customers.
+
+**Nothing new is stored.** A Microsoft Graph connection has always been one directory. Each further directory is one more
+connection with its own tenant ID, App Registration, sealed secret, status, jobs, dates, retention and notices. What was
+missing was the way to add, tell apart and choose them.
+
+| Requirement                              | Where                                                                                                                                                                                 |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Connected directories, status, last read | Client page, Identity overview and Connections: one entry per directory                                                                                                               |
+| "Add another directory"                  | The Graph form with the client chosen. It lists the directories already connected and refuses the same tenant twice before any request to Microsoft                                   |
+| Choosing a directory                     | With more than one, Identity asks. It never opens a list by itself, and the choice is in the address. Users of two directories are never merged, also not with the same email address |
+| Independent status and synchronization   | Per connection, as before. A failure, wait or expired secret of one does not stop the others                                                                                          |
+| Notices, Action Center, report           | Name the directory. The report has one line per directory and never adds their counts                                                                                                 |
+| Controlled synchronization               | A Graph connection may be one of several (5.6)                                                                                                                                        |
+| Database                                 | Migration `20261225000300_several_directories.sql`: two function bodies. No table, row, job, policy or permission changes                                                             |
+
+**Directories that are not connected.** CloudLedger names a directory only if Azure or a connection does: a resource of the types
+`ciamDirectories`, `b2cDirectories` or `guestUsages` in the inventory, or, for a client whose Microsoft Graph connections, active or disconnected, are all for other directories, the tenant of its Azure
+connection unless that one is disconnected. Each entry shows its
+source and "Not connected". Nothing of it is read before somebody adds a connection for it. Every member sees only what the
+resources and connections they may already see contain. The list can be incomplete and says so; any tenant ID can be entered by
+hand. What else Microsoft offers, and why it is not used: [Finding further directories](../AZURE_PROVIDER_CONTRACTS.md#finding-further-directories).
+
+**Customer directories (Azure AD B2C, External ID).** The application is registered **in that directory**, with the same three
+application permissions and admin consent. The basic profile of `User.ReadBasic.All` holds names, user principal name and `mail`.
+The address a customer signs in with is in `identities`, which that permission does not return, so the page says that an empty
+email does not mean that the person has none. Reading `identities` would need `User.Read.All`, which is an owner decision and is
+not requested. None of this was tried against a real customer directory.
+
 ---
 
 ## 4. Graph API, data, permission, screen
@@ -531,6 +563,11 @@ provider was refused until now [C], so the audit history stays conclusive. The s
 accepts only a manual Full Sync today [C] and must accept the one authorized identity job. Both changes need their own tests
 and an independent review **before** the live test.
 
+**Several directories (2026-12-25, migration `20261225000300`).** For Microsoft Graph the rule "only connection of its provider" is
+gone: a Graph job writes only rows of its own connection and tenant, so another directory is no risk. The connection's own
+creation must still be in the audit trail, and nothing can join the organization while a controlled job runs. For Azure the rule
+stays, because an Azure job also writes records of the whole client.
+
 ### 5.7 Application code
 
 | Area                             | Change                                                                                                                                                       |
@@ -664,7 +701,9 @@ the earlier recommendation to begin with two applications.
 controlled job (step 5); every later job, removal of consent or replacement of the secret.
 
 **Status (2026-12-25):** backup, test restore, rehearsal and both migrations are done on the development database; all existing data
-and the waiting jobs are unchanged. Nothing was sent to Microsoft Graph. Next: step 4, not approved yet.
+and the waiting jobs are unchanged. Steps 1 to 5 were approved and done for tenant A: one controlled job read all four lists
+completely with the three permissions, and the Azure connection and all other jobs stayed the same. Open: the comparison with the
+Entra admin center (step 6), every further job, tenant B and a customer directory.
 
 **Before:** CI green on the exact commit; backup of the development database, restored into a copy without network and compared
 table by table; both migrations rehearsed on that copy; then applied, with existing data and waiting jobs compared before and
@@ -705,12 +744,9 @@ _Part 2: between two clients of one organization._ The organization of tenant A 
 Microsoft Graph connection to tenant B. The application of part 1 can be used again. Three members are needed: one who sees only
 the first client, one who sees only the second (both with a role that opens Identity, for example Security Analyst), and the owner.
 
-**Condition for part 2, a separate decision:** the controlled command refuses an organization with a second Microsoft Graph
-connection (`private.scoped_worker_connection`), and the normal worker may not run, because it would take the protected jobs.
-Proposed: for Microsoft Graph the connection has to be the only one of its provider in its **client**, no longer in its
-organization; for Azure the rule stays. Every directory row carries its connection, and the database lets a job write only for its
-own connection (`enforce_directory_row`, `enforce_own_lease_row`; pgTAP `035`). This needs a small migration and its tests, first on a
-disposable database; it is not implemented.
+**Condition for part 2:** the controlled command refused an organization with a second Microsoft Graph connection. Migration
+`20261225000300` changes that for Microsoft Graph and keeps the rule for Azure ([5.6](#56-controlled-synchronization)). It is tested on a
+disposable database (pgTAP `032`, `c1-scoped-worker`) and is **not applied to the development database**; that needs its own approval.
 
 Checked in both parts and in both directions:
 
@@ -729,6 +765,11 @@ Checked in both parts and in both directions:
 **One row of the other side that is visible anywhere is a security defect: the test stops and no further tenant is connected.**
 Known and expected in part 2: an administrator limited to some clients can conclude from a refusal that an application is in use
 (G-1).
+
+**A customer directory (Azure AD B2C or External ID) of the same client,** agreed separately. Needed first: the migration above and
+an application registered in that directory, with the three application permissions and admin consent. Open until then: whether the
+three permissions return the four lists there, what `mail` and the user principal name hold for customers, and how long a large
+directory takes.
 
 **Two App Registrations** stay supported and are tested live afterwards, if the owner wants it: the same steps with a separate
 application, whose secret is entered in the form of CloudLedger, never in chat, terminal or Git.
@@ -773,6 +814,7 @@ refused, **also after the tenant has consented**; consent removed in Entra; conn
 - Dates are as fresh as the last complete read, not live.
 - Disconnecting in CloudLedger does not remove the consent in the customer's tenant.
 - A name in Azure RBAC does not say who has effective access.
+- The list of directories that are not connected can be incomplete, and customers' sign-in addresses are not read (3.10).
 
 **Outside Graph Core, not requested and not implemented:** Microsoft 365 licences and Service Health, Intune, Entra role
 assignments, Conditional Access, sign-in logs, MFA reports, mail, Teams, OneDrive and SharePoint content, any write
@@ -794,7 +836,7 @@ operation, AWS and Google Cloud. Group memberships are a possible later addition
 | **GR-10** | The connected application also holds a **write** permission. The integrity contract (I-12) says that roles with write actions are refused; 3.4 only names extra permissions | **Approved by the owner, 2026-12-24:** refuse the connection for a write permission; name extra read permissions without refusing. What cannot be checked is stated, not assumed ([guide](../ENTRA_CONNECTION_GUIDE.md#what-cloudledger-can-and-cannot-check-about-the-application-gr-10))                                          |
 | **GR-11** | One App Registration for Azure and Graph, or two                                                                                                                            | **Decided by the owner, 2026-12-25:** both, chosen by the customer. One application may be one that is already connected for Azure. Sharing an identity is said openly and never shown as isolation ([3.9](#39-one-or-two-app-registrations-gr-11))                                                                                 |
 
-Open: GR-02 (needs the live test), and GR-08 and GR-09, which phase 1 does not need.
+Open: GR-02 (`User.ReadBasic.All` returned the list in the one tenant read so far; the owner decides after the comparison), and GR-08 and GR-09, which phase 1 does not need.
 
 ---
 

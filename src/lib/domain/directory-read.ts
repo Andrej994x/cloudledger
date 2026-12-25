@@ -117,6 +117,18 @@ export function directoryReadText(r: DirectoryRead): string | null {
   }
 }
 
+/**
+ * One line on a directory's last successful read. The oldest of its lists is named, because the
+ * others are at least as recent; a list that was never read completely is counted, not hidden.
+ */
+export function lastReadText(reads: readonly DirectoryRead[]): string {
+  const dates = reads.flatMap((r) => (r.lastCompleteAt ? [r.lastCompleteAt] : [])).sort();
+  if (!dates.length) return "No list was read completely yet";
+  return dates.length === reads.length
+    ? `Last complete read ${when(dates[0]!)} UTC`
+    : `${dates.length} of ${reads.length} lists read completely, the oldest ${when(dates[0]!)} UTC`;
+}
+
 /** "Microsoft returned no groups on 24 Dec 2026, 10:00." Only for a complete read. */
 export function directoryEmptyText(r: DirectoryRead): string {
   return `Microsoft returned no ${DIRECTORY_SHORT[r.type]} on ${when(r.lastCompleteAt)}.`;

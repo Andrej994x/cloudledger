@@ -16,6 +16,11 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 
 ## Current state (2026-12-25)
 
+- **Several directories of one client (2026-12-25):** on the same branch and draft pull request. Each Microsoft
+  Entra directory is its own connection; Identity asks which one to show, and directories named by Azure but not connected
+  are listed. Synthetic data only. Migration `20261225000300` is **not** applied to the development database.
+  [Design](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#310-several-directories-of-one-client),
+  [requirements and limits](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md#16-several-directories-of-one-client-2026-12-25).
 - **One or two App Registrations (GR-11, 2026-12-25):** on the same branch and draft pull request. A client can
   use one application for Azure and Microsoft Graph, also the one of an existing Azure connection, or two
   separate ones; status, data and synchronizations stay separate. New guidance in the forms and one clear
@@ -25,7 +30,7 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 - **Microsoft Graph Core phase 1 implemented (2026-12-25):** on `feature/microsoft-graph-core`, reviewed by an
   independent AI agent and corrected, waiting for the owner. A separate, optional, read-only connection with the customer's own application; Identity,
   names in Azure role assignments, Clients, Action Center, notices and a report. Tested with synthetic
-  data only: the live test (GR-02) and the release conditions are open. Migration `20261225000100` was
+  data; one real directory was read once on 2026-12-25. The rest of the live test (GR-02) and the release conditions are open. Migration `20261225000100` was
   applied to the development database on 2026-12-25. [Plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md),
   [requirements and gaps](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md),
   [guide](./ENTRA_CONNECTION_GUIDE.md).

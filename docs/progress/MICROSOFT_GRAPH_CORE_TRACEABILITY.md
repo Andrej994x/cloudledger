@@ -21,7 +21,9 @@ one or two App Registrations; [section 14](#14-one-or-two-app-registrations-gr-1
 | **Partial**   | Something of the requirement is missing or was checked only in part; the row says what                                       |
 | **Open**      | Not done in this phase                                                                                                       |
 
-No row is "verified with Microsoft". Nothing in this phase contacted Microsoft Graph, Microsoft Entra ID or Azure.
+No row is "verified with Microsoft". One real directory was read once on 2026-12-25, with the owner's approval: one controlled job, all four
+lists complete, the Azure connection and all other jobs unchanged. The result was not yet compared with the Microsoft Entra admin center,
+so the statuses below stay as they are.
 
 **G6 is not closed.** Its code, tests and documents are done; the legal review, the public website texts, the review by a person and
 the owner's review are open (rows O-06, O-08).
@@ -62,7 +64,7 @@ the owner's review are open (rows O-06, O-08).
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------- |
 | R-01 | Only `GET`, one host, five paths, own `$select`; checked before sending, paging links included                                                                           | `graph/transport.ts` (`assertGraphRead`), `graph/requests.ts`                   | `transport` "only five fixed reads leave CloudLedger". A paging link that names another selection is refused; one without a selection is followed, because Microsoft documents that the link carries it. To be seen in the live test | Local, link: live open |
 | R-02 | Three permissions only; never `User.Read.All` (GR-02)                                                                                                                    | `REQUIRED_PERMISSIONS`                                                          | `transport` "asks for three read permissions"                                                                                                                                                                                        | Local                  |
-| R-03 | `User.ReadBasic.All` returns the user list to an application                                                                                                             | `SOURCE_REQUESTS.user`                                                          | Cannot be checked without Microsoft                                                                                                                                                                                                  | **Live open (GR-02)**  |
+| R-03 | `User.ReadBasic.All` returns the user list to an application                                                                                                             | `SOURCE_REQUESTS.user`                                                          | It did in the one tenant read on 2026-12-25; the comparison with Entra and other tenants are open                                                                                                                                    | **Live open (GR-02)**  |
 | R-04 | Pages followed to the end; repeated link, page limit or broken page makes the list incomplete                                                                            | `GraphTransport.readAll`                                                        | `transport` "reading a list to its end"                                                                                                                                                                                              | Synthetic              |
 | R-05 | Throttling: `Retry-After` honoured; back-off without it; long wait postponed per tenant and application                                                                  | `GraphTransport.send`; `identity-engine.ts`; Migration (`provider_quota_waits`) | `transport`; INT "a long wait applies to the tenant and application", "short throttling"                                                                                                                                             | Synthetic              |
 | R-06 | A list is stored only after a complete read, in one transaction; otherwise the old data and date stay                                                                    | `identity-engine.ts`; `sync_commit_directory`                                   | INT "a failure on a later page stores nothing", "a job another worker took over"; pgTAP `035` "a read with a lost batch is not stored", "the date of the complete read is stored together with its rows"                             | Synthetic              |
@@ -239,8 +241,9 @@ sign-in service, which asks Cloudflare's public test service for the CAPTCHA. Bo
 
 **Not verified, because it needs Microsoft (live test, G7)**
 
-- Whether `User.ReadBasic.All` returns the user list to an application (GR-02).
-- Whether all three permissions together work as documented, and which group properties are returned.
+- Whether `User.ReadBasic.All` returns the complete user list in every tenant (GR-02). In the one tenant read on 2026-12-25 it returned a
+  list; the number was not yet compared with the Entra admin center.
+- Whether the three permissions behave the same in another tenant and in a customer directory.
 - The exact answers for missing consent, a removed permission, an expired secret and a disabled application.
 - How single sign-on certificates and managed identities look in a real tenant.
 - Real page sizes, throttling and duration; large directories.
@@ -518,3 +521,81 @@ mark of the shared application and the time of that change. Other Azure tables a
 The corrections hold. Two points, both corrected: with an expired or rejected stored secret the text gave two places for the new
 secret ("here" and the Azure connection; low; ACT "a new secret is advised only when it is the reason" now covers it), and plan 7.4
 and this section claimed a little more than the check and the tests show. The wording is narrower now.
+
+## 16. Several directories of one client (2026-12-25)
+
+Request of the owner of 2026-12-25: several Microsoft Entra directories for one client, for example the organization's own and a separate
+one for customers, and directories that Azure names but nobody connected. Design: [plan 3.10](./MICROSOFT_GRAPH_CORE_PLAN.md#310-several-directories-of-one-client).
+Migration: `20261225000300_several_directories.sql`, **not applied to the development database**.
+
+Short names: DIR = `tests/unit/domain/customer-directories.test.ts`; PAGE = `tests/unit/components/identity-page.test.tsx`; FORM =
+`tests/unit/components/connect-graph-wizard.test.tsx`; REPORT = `tests/unit/reports/report-sections.test.tsx`; INT-D = "two directories of
+one client" in `tests/integration/graph-identity.test.ts`; UPG-D = `tests/integration/upgrade-several-directories.test.ts`; WEB-D =
+`tests/e2e/identity-directories.spec.ts`.
+
+| No.  | Requirement                                                                                             | Implemented in                                                    | Checked by                                                                                          | Status        |
+| ---- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------- |
+| M-01 | Connected directories of a client in one place, with status and last complete read                      | `client-identity-card.tsx`, `identity-page.tsx`                   | PAGE "both directories in one place"                                                                | Synthetic     |
+| M-02 | "Add another directory" with its own tenant ID, application and secret; also by typing any tenant ID    | `connect-graph-wizard.tsx`, `directories.tsx`                     | FORM "one more directory of the same client"                                                        | Synthetic     |
+| M-03 | The same directory twice for one client is refused before Microsoft is asked                            | `graph-warnings.ts`, both connect actions; unique index           | `connection-actions`, `shared-application` (unit)                                                   | Local         |
+| M-04 | Identity asks which directory; the choice is in the address; no list opens by itself                    | `identity-page.tsx`                                               | PAGE "Several directories"; WEB-D at 1280 and 375 px                                                | Synthetic     |
+| M-05 | People of two directories are never merged, also not with the same address                              | Rows per connection and tenant                                    | INT-D "the same person in both stays two accounts"                                                  | Synthetic     |
+| M-06 | Independent status and synchronization; one failing directory stops no other                            | One connection and one job per directory, as before               | INT-D "one with a wrong secret fails alone", "each with its own job"                                | Synthetic     |
+| M-07 | A controlled synchronization of one of several directories; for Azure the strict rule stays             | `private.scoped_worker_connection`                                | pgTAP `032`; `c1-scoped-worker` "accepts each directory"                                            | Local         |
+| M-08 | Directories Azure names are listed as not connected, with source, status and the limit of the list      | `customer-directories.ts`, `linked-directories.ts`                | DIR; PAGE; WEB-D                                                                                    | Synthetic     |
+| M-09 | Nobody sees such a directory, or its link to a client, without access to that client and to Identity    | RLS on `resources` and `cloud_connections`; `useAzureDirectories` | INT-D "found only by those who may see that client"; PAGE "finance", "viewer"; `permissions` (unit) | Local         |
+| M-10 | Nothing is read from a directory before it is connected; no new permission or request                   | No request exists                                                 | `transport` (unit): the allowed requests are unchanged                                              | Local         |
+| M-11 | Notices, Action Center and report name the directory; its numbers are never added to another's          | `private.notify_directory_credentials`; `report-identity.tsx`     | pgTAP `035` 8; `action-center-graph`; REPORT                                                        | Synthetic     |
+| M-12 | Existing connections, secrets, jobs and rows stay as they are                                           | The migration replaces two function bodies                        | UPG-D                                                                                               | Local         |
+| M-13 | Customer directories: the missing sign-in address is explained, without a broader permission            | `CUSTOMER_EMAIL_NOTE`                                             | PAGE; WEB-D                                                                                         | **Live open** |
+| M-14 | Older expired credentials are counted in the report; a number that cannot be read is said, not left out | `report-identity.tsx`                                             | REPORT                                                                                              | Synthetic     |
+| M-15 | Enterprise applications registered in the directory can be filtered                                     | `LiveRepository.registeredHere`                                   | INT-D "the filter for applications registered in the directory"                                     | Synthetic     |
+
+**Limits**
+
+- The list of directories that are not connected can be incomplete ([sources](../AZURE_PROVIDER_CONTRACTS.md#finding-further-directories)).
+- Two requests at the same moment for the same tenant can both ask Microsoft before the database stores one of them.
+- Not tried with a real customer directory: whether the three permissions return the four lists there, which addresses customers have, and
+  how long a very large directory takes.
+
+### Independent review (Codex CLI, 2026-12-25)
+
+Two parts (database and server; screens, report and documents), then a second round of the corrections only.
+
+**Confirmed and corrected**
+
+| Finding                                                                                                                 | Severity | Correction                                                                                          |
+| ----------------------------------------------------------------------------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------------- |
+| Found directories loaded before a role change could stay on an open page                                                | high     | Nothing is shown without the permission, also when it is still in the browser's memory              |
+| A link Azure no longer returns could win over a current one for the same tenant                                         | medium   | A current link comes first (DIR)                                                                    |
+| Only the first 500 linking resources were read, without saying so                                                       | medium   | All pages are read (DIR)                                                                            |
+| The link of a notice about credentials in both application lists opened only one of them                                | medium   | It opens the overview of the directory, which shows both (pgTAP `035`)                              |
+| In the form, a tenant ID suggested for one client stayed when another client was chosen                                 | medium   | It is cleared; a typed one stays (FORM)                                                             |
+| When the number of older expired credentials could not be read, the executive summary could say "No expired credential" | medium   | The report, the summary and the file name the list whose number is not known (REPORT, second round) |
+| "\_" in the search of the new filter matched any character                                                              | low      | It is taken as written (INT-D)                                                                      |
+| After choosing a directory with the keyboard, the focus was lost                                                        | low      | It moves to the directory selector                                                                  |
+| The plan said more about listed Azure tenants than the code does                                                        | low      | Plan 3.10 states the condition                                                                      |
+
+**Not a defect:** two requests at the same moment (see Limits); "Not connected" for a member who may not see connections, because no role has
+Identity without connections and inventory (now fixed by a test); guest user billing links, whose label names exactly that and claims no
+ownership; synthetic connections, which exist in demo workspaces only.
+
+### Results of the checks (section 16)
+
+On disposable databases with synthetic data, 2026-12-25.
+
+| Suite                                                                    | Tests                      | Result                                                                                                                                                                            |
+| ------------------------------------------------------------------------ | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unit / component                                                         | 1,322 / 320                | passed on the final code. One earlier unit run had one test over the limit of five seconds while the isolated stack was running; it passed alone and in the repeated complete run |
+| pgTAP, schema lint                                                       | 842 assertions, 36 files   | passed, clean                                                                                                                                                                     |
+| Integration, complete                                                    | 608 (16 skipped by design) | passed, before the two corrected link names below, which change no data access                                                                                                    |
+| Upgrade from `20261225000200` with existing connections and queued jobs  | 1 starting point           | passed; connections, credentials and jobs unchanged                                                                                                                               |
+| Isolated acceptance, no route to the internet                            | 30                         | passed                                                                                                                                                                            |
+| Isolated browser acceptance                                              | 26                         | passed; every user opens each directory they may see and finds only its people                                                                                                    |
+| Browser (Chromium), complete, with accessibility and the responsive part | 555                        | 552 passed, 3 failed (below); corrected, and the 89 tests of the affected files passed on a new build                                                                             |
+
+**Found by the browser:** a link and a button of the new parts had a name for screen readers that did not contain their visible text (two
+failures, light and dark theme). Both names are corrected. The third failure was a fixed number in a test: the demo workspace has two more
+resources, which are the examples of a found directory. One test is an expected failure since C7.1 (C71-B6, open).
+
+**Not run:** Firefox and WebKit, a physical phone, a screen reader, and anything with the real Microsoft Graph.

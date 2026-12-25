@@ -3,10 +3,11 @@
 -- queue: with the scoped connection idle, another connection's due job is left alone. A
 -- connection that shares its client or organization with another is refused (CX-C1-SW-01), and
 -- so is one whose organization had another connection (R1-02). While a scoped job runs, no
--- connection joins its organization (R1-01). There is no scoped email function (R1-03).
+-- connection joins its organization (R1-01). There is no scoped email function (R1-03). A
+-- Microsoft Graph connection is one directory of possibly several and is scoped by itself.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(24);
+select plan(29);
 
 -- The scoped connection, alone in its organization; another organization's connection.
 insert into public.organizations (id, name)
@@ -110,6 +111,38 @@ values ('00000000-0000-4000-8000-00000000c544', '00000000-0000-4000-8000-0000000
         '00000000-0000-4000-8000-00000000c542', 'azure', 'Current connection', 'service_principal', 'active');
 select throws_ok($$ select public.check_worker_scope('00000000-0000-4000-8000-00000000c544') $$,
                  '55000', null, 'an organization that had another connection is refused');
+
+-- 25-29. Microsoft Graph: a client can have several directories, each in its own scope.
+insert into public.organizations (id, name) values ('00000000-0000-4000-8000-00000000c551', 'Directories Org');
+insert into public.clients (id, organization_id, name)
+values ('00000000-0000-4000-8000-00000000c552', '00000000-0000-4000-8000-00000000c551', 'Directories Client');
+insert into public.cloud_connections (id, organization_id, client_id, provider, display_name, auth_method,
+                                      external_tenant_id, application_id, status)
+select ('00000000-0000-4000-8000-00000000c55' || n)::uuid, '00000000-0000-4000-8000-00000000c551',
+       '00000000-0000-4000-8000-00000000c552', 'microsoft_graph', 'Directory ' || n, 'service_principal',
+       '55555555-0000-4000-8000-00000000000' || n, '55555555-0000-4000-8000-0000000000a' || n, 'active'
+  from generate_series(3, 5) n;
+delete from public.cloud_connections where id = '00000000-0000-4000-8000-00000000c555';
+insert into public.sync_jobs (id, organization_id, client_id, connection_id, kind, trigger, status, run_after)
+select ('00000000-0000-4000-8000-00000000c56' || n)::uuid, '00000000-0000-4000-8000-00000000c551',
+       '00000000-0000-4000-8000-00000000c552', ('00000000-0000-4000-8000-00000000c55' || n)::uuid,
+       'identity', 'manual', 'queued', '2000-01-01' from generate_series(3, 4) n;
+select lives_ok($$ select public.check_worker_scope('00000000-0000-4000-8000-00000000c554') $$,
+                'a further directory is accepted, also after another one was removed');
+select is((select array_agg(id) from public.claim_sync_job_scoped('w', '00000000-0000-4000-8000-00000000c554', 4)),
+          array['00000000-0000-4000-8000-00000000c564']::uuid[], 'only the job of the scoped directory is claimed');
+select is((select status || ':' || attempts from public.sync_jobs where id = '00000000-0000-4000-8000-00000000c563'),
+          'queued:0', 'the other directory''s job is untouched');
+select throws_ok($$ insert into public.cloud_connections (organization_id, client_id, provider, display_name,
+                      auth_method, external_tenant_id, application_id, status)
+                   values ('00000000-0000-4000-8000-00000000c551', '00000000-0000-4000-8000-00000000c552',
+                           'microsoft_graph', 'Joining', 'service_principal', '55555555-0000-4000-8000-000000000009',
+                           '55555555-0000-4000-8000-0000000000a9', 'active') $$,
+                 '55000', null, 'no directory joins while a scoped job runs');
+-- Its own creation must be on record (a missing entry means an unknown origin).
+delete from public.audit_logs where target_id = '00000000-0000-4000-8000-00000000c553';
+select throws_ok($$ select public.check_worker_scope('00000000-0000-4000-8000-00000000c553') $$,
+                 '55000', null, 'a directory without a record of its creation is refused');
 
 select * from finish();
 rollback;

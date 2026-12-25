@@ -35,6 +35,11 @@ import { azureHealth } from "@/lib/domain/access-health";
 import { formatDate, relativeTime } from "@/lib/domain/format";
 import { connectionFreshness, type CapabilityFreshness } from "@/lib/domain/freshness";
 import { sourceRead, type SourceRead } from "@/lib/domain/read-status";
+import {
+  AddDirectoryButton,
+  FoundDirectories,
+  useAzureDirectories,
+} from "@/features/identity/directories";
 import { SourceStateBadge } from "@/features/shared/capability-read-state";
 import { DetailsPopover, StoredText } from "@/features/shared/read-details";
 import { connectionStatusMessage, readableSummary } from "@/lib/domain/connection-state";
@@ -82,6 +87,7 @@ export function ConnectionsPage() {
   const clients = useClientMap();
   const connections = useConnections(clientId);
   const graph = useGraphConnections(clientId);
+  const { found, failed, checked, kindOf } = useAzureDirectories(clientId);
   const allSubs = useSubscriptions(clientId);
   // Exact per-connection state from the database, polled fast while a job is queued or running
   // and otherwise once a minute, so a scheduled or automatic job that starts and finishes
@@ -278,11 +284,17 @@ export function ConnectionsPage() {
           })}
         </div>
       )}
-      <h2 className="mt-8 mb-1 text-base font-semibold">Microsoft Graph</h2>
-      <p className="mb-3 text-sm text-muted-foreground">
-        Optional. Users, groups and applications of Microsoft Entra ID, through its own App
-        Registration or the one of Azure. Azure works without it.
-      </p>
+      <div className="mt-8 mb-3 flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="mb-1 text-base font-semibold">Microsoft Graph</h2>
+          <p className="max-w-3xl text-sm text-muted-foreground">
+            Optional. Users, groups and applications of Microsoft Entra ID. Each directory (tenant)
+            has its own connection, credential and synchronization; if one fails, the others go on.
+            Azure works without it.
+          </p>
+        </div>
+        {!!graph.data?.length && <AddDirectoryButton clientId={clientId} />}
+      </div>
       {graph.error ? (
         <ErrorState error={graph.error} onRetry={() => void graph.refetch()} />
       ) : graph.isLoading ? (
@@ -308,13 +320,25 @@ export function ConnectionsPage() {
               key={c.id}
               connection={c}
               client={clients.get(c.clientId)?.name ?? "Client"}
+              kind={kindOf(c)}
               state={syncStateOf(states.data, c.id)}
               statesLoaded={!!states.data}
-              syncing={sync.isPending}
+              // Only its own request holds a directory's button, never another directory's.
+              syncing={sync.isPending && sync.variables === c.id}
               onSync={() => sync.mutate(c.id)}
               onOpen={() => setSelected(c.id)}
             />
           ))}
+        </div>
+      )}
+      {graph.data && (found.length > 0 || failed || checked) && (
+        <div className="mt-4">
+          <FoundDirectories
+            found={found}
+            failed={failed}
+            checked={checked}
+            clientName={clientId ? undefined : (id) => clients.get(id)?.name ?? "Client"}
+          />
         </div>
       )}
       <Card className="mt-6">

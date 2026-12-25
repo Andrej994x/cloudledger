@@ -220,6 +220,7 @@ export class LiveRepository implements EstateRepository {
 
   async searchDirectory(q: DirectoryQuery) {
     const size = Math.min(q.pageSize ?? 50, 1000);
+    if (q.filter === "registered_here") return this.registeredHere(q, size);
     const res = await this.db.rpc("directory_search", {
       p_connection: q.connectionId,
       p_type: q.type,
@@ -231,6 +232,51 @@ export class LiveRepository implements EstateRepository {
     if (res.error) fail(res.error);
     const page = res.data as { total: number; rows: Record<string, unknown>[] } | null;
     return page && { total: page.total, rows: page.rows.map(m.toDirectoryObject) };
+  }
+
+  /**
+   * Applications whose owner is the directory they are listed in: Microsoft's
+   * `appOwnerOrganizationId` equals the connection's own tenant. The same rows and rules as
+   * `directory_search`, which has no such filter; row-level security decides what is visible.
+   */
+  private async registeredHere(q: DirectoryQuery, size: number) {
+    const connection = check(
+      await this.db
+        .from("cloud_connections")
+        .select("external_tenant_id")
+        .eq("organization_id", this.orgId)
+        .eq("provider", "microsoft_graph")
+        .eq("id", q.connectionId)
+        .maybeSingle(),
+    );
+    if (!connection?.external_tenant_id) return null;
+    let rows = this.db
+      .from("directory_objects")
+      .select(
+        "*, credentials:directory_credentials!directory_credentials_connection_id_object_type_object_id_fkey(kind, key_id, display_name, usage, start_at, end_at, renewed_by_microsoft, not_returned_since)",
+        { count: "exact" },
+      )
+      .eq("connection_id", q.connectionId)
+      .eq("object_type", q.type)
+      .is("not_returned_since", null)
+      .is("credentials.not_returned_since", null)
+      .ilike("properties->>appOwnerOrganizationId", connection.external_tenant_id);
+    const search = sanitizeSearch(q.search);
+    if (search)
+      // "_" is a letter of the name here, as in directory_search, not "any character".
+      rows = rows.or(
+        `display_name.ilike.*${search.replaceAll("_", "\\_")}*,object_id.eq.${search.toLowerCase()},app_id.eq.${search.toLowerCase()}`,
+      );
+    const from = ((q.page ?? 1) - 1) * size;
+    const res = await rows
+      .order("display_name", { nullsFirst: false })
+      .order("object_id")
+      .order("end_at", { referencedTable: "credentials", nullsFirst: false })
+      .range(from, from + size - 1);
+    return {
+      total: res.count ?? 0,
+      rows: check(res).map((r) => m.toDirectoryObject(r as unknown as Record<string, unknown>)),
+    };
   }
 
   async directoryNames(clientId: string, objectIds: readonly string[]): Promise<DirectoryName[]> {

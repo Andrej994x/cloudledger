@@ -154,7 +154,7 @@ connection has its own guide: [docs/ENTRA_CONNECTION_GUIDE.md](docs/ENTRA_CONNEC
 ```powershell
 corepack pnpm check              # format, lint, types, 1,446 unit and component tests
 corepack pnpm test:stack up; corepack pnpm test:integration:isolated   # database, RLS, MFA, email and sync-engine tests (separate disposable local stack)
-npx supabase test db             # 699 pgTAP assertions (security and data invariants)
+npx supabase test db             # 842 pgTAP assertions (security and data invariants)
 node scripts/test-stack.mjs run corepack pnpm build   # build for the disposable test stack
 node scripts/test-stack.mjs run corepack pnpm test:e2e   # Playwright end-to-end tests
 ```
