@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { Plus } from "lucide-react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EstateRepository, Workspace } from "@/lib/data/repository";
@@ -46,7 +47,7 @@ const { ConnectionManagement } = await import("@/features/connections/connection
 const { ApplicationSection } = await import("@/features/connections/application-section");
 const { AccessHealthLine, AccessHealthView } = await import("@/features/connections/access-health");
 const { ConnectionBasics } = await import("@/features/connections/setup-guide");
-const { ClientField } = await import("@/features/connections/wizard-parts");
+const { ClientField, OptionCard } = await import("@/features/connections/wizard-parts");
 
 const TENANT = "00000000-0000-4000-8000-0000000000d1";
 const APP = "00000000-0000-4000-8000-0000000000e1";
@@ -235,6 +236,25 @@ describe("guidance in the wizards", () => {
       expect(body).toMatch(/Whoever obtains the secret can use everything approved for Azure and/);
     },
   );
+
+  it("a choice shows its radio button, not only a color", () => {
+    const card = (checked: boolean) => (
+      <OptionCard
+        name="x"
+        checked={checked}
+        onSelect={() => {}}
+        icon={Plus}
+        title="A new application"
+        description="…"
+      />
+    );
+    const { rerender } = render(card(false));
+    const radio = screen.getByRole("radio", { name: /A new application/ });
+    expect(radio).not.toHaveClass("sr-only");
+    expect(radio).not.toBeChecked();
+    rerender(card(true));
+    expect(radio).toBeChecked();
+  });
 
   it("a failed list of clients is not shown as no client (CX-Z-05)", async () => {
     listClients.mockRejectedValueOnce(new Error("x"));

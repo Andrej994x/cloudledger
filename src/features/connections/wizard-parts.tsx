@@ -141,7 +141,7 @@ export function WizardError({
   );
 }
 
-/** One of several ways, as a radio button. */
+/** One of several ways. The radio button is visible, so the choice is not shown by color alone. */
 export function OptionCard({
   name,
   checked,
@@ -170,7 +170,7 @@ export function OptionCard({
       <input
         type="radio"
         name={name}
-        className="sr-only"
+        className="mt-0.5 size-4 shrink-0 cursor-[inherit] accent-primary outline-none"
         checked={checked}
         disabled={disabled}
         onChange={onSelect}
