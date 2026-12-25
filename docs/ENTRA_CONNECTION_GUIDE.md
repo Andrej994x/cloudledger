@@ -50,13 +50,13 @@ Do not assign an Azure role or an Entra directory role to this application.
 
 ## In CloudLedger
 
-1. **Connections → Connect → Microsoft Graph.**
+1. **Connections → Add connection → Microsoft Graph.**
 2. Read what will be read, and prepare the application as above.
 3. Choose the client and enter the tenant ID, application ID, secret value and, if you like, the date
    on which the secret expires.
 4. Confirm the warnings, if there are any: the tenant is already used by another client you can see,
    or this client's Azure connection belongs to another tenant.
-5. **Connect.** Before anything is stored, CloudLedger requests a token from exactly that tenant,
+5. **Check and connect.** Before anything is stored, CloudLedger requests a token from exactly that tenant,
    checks the application's own permissions and reads one entry of each list. At least one list must
    be readable. Then the secret is encrypted and stored, and the first synchronization is queued.
 

@@ -131,7 +131,7 @@ Live Azure steps: [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-a
 
 ## 5a. Microsoft Graph connection and Identity (fixture-free part)
 
-- ☐ **Connect** offers Azure and Microsoft Graph; the Graph wizard says that the whole tenant is read,
+- ☐ **Add connection** offers Azure and Microsoft Graph; the Graph wizard says that the whole tenant is read,
   who may approve it and which three permissions it needs, before any field.
 - ☐ Invalid ids, empty secret, past expiry date → field errors. No console or network entry contains
   the secret.
