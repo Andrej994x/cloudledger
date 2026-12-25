@@ -208,6 +208,9 @@ do yet, so nothing is mistaken for a feature.
 - **Credential notices depend on reading.** They come from the last complete read. A failing connection
   sends none for new credentials, and its Action Center entries say that the data is old. Managed
   identities are listed, but never reported as expiring: Microsoft renews them.
+- **Notices already received.** A credential notice can no longer be read after the role or the client is
+  taken away. The older categories (synchronization, Azure Monitor alerts) keep their rule: a member of the
+  organization still reads the ones they received before.
 - **Directory data of an active connection that keeps failing is not deleted by time**; only data no
   longer returned or of a disconnected connection is (30 days).
 - **The same application can be used in two organizations of CloudLedger.** Only within one organization

@@ -436,8 +436,10 @@ connection never gets this kind, and a Graph connection never gets an Azure one.
    Failed reads of all lists and an unreachable Microsoft Entra ID leave it `degraded`, so the follow-up
    and the schedule try again.
 8. **A job that ends without its engine** (the worker stopped for good, or failed outside it): when it
-   becomes `failed`, the database marks the lists it did not reach as not read (trigger
-   `sync_jobs_unread_lists`). While it can still be repeated, nothing changes.
+   becomes `failed`, the database marks the lists its last attempt did not store as not read (trigger
+   `sync_jobs_unread_lists`; `private.directory_reads` records which attempt stored each list). While
+   it can still be repeated, nothing changes. If the connection is being disconnected at that moment,
+   nothing is marked: its lists say "Disconnected".
 
 ## Outcome and capability status
 
