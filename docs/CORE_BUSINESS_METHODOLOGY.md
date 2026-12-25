@@ -243,7 +243,22 @@ Secure Score contract P-19 ([PRODUCT_CONTRACT.md](./PRODUCT_CONTRACT.md)).
   Center, reports and CSV.
 - **Phase:** C6. Presentation in C7.
 
-### 2.15 Audit logging
+### 2.15 Identity (Microsoft Entra ID)
+
+- **Source:** Microsoft Graph, through the optional connection (P-31 to P-35). Without it, everything
+  else works.
+- **What is shown:** users, groups, app registrations and enterprise applications as Microsoft returned
+  them, with the date of the last complete read of each list.
+- **Counts** are stored objects of one connection that Microsoft returned in the last complete read. A
+  list that was never read completely has no count. Tenants are never added up.
+- **Credentials:** the end date Microsoft returned, compared with today. The entries of one single
+  sign-on certificate count once. "No credentials" only when Microsoft returned both lists empty.
+- **Names in Azure role assignments:** only on a match of organization, client, tenant, principal type
+  and object id.
+- **No conclusions:** nothing is called risky, privileged, unused or inactive, and an expiry date is a
+  date, not a severity.
+
+### 2.16 Audit logging
 
 - **Problem:** who did what inside CloudLedger.
 - **Data:** application events only; no Azure data.

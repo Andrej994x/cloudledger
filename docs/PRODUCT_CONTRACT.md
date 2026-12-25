@@ -6,7 +6,8 @@
 > the owner decides otherwise. `AGENTS.md` summarizes it.
 >
 > **Amended by the owner on 2026-12-24 (GR-01):** Microsoft Graph Core is part of the product as a
-> separate, optional, read-only connection (§1, PC-12, PC-15, §5). It is not implemented yet.
+> separate, optional, read-only connection (§1, PC-12, PC-15, §5). Phase 1 (the customer's own
+> application) was implemented on 2026-12-25; the live test with Microsoft and the release are open.
 
 ## 1. Product identity
 
@@ -55,7 +56,7 @@ directory information: users, groups and applications.
 | **PC-12** | **Read-only Microsoft access.** `AGENTS.md` rule 1 applies. Azure: GET, plus the documented Resource Graph and Cost Management POST queries. Microsoft Graph: GET only. CloudLedger changes only its own application data and authorized customer workflow                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | **PC-13** | **Retired CloudLedger conclusions stay history.** Records produced by retired CloudLedger engines are kept with their workflow and history, marked retired, excluded from current views and aggregates, and never relabelled as Microsoft records. Missing Microsoft identities or evidence are never reconstructed by inference                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | **PC-14** | **Demo and test data stay synthetic and isolated.** Synthetic data exists only in the public demo and on labelled disposable test stacks. It is marked synthetic wherever shown, including synthetic Microsoft-attributed items, and never enters a real workspace                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| **PC-15** | **Microsoft Graph is a separate, optional connection.** Azure works without it, and neither connection gives access to the other or changes it:<br>• it uses its own application, never the one used for Azure, and only read permissions that an administrator of the customer's tenant consented to;<br>• the access covers the whole tenant, and CloudLedger says so before the customer connects;<br>• CloudLedger never asks for a further permission on its own; a new one is an owner decision;<br>• directory data is shown as Microsoft returned it, without a conclusion about risk, privilege or effective access;<br>• a name is shown for an Azure principal only on a sure match within the same organization, client and tenant; otherwise the id stays, with the reason;<br>• directory data is personal data and is handled under [PRIVACY.md](./PRIVACY.md#microsoft-graph-approved-not-implemented)        |
+| **PC-15** | **Microsoft Graph is a separate, optional connection.** Azure works without it, and neither connection gives access to the other or changes it:<br>• it uses its own application, never the one used for Azure, and only read permissions that an administrator of the customer's tenant consented to;<br>• the access covers the whole tenant, and CloudLedger says so before the customer connects;<br>• CloudLedger never asks for a further permission on its own; a new one is an owner decision;<br>• directory data is shown as Microsoft returned it, without a conclusion about risk, privilege or effective access;<br>• a name is shown for an Azure principal only on a sure match within the same organization, client and tenant; otherwise the id stays, with the reason;<br>• directory data is personal data and is handled under [PRIVACY.md](./PRIVACY.md#microsoft-graph)                                 |
 
 ## 3. Provider-state rules
 
@@ -127,21 +128,25 @@ connection below). No Retail Prices, no CloudLedger estimate, anomaly or score, 
 compliant, protected, up to date, unaffected or resolved. Provider state never overwrites the
 customer's workflow (alerts keep their own status and assignee).
 
-### Microsoft Graph Core (approved 2026-12-24, not implemented)
+### Microsoft Graph Core (phase 1 implemented 2026-12-25, not live-verified)
 
 An optional connection beside the Azure sources above (PC-15). All permissions are **application**
 permissions with admin consent, and each covers the whole Entra tenant.
 
-| Source                                                                                             | Permission             | Status                                                                      |
-| -------------------------------------------------------------------------------------------------- | ---------------------- | --------------------------------------------------------------------------- |
-| Users: basic profile                                                                               | `User.ReadBasic.All`   | Planned; Microsoft's documentation is contradictory, so a live test decides |
-| Groups: basic properties, no memberships                                                           | `Group.ReadBasic.All`  | Planned                                                                     |
-| App registrations, enterprise applications and the dates of their credentials; never secret values | `Application.Read.All` | Planned                                                                     |
+| Source                                                                                             | Permission             | Status                                                                                |
+| -------------------------------------------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------- |
+| Users: basic profile                                                                               | `User.ReadBasic.All`   | P-31; implemented. Microsoft's documentation is contradictory, so a live test decides |
+| Groups: basic properties, no memberships                                                           | `Group.ReadBasic.All`  | P-32; implemented                                                                     |
+| App registrations, enterprise applications and the dates of their credentials; never secret values | `Application.Read.All` | P-33, P-34; implemented                                                               |
 
 - **Phase 1** is customer managed: the customer's own application, separate from the one for Azure.
+  Implemented and tested with synthetic data; the live test needs its own approval.
 - **Phase 2**, a CloudLedger-managed application, is only designed and needs its own approval.
-- Each source enters the [provider register](./AZURE_PROVIDER_CONTRACTS.md) before its first request.
-- Design, test plan and open decisions: [plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md).
+- Each source is in the [provider register](./AZURE_PROVIDER_CONTRACTS.md) (P-31 to P-35).
+- A connection whose application holds a permission that can change something is refused; further read
+  permissions are only named (GR-10).
+- Design and decisions: [plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md); evidence and gaps:
+  [traceability](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md).
 
 Deferred to V2:
 

@@ -220,8 +220,9 @@ It is a testing aid, not a production feature.
 
 **Which connections it accepts.** A scoped job runs the normal engine. The engine also writes records that belong to the connection's client or organization rather than to the connection (it retires client-wide recommendations and raises organization-wide budget alerts and their notifications). So the whole organization is the unit of isolation, and the database (`check_worker_scope`, called by every scoped function) accepts a connection only if:
 
-- it is **the only connection in its client and in its organization**; and
-- the organization's **audit trail shows this connection created and no other connection ever created or deleted there**. A deleted connection's subscription- and resource-bound data is deleted with it, but records not tied to a subscription or resource (for example client-wide recommendations) can remain. This rule keeps such leftovers out: every synchronized record in the organization then comes from this connection.
+- it is **the only connection of its provider in its client and in its organization** (an Azure and a
+  Microsoft Graph connection may stand side by side, because neither can write the other's data); and
+- the organization's **audit trail shows this connection created and no other connection of its provider ever created or deleted there**. A deleted connection's subscription- and resource-bound data is deleted with it, but records not tied to a subscription or resource (for example client-wide recommendations) can remain. This rule keeps such leftovers out: every synchronized record in the organization then comes from this connection.
 
 **While a scoped job runs**, no connection can be added to its organization: the insert is refused (SQLSTATE 55000). The scoped claim and that check lock the organization row, so a claim and a concurrent insert never both succeed. A connection added between jobs is allowed, and every later scoped call then refuses, so the worker stops claiming (its queued retries stay queued).
 
@@ -273,8 +274,11 @@ corepack pnpm sync:controlled --connection <connection id> --job <authorized job
 corepack pnpm sync:controlled --connection <connection id> --job <authorized job id>
 ```
 
-- **What it accepts:** the same local-environment and sole-connection rules as scoped mode.
-  The job must be the connection's queued, untouched (`attempts = 0`) manual Full Sync and
+- **What it accepts:** the same local-environment and sole-connection rules as scoped mode. Since
+  Microsoft Graph Core the connection must be the only one **of its provider** in its client and
+  organization, so one Azure and one Microsoft Graph connection can stand side by side.
+  The job must be the connection's queued, untouched (`attempts = 0`) manual job, a Full Sync for
+  Azure or an identity synchronization for Microsoft Graph, and
   first in that connection's queue. Otherwise it refuses with exit code 2 and claims nothing.
   `SUPABASE_DB_URL` must be local.
 - **What it does:** it claims and runs only that job with the single-attempt reader. There is

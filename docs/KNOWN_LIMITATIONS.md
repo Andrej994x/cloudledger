@@ -27,10 +27,11 @@ do yet, so nothing is mistaken for a feature.
   CloudLedger already reads, and keeps the definition id as Microsoft's reference. Definition names
   need a new Resource Graph read (`microsoft.authorization/policydefinitions`), which is an owner
   decision; none is invented.
-- **Azure RBAC principals are shown by id.** User, group and application names need Microsoft Graph
-  permissions that CloudLedger does not ask for. Only a user-assigned managed identity in the
-  inventory gets its name. The list shows stored role assignments, not effective access. An optional
-  Microsoft Graph connection that can supply names is approved, not implemented ([plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md)).
+- **Azure RBAC principals are ids for the Azure connection.** A name comes from the optional Microsoft
+  Graph connection of the same organization, client and tenant, or, for a user-assigned managed
+  identity, from the inventory. Without a sure match the id stays, with the reason. Foreign groups and
+  devices are never named. The list shows stored role assignments, not effective access. Members without
+  the Identity permission see ids only, and the RBAC CSV contains ids.
 - **Service Health "Ended" is not Microsoft's status (O-1).** Event history calls maintenance and
   advisories "Ended" once their impact window has passed, although Microsoft may still return
   "Active". The Maintenance tab shows Microsoft's status. The rule is unchanged; telling the two
@@ -183,6 +184,34 @@ do yet, so nothing is mistaken for a feature.
   counts and upcoming maintenance are on the Monitoring page, not as separate dashboard tiles.
 - **Typed inventory views** filter stored inventory rows by Microsoft resource type; they add
   no new properties.
+
+### Microsoft Graph (Identity)
+
+- **Not verified with Microsoft.** Everything was tested with synthetic responses. Whether
+  `User.ReadBasic.All` returns the user list, how fast a new consent takes effect, page sizes and
+  throttling need the live test ([plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#73-what-mocks-cannot-prove)).
+- **The access covers a whole tenant.** CloudLedger cannot limit it to one client or subscription.
+- **The permission check has limits (GR-10).** It sees the application permissions Microsoft returns,
+  not Entra directory roles, Azure roles, ownership or delegated permissions. It needs
+  `Application.Read.All`; without it the result is "Not checked", not "read only". Names come from
+  Microsoft's published reference of 2026-12-24, so a newer permission is shown as unknown until the
+  reference is updated.
+- **No memberships, owners, sign-ins, roles, licenses or multifactor state.** The number of members of a
+  group is not known.
+- **A list is stored only when it was read to its end.** An interrupted read keeps the last complete one
+  and says so. A very large tenant (more than 5,000 pages per list) is never stored in part.
+- **A missing object is "no longer returned", not "deleted".** Microsoft does not say why.
+- **Credential notices depend on reading.** They come from the last complete read. A failing connection
+  sends none for new credentials, and its Action Center entries say that the data is old. Managed
+  identities are listed, but never reported as expiring: Microsoft renews them.
+- **Directory data of an active connection that keeps failing is not deleted by time**; only data no
+  longer returned or of a disconnected connection is (30 days).
+- **The same application can be used in two organizations of CloudLedger.** Only within one organization
+  is the use of one application for both Azure and Graph refused; saying more would disclose another
+  organization's connection.
+- **The tenant's name is not shown**, only its ID: the name needs a further permission.
+- **Client secrets only.** Certificates and federation, and an application managed by CloudLedger, are the
+  second phase.
 
 ## FinOps
 

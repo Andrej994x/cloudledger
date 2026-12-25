@@ -129,6 +129,13 @@ flowchart LR
   adapter with non-ARM identifiers and three capabilities; no fake provider ships in the
   product.
 
+- **Microsoft Graph** is a second connection type, not a second cloud. It has its own transport, token
+  source, reader and engine (`src/lib/cloud/providers/graph`, `src/lib/sync/identity-engine.ts`) and
+  shares the queue, lease, vault and schedule with Azure. The Azure contract above is not widened by it:
+  directory lists are a separate capability list (`src/lib/domain/directory.ts`). Only
+  `src/lib/sync/graph-reader.ts` turns a stored Graph connection into a token, chosen by the connection
+  model; an application managed by CloudLedger (phase 2) would be one more case there.
+
 ## Important trade-offs
 
 | Decision                                                   | Why                                                                                                         | Cost                                                                               |

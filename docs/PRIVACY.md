@@ -55,11 +55,11 @@ CloudLedger does not enrich, combine or profile these values. They are shown to 
 may see the client, exported only by an explicit CSV or report request, and removed by
 retention (below) or with the connection.
 
-## Microsoft Graph (approved, not implemented)
+## Microsoft Graph
 
-The owner approved Microsoft Graph Core on 2026-12-24 as a separate, optional, read-only
-connection (GR-01). **CloudLedger has no Microsoft Graph code today and reads none of this data.**
-The rules below bind the implementation ([plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md)).
+A separate, optional, read-only connection (GR-01), implemented on 2026-12-25 for the customer's own
+application ([guide](./ENTRA_CONNECTION_GUIDE.md)). It is **not released**: no real directory has been
+read, and the legal review below comes first.
 
 **The access covers the whole tenant.** The Azure Reader role is granted per subscription. The Graph
 permissions used here are not: they open the directory of the whole Entra tenant, including people
@@ -75,7 +75,7 @@ The customer can withdraw the consent in Entra at any time. Disconnecting in Clo
 stored credential and stops reading, but the consent and the application stay in the customer's
 tenant until the customer removes them there.
 
-| Source                                        | What would be stored                                                             | Personal data                         | Not requested or not kept                                                                           |
+| Source                                        | What is stored                                                                   | Personal data                         | Not requested or not kept                                                                           |
 | --------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | Users                                         | Object id, display name, first and last name, user principal name, email address | Yes, of every person in the directory | Photo and open extensions, although the permission allows them; sign-ins, account state, job title  |
 | Groups                                        | Object id, name, description, email address, type                                | Possible in names and descriptions    | Memberships, owners, conversations                                                                  |
@@ -88,13 +88,20 @@ monitor people, and is never shared between clients or organizations.
 
 **Protection.** Access needs its own permission besides access to the client, enforced in the
 database. Names and email addresses from the directory never appear in logs, job events or the audit
-log. The planned reports contain no list of people, and the user list has no export.
+log. Reports contain no list of people, and the user list has no export. Azure role assignments show a
+name only to members who may see Identity; their CSV contains ids, not names. Notifications name
+applications, never people, and go only to members who may see Identity.
 
-**Deletion.** Deleting the connection deletes all its directory data at once.
+**Who sees it (GR-03).** Owner, Administrator, Cloud Engineer and Security Analyst, each only for the
+clients they may see. Finance and Viewer see that a connection exists and whether it works.
 
-**Open owner decisions:** which roles see directory data (GR-03), and how long data is kept after
-Microsoft no longer returns it or the connection is disconnected (GR-05; 30 days proposed). Before
-release, the public Privacy Policy and the agreements with customers must cover this processing.
+**Deletion (GR-05).** Data that Microsoft no longer returns is deleted after 30 days, and so is all data
+of a connection that has been disconnected for 30 days. Deleting the connection deletes all its
+directory data at once. While a connection is active but its reads fail, the last complete data stays
+visible with its date and is not deleted by time.
+
+**Before release:** the public Privacy Policy and the agreements with customers must cover this
+processing ([LEGAL_REVIEW.md](./LEGAL_REVIEW.md)).
 
 ## Credentials
 
@@ -106,18 +113,19 @@ returned. See [SECURITY.md](./SECURITY.md#3-credential-handling).
 
 Run by worker maintenance (`apply_retention()`), configurable per organization:
 
-| Data                                                                                                                          | Default retention                                                              |
-| ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| Metrics                                                                                                                       | 30 days                                                                        |
-| Resource changes                                                                                                              | 180 days                                                                       |
-| Sync job events                                                                                                               | 30 days                                                                        |
-| Notifications                                                                                                                 | 90 days                                                                        |
-| Provider activity events                                                                                                      | 90 days (fixed)                                                                |
-| Microsoft change history and Backup jobs (C2, C5)                                                                             | The resource-change period                                                     |
-| Microsoft records no longer returned (locks, RBAC, plans, Policy, Backup items, assessments, maintenance, impacted resources) | The resource-change period after Microsoft stopped returning them              |
-| Azure Monitor alerts no longer returned                                                                                       | The resource-change period, once your workflow status is resolved or dismissed |
-| Microsoft forecast                                                                                                            | Replaced by each daily read (only the latest forecast is kept)                 |
-| Cost records, audit log                                                                                                       | Kept (no setting yet)                                                          |
+| Data                                                                                                                          | Default retention                                                                         |
+| ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Metrics                                                                                                                       | 30 days                                                                                   |
+| Resource changes                                                                                                              | 180 days                                                                                  |
+| Sync job events                                                                                                               | 30 days                                                                                   |
+| Notifications                                                                                                                 | 90 days                                                                                   |
+| Provider activity events                                                                                                      | 90 days (fixed)                                                                           |
+| Microsoft change history and Backup jobs (C2, C5)                                                                             | The resource-change period                                                                |
+| Microsoft records no longer returned (locks, RBAC, plans, Policy, Backup items, assessments, maintenance, impacted resources) | The resource-change period after Microsoft stopped returning them                         |
+| Azure Monitor alerts no longer returned                                                                                       | The resource-change period, once your workflow status is resolved or dismissed            |
+| Microsoft forecast                                                                                                            | Replaced by each daily read (only the latest forecast is kept)                            |
+| Microsoft Entra directory objects and credential dates                                                                        | 30 days after Microsoft stopped returning them or the connection was disconnected (fixed) |
+| Cost records, audit log                                                                                                       | Kept (no setting yet)                                                                     |
 
 Deleting a connection deletes its credential, subscriptions and all data synchronized
 through it (foreign-key cascades). Deleting an organization deletes all of its data.

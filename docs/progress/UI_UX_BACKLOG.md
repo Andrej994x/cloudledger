@@ -80,10 +80,14 @@ long state badge left the screen at 320 px; "View details" was only 16 px high; 
 without a way to read the rest; and the read state pushed the Inventory table below the first screen of a phone. Complete
 reads now take one line there, and a read with something to explain keeps its own row.
 
+Found while testing Microsoft Graph Core (2026-12-25), older than it and not changed there: the Azure connection form checks a
+field when it is left. If the last field is invalid, its message moves "Verify and connect" while it is being pressed, and
+the first click is lost; the second one works (seen in Chromium). The new Microsoft Graph form checks on submit instead.
+
 Open proposals that need an owner decision, because they add a read or a permission:
 
 - **Names of policy definitions:** a new Resource Graph read of `microsoft.authorization/policydefinitions` with the
   existing Reader role. Whether Reader returns every built-in definition must be verified first.
 - **Names of users, groups and applications in Azure RBAC:** decided. The owner approved Microsoft Graph Core on
-  2026-12-24 as a separate, optional, read-only connection (GR-01, [plan](./MICROSOFT_GRAPH_CORE_PLAN.md)). Not
-  implemented.
+  2026-12-24 as a separate, optional, read-only connection (GR-01, [plan](./MICROSOFT_GRAPH_CORE_PLAN.md)).
+  Implemented on 2026-12-25 and tested with synthetic data; the live test is open.

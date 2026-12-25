@@ -14,11 +14,15 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 | M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | Complete                                                                                                                        |
 | M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Complete except automated accessibility (F-16), page-by-page visual review (G-08) and load testing (F-530)                      |
 
-## Current state (2026-12-24)
+## Current state (2026-12-25)
 
-- **Microsoft Graph Core planned (2026-12-24):** the owner approved it as a separate, optional, read-only
-  connection (GR-01), customer managed first. The product and privacy documents are aligned; nothing is
-  implemented. The remaining decisions wait for the owner: [plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md).
+- **Microsoft Graph Core phase 1 implemented (2026-12-25):** on `feature/microsoft-graph-core`, waiting for
+  review. A separate, optional, read-only connection with the customer's own application; Identity,
+  names in Azure role assignments, Clients, Action Center, notices and a report. Tested with synthetic
+  data only: the live test (GR-02) and the release conditions are open. Migration `20261225000100` is
+  not applied to the development database. [Plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md),
+  [requirements and gaps](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md),
+  [guide](./ENTRA_CONNECTION_GUIDE.md).
 - **C7.3 clear data states implemented (2026-12-24):** merged with PR #58. Unavailable, stale and unread data is explained in one short sentence with
   Microsoft's message under "View details"; O-2, O-3, UX-FORECAST-TEXT, C71-B1 and C71-B4 are answered,
   LIM-POLICY-ID partly; secrets inside provider configuration are recognized in more forms. Status and open
