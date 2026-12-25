@@ -526,7 +526,8 @@ and this section claimed a little more than the check and the tests show. The wo
 
 Request of the owner of 2026-12-25: several Microsoft Entra directories for one client, for example the organization's own and a separate
 one for customers, and directories that Azure names but nobody connected. Design: [plan 3.10](./MICROSOFT_GRAPH_CORE_PLAN.md#310-several-directories-of-one-client).
-Migration: `20261225000300_several_directories.sql`, **not applied to the development database**.
+Migration: `20261225000300_several_directories.sql`, applied to the development database on 2026-12-25 after a backup, a test restore and a
+rehearsal on the restored copy. All rows, connections and waiting jobs are unchanged; only its two function bodies differ.
 
 Short names: DIR = `tests/unit/domain/customer-directories.test.ts`; PAGE = `tests/unit/components/identity-page.test.tsx`; FORM =
 `tests/unit/components/connect-graph-wizard.test.tsx`; REPORT = `tests/unit/reports/report-sections.test.tsx`; INT-D = "two directories of

@@ -18,7 +18,8 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 
 - **Several directories of one client (2026-12-25):** on the same branch and draft pull request. Each Microsoft
   Entra directory is its own connection; Identity asks which one to show, and directories named by Azure but not connected
-  are listed. Synthetic data only. Migration `20261225000300` is **not** applied to the development database.
+  are listed. Synthetic data only. Migration `20261225000300` was applied to the
+  development database on 2026-12-25, after a backup, a test restore and a rehearsal on the copy.
   [Design](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#310-several-directories-of-one-client),
   [requirements and limits](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md#16-several-directories-of-one-client-2026-12-25).
 - **One or two App Registrations (GR-11, 2026-12-25):** on the same branch and draft pull request. A client can

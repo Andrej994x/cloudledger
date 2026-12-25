@@ -746,7 +746,8 @@ the first client, one who sees only the second (both with a role that opens Iden
 
 **Condition for part 2:** the controlled command refused an organization with a second Microsoft Graph connection. Migration
 `20261225000300` changes that for Microsoft Graph and keeps the rule for Azure ([5.6](#56-controlled-synchronization)). It is tested on a
-disposable database (pgTAP `032`, `c1-scoped-worker`) and is **not applied to the development database**; that needs its own approval.
+disposable database (pgTAP `032`, `c1-scoped-worker`) and was applied to the development
+database on 2026-12-25 with its own approval. No job was started; every further job needs its own approval.
 
 Checked in both parts and in both directions:
 
