@@ -665,7 +665,8 @@ select is((select string_agg(r.capability, ' ' order by r.capability) from priva
   'directory_applications directory_service_principals directory_users',
   'a stored list records the attempt that read it; the groups, whose read was refused above, do not');
 select ok(not has_table_privilege('authenticated', 'private.directory_reads', 'select')
-          and not has_table_privilege('service_role', 'private.directory_reads', 'insert, update, delete'),
+          and not has_table_privilege('service_role', 'private.directory_reads', 'insert, update, delete')
+          and not has_table_privilege('service_role', 'private.directory_unmarked_lists', 'insert, update, delete'),
   'and only the database writes that record');
 
 -- 12. The schedule, and disconnecting through the function

@@ -438,45 +438,42 @@ create table private.directory_reads (
   claim_generation integer not null,
   primary key (connection_id, capability)
 );
+-- Lists still to be marked as not read, because the connection was locked when their job failed.
+-- Without a foreign key, which would have to wait for the same lock.
+create table private.directory_unmarked_lists (
+  connection_id uuid not null,
+  capability text not null,
+  primary key (connection_id, capability)
+);
 alter table private.directory_reads enable row level security;
-revoke all on private.directory_reads from public, anon, authenticated, service_role;
+alter table private.directory_unmarked_lists enable row level security;
+revoke all on private.directory_reads, private.directory_unmarked_lists
+  from public, anon, authenticated, service_role;
 
--- A job can end without its engine: its worker stopped for good, or failed outside it. The lists
--- it was to read and its last attempt did not store keep their data and date, but no longer pass
--- as read by the latest attempt. A list that Microsoft refused stays as it is.
-create or replace function private.mark_unread_directory_lists(j public.sync_jobs)
+-- The lists keep their data and date, but no longer pass as read by the latest attempt. A list
+-- that Microsoft refused stays as it is, and so does a disconnected connection.
+create or replace function private.mark_directory_lists_unread(p_connection uuid, p_lists text[])
 returns void
-language plpgsql
+language sql
 security definer
 set search_path = ''
 as $$
-declare
-  marks jsonb;
-begin
-  select jsonb_object_agg(l.cap, jsonb_strip_nulls(jsonb_build_object(
-           'status', 'error',
-           'message', 'The last synchronization stopped before this list was read.',
-           'checkedAt', to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-           'lastCompleteAt', c.capabilities -> l.cap ->> 'lastCompleteAt')))
-    into marks
-    from public.cloud_connections c, unnest(private.directory_capabilities()) as l(cap)
-   where c.id = j.connection_id
-     and (coalesce(cardinality(j.retry_capabilities), 0) = 0 or l.cap = any (j.retry_capabilities))
-     and coalesce(c.capabilities -> l.cap ->> 'status', 'unknown') in ('available', 'unknown')
-     and not exists (select 1 from private.directory_reads r
-                      where r.connection_id = c.id and r.capability = l.cap
-                        and r.job_id = j.id and r.claim_generation = j.claim_generation);
-  if marks is not null then
-    update public.cloud_connections
-       set capabilities = coalesce(capabilities, '{}'::jsonb) || marks
-     where id = j.connection_id;
-  end if;
-end;
+  update public.cloud_connections t
+     set capabilities = coalesce(t.capabilities, '{}'::jsonb) || m.marks
+    from (select jsonb_object_agg(l.cap, jsonb_strip_nulls(jsonb_build_object(
+                   'status', 'error',
+                   'message', 'The last synchronization stopped before this list was read.',
+                   'checkedAt', to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                   'lastCompleteAt', c.capabilities -> l.cap ->> 'lastCompleteAt'))) as marks
+            from public.cloud_connections c, unnest(p_lists) as l(cap)
+           where c.id = p_connection and c.status <> 'disabled'
+             and coalesce(c.capabilities -> l.cap ->> 'status', 'unknown') in ('available', 'unknown')) m
+   where t.id = p_connection and m.marks is not null;
 $$;
 
--- Before the update, because the job's own lease ends with it. Disconnecting locks the connection
--- first and its jobs afterwards, so waiting for it here would block both: after half a second the
--- marking is left to maintenance (enqueue_scheduled_syncs).
+-- A job can end without its engine: its worker stopped for good, or failed outside it. Then the
+-- lists it was to read and its last attempt did not store are marked. Before the update, because
+-- the job's own lease ends with it.
 create or replace function private.sync_job_unread_lists()
 returns trigger
 language plpgsql
@@ -484,22 +481,63 @@ security definer
 set search_path = ''
 set lock_timeout = '500ms'
 as $$
+declare
+  unread text[];
 begin
-  perform 1 from public.cloud_connections c
-    where c.id = new.connection_id and c.status <> 'disabled' for update;
-  if found then
-    perform private.mark_unread_directory_lists(old);
-  end if;
-  return new;
-exception when lock_not_available then
+  select coalesce(array_agg(l.cap), '{}'::text[]) into unread
+    from unnest(private.directory_capabilities()) as l(cap)
+   where (coalesce(cardinality(old.retry_capabilities), 0) = 0 or l.cap = any (old.retry_capabilities))
+     and not exists (select 1 from private.directory_reads r
+                      where r.connection_id = old.connection_id and r.capability = l.cap
+                        and r.job_id = old.id and r.claim_generation = old.claim_generation);
+  -- Disconnecting locks the connection first and its jobs afterwards, so waiting for it here
+  -- would block both: after half a second the marking is left to maintenance.
+  begin
+    perform 1 from public.cloud_connections c
+      where c.id = old.connection_id and c.status <> 'disabled' for update;
+    -- The job of a disconnected connection may record its end, but write nothing else.
+    if found then
+      perform private.mark_directory_lists_unread(old.connection_id, unread);
+    end if;
+  exception when lock_not_available then
+    insert into private.directory_unmarked_lists (connection_id, capability)
+    select old.connection_id, u.cap from unnest(unread) as u(cap)
+    on conflict do nothing;
+  end;
   return new;
 end;
 $$;
-revoke all on function private.mark_unread_directory_lists(public.sync_jobs) from public, anon, authenticated;
-revoke all on function private.sync_job_unread_lists() from public, anon, authenticated;
 create trigger sync_jobs_unread_lists before update of status on public.sync_jobs
   for each row when (new.kind = 'identity' and old.status = 'running' and new.status = 'failed')
   execute function private.sync_job_unread_lists();
+
+-- Called by maintenance. A connection that is still locked waits for the next run; a list that
+-- was read in the meantime is no longer here (sync_commit_directory).
+create or replace function private.mark_remaining_directory_lists()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  conn uuid;
+begin
+  delete from private.directory_unmarked_lists u
+   where not exists (select 1 from public.cloud_connections c where c.id = u.connection_id);
+  for conn in
+    select c.id from public.cloud_connections c
+     where exists (select 1 from private.directory_unmarked_lists u where u.connection_id = c.id)
+     for update of c skip locked
+  loop
+    perform private.mark_directory_lists_unread(conn,
+      array(select u.capability from private.directory_unmarked_lists u where u.connection_id = conn));
+    delete from private.directory_unmarked_lists where connection_id = conn;
+  end loop;
+end;
+$$;
+revoke all on function private.mark_directory_lists_unread(uuid, text[]) from public, anon, authenticated;
+revoke all on function private.sync_job_unread_lists() from public, anon, authenticated;
+revoke all on function private.mark_remaining_directory_lists() from public, anon, authenticated;
 grant execute on function private.provider_capabilities(text) to authenticated;
 
 create or replace function public.sync_retry_superseded(p_job_id uuid)
@@ -751,23 +789,8 @@ set search_path = ''
 as $$
 declare
   queued integer;
-  pending record;
 begin
-  -- Lists whose marking could not get its lock when their job failed.
-  for pending in
-    select l.job
-      from public.cloud_connections c
-      cross join lateral (select x as job from public.sync_jobs x
-                           where x.connection_id = c.id and x.finish_seq is not null
-                           order by x.finish_seq desc limit 1) l
-     where c.provider = 'microsoft_graph' and c.status <> 'disabled' and not c.is_synthetic
-       and (l.job).status = 'failed'
-       and not exists (select 1 from public.sync_jobs r
-                        where r.connection_id = c.id and r.status = 'running')
-     for update of c skip locked
-  loop
-    perform private.mark_unread_directory_lists(pending.job);
-  end loop;
+  perform private.mark_remaining_directory_lists();
 
   update public.cloud_connections c
      set status = 'error',
@@ -1106,6 +1129,8 @@ begin
   values (j.connection_id, cap, j.id, j.claim_generation)
   on conflict (connection_id, capability) do update
      set job_id = excluded.job_id, claim_generation = excluded.claim_generation;
+  delete from private.directory_unmarked_lists u
+   where u.connection_id = j.connection_id and u.capability = cap;
 
   delete from private.sync_snapshot_rows r
    where r.job_id = j.id and r.kind = 'directory_object' and r.payload ->> 'object_type' = p_object_type;

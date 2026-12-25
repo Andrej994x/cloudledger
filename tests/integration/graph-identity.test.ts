@@ -993,10 +993,18 @@ describe("Azure and Graph are independent", () => {
     const [job] = await sql<{ status: string }[]>`
       select status from public.sync_jobs where id = ${jobId}`;
     expect(job!.status).toBe("failed");
-    // It was locked and then not disconnected: the next maintenance run marks the lists.
+    // It was locked and then not disconnected: the next maintenance run marks the lists, except
+    // one that another job read in between.
+    const retry = await work(
+      await queue(c1, { trigger: "retry", retry_capabilities: ["directory_users"] }),
+    );
+    expect(retry.outcome.status).toBe("succeeded");
     await db.rpc("enqueue_scheduled_syncs");
     const marked = await row(c1);
-    expect(Object.values(await caps(c1)).map((x) => x.status)).toEqual(Array(4).fill("error"));
+    const states = await caps(c1);
+    expect(states.directory_users!.status).toBe("available");
+    for (const cap of ["groups", "applications", "service_principals"])
+      expect([cap, states[`directory_${cap}`]!.status]).toEqual([cap, "error"]);
     await db.rpc("enqueue_scheduled_syncs");
     expect((await row(c1)).updated_at).toBe(marked.updated_at);
     await sql`update public.sync_jobs set status = 'cancelled' where status = 'queued'`;
