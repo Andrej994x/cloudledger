@@ -605,7 +605,8 @@ resources, which are the examples of a found directory. One test is an expected 
 
 Requests of the owner of 2026-12-26: a clearer way to connect Azure and Microsoft Entra, the choice of subscriptions before the first
 synchronization, and Connections as client → tenant → services. Design: [plan 3.11](./MICROSOFT_GRAPH_CORE_PLAN.md#311-client-tenant-services-and-monitoring-scope).
-Migration: `20261226000100_subscription_choice.sql`, **not applied to the development database**; it needs its own approval.
+Migration: `20261226000100_subscription_choice.sql`, applied to the development database on 2026-12-26 with its own approval, after a backup, a
+test restore and a rehearsal. Every earlier row, selection, stored credential and waiting job is unchanged. No synchronization ran since.
 
 Short names: START = `tests/unit/components/connect-start.test.tsx`; CHOICE = `tests/unit/components/subscription-choice.test.tsx`; AZ =
 `tests/unit/components/connect-azure-wizard.test.tsx`; FORM = `tests/unit/components/connect-graph-wizard.test.tsx`; CONN =
