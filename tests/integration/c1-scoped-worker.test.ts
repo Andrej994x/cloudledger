@@ -874,8 +874,17 @@ describe("C1: development-only scoped worker", () => {
       }
     });
 
-    it("does not repeat a request Azure limits, and keeps the choice", async () => {
-      const f = await listFixture(() => json({ error: { code: "TooManyRequests" } }, 429));
+    it.each([
+      ["Azure limits", () => json({ error: { code: "TooManyRequests" } }, 429)],
+      ["Azure cannot answer", () => json({}, 503)],
+      [
+        "gets no answer",
+        () => {
+          throw new TypeError("fetch failed");
+        },
+      ],
+    ])("does not repeat a request that %s, and changes nothing", async (_name, answer) => {
+      const f = await listFixture(answer);
       try {
         const before = await f.state();
         const report = await f.run();
@@ -886,8 +895,47 @@ describe("C1: development-only scoped worker", () => {
           followUpJobs: 0,
           azureRequests: 1,
         });
-        expect((await f.state()).subscriptions).toEqual(before.subscriptions);
+        // A temporary problem is on record with the job; the connection worked before and keeps
+        // its state, its message and its times.
+        expect(await f.state()).toEqual(before);
         expect(await jobById(f.target.id)).toMatchObject({ status: "failed", attempts: 1 });
+        expect(await jobById(f.costRetry.id)).toEqual(f.costRetry);
+      } finally {
+        await finish(f.c.connectionId);
+      }
+    });
+
+    it("records a refusal on the connection, and a later list gives it its state back", async () => {
+      let refuse = true;
+      const f = await listFixture((known) =>
+        refuse
+          ? json({ error: { code: "AuthorizationFailed" } }, 403)
+          : json({ value: [azureRow(known)] }),
+      );
+      const row = async () =>
+        (
+          await db
+            .from("cloud_connections")
+            .select("status, status_message, last_sync_at, last_successful_sync_at")
+            .eq("id", f.c.connectionId)
+            .single()
+        ).data!;
+      try {
+        const before = await row();
+        expect((await f.run()).run).toMatchObject({ status: "failed", azureRequests: 1 });
+        // Not a synchronization: the time of the last one stays.
+        expect(await row()).toMatchObject({ status: "error", last_sync_at: before.last_sync_at });
+
+        refuse = false;
+        const again = await job(f.c, { kind: "validate", priority: 2 });
+        expect((await f.run({ jobId: again.id })).run).toMatchObject({ status: "succeeded" });
+        expect(await row()).toEqual({
+          ...before,
+          status: "degraded",
+          status_message: "1 capability unavailable: costs",
+        });
+        expect(f.sent).toEqual([LIST, LIST]);
+        expect(await jobById(f.costRetry.id)).toEqual(f.costRetry);
       } finally {
         await finish(f.c.connectionId);
       }

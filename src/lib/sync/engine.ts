@@ -586,13 +586,7 @@ class SyncRun {
       await this.log("error", `Could not list subscriptions: ${message}`, {
         console: `subscriptions: failed (${errorClass(e)})`,
       });
-      // A check of the list that stopped at its page limit says nothing against the connection: the
-      // sign-in and the list were answered. Nothing was stored, and its state stays.
-      const stoppedAtLimit =
-        this.job.kind === "validate" &&
-        e instanceof IncompleteResultError &&
-        e.reason === "page_limit";
-      if (!stoppedAtLimit) await this.finishConnection("error", message);
+      if (!this.saysNothingOfConnection(e)) await this.finishConnection("error", message);
       // MT-F2: Microsoft Entra ID definitively rejected the credential or the tenant. Repeating
       // the job cannot succeed until the credential is corrected, so it is not retried; a
       // transient sign-in failure (unreachable, unclassified) still is.
@@ -883,17 +877,13 @@ class SyncRun {
     const c = this.connection;
     // The sign-in and the list worked, which ends an earlier error of either.
     const recovered = c.status === "error" || c.status === "pending";
+    // What was known about its sources before that error is still what is known now.
+    const known = c.last_successful_sync_at
+      ? capabilitySummary((c.capabilities ?? {}) as Partial<Record<Capability, CapabilityStatus>>)
+      : null;
     const update: TablesUpdate<"cloud_connections"> = {
-      ...(recovered && this.listed > 0 ? { status_message: null } : {}),
-      ...(c.status === "error"
-        ? {
-            status: c.last_successful_sync_at
-              ? capabilitySummary(
-                  (c.capabilities ?? {}) as Partial<Record<Capability, CapabilityStatus>>,
-                ).status
-              : "pending",
-          }
-        : {}),
+      ...(recovered && this.listed > 0 ? { status_message: known?.message ?? null } : {}),
+      ...(c.status === "error" ? { status: known?.status ?? "pending" } : {}),
       // Keeps the schedule: a check of the list does not replace a synchronization.
       ...(this.job.kind === "validate" ? {} : { last_sync_at: this.now.toISOString() }),
     };
@@ -995,6 +985,22 @@ class SyncRun {
           }
         : {}),
     };
+  }
+
+  /**
+   * A check of the list that did not finish says nothing against a connection: it stopped at its
+   * page limit, or Microsoft could not be reached or limited the request while the connection
+   * worked before. The job records the failure; the connection keeps its state and message.
+   */
+  private saysNothingOfConnection(e: unknown): boolean {
+    if (this.job.kind !== "validate") return false;
+    if (e instanceof IncompleteResultError) return e.reason === "page_limit";
+    const temporary =
+      (e instanceof ProviderReadError && e.transient) ||
+      (e instanceof Error &&
+        e.name === "AzureAuthError" &&
+        (e as { reason?: unknown }).reason === "unreachable");
+    return temporary && ["active", "degraded"].includes(this.connection.status);
   }
 
   private async fail(message: string, opts: { permanent?: boolean } = {}): Promise<SyncOutcome> {
@@ -3547,7 +3553,8 @@ class SyncRun {
         status,
         status_message: message?.slice(0, 1000) ?? null,
         capabilities: capabilities as JsonValue,
-        last_sync_at: nowIso,
+        // Keeps the schedule: a check of the list does not replace a synchronization.
+        ...(this.job.kind === "validate" ? {} : { last_sync_at: nowIso }),
         ...(success ? { last_successful_sync_at: nowIso } : {}),
       })
       .eq("id", this.connection.id)

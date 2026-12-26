@@ -316,6 +316,9 @@ corepack pnpm sync:controlled --subscriptions-only --organization <organization 
   monitors new subscriptions automatically is refused.
 - **A list with a further page stops there.** The page is not requested, nothing is stored, the job ends as
   failed with that reason, and the connection keeps its state.
+- **A temporary failure changes only the job.** If Microsoft cannot be reached or limits the request, a connection that
+  worked before keeps its state and times. A refused sign-in or list is recorded on the connection, and the next list
+  that succeeds restores the state its sources had. This holds for every check of the list, also by a general worker.
 - **What it stores:** name, state, offer and tenant of the returned subscriptions, the time of the check, and the
   record of the job.
 
