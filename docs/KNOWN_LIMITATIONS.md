@@ -370,7 +370,7 @@ do yet, so nothing is mistaken for a feature.
   - A general worker leaves out only connections marked as synthetic. Its first maintenance would queue a Full
     Sync for up to 40 of these connections, each with an invented credential sent to Microsoft's sign-in, and would mark
     182 others as failed.
-  - Until this is decided, only `pnpm sync:controlled` runs there. The records were not changed.
+  - Until this is decided, only `pnpm sync:controlled` and `pnpm worker:dev` (one real organization) run there. The records were not changed.
   - To decide: mark them, remove them, or move the real connections to a clean database. Each needs its own approval,
     a backup and a rehearsal.
 - Accessibility: CI runs an automated axe scan (`tests/e2e/accessibility.spec.ts`, part of

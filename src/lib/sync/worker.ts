@@ -149,6 +149,11 @@ export interface WorkerOptions {
    * Absent in normal operation, where any queued job may be claimed.
    */
   scopeConnectionId?: string;
+  /**
+   * Development-only organization mode (`./organization-worker`): how the next job is claimed.
+   * Absent in normal operation. The claimed job then runs exactly as any other.
+   */
+  claim?: () => Promise<Job | null>;
 }
 
 export interface JobRunResult {
@@ -380,6 +385,10 @@ export async function processControlledFullSync(
  * was empty. Every read and write of the job goes through a client fenced by the job's lease.
  */
 export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult | null> {
+  if (opts.claim) {
+    const claimed = await opts.claim();
+    return claimed ? runClaimedJob(opts, claimed, false) : null;
+  }
   const { db, workerId } = opts;
   const scope = opts.scopeConnectionId;
   const { data, error } =

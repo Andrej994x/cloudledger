@@ -267,6 +267,37 @@ The database functions apply the same rules (missing, unknown and synthetic scop
 
   The documented invocations (`--once`, `--max-seconds N`, and the image entrypoint without arguments) are unaffected. A supervisor that tells exit code 1 from 2 for invalid configuration sees 2 now.
 
+### One organization (`pnpm worker:dev`)
+
+For manual testing with real connections: a worker that keeps running and does whatever people ask for in **one
+organization**, including clients and connections added while it runs. No restart is needed for those.
+
+```powershell
+corepack pnpm worker:dev start  --organization <organization id>   # work until stopped
+corepack pnpm worker:dev status --organization <organization id>   # is it running, its queue, last results
+corepack pnpm worker:dev stop   --organization <organization id>   # stop it after its current job
+```
+
+`start --once` works until no job is due and then exits. Ctrl+C in its terminal stops it too, after the current job.
+
+- **What it takes:** queued jobs of that organization with the trigger `initial`, `manual` or `retry`, in the normal
+  order (priority, then age), one at a time per connection. A check of the subscriptions queued before a Full Sync
+  runs before it.
+- **How it runs them:** exactly as the normal worker (`processNextJob`): the same reads, retries, lease and heartbeat.
+- **What it never does:** take, recover or retry a job of another organization or of a synthetic connection, take a
+  `scheduled` job, queue periodic synchronizations, apply retention, or send an email (queued emails stay in the outbox).
+- **When it refuses to start** (exit code 2, nothing claimed): a missing, malformed, unknown or demo organization;
+  `NODE_ENV=production`; a Supabase API, application or database URL that is not this machine; an API and a database URL
+  that lead to different databases; a database that expects another worker version; or a second worker for the same
+  organization. After a migration that changes the worker version, start it again.
+- **Interrupted run:** if its process is killed during a job, the job stays "running" until it is recovered: at least
+  10 minutes later, by a worker of the same organization. Use `stop` instead.
+- **Where the limit is:** in the statements this worker sends (`src/lib/sync/organization-worker.ts`), not in new database
+  functions, so nothing changes for a deployment. The normal worker has no such limit: do not run it (`pnpm worker`)
+  against a database with other people's or test records.
+- **Unlike `--scope-connection`,** it accepts several Azure connections, because the whole organization is its scope: the
+  client- and organization-wide records a job writes stay inside it.
+
 ### One controlled Full Sync (`pnpm sync:controlled`)
 
 For an owner-authorized acceptance run of exactly one job (`docs/progress/C2_C6_REAL_AZURE_PLAN.md`):
@@ -330,6 +361,9 @@ What is covered:
   - `tests/unit/worker-runtime.test.ts`, `tests/unit/scoped-worker.test.ts` and `tests/unit/worker-script-scope.test.ts`: the real script against a local request recorder, refusing before any database call, and preflight making reads only;
   - `tests/integration/c1-scoped-worker.test.ts`;
   - `supabase/tests/database/032_c1_scoped_worker.test.sql`.
+- One organization (`pnpm worker:dev`): `tests/unit/organization-worker-args.test.ts` and
+  `tests/integration/organization-worker.test.ts` (isolation, order, many claims at once, retries, recovery, one worker per
+  organization, and the real command from start to stop).
 - `tests/unit/worker-runtime.test.ts`: argument parsing, configuration defaults, every health
   state, the HTTP endpoint (status codes, method check, no tenant fields), the drain-once mode,
   the time budget, stop-signal handling and queue-failure reporting.
