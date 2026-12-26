@@ -6,7 +6,11 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { AzureAuthError, clientSecretTokenProvider } from "@/lib/cloud/providers/azure/auth";
 import { AzureReadClient, type AzureReader } from "@/lib/cloud/providers/azure/client";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
-import { ArmTransport, type TransportOptions } from "@/lib/cloud/providers/azure/transport";
+import {
+  ArmTransport,
+  SubscriptionListTransport,
+  type TransportOptions,
+} from "@/lib/cloud/providers/azure/transport";
 import { AVATAR_BUCKET } from "@/lib/account/avatar";
 import { sweepOrphanAvatars } from "@/lib/account/avatar-cleanup";
 import { loadCredential } from "@/lib/encryption/vault";
@@ -64,6 +68,8 @@ export interface AzureReaderOptions {
   maxRetries?: number;
   tokenProvider?: typeof clientSecretTokenProvider;
   transport?: Omit<TransportOptions, "maxRetries">;
+  /** The reader can send one GET of the subscription list and nothing else. */
+  subscriptionListOnly?: boolean;
 }
 
 export function createAzureReaderFactory(opts: AzureReaderOptions = {}): ReaderFactory {
@@ -76,6 +82,10 @@ export const azureReaderFactory: ReaderFactory = createAzureReaderFactory();
 // One attempt per ARM request. Claim count and job scheduling are separate controls.
 export const singleAttemptAzureReaderFactory: ReaderFactory = createAzureReaderFactory({
   maxRetries: 0,
+});
+/** For `--subscriptions-only`: one GET of the subscription list, everything else is blocked. */
+export const subscriptionListReaderFactory: ReaderFactory = createAzureReaderFactory({
+  subscriptionListOnly: true,
 });
 
 async function buildAzureReader(connection: Tables<"cloud_connections">, opts: AzureReaderOptions) {
@@ -110,7 +120,9 @@ async function buildAzureReader(connection: Tables<"cloud_connections">, opts: A
     clientSecret,
   });
   return new AzureReadClient(
-    new ArmTransport(getToken, { ...opts.transport, maxRetries: opts.maxRetries }),
+    opts.subscriptionListOnly
+      ? new SubscriptionListTransport(getToken, opts.transport)
+      : new ArmTransport(getToken, { ...opts.transport, maxRetries: opts.maxRetries }),
   );
 }
 
@@ -237,14 +249,17 @@ function startHeartbeat(
   };
 }
 
+interface ControlledJob {
+  kind: string;
+  triggers: readonly string[];
+  label: string;
+}
+
 /**
  * The one job a controlled run may execute, by provider. A new Graph connection's first read is
  * queued when it is connected (trigger `initial`); an Azure run is always asked for by hand.
  */
-export const CONTROLLED_JOB: Record<
-  WorkerScope["provider"],
-  { kind: string; triggers: readonly string[]; label: string }
-> = {
+const CONTROLLED_JOB: Record<WorkerScope["provider"], ControlledJob> = {
   azure: { kind: "full", triggers: ["manual"], label: "manual Full Sync" },
   microsoft_graph: {
     kind: "identity",
@@ -253,10 +268,57 @@ export const CONTROLLED_JOB: Record<
   },
 };
 
+/** The exact organization and client a controlled read of the subscription list is approved for. */
+export interface SubscriptionListScope {
+  organizationId: string;
+  clientId: string;
+}
+
+const CONTROLLED_LIST_JOB: ControlledJob = {
+  kind: "validate",
+  triggers: ["manual"],
+  label: "manual check of the subscription list",
+};
+
+/**
+ * The job a controlled run accepts. A read of the subscription list (`list`) is a separate
+ * operation, never a step of a synchronization: it takes only its own kind of job, only of an
+ * Azure connection in exactly the approved organization and client, and only while subscriptions
+ * found later wait for a choice, so the list cannot widen what is monitored.
+ */
+export function controlledJob(
+  scope: WorkerScope,
+  list: SubscriptionListScope | undefined,
+): ControlledJob {
+  if (!list) return CONTROLLED_JOB[scope.provider];
+  if (scope.provider !== "azure")
+    throw new WorkerDbError("Only an Azure connection has a list of subscriptions");
+  if (scope.organizationId !== list.organizationId)
+    throw new WorkerDbError("The connection belongs to another organization");
+  if (scope.clientId !== list.clientId)
+    throw new WorkerDbError("The connection belongs to another client");
+  if (scope.newSubscriptions !== "ask")
+    throw new WorkerDbError(
+      "The connection monitors new subscriptions automatically, so reading the list could change what is monitored",
+    );
+  return CONTROLLED_LIST_JOB;
+}
+
+/** The Azure reader of a controlled run: one attempt per request, or only the list. */
+export function controlledReaderFactory(list: SubscriptionListScope | undefined): ReaderFactory {
+  return list ? subscriptionListReaderFactory : singleAttemptAzureReaderFactory;
+}
+
 // Development acceptance only. Never enter the polling/maintenance loop. The
 // existing scoped RPC still owns eligibility, contract checks and lease creation.
 export async function processControlledFullSync(
-  opts: WorkerOptions & { scopeConnectionId: string; expectedJobId: string; sql: postgres.Sql },
+  opts: WorkerOptions & {
+    scopeConnectionId: string;
+    expectedJobId: string;
+    sql: postgres.Sql;
+    /** Read only the list of subscriptions, for exactly this organization and client. */
+    list?: SubscriptionListScope;
+  },
 ): Promise<JobRunResult> {
   scopedWorkerEnvironment();
   const { sql, scopeConnectionId: scope, expectedJobId: id, workerId } = opts;
@@ -268,7 +330,7 @@ export async function processControlledFullSync(
   if ((opts.readerFactory || opts.graphReaderFactory) && process.env.NODE_ENV !== "test")
     throw new WorkerDbError("Controlled reads require the single-attempt reader");
   const connection = await resolveWorkerScope(opts.db, scope);
-  const { kind, triggers, label } = CONTROLLED_JOB[connection.provider];
+  const { kind, triggers, label } = controlledJob(connection, opts.list);
   const job = await sql.begin(async (tx) => {
     // Hold the intended row so SKIP LOCKED cannot fall through to the due
     // retry. Abort BEFORE committing if a different candidate wins a race.
@@ -292,6 +354,7 @@ export async function processControlledFullSync(
       row.id !== id ||
       row.connection_id !== scope ||
       row.organization_id !== connection.organizationId ||
+      row.client_id !== connection.clientId ||
       !row.scoped ||
       row.kind !== kind ||
       !triggers.includes(row.trigger) ||
@@ -304,7 +367,7 @@ export async function processControlledFullSync(
   return runClaimedJob(
     {
       ...opts,
-      readerFactory: opts.readerFactory ?? singleAttemptAzureReaderFactory,
+      readerFactory: opts.readerFactory ?? controlledReaderFactory(opts.list),
       graphReaderFactory: opts.graphReaderFactory ?? singleAttemptGraphReaderFactory,
     },
     job,

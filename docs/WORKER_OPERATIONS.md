@@ -298,6 +298,27 @@ corepack pnpm sync:controlled --connection <connection id> --job <authorized job
   - `3`: the queue changed;
   - `1`: the result was not recorded.
 
+#### Only the list of subscriptions (`--subscriptions-only`)
+
+For an approved read of the list alone, for example to confirm the tenant of a stored subscription:
+
+```powershell
+corepack pnpm sync:controlled --subscriptions-only --organization <organization id> --client <client id> --connection <connection id> --job <authorized job id> --preflight
+corepack pnpm sync:controlled --subscriptions-only --organization <organization id> --client <client id> --connection <connection id> --job <authorized job id>
+```
+
+- **All four IDs are required and must belong together.** The job must be the connection's queued,
+  untouched manual check of the list ("Look for subscriptions" in the connection details). Every rule above applies too.
+- **It cannot become a synchronization.** A Full Sync job is refused here, and a check of the list is
+  refused without the flag. The reader can send one `GET /subscriptions` and nothing else
+  (`SubscriptionListTransport`): no second request, no retry, no other address.
+- **It cannot change what is monitored.** A subscription found now waits for a choice. A connection that
+  monitors new subscriptions automatically is refused.
+- **A list with a further page stops there.** The page is not requested, nothing is stored, the job ends as
+  failed with that reason, and the connection keeps its state.
+- **What it stores:** name, state, offer and tenant of the returned subscriptions, the time of the check, and the
+  record of the job.
+
 ## Verification status
 
 What is covered:

@@ -36,7 +36,10 @@ export interface WorkerScope {
   connectionStatus: string;
   organizationId: string;
   organizationName: string;
+  clientId: string;
   provider: "azure" | "microsoft_graph";
+  /** What happens with a subscription found later: `ask` waits for a choice, `include` reads it. */
+  newSubscriptions: string;
 }
 
 /**
@@ -53,7 +56,9 @@ export interface WorkerScope {
 export async function resolveWorkerScope(db: Db, connectionId: string): Promise<WorkerScope> {
   const { data, error } = await db
     .from("cloud_connections")
-    .select("id, display_name, status, provider, is_synthetic, auth_method, organization_id")
+    .select(
+      "id, display_name, status, provider, is_synthetic, auth_method, organization_id, client_id, new_subscriptions",
+    )
     .eq("id", connectionId)
     .maybeSingle();
   if (error)
@@ -90,7 +95,9 @@ export async function resolveWorkerScope(db: Db, connectionId: string): Promise<
     connectionStatus: data.status,
     organizationId: data.organization_id,
     organizationName: org.data.name,
+    clientId: data.client_id,
     provider,
+    newSubscriptions: data.new_subscriptions,
   };
 }
 

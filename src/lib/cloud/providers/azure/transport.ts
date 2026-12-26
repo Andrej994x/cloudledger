@@ -322,6 +322,54 @@ export class ArmTransport {
   }
 }
 
+/** A request other than the one a list-only reader may send. Blocked before it is sent. */
+export class ListOnlyViolationError extends Error {
+  constructor(method: string, path: string) {
+    super(`Blocked ${method} ${path}: this run may only read the list of subscriptions, once`);
+    this.name = "ListOnlyViolationError";
+  }
+}
+
+/**
+ * The transport of a controlled run that may read only the list of subscriptions
+ * (`pnpm sync:controlled --subscriptions-only`). Whatever the code above it asks for, at most one
+ * request leaves: one GET of `/subscriptions`, never repeated. A list that Azure continues on
+ * another page ends as incomplete, before that page is asked for.
+ */
+export class SubscriptionListTransport extends ArmTransport {
+  private sent = false;
+
+  constructor(getToken: TokenProvider, opts: Omit<TransportOptions, "maxRetries"> = {}) {
+    super(getToken, { ...opts, maxRetries: 0 });
+  }
+
+  override async request<T>(
+    method: ArmMethod,
+    url: URL,
+    body?: unknown,
+    opts: RequestOptions = {},
+  ): Promise<T> {
+    const allowed =
+      method === "GET" &&
+      body === undefined &&
+      url.origin === ARM_ORIGIN &&
+      url.pathname === "/subscriptions" &&
+      [...url.searchParams.keys()].join() === "api-version";
+    if (!allowed || this.sent) throw new ListOnlyViolationError(method, url.pathname);
+    this.sent = true;
+    return super.request<T>(method, url, body, opts);
+  }
+
+  override pages<T>(
+    url: URL,
+    operation: string,
+    _maxPages?: number,
+    opts: RequestOptions = {},
+  ): AsyncGenerator<T[]> {
+    return super.pages<T>(url, operation, 1, opts);
+  }
+}
+
 function backoff(attempt: number): number {
   return Math.min(30_000, 1000 * 2 ** attempt) + Math.floor(Math.random() * 250);
 }

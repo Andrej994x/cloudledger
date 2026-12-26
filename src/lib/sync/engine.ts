@@ -586,7 +586,13 @@ class SyncRun {
       await this.log("error", `Could not list subscriptions: ${message}`, {
         console: `subscriptions: failed (${errorClass(e)})`,
       });
-      await this.finishConnection("error", message);
+      // A check of the list that stopped at its page limit says nothing against the connection: the
+      // sign-in and the list were answered. Nothing was stored, and its state stays.
+      const stoppedAtLimit =
+        this.job.kind === "validate" &&
+        e instanceof IncompleteResultError &&
+        e.reason === "page_limit";
+      if (!stoppedAtLimit) await this.finishConnection("error", message);
       // MT-F2: Microsoft Entra ID definitively rejected the credential or the tenant. Repeating
       // the job cannot succeed until the credential is corrected, so it is not retried; a
       // transient sign-in failure (unreachable, unclassified) still is.
@@ -1006,7 +1012,7 @@ class SyncRun {
     return {
       status: "failed",
       capabilityResults: this.results,
-      stats: this.stats,
+      stats: { ...this.stats, api_requests: this.provider.requestCount },
       errorSummary: message.slice(0, 2000),
       ...(opts.permanent ? { permanent: true } : {}),
     };

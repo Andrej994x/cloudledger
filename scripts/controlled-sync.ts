@@ -7,6 +7,10 @@
  *                         # check the scope and the job, fingerprint the queue, change nothing
  *   pnpm sync:controlled --connection <id> --job <authorized job id>
  *                         # claim and run exactly that job, then verify the queue is unchanged
+ *   pnpm sync:controlled --subscriptions-only --organization <id> --client <id>
+ *                        --connection <id> --job <authorized job id> [--preflight]
+ *                         # the same for one manual check of an Azure connection's subscription
+ *                         # list: one GET of the list, no data of a subscription, no Full Sync
  *
  * Runs only the given queued, untouched manual synchronization of the given connection, and the
  * job must be first in its queue. An Azure connection must be the only one of its provider in its
@@ -60,6 +64,7 @@ async function main() {
       log,
     }).catch((e) => refuse(e));
     log(`connection "${report.connectionName}" in "${report.organizationName}"`);
+    if (args.list) log("only the list of subscriptions may be read, with one request");
     for (const j of report.preflight.scopedJobs)
       log(
         `queue of this connection: ${j.status} ${j.kind} (${j.trigger}), run after ${j.runAfter}`,
@@ -74,6 +79,10 @@ async function main() {
     }
     const r = report.run;
     log(`job finished: ${r.status}${r.recorded ? "" : " (result not recorded: lease lost)"}`);
+    if (args.list) {
+      log(`requests to Azure Resource Manager: ${r.azureRequests ?? "not recorded"}`);
+      if (r.note) log(`note: ${r.note}`);
+    }
     log(`queue fingerprint after:  ${short(r.after.digest)} (${r.after.jobs} other job(s))`);
     log(
       `follow-up: ${r.followUpState ?? "none"}${r.followUpCapabilities?.length ? ` (${r.followUpCapabilities.join(", ")})` : ""}; queued follow-up jobs: ${r.followUpJobs} (none are queued in controlled mode)`,

@@ -362,6 +362,17 @@ do yet, so nothing is mistaken for a feature.
 
 ## Quality
 
+- **OPEN, to be solved before a general worker runs against the owner's development database: test records that are
+  not marked as synthetic.** Integration tests of 4 and 10 December 2026 wrote to that database, before tests were limited
+  to a disposable one. Counted on 2026-12-26: 330 of its 492 subscriptions belong to test organizations but have
+  `is_synthetic = false` (310 connections, 125 organizations; 398 such connections with those that have no subscription).
+  They are separate organizations, so no real client's data contains them.
+  - A general worker leaves out only connections marked as synthetic. Its first maintenance would queue a Full
+    Sync for up to 40 of these connections, each with an invented credential sent to Microsoft's sign-in, and would mark
+    182 others as failed.
+  - Until this is decided, only `pnpm sync:controlled` runs there. The records were not changed.
+  - To decide: mark them, remove them, or move the real connections to a clean database. Each needs its own approval,
+    a backup and a rehearsal.
 - Accessibility: CI runs an automated axe scan (`tests/e2e/accessibility.spec.ts`, part of
   `pnpm test:e2e`) on 21 public pages in both themes and 19 signed-in pages. Automated rules do
   not prove conformance; keyboard-only and screen-reader passes are manual

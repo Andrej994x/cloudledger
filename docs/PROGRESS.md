@@ -20,6 +20,9 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   with the client and what to see; subscriptions are chosen before the first synchronization, and later ones need approval by
   default; Connections shows each tenant with its own Azure and Microsoft Graph state. Tested with synthetic data only. Migration
   `20261226000100` was applied to the development database on 2026-12-26 with its own approval.
+  `pnpm sync:controlled --subscriptions-only` reads only the list of subscriptions, with one request
+  ([how](./WORKER_OPERATIONS.md#only-the-list-of-subscriptions---subscriptions-only)). Open before a general worker may run on
+  the development database: [test records not marked as synthetic](./KNOWN_LIMITATIONS.md#quality).
   [Design](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#311-client-tenant-services-and-monitoring-scope),
   [requirements and limits](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md#17-client-tenant-services-and-monitoring-scope-2026-12-26).
 - **Several directories of one client (2026-12-25):** on the same branch and draft pull request. Each Microsoft
