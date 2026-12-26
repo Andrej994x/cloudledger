@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ConnectionStatusBadge } from "@/components/shared/badges";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Button } from "@/components/ui/button";
+import { connectPath } from "@/features/connections/connect-path";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useGraphConnections, useRepoQuery } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
@@ -75,7 +76,7 @@ export function ClientIdentityCard({ clientId }: { clientId: string }) {
             Microsoft Graph is not connected for this client.{" "}
             {canConnect && (
               <Link
-                href={href("/connections/new")}
+                href={href(connectPath({ client: clientId, see: "directory" }))}
                 className="font-medium text-primary hover:underline"
               >
                 Connect Microsoft Graph

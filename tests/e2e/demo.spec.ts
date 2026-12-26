@@ -166,6 +166,24 @@ test("the scope narrows to a subscription, project or environment and persists (
   await expect(page.getByTestId("report-scope")).toContainText("Environment: Production");
 });
 
+test("a subscription scope never narrows the data of a directory", async ({ page }) => {
+  await page.goto("/demo/connections");
+  // Northstar has Azure and two directories.
+  await page
+    .getByRole("region", { name: /^Client Northstar/ })
+    .getByRole("button", { name: /^Resource groups and resources of/ })
+    .first()
+    .click();
+  await expect(page).toHaveURL(/\/demo\/inventory/);
+  await page.getByTestId("scope-refiner").first().click();
+  await expect(page.getByTestId("scope-tenant")).toContainText(/^Tenant .*is not narrowed/);
+  await page.keyboard.press("Escape");
+  await page.goto("/demo/actions");
+  await expect(page.getByTestId("scope-notice")).toContainText(
+    "Items of Microsoft Entra directories stay",
+  );
+});
+
 test("a report link with a scope outside its client is refused (F-404)", async ({ page }) => {
   await page.goto(
     "/demo/reports/view?type=security_posture&from=2026-11-01&to=2026-11-30" +

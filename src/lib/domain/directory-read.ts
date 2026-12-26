@@ -113,7 +113,7 @@ export function directoryReadText(r: DirectoryRead): string | null {
     case "outdated":
       return `${r.reason ?? "The last read failed."} Showing data of ${when(r.lastCompleteAt)}.`;
     default:
-      return `${r.reason ?? "The last read failed."} Nothing was read yet.`;
+      return `${r.reason ?? "The last read failed."} No ${DIRECTORY_SHORT[r.type]} were read yet.`;
   }
 }
 

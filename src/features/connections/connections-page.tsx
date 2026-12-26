@@ -1,17 +1,15 @@
 "use client";
 
-import { Cable, Plus, RefreshCw } from "lucide-react";
+import { Cable, Plus } from "lucide-react";
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { ConnectionStatusBadge, SyncStatusBadge } from "@/components/shared/badges";
 import { DataTable } from "@/components/shared/data-table";
 import { PageHeader } from "@/components/shared/page-header";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
-import { Badge } from "@/components/ui/badge";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Progress } from "@/components/ui/progress";
 import {
   Sheet,
   SheetContent,
@@ -23,30 +21,31 @@ import {
   useClientMap,
   useConnections,
   useGraphConnections,
-  useRefreshOnSyncFinished,
   useRepoMutation,
   useRepoQuery,
   useSubscriptions,
+  useSyncStates,
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { azureHealth } from "@/lib/domain/access-health";
-import { formatDate, relativeTime } from "@/lib/domain/format";
+import { DISCOVERY_LIMIT } from "@/lib/domain/customer-directories";
+import { subscriptionCounts } from "@/lib/domain/subscription-choice";
+import { groupByTenant } from "@/lib/domain/tenant-groups";
+import { formatDate } from "@/lib/domain/format";
 import { connectionFreshness, type CapabilityFreshness } from "@/lib/domain/freshness";
 import { sourceRead, type SourceRead } from "@/lib/domain/read-status";
-import {
-  AddDirectoryButton,
-  FoundDirectories,
-  useAzureDirectories,
-} from "@/features/identity/directories";
+import { useAzureDirectories } from "@/features/identity/directories";
 import { SourceStateBadge } from "@/features/shared/capability-read-state";
 import { DetailsPopover, StoredText } from "@/features/shared/read-details";
-import { connectionStatusMessage, readableSummary } from "@/lib/domain/connection-state";
+import { readableSummary } from "@/lib/domain/connection-state";
 import { applicationPartner, isGraph, sameTenant } from "@/lib/domain/shared-application";
 import { StartedCell } from "./started-cell";
-import { AccessHealthLine, AccessHealthView } from "./access-health";
+import { AccessHealthView } from "./access-health";
 import { ApplicationSection } from "./application-section";
+import { AUTH_LABEL, AzureConnectionCard } from "./azure-connection-card";
+import { connectDirectoryPath, connectPath } from "./connect-path";
 import { ConnectionManagement } from "./connection-management";
 import { GraphConnectionCard, GraphConnectionDetail } from "./graph-status";
 import {
@@ -63,51 +62,72 @@ import {
   CONNECTION_CHECK_NOTE,
   SYNC_KIND_LABEL,
 } from "./capability-status";
-import { CapabilityFreshnessLine, ConnectionReadNotes } from "./freshness";
+import { CapabilityFreshnessLine } from "./freshness";
 import { useNow } from "@/lib/data/use-now";
-import { CredentialExpiry, credentialExpiryText } from "./credential-expiry";
-import { activeJobOf, fullSyncBlocked, syncStateOf } from "./job-state";
-import { SubscriptionStateBadge, SubscriptionStates } from "@/features/shared/subscription-state";
+import { CredentialExpiry } from "./credential-expiry";
+import { syncStateOf } from "./job-state";
+import { SubscriptionChoice } from "./subscription-choice";
+import {
+  ClientSection,
+  TenantSection,
+  UnconfirmedSection,
+  type ListState,
+} from "./tenant-sections";
 
-const AUTH_LABEL: Record<Connection["authMethod"], string> = {
-  service_principal: "Service principal",
-  multi_tenant_consent: "Multi-tenant app consent",
-  synthetic: "Synthetic demo data",
-};
+/** A list that failed on its first attempt does not hold back the other one. */
+const listState = (q: { data?: unknown; error: unknown; failureCount: number }): ListState =>
+  q.data ? "ready" : q.error || q.failureCount > 0 ? "failed" : "loading";
+
+function ListError({
+  title,
+  error,
+  onRetry,
+}: {
+  title: string;
+  error: unknown;
+  onRetry: () => void;
+}) {
+  return (
+    <section aria-label={title} className="grid gap-2">
+      <h2 className="text-base font-semibold">{title}</h2>
+      <ErrorState error={error} onRetry={onRetry} />
+    </section>
+  );
+}
 
 /** Null while the list is not known, so that "none" is never shown for it. */
-const visibleSubscriptions = (list: readonly Subscription[] | undefined, connectionId: string) =>
-  list ? list.filter((s) => s.connectionId === connectionId).length : null;
+const countsOf = (list: readonly Subscription[] | undefined, connectionId: string) =>
+  list ? subscriptionCounts(list.filter((s) => s.connectionId === connectionId)) : null;
 
 export function ConnectionsPage() {
   const { clientId } = useScope();
-  const { mode, organization } = useWorkspace();
+  const { mode } = useWorkspace();
   const can = useCan();
   const href = useHref();
   const clients = useClientMap();
   const connections = useConnections(clientId);
   const graph = useGraphConnections(clientId);
-  const { found, failed, checked, kindOf } = useAzureDirectories(clientId);
+  const { found, failed, checked, kindOf, linkOf } = useAzureDirectories(clientId);
   const allSubs = useSubscriptions(clientId);
-  // Exact per-connection state from the database, polled fast while a job is queued or running
-  // and otherwise once a minute, so a scheduled or automatic job that starts and finishes
-  // between two looks is noticed (CX-C1-R-04, CX-C1-R2-03). The history list below is a
-  // display of the newest jobs only; nothing on this page is derived from it.
-  const states = useRepoQuery(["sync-states", clientId], (r) => r.getSyncStates(clientId), {
-    refetchInterval: (q) =>
-      q.state.data?.connections.some((c) => c.active.length > 0) ? 5_000 : 60_000,
-  });
+  // The history list below is a display of the newest jobs only; nothing on this page is derived
+  // from it.
+  const states = useSyncStates(clientId);
   const jobs = useRepoQuery(["sync-jobs", clientId], (r) =>
     r.listSyncJobs({ clientId, limit: 200 }),
   );
-  useRefreshOnSyncFinished(states.data);
   const [selected, setSelected] = useQueryParam("connection");
+  /**
+   * "Both" with two App Registrations, back from the administrator consent for Azure: the
+   * connection whose client continues with a directory. It stays after the details are closed.
+   */
+  const [then, setThen] = useQueryParam("then");
   const sync = useRepoMutation((r, id: string) => r.requestSync(id), {
     success: "Synchronization queued",
     invalidate: ["sync-jobs", "sync-states", "connections", "graph-connections"],
   });
   const current = connections.data?.find((c) => c.id === selected) ?? null;
   const currentGraph = graph.data?.find((c) => c.id === selected) ?? null;
+  const firstPart = (then && connections.data?.find((c) => c.id === then)) || null;
   // Unknown while the other list is loading or could not be read; never shown as "none".
   const applicationOf = (c: Connection | GraphConnection) => {
     const others: readonly (Connection | GraphConnection)[] | undefined = isGraph(c)
@@ -120,17 +140,59 @@ export function ConnectionsPage() {
     };
   };
 
+  const azureList = listState(connections);
+  const graphList = listState(graph);
+  // The tenant of an Azure connection is a section of its own already.
+  const detected = found.filter((d) => d.kind !== "azure");
+  const clientName = (id: string) => clients.get(id)?.name ?? "Client";
+  const groups = groupByTenant(connections.data ?? [], graph.data ?? [], detected).sort((a, b) =>
+    clientName(a.clientId).localeCompare(clientName(b.clientId)),
+  );
+  const counts = useRepoQuery(
+    ["directory", "counts", clientId],
+    (r) => r.directoryCounts(clientId),
+    { enabled: can("identity.view") && !!graph.data?.length },
+  );
+  const names = new Map((connections.data ?? []).map((c) => [c.id, c.displayName]));
+  const cardProps = (c: Connection | GraphConnection, note?: ReactNode) => ({
+    state: syncStateOf(states.data, c.id),
+    statesLoaded: !!states.data,
+    // Only its own request holds a connection's button, never another one's.
+    syncing: sync.isPending && sync.variables === c.id,
+    onSync: () => sync.mutate(c.id),
+    onOpen: () => setSelected(c.id),
+    note,
+  });
+  const azureCard = (c: Connection, note?: ReactNode) => (
+    <AzureConnectionCard
+      key={c.id}
+      connection={c}
+      subscriptions={allSubs.data}
+      subscriptionsFailed={!!allSubs.error}
+      names={names}
+      {...cardProps(c, note)}
+    />
+  );
+  const graphCard = (c: GraphConnection, note?: ReactNode) => (
+    <GraphConnectionCard
+      key={c.id}
+      connection={c}
+      counts={can("identity.view") ? (counts.error ? "failed" : counts.data?.get(c.id)) : undefined}
+      {...cardProps(c, note)}
+    />
+  );
+
   return (
     <>
       <PageHeader
         scoped="client"
         title="Cloud connections"
-        description="Read-only connections to client tenants: Azure, and optionally Microsoft Entra ID through Microsoft Graph. CloudLedger only reads; it never creates, changes or deletes anything there."
+        description="Each client with its Microsoft Entra tenants: Azure subscriptions and, optionally, Microsoft Graph, each with its own state. CloudLedger only reads; it never creates, changes or deletes anything there."
         actions={
           can("connections.manage") &&
           (mode === "live" ? (
             <Button size="sm" asChild>
-              <Link href={href("/connections/new")}>
+              <Link href={href(connectPath({ client: clientId }))}>
                 <Plus aria-hidden /> Add connection
               </Link>
             </Button>
@@ -149,198 +211,93 @@ export function ConnectionsPage() {
           ))
         }
       />
-      <h2 className="mb-3 text-base font-semibold">Azure</h2>
-      {connections.error ? (
-        <ErrorState error={connections.error} onRetry={() => void connections.refetch()} />
-      ) : connections.isLoading ? (
-        <LoadingBlock rows={5} />
-      ) : !connections.data?.length ? (
-        <EmptyState
-          icon={Cable}
-          title="No Azure connection yet"
-          description="Connect a client's Azure tenant with a read-only service principal or multi-tenant consent."
-          action={
-            can("connections.manage") &&
-            mode === "live" && (
+      <div className="grid gap-8">
+        {firstPart && can("connections.manage") && mode === "live" && (
+          <section
+            aria-label="Part 2 of 2: the directory"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card p-4 text-sm"
+          >
+            <p className="min-w-0">
+              <span className="font-medium">Part 2 of 2: the directory.</span>{" "}
+              <span className="text-muted-foreground">
+                Azure is done or waits for a role. The directory follows with its own App
+                Registration.
+              </span>
+            </p>
+            <span className="flex flex-wrap gap-2">
               <Button size="sm" asChild>
-                <Link href={href("/connections/new?type=azure")}>Connect Azure</Link>
+                <Link href={href(connectDirectoryPath(firstPart.clientId))}>
+                  Continue with the directory
+                </Link>
               </Button>
-            )
-          }
-        />
-      ) : (
-        <div className="grid gap-4 lg:grid-cols-2">
-          {connections.data.map((c) => {
-            const state = syncStateOf(states.data, c.id);
-            const job = activeJobOf(state);
-            const caps = CAPABILITIES.map((k) => c.capabilities[k]?.status ?? "unknown");
-            const ok = caps.filter((s) => s === "available").length;
-            const incomplete = caps.filter((s) => s === "partial").length;
-            // S-3: the state of all capabilities, not only the latest job's message.
-            const statusMessage = connectionStatusMessage(c);
-            return (
-              <Card key={c.id} className="p-5">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => setSelected(c.id)}
-                      className="text-left font-semibold wrap-anywhere hover:underline"
-                    >
-                      {c.displayName}
-                    </button>
-                    <p className="text-xs text-muted-foreground">
-                      {clients.get(c.clientId)?.name} · {AUTH_LABEL[c.authMethod]}
-                    </p>
-                    <SubscriptionStates
-                      subscriptions={(allSubs.data ?? []).filter((s) => s.connectionId === c.id)}
-                      compact
-                    />
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {c.isSynthetic && <Badge variant="muted">Synthetic</Badge>}
-                    <ConnectionStatusBadge status={c.status} />
-                  </div>
-                </div>
-                <div className="mt-2 grid gap-1.5">
-                  <AccessHealthLine
-                    service="Azure"
-                    health={azureHealth(c, visibleSubscriptions(allSubs.data, c.id))}
-                  />
-                  <ConnectionReadNotes
-                    connection={c}
-                    staleAfterHours={organization.settings.stale_after_hours}
-                    message={statusMessage}
-                  />
-                </div>
-                <dl className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
-                  <div>
-                    <dt className="text-muted-foreground">Last sync attempt</dt>
-                    <dd className="font-medium">
-                      {state.lastFinished?.finishedAt
-                        ? `${relativeTime(state.lastFinished.finishedAt)}, ${state.lastFinished.status}`
-                        : c.lastSyncAt
-                          ? relativeTime(c.lastSyncAt)
-                          : "None yet"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted-foreground">Last successful sync</dt>
-                    <dd
-                      className="font-medium"
-                      title="Complete or partial; each source's last complete read is in the details"
-                    >
-                      {c.lastSuccessfulSyncAt ? relativeTime(c.lastSuccessfulSyncAt) : "None yet"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted-foreground">Data sources</dt>
-                    <dd className="font-medium">
-                      {ok} of {CAPABILITIES.length} read completely
-                      {incomplete > 0 && `, ${incomplete} in part`}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted-foreground">Credential expires</dt>
-                    <dd className="font-medium">{credentialExpiryText(c)}</dd>
-                  </div>
-                </dl>
-                {job && (
-                  <div className="mt-4">
-                    <p className="mb-1 text-xs text-muted-foreground">
-                      {job.status === "queued"
-                        ? "Queued"
-                        : `Syncing${job.stage ? `: ${job.stage}` : ""}`}
-                    </p>
-                    <Progress value={job.progress} aria-label="Sync progress" className="h-1.5" />
-                  </div>
-                )}
-                <div className="mt-4 flex flex-wrap gap-2">
-                  <Button size="sm" variant="outline" onClick={() => setSelected(c.id)}>
-                    Details
-                  </Button>
-                  {can("sync.trigger") && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={
-                        !states.data ||
-                        fullSyncBlocked(state) ||
-                        sync.isPending ||
-                        c.status === "disabled"
-                      }
-                      onClick={() => sync.mutate(c.id)}
-                    >
-                      <RefreshCw
-                        aria-hidden
-                        className={job?.status === "running" ? "animate-spin" : undefined}
-                      />{" "}
-                      Sync now
-                    </Button>
-                  )}
-                </div>
-              </Card>
-            );
-          })}
-        </div>
-      )}
-      <div className="mt-8 mb-3 flex flex-wrap items-end justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="mb-1 text-base font-semibold">Microsoft Graph</h2>
-          <p className="max-w-3xl text-sm text-muted-foreground">
-            Optional. Users, groups and applications of Microsoft Entra ID. Each directory (tenant)
-            has its own connection, credential and synchronization; if one fails, the others go on.
-            Azure works without it.
-          </p>
-        </div>
-        {!!graph.data?.length && <AddDirectoryButton clientId={clientId} />}
-      </div>
-      {graph.error ? (
-        <ErrorState error={graph.error} onRetry={() => void graph.refetch()} />
-      ) : graph.isLoading ? (
-        <LoadingBlock rows={2} />
-      ) : !graph.data?.length ? (
-        <p className="rounded-lg border border-dashed px-4 py-3 text-sm text-muted-foreground">
-          {clientId
-            ? "Microsoft Graph is not connected for this client."
-            : "Microsoft Graph is not connected for any client."}{" "}
-          {can("connections.manage") && mode === "live" && (
-            <Link
-              href={href("/connections/new")}
-              className="font-medium text-primary hover:underline"
-            >
-              Connect Microsoft Graph
-            </Link>
-          )}
-        </p>
-      ) : (
-        <div className="grid gap-4 lg:grid-cols-2">
-          {graph.data.map((c) => (
-            <GraphConnectionCard
-              key={c.id}
-              connection={c}
-              client={clients.get(c.clientId)?.name ?? "Client"}
-              kind={kindOf(c)}
-              state={syncStateOf(states.data, c.id)}
-              statesLoaded={!!states.data}
-              // Only its own request holds a directory's button, never another directory's.
-              syncing={sync.isPending && sync.variables === c.id}
-              onSync={() => sync.mutate(c.id)}
-              onOpen={() => setSelected(c.id)}
-            />
-          ))}
-        </div>
-      )}
-      {graph.data && (found.length > 0 || failed || checked) && (
-        <div className="mt-4">
-          <FoundDirectories
-            found={found}
-            failed={failed}
-            checked={checked}
-            clientName={clientId ? undefined : (id) => clients.get(id)?.name ?? "Client"}
+              <Button size="sm" variant="ghost" onClick={() => setThen(null)}>
+                Not now
+              </Button>
+            </span>
+          </section>
+        )}
+        {connections.error && (
+          <ListError
+            title="Azure connections"
+            error={connections.error}
+            onRetry={() => void connections.refetch()}
           />
-        </div>
-      )}
+        )}
+        {graph.error && (
+          <ListError
+            title="Microsoft Graph connections"
+            error={graph.error}
+            onRetry={() => void graph.refetch()}
+          />
+        )}
+        {groups.length === 0 && (azureList === "loading" || graphList === "loading") ? (
+          <LoadingBlock rows={6} />
+        ) : groups.length === 0 ? (
+          azureList === "ready" &&
+          graphList === "ready" && (
+            <EmptyState
+              icon={Cable}
+              title={clientId ? "Nothing is connected for this client" : "No connection yet"}
+              description="Connect a client's Azure subscriptions, its Microsoft Entra directory, or both. Everything is read-only."
+              action={
+                can("connections.manage") &&
+                mode === "live" && (
+                  <Button size="sm" asChild>
+                    <Link href={href(connectPath({ client: clientId }))}>Add connection</Link>
+                  </Button>
+                )
+              }
+            />
+          )
+        ) : (
+          groups.map((g) => (
+            <ClientSection key={g.clientId} clientId={g.clientId} client={clients.get(g.clientId)}>
+              {g.tenants.map((t) => (
+                <TenantSection
+                  key={t.tenantId}
+                  group={t}
+                  link={linkOf(t.clientId, t.tenantId)}
+                  kind={
+                    t.graph[0] ? kindOf(t.graph[0]) : (linkOf(t.clientId, t.tenantId)?.kind ?? null)
+                  }
+                  azure={azureList}
+                  graph={graphList}
+                  azureCard={azureCard}
+                  graphCard={graphCard}
+                />
+              ))}
+              <UnconfirmedSection {...g.unconfirmed} azureCard={azureCard} graphCard={graphCard} />
+            </ClientSection>
+          ))
+        )}
+        {groups.length > 0 && (failed || checked) && (
+          <p className="text-xs text-muted-foreground" data-testid="discovery-note">
+            {failed
+              ? "Whether Azure names further directories could not be checked."
+              : `${detected.length ? "" : "No further directory was found in the Azure inventory. "}${DISCOVERY_LIMIT}`}
+          </p>
+        )}
+      </div>
       <Card className="mt-6">
         <CardHeader>
           <div>
@@ -495,7 +452,7 @@ function ConnectionDetail({
     complete: sources.filter((x) => x.read.state === "complete"),
     unread: sources.filter((x) => x.read.state === "not_read"),
   };
-  const mine = (subs.data ?? []).filter((s) => s.connectionId === c.id);
+  const counts = countsOf(subs.data, c.id);
   const last = state.lastFinished;
   return (
     <>
@@ -542,10 +499,19 @@ function ConnectionDetail({
             </dd>
           </div>
         </dl>
-        <AccessHealthView
-          service="Azure"
-          health={azureHealth(c, visibleSubscriptions(subs.data, c.id))}
-        />
+        <AccessHealthView service="Azure" health={azureHealth(c, counts)} />
+        {/* Before the sources, because it decides what they read. */}
+        <section aria-labelledby="connection-subscriptions">
+          <h3 id="connection-subscriptions" className="mb-2 font-medium">
+            Subscriptions{counts && ` (${counts.total})`}
+          </h3>
+          <SubscriptionChoice
+            connectionId={c.id}
+            clientId={c.clientId}
+            state={state}
+            manageable={manageable}
+          />
+        </section>
         <section>
           <h3 className="mb-2 font-medium">Data sources</h3>
           <p className="mb-3 text-xs text-muted-foreground">
@@ -562,30 +528,6 @@ function ConnectionDetail({
             />
             <SourceGroup title="Not read yet" sources={groups.unread} collapsed {...{ c, state }} />
           </div>
-        </section>
-        <section>
-          <h3 className="mb-2 font-medium">Subscriptions ({mine.length})</h3>
-          {manageable && mine.length > 0 && (
-            <p className="mb-2 text-xs text-muted-foreground">
-              Only monitored subscriptions are synchronized. Excluding one keeps its existing data
-              but stops updating it.
-            </p>
-          )}
-          <ul className="grid gap-1.5">
-            {mine.map((s) =>
-              manageable ? (
-                <SubscriptionToggle key={s.id} subscription={s} />
-              ) : (
-                <li key={s.id} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                  <span className="font-medium wrap-anywhere">{s.displayName}</span>
-                  {!s.isSelected && <Badge variant="muted">Excluded</Badge>}
-                  <code className="min-w-0 text-xs break-all text-muted-foreground">
-                    {s.externalId}
-                  </code>
-                </li>
-              ),
-            )}
-          </ul>
         </section>
         <ApplicationSection connection={c} {...{ partner, separate, manageable }} />
         {manageable && (
@@ -695,34 +637,6 @@ function SourceRow({
           ))}
         </DetailsPopover>
       )}
-    </li>
-  );
-}
-
-function SubscriptionToggle({ subscription: s }: { subscription: Subscription }) {
-  const id = `sub-${s.id}`;
-  const toggle = useRepoMutation(
-    (r, selected: boolean) => r.setSubscriptionSelected(s.id, selected),
-    {
-      success: (_, selected) =>
-        selected ? `${s.displayName} will be synchronized` : `${s.displayName} excluded`,
-      invalidate: ["subscriptions"],
-    },
-  );
-  return (
-    <li className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 pointer-coarse:min-h-10">
-      <Checkbox
-        id={id}
-        checked={s.isSelected}
-        disabled={toggle.isPending}
-        onCheckedChange={(v) => toggle.mutate(v === true)}
-      />
-      <label htmlFor={id} className="min-w-0 font-medium wrap-anywhere max-sm:flex-1">
-        {s.displayName}
-      </label>
-      <SubscriptionStateBadge state={s.state} />
-      {!s.isSelected && <Badge variant="muted">Excluded</Badge>}
-      <code className="min-w-0 text-xs break-all text-muted-foreground">{s.externalId}</code>
     </li>
   );
 }

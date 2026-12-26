@@ -600,3 +600,88 @@ failures, light and dark theme). Both names are corrected. The third failure was
 resources, which are the examples of a found directory. One test is an expected failure since C7.1 (C71-B6, open).
 
 **Not run:** Firefox and WebKit, a physical phone, a screen reader, and anything with the real Microsoft Graph.
+
+## 17. Client, tenant, services and monitoring scope (2026-12-26)
+
+Requests of the owner of 2026-12-26: a clearer way to connect Azure and Microsoft Entra, the choice of subscriptions before the first
+synchronization, and Connections as client → tenant → services. Design: [plan 3.11](./MICROSOFT_GRAPH_CORE_PLAN.md#311-client-tenant-services-and-monitoring-scope).
+Migration: `20261226000100_subscription_choice.sql`, **not applied to the development database**; it needs its own approval.
+
+Short names: START = `tests/unit/components/connect-start.test.tsx`; CHOICE = `tests/unit/components/subscription-choice.test.tsx`; AZ =
+`tests/unit/components/connect-azure-wizard.test.tsx`; FORM = `tests/unit/components/connect-graph-wizard.test.tsx`; CONN =
+`tests/unit/components/connections-page.test.tsx`; GROUP = `tests/unit/domain/tenant-groups.test.ts`; STATE =
+`tests/unit/domain/service-state.test.ts`; PG = pgTAP `037_subscription_choice`; INT-S = `tests/integration/subscription-choice.test.ts`; UPG-S =
+`tests/integration/upgrade-subscription-choice.test.ts`; WEB-S = `tests/e2e/connect-flow.spec.ts` (1280, 768 and 375 px).
+
+| No.  | Requirement                                                                                                                                   | Implemented in                                        | Checked by                                                           | Status        |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | -------------------------------------------------------------------- | ------------- |
+| T-01 | Client first, then Azure, a directory or both, then one or two App Registrations; only steps that apply                                       | `connect-start.tsx`                                   | START; WEB-S                                                         | Synthetic     |
+| T-02 | Azure roles and Microsoft Graph permissions: what, how far, who approves                                                                      | `connect-start.tsx`, `wizard-parts.tsx`               | START; FORM                                                          | Synthetic     |
+| T-03 | No data of a subscription is collected before the choice, also not by a scheduled run; the permission check is said before the secret is sent | `request_sync`; `engine.ts`                           | PG; INT-S "before the first choice"; AZ; WEB-S                       | Synthetic     |
+| T-04 | Later subscriptions need approval by default; including them is a visible choice, and both are announced                                      | `private.subscription_choice`; `engine.ts`            | PG; INT-S "found later"; CHOICE                                      | Synthetic     |
+| T-05 | Existing connections, selections, credentials and jobs stay as they are                                                                       | The migration changes no row                          | UPG-S                                                                | Local         |
+| T-06 | A review before the first synchronization, and before anything is sent for a directory                                                        | `subscription-choice.tsx`, `connect-graph-wizard.tsx` | AZ; FORM; WEB-S                                                      | Synthetic     |
+| T-07 | Connections as client → tenant → Azure and Microsoft Graph, by the confirmed tenant ID only                                                   | `tenant-groups.ts`, `tenant-sections.tsx`             | GROUP; CONN; WEB-S                                                   | Synthetic     |
+| T-08 | A subscription belongs to a tenant only when Azure said so; otherwise not confirmed                                                           | `cloud_subscriptions.tenant_id`                       | PG; INT-S "the tenant of a subscription"; CONN                       | **Live open** |
+| T-09 | A detected directory is a tenant of its own, not connected; the paying subscription is not its own                                            | `tenant-sections.tsx`                                 | CONN "one client, two directories"; WEB-S                            | **Live open** |
+| T-10 | Sign-in, permissions, synchronization and unknown are different states; one service does not affect another                                   | `service-state.ts`, `service-facts.tsx`               | STATE; CONN "one service does not speak for the other"               | Synthetic     |
+| T-11 | One subscription is not counted twice for a client, also after it was excluded                                                                | `private.read_elsewhere`                              | PG; INT-S "two connections of one client"                            | Local         |
+| T-12 | A subscription scope never narrows Microsoft Graph data; subscriptions are listed by tenant                                                   | `insights.ts`, `scope-refiner.tsx`                    | GROUP; `demo.spec` "never narrows the data of a directory"; WEB-S    | Synthetic     |
+| T-13 | Nobody sees or chooses for a client they may not see or manage                                                                                | RLS; `choose_subscriptions`                           | PG; INT-S "who may see and choose"; `authorization-matrix-r3`; WEB-S | Local         |
+| T-14 | A choice of another member, or a run that is reading, is not overwritten                                                                      | `choose_subscriptions` (`CL003`)                      | PG; INT-S "two members, and a run"; CHOICE                           | Local         |
+| T-15 | "Both" with administrator consent for Azure continues with the directory                                                                      | `azure-consent.ts`, `connections-page.tsx`            | `consent-routes`; CONN "part 2"                                      | Synthetic     |
+
+**Limits**
+
+- Subscriptions stored before the migration are "Tenant not confirmed" until the list is read again.
+- The same subscription can be monitored for two **clients**: the clients are separate on purpose. Totals of all clients then count it for each.
+- A tenant has the name Microsoft gave it only if a connection stored it; otherwise its ID is shown. CloudLedger does not request the name:
+  Microsoft Graph would need `Organization.Read.All`, and `GET /tenants` of Azure would be a new, unverified request.
+- A tenant cannot be chosen as a filter of every module ([why](./MICROSOFT_GRAPH_CORE_PLAN.md#311-client-tenant-services-and-monitoring-scope)).
+
+### Independent review (Codex CLI, 2026-12-26)
+
+Two parts (database, server and worker; screens and wizards), then a second round of the corrections only.
+
+**Confirmed and corrected**
+
+| Finding                                                                                                                                                               | Severity | Correction                                                                                                                                      |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Texts said that nothing is read before the choice, but the permission check already sends small requests to at most three subscriptions                               | high     | The check stays: the product specification asks for it before the scope. Every text is corrected and the form says it before the secret is sent |
+| The choice could change while a synchronization was reading                                                                                                           | high     | Refused until it has finished (PG; INT-S)                                                                                                       |
+| A subscription excluded on one connection could be selected on another one, and its stored data was counted twice                                                     | high     | Refused while the first connection still holds its data (PG; INT-S)                                                                             |
+| Of two members, the second silently overwrote the first                                                                                                               | high     | What each of them saw is compared; an older one is refused as a whole (PG; INT-S; CHOICE)                                                       |
+| Members could change a selection around the checked function                                                                                                          | medium   | The direct right is removed (pgTAP `028`, PG)                                                                                                   |
+| "Both" with administrator consent for Azure forgot the directory                                                                                                      | medium   | It is kept through both steps and offered on Connections (`consent-routes`; CONN)                                                               |
+| A permission confirmed for a part of the subscriptions was shown as confirmed                                                                                         | medium   | "Only in part", as a warning (STATE)                                                                                                            |
+| The dashboard did not say that items of a whole tenant stay under a subscription scope                                                                                | medium   | It says so                                                                                                                                      |
+| An empty list was explained by one reason only                                                                                                                        | low      | Both reasons are named                                                                                                                          |
+| Second round: a worker could take a queued job between the check for a running one and the stored choice                                                              | high     | The queued jobs are locked until the choice is stored; tried in both directions with two sessions (INT-S)                                       |
+| Second round: a subscription that appeared while somebody was choosing was saved as excluded                                                                          | medium   | It is announced, and decided only when it is selected (CHOICE)                                                                                  |
+| Third round: one that appeared and was selected could overwrite a later decision of somebody else, and one that was included automatically was missing from the count | medium   | It is sent as it was when it was selected; the count holds everything that will be monitored (CHOICE)                                           |
+| Second round: texts named less than what is stored of the list                                                                                                        | medium   | Name, ID, state and tenant are named, and what the check keeps                                                                                  |
+| Second round: looking for stored data had no matching index in five tables                                                                                            | medium   | The client is part of every condition, for which each table has an index                                                                        |
+
+**Decided, not changed:** connections made before the migration follow "Require approval" for subscriptions found later, and a first
+synchronization that was queued before any subscription was stored reads only the list (UPG-S); a disconnected connection that still holds the data
+blocks a move and is named in the message; the same subscription under two clients counts for each; a tenant as a filter of every module is
+a phase of its own.
+
+### Results of the checks (section 17)
+
+On disposable databases with synthetic data, 2026-12-26.
+
+| Suite                                                                            | Tests                      | Result                                                                                                                                                                         |
+| -------------------------------------------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Format, lint, types, unit and component                                          | 1,733                      | passed on the final code                                                                                                                                                       |
+| pgTAP, schema lint                                                               | 915 assertions, 37 files   | passed, clean                                                                                                                                                                  |
+| Integration, complete                                                            | 654 (23 skipped by design) | 631 passed                                                                                                                                                                     |
+| Upgrade tests with existing connections, selections, credentials and queued jobs | 6 starting points          | passed; the one for this migration also after its last change                                                                                                                  |
+| Browser (Chromium), complete, with accessibility and the responsive part         | 575                        | 575 passed; then one change in the form, a new build and the affected files again: 152 of 152                                                                                  |
+| Isolated acceptance, no route to the internet                                    | 30                         | passed. The first run failed three load tests: their data said "not selected" without saying that somebody had decided it, and the new rule included it. The data is corrected |
+| Isolated browser acceptance                                                      | 26                         | 25 passed; one still expected the form without its new review step, was corrected and passed on its own. Every user sees only their own organizations and clients              |
+
+One earlier test (`error-redaction`) read less than before without failing on it: its connections shared one subscription under one client, which
+is now read only once. It has a client for each case again, and checks that the later source was really read.
+
+**Not run:** Firefox and WebKit, a physical phone, a screen reader, and anything with the real Azure or Microsoft Graph.

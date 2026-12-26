@@ -44,6 +44,7 @@ import {
   titleCase,
 } from "@/lib/domain/format";
 import { connectionStatusMessage } from "@/lib/domain/connection-state";
+import { monitoredText } from "@/lib/domain/subscription-choice";
 import { emptyValueLabel, readCoverage, type ReadCoverage } from "@/lib/domain/read-coverage";
 import { asSentence, costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
 import { costReadForScope } from "@/features/shared/cost-read";
@@ -663,7 +664,7 @@ function useInfrastructure(p: ReportParams): Built | null {
               { header: "Name", cell: (s) => s.displayName },
               { header: "Subscription ID", cell: (s) => <code>{s.externalId}</code> },
               { header: "State", cell: (s) => s.state ?? "—" },
-              { header: "Synced", cell: (s) => (s.isSelected ? "Yes" : "Excluded") },
+              { header: "Synced", cell: monitoredText },
             ]}
           />
         </Section>

@@ -180,17 +180,24 @@ test("connecting without a way to Microsoft stores nothing", async ({ page }) =>
     .select("id", { count: "exact", head: true });
   await enter(page, "t3Owner");
   await page.goto("/app/connections/new");
-  await page.getByRole("link", { name: "Connect Microsoft Graph" }).click();
-  await page.getByRole("button", { name: /^Continue/ }).click();
-  await page.getByRole("button", { name: /^Enter credentials/ }).click();
   await page.getByLabel("Client", { exact: true }).click();
   await page.getByRole("option").first().click();
+  await page.getByRole("radio", { name: /^A Microsoft Entra directory/ }).check();
+  // Offered when Azure names directories of this client; any tenant ID can be entered.
+  const another = page.getByRole("radio", { name: /^Another directory/ });
+  const next = page.getByRole("link", { name: "Continue" });
+  await another.or(next).first().waitFor();
+  if (await another.isVisible()) await another.check();
+  await next.click();
+  await page.getByRole("button", { name: /^Continue/ }).click();
+  await page.getByRole("button", { name: /^Enter credentials/ }).click();
   await page.getByLabel("Connection name").fill("Unreachable");
   await page.getByLabel("Directory (tenant) ID").fill("d1d1d1d1-0000-4000-8000-d1d1d1d1d1d1");
   await page.getByLabel("Application (client) ID").fill("d1d1d1d1-0000-4000-8000-d1ffffffffff");
   await page.getByLabel("Client secret value").fill("TEST_ONLY_unreachable");
   await page.getByLabel(/whole tenant may be read/).check();
-  await page.getByRole("button", { name: "Check and connect" }).click();
+  await page.getByRole("button", { name: /^Continue to review/ }).click();
+  await page.getByRole("button", { name: "Connect and start the first read" }).click();
   // The client's Azure tenant differs from this one, so that is confirmed first.
   await page.getByRole("button", { name: "Confirm and connect" }).click();
   await expect(page.getByRole("alert").first()).toContainText(
@@ -213,8 +220,7 @@ test("one new application: without a way to Microsoft nothing is stored for eith
     (await admin().from("cloud_connections").select("id", { count: "exact", head: true })).count;
   const before = await count();
   await enter(page, "t3Owner");
-  await page.goto("/app/connections/new");
-  await page.getByRole("link", { name: "Use one application" }).click();
+  await page.goto("/app/connections/new?type=shared");
   await expect(page.getByText("One identity for both")).toBeVisible();
   await page.getByRole("radio", { name: /A new application/ }).check();
   await page.getByRole("button", { name: /^Continue/ }).click();

@@ -231,7 +231,8 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
   const items = useMemo<ActionItem[] | undefined>(() => {
     if (!base.data || !budgets.data) return undefined;
     if (scope?.refined && !scope.ready) return undefined;
-    // A refined scope (G-01) keeps items of its resources, its budgets and its connection.
+    // A refined scope (G-01) keeps items of its resources, its budgets and its connection, and
+    // those of the client's directories.
     const keep = scope?.refined ? scope : null;
     return buildActionItems({
       now,
@@ -245,12 +246,17 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
       connections: keep
         ? base.data.connections.filter((c) => keep.connection(c.id))
         : base.data.connections,
-      // A directory belongs to a tenant, not to a subscription, project or environment.
-      graphConnections: keep ? [] : base.data.graphConnections,
-      credentialAlerts: keep ? [] : base.data.credentialAlerts,
+      // A subscription, project or environment divides Azure. A directory belongs to a whole
+      // tenant, so none of them narrows what Microsoft Graph returned.
+      graphConnections: base.data.graphConnections,
+      credentialAlerts: base.data.credentialAlerts,
       credentialAlertDays: organization.settings.credential_alert_days,
       syncStates: keep
-        ? base.data.syncStates.filter((s) => keep.connection(s.connectionId))
+        ? base.data.syncStates.filter(
+            (s) =>
+              keep.connection(s.connectionId) ||
+              base.data.graphConnections.some((c) => c.id === s.connectionId),
+          )
         : base.data.syncStates,
       healthEvents: keep ? base.data.healthEvents.filter(keep.matches) : base.data.healthEvents,
       alerts: keep ? base.data.alerts.filter(keep.matches) : base.data.alerts,
@@ -261,6 +267,8 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
 
   return {
     items,
+    /** The scope is refined and the client has directories, which it does not narrow. */
+    wholeTenantItems: !!scope?.refined && !!base.data?.graphConnections.length,
     isLoading: base.isLoading || budgets.isLoading || (!!scope?.refined && !scope.ready),
     error: base.error ?? budgets.error,
     refetch: () => {

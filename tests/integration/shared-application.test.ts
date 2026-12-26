@@ -21,7 +21,7 @@ import {
   type Db,
   type TestUser,
 } from "./helpers";
-import { ScriptedReader, setSubscription, vm } from "./scripted-reader";
+import { currentSubscription, ScriptedReader, setSubscription, vm } from "./scripted-reader";
 
 /**
  * One App Registration for Azure and Microsoft Graph (GR-11, plan 3.9) through the real Server
@@ -58,7 +58,9 @@ const checkAzureAccess = vi.fn(async (c: Credentials) => {
   }
   return {
     ok: true,
-    subscriptions: azureRole.assigned ? [{ id: "synthetic" }] : [],
+    subscriptions: azureRole.assigned
+      ? [{ subscriptionId: currentSubscription(), displayName: "Sub", state: "Enabled" }]
+      : [],
     capabilities: {},
   };
 });
@@ -197,15 +199,40 @@ async function shown(azureId: string, graphId: string) {
   return [
     azureHealth(
       az.find((c) => c.id === azureId)!,
-      1,
+      { total: 1, monitored: 1, waiting: 0 },
     ).state,
     graphHealth(gr.find((c) => c.id === graphId)!).state,
   ];
+}
+/** What the person does next for Azure: chooses the subscriptions found and starts the first read. */
+async function chooseAll(azureId: string) {
+  // Until then nothing of Azure is queued, and nothing can be.
+  expect(await jobsOf(azureId)).toEqual([]);
+  const { data } = await caller.client
+    .from("cloud_subscriptions")
+    .select("id, choice, is_selected")
+    .eq("connection_id", azureId);
+  expect(data!.map((s) => [s.choice, s.is_selected])).toEqual([["waiting", false]]);
+  const ids = data!.map((s) => s.id);
+  const early = await caller.client.rpc("request_sync", { p_connection_id: azureId });
+  expect(early.error?.message).toBe("Choose which subscriptions to monitor first");
+  const { error } = await caller.client.rpc("choose_subscriptions", {
+    p_connection_id: azureId,
+    p_seen: Object.fromEntries(ids.map((id) => [id, "waiting"])),
+    p_seen_new_subscriptions: "ask",
+    p_monitored: ids,
+    p_new_subscriptions: "ask",
+  });
+  expect(error).toBeNull();
+  const sync = await caller.client.rpc("request_sync", { p_connection_id: azureId });
+  expect(sync.error).toBeNull();
 }
 async function shared(clientId: string) {
   const a = application();
   const res = await connectSharedApplication(input(clientId, a, CONFIRMED));
   if (!res.ok || !res.azure.connected || !res.graph.connected) throw new Error(JSON.stringify(res));
+  expect(res.azure).toMatchObject({ next: "choose", syncQueued: false });
+  await chooseAll(res.azure.connectionId);
   return { ...a, azureId: res.azure.connectionId, graphId: res.graph.connectionId };
 }
 const CONFIRMED: ("tenant_in_other_clients" | "unseen_clients" | "other_tenant")[] = [
@@ -266,6 +293,7 @@ describe("Microsoft Graph for an existing Azure connection", () => {
     const first = await connectSharedApplication(input(clientId, a));
     if (!first.ok || !first.azure.connected) throw new Error(JSON.stringify(first));
     const azureId = first.azure.connectionId;
+    await chooseAll(azureId);
     await work();
     await sql`update public.cloud_connections
                  set status = 'degraded', status_message = '1 capability incomplete: costs'
@@ -365,6 +393,7 @@ describe("Microsoft Graph for an existing Azure connection", () => {
       return res.azure.connectionId;
     })();
     expect((await row(azureOnly)).shared_application).toBe(false);
+    await chooseAll(azureOnly);
     expect((await work())[azureOnly]).toMatch(/succeeded|partial/);
     await settle();
     await caller.client.rpc("request_sync", { p_connection_id: azureOnly, p_kind: "costs" });

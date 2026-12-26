@@ -10,6 +10,7 @@ import {
 } from "./directory";
 import { CAPABILITY_SHORT, listCapabilitiesShort } from "./freshness";
 import { signInReason, type SignInReason } from "./sign-in";
+import { awaitsChoice, subscriptionsText, type SubscriptionCounts } from "./subscription-choice";
 import {
   CAPABILITIES,
   type Capability,
@@ -381,15 +382,34 @@ function storedHealth(
   );
 }
 
+/** Azure answered with subscriptions, and nobody chose which to read yet. */
+export const choiceHealth = (waiting: number): AccessHealth =>
+  health(
+    "not_checked",
+    `Azure returned ${subscriptionsText(waiting)}. No data is collected until somebody chooses which to monitor.`,
+    {
+      title: "Choose subscriptions",
+      checks: ["Open the connection and choose under Subscriptions."],
+    },
+  );
+
+/** `subscriptions` counts the stored ones, null while they are not known. */
 export function azureHealth(
   c: Pick<Connection, "status" | "statusMessage" | "capabilities" | "lastSuccessfulSyncAt">,
-  subscriptions: number | null,
+  subscriptions: SubscriptionCounts | null,
 ): AccessHealth {
+  if (
+    subscriptions &&
+    awaitsChoice(subscriptions) &&
+    c.status !== "disabled" &&
+    c.status !== "error"
+  )
+    return choiceHealth(subscriptions.waiting);
   // The stored list being empty is Azure's answer only after a synchronization read it. Before the
   // first one (CX-Z-01), and after one that stopped before the list, it says nothing (CX-Q-01).
   const read = !!c.lastSuccessfulSyncAt && (c.status === "active" || c.status === "degraded");
   return storedHealth(c, c.capabilities, () =>
-    azureSourcesHealth(c.capabilities, read ? subscriptions : null),
+    azureSourcesHealth(c.capabilities, read && subscriptions ? subscriptions.total : null),
   );
 }
 

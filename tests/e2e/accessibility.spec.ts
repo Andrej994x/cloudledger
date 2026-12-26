@@ -1,7 +1,13 @@
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import "./support/env";
-import { createOrganizationClient, createUserWithOrganization } from "./support/users";
+import {
+  createConnectionWithCapabilities,
+  createOrganizationClient,
+  createUserWithOrganization,
+  createTwoDirectories,
+  createWaitingSubscriptions,
+} from "./support/users";
 import { signIn } from "./support/sign-in";
 
 /**
@@ -131,7 +137,7 @@ const APP_PAGES = [
 test("signed-in pages have no accessibility violations", async ({ page }) => {
   test.setTimeout(300_000);
   const owner = await createUserWithOrganization("axe-owner");
-  await createOrganizationClient(owner.organizationId, "Axe Client");
+  const client = await createOrganizationClient(owner.organizationId, "Axe Client");
   await signIn(page, owner);
   const found: string[] = [];
   for (const route of APP_PAGES) {
@@ -154,6 +160,43 @@ test("signed-in pages have no accessibility violations", async ({ page }) => {
     }
     for (const v of await scan(page))
       found.push(`shared ${step} ${v.id} (${v.impact}): ${JSON.stringify(v.nodes.slice(0, 3))}`);
+  }
+  // The start with everything it asks, then a connection whose subscriptions wait for a choice.
+  await page.goto(`/app/connections/new?client=${client}&see=both`);
+  await page.getByRole("radio", { name: /^One App Registration/ }).check();
+  await expect(page.getByRole("link", { name: "Continue" })).toBeVisible();
+  for (const v of await scan(page))
+    found.push(`start ${v.id} (${v.impact}): ${JSON.stringify(v.nodes.slice(0, 3))}`);
+  const connection = await createConnectionWithCapabilities(
+    owner.organizationId,
+    client,
+    "Axe connection",
+    {},
+    { new_subscriptions: "ask", status: "pending" },
+  );
+  await createWaitingSubscriptions(
+    owner.organizationId,
+    client,
+    connection,
+    Array.from({ length: 10 }, (_, i) => `Subscription ${i + 1}`),
+  );
+  // One client with two directories, one of them only found, and a refused list.
+  await createTwoDirectories(owner.organizationId, client, ["directory_groups"]);
+  await page.goto("/app/connections");
+  await expect(page.getByText("Detected, authorization required")).toBeVisible();
+  await page.waitForTimeout(500);
+  for (const v of await scan(page))
+    found.push(`tenants ${v.id} (${v.impact}): ${JSON.stringify(v.nodes.slice(0, 3))}`);
+  for (const at of [`?connection=${connection}`, `/new?client=${client}&see=azure`]) {
+    await page.goto(`/app/connections${at}`);
+    await expect(
+      page
+        .getByRole("checkbox", { name: "Subscription 1", exact: true })
+        .or(page.getByTestId("client-has")),
+    ).toBeVisible();
+    await page.waitForTimeout(500);
+    for (const v of await scan(page))
+      found.push(`choice ${v.id} (${v.impact}): ${JSON.stringify(v.nodes.slice(0, 3))}`);
   }
   expect(found).toEqual([]);
 });

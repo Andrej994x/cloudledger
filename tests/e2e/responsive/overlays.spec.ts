@@ -70,6 +70,7 @@ const asServicePrincipal = async (page: Page) => {
             ...c,
             is_synthetic: false,
             auth_method: "service_principal",
+            new_subscriptions: "include",
           }))
         : body,
     });

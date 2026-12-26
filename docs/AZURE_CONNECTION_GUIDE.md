@@ -74,26 +74,52 @@ Without cost access the connection is **degraded**, not broken: cost pages show
 
 ### In CloudLedger
 
-1. **Connections → Connect Azure** (requires the `connections.manage` permission).
-2. **Client:** choose the client this tenant belongs to; give the connection a name.
-3. **Prepare Azure:** the wizard repeats the steps above and the role table.
-4. **Enter credentials:** tenant ID, application ID, secret value, optionally the secret's
+1. **Connections → Add connection** (requires the `connections.manage` permission). Choose the client, then
+   **Azure resources**, or **Both** with a Microsoft Entra directory.
+2. **Sign-in method:** give the connection a name.
+3. **Permissions:** the wizard repeats the steps above and the role table.
+4. **Credentials and check:** tenant ID, application ID, secret value, optionally the secret's
    expiry date (the Action Center lists it 30 days before expiry, as high priority in the
-   last 7 days).
-5. **Verify and connect.** CloudLedger signs in once and lists the subscriptions the app can
-   read. On success the secret is encrypted (AES-256-GCM) and stored; it is never shown again.
-   An initial full synchronization is queued — run `pnpm worker` locally to process it.
+   last 7 days). CloudLedger signs in once, lists the subscriptions the application can read and
+   checks what is allowed: one small read request per source to at most three of them. On
+   success the secret is encrypted (AES-256-GCM) and stored; it is never shown again.
+5. **Monitoring scope:** choose the subscriptions to monitor. None is selected in advance.
+6. **Review**, then **Save and start the first synchronization** or **Save only**. No data of a
+   subscription is collected before this. Run `pnpm worker` locally to process the queued job.
 
 If verification fails nothing is stored: the pending connection is removed and the secret is
-discarded.
+discarded. You can leave after step 4 and choose later: the connection waits, and its card says so.
 
 ### Choosing monitored subscriptions
 
-Every subscription the application can read is monitored by default. To exclude one, open
-**Connections → (connection) → Details** and clear it under **Subscriptions** (requires the
-`connections.manage` permission). Excluded subscriptions are skipped by the next sync; data
-already collected from them is kept but no longer updated. Each change is recorded in the
-audit log. A subscription that appears later is monitored once discovered.
+- **No data is collected before the first choice.** Until then a synchronization, also a scheduled one, reads
+  only the list of subscriptions (name, ID, state and tenant).
+- **The permission check comes before the choice.** Without it the wizard could not say which sources are allowed.
+  It looks at up to three subscriptions of the list: one row of each Resource Graph list (resources, resource and service
+  health, Defender for Cloud, Advisor, Secure Score), today's cost, the last hour of activity and the metric names of one
+  resource. Those answers are not stored, only whether each source is allowed. To keep a subscription out of the
+  check too, do not assign the role on it.
+- **Subscriptions found later** follow the rule of the connection. **Require approval** (the default): the
+  subscription is listed as new and is not read; those who manage the connection get a notification.
+  **Monitor automatically**: it is read from the next synchronization on, and they are told that too.
+- **To change the choice** open **Connections → (connection) → Details**. An excluded subscription is skipped by the
+  next synchronization; data already collected from it is kept but no longer updated. **Look for subscriptions**
+  reads the list again without reading any data. Every choice is in the audit log.
+- **The choice cannot be changed while data is being read.** Wait until the synchronization has finished.
+- **Two people at the same time:** the second one is told that the choice was changed, and nothing of theirs is
+  saved. They see the new choice and decide again.
+- **One subscription, one connection per client.** A subscription that another connection of the same client
+  monitors, or whose data is still stored there, cannot be selected a second time, because its resources and costs would be
+  counted twice. To move it, delete the earlier connection with its data first.
+- **Connections made before this** keep exactly what they monitored. Subscriptions found later now need approval
+  there too, until somebody chooses otherwise.
+
+### Where a subscription is shown
+
+Connections are grouped as client → tenant → Azure and Microsoft Graph. A connection is placed under a tenant
+only after Microsoft accepted its sign-in there, and a subscription counts as part of the tenant only when Azure named
+that tenant for it. Otherwise it is shown as **Tenant not confirmed**. Names, domains and billing links are never used
+for this.
 
 | Message                                                                               | Likely cause                                                                     |
 | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
@@ -158,16 +184,16 @@ the connection.
    refused if the application can already read a subscription that the person who signed in
    in step 2 cannot read; sign in with an administrator who can see all of them.
 5. In the client's Azure portal, assign the **CloudLedger** enterprise application **Reader**
-   on the subscriptions to monitor (Cost Management Reader only if cost data stays unavailable),
-   then choose **Sync now**.
+   on the subscriptions to monitor (Cost Management Reader only if cost data stays unavailable).
+   Then open the connection, select **Look for subscriptions** and choose which to monitor.
 
 If the sign-in or the consent is declined or cannot be verified, the pending connection is
 removed.
 
 **Known limitation (F-155):** the approving person's subscription access is checked once, when
 the tenant is connected. Reader access that the tenant's administrators grant to CloudLedger's
-application **later** (on further subscriptions) is synchronized without a new approval in
-CloudLedger. Grant the application access only to subscriptions that this client should see.
+application **later** (on further subscriptions) is not checked against that person again. With
+**Require approval** (the default) such a subscription waits for a member who manages the connection. Grant the application access only to subscriptions that this client should see.
 
 Consent connections created before this verification existed are marked with an error and are
 never synchronized; remove them and connect the tenant again.

@@ -107,7 +107,13 @@ export function toGraphConnection(r: Row<"cloud_connections">): GraphConnection 
   const capabilities: GraphConnection["capabilities"] = {};
   for (const [k, v] of Object.entries(obj(r.capabilities)))
     if (isDirectoryCapability(k) && v) capabilities[k] = v as CapabilityStatus;
-  const { provider: _p, authMethod, capabilities: _c, ...common } = toConnection(r);
+  const {
+    provider: _p,
+    authMethod,
+    capabilities: _c,
+    newSubscriptions: _n,
+    ...common
+  } = toConnection(r);
   return {
     ...common,
     provider: "microsoft_graph",
@@ -224,6 +230,7 @@ export function toConnection(r: Row<"cloud_connections">): Connection {
     status: r.status as Connection["status"],
     statusMessage: r.status_message,
     capabilities,
+    newSubscriptions: r.new_subscriptions === "include" ? "include" : "ask",
     isSynthetic: r.is_synthetic,
     credentialExpiresAt: r.credential_expires_at,
     lastValidatedAt: r.last_validated_at,
@@ -242,7 +249,12 @@ export function toSubscription(r: Row<"cloud_subscriptions">): Subscription {
     externalId: r.external_id,
     displayName: r.display_name,
     state: r.state,
+    tenantId: r.tenant_id ?? null,
     isSelected: r.is_selected,
+    choice:
+      r.choice === "waiting" || r.choice === "automatic" || r.choice === "person"
+        ? r.choice
+        : "earlier",
     lastSyncAt: r.last_sync_at,
     costHistoryFrom: r.cost_history_from,
     costCompleteAt: r.cost_complete_at,

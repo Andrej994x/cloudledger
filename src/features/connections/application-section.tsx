@@ -7,12 +7,9 @@ import { useHref } from "@/lib/data/workspace-context";
 import { writePermissionMessage } from "@/lib/domain/directory";
 import { isGraph } from "@/lib/domain/shared-application";
 import type { Connection, GraphConnection } from "@/lib/domain/types";
+import { sharedWizardPath } from "./connect-path";
 
 type AnyConnection = Connection | GraphConnection;
-
-/** The wizard that adds or resumes the other service with the secret of `sourceId`. */
-export const sharedWizardPath = (sourceId: string) =>
-  `/connections/new?type=shared&source=${sourceId}`;
 
 /**
  * Which application a connection uses and what else that application serves (GR-11). `partner` is

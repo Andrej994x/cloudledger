@@ -17,11 +17,14 @@ import {
   type ServicePrincipalInput,
 } from "@/lib/validation/connections";
 import { checkAzureAccess } from "@/server/azure-access";
-import { recordConnectionCheck } from "@/server/connection-check";
+import {
+  afterAzureCheck,
+  recordConnectionCheck,
+  type AfterAzureCheck,
+} from "@/server/connection-check";
 import {
   authed,
   manageable,
-  queueInitialSync,
   RATE_LIMITED_RESULT,
   rateLimited,
   SAME_APPLICATION_CODE,
@@ -51,6 +54,7 @@ export type ConnectResult =
       ok: true;
       connectionId: string;
       subscriptions: { subscriptionId: string; displayName: string; state: string | null }[];
+      next: AfterAzureCheck["next"];
       syncQueued: boolean;
       /** Connect-time read-only result per capability (G-02); absent when not checked. */
       capabilities?: ConnectionCheck;
@@ -150,12 +154,11 @@ export async function connectServicePrincipal(
     return { ok: false, error: "The connection could not be saved. Nothing was saved." };
   }
   await recordConnectionCheck(connectionId, user.id, access.capabilities);
-  const syncQueued = await queueInitialSync(supabase, connectionId);
   return {
     ok: true,
     connectionId,
     subscriptions: access.subscriptions,
-    syncQueued,
+    ...(await afterAzureCheck(supabase, connectionId, user.id, access.subscriptions)),
     ...(access.capabilities ? { capabilities: access.capabilities } : {}),
   };
 }
@@ -166,7 +169,7 @@ export async function replaceConnectionSecret(input: ReplaceSecretInput): Promis
   if (!parsed.success)
     return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the form" };
   const v = parsed.data;
-  const { supabase } = await authed("/app/connections");
+  const { supabase, user } = await authed("/app/connections");
   if (!(await hasRecentMfa(supabase))) return STEP_UP_RESULT;
   if (!(await getLiveSession(supabase))) return SESSION_ENDED_RESULT;
   if (await rateLimited(supabase)) return RATE_LIMITED_RESULT;
@@ -219,8 +222,12 @@ export async function replaceConnectionSecret(input: ReplaceSecretInput): Promis
             ? SHARED_CREDENTIAL_ERROR
             : "The credential could not be stored securely. The previous credential is unchanged.",
     };
-  const syncQueued = await queueInitialSync(supabase, conn.id);
-  return { ok: true, connectionId: conn.id, subscriptions: access.subscriptions, syncQueued };
+  return {
+    ok: true,
+    connectionId: conn.id,
+    subscriptions: access.subscriptions,
+    ...(await afterAzureCheck(supabase, conn.id, user.id, access.subscriptions)),
+  };
 }
 
 /**
@@ -314,7 +321,12 @@ export async function startAzureConsent(
     await supabase.from("cloud_connections").delete().eq("id", connectionId);
     return { ok: false, error: "The consent request could not be started. Try again." };
   }
-  const payload: ConsentState = { state, userId: user.id, verifier: pkce.verifier };
+  const payload: ConsentState = {
+    state,
+    userId: user.id,
+    verifier: pkce.verifier,
+    ...(parsed.data.thenDirectory ? { then: "directory" as const } : {}),
+  };
   (await cookies()).set(CONSENT_COOKIE, JSON.stringify(payload), consentCookieOptions);
   // Step 2: the approving Microsoft account signs in first; admin consent follows in the
   // tenant taken from its verified ID token (see /api/azure/consent/signin).

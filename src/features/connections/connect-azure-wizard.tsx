@@ -14,13 +14,13 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import { Controller, useForm } from "react-hook-form";
+import { Controller, useForm, useWatch } from "react-hook-form";
 import type { z } from "zod";
 import { toast } from "sonner";
 import { CredentialForm } from "@/components/shared/credential-form";
 import { FormField } from "@/components/shared/form-field";
 import { PageHeader } from "@/components/shared/page-header";
-import { EmptyState, LoadingBlock } from "@/components/shared/states";
+import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -41,8 +41,18 @@ import { AZURE_ROLES, nonReadDisclosure } from "@/lib/domain/azure-roles";
 import { withStepUp } from "@/lib/mfa/step-up";
 import { AccessHealthView } from "./access-health";
 import { CapabilityCheckList } from "./capability-status";
+import { connectDirectoryPath } from "./connect-path";
 import { ConnectionBasics } from "./setup-guide";
-import { OptionCard, WizardError, WizardSteps } from "./wizard-parts";
+import { savedText, SubscriptionChoiceStep, type SavedChoice } from "./subscription-choice";
+import {
+  AZURE_CHECK_TEXT,
+  ChosenClient,
+  OptionCard,
+  START_STEP,
+  useChosenClient,
+  WizardError,
+  WizardSteps,
+} from "./wizard-parts";
 import { servicePrincipalSchema, type ServicePrincipalInput } from "@/lib/validation/connections";
 import {
   connectServicePrincipal,
@@ -51,14 +61,16 @@ import {
 } from "@/server/connection-actions";
 
 type Method = "service_principal" | "multi_tenant_consent";
-type Step = "details" | "prepare" | "credentials" | "done";
+type Step = "details" | "prepare" | "credentials" | "subscriptions" | "review" | "done";
 type FormValues = z.output<typeof servicePrincipalSchema>;
 
 const STEPS: { id: Step; label: string }[] = [
-  { id: "details", label: "Client" },
-  { id: "prepare", label: "Prepare Azure" },
-  { id: "credentials", label: "Connect" },
-  { id: "done", label: "Done" },
+  { id: "details", label: "Sign-in method" },
+  { id: "prepare", label: "Permissions" },
+  { id: "credentials", label: "Credentials and check" },
+  { id: "subscriptions", label: "Monitoring scope" },
+  { id: "review", label: "Review" },
+  { id: "done", label: "Synchronize" },
 ];
 
 const CONSENT_ERRORS: Record<string, string> = {
@@ -95,9 +107,14 @@ export const ROLES = [
 ] as const;
 
 export function ConnectAzureWizard({
+  initialClientId,
+  thenDirectory = false,
   consentAvailable,
   consentError,
 }: {
+  initialClientId?: string;
+  /** Azure is the first of two: a directory follows with its own App Registration. */
+  thenDirectory?: boolean;
   consentAvailable: boolean;
   consentError?: string;
 }) {
@@ -105,12 +122,14 @@ export function ConnectAzureWizard({
   const can = useCan();
   const { clientId: scopedClient } = useScope();
   const clients = useClients();
+  const chosen = useChosenClient(initialClientId);
   const router = useRouter();
   const qc = useQueryClient();
   const ns = useWorkspaceKey();
   const [step, setStep] = useState<Step>("details");
   const [method, setMethod] = useState<Method>("service_principal");
   const [result, setResult] = useState<Extract<ConnectResult, { ok: true }> | null>(null);
+  const [saved, setSaved] = useState<SavedChoice | null>(null);
   const [serverError, setServerError] = useState<string | null>(
     consentError ? (CONSENT_ERRORS[consentError] ?? CONSENT_ERRORS.invalid!) : null,
   );
@@ -121,7 +140,7 @@ export function ConnectAzureWizard({
     resolver: zodResolver(servicePrincipalSchema),
     mode: "onTouched",
     defaultValues: {
-      clientId: scopedClient ?? "",
+      clientId: initialClientId ?? scopedClient ?? "",
       displayName: "",
       tenantId: "",
       applicationId: "",
@@ -130,6 +149,7 @@ export function ConnectAzureWizard({
     },
   });
   const err = form.formState.errors;
+  const [resultClient] = useWatch({ control: form.control, name: ["clientId"] });
   // Steps validate with trigger() rather than submit, so re-check a field that already shows
   // an error on every change; otherwise a corrected value would keep its stale message.
   const reg = (name: keyof ServicePrincipalInput) =>
@@ -170,7 +190,11 @@ export function ConnectAzureWizard({
   const next = async () => {
     setServerError(null);
     if (step === "details") {
-      if (await form.trigger(["clientId", "displayName"])) setStep("prepare");
+      if (!(await form.trigger(["clientId", "displayName"]))) return;
+      // A client from the address that the reader does not see is not carried on unseen.
+      if (!clients.data?.some((c) => c.id === form.getValues("clientId")))
+        form.setError("clientId", { message: "Choose a client" });
+      else setStep("prepare");
     } else if (step === "prepare") {
       if (method === "service_principal") setStep("credentials");
       else
@@ -179,6 +203,7 @@ export function ConnectAzureWizard({
             startAzureConsent({
               clientId: form.getValues("clientId"),
               displayName: form.getValues("displayName"),
+              thenDirectory,
             }),
           );
           if (!res.ok) setServerError(res.error);
@@ -201,9 +226,9 @@ export function ConnectAzureWizard({
       // The secret is not kept in browser memory after a successful connection.
       form.resetField("clientSecret");
       setResult(res);
-      setStep("done");
+      setStep("subscriptions");
       await Promise.all(
-        ["connections", "sync-jobs", "subscriptions"].map((k) =>
+        ["connections", "sync-jobs", "sync-states", "subscriptions"].map((k) =>
           qc.invalidateQueries({ queryKey: [...ns, k] }),
         ),
       );
@@ -224,22 +249,32 @@ export function ConnectAzureWizard({
           </Button>
         }
       />
-      <WizardSteps steps={STEPS} current={step} />
+      {chosen && <ChosenClient client={chosen} see={thenDirectory ? "both" : "azure"} />}
+      {thenDirectory && (
+        <p className="mb-4 text-sm text-muted-foreground">
+          Part 1 of 2: Azure. The directory follows with its own App Registration.
+        </p>
+      )}
+      <WizardSteps steps={chosen ? [START_STEP, ...STEPS] : STEPS} current={step} />
       <WizardError health={health && { azure: health }}>{serverError}</WizardError>
 
       {step === "details" && (
         <Card className="max-w-2xl">
           <CardHeader>
             <div>
-              <CardTitle>Which client is this tenant for?</CardTitle>
+              <CardTitle>
+                {chosen ? "How to connect Azure" : "Which client is this tenant for?"}
+              </CardTitle>
               <CardDescription>
                 Data from this connection is only visible to people with access to the client.
               </CardDescription>
             </div>
           </CardHeader>
           <CardContent className="grid gap-4">
-            {clients.isLoading ? (
+            {chosen ? null : clients.isLoading ? (
               <LoadingBlock rows={2} />
+            ) : clients.error && !clients.data ? (
+              <ErrorState error={clients.error} onRetry={() => void clients.refetch()} />
             ) : !clients.data?.length ? (
               <p className="text-sm text-muted-foreground">
                 Create a client first on the{" "}
@@ -365,7 +400,8 @@ export function ConnectAzureWizard({
                 </li>
                 <li>
                   Then assign CloudLedger&apos;s enterprise application the roles below on each
-                  subscription to monitor. Until then the connection stays pending.
+                  subscription to monitor. Until then the connection stays pending.{" "}
+                  {AZURE_CHECK_TEXT}
                 </li>
               </ol>
             )}
@@ -432,7 +468,7 @@ export function ConnectAzureWizard({
               <CardTitle>Service principal credentials</CardTitle>
               <CardDescription>
                 CloudLedger signs in once to verify access, then encrypts the secret (AES-256-GCM).
-                It is never shown again.
+                It is never shown again. {AZURE_CHECK_TEXT}
               </CardDescription>
             </div>
           </CardHeader>
@@ -510,64 +546,92 @@ export function ConnectAzureWizard({
         </Card>
       )}
 
+      {(step === "subscriptions" || step === "review") && result && (
+        <Card className="max-w-3xl">
+          <CardHeader>
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <CheckCircle2 aria-hidden className="size-5 text-success" /> Azure is connected
+              </CardTitle>
+              <CardDescription>
+                The credential is stored. No data of a subscription is collected before you choose
+                which ones to monitor.
+              </CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent className="grid gap-6 text-sm">
+            <SubscriptionChoiceStep
+              connectionId={result.connectionId}
+              clientId={resultClient}
+              review={{
+                client: clients.data?.find((c) => c.id === resultClient)?.name ?? "Client",
+                graph: thenDirectory
+                  ? "Follows as part 2, with its own App Registration"
+                  : "Not part of this connection",
+              }}
+              onStage={(s) => setStep(s === "review" ? "review" : "subscriptions")}
+              onSaved={(s) => {
+                setSaved(s);
+                setStep("done");
+              }}
+            />
+            <AccessHealthView
+              service="Azure"
+              health={azureSourcesHealth(result.capabilities, result.subscriptions.length)}
+            />
+            {step === "subscriptions" && result.capabilities && (
+              <details>
+                <summary className="cursor-pointer font-medium">Access per source</summary>
+                <div className="mt-2 grid gap-2">
+                  <p className="text-xs text-muted-foreground">
+                    The check read a sample of at most three subscriptions and kept only whether
+                    each source is allowed. A missing permission does not block the connection: the
+                    affected data is shown as unavailable until the role is assigned. Resource Graph
+                    only returns what the application may read.
+                  </p>
+                  <CapabilityCheckList capabilities={result.capabilities} />
+                </div>
+              </details>
+            )}
+            {step === "subscriptions" && (
+              <div className="flex flex-wrap justify-end gap-2 border-t pt-4">
+                <Button variant="ghost" onClick={() => setStep("done")}>
+                  Choose later
+                </Button>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {step === "done" && result && (
         <Card className="max-w-2xl">
           <CardHeader>
             <div>
               <CardTitle className="flex items-center gap-2">
-                <CheckCircle2 aria-hidden className="size-5 text-success" /> Connected
+                <CheckCircle2 aria-hidden className="size-5 text-success" /> Azure is connected
               </CardTitle>
               <CardDescription>
-                {result.subscriptions.length === 0
-                  ? "Sign-in works, but no subscriptions are visible yet. Assign the Reader role, then select Sync now."
-                  : result.syncQueued
-                    ? "The first synchronization is queued. Large tenants can take several minutes."
-                    : "Select Sync now on the connections page to start the first synchronization."}
+                {saved
+                  ? savedText(saved)
+                  : "No subscription is chosen, so no data is collected yet. The choice waits on the connection."}
               </CardDescription>
             </div>
           </CardHeader>
-          <CardContent className="grid gap-4 text-sm">
-            <AccessHealthView
-              service="Azure"
-              health={azureSourcesHealth(result.capabilities, result.subscriptions.length)}
-            />
-            {result.subscriptions.length > 0 && (
-              <ul className="grid gap-1.5">
-                {result.subscriptions.map((s) => (
-                  <li key={s.subscriptionId} className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium">{s.displayName}</span>
-                    <code className="text-xs text-muted-foreground">{s.subscriptionId}</code>
-                    {s.state && s.state !== "Enabled" && <Badge variant="muted">{s.state}</Badge>}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {result.capabilities && (
-              <section aria-labelledby="capability-check-title" className="grid gap-2">
-                <h3 id="capability-check-title" className="font-medium">
-                  Capability check
-                </h3>
-                <p className="text-xs text-muted-foreground">
-                  Each capability was checked with one read-only request. Missing permissions do not
-                  block the connection: the affected data is shown as unavailable until the role is
-                  assigned. Resource Graph only returns what the application may read.
-                </p>
-                <CapabilityCheckList capabilities={result.capabilities} />
-              </section>
-            )}
-            {result.subscriptions.length > 1 && (
-              <p className="text-muted-foreground">
-                All visible subscriptions are monitored. To exclude some, open the connection and
-                clear them under Subscriptions.
-              </p>
-            )}
-            <div>
-              <Button
-                onClick={() => router.push(`/app/connections?connection=${result.connectionId}`)}
-              >
-                View connection
+          <CardContent className="flex flex-wrap gap-2 text-sm">
+            {thenDirectory && (
+              <Button asChild>
+                <Link href={`/app${connectDirectoryPath(resultClient)}`}>
+                  Continue with the directory <ArrowRight aria-hidden />
+                </Link>
               </Button>
-            </div>
+            )}
+            <Button
+              variant={thenDirectory ? "outline" : "default"}
+              onClick={() => router.push(`/app/connections?connection=${result.connectionId}`)}
+            >
+              View connection
+            </Button>
           </CardContent>
         </Card>
       )}

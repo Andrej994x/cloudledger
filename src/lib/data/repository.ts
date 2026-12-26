@@ -59,6 +59,7 @@ import type {
   DirectoryObject,
   DirectoryQuery,
 } from "@/lib/domain/directory";
+import type { SubscriptionDecision } from "@/lib/domain/subscription-choice";
 import type { Permission, Role } from "@/lib/permissions";
 
 /**
@@ -271,6 +272,20 @@ export type ClassificationRuleInput = Omit<ClassificationRule, "id" | "createdAt
   id?: string;
 };
 
+/** `shown` are the subscriptions the person saw; one found meanwhile stays as it is. */
+export interface SubscriptionChoiceInput {
+  connectionId: string;
+  /**
+   * The choice as the member saw it, per subscription. What they were not shown stays as it is,
+   * and a choice that somebody else changed since is not overwritten (`CHOICE_CHANGED`).
+   */
+  seen: Readonly<Record<string, SubscriptionDecision>>;
+  seenNewSubscriptions: Connection["newSubscriptions"];
+  monitored: readonly string[];
+  newSubscriptions: Connection["newSubscriptions"];
+}
+/** `RepositoryError.code` when somebody else changed the choice since it was shown. */
+export const CHOICE_CHANGED = "CL003";
 export type PolicyInput = Omit<GovernancePolicy, "id"> & { id?: string };
 
 export type ClientInput = Pick<
@@ -386,9 +401,10 @@ export interface EstateRepository {
   listSyncJobs(query: SyncJobQuery): Promise<SyncJob[]>;
   /** Per-connection synchronization state, exact for every connection in scope. */
   getSyncStates(clientId?: string | null): Promise<SyncStateOverview>;
-  requestSync(connectionId: string): Promise<string>;
-  /** Includes or excludes a subscription from synchronization (`connections.manage`). */
-  setSubscriptionSelected(subscriptionId: string, selected: boolean): Promise<void>;
+  /** `validate` reads only the list of subscriptions of an Azure connection. */
+  requestSync(connectionId: string, kind?: "full" | "validate"): Promise<string>;
+  /** Which subscriptions of an Azure connection are read (`connections.manage`). */
+  chooseSubscriptions(input: SubscriptionChoiceInput): Promise<void>;
 
   // governance & classification
   listPolicies(): Promise<GovernancePolicy[]>;

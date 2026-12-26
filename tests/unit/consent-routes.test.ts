@@ -42,6 +42,8 @@ const userRpc = vi.fn<(name: string, args?: unknown) => Promise<Result>>(async (
     : ok(),
 );
 const deleted: string[] = [];
+/** Subscriptions of the connection that are monitored already. */
+let monitored: { id: string }[] = [];
 const checkAzureAccess = vi.fn();
 const redeemCode = vi.fn();
 const verifyIdToken = vi.fn();
@@ -74,6 +76,10 @@ vi.mock("@/lib/supabase/server", () => ({
       return Object.assign(p, { maybeSingle: () => p });
     },
     from: () => ({
+      select: () => {
+        const query = { eq: () => query, limit: async () => ok(monitored) };
+        return query;
+      },
       delete: () => ({
         eq: async (_c: string, id: string) => {
           deleted.push(id);
@@ -317,8 +323,13 @@ describe("A06-001: only the live session that started the flow continues it", ()
         req(path, { state: STATE, code: "c", tenant: VERIFIED, admin_consent: "True" }),
       );
       expect(adminRpc.mock.calls.length).toBeGreaterThan(0);
-      for (const [, args] of adminRpc.mock.calls)
-        expect(args).toMatchObject({ p_actor: USER, p_session_id: SESSION });
+      for (const [name, args] of adminRpc.mock.calls)
+        // The list is written after the bound step checked the session; it re-checks the actor.
+        expect(args).toMatchObject(
+          name === "record_connection_subscriptions"
+            ? { p_actor: USER }
+            : { p_actor: USER, p_session_id: SESSION },
+        );
     });
   }
 });
@@ -327,7 +338,7 @@ describe("F-155 step 3: /api/azure/consent/callback", () => {
   const cookie = () => (jar.value = JSON.stringify({ state: STATE, userId: USER }));
   const success = { state: STATE, admin_consent: "True", tenant: VERIFIED };
 
-  it("binds the verified tenant, records the capability check and requests a sync", async () => {
+  it("binds the verified tenant, records the check and the list, and reads nothing yet", async () => {
     cookie();
     transaction("consent");
     const capabilities = {
@@ -339,7 +350,14 @@ describe("F-155 step 3: /api/azure/consent/callback", () => {
     };
     checkAzureAccess.mockResolvedValue({
       ok: true,
-      subscriptions: [{ subscriptionId: "s1", displayName: "S1", state: "Enabled" }],
+      subscriptions: [
+        {
+          subscriptionId: "s1",
+          displayName: "S1",
+          state: "Enabled",
+          tenantId: VERIFIED.toUpperCase(),
+        },
+      ],
       capabilities,
     });
     const res = await callback(req("/api/azure/consent/callback", success));
@@ -358,8 +376,66 @@ describe("F-155 step 3: /api/azure/consent/callback", () => {
       p_actor: USER,
       p_capabilities: capabilities,
     });
-    expect(userRpc).toHaveBeenCalledWith("request_sync", { p_connection_id: CONN, p_kind: "full" });
+    expect(called("record_connection_subscriptions")[0]![1]).toEqual({
+      p_connection_id: CONN,
+      p_actor: USER,
+      p_subscriptions: [{ id: "s1", name: "S1", state: "Enabled", tenant: VERIFIED.toLowerCase() }],
+    });
+    expect(syncRequests()).toEqual([]);
     expect(location(res)).toContain(`/app/connections?connection=${CONN}&connected=1`);
+  });
+
+  it("keeps the directory that was to follow, through both steps and after a refusal", async () => {
+    jar.value = JSON.stringify({
+      state: STATE,
+      userId: USER,
+      verifier: VERIFIER,
+      then: "directory",
+    });
+    transaction("sign_in");
+    await signin(req("/api/azure/consent/signin", { state: STATE, code: "c" }));
+    jar.value = jar.set.mock.calls.at(-1)![1] as string;
+    const next = JSON.parse(jar.value) as { state: string; then?: string; verifier?: string };
+    expect(next.verifier).toBeUndefined();
+    expect(next.then).toBe("directory");
+    transaction("consent");
+    checkAzureAccess.mockResolvedValue({ ok: true, subscriptions: [], capabilities: {} });
+    expect(
+      location(
+        await callback(req("/api/azure/consent/callback", { ...success, state: next.state })),
+      ),
+    ).toMatch(new RegExp(`/app/connections\\?connection=${CONN}.*&then=${CONN}$`));
+    for (const [then, suffix] of [
+      ["directory", "&then=directory"],
+      ["https://evil.example", ""],
+      [undefined, ""],
+    ] as const) {
+      jar.value = JSON.stringify({ state: STATE, userId: USER, then });
+      transaction("consent");
+      const refused = location(
+        await callback(req("/api/azure/consent/callback", { state: STATE, error: "denied" })),
+      );
+      expect(refused.endsWith(`/app/connections/new?consent=denied${suffix}`)).toBe(true);
+    }
+  });
+
+  it("a consent renewed for a connection that is monitored already continues with a sync", async () => {
+    cookie();
+    transaction("consent");
+    monitored = [{ id: "row" }];
+    checkAzureAccess.mockResolvedValue({
+      ok: true,
+      subscriptions: [
+        {
+          subscriptionId: "s1",
+          displayName: "S1",
+          state: "Enabled",
+          tenantId: VERIFIED.toUpperCase(),
+        },
+      ],
+    });
+    await callback(req("/api/azure/consent/callback", success));
+    expect(userRpc).toHaveBeenCalledWith("request_sync", { p_connection_id: CONN, p_kind: "full" });
   });
 
   it("rejects a substituted tenant without checking access, binding or syncing", async () => {

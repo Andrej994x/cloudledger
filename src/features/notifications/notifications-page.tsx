@@ -32,7 +32,7 @@ export const NOTIFICATION_CATEGORY_LABELS: Record<NotificationCategory, string> 
   resource_health: "Resource health incidents",
   sync_failed: "Failed synchronizations",
   credential_expiring: "Expiring credentials of CloudLedger connections",
-  infrastructure_change: "Infrastructure changes",
+  infrastructure_change: "New Azure subscriptions found",
   recommendation: "New recommendations",
   monitor_alert: "Azure Monitor alerts fired (Microsoft severity Sev0 or Sev1)",
   app_credential_expiry: "Expiring application credentials (Microsoft Entra ID)",

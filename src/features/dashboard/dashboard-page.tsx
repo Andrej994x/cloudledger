@@ -66,7 +66,7 @@ import {
   useScopeFilter,
   type ScopeFilter,
 } from "@/features/shared/scope-filter";
-import { ScopeNotice } from "@/features/shared/scope-notice";
+import { ScopeNotice, WHOLE_TENANT_ITEMS } from "@/features/shared/scope-notice";
 import { OperationsRow } from "./operations-row";
 import { ConnectionReadNotes } from "@/features/connections/freshness";
 import {
@@ -378,7 +378,11 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
           icon={<ListChecks />}
           href={href("/actions")}
           value={actions.items ? formatNumber(actions.items.length) : loading}
-          hint="Open items in the Action Center"
+          hint={
+            actions.wholeTenantItems
+              ? "Open items in the Action Center, those of whole Microsoft Entra directories included"
+              : "Open items in the Action Center"
+          }
         />
       )}
     </div>
@@ -546,13 +550,15 @@ function TopActionsCard({ scope }: { scope: ScopeFilter }) {
   const { clientId } = scope.scope;
   const href = useHref();
   const clients = useClientMap();
-  const { items, isLoading, error, refetch } = useActionItems(clientId, scope);
+  const { items, wholeTenantItems, isLoading, error, refetch } = useActionItems(clientId, scope);
   return (
     <Card>
       <CardHeader>
         <div>
           <CardTitle>What needs attention</CardTitle>
-          <CardDescription>Newest items from the Action Center</CardDescription>
+          <CardDescription>
+            Newest items from the Action Center.{wholeTenantItems && ` ${WHOLE_TENANT_ITEMS}`}
+          </CardDescription>
         </div>
         <Button asChild variant="ghost" size="sm">
           <Link href={href("/actions")}>

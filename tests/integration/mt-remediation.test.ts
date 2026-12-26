@@ -47,6 +47,7 @@ describe("MT-F1/MT-F2: cost follow-ups and rejected credentials", () => {
         provider: "azure",
         display_name: "MT-R connection",
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status: "active",

@@ -66,6 +66,7 @@ describe("C1-14: subscriptions that are not read", () => {
         provider: "azure",
         display_name: "Scope",
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status: "pending",

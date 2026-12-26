@@ -61,9 +61,11 @@ test.describe("first run", () => {
 
     // The wizard validates identifiers locally before anything is sent to Microsoft.
     await page.goto("/app/connections/new");
-    await page.getByRole("link", { name: "Connect Azure", exact: true }).click();
     await page.getByRole("combobox", { name: "Client", exact: true }).click();
     await page.getByRole("option", { name: "Contoso E2E" }).click();
+    await page.getByRole("radio", { name: /^Azure resources/ }).check();
+    await page.getByRole("link", { name: "Continue" }).click();
+    await expect(page.getByTestId("chosen-client")).toContainText("Contoso E2E");
     await page.getByLabel("Connection name").fill("Contoso production tenant");
     await page.getByRole("button", { name: /Continue/ }).click();
     await expect(
@@ -81,12 +83,15 @@ test.describe("first run", () => {
 
     // Microsoft Graph is a separate, optional choice with its own steps and confirmation.
     await page.goto("/app/connections/new");
-    await page.getByRole("link", { name: "Connect Microsoft Graph", exact: true }).click();
+    await page.getByRole("combobox", { name: "Client", exact: true }).click();
+    await page.getByRole("option", { name: "Contoso E2E" }).click();
+    await page.getByRole("radio", { name: /^A Microsoft Entra directory/ }).check();
+    await page.getByRole("link", { name: "Continue" }).click();
     await expect(page.getByText("This covers the whole tenant")).toBeVisible();
     await page.getByRole("button", { name: /^Continue/ }).click();
     await page.getByRole("button", { name: /^Enter credentials/ }).click();
     await page.getByLabel("Directory (tenant) ID").fill("not-a-guid");
-    await page.getByRole("button", { name: "Check and connect" }).click();
+    await page.getByRole("button", { name: /^Continue to review/ }).click();
     await expect(page.getByText("Enter a GUID").first()).toBeVisible();
     await expect(page.getByText(/^Confirm that the whole tenant may be read/)).toBeVisible();
 

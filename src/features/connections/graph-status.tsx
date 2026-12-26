@@ -9,7 +9,6 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { DirectoryIdentity } from "@/features/identity/directories";
 import { SourceStateBadge } from "@/features/shared/capability-read-state";
 import { DetailsPopover } from "@/features/shared/read-details";
 import { useNow } from "@/lib/data/use-now";
@@ -25,16 +24,17 @@ import {
   writePermissionMessage,
   writeUncertain,
   type DirectoryCapabilities,
+  type DirectoryCounts,
   type PermissionCheck,
 } from "@/lib/domain/directory";
-import type { DirectoryKind } from "@/lib/domain/customer-directories";
 import {
   directoryReads,
   directoryReadText,
   disconnectedText,
   type DirectoryRead,
 } from "@/lib/domain/directory-read";
-import { formatDate, relativeTime } from "@/lib/domain/format";
+import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
+import { serviceFacts } from "@/lib/domain/service-state";
 import type { Connection, ConnectionSyncState, GraphConnection } from "@/lib/domain/types";
 import { AccessHealthLine, AccessHealthView } from "./access-health";
 import { ApplicationSection } from "./application-section";
@@ -42,6 +42,7 @@ import { CAPABILITY_STATE, CONNECTION_CHECK_NOTE } from "./capability-status";
 import { ConnectionManagement } from "./connection-management";
 import { CredentialExpiry, credentialExpiryText } from "./credential-expiry";
 import { activeJobOf } from "./job-state";
+import { ServiceFactsList } from "./service-facts";
 
 /** Result of the connect-time check, one row per list. */
 export function GraphCheckList({ capabilities }: { capabilities: DirectoryCapabilities }) {
@@ -134,23 +135,23 @@ export function PermissionCheckView({ check }: { check: PermissionCheck | null }
 
 export function GraphConnectionCard({
   connection: c,
-  client,
-  kind = null,
+  counts,
   state,
   statesLoaded,
   syncing,
   onSync,
   onOpen,
+  note: extra,
 }: {
   connection: GraphConnection;
-  client: string;
-  /** What Azure says about this directory; null when it says nothing. */
-  kind?: DirectoryKind | null;
+  /** Stored numbers per list; undefined while loading or for a reader without Identity. */
+  counts?: DirectoryCounts | "failed";
   state: ConnectionSyncState;
   statesLoaded: boolean;
   syncing: boolean;
   onSync: () => void;
   onOpen: () => void;
+  note?: ReactNode;
 }) {
   const can = useCan();
   const href = useHref();
@@ -158,12 +159,12 @@ export function GraphConnectionCard({
   const { organization } = useWorkspace();
   const job = activeJobOf(state);
   const reads = directoryReads(c, now, organization.settings.stale_after_hours);
-  const complete = reads.filter((r) => r.state === "complete").length;
   const oldest = reads.flatMap((r) => (r.lastCompleteAt ? [r.lastCompleteAt] : [])).sort()[0];
   const open = reads.filter((r) => r.state !== "complete" && r.state !== "not_read");
   const note = disconnectedText(c);
+  const health = graphHealth(c);
   return (
-    <Card className="p-5" data-testid={`graph-connection-${c.id}`}>
+    <Card className="p-4" data-testid={`graph-connection-${c.id}`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <button
@@ -173,10 +174,8 @@ export function GraphConnectionCard({
           >
             {c.displayName}
           </button>
-          <p className="text-xs text-muted-foreground">{client} · Microsoft Graph · Optional</p>
-          <p className="text-xs text-muted-foreground">
-            <DirectoryIdentity connection={c} kind={kind} />
-          </p>
+          <p className="text-xs text-muted-foreground">Microsoft Graph · optional · read-only</p>
+          {extra}
         </div>
         <div className="flex items-center gap-1.5">
           {c.isSynthetic && <Badge variant="muted">Synthetic</Badge>}
@@ -184,33 +183,39 @@ export function GraphConnectionCard({
         </div>
       </div>
       <div className="mt-2 grid gap-1 text-xs text-muted-foreground">
-        <AccessHealthLine service="Microsoft Graph" health={graphHealth(c)} />
+        <AccessHealthLine service="Microsoft Graph" health={health} />
         {note && <p className="text-warning">{note}</p>}
         {!note && c.statusMessage && <p className="wrap-anywhere">{c.statusMessage}</p>}
         {!note && !c.statusMessage && open.map((r) => <p key={r.type}>{directoryReadText(r)}</p>)}
       </div>
-      <dl className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
-        <Fact label="Last sync attempt">
-          {state.lastFinished?.finishedAt
-            ? `${relativeTime(state.lastFinished.finishedAt)}, ${state.lastFinished.status}`
-            : c.lastSyncAt
-              ? relativeTime(c.lastSyncAt)
-              : "None yet"}
-        </Fact>
-        <Fact label="Oldest complete read">{oldest ? relativeTime(oldest) : "None yet"}</Fact>
-        <Fact label="Lists">
-          {complete} of {reads.length} read completely
-        </Fact>
-        <Fact label="Credential expires">{credentialExpiryText(c)}</Fact>
-      </dl>
+      <ServiceFactsList
+        facts={serviceFacts(c, health, { state: statesLoaded ? state : undefined, job }, now)}
+        more={[
+          { label: "Oldest complete read", value: oldest ? relativeTime(oldest, now) : "None yet" },
+          { label: "Credential expires", value: credentialExpiryText(c) },
+        ]}
+      />
       {job && (
-        <div className="mt-4">
+        <div className="mt-3">
           <p className="mb-1 text-xs text-muted-foreground">
             {job.status === "queued" ? "Queued" : `Reading${job.stage ? `: ${job.stage}` : ""}`}
           </p>
           <Progress value={job.progress} aria-label="Sync progress" className="h-1.5" />
         </div>
       )}
+      <section aria-label={`Lists of ${c.displayName}`} className="mt-4 border-t pt-3 text-sm">
+        <h5 className="text-xs font-medium text-muted-foreground">
+          Directory of the whole tenant. A subscription does not narrow it.
+        </h5>
+        <ul className="mt-1.5 grid gap-x-4 gap-y-1 sm:grid-cols-2">
+          {reads.map((r) => (
+            <li key={r.type} className="flex items-baseline justify-between gap-2">
+              <span className="min-w-0 wrap-anywhere">{DIRECTORY_LABEL[r.type]}</span>
+              <ListState read={r} counts={counts} />
+            </li>
+          ))}
+        </ul>
+      </section>
       <div className="mt-4 flex flex-wrap gap-2">
         <Button size="sm" variant="outline" onClick={onOpen}>
           Details
@@ -241,12 +246,31 @@ export function GraphConnectionCard({
   );
 }
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
+/** A number only for a list that was read completely; otherwise what is known instead. */
+function ListState({
+  read: r,
+  counts,
+}: {
+  read: DirectoryRead;
+  counts: DirectoryCounts | "failed" | undefined;
+}) {
+  if (!r.hasCompleteRead)
+    return (
+      <span
+        className={`shrink-0 text-xs ${r.state === "not_read" ? "text-muted-foreground" : "text-warning"}`}
+      >
+        {r.state === "not_read" ? "Not read yet" : r.denied ? "No access" : "Failed"}
+      </span>
+    );
+  const old = r.state === "complete" ? "" : r.state === "stale" ? ", stale" : ", older read";
   return (
-    <div>
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="font-medium">{children}</dd>
-    </div>
+    <span
+      className="shrink-0 text-xs font-medium"
+      title={`As of ${formatDate(r.lastCompleteAt, { time: true })} UTC`}
+    >
+      {counts && counts !== "failed" ? formatNumber(counts[r.type]) : "Read"}
+      {old && <span className="font-normal text-warning">{old}</span>}
+    </span>
   );
 }
 

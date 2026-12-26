@@ -373,6 +373,39 @@ The address a customer signs in with is in `identities`, which that permission d
 email does not mean that the person has none. Reading `identities` would need `User.Read.All`, which is an owner decision and is
 not requested. None of this was tried against a real customer directory.
 
+### 3.11 Client, tenant, services and monitoring scope
+
+Owner request, 2026-12-26. The hierarchy of CloudLedger V1:
+
+```text
+Workspace → Client → Tenant (Microsoft Entra directory)
+                       ├─ Azure infrastructure → Subscriptions → Resource groups → Resources
+                       └─ Microsoft Graph → Users, groups, app registrations, enterprise applications
+```
+
+**No new entity.** A tenant is not a row of its own. It is the tenant ID that the connections of a client signed in to
+(`src/lib/domain/tenant-groups.ts`). A table would need its own rules for names, owners and merges, and nothing here needs one.
+
+| Topic                   | Decision                                                                                                                                                                      |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Grouping                | By client and tenant ID, only after an accepted sign-in or verified consent. Never by name, domain or billing link. Everything else is "Tenant not confirmed"                 |
+| Subscription and tenant | Azure's own `tenantId`, stored with each subscription. Rows stored before are not confirmed until the list is read again                                                      |
+| Detected directory      | A tenant section of its own: Azure "Not configured", Microsoft Graph "Detected, authorization required". Never connected by itself                                            |
+| Independent states      | Per connection: sign-in, permissions, last synchronization, and the health of the access. A list that could not be loaded is "Unknown"                                        |
+| Monitoring scope        | Chosen before the first synchronization. Later subscriptions: "Require approval" (default) or "Monitor automatically". Existing selections are not changed                    |
+| No double counting      | One subscription is read through one connection of a client. The database refuses a second one while the first monitors it or holds its data                                  |
+| Permission check        | Before the choice, as before (G-02): at most three subscriptions, one small request per source, only allowed or refused is stored. The form says so before the secret is sent |
+| Two people, a run       | A choice made on an older list, or while data is read, is refused as a whole                                                                                                  |
+| Scope of pages          | Client → subscription, with subscriptions listed by tenant. A subscription, project or environment never narrows Microsoft Graph data                                         |
+| Wizard                  | Client and services → permissions → credentials and check → monitoring scope → review → synchronize. Steps that do not apply are not shown                                    |
+| Database                | Migration `20261226000100_subscription_choice.sql`: three columns, two functions, one trigger, one more refusal in `request_sync`, worker contract 5                          |
+| Microsoft               | No new permission and no new request                                                                                                                                          |
+
+**Not included: a tenant as a filter of every module.** Costs, budgets, reports, inventory facets, changes, the map and the provider records
+take one client and at most one subscription, in the database functions and in the saved links and reports. A tenant as a third level would
+change those functions, about twelve pages, the budget scopes and the report parameters. With one Azure tenant per client, client and
+subscription already give the same result. It is worth its own phase when a client has Azure subscriptions in several tenants.
+
 ---
 
 ## 4. Graph API, data, permission, screen

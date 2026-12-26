@@ -26,6 +26,7 @@ const EVENT_LABEL: Record<string, string> = {
   "connection.credentials_revoked": "Connection credentials revoked",
   "connection.application_shared": "One application connected to Azure and Microsoft Graph",
   "connection.subscriptions_selected": "Monitored subscriptions changed",
+  "connection.subscriptions_chosen": "Choice of subscriptions saved",
   "sync.requested": "Synchronization requested",
   "classification.applied": "Classification rules applied",
   "finding.status_changed": "Finding workflow status changed",

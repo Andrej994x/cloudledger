@@ -39,7 +39,7 @@ import {
 } from "@/lib/domain/access-health";
 import { AZURE_ROLES } from "@/lib/domain/azure-roles";
 import { CONSENT_ROLES } from "@/lib/domain/directory";
-import { applicationPartner, isGraph } from "@/lib/domain/shared-application";
+import { applicationPartner, isGraph, reusableApplications } from "@/lib/domain/shared-application";
 import type { Connection, GraphConnection } from "@/lib/domain/types";
 import { withStepUp } from "@/lib/mfa/step-up";
 import {
@@ -60,11 +60,21 @@ import { CapabilityCheckList } from "./capability-status";
 import { GraphCheckList, PermissionCheckView } from "./graph-status";
 import { ConnectionBasics } from "./setup-guide";
 import {
+  savedText,
+  SubscriptionChoiceStep,
+  type ChoiceStage,
+  type SavedChoice,
+} from "./subscription-choice";
+import {
+  AZURE_CHECK_TEXT,
+  ChosenClient,
   ClientField,
   ConfirmCheckbox,
   GraphPermissionNames,
   OptionCard,
   PermissionTable,
+  START_STEP,
+  useChosenClient,
   WarningList,
   WholeTenantNote,
   WizardError,
@@ -83,12 +93,19 @@ interface Outcome {
   graph?: GraphSide;
 }
 
-const STEPS: { id: Step; label: string }[] = [
-  { id: "application", label: "Application" },
-  { id: "approve", label: "Two approvals" },
-  { id: "connect", label: "Connect" },
-  { id: "confirm", label: "Confirm" },
-  { id: "done", label: "Result" },
+/** Azure alone has a scope to choose: Microsoft Graph always covers the whole tenant. */
+const stepsFor = (chosen: boolean, azure: boolean) => [
+  chosen ? START_STEP : ({ id: "application", label: "Application" } as const),
+  { id: "approve", label: "Permissions" } as const,
+  { id: "connect", label: "Credentials and check" } as const,
+  { id: "confirm", label: "Confirm the tenant" } as const,
+  ...(azure
+    ? ([
+        { id: "scope", label: "Monitoring scope" },
+        { id: "review", label: "Review" },
+      ] as const)
+    : []),
+  { id: "done", label: "Synchronize" } as const,
 ];
 const NEW = "new";
 
@@ -96,17 +113,27 @@ const NEW = "new";
  * One App Registration for Azure and Microsoft Graph of one client (GR-11, plan 3.9): a new one,
  * or the application of a connection that exists already.
  */
-export function ConnectSharedWizard({ sourceId }: { sourceId?: string }) {
+export function ConnectSharedWizard({
+  sourceId,
+  initialClientId,
+}: {
+  sourceId?: string;
+  /** Chosen at the start, together with one new application for both. */
+  initialClientId?: string;
+}) {
   const { organization } = useWorkspace();
   const can = useCan();
   const { clientId: scopedClient } = useScope();
   const clients = useClientMap();
+  const chosen = useChosenClient(initialClientId);
   const azure = useConnections(null);
   const graph = useGraphConnections(null);
   const qc = useQueryClient();
   const ns = useWorkspaceKey();
-  const [step, setStep] = useState<Step>("application");
-  const [picked, setPicked] = useState<string | null>(null);
+  const [step, setStep] = useState<Step>(initialClientId ? "approve" : "application");
+  const [picked, setPicked] = useState<string | null>(initialClientId ? NEW : null);
+  /** Where the choice of subscriptions is, after both services were checked. */
+  const [stage, setStage] = useState<ChoiceStage | null>(null);
   const [warnings, setWarnings] = useState<GraphWarning[]>([]);
   const [result, setResult] = useState<Outcome | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
@@ -116,7 +143,7 @@ export function ConnectSharedWizard({ sourceId }: { sourceId?: string }) {
     resolver: zodResolver(sharedApplicationSchema),
     mode: "onSubmit",
     defaultValues: {
-      clientId: scopedClient ?? "",
+      clientId: initialClientId ?? scopedClient ?? "",
       displayName: "",
       tenantId: "",
       applicationId: "",
@@ -156,13 +183,8 @@ export function ConnectSharedWizard({ sourceId }: { sourceId?: string }) {
     );
 
   const all: (Connection | GraphConnection)[] = [...(azure.data ?? []), ...(graph.data ?? [])];
-  /** Connections with their own application and a stored secret, whose other service is missing. */
-  const usable = all.filter((c) => {
-    if (c.authMethod !== "service_principal" || c.isSynthetic || c.status === "disabled")
-      return false;
-    const partner = applicationPartner(c, all);
-    return !partner || partner.status === "disabled";
-  });
+  /** Connections whose stored application can serve the missing service; of one client, if chosen. */
+  const usable = reusableApplications(all).filter((c) => !chosen || c.clientId === chosen.id);
   const loading = azure.isLoading || graph.isLoading;
   const loadError = azure.error ?? graph.error;
   const choice = picked ?? (usable.some((c) => c.id === sourceId) ? sourceId! : null);
@@ -175,6 +197,7 @@ export function ConnectSharedWizard({ sourceId }: { sourceId?: string }) {
     // The secret is not kept in browser memory after a successful connection.
     newForm.resetField("clientSecret");
     setResult(outcome);
+    setStage(outcome.azure?.connected && outcome.azure.next !== "sync" ? "scope" : null);
     setStep("done");
     await Promise.all(
       ["connections", "graph-connections", "subscriptions", "sync-jobs", "sync-states"].map((k) =>
@@ -241,7 +264,11 @@ export function ConnectSharedWizard({ sourceId }: { sourceId?: string }) {
           </Button>
         }
       />
-      <WizardSteps steps={STEPS} current={step} />
+      {chosen && <ChosenClient client={chosen} see="both" />}
+      <WizardSteps<Step | ChoiceStage | "start">
+        steps={stepsFor(!!chosen, target !== "graph")}
+        current={step === "done" && result?.azure?.connected && stage ? stage : step}
+      />
       <WizardError health={health}>{serverError}</WizardError>
 
       {step === "application" && (
@@ -273,8 +300,8 @@ export function ConnectSharedWizard({ sourceId }: { sourceId?: string }) {
                 </legend>
                 {sourceId && !usable.some((c) => c.id === sourceId) && (
                   <p role="status" className="text-xs text-warning">
-                    The connection you came from cannot be used here: it is disconnected, serves
-                    both already, or does not use its own application.
+                    The connection you came from cannot be used here: it is disconnected, does not
+                    use its own application, or both services are already connected for its tenant.
                   </p>
                 )}
                 {usable.map((c) => (
@@ -443,6 +470,7 @@ export function ConnectSharedWizard({ sourceId }: { sourceId?: string }) {
               <CardDescription>
                 CloudLedger tests the secret it already stores for this application against{" "}
                 {targetName}. You do not enter it again, and it is not shown.
+                {target === "azure" && ` ${AZURE_CHECK_TEXT}`}
               </CardDescription>
             </div>
           </CardHeader>
@@ -530,6 +558,7 @@ export function ConnectSharedWizard({ sourceId }: { sourceId?: string }) {
       {step === "connect" && !source && (
         <NewApplicationCard
           form={newForm}
+          chosen={!!chosen}
           pending={pending}
           back={back("approve")}
           onSubmit={(e) => {
@@ -578,7 +607,14 @@ export function ConnectSharedWizard({ sourceId }: { sourceId?: string }) {
         </Card>
       )}
 
-      {step === "done" && result && <ResultCard result={result} />}
+      {step === "done" && result && (
+        <ResultCard
+          result={result}
+          clientId={source ? source.clientId : newForm.getValues("clientId")}
+          graphBefore={target === "azure"}
+          onStage={setStage}
+        />
+      )}
     </>
   );
 }
@@ -625,10 +661,13 @@ function Fact({
 
 function NewApplicationCard({
   form,
+  chosen,
   pending,
   back,
   onSubmit,
 }: {
+  /** The client was chosen at the start and is shown above. */
+  chosen: boolean;
   form: ReturnType<typeof useForm<SharedApplicationInput, unknown, NewValues>>;
   pending: boolean;
   back: React.ReactNode;
@@ -643,25 +682,27 @@ function NewApplicationCard({
           <CardDescription>
             CloudLedger signs in to Azure and to Microsoft Graph once, checks each on its own, then
             encrypts the secret (AES-256-GCM) separately for each connection. It is never shown
-            again.
+            again. {AZURE_CHECK_TEXT}
           </CardDescription>
         </div>
       </CardHeader>
       <CardContent>
         <CredentialForm className="grid gap-4" onSubmit={onSubmit}>
           <fieldset disabled={pending} className="grid gap-4">
-            <Controller
-              control={form.control}
-              name="clientId"
-              render={({ field }) => (
-                <ClientField
-                  id="n-client"
-                  value={field.value}
-                  onChange={field.onChange}
-                  error={err.clientId?.message}
-                />
-              )}
-            />
+            {!chosen && (
+              <Controller
+                control={form.control}
+                name="clientId"
+                render={({ field }) => (
+                  <ClientField
+                    id="n-client"
+                    value={field.value}
+                    onChange={field.onChange}
+                    error={err.clientId?.message}
+                  />
+                )}
+              />
+            )}
             <FormField
               label="Connection name"
               htmlFor="n-name"
@@ -756,12 +797,30 @@ function NewApplicationCard({
 }
 
 /** One result per service: a problem in one never hides or stops the other. */
-function ResultCard({ result }: { result: Outcome }) {
+function ResultCard({
+  result,
+  clientId,
+  graphBefore,
+  onStage,
+}: {
+  result: Outcome;
+  clientId: string;
+  /** Azure was added to an application that already served Microsoft Graph. */
+  graphBefore: boolean;
+  onStage: (stage: ChoiceStage | null) => void;
+}) {
   const { azure, graph } = result;
+  const clients = useClientMap();
+  const [saved, setSaved] = useState<SavedChoice | null>(null);
+  const graphText = graphBefore
+    ? "Connected before, with the same App Registration"
+    : graph?.connected
+      ? "Connected, with the same App Registration"
+      : "Not connected. The answer is below";
   const sides = [azure, graph].filter((s) => !!s);
   const missing = sides.some((s) => !s.connected);
   return (
-    <Card className="max-w-2xl">
+    <Card className="max-w-3xl">
       <CardHeader>
         <div>
           <CardTitle>{missing ? "One of two connected" : "Connected"}</CardTitle>
@@ -777,14 +836,37 @@ function ResultCard({ result }: { result: Outcome }) {
           <SideSection title="Azure" side={azure}>
             {azure.connected && (
               <>
-                <p className="text-muted-foreground">
-                  {azure.subscriptions}{" "}
-                  {azure.subscriptions === 1 ? "subscription is" : "subscriptions are"} visible.{" "}
-                  {azure.syncQueued
-                    ? "The first synchronization is queued."
-                    : "Select Sync now on the connections page to start."}
-                </p>
-                {azure.capabilities && <CapabilityCheckList capabilities={azure.capabilities} />}
+                {azure.next === "sync" ? (
+                  <p className="text-muted-foreground">
+                    {azure.syncQueued
+                      ? "A synchronization is queued for the subscriptions monitored before."
+                      : "Select Sync now on the connections page to continue."}
+                  </p>
+                ) : saved ? (
+                  <p role="status">{savedText(saved)}</p>
+                ) : (
+                  <SubscriptionChoiceStep
+                    connectionId={azure.connectionId}
+                    clientId={clientId}
+                    review={{
+                      client: clients.get(clientId)?.name ?? "Client",
+                      graph: graphText,
+                    }}
+                    onStage={onStage}
+                    onSaved={(s) => {
+                      setSaved(s);
+                      onStage(null);
+                    }}
+                  />
+                )}
+                {azure.capabilities && (
+                  <details>
+                    <summary className="cursor-pointer font-medium">Access per source</summary>
+                    <div className="mt-2">
+                      <CapabilityCheckList capabilities={azure.capabilities} />
+                    </div>
+                  </details>
+                )}
               </>
             )}
           </SideSection>

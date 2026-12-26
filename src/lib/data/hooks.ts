@@ -132,6 +132,20 @@ export function useRefreshOnSyncFinished(states: SyncStateOverview | undefined) 
   }, [states, qc, ns]);
 }
 
+/**
+ * Exact per-connection state from the database, polled fast while a job is queued or running and
+ * otherwise once a minute, so a scheduled or automatic job that starts and finishes between two
+ * looks is noticed (CX-C1-R-04, CX-C1-R2-03). What a finished job wrote is then read again.
+ */
+export function useSyncStates(clientId: string | null) {
+  const states = useRepoQuery(["sync-states", clientId], (r) => r.getSyncStates(clientId), {
+    refetchInterval: (q) =>
+      q.state.data?.connections.some((c) => c.active.length > 0) ? 5_000 : 60_000,
+  });
+  useRefreshOnSyncFinished(states.data);
+  return states;
+}
+
 export function useConnections(clientId?: string | null) {
   return useRepoQuery(["connections", clientId ?? null], (r) => r.listConnections(clientId));
 }

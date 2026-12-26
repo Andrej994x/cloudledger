@@ -7,8 +7,8 @@ import { createClient, getAuthenticatedUser } from "@/lib/supabase/server";
 import { getLiveSession } from "@/server/live-session";
 import { mfaPath } from "@/server/mfa";
 import { checkAzureAccess } from "@/server/azure-access";
-import { recordConnectionCheck } from "@/server/connection-check";
-import { CONSENT_COOKIE, parseConsentCookie, sameState } from "@/server/azure-consent";
+import { afterAzureCheck, recordConnectionCheck } from "@/server/connection-check";
+import { CONSENT_COOKIE, parseConsentCookie, sameState, thenSuffix } from "@/server/azure-consent";
 import { sha256Hex } from "@/server/azure-identity";
 
 /**
@@ -25,10 +25,11 @@ export async function GET(request: NextRequest) {
   const jar = await cookies();
   const saved = parseConsentCookie(jar.get(CONSENT_COOKIE)?.value);
   jar.delete({ name: CONSENT_COOKIE, path: "/api/azure/consent" });
+  const then = thenSuffix(saved);
   const to = (path: string) => NextResponse.redirect(new URL(path, appUrl()));
 
   if (!saved || saved.verifier || !sameState(saved.state, params.get("state")))
-    return to("/app/connections/new?consent=invalid");
+    return to(`/app/connections/new?consent=invalid${then}`);
 
   const supabase = await createClient();
   const user = await getAuthenticatedUser(supabase);
@@ -51,7 +52,7 @@ export async function GET(request: NextRequest) {
     })
     .maybeSingle();
   if (!tx || tx.phase !== "consent" || !tx.tenant_id)
-    return to("/app/connections/new?consent=invalid");
+    return to(`/app/connections/new?consent=invalid${then}`);
   const tenant = tx.tenant_id;
   const discard = () => supabase.from("cloud_connections").delete().eq("id", tx.connection_id);
 
@@ -59,17 +60,17 @@ export async function GET(request: NextRequest) {
   if (returned && returned.toLowerCase() !== tenant) {
     // A substituted tenant: never bound, nothing is checked or synchronized.
     await discard();
-    return to("/app/connections/new?consent=invalid");
+    return to(`/app/connections/new?consent=invalid${then}`);
   }
   if (params.get("error") || params.get("admin_consent") !== "True") {
     await discard();
-    return to("/app/connections/new?consent=denied");
+    return to(`/app/connections/new?consent=denied${then}`);
   }
 
   const env = serverEnv();
   if (!env.AZURE_MULTITENANT_CLIENT_ID || !env.AZURE_MULTITENANT_CLIENT_SECRET) {
     await discard();
-    return to("/app/connections/new?consent=unconfigured");
+    return to(`/app/connections/new?consent=unconfigured${then}`);
   }
 
   const access = await checkAzureAccess(
@@ -92,7 +93,7 @@ export async function GET(request: NextRequest) {
       p_status_message: (ready
         ? null
         : access.ok
-          ? "Consent granted. Assign the CloudLedger application the Reader role on the subscriptions to monitor, then select Sync now."
+          ? "Consent granted. Assign the CloudLedger application the Reader role on the subscriptions to monitor, then select Look for subscriptions."
           : access.message) as string,
       p_session_id: live.sessionId,
     })
@@ -102,11 +103,15 @@ export async function GET(request: NextRequest) {
     if (error?.code !== "22023") await discard();
     const reason =
       error?.code === "23505" ? "duplicate" : error?.code === "CL001" ? "scope" : "invalid";
-    return to(`/app/connections/new?consent=${reason}`);
+    return to(`/app/connections/new?consent=${reason}${then}`);
   }
   // Connect-time capability check (G-02), shown on the connection until the first sync.
-  if (access.ok) await recordConnectionCheck(bound.connection_id, user.id, access.capabilities);
-  if (ready)
-    await supabase.rpc("request_sync", { p_connection_id: bound.connection_id, p_kind: "full" });
-  return to(`/app/connections?connection=${bound.connection_id}${ready ? "&connected=1" : ""}`);
+  // The subscriptions wait for a choice on the connection; no data is collected before it.
+  if (access.ok) {
+    await recordConnectionCheck(bound.connection_id, user.id, access.capabilities);
+    await afterAzureCheck(supabase, bound.connection_id, user.id, access.subscriptions);
+  }
+  return to(
+    `/app/connections?connection=${bound.connection_id}${ready ? "&connected=1" : ""}${then && `&then=${bound.connection_id}`}`,
+  );
 }

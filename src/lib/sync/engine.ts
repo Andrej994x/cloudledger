@@ -505,6 +505,10 @@ class SyncRun {
   private notReturned: Resource[] = [];
   private relationships: Relationship[] = [];
   private inventoryComplete = false;
+  /** Subscriptions Azure returned in this run. */
+  private listed = 0;
+  /** Subscriptions that wait for a choice while none is chosen; then only the list is read. */
+  private awaitingChoice = 0;
   /** Why the run did not read every selected subscription (C1-14); null when it did. */
   private scopeNote: string | null = null;
   private healthByResource = new Map<string, HealthSignal>();
@@ -588,7 +592,8 @@ class SyncRun {
       // transient sign-in failure (unreachable, unclassified) still is.
       return this.fail(message, { permanent: isRejectedCredential(e) });
     }
-    if (this.job.kind === "validate") return this.complete();
+    // Only the list was asked for, or nobody has chosen a subscription yet: nothing else is read.
+    if (this.job.kind === "validate" || this.awaitingChoice > 0) return this.completeListOnly();
 
     const caps = KIND_CAPABILITIES[this.job.kind] ?? [];
     const stages: [Capability, number, () => Promise<number | void | StageResult>][] = [
@@ -861,6 +866,52 @@ class SyncRun {
     }
   }
 
+  /**
+   * The end of a run that read only the list of subscriptions. Nothing is known about any source
+   * from it, so no capability, "last successful synchronization" or data time changes.
+   */
+  private async completeListOnly(): Promise<SyncOutcome> {
+    this.assertLease();
+    this.stats.api_requests = this.provider.requestCount;
+    const waits = this.awaitingChoice;
+    const c = this.connection;
+    // The sign-in and the list worked, which ends an earlier error of either.
+    const recovered = c.status === "error" || c.status === "pending";
+    const update: TablesUpdate<"cloud_connections"> = {
+      ...(recovered && this.listed > 0 ? { status_message: null } : {}),
+      ...(c.status === "error"
+        ? {
+            status: c.last_successful_sync_at
+              ? capabilitySummary(
+                  (c.capabilities ?? {}) as Partial<Record<Capability, CapabilityStatus>>,
+                ).status
+              : "pending",
+          }
+        : {}),
+      // Keeps the schedule: a check of the list does not replace a synchronization.
+      ...(this.job.kind === "validate" ? {} : { last_sync_at: this.now.toISOString() }),
+    };
+    if (Object.keys(update).length > 0)
+      await this.db
+        .from("cloud_connections")
+        .update(update)
+        .eq("id", c.id)
+        .eq("organization_id", this.job.organization_id);
+    const note =
+      waits > 0
+        ? `Only the list of subscriptions was read. ${waits} ${waits === 1 ? "waits" : "wait"} until somebody chooses what to monitor`
+        : null;
+    await this.log("info", note ?? "The list of subscriptions was read", {
+      console: "finished: list of subscriptions only",
+    });
+    return {
+      status: this.job.kind === "validate" ? "succeeded" : "partial",
+      capabilityResults: {},
+      stats: this.stats,
+      errorSummary: note,
+    };
+  }
+
   private async complete(): Promise<SyncOutcome> {
     this.assertLease();
     const failed = Object.values(this.results).filter((r) => r.status === "failed");
@@ -993,6 +1044,8 @@ class SyncRun {
     const visible = discovered.filter(
       (s) => !tenant || !s.tenantId || s.tenantId.toLowerCase() === tenant,
     );
+    this.listed = visible.length;
+    const known = new Set((await this.storedSubscriptions()).map((s) => s.external_id));
     if (visible.length > 0) {
       const rows: TablesInsert<"cloud_subscriptions">[] = visible.map((s) => ({
         ...this.scope,
@@ -1002,8 +1055,10 @@ class SyncRun {
         display_name: s.displayName.slice(0, 200),
         state: s.state,
         offer_type: s.offerType,
+        tenant_id: s.tenantId?.toLowerCase() ?? null,
       }));
-      // is_selected is not sent, so user choices survive re-discovery.
+      // is_selected and choice are not sent: a member's choice survives, and the database decides
+      // for a new subscription (20261226000100): it waits, or the connection includes new ones.
       must(
         await this.db
           .from("cloud_subscriptions")
@@ -1011,14 +1066,20 @@ class SyncRun {
         "Saving subscriptions failed",
       );
     }
-    const all = must(
-      await this.db
-        .from("cloud_subscriptions")
-        .select("*")
-        .eq("organization_id", this.job.organization_id)
-        .eq("connection_id", this.connection.id),
-      "Loading subscriptions failed",
-    );
+    // A stored subscription that Azure now returns with another tenant is not read (as before), and
+    // is no longer shown as part of this one.
+    for (const s of discovered)
+      if (!visible.includes(s) && known.has(s.externalId))
+        must(
+          await this.db
+            .from("cloud_subscriptions")
+            .update({ tenant_id: s.tenantId!.toLowerCase() })
+            .eq("organization_id", this.job.organization_id)
+            .eq("connection_id", this.connection.id)
+            .eq("external_id", s.externalId),
+          "Saving the tenant of a subscription failed",
+        );
+    const all = await this.storedSubscriptions();
     const seen = new Set(visible.map((s) => s.externalId));
     this.subscriptions = all.filter(
       (s) =>
@@ -1032,6 +1093,13 @@ class SyncRun {
     // the run partial. Nothing of it is requested, deleted, resolved or retired.
     const selected = all.filter((s) => s.is_selected);
     const excluded = selected.filter((s) => !this.subscriptions.includes(s));
+    const waiting = all.filter((s) => s.choice === "waiting");
+    if (selected.length === 0) this.awaitingChoice = waiting.length;
+    await this.announceSubscriptions(
+      waiting,
+      all.filter((s) => s.choice === "automatic" && !known.has(s.external_id)),
+      known.size > 0,
+    );
     this.stats.subscriptions_not_read = excluded.length;
     if (selected.length === 0)
       this.scopeNote = "No subscription is selected for this connection, so nothing was read";
@@ -1064,6 +1132,58 @@ class SyncRun {
         "warn",
         "The service principal can sign in but has no access to any subscription. Assign the Reader role.",
         { console: "subscriptions: none visible to the service principal" },
+      );
+  }
+
+  private storedSubscriptions(): Promise<Tables<"cloud_subscriptions">[]> {
+    return this.selectAll<Tables<"cloud_subscriptions">>(
+      (from, to) =>
+        this.db
+          .from("cloud_subscriptions")
+          .select("*")
+          .eq("organization_id", this.job.organization_id)
+          .eq("connection_id", this.connection.id)
+          .order("id")
+          .range(from, to),
+      "Loading subscriptions failed",
+    );
+  }
+
+  /**
+   * Tells those who manage the connection about subscriptions that wait for a choice, and about
+   * new ones it monitors without asking. The first is keyed by what waits, so it is said once and
+   * again only when that changes.
+   */
+  private async announceSubscriptions(
+    waiting: readonly Tables<"cloud_subscriptions">[],
+    included: readonly Tables<"cloud_subscriptions">[],
+    chosenBefore: boolean,
+  ) {
+    const say = (list: typeof waiting, title: string, body: string, key: string) =>
+      this.notify(
+        "infrastructure_change",
+        "medium",
+        title,
+        `${this.connection.display_name}: ${nameList(list.map((s) => s.display_name))}. ${body}`,
+        `${key}:${this.connection.id}:${sha(list.map((s) => s.id).join())}`,
+        "connections.manage",
+        `/connections?connection=${this.connection.id}`,
+      );
+    const n = (list: typeof waiting) =>
+      `${list.length} Azure subscription${list.length === 1 ? "" : "s"}`;
+    if (waiting.length > 0)
+      await say(
+        waiting,
+        `${n(waiting)} found and not monitored`,
+        "Nothing is read from them until somebody chooses them under Subscriptions of the connection.",
+        "subscriptions-waiting",
+      );
+    if (included.length > 0 && chosenBefore)
+      await say(
+        included,
+        `${n(included)} added to monitoring`,
+        "This connection monitors new subscriptions automatically. They can be excluded under its Subscriptions.",
+        "subscriptions-included",
       );
   }
 

@@ -6,6 +6,7 @@ import { useMemo } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useConnections, useGraphConnections, useRepoQuery } from "@/lib/data/hooks";
+import { connectDirectoryPath, connectPath } from "@/features/connections/connect-path";
 import { readLinkedDirectories } from "@/lib/data/linked-directories";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import {
@@ -34,31 +35,29 @@ export function useAzureDirectories(clientId: string | null) {
     (r) => readLinkedDirectories(r, clientId),
     { enabled: allowed },
   );
-  return useMemo(
-    () => ({
+  return useMemo(() => {
+    // `allowed` again: data loaded before a role was changed is not shown after it.
+    const unconnected = (first: boolean) =>
+      allowed && linked.data && azure.data && graph.data
+        ? unconnectedDirectories(linked.data, azure.data, graph.data, first)
+        : [];
+    return {
       /** Empty while something is not known; `failed` says when it could not be found out. */
-      found:
-        // `allowed` again: data loaded before a role was changed is not shown after it.
-        allowed && linked.data && azure.data && graph.data
-          ? unconnectedDirectories(linked.data, azure.data, graph.data)
-          : [],
+      found: unconnected(false),
+      /** The same, with the tenant of Azure also when the client has no directory yet. */
+      nameable: unconnected(true),
       failed: allowed && (linked.isError || azure.isError),
       /** Azure was looked at; only then "none found" may be said. */
       checked: allowed && !!linked.data && !!azure.data && !!graph.data,
       kindOf: (c: GraphConnection): DirectoryKind | null =>
         directoryKind(c, azure.data ?? [], linked.data ?? []),
-    }),
-    [allowed, linked.data, linked.isError, azure.data, azure.isError, graph.data],
-  );
+      /** What Azure's inventory names for a tenant of a client, connected or not. */
+      linkOf: (client: string, tenantId: string): FoundDirectory | null =>
+        (allowed && linked.data?.find((d) => d.clientId === client && d.tenantId === tenantId)) ||
+        null,
+    };
+  }, [allowed, linked.data, linked.isError, azure.data, azure.isError, graph.data]);
 }
-
-/** The form for one more directory, with what is already known about it. */
-export const connectDirectoryPath = (clientId?: string | null, tenantId?: string) =>
-  `/connections/new?${new URLSearchParams({
-    type: "graph",
-    ...(clientId ? { client: clientId } : {}),
-    ...(tenantId ? { tenant: tenantId } : {}),
-  })}`;
 
 /** Only for those who may connect, and never in a demo, which has no real connections. */
 export function useCanConnect(): boolean {
@@ -72,7 +71,7 @@ export function AddDirectoryButton({ clientId }: { clientId: string | null }) {
   if (!useCanConnect()) return null;
   return (
     <Button size="sm" variant="outline" asChild>
-      <Link href={href(connectDirectoryPath(clientId))}>
+      <Link href={href(connectPath({ client: clientId, see: "directory" }))}>
         <Plus aria-hidden /> Add another directory
       </Link>
     </Button>

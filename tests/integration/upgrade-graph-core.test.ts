@@ -174,7 +174,7 @@ describe.runIf(PHASE === "verify")("Graph Core upgrade: verify after the migrati
     const older = await db.rpc("claim_sync_job", { p_worker: "old", p_contract: 3 });
     expect(older.error?.code).toBe("22023");
     expect(JSON.parse(JSON.stringify(await jobRows(s.jobs)))).toEqual(s.jobRows);
-    const claimed = await db.rpc("claim_sync_job", { p_worker: "new", p_contract: 4 });
+    const claimed = await db.rpc("claim_sync_job", { p_worker: "new", p_contract: 5 });
     expect(claimed.error).toBeNull();
     expect(s.jobs).toContain((claimed.data as { id: string }[])[0]!.id);
   });

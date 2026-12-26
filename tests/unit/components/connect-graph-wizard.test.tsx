@@ -100,6 +100,11 @@ const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("butto
 /** The button shows "Checking access…" until the previous answer is processed. */
 const confirm = async () =>
   fireEvent.click(await screen.findByRole("button", { name: "Confirm and connect" }));
+/** From the form to the review, and from there to Microsoft. */
+const send = async () => {
+  click(/^Continue to review/);
+  fireEvent.click(await screen.findByRole("button", { name: "Connect and start the first read" }));
+};
 const secretField = () => screen.getByLabelText("Client secret value") as HTMLInputElement;
 async function fill({ whole = true } = {}) {
   click(/^Continue/);
@@ -175,7 +180,7 @@ describe("Connect Microsoft Graph", () => {
   it("does not submit without the confirmation for the whole tenant", async () => {
     show();
     await fill({ whole: false });
-    click("Check and connect");
+    click(/^Continue to review/);
     expect(
       await screen.findByText(
         "Confirm that the whole tenant may be read and shown for this client",
@@ -184,10 +189,27 @@ describe("Connect Microsoft Graph", () => {
     expect(connect).not.toHaveBeenCalled();
   });
 
+  it("shows everything once more before anything is sent, without the secret", async () => {
+    show();
+    await fill();
+    click(/^Continue to review/);
+    const title = await screen.findByRole("heading", { name: "Review" });
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(document.body).toHaveTextContent(/Nothing was sent to Microsoft or saved yet/);
+    expect(screen.getByText(TENANT)).toBeVisible();
+    expect(screen.getByText(/Entered, not shown/)).toBeVisible();
+    expect(document.body.innerHTML).not.toContain("TEST_ONLY_secret");
+    expect(connect).not.toHaveBeenCalled();
+    // Back keeps what was entered, and still sends nothing.
+    click("Back");
+    expect(secretField().value).toBe("TEST_ONLY_secret");
+    expect(connect).not.toHaveBeenCalled();
+  });
+
   it("shows each list's result and does not keep the secret", async () => {
     show();
     await fill();
-    click("Check and connect");
+    await send();
     expect(await screen.findByText("Connected", { exact: true })).toBeInTheDocument();
     expect(connect).toHaveBeenCalledOnce();
     expect(connect.mock.calls[0]![0]).toMatchObject({ clientId: CLIENT, tenantId: TENANT });
@@ -207,7 +229,7 @@ describe("Connect Microsoft Graph", () => {
     });
     show();
     await fill();
-    click("Check and connect");
+    await send();
     expect(await screen.findByText("This tenant is already used by Two.")).toBeInTheDocument();
     expect(screen.getByText("You see only some clients.")).toBeInTheDocument();
     expect(screen.getByText(/Nothing was sent to Microsoft or saved yet/)).toBeInTheDocument();
@@ -227,7 +249,7 @@ describe("Connect Microsoft Graph", () => {
     });
     show();
     await fill();
-    click("Check and connect");
+    await send();
     await screen.findByText("Different tenant.");
     await confirm();
     await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
@@ -238,7 +260,7 @@ describe("Connect Microsoft Graph", () => {
     fireEvent.change(await screen.findByLabelText("Directory (tenant) ID"), {
       target: { value: "00000000-0000-4000-8000-0000000000d2" },
     });
-    click("Check and connect");
+    await send();
     await waitFor(() => expect(connect).toHaveBeenCalledTimes(3));
     expect(connect.mock.calls[2]![0]).toMatchObject({ confirmed: [] });
   });
@@ -251,7 +273,7 @@ describe("Connect Microsoft Graph", () => {
     });
     show();
     await fill();
-    click("Check and connect");
+    await send();
     // Announced above the form, and named at the field.
     expect((await screen.findAllByRole("alert")).map((a) => a.textContent)).toContain(
       "Microsoft rejected the client secret.",
@@ -305,7 +327,7 @@ describe("Connect Microsoft Graph", () => {
       type("Application (client) ID", APP);
       type("Client secret value", "TEST_ONLY_secret");
       fireEvent.click(screen.getByRole("checkbox", { name: /whole tenant may be read/ }));
-      click("Check and connect");
+      await send();
       await waitFor(() => expect(connect).toHaveBeenCalledOnce());
       expect(connect.mock.calls[0]![0]).toMatchObject({ clientId: CLIENT, tenantId: other });
     });
@@ -314,7 +336,7 @@ describe("Connect Microsoft Graph", () => {
       show({ repository: several });
       await screen.findByRole("heading", { name: "Add another directory" });
       await fill();
-      click("Check and connect");
+      click(/^Continue to review/);
       expect(
         (await screen.findAllByText(/already has a connection for this directory: Contoso staff/))
           .length,
@@ -336,6 +358,25 @@ describe("Connect Microsoft Graph", () => {
       ).toBe("false");
     });
 
+    it("the client chosen at the start is shown and changed only there", async () => {
+      show({ repository: several, initialClientId: CLIENT, initialTenantId: FOUND });
+      const chosen = await screen.findByTestId("chosen-client");
+      expect(chosen).toHaveTextContent("Client: Contoso");
+      expect(within(chosen).getByRole("link", { name: "Change" })).toHaveAttribute(
+        "href",
+        `/app/connections/new?client=${CLIENT}&see=directory`,
+      );
+      toForm();
+      expect(screen.queryByLabelText("Client", { exact: true })).toBeNull();
+    });
+
+    it("a client of the address that the reader does not see is not named and not chosen", async () => {
+      show({ repository: several, initialClientId: "00000000-0000-4000-8000-0000000000ff" });
+      expect(screen.queryByTestId("chosen-client")).toBeNull();
+      toForm();
+      expect(screen.getByLabelText("Client", { exact: true })).toHaveTextContent("Choose a client");
+    });
+
     it("a tenant ID suggested for one client is not carried to another; a typed one stays", async () => {
       // Missing in jsdom; the open list calls it.
       Element.prototype.scrollIntoView = vi.fn();
@@ -343,9 +384,13 @@ describe("Connect Microsoft Graph", () => {
         fireEvent.click(screen.getByLabelText("Client", { exact: true }));
         fireEvent.click(await screen.findByRole("option", { name }));
       };
-      show({ repository: several, initialClientId: CLIENT, initialTenantId: FOUND });
+      show({ repository: several });
       await screen.findByRole("heading", { name: "Add another directory" });
       toForm();
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Use this tenant ID: shoppers.example" }),
+      );
+      expect(tenant().value).toBe(FOUND);
       await pick("Fabrikam");
       expect(tenant().value).toBe("");
       const typed = "00000000-0000-4000-8000-0000000000d9";

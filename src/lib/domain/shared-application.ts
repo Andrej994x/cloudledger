@@ -55,3 +55,18 @@ export function sameTenant(a: AnyConnection, b: AnyConnection): boolean {
     a.externalTenantId.toLowerCase() === b.externalTenantId?.toLowerCase()
   );
 }
+
+/**
+ * Connections whose application and stored secret can serve the other Microsoft service too:
+ * their own application, in use, and that service is not connected for the client and tenant,
+ * neither through this application nor through another one.
+ */
+export function reusableApplications<T extends AnyConnection>(all: readonly T[]): T[] {
+  return all.filter(
+    (c) =>
+      c.authMethod === "service_principal" &&
+      !c.isSynthetic &&
+      c.status !== "disabled" &&
+      !all.some((o) => o.status !== "disabled" && (sameTenant(c, o) || applicationPartner(c, [o]))),
+  );
+}

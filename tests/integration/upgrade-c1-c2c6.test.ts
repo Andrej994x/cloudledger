@@ -130,6 +130,18 @@ describe.runIf(PHASE === "seed")("upgrade: seed at the last C1 migration", () =>
       .select("id")
       .single();
     expect(connection.error).toBeNull();
+    // Stored and monitored by C1. One that is found only after the upgrade waits for a choice
+    // (upgrade-subscription-choice).
+    const monitored = await db.from("cloud_subscriptions").insert({
+      organization_id: org,
+      client_id: client.data!.id,
+      connection_id: connection.data!.id,
+      provider: "azure",
+      external_id: subscription,
+      display_name: "Upgrade subscription",
+      is_selected: true,
+    });
+    expect(monitored.error).toBeNull();
     const job = await db
       .from("sync_jobs")
       .insert({

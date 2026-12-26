@@ -419,6 +419,10 @@ function argValue(name: string, e: Entities): unknown {
     p_other_ciphertext: "TEST_ONLY_x",
     p_expires_at: null,
     p_subscription_count: 0,
+    p_seen: { [e.subscription]: "monitored" },
+    p_seen_new_subscriptions: "include",
+    p_monitored: [],
+    p_new_subscriptions: "include",
   };
   if (!(name in values)) throw new Error(`no matrix value for argument ${name}`);
   return values[name];

@@ -57,6 +57,7 @@ import {
 } from "@/features/shared/cost-read";
 import { addDays, todayISO } from "@/lib/domain/dates";
 import { formatCurrency, formatDate, relativeTime } from "@/lib/domain/format";
+import { monitoredText } from "@/lib/domain/subscription-choice";
 import type { Client, Project, Subscription } from "@/lib/domain/types";
 import type { Permission } from "@/lib/permissions";
 import { ClientIdentityCard } from "@/features/identity/client-identity-card";
@@ -510,7 +511,7 @@ function CloudCard({ clientId }: { clientId: string }) {
               {
                 accessorKey: "isSelected",
                 header: "Synced",
-                cell: ({ getValue }) => (getValue() ? "Yes" : "Excluded"),
+                cell: ({ row }) => monitoredText(row.original),
               },
               {
                 accessorKey: "lastSyncAt",

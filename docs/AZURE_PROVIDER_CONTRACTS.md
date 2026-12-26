@@ -197,6 +197,14 @@ customer has? No request was sent. Only the first row is used; it needs no new p
 | [Associated billing tenants](https://learn.microsoft.com/azure/cost-management-billing/manage/manage-billing-across-tenants)                                                                                                                                                                                                                                                                | Tenants that may use a billing account                         | No      | Needs access to the billing account                                                                                                                                                                                                                                                                                                                                                                |
 | [Tenant information by ID](https://learn.microsoft.com/graph/api/tenantrelationship-findtenantinformationbytenantid?view=graph-rest-1.0) (Microsoft Graph)                                                                                                                                                                                                                                  | Name and default domain of a tenant ID that is already known   | No      | Finds nothing new, and needs a further permission                                                                                                                                                                                                                                                                                                                                                  |
 
+**The tenant ID of a customer directory is stated by Microsoft.** The type the Azure portal calls "External Configuration Tenant" is
+`Microsoft.AzureActiveDirectory/ciamDirectories`; its `properties.tenantId` is documented as the identifier of that tenant. It identifies the
+directory and nothing more: it does not show who owns it, and gives no Microsoft Graph access. The resource lies in the subscription that
+pays for the directory; the subscription itself trusts exactly one directory, its own.
+
+**The tenant of a subscription.** `tenantId` in the answer of P-02 is stored with each subscription (`cloud_subscriptions.tenant_id`). Without it the
+subscription is shown as not confirmed; it is never filled in from the connection.
+
 **Result:** the list of directories that are not connected can be incomplete, and every screen that shows it says so. A tenant ID can always
 be entered by hand.
 

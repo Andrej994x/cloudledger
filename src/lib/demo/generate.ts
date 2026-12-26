@@ -306,6 +306,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
           ? "Last synchronization completed with warnings (security data unavailable)."
           : null,
       capabilities: caps,
+      newSubscriptions: "ask",
       isSynthetic: true,
       credentialExpiresAt: c.key === "horizon" ? ago(-12) : null,
       lastValidatedAt: ago(2),
@@ -322,7 +323,9 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
         externalId: s.externalId,
         displayName: s.name,
         state: "Enabled",
+        tenantId: c.tenantId,
         isSelected: true,
+        choice: "person",
         lastSyncAt: lastSync(c.key),
         // The synthetic cost history covers HISTORY_DAYS up to the last sync.
         costHistoryFrom: dateAgo(HISTORY_DAYS),

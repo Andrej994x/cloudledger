@@ -44,6 +44,7 @@ import {
   type MetricQuery,
   type OrganizationPatch,
   type PolicyInput,
+  type SubscriptionChoiceInput,
   type ProjectInput,
   type RecommendationQuery,
   type RecommendationUpdate,
@@ -1022,21 +1023,21 @@ export class LiveRepository implements EstateRepository {
     );
   }
 
-  async requestSync(connectionId: string) {
+  async requestSync(connectionId: string, kind: "full" | "validate" = "full") {
     return check(
-      await this.db.rpc("request_sync", { p_connection_id: connectionId, p_kind: "full" }),
+      await this.db.rpc("request_sync", { p_connection_id: connectionId, p_kind: kind }),
     );
   }
 
-  async setSubscriptionSelected(subscriptionId: string, selected: boolean) {
-    checkAffected(
-      await this.db
-        .from("cloud_subscriptions")
-        .update({ is_selected: selected })
-        .eq("id", subscriptionId)
-        .eq("organization_id", this.orgId)
-        .select("id"),
-      "The subscription",
+  async chooseSubscriptions(input: SubscriptionChoiceInput) {
+    check(
+      await this.db.rpc("choose_subscriptions", {
+        p_connection_id: input.connectionId,
+        p_seen: input.seen,
+        p_seen_new_subscriptions: input.seenNewSubscriptions,
+        p_monitored: [...input.monitored],
+        p_new_subscriptions: input.newSubscriptions,
+      }),
     );
   }
 

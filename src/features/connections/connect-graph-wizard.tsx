@@ -5,7 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, Building2, CheckCircle2, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import type { z } from "zod";
@@ -20,7 +20,7 @@ import { DirectoryIdentity, useAzureDirectories } from "@/features/identity/dire
 import { useClients, useGraphConnections, useWorkspaceKey } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
-import { graphSourcesHealth, type AccessHealth } from "@/lib/domain/access-health";
+import { graphHealth, graphSourcesHealth, type AccessHealth } from "@/lib/domain/access-health";
 import {
   CUSTOMER_EMAIL_NOTE,
   DIRECTORY_KIND_LABEL,
@@ -38,14 +38,19 @@ import { withStepUp } from "@/lib/mfa/step-up";
 import { graphConnectionSchema, type GraphConnectionInput } from "@/lib/validation/connections";
 import { connectMicrosoftGraph, type GraphConnectResult } from "@/server/graph-connection-actions";
 import type { GraphWarning } from "@/server/graph-warnings";
-import { AccessHealthView } from "./access-health";
+import { AccessHealthLine, AccessHealthView } from "./access-health";
 import { GraphCheckList, PermissionCheckView } from "./graph-status";
 import { ConnectionBasics, SetupGuide } from "./setup-guide";
 import {
+  ChosenClient,
   ClientField,
   ConfirmCheckbox,
   GraphPermissionNames,
+  Mono,
   PermissionTable,
+  ReviewRows,
+  START_STEP,
+  useChosenClient,
   WarningList,
   WholeTenantNote,
   WizardError,
@@ -57,10 +62,10 @@ type FormValues = z.output<typeof graphConnectionSchema>;
 
 const STEPS: { id: Step; label: string }[] = [
   { id: "scope", label: "What is read" },
-  { id: "prepare", label: "Prepare Microsoft Entra" },
-  { id: "credentials", label: "Connect" },
-  { id: "confirm", label: "Confirm" },
-  { id: "done", label: "Result" },
+  { id: "prepare", label: "Permissions" },
+  { id: "credentials", label: "Credentials" },
+  { id: "confirm", label: "Review" },
+  { id: "done", label: "Check and first read" },
 ];
 
 /**
@@ -79,6 +84,7 @@ export function ConnectGraphWizard({
   const can = useCan();
   const { clientId: scopedClient } = useScope();
   const clients = useClients();
+  const chosen = useChosenClient(initialClientId);
   const router = useRouter();
   const qc = useQueryClient();
   const ns = useWorkspaceKey();
@@ -115,7 +121,13 @@ export function ConnectGraphWizard({
   const same = tenantIdOf(tenantId);
   const fromSuggestion =
     !!same && (same === tenantIdOf(initialTenantId) || suggested.some((d) => d.tenantId === same));
-  const customer = isCustomerDirectory(suggested.find((d) => d.tenantId === same)?.kind);
+  const known = suggested.find((d) => d.tenantId === same) ?? null;
+  const customer = isCustomerDirectory(known?.kind);
+  const reviewTitle = useRef<HTMLHeadingElement>(null);
+  // The form that held the focus is gone; the reader continues at the review.
+  useEffect(() => {
+    if (step === "confirm") reviewTitle.current?.focus();
+  }, [step]);
 
   if (organization.isDemo)
     return (
@@ -140,8 +152,10 @@ export function ConnectGraphWizard({
       </>
     );
 
-  const submit = form.handleSubmit((values) => {
+  /** Everything is shown once more before anything is sent to Microsoft or saved. */
+  const review = form.handleSubmit((values) => {
     setServerError(null);
+    setHealth(null);
     const twice = connected.find(
       (c) => c.externalTenantId?.toLowerCase() === values.tenantId.toLowerCase(),
     );
@@ -151,12 +165,18 @@ export function ConnectGraphWizard({
       });
       return;
     }
+    // A confirmation belongs to the tenant and client it was given for.
+    form.setValue("confirmed", []);
+    setWarnings([]);
+    setStep("confirm");
+  });
+  const submit = form.handleSubmit((values) => {
+    setServerError(null);
     startTransition(async () => {
       const res = await withStepUp(() => connectMicrosoftGraph(values));
       if (!res.ok) {
         if (res.confirm) {
           setWarnings(res.confirm);
-          setStep("confirm");
           return;
         }
         setStep("credentials");
@@ -195,7 +215,8 @@ export function ConnectGraphWizard({
           </Button>
         }
       />
-      <WizardSteps steps={STEPS} current={step} />
+      {chosen && <ChosenClient client={chosen} see="directory" />}
+      <WizardSteps steps={chosen ? [START_STEP, ...STEPS] : STEPS} current={step} />
       <WizardError health={health && { graph: health }}>{serverError}</WizardError>
 
       {step === "scope" && (
@@ -320,31 +341,26 @@ export function ConnectGraphWizard({
             </div>
           </CardHeader>
           <CardContent>
-            <CredentialForm
-              className="grid gap-4"
-              onSubmit={(e) => {
-                // A confirmation belongs to the tenant and client it was given for.
-                form.setValue("confirmed", []);
-                return submit(e);
-              }}
-            >
+            <CredentialForm className="grid gap-4" onSubmit={review}>
               <fieldset disabled={pending} className="grid gap-4">
-                <Controller
-                  control={form.control}
-                  name="clientId"
-                  render={({ field }) => (
-                    <ClientField
-                      id="g-client"
-                      value={field.value}
-                      onChange={(id) => {
-                        // A tenant ID suggested for one client is not carried to another one.
-                        if (id !== field.value && fromSuggestion) form.setValue("tenantId", "");
-                        field.onChange(id);
-                      }}
-                      error={err.clientId?.message}
-                    />
-                  )}
-                />
+                {!chosen && (
+                  <Controller
+                    control={form.control}
+                    name="clientId"
+                    render={({ field }) => (
+                      <ClientField
+                        id="g-client"
+                        value={field.value}
+                        onChange={(id) => {
+                          // A tenant ID suggested for one client is not carried to another one.
+                          if (id !== field.value && fromSuggestion) form.setValue("tenantId", "");
+                          field.onChange(id);
+                        }}
+                        error={err.clientId?.message}
+                      />
+                    )}
+                  />
+                )}
                 <KnownDirectories
                   connected={connected}
                   suggested={suggested}
@@ -442,7 +458,7 @@ export function ConnectGraphWizard({
                   <ArrowLeft aria-hidden /> Back
                 </Button>
                 <Button type="submit" disabled={pending || !clients.data?.length}>
-                  {pending ? "Checking access…" : "Check and connect"}
+                  Continue to review <ArrowRight aria-hidden />
                 </Button>
               </div>
             </CredentialForm>
@@ -454,15 +470,48 @@ export function ConnectGraphWizard({
         <Card className="max-w-2xl">
           <CardHeader>
             <div>
-              <CardTitle>Confirm this tenant</CardTitle>
+              <CardTitle ref={reviewTitle} tabIndex={-1} className="outline-none">
+                Review
+              </CardTitle>
               <CardDescription>
-                Nothing was sent to Microsoft or saved yet. Tenant{" "}
-                <span className="font-mono text-xs break-all">{form.getValues("tenantId")}</span>
+                Nothing was sent to Microsoft or saved yet. CloudLedger then signs in, checks the
+                permissions and each list with small requests, stores the encrypted secret and
+                queues the first read.
               </CardDescription>
             </div>
           </CardHeader>
           <CardContent className="grid gap-4 text-sm">
-            <WarningList warnings={warnings} />
+            <ReviewRows
+              rows={[
+                ["Client", clients.data?.find((c) => c.id === clientId)?.name ?? "Client"],
+                ["Connection name", form.getValues("displayName")],
+                ["Directory (tenant) ID", <Mono key="t">{form.getValues("tenantId")}</Mono>],
+                [
+                  "What Azure says about this directory",
+                  known
+                    ? `${known.kind === "azure" ? "Tenant of the Azure connection" : DIRECTORY_KIND_LABEL[known.kind]}: ${known.name}`
+                    : "Nothing. The check shows whether Microsoft knows this tenant ID.",
+                ],
+                ["Application (client) ID", <Mono key="a">{form.getValues("applicationId")}</Mono>],
+                [
+                  "Client secret",
+                  form.getValues("secretExpiresOn")
+                    ? `Entered, not shown. Expires on ${form.getValues("secretExpiresOn")}`
+                    : "Entered, not shown. No end date given",
+                ],
+                [
+                  "What is read",
+                  "Users, groups, app registrations and enterprise applications of the whole tenant",
+                ],
+                ["Azure", "Not affected. This connection gives no access to a subscription"],
+              ]}
+            />
+            {warnings.length > 0 && (
+              <div role="alert" className="grid gap-2">
+                <h3 className="font-medium">Confirm this tenant</h3>
+                <WarningList warnings={warnings} />
+              </div>
+            )}
             <div className="flex flex-wrap justify-between gap-2">
               <Button
                 type="button"
@@ -483,7 +532,11 @@ export function ConnectGraphWizard({
                   void submit();
                 }}
               >
-                {pending ? "Checking access…" : "Confirm and connect"}
+                {pending
+                  ? "Checking access…"
+                  : warnings.length > 0
+                    ? "Confirm and connect"
+                    : "Connect and start the first read"}
               </Button>
             </div>
           </CardContent>
@@ -565,6 +618,7 @@ function KnownDirectories({
               <li key={c.id}>
                 <span className="wrap-anywhere text-foreground">{c.displayName}</span> ·{" "}
                 <DirectoryIdentity connection={c} kind={kindOf(c)} />
+                <AccessHealthLine service="Microsoft Graph" health={graphHealth(c)} />
               </li>
             ))}
           </ul>

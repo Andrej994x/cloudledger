@@ -21,11 +21,15 @@ import {
   type StoredApplicationInput,
 } from "@/lib/validation/connections";
 import { checkAzureAccess, type AccessCheck } from "@/server/azure-access";
-import { recordConnectionCheck } from "@/server/connection-check";
+import {
+  afterAzureCheck,
+  recordConnectionCheck,
+  type AfterAzureCheck,
+} from "@/server/connection-check";
 import {
   authed,
   manageable,
-  queueInitialSync,
+  queueSync,
   RATE_LIMITED_RESULT,
   rateLimited,
   SAME_APPLICATION_CODE,
@@ -56,7 +60,11 @@ import { hasRecentMfa, isStepUpError, STEP_UP_RESULT } from "@/server/mfa";
 export type Side<T> =
   | ({ connected: true; connectionId: string; syncQueued: boolean } & T)
   | { connected: false; error: string; health?: AccessHealth };
-export type AzureSide = Side<{ subscriptions: number; capabilities?: ConnectionCheck }>;
+export type AzureSide = Side<{
+  subscriptions: number;
+  next: AfterAzureCheck["next"];
+  capabilities?: ConnectionCheck;
+}>;
 export type GraphSide = Side<{ sources: DirectoryCapabilities; permissions: PermissionCheck }>;
 
 type Failure = {
@@ -75,7 +83,7 @@ export type StoredApplicationResult = { ok: true; azure?: AzureSide; graph?: Gra
 export type SharedReplaceResult =
   | {
       ok: true;
-      azure: { problem: AccessHealth | null; syncQueued: boolean };
+      azure: { problem: AccessHealth | null; next?: AfterAzureCheck["next"]; syncQueued: boolean };
       graph: { problem: AccessHealth | null; syncQueued: boolean };
     }
   | Failure;
@@ -136,7 +144,7 @@ async function azureSide(
     connected: true,
     connectionId: id,
     subscriptions: access.subscriptions.length,
-    syncQueued: await queueInitialSync(supabase, id),
+    ...(await afterAzureCheck(supabase, id, userId, access.subscriptions)),
     ...(access.capabilities ? { capabilities: access.capabilities } : {}),
   };
 }
@@ -153,7 +161,7 @@ async function graphSide(
     connectionId: id,
     sources: access.sources,
     permissions: access.permissions,
-    syncQueued: await queueInitialSync(supabase, id),
+    syncQueued: await queueSync(supabase, id),
   };
 }
 
@@ -641,11 +649,13 @@ export async function replaceSharedSecret(input: ReplaceSecretInput): Promise<Sh
     ok: true,
     azure: {
       problem: azure.ok ? null : failedCheckHealth("azure", azure),
-      syncQueued: await queueInitialSync(supabase, azureId),
+      ...(azure.ok
+        ? await afterAzureCheck(supabase, azureId, user.id, azure.subscriptions)
+        : { syncQueued: await queueSync(supabase, azureId) }),
     },
     graph: {
       problem: graph.ok ? null : failedCheckHealth("graph", graph),
-      syncQueued: await queueInitialSync(supabase, graphId),
+      syncQueued: await queueSync(supabase, graphId),
     },
   };
 }

@@ -132,6 +132,23 @@ const PUBLIC: Screen[] = [
   }),
 ];
 
+/** Add connection: the client, what to see, how to sign in and what has to be approved. */
+const CONNECT_START: Screen[] = (["client", "azure", "directory", "both"] as const).map((step) => ({
+  id: `connect-start-${step}`,
+  route: "/app/connections/new",
+  access: "first-client",
+  path: "/app/connections/new",
+  prepare: async (page) => {
+    if (step === "client") return;
+    await page.getByRole("combobox", { name: "Client", exact: true }).click();
+    await page.getByRole("option").first().click();
+    const see = { azure: /^Azure resources/, directory: /^A Microsoft Entra/, both: /^Both/ };
+    await page.getByRole("radio", { name: see[step] }).check();
+    if (step === "both") await page.getByRole("radio", { name: /^Two App Registrations/ }).check();
+    await page.getByRole("link", { name: "Continue" }).waitFor();
+  },
+}));
+
 /** The steps of "Connect Azure" before CloudLedger would contact Azure. Nothing is submitted. */
 const CONNECT: Screen[] = (["details", "prepare", "credentials", "errors"] as const).map(
   (step, i) => ({
@@ -155,23 +172,35 @@ const CONNECT: Screen[] = (["details", "prepare", "credentials", "errors"] as co
 );
 
 /** The steps of "Connect Microsoft Graph" before Microsoft would be contacted. */
-const CONNECT_GRAPH: Screen[] = (["scope", "prepare", "credentials", "errors"] as const).map(
-  (step, i) => ({
-    id: `connect-graph-${step}`,
-    route: "/app/connections/new",
-    access: "first-client",
-    path: "/app/connections/new?type=graph",
-    prepare: async (page) => {
-      if (i >= 1) await page.getByRole("button", { name: /^Continue/ }).click();
-      if (i >= 2) await page.getByRole("button", { name: /^Enter credentials/ }).click();
-      if (i >= 3) {
-        await page.getByLabel("Directory (tenant) ID").fill("not-a-guid");
-        await page.getByRole("button", { name: "Check and connect" }).click();
-        await page.getByText("Enter a GUID").first().waitFor();
-      }
-    },
-  }),
-);
+const CONNECT_GRAPH: Screen[] = (
+  ["scope", "prepare", "credentials", "errors", "review"] as const
+).map((step, i) => ({
+  id: `connect-graph-${step}`,
+  route: "/app/connections/new",
+  access: "first-client",
+  path: "/app/connections/new?type=graph",
+  prepare: async (page) => {
+    if (i >= 1) await page.getByRole("button", { name: /^Continue/ }).click();
+    if (i >= 2) await page.getByRole("button", { name: /^Enter credentials/ }).click();
+    if (step === "errors") {
+      await page.getByLabel("Directory (tenant) ID").fill("not-a-guid");
+      await page.getByRole("button", { name: /^Continue to review/ }).click();
+      await page.getByText("Enter a GUID").first().waitFor();
+    }
+    if (step === "review") {
+      await page.getByRole("combobox", { name: "Client", exact: true }).click();
+      await page.getByRole("option").first().click();
+      const guid = "00000000-0000-4000-8000-0000000000e1";
+      await page.getByLabel("Connection name").fill("Contoso customers, Western Europe");
+      await page.getByLabel("Directory (tenant) ID").fill(guid);
+      await page.getByLabel("Application (client) ID").fill(guid);
+      await page.getByLabel("Client secret value").fill("E2E_ONLY_not_a_secret");
+      await page.getByRole("checkbox", { name: /whole tenant may be read/ }).check();
+      await page.getByRole("button", { name: /^Continue to review/ }).click();
+      await page.getByRole("heading", { name: "Review" }).waitFor();
+    }
+  },
+}));
 
 /** The steps of "One App Registration" with a new application, and its guide (GR-11). */
 const CONNECT_SHARED: Screen[] = (
@@ -318,6 +347,7 @@ function modules(access: "demo" | "dense" | "sparse" | "viewer"): Screen[] {
 
 export const SCREENS: Screen[] = [
   ...PUBLIC,
+  ...CONNECT_START,
   ...CONNECT,
   ...CONNECT_GRAPH,
   ...CONNECT_SHARED,

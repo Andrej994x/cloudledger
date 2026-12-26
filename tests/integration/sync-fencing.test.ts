@@ -108,6 +108,7 @@ describe("sync job fencing", () => {
         provider: "azure",
         display_name: `Fence ${randomUUID().slice(0, 6)}`,
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status: "active",

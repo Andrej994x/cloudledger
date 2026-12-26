@@ -74,6 +74,7 @@ describe("F-240: the worker script's own output carries no secret", () => {
         provider: "azure",
         display_name: `Script output ${randomUUID().slice(0, 6)}`,
         auth_method: "service_principal",
+        new_subscriptions: "include",
         is_synthetic: false,
         external_tenant_id: randomUUID(),
         application_id: randomUUID(),

@@ -13,7 +13,10 @@ export type SignIn = "accepted" | "rejected" | "unknown";
 export type AccessCheck =
   | {
       ok: true;
-      subscriptions: Pick<AzureSubscription, "subscriptionId" | "displayName" | "state">[];
+      subscriptions: Pick<
+        AzureSubscription,
+        "subscriptionId" | "displayName" | "state" | "tenantId"
+      >[];
       /** Per-capability read-only check, when requested (G-02). */
       capabilities?: ConnectionCheck;
     }
@@ -49,10 +52,11 @@ export async function checkAzureAccess(
       : undefined;
     return {
       ok: true,
-      subscriptions: inTenant.map(({ subscriptionId, displayName, state }) => ({
+      subscriptions: inTenant.map(({ subscriptionId, displayName, state, tenantId }) => ({
         subscriptionId,
         displayName,
         state,
+        tenantId,
       })),
       ...(capabilities ? { capabilities } : {}),
     };

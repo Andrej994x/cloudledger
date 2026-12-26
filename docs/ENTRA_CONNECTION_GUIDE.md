@@ -100,16 +100,17 @@ application only. Do not assign an Entra directory role to either.
 
 ## In CloudLedger
 
-**Connections → Add connection** offers two ways:
+**Connections → Add connection** asks in this order and shows only what applies:
 
-- **Two App Registrations: Connect Azure** or **Connect Microsoft Graph**, each with its own application, one
-  after the other in any order. This is also the way to connect only one of the services.
-- **One App Registration: Use one application.** Then choose between:
-  - **an application that is already connected**, for Azure or for Microsoft Graph. The stored secret is
-    used again; it is not shown and does not have to be entered. The existing connection, its data and its
-    jobs stay as they are;
-  - **a new application.** Enter the client, a name, both IDs, the secret value and, if you like, its expiry
-    date.
+1. **Client.** What is read is shown only to members with access to this client.
+2. **What do you want to see?** Azure resources, a Microsoft Entra directory, or both. If the client already has one
+   of them, only the other is added; existing connections, data and secrets stay as they are.
+3. **Which directory?** Only when Azure names directories of this client. Another tenant ID can always be entered.
+4. **How should CloudLedger sign in?** One App Registration (also the one of an existing connection of the same
+   tenant; its stored secret is used again, not shown and not entered) or two.
+5. **Permissions**, then **Credentials**. A new application needs both IDs, the secret value and, if you like, its
+   expiry date.
+6. **Review.** For a directory alone it shows everything once more before anything is sent to Microsoft.
 
 Then:
 
@@ -118,15 +119,37 @@ Then:
    you have access to some clients only, a note appears for **every** tenant: CloudLedger does not tell you
    whether a client you cannot see uses it. If the tenant may belong to more than one client, ask an owner
    or administrator who sees every client first.
-2. **Check and connect.** Before anything is stored, CloudLedger requests a token from exactly that tenant and
+2. **Connect.** Before anything is stored, CloudLedger requests a token from exactly that tenant and
    checks each service on its own. For Microsoft Graph it checks the application's own permissions and reads
    one entry of each list.
-3. A service that passes is connected and its first synchronization is queued. With one application, a service
-   that does not pass is not connected and its reason is shown; the other one is connected anyway. If neither
-   passes, nothing is stored.
+3. A service that passes is connected. The first read of a directory is queued at once. **Azure waits until you
+   choose its subscriptions** ([how](./AZURE_CONNECTION_GUIDE.md#choosing-monitored-subscriptions)). With one
+   application, a service that does not pass is not connected and its reason is shown; the other one is connected
+   anyway. If neither passes, nothing is stored.
 
 **Exception:** if the application of a shared setup is found to hold a permission that allows changes, nothing
 is stored for either service, because the same secret would be stored for Azure too.
+
+## Client, tenant, services
+
+The Connections page shows each client with its tenants (Microsoft Entra directories), and in each tenant **Azure
+infrastructure** and **Microsoft Graph** side by side.
+
+- **The tenant ID is the only key.** Two connections are in one tenant when both signed in to the same tenant ID. A
+  common name, domain or billing link does not put them together.
+- **Tenant not confirmed:** the connection holds a tenant ID that somebody entered, and no accepted sign-in is recorded.
+- **Detected, authorization required:** the Azure inventory names this directory, and nothing was read from it. It is
+  not connected by itself. It needs its own App Registration and admin consent **in that directory**. The Azure
+  subscription that pays for it stays in its own tenant and gives no access to it.
+- **Not configured** (nobody connected the service), **Unknown** (CloudLedger could not load the answer), **No
+  access** (Microsoft refused) and **Failed** are different states. A number is shown only for a list that was read completely.
+- The list of detected directories can be incomplete. Any tenant ID can be entered by hand.
+
+Each connection answers three questions separately: did Microsoft accept the **sign-in**, what do its **permissions**
+allow, and how did the **last synchronization** end. A problem of one service does not change the other one.
+
+A subscription, project or environment chosen at the top of the page narrows Azure data only. A directory belongs to a
+whole tenant, so its users, groups, applications and notices stay as they are.
 
 ## What the states mean
 

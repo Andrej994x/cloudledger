@@ -5,6 +5,10 @@ import { ErrorState } from "@/components/shared/states";
 import { TruncationNotice } from "./truncation-notice";
 import type { ScopeFilter } from "./scope-filter";
 
+/** Beside items of Microsoft Graph on a page with a refined scope. */
+export const WHOLE_TENANT_ITEMS =
+  "Items of Microsoft Entra directories stay: a directory belongs to a whole tenant, not to a subscription, project or environment.";
+
 /**
  * States what a subscription / project / environment scope leaves out of a page (G-01), and
  * that the page is incomplete when the scope's resources could not all be read.

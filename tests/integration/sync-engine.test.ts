@@ -245,6 +245,7 @@ describe("sync engine", () => {
         provider: "azure",
         display_name: "Sync test",
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: spec.tenantId,
         application_id: randomUUID(),
         status: "pending",

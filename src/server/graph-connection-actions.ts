@@ -18,7 +18,7 @@ import {
 import {
   authed,
   manageable,
-  queueInitialSync,
+  queueSync,
   RATE_LIMITED_RESULT,
   rateLimited,
   SAME_APPLICATION_CODE,
@@ -159,7 +159,7 @@ export async function connectMicrosoftGraph(
     connectionId,
     sources: access.sources,
     permissions: access.permissions,
-    syncQueued: await queueInitialSync(supabase, connectionId),
+    syncQueued: await queueSync(supabase, connectionId),
   };
 }
 
@@ -236,6 +236,6 @@ export async function replaceGraphSecret(input: ReplaceSecretInput): Promise<Gra
     connectionId: conn.id,
     sources: access.sources,
     permissions: access.permissions,
-    syncQueued: await queueInitialSync(supabase, conn.id),
+    syncQueued: await queueSync(supabase, conn.id),
   };
 }

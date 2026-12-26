@@ -74,6 +74,7 @@ describe("C1: development-only scoped worker", () => {
         provider: "azure",
         display_name: `Scoped ${randomUUID().slice(0, 6)}`,
         auth_method: opts.synthetic ? "synthetic" : "service_principal",
+        new_subscriptions: "include",
         is_synthetic: opts.synthetic ?? false,
         external_tenant_id: TENANT,
         application_id: randomUUID(),
@@ -139,7 +140,7 @@ describe("C1: development-only scoped worker", () => {
     const first = await db.rpc("claim_sync_job_scoped", {
       p_worker: "scoped-test",
       p_connection_id: a.connectionId,
-      p_contract: 4,
+      p_contract: 5,
     });
     expect(first.error).toBeNull();
     expect(first.data!.map((j) => j.id)).toEqual([own.id]);
@@ -147,7 +148,7 @@ describe("C1: development-only scoped worker", () => {
     const second = await db.rpc("claim_sync_job_scoped", {
       p_worker: "scoped-test",
       p_connection_id: a.connectionId,
-      p_contract: 4,
+      p_contract: 5,
     });
     expect(second.error).toBeNull();
     expect(second.data).toEqual([]);
@@ -173,7 +174,7 @@ describe("C1: development-only scoped worker", () => {
         db.rpc("claim_sync_job_scoped", {
           p_worker: "scoped-test",
           p_connection_id: p,
-          p_contract: 4,
+          p_contract: 5,
         }),
         db.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: p }),
         db.rpc("schedule_pending_sync_follow_ups_scoped", { p_connection_id: p }),
@@ -205,6 +206,7 @@ describe("C1: development-only scoped worker", () => {
         provider: "azure",
         display_name: `Scoped ${randomUUID().slice(0, 6)}`,
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status: "active",
@@ -218,7 +220,7 @@ describe("C1: development-only scoped worker", () => {
         db.rpc("claim_sync_job_scoped", {
           p_worker: "scoped-test",
           p_connection_id: id,
-          p_contract: 4,
+          p_contract: 5,
         }),
         db.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: id }),
         db.rpc("schedule_pending_sync_follow_ups_scoped", { p_connection_id: id }),
@@ -238,7 +240,7 @@ describe("C1: development-only scoped worker", () => {
     const ok = await db.rpc("claim_sync_job_scoped", {
       p_worker: "scoped-test",
       p_connection_id: alone.connectionId,
-      p_contract: 4,
+      p_contract: 5,
     });
     expect(ok.error).toBeNull();
     await expect(resolveWorkerScope(db, alone.connectionId)).resolves.toMatchObject({
@@ -274,7 +276,7 @@ describe("C1: development-only scoped worker", () => {
     const none = await db.rpc("claim_sync_job_scoped", {
       p_worker: "scoped-test",
       p_connection_id: graph.data.id,
-      p_contract: 4,
+      p_contract: 5,
     });
     expect(none.error).toBeNull();
     expect(none.data ?? []).toEqual([]);
@@ -326,7 +328,7 @@ describe("C1: development-only scoped worker", () => {
     const claimed = await db.rpc("claim_sync_job_scoped", {
       p_worker: "scoped-test",
       p_connection_id: customers,
-      p_contract: 4,
+      p_contract: 5,
     });
     expect(claimed.error).toBeNull();
     expect((claimed.data ?? []).map((j) => j.id)).toEqual([customersJob]);
@@ -341,7 +343,7 @@ describe("C1: development-only scoped worker", () => {
       ownerA.client.rpc("claim_sync_job_scoped", {
         p_worker: "evil",
         p_connection_id: id,
-        p_contract: 4,
+        p_contract: 5,
       }),
       ownerA.client.rpc("recover_stale_sync_jobs_scoped", { p_connection_id: id }),
       ownerA.client.rpc("schedule_pending_sync_follow_ups_scoped", { p_connection_id: id }),
@@ -639,6 +641,7 @@ describe("C1: development-only scoped worker", () => {
       provider: "azure",
       display_name: `Scoped ${randomUUID().slice(0, 6)}`,
       auth_method: "service_principal",
+      new_subscriptions: "include",
       external_tenant_id: TENANT,
       application_id: randomUUID(),
       status: "active",
@@ -650,7 +653,7 @@ describe("C1: development-only scoped worker", () => {
     const claimed = await db.rpc("claim_sync_job_scoped", {
       p_worker: "scoped-test",
       p_connection_id: a.connectionId,
-      p_contract: 4,
+      p_contract: 5,
     });
     expect(claimed.error).toBeNull();
     expect(claimed.data).toMatchObject([{ connection_id: a.connectionId, scoped: true }]);
@@ -676,7 +679,7 @@ describe("C1: development-only scoped worker", () => {
       const a = await soleConnection();
       await job(a);
       await first`begin`;
-      await first`select id from public.claim_sync_job_scoped('scoped-test', ${a.connectionId}, 4)`;
+      await first`select id from public.claim_sync_job_scoped('scoped-test', ${a.connectionId}, 5)`;
       await second`set lock_timeout = '500ms'`;
       await expect(insertConnection(second, a)).rejects.toMatchObject({ code: "55P03" });
       await first`commit`;
@@ -690,11 +693,11 @@ describe("C1: development-only scoped worker", () => {
       await insertConnection(second, b);
       await first`set lock_timeout = '500ms'`;
       await expect(
-        first`select id from public.claim_sync_job_scoped('scoped-test', ${b.connectionId}, 4)`,
+        first`select id from public.claim_sync_job_scoped('scoped-test', ${b.connectionId}, 5)`,
       ).rejects.toMatchObject({ code: "55P03" });
       await second`commit`;
       await expect(
-        first`select id from public.claim_sync_job_scoped('scoped-test', ${b.connectionId}, 4)`,
+        first`select id from public.claim_sync_job_scoped('scoped-test', ${b.connectionId}, 5)`,
       ).rejects.toMatchObject({ code: "55000" });
       expect(await jobById(queued.id)).toMatchObject({ status: "queued", attempts: 0 });
       await finish(b.connectionId);
@@ -717,7 +720,7 @@ describe("C1: development-only scoped worker", () => {
       db.rpc("claim_sync_job_scoped", {
         p_worker: "scoped-test",
         p_connection_id: now.connectionId,
-        p_contract: 4,
+        p_contract: 5,
       }),
     ])) {
       expect(r.error?.code).toBe("55000");

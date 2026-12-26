@@ -61,7 +61,10 @@ const azure = (o: Partial<Connection> = {}, subscriptions: number | null = 1) =>
     capabilities: azureCaps(),
     ...o,
   };
-  return azureHealth(c, subscriptions);
+  return azureHealth(
+    c,
+    subscriptions === null ? null : { total: subscriptions, monitored: subscriptions, waiting: 0 },
+  );
 };
 const graph = (o: Partial<GraphConnection> = {}) =>
   graphHealth({

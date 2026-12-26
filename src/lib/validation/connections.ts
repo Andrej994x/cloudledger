@@ -83,5 +83,8 @@ export const replaceSecretSchema = z.object({
 });
 export type ReplaceSecretInput = z.input<typeof replaceSecretSchema>;
 
-export const consentStartSchema = connectionDetailsSchema;
+export const consentStartSchema = connectionDetailsSchema.extend({
+  /** "Both" with two App Registrations: the directory follows after the consent. */
+  thenDirectory: z.boolean().optional(),
+});
 export type ConsentStartInput = z.input<typeof consentStartSchema>;

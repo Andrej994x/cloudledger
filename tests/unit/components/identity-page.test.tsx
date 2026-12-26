@@ -141,7 +141,7 @@ describe("Identity overview", () => {
     expect(await screen.findByText("Microsoft Graph is not connected")).toBeVisible();
     expect(screen.getByRole("link", { name: "Connect Microsoft Graph" })).toHaveAttribute(
       "href",
-      "/app/connections/new",
+      "/app/connections/new?see=directory",
     );
   });
   it("not connected, Security Analyst: no connect button", async () => {
@@ -553,7 +553,6 @@ describe("Clients and connections", () => {
     show(
       <GraphConnectionCard
         connection={refused()}
-        client="Client"
         state={state}
         statesLoaded
         syncing={false}
@@ -564,8 +563,10 @@ describe("Clients and connections", () => {
       "viewer",
     );
     const card = within(screen.getByTestId(`graph-connection-${refused().id}`));
-    expect(card.getByText(/Microsoft Graph · Optional/)).toBeInTheDocument();
-    expect(card.getByText("3 of 4 read completely")).toBeInTheDocument();
+    expect(card.getByText(/Microsoft Graph · optional/)).toBeInTheDocument();
+    expect(card.getAllByText("Read")).toHaveLength(3);
+    expect(card.getByText("No access")).toBeInTheDocument();
+    expect(card.getByTestId("fact-permissions")).toHaveTextContent("Partial: 1 of 4 refused");
     expect(card.queryByRole("link", { name: "Open Identity" })).toBeNull();
     expect(card.queryByRole("button", { name: /Sync now/ })).toBeNull();
   });

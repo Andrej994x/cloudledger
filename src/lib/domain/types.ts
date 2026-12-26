@@ -196,6 +196,8 @@ export interface Connection {
   status: ConnectionStatus;
   statusMessage: string | null;
   capabilities: Partial<Record<Capability, CapabilityStatus>>;
+  /** Subscriptions found later: `ask` lists them, `include` monitors them without asking. */
+  newSubscriptions: "ask" | "include";
   isSynthetic: boolean;
   credentialExpiresAt: string | null;
   lastValidatedAt: string | null;
@@ -211,7 +213,7 @@ export interface Connection {
  */
 export interface GraphConnection extends Omit<
   Connection,
-  "provider" | "authMethod" | "capabilities"
+  "provider" | "authMethod" | "capabilities" | "newSubscriptions"
 > {
   provider: "microsoft_graph";
   authMethod: "service_principal" | "synthetic";
@@ -230,7 +232,15 @@ export interface Subscription {
   externalId: string;
   displayName: string;
   state: string | null;
+  /** The directory Azure named for it at the last list; null when it did not, or not yet. */
+  tenantId: string | null;
+  /** Read by the synchronizations. */
   isSelected: boolean;
+  /**
+   * How that was decided. `waiting`: found and not read until somebody chooses. `automatic`: the
+   * connection includes new ones. `person`: a member decided. `earlier`: not recorded.
+   */
+  choice: "earlier" | "waiting" | "automatic" | "person";
   lastSyncAt: string | null;
   /** First day of the contiguous, completely read cost history (F-504). */
   costHistoryFrom: string | null;
@@ -710,17 +720,16 @@ export const NOTIFICATION_CATEGORIES: NotificationCategory[] = [
   "sync_failed",
   "credential_expiring",
   "app_credential_expiry",
+  "infrastructure_change",
 ];
 
 /**
  * Categories without a producer in V1 (F-04, OD-30-7): hidden from the preferences, deferred.
  * Preferences already stored for them are kept unchanged (saving upserts only the categories
  * shown), and any notification of these categories stays in the inbox and its filter.
+ * `infrastructure_change` left this list when subscriptions found later began to be announced.
  */
-export const DEFERRED_NOTIFICATION_CATEGORIES: NotificationCategory[] = [
-  "infrastructure_change",
-  "recommendation",
-];
+export const DEFERRED_NOTIFICATION_CATEGORIES: NotificationCategory[] = ["recommendation"];
 
 export interface AppNotification {
   id: string;

@@ -127,7 +127,9 @@ vi.mock("@/server/graph-access", () => ({
   recordGraphCheck,
   recordPermissionCheck,
 }));
-vi.mock("@/server/connection-check", () => ({ recordConnectionCheck }));
+/** What follows for Azure: a new connection waits for the choice of its subscriptions. */
+const afterAzureCheck = vi.fn<(...a: unknown[]) => Promise<unknown>>();
+vi.mock("@/server/connection-check", () => ({ recordConnectionCheck, afterAzureCheck }));
 
 const { connectSharedApplication, connectWithStoredApplication, replaceSharedSecret } =
   await import("@/server/shared-application-actions");
@@ -196,15 +198,16 @@ beforeEach(() => {
   }));
   checkAzureAccess.mockResolvedValue(AZURE_OK);
   checkGraphAccess.mockResolvedValue(GRAPH_OK);
+  afterAzureCheck.mockResolvedValue({ next: "choose", syncQueued: false });
 });
 
 describe("one new application for both", () => {
-  it("connects two connections with two sealed copies and two synchronizations", async () => {
+  it("connects two with two sealed copies; Graph is read, Azure waits for its subscriptions", async () => {
     const res = await connectSharedApplication(input);
     expect(res).toMatchObject({
       ok: true,
-      azure: { connected: true, subscriptions: 2 },
-      graph: { connected: true, connectionId: GRAPH },
+      azure: { connected: true, subscriptions: 2, next: "choose", syncQueued: false },
+      graph: { connected: true, connectionId: GRAPH, syncQueued: true },
     });
     expect(stored()).toEqual(["create_service_principal_connection", "connect_shared_application"]);
     const [first] = called("create_service_principal_connection");
@@ -212,16 +215,19 @@ describe("one new application for both", () => {
     expect(second).toMatchObject({ p_source: first!.p_id, p_source_revision: 7 });
     expect(second!.p_id).not.toBe(first!.p_id);
     expect(second!.p_ciphertext).not.toBe(first!.p_ciphertext);
-    expect(synced()).toBe(2);
+    expect(called("request_sync")).toEqual([expect.objectContaining({ p_connection_id: GRAPH })]);
+    expect(afterAzureCheck.mock.calls.map((c) => c.slice(1))).toEqual([
+      [first!.p_id, expect.any(String), AZURE_OK.subscriptions],
+    ]);
     expect(JSON.stringify([rpc.mock.calls, res])).not.toContain("TEST_ONLY");
   });
 
   it.each([
-    ["Graph has no consent", AZURE_OK, NO_CONSENT, "azure", "graph", "missing_access"],
-    ["Azure does not answer", NO_AZURE, GRAPH_OK, "graph", "azure", "temporary"],
+    ["Graph has no consent", AZURE_OK, NO_CONSENT, "azure", "graph", "missing_access", 0],
+    ["Azure does not answer", NO_AZURE, GRAPH_OK, "graph", "azure", "temporary", 1],
   ] as const)(
     "%s: the other service is connected alone",
-    async (_n, az, gr, connected, missing, state) => {
+    async (_n, az, gr, connected, missing, state, jobs) => {
       checkAzureAccess.mockResolvedValue(az);
       checkGraphAccess.mockResolvedValue(gr);
       const res = await connectSharedApplication(input);
@@ -229,7 +235,7 @@ describe("one new application for both", () => {
       expect(res[connected].connected).toBe(true);
       expect(res[missing]).toMatchObject({ connected: false, health: { state } });
       expect(stored()).toHaveLength(1);
-      expect(synced()).toBe(1);
+      expect(synced()).toBe(jobs);
     },
   );
 
@@ -448,7 +454,19 @@ describe("replacing the shared secret", () => {
     const at: Record<string, string> = { [AZURE]: `at:${AZURE}`, [GRAPH]: `at:${GRAPH}` };
     expect(args!.p_updated_at).toBe(at[args!.p_connection_id as string]);
     expect(args!.p_other_updated_at).toBe(at[args!.p_other_id as string]);
-    expect(synced()).toBe(2);
+    expect(synced()).toBe(1);
+    expect(afterAzureCheck).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      AZURE,
+      expect.any(String),
+      AZURE_OK.subscriptions,
+    );
+  });
+
+  it("Azure is synchronized only if a subscription was chosen before", async () => {
+    expect(await replace()).toMatchObject({ azure: { next: "choose", syncQueued: false } });
+    afterAzureCheck.mockResolvedValue({ next: "sync", syncQueued: true });
+    expect(await replace()).toMatchObject({ azure: { next: "sync", syncQueued: true } });
   });
 
   it.each([

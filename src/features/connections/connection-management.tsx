@@ -45,7 +45,7 @@ import {
 import { replaceGraphSecret, type GraphConnectResult } from "@/server/graph-connection-actions";
 import { replaceSharedSecret, type SharedReplaceResult } from "@/server/shared-application-actions";
 import { AccessHealthView } from "./access-health";
-import { sharedWizardPath } from "./application-section";
+import { sharedWizardPath } from "./connect-path";
 import { WizardError, type ServiceHealth } from "./wizard-parts";
 
 type Values = z.output<typeof replaceSecretSchema>;
@@ -192,18 +192,25 @@ export function ConnectionManagement({
           setDialog("answers");
         }
         const waiting = [
-          ...(res.azure.syncQueued ? [] : ["Azure"]),
+          ...(res.azure.syncQueued || res.azure.next === "choose" ? [] : ["Azure"]),
           ...(res.graph.syncQueued ? [] : ["Microsoft Graph"]),
         ];
         toast.success("Secret replaced for Azure and Microsoft Graph", {
           description:
             waiting.length === 0
-              ? "A synchronization was queued for each."
+              ? res.azure.next === "choose"
+                ? "Azure is read after somebody chooses its subscriptions."
+                : "A synchronization was queued for each."
               : `No synchronization was queued for ${waiting.join(" and ")}. Select Sync now there.`,
         });
       } else
         toast.success("Secret replaced", {
-          description: res.syncQueued ? "A synchronization was queued." : undefined,
+          description:
+            "next" in res && res.next === "choose"
+              ? "Choose which subscriptions to monitor to continue."
+              : res.syncQueued
+                ? "A synchronization was queued."
+                : undefined,
         });
       await refresh();
     }),

@@ -14,8 +14,14 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 | M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | Complete                                                                                                                        |
 | M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Complete except automated accessibility (F-16), page-by-page visual review (G-08) and load testing (F-530)                      |
 
-## Current state (2026-12-25)
+## Current state (2026-12-26)
 
+- **Client → tenant → Azure and Microsoft Graph (2026-12-26):** on the same branch and draft pull request. Connecting starts
+  with the client and what to see; subscriptions are chosen before the first synchronization, and later ones need approval by
+  default; Connections shows each tenant with its own Azure and Microsoft Graph state. Synthetic data only. Migration
+  `20261226000100` is **not** applied to the development database.
+  [Design](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#311-client-tenant-services-and-monitoring-scope),
+  [requirements and limits](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md#17-client-tenant-services-and-monitoring-scope-2026-12-26).
 - **Several directories of one client (2026-12-25):** on the same branch and draft pull request. Each Microsoft
   Entra directory is its own connection; Identity asks which one to show, and directories named by Azure but not connected
   are listed. Synthetic data only. Migration `20261225000300` was applied to the

@@ -16,9 +16,11 @@ import {
 import { TableScroll } from "@/components/ui/table";
 import { useClients } from "@/lib/data/hooks";
 import type { AccessHealth } from "@/lib/domain/access-health";
+import type { Client } from "@/lib/domain/types";
 import { cn } from "@/lib/utils";
 import type { GraphWarning } from "@/server/graph-warnings";
 import { AccessHealthView } from "./access-health";
+import { connectPath, type See } from "./connect-path";
 
 /** Parts shared by the wizards that connect Azure, Microsoft Graph, or both. */
 
@@ -120,6 +122,13 @@ export function WizardSteps<T extends string>({
   );
 }
 
+/** The first page, done by the time a wizard with a chosen client opens. */
+/** What the permission check of Azure reads, before a choice of subscriptions exists (R11.3). */
+export const AZURE_CHECK_TEXT =
+  "To check the permissions, CloudLedger lists the subscriptions and sends small read requests to at most three of them. It stores the list and whether each source is allowed, nothing else of the answers.";
+
+export const START_STEP = { id: "start", label: "Client and services" } as const;
+
 /** Why the last attempt did not connect; with the answer of each service when a check failed. */
 export type ServiceHealth = { azure?: AccessHealth; graph?: AccessHealth };
 export function WizardError({
@@ -212,7 +221,11 @@ export function ClientField({
     );
   return (
     <FormField label="Client" htmlFor={id} error={error}>
-      <Select value={value} onValueChange={onChange}>
+      {/* A value the reader does not see is shown as no choice, not as an empty field. */}
+      <Select
+        value={clients.data.some((c) => c.id === value) ? value : ""}
+        onValueChange={onChange}
+      >
         <SelectTrigger id={id} className="w-full" aria-invalid={!!error}>
           <SelectValue placeholder="Choose a client" />
         </SelectTrigger>
@@ -226,6 +239,31 @@ export function ClientField({
       </Select>
     </FormField>
   );
+}
+
+/**
+ * The client that was chosen at the start: shown in every step and changed only there, so a
+ * tenant or a secret entered for one client is never carried to another.
+ */
+export function ChosenClient({ client, see }: { client: Pick<Client, "id" | "name">; see: See }) {
+  return (
+    <p className="mb-4 text-sm" data-testid="chosen-client">
+      <span className="text-muted-foreground">Client:</span>{" "}
+      <strong className="wrap-anywhere">{client.name}</strong>{" "}
+      <Link
+        href={`/app${connectPath({ client: client.id, see })}`}
+        className="ml-1 text-primary hover:underline"
+      >
+        Change
+      </Link>
+    </p>
+  );
+}
+
+/** A client named in the address, once it is known that the reader sees it. */
+export function useChosenClient(id: string | undefined): Client | null {
+  const clients = useClients();
+  return clients.data?.find((c) => c.id === id) ?? null;
 }
 
 /** A fact the person has to confirm. */
@@ -265,6 +303,23 @@ export function ConfirmCheckbox({
     </div>
   );
 }
+
+/** What was entered or chosen, shown once more before it is used. */
+export function ReviewRows({ rows }: { rows: readonly (readonly [string, ReactNode])[] }) {
+  return (
+    <dl className="grid gap-x-4 gap-y-3 rounded-md border p-3 sm:grid-cols-2">
+      {rows.map(([label, value]) => (
+        <div key={label} className="min-w-0">
+          <dt className="text-xs text-muted-foreground">{label}</dt>
+          <dd className="font-medium wrap-anywhere">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+export const Mono = ({ children }: { children: ReactNode }) => (
+  <span className="font-mono text-xs break-all">{children}</span>
+);
 
 export function WarningList({ warnings }: { warnings: readonly GraphWarning[] }) {
   return (

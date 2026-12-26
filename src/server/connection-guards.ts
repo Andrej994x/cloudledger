@@ -59,10 +59,15 @@ export const SHARED_CREDENTIAL_CODE = "CLG02";
 export const SHARED_CREDENTIAL_ERROR =
   "This application serves both Azure and Microsoft Graph for this client, and one of the two connections changed meanwhile. Nothing was changed. Reload the page and try again.";
 
-export async function queueInitialSync(supabase: UserDb, connectionId: string) {
+/** `validate` reads only the list of subscriptions of an Azure connection. */
+export async function queueSync(
+  supabase: UserDb,
+  connectionId: string,
+  kind: "full" | "validate" = "full",
+) {
   const { error } = await supabase.rpc("request_sync", {
     p_connection_id: connectionId,
-    p_kind: "full",
+    p_kind: kind,
   });
   return !error;
 }

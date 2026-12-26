@@ -136,19 +136,31 @@ describe("connection management authorization", () => {
   });
 
   describe("monitored subscriptions", () => {
-    const setSelected = (u: TestUser, id: string, selected: boolean) =>
-      u.client
+    /** The one way for a member (20261226000100): with the choice as it is now. */
+    const setSelected = async (u: TestUser, e: typeof a, selected: boolean) => {
+      const { data: now } = await admin()
         .from("cloud_subscriptions")
-        .update({ is_selected: selected })
-        .eq("id", id)
-        .select("id, is_selected");
+        .select("is_selected")
+        .eq("id", e.subscriptionId)
+        .single();
+      return u.client.rpc("choose_subscriptions", {
+        p_connection_id: e.connectionId,
+        p_seen: { [e.subscriptionId]: now!.is_selected ? "monitored" : "excluded" },
+        p_seen_new_subscriptions: "include",
+        p_monitored: selected ? [e.subscriptionId] : [],
+        p_new_subscriptions: "include",
+      });
+    };
 
     it("members with connections.manage can exclude and re-include a subscription", async () => {
-      const off = await setSelected(owner, a.subscriptionId, false);
-      expect(off.error).toBeNull();
-      expect(off.data).toEqual([{ id: a.subscriptionId, is_selected: false }]);
-      const on = await setSelected(owner, a.subscriptionId, true);
-      expect(on.data).toEqual([{ id: a.subscriptionId, is_selected: true }]);
+      expect(await setSelected(owner, a, false)).toMatchObject({ error: null, data: 0 });
+      expect(await setSelected(owner, a, true)).toMatchObject({ error: null, data: 1 });
+      // Not around the function, also for somebody who may choose.
+      const direct = await owner.client
+        .from("cloud_subscriptions")
+        .update({ is_selected: false })
+        .eq("id", a.subscriptionId);
+      expect(direct.error?.code).toBe("42501");
 
       // The database records both changes in the audit log, attributed to the member.
       const { data: audit } = await admin()
@@ -190,12 +202,13 @@ describe("connection management authorization", () => {
 
     it("viewers, outsiders and admins of other clients change nothing", async () => {
       for (const [user, id] of [
-        [viewer, a.subscriptionId],
-        [outsider, a.subscriptionId],
-        [restrictedAdmin, b.subscriptionId],
+        [viewer, a],
+        [outsider, a],
+        [restrictedAdmin, b],
       ] as const) {
-        const { data } = await setSelected(user, id, false);
-        expect(data ?? []).toEqual([]);
+        const { data, error } = await setSelected(user, id, false);
+        expect(error?.code).toBe("42501");
+        expect(data).toBeNull();
       }
       const { data } = await admin()
         .from("cloud_subscriptions")
@@ -204,7 +217,7 @@ describe("connection management authorization", () => {
       expect(data!.every((r) => r.is_selected)).toBe(true);
     });
 
-    it("only is_selected is writable", async () => {
+    it("no other column is writable either", async () => {
       const { error } = await owner.client
         .from("cloud_subscriptions")
         .update({ display_name: "Renamed" })

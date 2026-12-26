@@ -153,6 +153,7 @@ beforeAll(async () => {
           provider: "azure",
           display_name: `${c.key.toUpperCase()} connection`,
           auth_method: "service_principal",
+          new_subscriptions: "include",
           external_tenant_id: c.tenantId,
           application_id: c.appId,
           status: "active",
@@ -173,9 +174,9 @@ beforeAll(async () => {
       for (const s of others.flatMap((x) => x.subscriptions))
         await sql`insert into public.cloud_subscriptions
                     (organization_id, client_id, connection_id, provider, external_id,
-                     display_name, is_selected)
+                     display_name, is_selected, choice)
                   values (${id}, ${client.data.id}, ${row.data.id}, 'azure', ${s.id},
-                          ${s.name}, false)`;
+                          ${s.name}, false, 'person')`;
       seeded.push({
         fixture: c,
         orgKey: o.key,

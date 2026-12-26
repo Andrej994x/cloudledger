@@ -41,7 +41,6 @@ vi.mock("sonner", () => ({ toast: { success, error: vi.fn() } }));
 const CLIENT = "00000000-0000-4000-8000-0000000000b1";
 vi.mock("@/lib/data/scope-context", () => ({ useScope: () => ({ clientId: CLIENT }) }));
 
-const { ChooseConnection } = await import("@/features/connections/choose-connection");
 const { ConnectSharedWizard } = await import("@/features/connections/connect-shared-wizard");
 const { ConnectionManagement } = await import("@/features/connections/connection-management");
 const { ApplicationSection } = await import("@/features/connections/application-section");
@@ -119,6 +118,7 @@ const available = { status: "available", source: "connection_check" };
 const azureSide = {
   connected: true,
   connectionId: AZ,
+  next: "sync",
   syncQueued: true,
   subscriptions: 2,
   capabilities: { inventory: available },
@@ -153,29 +153,6 @@ beforeEach(() => {
   listClients.mockResolvedValue([{ id: CLIENT, name: "Contoso Ltd" }]);
   connectNew.mockResolvedValue({ ok: true, azure: azureSide, graph: graphSide });
   connectStored.mockResolvedValue({ ok: true, graph: graphSide });
-});
-
-describe("the choice", () => {
-  it("offers one or two applications and says what an exposed secret affects", () => {
-    show(<ChooseConnection />);
-    const card = (name: string) =>
-      within(screen.getByRole("heading", { name: new RegExp(`^${name}`) }).closest("li")!);
-    const two = card("Two App Registrations");
-    expect(two.getByText("Only the service it belongs to is affected")).toBeVisible();
-    expect(two.getByRole("link", { name: "Connect Azure" })).toHaveAttribute(
-      "href",
-      "/app/connections/new?type=azure",
-    );
-    expect(two.getByRole("link", { name: "Connect Microsoft Graph" })).toHaveAttribute(
-      "href",
-      "/app/connections/new?type=graph",
-    );
-    const one = card("One App Registration");
-    expect(one.getByText("Azure and Microsoft Graph are both affected")).toBeVisible();
-    expect(one.getByRole("link")).toHaveAttribute("href", "/app/connections/new?type=shared");
-    expect(text()).toMatch(/Azure works without Microsoft Graph/);
-    expect(text()).toMatch(/One\s+never includes the other/);
-  });
 });
 
 describe("guidance in the wizards", () => {

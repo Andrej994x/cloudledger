@@ -186,6 +186,24 @@ do yet, so nothing is mistaken for a feature.
 - **Typed inventory views** filter stored inventory rows by Microsoft resource type; they add
   no new properties.
 
+### Clients, tenants and subscriptions
+
+- **Pages cannot be limited to one tenant.** The scope is client, then subscription, project or environment.
+  Subscriptions are listed by tenant, and Connections and Identity show each tenant on its own
+  ([why](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#311-client-tenant-services-and-monitoring-scope)).
+- **The tenant of older subscriptions is not known.** It is stored since migration `20261226000100`; until the list of
+  subscriptions is read again they are shown as "Tenant not confirmed".
+- **The same subscription under two clients counts for each.** Within one client the database refuses it. Two clients
+  are separate on purpose, so the totals of all clients contain it twice.
+- **A subscription found later waits.** With "Require approval" (the default) nothing of it is read until somebody
+  approves it, so its costs and resources are missing from every total until then. The connection and a notification say so.
+- **Excluding a subscription keeps its stored data** in lists and totals; it is no longer updated.
+- **A subscription cannot be moved to another connection of the client with its history.** While the first connection holds
+  its data, also a disconnected one, the second cannot read it: the totals would contain it twice. It can move after
+  the first connection is deleted with its data.
+- **The permission check reads a sample before the choice of subscriptions** (at most three of them, nothing is stored).
+  [What it reads](./AZURE_CONNECTION_GUIDE.md#choosing-monitored-subscriptions).
+
 ### Microsoft Graph (Identity)
 
 - **Hardly verified with Microsoft.** One real directory was read once (2026-12-25): the three permissions

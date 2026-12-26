@@ -29,7 +29,7 @@ import type { ActionKind } from "@/lib/domain/action-center";
 import { relativeTime } from "@/lib/domain/format";
 import { sourceRead, type SourceRead } from "@/lib/domain/read-status";
 import { useScopeFilter, type ScopeFilter } from "@/features/shared/scope-filter";
-import { ScopeNotice } from "@/features/shared/scope-notice";
+import { ScopeNotice, WHOLE_TENANT_ITEMS } from "@/features/shared/scope-notice";
 import { useActionItems } from "@/features/shared/insights";
 
 const KIND: Record<ActionKind, { label: string; icon: LucideIcon }> = {
@@ -81,7 +81,7 @@ export function ActionCenterPage() {
   const { clientId } = scope.scope;
   const href = useHref();
   const clients = useClientMap();
-  const { items, isLoading, error, refetch } = useActionItems(clientId, scope);
+  const { items, wholeTenantItems, isLoading, error, refetch } = useActionItems(clientId, scope);
   const [kinds, setKinds] = useState<string[]>([]);
   const [severities, setSeverities] = useState<string[]>([]);
   const all = items ?? [];
@@ -100,7 +100,7 @@ export function ActionCenterPage() {
       />
       <ScopeNotice
         filter={scope}
-        note="Budgets appear only when defined on exactly this scope; connection items only for the connection that reads the selected subscription."
+        note={`Budgets appear only when defined on exactly this scope; Azure connection items only for the connection that reads the selected subscription.${wholeTenantItems ? ` ${WHOLE_TENANT_ITEMS}` : ""}`}
       />
       <FilterBar>
         <MultiFilter

@@ -147,6 +147,7 @@ describe("B3-W1: complete reads beyond the 1,000-row Data API cap", () => {
         provider: "azure",
         display_name: "Budgets",
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status: "pending",

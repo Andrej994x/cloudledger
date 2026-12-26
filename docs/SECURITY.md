@@ -234,6 +234,13 @@ sequenceDiagram
   (`src/server/connection-check.ts`) is `server-only` and deliberately not in a `"use server"`
   file, so it can never be called from the browser; entries must be marked
   `connection_check` and can never replace a synchronization result.
+- **The list of subscriptions (2026-12-26):** what Azure returned to the credential that was just checked is stored by
+  `record_connection_subscriptions`, under the same rules: `service_role` only, the actor's right checked again with the
+  connection locked, every entry validated. It never selects a subscription. Which ones are read is decided by
+  `choose_subscriptions` with the member's own session and `can_manage_connection`; the member can decide only about
+  subscriptions they were shown, and only while they are as shown: a change by somebody else in between refuses the
+  whole choice (`CL003`), and so does a running read. Members have no direct update right on `is_selected`. No writer, the worker included, can select a new one by leaving the decision out: a
+  trigger decides.
 - **Never logged:** `logging.serverFunctions` is disabled in `next.config.ts` because Next.js
   development logs Server Function arguments by default (which would include the secret).
   Error messages returned to the browser are mapped from Entra error codes and never include

@@ -72,6 +72,7 @@ export async function seedOrganizations(): Promise<Seeded> {
             provider: "azure",
             display_name: `${c.key.toUpperCase()} connection`,
             auth_method: "service_principal",
+            new_subscriptions: "include",
             external_tenant_id: c.tenantId,
             application_id: c.appId,
             status: "active",

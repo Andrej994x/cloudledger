@@ -101,7 +101,7 @@ describe("state of one list", () => {
     expect(r).toMatchObject({ state: "unavailable", denied: true, hasCompleteRead: false });
     expect(directoryReadText(r)).toContain("Group.ReadBasic.All");
     expect(directoryReadText(r)).toContain("Privileged Role Administrator or Global Administrator");
-    expect(directoryReadText(r)).toContain("Nothing was read yet.");
+    expect(directoryReadText(r)).toContain("No groups were read yet.");
   });
 
   it("failed with older data: the data stays, with its date", () => {

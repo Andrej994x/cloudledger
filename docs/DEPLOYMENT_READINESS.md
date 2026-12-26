@@ -25,7 +25,7 @@ owner where acceptance is allowed, before the C10 release. Mandatory gates are n
 | F-263, F-264: vendor items                           | Release requirement                   | C8                        | Open                                                                 |
 | Phases C1–C9 accepted                                | Mandatory                             | Each phase                | C1–C6 accepted with limitations; C7–C9 not started                   |
 | Provider contract register reviewed before release   | Mandatory                             | C10                       | Register established; first release review pending                   |
-| Migration and worker released together (contract 4)  | Mandatory                             | C10                       | Open; [requirement](#migration-and-worker-compatibility)             |
+| Migration and worker released together (contract 5)  | Mandatory                             | C10                       | Open; [requirement](#migration-and-worker-compatibility)             |
 | Microsoft Graph: conditions below                    | Mandatory before Graph is released    | C10                       | Open; [conditions](#microsoft-graph)                                 |
 | Hosting, worker deployment, production email (B5)    | Mandatory                             | C10                       | Not started; checklist below                                         |
 | Legal drafts (terms, privacy) approved               | Mandatory                             | C10                       | Drafts pending legal approval ([LEGAL_REVIEW.md](./LEGAL_REVIEW.md)) |
@@ -83,8 +83,9 @@ owner where acceptance is allowed, before the C10 release. Mandatory gates are n
 
 Mandatory for the hosting phase (C10); owner decision, 2026-12-22. Migration
 `20261224000100_c2_c6_azure_expansion.sql` raises the worker contract to 3 and
-`20261225000100_microsoft_graph_core.sql` to 4, so a worker built before the newest of them cannot
-claim jobs once it is applied. Both refuse to run while a synchronization is running.
+`20261225000100_microsoft_graph_core.sql` to 4 and `20261226000100_subscription_choice.sql` to 5, so a worker built
+before the newest of them cannot claim jobs once it is applied, and a newer worker cannot claim any before it is. All
+three refuse to run while a synchronization is running.
 
 - ☐ Release the migration and the matching worker together: stop the old workers, apply the
   migration, then start the new worker. Never run mixed worker versions.
@@ -107,7 +108,7 @@ Implemented on 2026-12-25, not released. Before it is offered to customers:
   CloudLedger asks for the Reader role only; `/privacy` does not mention directory data.
 - ☐ Outgoing access from the web server **and** the worker to `graph.microsoft.com` (443); both already
   need `login.microsoftonline.com`.
-- ☐ Migrations `20261225000100`, `20261225000200` and `20261225000300` and the matching worker released together (above).
+- ☐ Migrations `20261225000100`, `20261225000200`, `20261225000300` and `20261226000100` and the matching worker released together (above).
 - ☐ The permission reference `src/lib/cloud/providers/graph/app-permissions.json` compared with
   Microsoft's current one, as part of the register review.
 

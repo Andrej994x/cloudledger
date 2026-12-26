@@ -24,7 +24,6 @@ select results_eq(
     ('clients INSERT archived_at,color,contact_email,contact_name,contact_phone,created_at,created_by,description,id,industry,name,notes,organization_id,tags,updated_at,website'),
     ('clients UPDATE archived_at,color,contact_email,contact_name,contact_phone,description,industry,name,notes,tags,website'),
     ('cloud_connections UPDATE display_name'),
-    ('cloud_subscriptions UPDATE is_selected'),
     ('environments INSERT color,created_at,id,kind,name,organization_id,sort_order'),
     ('environments UPDATE color,kind,name,sort_order'),
     ('governance_policies INSERT client_id,created_at,enabled,id,organization_id,require_budget,require_environment,require_project,required_tags,updated_at,updated_by'),

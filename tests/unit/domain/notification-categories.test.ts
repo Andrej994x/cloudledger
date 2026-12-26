@@ -26,10 +26,8 @@ describe("notification categories (F-04)", () => {
     expect([...produced].sort()).toEqual([...NOTIFICATION_CATEGORIES].sort());
   });
 
-  it("defers the two categories without a producer and keeps them out of the preferences", () => {
-    expect(DEFERRED_NOTIFICATION_CATEGORIES.sort()).toEqual(
-      ["infrastructure_change", "recommendation"].sort(),
-    );
+  it("defers the category without a producer and keeps it out of the preferences", () => {
+    expect(DEFERRED_NOTIFICATION_CATEGORIES).toEqual(["recommendation"]);
     for (const c of DEFERRED_NOTIFICATION_CATEGORIES) {
       expect(NOTIFICATION_CATEGORIES).not.toContain(c);
       expect(produced.has(c)).toBe(false);

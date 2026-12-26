@@ -126,12 +126,14 @@ export function unconnectedDirectories(
   linked: readonly FoundDirectory[],
   azure: readonly AzureTenant[],
   graph: readonly Tenant[],
+  /** Names the tenant of Azure also before the client has any directory, for the first choice. */
+  first = false,
 ): FoundDirectory[] {
   const own = new Map<string, FoundDirectory>();
   for (const a of azure) {
     const tenantId = tenantIdOf(a.externalTenantId);
-    if (!tenantId || a.status === "disabled" || !graph.some((g) => g.clientId === a.clientId))
-      continue;
+    const named = first || graph.some((g) => g.clientId === a.clientId);
+    if (!tenantId || a.status === "disabled" || !named) continue;
     own.set(`${a.clientId}|${tenantId}`, {
       clientId: a.clientId,
       tenantId,
@@ -180,7 +182,7 @@ export function foundStatus(d: Pick<FoundDirectory, "lastSeenAt" | "missingSince
 
 /** Said wherever directories are looked for in Azure, also when none was found. */
 export const DISCOVERY_LIMIT =
-  "This list can be incomplete: only directories linked to an Azure subscription that CloudLedger reads are found. Any other directory can be added with its tenant ID.";
+  "This list can be incomplete: only directories linked to an Azure subscription that CloudLedger reads are found. Any other directory can be added with its tenant ID. A directory found here is never connected automatically.";
 
 /** Said where the email addresses of a customer directory are shown. */
 export const CUSTOMER_EMAIL_NOTE =
