@@ -641,7 +641,7 @@ Short names: START = `tests/unit/components/connect-start.test.tsx`; CHOICE = `t
 
 ### Independent review (Codex CLI, 2026-12-26)
 
-Two parts (database, server and worker; screens and wizards), then a second round of the corrections only.
+Two parts (database, server and worker; screens and wizards), then two rounds of the corrections only. The two corrections after the third round, both in the form, have component tests and were not reviewed again.
 
 **Confirmed and corrected**
 
