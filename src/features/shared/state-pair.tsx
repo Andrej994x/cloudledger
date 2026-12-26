@@ -60,7 +60,7 @@ export function TeamStateBadge({
 }
 
 /** On a narrow screen a long label wraps inside its badge instead of leaving the page. */
-const FITS = "max-w-full shrink whitespace-normal [&>svg]:shrink-0";
+export const FITS = "max-w-full shrink whitespace-normal [&>svg]:shrink-0";
 
 /** O-2: both states side by side, so "Resolved in Azure" and "Open for team review" agree. */
 export function StatePair({

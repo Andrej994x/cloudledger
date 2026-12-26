@@ -7,6 +7,7 @@ import { LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AddDirectoryButton, useCanConnect } from "@/features/identity/directories";
+import { FITS } from "@/features/shared/state-pair";
 import { useHref } from "@/lib/data/workspace-context";
 import {
   DIRECTORY_KIND_LABEL,
@@ -99,9 +100,15 @@ export function TenantSection({
             {t.tenantId}
           </span>
           {kind && isCustomerDirectory(kind) && (
-            <Badge variant="outline">{DIRECTORY_KIND_LABEL[kind]}</Badge>
+            <Badge variant="outline" className={FITS}>
+              {DIRECTORY_KIND_LABEL[kind]}
+            </Badge>
           )}
-          {!connected && <Badge variant="muted">Detected, not connected</Badge>}
+          {!connected && (
+            <Badge variant="muted" className={FITS}>
+              Detected, not connected
+            </Badge>
+          )}
         </h3>
         {t.detected && (
           <p className="text-xs wrap-anywhere text-muted-foreground">
@@ -232,7 +239,7 @@ function Missing({
 }) {
   return (
     <div className="grid justify-items-start gap-2 rounded-lg border border-dashed bg-card p-4 text-sm">
-      <Badge variant={tone} data-testid="service-state">
+      <Badge variant={tone} className={FITS} data-testid="service-state">
         {label}
       </Badge>
       <p className="text-xs text-muted-foreground">{children}</p>

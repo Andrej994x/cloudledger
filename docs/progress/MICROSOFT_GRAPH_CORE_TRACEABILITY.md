@@ -681,6 +681,9 @@ On disposable databases with synthetic data, 2026-12-26.
 | Isolated acceptance, no route to the internet                                    | 30                         | passed. The first run failed three load tests: their data said "not selected" without saying that somebody had decided it, and the new rule included it. The data is corrected |
 | Isolated browser acceptance                                                      | 26                         | 25 passed; one still expected the form without its new review step, was corrected and passed on its own. Every user sees only their own organizations and clients              |
 
+CI runs on Linux, whose letters are slightly wider: on a 320 px screen the kind of a customer directory left the Connections page by 7 px, which
+seven browser tests reported. It wraps now, as the other long labels do; measured before and after with wider letters.
+
 One earlier test (`error-redaction`) read less than before without failing on it: its connections shared one subscription under one client, which
 is now read only once. It has a client for each case again, and checks that the later source was really read.
 
