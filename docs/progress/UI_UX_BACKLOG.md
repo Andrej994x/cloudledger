@@ -53,8 +53,9 @@ Found during the responsiveness work. They are not layout defects, so they were 
 | C71-B6 | Cloud connections (sync history); by its code also Projects, Audit log, client subscriptions                     | A name that loads after the rows of a table stays "—" until the page is loaded again (rule 2)                                                | The name appears as soon as it is loaded                                                         |
 | C71-B7 | All amounts in full form: Costs, Budgets, Projects, Clients, resource details, Dashboard, reports (also printed) | The first amount shown in a currency decides whether all later ones get cents. After €1,680.24, €439.85 is shown as "€440" and €0.42 as "€0" | **High priority:** the decimals depend on each amount alone, and a real cost is never shown as 0 |
 
-`tests/e2e/responsive/data-states.spec.ts` contains an expected failure for C71-B6; it must be turned into a normal
-test when the defect is fixed. The one for C71-B1 was turned around in C7.3.
+C71-B6 no longer happens in the sync history: since the redesign of 2026-12-27 it waits for the connections, and its expected failure in
+`tests/e2e/responsive/data-states.spec.ts` is a normal test now. The table itself is unchanged, so Projects, the Audit log and the
+subscriptions of a client stay open. The expected failure for C71-B1 was turned around in C7.3.
 
 **C71-B7 has high priority**, because "€0" for a real cost breaks
 [DATA_INTEGRITY_CONTRACT.md](../DATA_INTEGRITY_CONTRACT.md). It is a display defect only: stored amounts, calculations

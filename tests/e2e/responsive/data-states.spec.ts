@@ -82,12 +82,11 @@ test("a failed read is explained without the message of the database", async ({
   }
 });
 
-/** Known defect C71-B6: a table keeps "—" for a name that arrives after its rows. */
+/** C71-B6 on this page: the history waits for the connections, so no row stands without its name. */
 test("a connection name that loads late still reaches the sync history", async ({
   browser,
   baseURL,
 }) => {
-  test.fail();
   const context = await browser.newContext({
     baseURL,
     storageState: await storageFor(browser, baseURL!, "dense"),

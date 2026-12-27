@@ -35,9 +35,12 @@ test("a Viewer sees stale data on every C1 surface with no worker running (C1-13
   await signIn(page, viewer);
 
   await page.goto("/app/connections");
-  await expect(page.getByTestId("connection-freshness")).toContainText("Stale data: costs");
+  await expect(page.getByTestId(`azure-connection-${connectionId}`)).toContainText(
+    "Unavailable: metrics. Stale: costs.",
+  );
 
   await page.goto(`/app/connections?connection=${connectionId}`);
+  await page.getByRole("dialog").getByRole("tab", { name: "Data sources" }).click();
   await expect(page.getByText(/Last complete result .* \(5 days ago\)$/)).toBeVisible();
   await expect(page.getByText("Stale", { exact: true }).first()).toBeVisible();
   // F-02 (CBD-31): an attempted read without a complete result is named, never "not yet collected".

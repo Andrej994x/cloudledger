@@ -597,7 +597,7 @@ On disposable databases with synthetic data, 2026-12-25.
 
 **Found by the browser:** a link and a button of the new parts had a name for screen readers that did not contain their visible text (two
 failures, light and dark theme). Both names are corrected. The third failure was a fixed number in a test: the demo workspace has two more
-resources, which are the examples of a found directory. One test is an expected failure since C7.1 (C71-B6, open).
+resources, which are the examples of a found directory. One test was an expected failure since C7.1 (C71-B6; see section 18).
 
 **Not run:** Firefox and WebKit, a physical phone, a screen reader, and anything with the real Microsoft Graph.
 
@@ -746,6 +746,9 @@ own. If Azure's list cannot be stored at that moment, a job that reads only the 
 Looking at the pictures found one more: at 390 px the name of a subscription in Review & Sync stood in a column of single letters, which no
 check had measured. It is corrected, and `tests/e2e/responsive/probe.ts` now reports such a column on every screen it opens ("squeezed");
 the rule failed on the earlier state.
+
+**C71-B6** (a name that loads after its table) no longer happens in the sync history, which waits for the connections. Its expected failure
+is a normal test now; the other tables stay open.
 
 **Limits.** The wizard was run against synthetic answers of the server, never against Microsoft. The widths are emulated; no real phone,
 tablet or Safari was used. The administrator consent was not run to its end.
