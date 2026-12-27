@@ -9,7 +9,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { connectPath } from "@/features/connections/connect-path";
+import { connectDirectoryPath, connectPath } from "@/features/connections/connect-path";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Segmented, SegmentedItem } from "@/components/ui/segmented";
 import {
@@ -156,7 +156,11 @@ export function IdentityPage() {
           action={
             canConnect && (
               <Button asChild size="sm" variant="outline">
-                <Link href={href(connectPath({ client: clientId, see: "directory" }))}>
+                <Link
+                  href={href(
+                    clientId ? connectDirectoryPath(clientId) : connectPath({ see: "directory" }),
+                  )}
+                >
                   Connect Microsoft Graph
                 </Link>
               </Button>

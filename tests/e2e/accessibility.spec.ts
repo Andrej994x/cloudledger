@@ -122,9 +122,9 @@ const APP_PAGES = [
   "/app/governance",
   "/app/connections",
   "/app/connections/new",
-  "/app/connections/new?type=azure",
-  "/app/connections/new?type=graph",
-  "/app/connections/new?type=shared",
+  "/app/connections/new?see=azure",
+  "/app/connections/new?see=directory",
+  "/app/connections/new?see=both",
   "/app/identity",
   "/app/reports",
   "/app/notifications",
@@ -148,25 +148,30 @@ test("signed-in pages have no accessibility violations", async ({ page }) => {
     for (const v of await scan(page))
       found.push(`${route} ${v.id} (${v.impact}): ${JSON.stringify(v.nodes.slice(0, 3))}`);
   }
-  // The approvals of the shared application, then the open guide (GR-11).
-  await page.goto("/app/connections/new?type=shared");
-  await page.getByRole("radio", { name: /A new application/ }).check();
-  await page.getByRole("button", { name: /^Continue/ }).click();
-  for (const step of ["approvals", "guide"]) {
-    if (step === "guide") {
-      await page.getByRole("button", { name: "View guide" }).click();
-      await expect(page.getByRole("dialog")).toBeVisible();
-      await page.waitForTimeout(500);
-    }
-    for (const v of await scan(page))
-      found.push(`shared ${step} ${v.id} (${v.impact}): ${JSON.stringify(v.nodes.slice(0, 3))}`);
-  }
-  // The start with everything it asks, then a connection whose subscriptions wait for a choice.
+  // Every step of the flow with everything it asks, and the open guide (GR-11).
   await page.goto(`/app/connections/new?client=${client}&see=both`);
-  await page.getByRole("radio", { name: /^One App Registration/ }).check();
-  await expect(page.getByRole("link", { name: "Continue" })).toBeVisible();
-  for (const v of await scan(page))
-    found.push(`start ${v.id} (${v.impact}): ${JSON.stringify(v.nodes.slice(0, 3))}`);
+  await page.getByRole("radio", { name: /^Two App Registrations/ }).check();
+  for (const step of ["setup", "two forms", "one form", "errors", "guide"]) {
+    const next = page.getByRole("button", { name: "Continue" });
+    if (step === "two forms") await next.click();
+    if (step === "one form") {
+      await page.getByRole("button", { name: "Back" }).click();
+      await page.getByRole("radio", { name: /^One App Registration/ }).check();
+      await next.click();
+      await expect(page.getByRole("region", { name: "Azure + Entra ID" })).toBeVisible();
+    }
+    if (step === "errors") {
+      await page.getByRole("button", { name: "Verify & connect" }).click();
+      await page.locator("[aria-invalid=true]").first().waitFor();
+    }
+    if (step === "guide") {
+      await page.getByRole("button", { name: "View setup guide" }).click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+    }
+    await page.waitForTimeout(500);
+    for (const v of await scan(page))
+      found.push(`connect ${step} ${v.id} (${v.impact}): ${JSON.stringify(v.nodes.slice(0, 3))}`);
+  }
   const connection = await createConnectionWithCapabilities(
     owner.organizationId,
     client,
@@ -183,7 +188,7 @@ test("signed-in pages have no accessibility violations", async ({ page }) => {
   // One client with two directories, one of them only found, and a refused list.
   await createTwoDirectories(owner.organizationId, client, ["directory_groups"]);
   await page.goto("/app/connections");
-  await expect(page.getByText("Detected, authorization required")).toBeVisible();
+  await expect(page.getByText("Detected, not connected")).toBeVisible();
   await page.waitForTimeout(500);
   for (const v of await scan(page))
     found.push(`tenants ${v.id} (${v.impact}): ${JSON.stringify(v.nodes.slice(0, 3))}`);

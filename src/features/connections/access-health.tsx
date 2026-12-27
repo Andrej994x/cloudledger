@@ -47,29 +47,48 @@ export function AccessHealthLine({ health, service }: { health: AccessHealth; se
 export function AccessHealthView({
   health: h,
   service,
+  compact = false,
   className,
 }: {
   health: AccessHealth;
   service: "Azure" | "Microsoft Graph";
+  /** Causes and checks on request, where the service is connected and works in part. */
+  compact?: boolean;
   className?: string;
 }) {
   const [Icon, color] = LOOK[h.state];
-  return (
-    <section
-      aria-label={`${service} access`}
-      data-testid={`access-${service === "Azure" ? "azure" : "graph"}`}
-      className={cn("grid gap-2 rounded-md border p-3 text-sm", className)}
-    >
-      <h3 className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">
-        <Icon aria-hidden className={cn("size-4 shrink-0", color)} />
-        {service}: {h.title}
-      </h3>
-      <p className="wrap-anywhere text-muted-foreground">{h.summary}</p>
+  const help = (
+    <>
       <Points
         title={h.causes.length === 1 ? "Possible cause" : "Possible causes"}
         points={h.causes}
       />
       <Points title="What you can check" points={h.checks} />
+    </>
+  );
+  return (
+    <section
+      aria-label={`${service} access`}
+      data-testid={`access-${service === "Azure" ? "azure" : "graph"}`}
+      className={cn("grid gap-2 text-sm", !compact && "rounded-md border p-3", className)}
+    >
+      <h3 className="flex items-start gap-2 font-medium">
+        <Icon aria-hidden className={cn("mt-0.5 size-4 shrink-0", color)} />
+        <span className="min-w-0">
+          {service}: {h.title}
+        </span>
+      </h3>
+      <p className="wrap-anywhere text-muted-foreground">{h.summary}</p>
+      {!compact ? (
+        help
+      ) : h.causes.length + h.checks.length > 0 ? (
+        <details>
+          <summary className="w-fit cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground">
+            Possible causes and checks
+          </summary>
+          <div className="mt-2 grid gap-2">{help}</div>
+        </details>
+      ) : null}
       {h.detail && h.detail !== h.summary && (
         <DetailsPopover title={`${service} access`}>
           <p className="mb-1 font-medium">Technical details</p>

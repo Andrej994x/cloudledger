@@ -1,19 +1,12 @@
 import type { AccessHealth } from "./access-health";
-import { relativeTime } from "./format";
 import { tenantConfirmed } from "./tenant-groups";
-import type {
-  ActiveSyncJob,
-  CapabilityStatus,
-  Connection,
-  ConnectionSyncState,
-  GraphConnection,
-} from "./types";
+import type { CapabilityStatus, Connection, GraphConnection } from "./types";
 
 /**
- * The separate questions about one Microsoft service of one tenant (owner request 2026-12-26):
- * did Microsoft accept the sign-in (authentication), what may the application read
- * (authorization), and how did the last synchronization end. The health of the connection as a
- * whole is `AccessHealth`. An answer that is not known says so and is never taken from another.
+ * Two separate questions about one Microsoft service of one tenant (owner request 2026-12-26):
+ * did Microsoft accept the sign-in (authentication), and what may the application read
+ * (authorization). How the synchronization stands is `serviceStatus`, the health of the access
+ * is `AccessHealth`. An answer that is not known says so and is never taken from another.
  */
 export type Tone = "ok" | "warning" | "danger" | "muted";
 export interface StateFact {
@@ -23,7 +16,6 @@ export interface StateFact {
 export interface ServiceFacts {
   signIn: StateFact;
   permissions: StateFact;
-  sync: StateFact;
 }
 
 const fact = (text: string, tone: Tone): StateFact => ({ text, tone });
@@ -62,50 +54,7 @@ function permissionsFact(c: Connection | GraphConnection, health: AccessHealth):
     : fact(`Confirmed for ${allowed} of ${answers.length}`, "ok");
 }
 
-function syncFact(
-  c: Connection | GraphConnection,
-  state: ConnectionSyncState | undefined,
-  job: ActiveSyncJob | undefined,
-  waitsForChoice: boolean,
-  now: Date,
-): StateFact {
-  if (!state) return fact("Unknown", "muted");
-  if (job) return fact(job.status === "queued" ? "Queued" : "Running", "muted");
-  if (waitsForChoice) return fact("Waits for the choice of subscriptions", "warning");
-  const last = state.lastFinished;
-  if (!last)
-    return c.lastSyncAt
-      ? fact(relativeTime(c.lastSyncAt, now), "muted")
-      : fact("Never synchronized", "muted");
-  const when = relativeTime(last.finishedAt, now);
-  switch (last.status) {
-    case "failed":
-      return fact(`Failed, ${when}`, "danger");
-    case "partial":
-      return fact(`Partial, ${when}`, "warning");
-    case "succeeded":
-      return last.kind === "validate"
-        ? fact(`Only the list of subscriptions was read, ${when}`, "muted")
-        : fact(`Succeeded, ${when}`, "ok");
-    default:
-      return fact(`${last.status}, ${when}`, "muted");
-  }
-}
-
-export function serviceFacts(
+export const serviceFacts = (
   c: Connection | GraphConnection,
   health: AccessHealth,
-  sync: {
-    /** Undefined while the jobs are not known. */
-    state: ConnectionSyncState | undefined;
-    job: ActiveSyncJob | undefined;
-    waitsForChoice?: boolean;
-  },
-  now: Date,
-): ServiceFacts {
-  return {
-    signIn: signInFact(c, health),
-    permissions: permissionsFact(c, health),
-    sync: syncFact(c, sync.state, sync.job, !!sync.waitsForChoice, now),
-  };
-}
+): ServiceFacts => ({ signIn: signInFact(c, health), permissions: permissionsFact(c, health) });

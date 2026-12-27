@@ -236,7 +236,7 @@ export function ConnectionManagement({
         {c.authMethod === "service_principal" &&
           (shared && c.status === "disabled" ? (
             <Button size="sm" variant="outline" asChild>
-              <Link href={href(sharedWizardPath(partner!.id))}>
+              <Link href={href(sharedWizardPath(c.clientId, partner!.id))}>
                 <KeyRound aria-hidden /> Reconnect
               </Link>
             </Button>

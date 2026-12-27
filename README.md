@@ -139,7 +139,7 @@ Step-by-step instructions, the optional dev seed and troubleshooting:
 
 ## Azure integration
 
-Connect a client tenant from **Connections → Connect Azure** with either:
+Connect a client tenant from **Connections → Add connection** with either:
 
 - a **service principal** you create in the client's tenant, or
 - **multi-tenant admin consent** to an application owned by the CloudLedger operator.

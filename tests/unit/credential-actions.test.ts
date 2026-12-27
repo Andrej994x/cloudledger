@@ -186,6 +186,19 @@ describe("connection actions report the actual outcome (F-254)", () => {
     ]);
   });
 
+  it("connect with startSync: false: not even that job; the next step has a button for it", async () => {
+    const { connectServicePrincipal } = await import("@/server/connection-actions");
+    scriptUserRpc({ check_rate_limit: ok(true), can_create_connection: ok(true) });
+    adminRpc.mockRejectedValue(new Error("offline"));
+    monitored([]);
+    expect(await connectServicePrincipal({ ...spInput, startSync: false })).toMatchObject({
+      ok: true,
+      next: "look",
+      syncQueued: false,
+    });
+    expect(userRpc.mock.calls.map((c) => c[0])).not.toContain("request_sync");
+  });
+
   it("a connection that is monitored already goes on after its secret was replaced", async () => {
     const { replaceConnectionSecret } = await import("@/server/connection-actions");
     scriptUserRpc({ check_rate_limit: ok(true), can_manage_connection: ok(true) });

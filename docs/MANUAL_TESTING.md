@@ -131,8 +131,12 @@ Live Azure steps: [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-a
 
 ## 5a. Microsoft Graph connection and Identity (fixture-free part)
 
-- ☐ **Add connection** offers Azure and Microsoft Graph; the Graph wizard says that the whole tenant is read,
-  who may approve it and which three permissions it needs, before any field.
+- ☐ **Add connection** offers Azure resources, Microsoft Entra ID, or both; next to the form are the three Graph
+  permissions, that they are tenant-wide and need admin consent, and **View setup guide**.
+- ☐ From a client page, **Add connection** and **Connect Azure** keep that client. Changing the client in the header
+  during the steps starts over with empty fields.
+- ☐ Leaving after **Verify & connect** starts nothing: the connection says "Connected" or "Awaiting selection". Only **Save & Sync**,
+  **Start sync** or **Sync now** queue a job.
 - ☐ Invalid ids, empty secret, past expiry date → field errors. No console or network entry contains
   the secret.
 - ☐ Without a Graph connection: Identity and the client page say "not connected", and Azure pages look

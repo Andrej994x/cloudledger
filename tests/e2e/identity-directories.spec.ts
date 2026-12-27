@@ -48,9 +48,17 @@ test("a directory Azure names is shown as not connected, with source and limits"
   await page.goto("/demo/identity");
   const found = page.getByRole("region", { name: /not connected/i });
   await expect(found).toContainText("meridian-shoppers.example", { timeout: 20_000 });
-  await expect(found).toContainText("Azure inventory, resource type");
-  await expect(found).toContainText("Not connected to Microsoft Graph");
-  await expect(found).toContainText("This list can be incomplete");
+  await found
+    .getByRole("button", { name: /^About/ })
+    .first()
+    .click();
+  const about = page.getByRole("dialog");
+  await expect(about).toContainText("Azure inventory, resource type");
+  await expect(about).toContainText("Not connected to Microsoft Graph");
+  await page.keyboard.press("Escape");
+  await found.getByRole("button", { name: /^How detection works/ }).click();
+  await expect(page.getByRole("dialog")).toContainText("This list can be incomplete");
+  await page.keyboard.press("Escape");
   // A connected directory is not listed there again.
   await expect(found).not.toContainText("northstar-customers.example");
 });

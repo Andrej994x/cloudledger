@@ -2,6 +2,7 @@
 
 import { Archive, Building2, Cable, ContactRound, Plus, Server, ShieldAlert } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { CurrencyAmounts } from "@/components/shared/money";
 import { PageHeader } from "@/components/shared/page-header";
@@ -16,7 +17,9 @@ import { CostEmpty, CostIncompleteNote } from "@/features/shared/cost-read";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { pluralize } from "@/lib/domain/format";
 import type { Client, GraphConnection } from "@/lib/domain/types";
+import { connectPath } from "@/features/connections/connect-path";
 import { graphStatusWord } from "@/features/identity/client-identity-card";
+import { useCanConnect } from "@/features/identity/directories";
 import { ClientDialog } from "./client-dialog";
 import type { TileCount } from "@/features/shared/tile-count";
 import { useClientStats, type ClientStats } from "./client-stats";
@@ -24,6 +27,8 @@ import { useClientStats, type ClientStats } from "./client-stats";
 export function ClientsPage() {
   const can = useCan();
   const href = useHref();
+  const router = useRouter();
+  const canConnect = useCanConnect();
   const [showArchived, setShowArchived] = useState(false);
   const [creating, setCreating] = useState(false);
   const clients = useClients({ includeArchived: showArchived });
@@ -36,7 +41,7 @@ export function ClientsPage() {
       <PageHeader
         scoped={false}
         title="Clients"
-        description="Every customer or business unit you manage, with its connections, spend and open risk."
+        description="The customers or business units you manage."
         actions={
           <>
             <div className="flex items-center gap-2">
@@ -45,7 +50,7 @@ export function ClientsPage() {
                 Show archived
               </Label>
             </div>
-            {can("clients.manage") && (
+            {can("clients.manage") && list.length > 0 && (
               <Button size="sm" onClick={() => setCreating(true)}>
                 <Plus aria-hidden /> New client
               </Button>
@@ -61,11 +66,11 @@ export function ClientsPage() {
         <EmptyState
           icon={Building2}
           title="No clients yet"
-          description="Add a client, then connect its Azure tenant to start building the inventory."
+          description="Add a client, then connect its Azure subscriptions or Microsoft Entra ID."
           action={
             can("clients.manage") && (
-              <Button size="sm" onClick={() => setCreating(true)}>
-                Add client
+              <Button onClick={() => setCreating(true)}>
+                <Plus aria-hidden /> New client
               </Button>
             )
           }
@@ -80,12 +85,23 @@ export function ClientsPage() {
                 graph={graph.data?.filter((g) => g.clientId === c.id)}
                 loading={stats.isLoading}
                 href={href(`/clients/${c.id}`)}
+                connect={
+                  canConnect && !c.archivedAt ? href(connectPath({ client: c.id })) : undefined
+                }
               />
             </li>
           ))}
         </ul>
       )}
-      {creating && <ClientDialog client={null} onClose={() => setCreating(false)} />}
+      {creating && (
+        <ClientDialog
+          client={null}
+          onClose={() => setCreating(false)}
+          onConnect={
+            canConnect ? (c) => router.push(href(connectPath({ client: c.id }))) : undefined
+          }
+        />
+      )}
     </>
   );
 }
@@ -96,6 +112,7 @@ function ClientCard({
   graph,
   loading,
   href,
+  connect,
 }: {
   client: Client;
   stats?: ClientStats;
@@ -103,44 +120,96 @@ function ClientCard({
   graph?: readonly GraphConnection[];
   loading: boolean;
   href: string;
+  /** Where the reader connects something for this client. */
+  connect?: string;
 }) {
+  const empty = stats?.connections === 0 && graph?.length === 0;
   return (
-    <Link href={href} className="group block h-full rounded-xl outline-none">
-      <Card className="h-full p-5 transition-colors group-hover:border-primary/40 group-focus-visible:ring-2 group-focus-visible:ring-ring">
-        <div className="flex items-start gap-3">
-          <span
-            aria-hidden
-            className="mt-1 size-3 shrink-0 rounded-full"
-            style={{ background: c.color }}
-          />
-          <div className="min-w-0 flex-1">
-            <p className="font-semibold wrap-anywhere">{c.name}</p>
-            <p className="text-xs text-muted-foreground">{c.industry ?? "No industry set"}</p>
-          </div>
-          {c.archivedAt && (
-            <Badge variant="muted">
-              <Archive aria-hidden /> Archived
-            </Badge>
+    <Card className="relative h-full p-5 transition-colors focus-within:border-primary/40 hover:border-primary/40">
+      <div className="flex items-start gap-3">
+        <span
+          aria-hidden
+          className="mt-1 size-3 shrink-0 rounded-full"
+          style={{ background: c.color }}
+        />
+        <div className="min-w-0 flex-1">
+          <Link
+            href={href}
+            className="font-semibold wrap-anywhere outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-ring"
+          >
+            {c.name}
+          </Link>
+          {c.industry && <p className="text-xs text-muted-foreground">{c.industry}</p>}
+        </div>
+        {c.archivedAt && (
+          <Badge variant="muted">
+            <Archive aria-hidden /> Archived
+          </Badge>
+        )}
+      </div>
+      {empty ? (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">Nothing connected</p>
+          {connect && (
+            // Above the link that covers the card.
+            <Button asChild size="sm" variant="outline" className="relative">
+              <Link href={connect} aria-label={`Add connection for ${c.name}`}>
+                <Plus aria-hidden /> Add connection
+              </Link>
+            </Button>
           )}
         </div>
-        <p className="mt-4 text-xs text-muted-foreground">Spend this month</p>
-        <p className="text-xl font-semibold">
-          {stats ? (
-            Object.keys(stats.monthToDate).length === 0 ? (
-              <CostEmpty read={stats.costRead} compact />
+      ) : (
+        <Numbers {...{ stats, graph, loading }} />
+      )}
+      {c.tags.length > 0 && (
+        <div className="mt-3 flex flex-wrap gap-1">
+          {c.tags.slice(0, 5).map((t) => (
+            <Badge key={t} variant="outline">
+              {t}
+            </Badge>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function Numbers({
+  stats,
+  graph,
+  loading,
+}: {
+  stats?: ClientStats;
+  graph?: readonly GraphConnection[];
+  loading: boolean;
+}) {
+  return (
+    <>
+      {/* Spend, resources and findings come from Azure; without it there is nothing to say. */}
+      {stats?.connections !== 0 && (
+        <>
+          <p className="mt-4 text-xs text-muted-foreground">Spend this month</p>
+          <p className="text-xl font-semibold">
+            {stats ? (
+              Object.keys(stats.monthToDate).length === 0 ? (
+                <CostEmpty read={stats.costRead} compact />
+              ) : (
+                <CurrencyAmounts totals={stats.monthToDate} />
+              )
+            ) : loading ? (
+              "…"
             ) : (
-              <CurrencyAmounts totals={stats.monthToDate} />
-            )
-          ) : loading ? (
-            "…"
-          ) : (
-            "—"
+              "—"
+            )}
+          </p>
+          {stats && Object.keys(stats.monthToDate).length > 0 && (
+            <CostIncompleteNote read={stats.costRead} withDetails={false} />
           )}
-        </p>
-        {stats && Object.keys(stats.monthToDate).length > 0 && (
-          <CostIncompleteNote read={stats.costRead} withDetails={false} />
-        )}
-        <dl className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
+        </>
+      )}
+      <dl className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
+        {stats?.connections !== 0 && (
           <div className="flex items-center gap-1.5">
             <Server aria-hidden className="size-3.5 text-muted-foreground" />
             <dt className="sr-only">Resources</dt>
@@ -153,23 +222,29 @@ function ClientCard({
                 : "—"}
             </dd>
           </div>
+        )}
+        <div className="flex items-center gap-1.5">
+          <Cable aria-hidden className="size-3.5 text-muted-foreground" />
+          <dt className="sr-only">Connections</dt>
+          <dd>
+            {!stats
+              ? "—"
+              : stats.connections
+                ? pluralize(stats.connections, "Azure connection")
+                : "Azure not connected"}
+            {stats && stats.degradedConnections > 0 && (
+              <span className="text-warning"> ({stats.degradedConnections} need attention)</span>
+            )}
+          </dd>
+        </div>
+        {graph && (
           <div className="flex items-center gap-1.5">
-            <Cable aria-hidden className="size-3.5 text-muted-foreground" />
-            <dt className="sr-only">Connections</dt>
-            <dd>
-              {stats ? pluralize(stats.connections, "connection") : "—"}
-              {stats && stats.degradedConnections > 0 && (
-                <span className="text-warning"> ({stats.degradedConnections} need attention)</span>
-              )}
-            </dd>
+            <ContactRound aria-hidden className="size-3.5 text-muted-foreground" />
+            <dt className="sr-only">Microsoft Graph</dt>
+            <dd>Microsoft Graph {graphStatusWord(graph)}</dd>
           </div>
-          {graph && (
-            <div className="flex items-center gap-1.5">
-              <ContactRound aria-hidden className="size-3.5 text-muted-foreground" />
-              <dt className="sr-only">Microsoft Graph</dt>
-              <dd>Microsoft Graph {graphStatusWord(graph)}</dd>
-            </div>
-          )}
+        )}
+        {stats?.connections !== 0 && (
           <div className="flex items-center gap-1.5">
             <ShieldAlert
               aria-hidden
@@ -182,18 +257,9 @@ function ClientCard({
             <dt className="sr-only">Open findings</dt>
             <dd>{stats ? countWords(stats.shown.findings, "open Defender findings") : "—"}</dd>
           </div>
-        </dl>
-        {c.tags.length > 0 && (
-          <div className="mt-3 flex flex-wrap gap-1">
-            {c.tags.slice(0, 5).map((t) => (
-              <Badge key={t} variant="outline">
-                {t}
-              </Badge>
-            ))}
-          </div>
         )}
-      </Card>
-    </Link>
+      </dl>
+    </>
   );
 }
 

@@ -39,8 +39,7 @@ export default async function OnboardingPage() {
       title={hasAny ? "Add a workspace" : "Welcome to CloudLedger"}
       description={
         <>
-          Set up your organization or start with synthetic data. Invited by a colleague? Open the
-          link from your invitation email instead.
+          Invited by a colleague? Open the link in your invitation email instead.
           {hasAny && (
             <>
               {" "}

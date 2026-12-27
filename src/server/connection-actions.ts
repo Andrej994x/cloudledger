@@ -91,7 +91,7 @@ export async function connectServicePrincipal(
     return { ok: false, error: issue?.message ?? "Check the form", field: String(issue?.path[0]) };
   }
   const v = parsed.data;
-  const { supabase, user } = await authed("/app/connections/new?type=azure");
+  const { supabase, user } = await authed("/app/connections/new?see=azure");
   // Step-up first: nothing is sent to Azure without a recent authenticator code.
   if (!(await hasRecentMfa(supabase))) return STEP_UP_RESULT;
   // And only for a session the database still considers live (A08-NV-3, IR-05).
@@ -158,7 +158,7 @@ export async function connectServicePrincipal(
     ok: true,
     connectionId,
     subscriptions: access.subscriptions,
-    ...(await afterAzureCheck(supabase, connectionId, user.id, access.subscriptions)),
+    ...(await afterAzureCheck(supabase, connectionId, user.id, access.subscriptions, v.startSync)),
     ...(access.capabilities ? { capabilities: access.capabilities } : {}),
   };
 }
@@ -288,7 +288,7 @@ export async function startAzureConsent(
   const env = serverEnv();
   if (!env.AZURE_MULTITENANT_CLIENT_ID || !env.AZURE_MULTITENANT_CLIENT_SECRET)
     return { ok: false, error: "Multi-tenant consent is not configured on this server." };
-  const { supabase, user } = await authed("/app/connections/new?type=azure");
+  const { supabase, user } = await authed("/app/connections/new?see=azure");
   // One transaction that re-checks `connections.manage` on the client for the caller.
   const { data: connectionId, error } = await supabase.rpc("start_consent_connection", {
     p_client: parsed.data.clientId,

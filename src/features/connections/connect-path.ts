@@ -10,14 +10,15 @@ const path = (params: Record<string, string | null | undefined>) => {
   return `/connections/new${s ? `?${s}` : ""}`;
 };
 
-/** The start: client, then what to see. Both can be suggested. */
+/** The start: what to connect for a client. Both can be suggested. */
 export const connectPath = (o: { client?: string | null; see?: See } = {}) => path(o);
-/** `then` continues with the directory after Azure (two App Registrations). */
-export const connectAzurePath = (client: string, then?: "directory") =>
-  path({ type: "azure", client, then });
+/**
+ * One service, named by the link, so the start does not ask for it again. `tenant` is the tenant
+ * the link stands at.
+ */
+export const connectAzurePath = (client: string, tenant?: string | null) =>
+  path({ client, see: "azure", tenant, direct: "1" });
 export const connectDirectoryPath = (client: string, tenant?: string | null) =>
-  path({ type: "graph", client, tenant });
-/** One new application for both services of the client. */
-export const connectBothPath = (client: string) => path({ type: "shared", client });
+  path({ client, see: "directory", tenant, direct: "1" });
 /** Adds or resumes the other service with the stored secret of `source`. */
-export const sharedWizardPath = (source: string) => path({ type: "shared", source });
+export const sharedWizardPath = (client: string, source: string) => path({ client, source });

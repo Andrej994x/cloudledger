@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EstateRepository, Workspace } from "@/lib/data/repository";
 import { WorkspaceProvider } from "@/lib/data/workspace-context";
@@ -161,31 +161,38 @@ describe("one client, two directories, one subscription that pays for the second
     show();
     expect(await screen.findByRole("heading", { level: 2, name: /Contoso Ltd/ })).toBeVisible();
     const staff = await tenant(STAFF);
-    expect(service(staff, "Azure infrastructure").getByText("Production estate")).toBeVisible();
+    expect(service(staff, "Azure Infrastructure").getByText("Production estate")).toBeVisible();
     expect(
-      await service(staff, "Azure infrastructure").findByText("Main subscription"),
+      await service(staff, "Azure Infrastructure").findByText("Main subscription"),
     ).toBeVisible();
     expect(service(staff, "Microsoft Graph").getByText("Staff directory")).toBeVisible();
 
     const shoppers = await tenant(SHOPPERS);
     expect(shoppers.getByRole("heading", { level: 3 })).toHaveTextContent("shoppers.example");
-    expect(shoppers.getByText("Detected, not connected")).toBeVisible();
     // The subscription that pays for it is not one of its own.
-    expect(
-      service(shoppers, "Azure infrastructure").getByTestId("service-state"),
-    ).toHaveTextContent("Not configured");
+    expect(shoppers.queryByRole("region", { name: /^Azure Infrastructure/ })).toBeNull();
     expect(shoppers.queryByText("Main subscription")).toBeNull();
-    expect(shoppers.queryByRole("link", { name: "Connect Azure" })).toBeNull();
-    expect(shoppers.getByTestId("billing-link")).toHaveTextContent(/gives no access to this one/);
+    expect(shoppers.queryByRole("link", { name: /^Connect Azure/ })).toBeNull();
     const directory = service(shoppers, "Microsoft Graph");
-    expect(directory.getByTestId("service-state")).toHaveTextContent(
-      "Detected, authorization required",
-    );
-    expect(directory.getByText(/Nothing was read from this directory/)).toBeVisible();
+    expect(directory.getByTestId("service-state")).toHaveTextContent("Detected, not connected");
+    expect(directory.getByText(/^Nothing was read/)).toBeVisible();
+    // The link names the client, the service and the tenant, so none of them is asked for again.
     expect(
       directory.getByRole("link", { name: "Connect Microsoft Graph for shoppers.example" }),
-    ).toHaveAttribute("href", expect.stringContaining(SHOPPERS));
-    expect(screen.getByTestId("discovery-note")).toHaveTextContent(/This list can be incomplete/);
+    ).toHaveAttribute(
+      "href",
+      `/app/connections/new?client=${CLIENT}&see=directory&tenant=${SHOPPERS}&direct=1`,
+    );
+    // Where it was found and what the billing link means is one click away.
+    fireEvent.click(shoppers.getByRole("button", { name: /^About/ }));
+    expect(await screen.findByTestId("billing-link")).toHaveTextContent(
+      /gives no access to the directory/,
+    );
+    expect(document.body).toHaveTextContent(/Azure inventory, resource type .*ciamDirectories/);
+    const note = screen.getByTestId("discovery-note");
+    expect(note).toHaveTextContent("1 further directory detected in Azure.");
+    fireEvent.click(within(note).getByRole("button", { name: /^How detection works/ }));
+    expect(await screen.findByText(/This list can be incomplete/)).toBeVisible();
   });
 
   it("numbers only from complete reads; a refused list is no access, not 0", async () => {
@@ -207,7 +214,10 @@ describe("one client, two directories, one subscription that pays for the second
     expect(card.getByText("Not read yet")).toBeVisible();
     expect(card.queryByText("7")).toBeNull();
     expect(card.queryByText("31")).toBeNull();
-    expect(card.getByTestId("fact-permissions")).toHaveTextContent(/^PermissionsPartial/);
+    // One main state, with the same numbers as in the details.
+    expect(card.getAllByTestId("service-status")).toHaveLength(1);
+    expect(card.getByTestId("service-status")).toHaveTextContent("Partial");
+    expect(card.getByTestId("status-detail")).toHaveTextContent(/^2 of 4 lists up to date/);
   });
 
   it("a member without Identity sees no directory that is not connected, and no numbers", async () => {
@@ -240,21 +250,24 @@ describe("one service does not speak for the other", () => {
     show();
     const a = within(await screen.findByTestId("azure-connection-a1"));
     const g = within(await screen.findByTestId("graph-connection-g1"));
-    expect(await a.findByText(/^Failed,/)).toBeVisible();
-    expect(a.getByTestId("fact-sign-in")).toHaveTextContent("Accepted");
-    expect(g.getByTestId("fact-last synchronization")).toHaveTextContent(/Succeeded/);
+    await waitFor(() => expect(a.getByTestId("service-status")).toHaveTextContent("Failed"));
+    // Earlier data stays and says from when it is.
+    expect(a.getByTestId("status-detail")).toHaveTextContent(
+      /^The last sync did not finish\. Showing data from/,
+    );
+    expect(g.getByTestId("service-status")).toHaveTextContent("Synced");
   });
 
   it("a list that could not be loaded is unknown, not absent; the other one stays", async () => {
     data.azure = fails;
     show();
     const staff = await tenant(STAFF);
-    expect(service(staff, "Azure infrastructure").getByTestId("service-state")).toHaveTextContent(
+    expect(service(staff, "Azure Infrastructure").getByTestId("service-state")).toHaveTextContent(
       "Unknown",
     );
     expect(service(staff, "Microsoft Graph").getByText("Staff directory")).toBeVisible();
     expect(screen.getByRole("region", { name: "Azure connections" })).toBeVisible();
-    expect(document.body).not.toHaveTextContent("No Azure connection of this client");
+    expect(document.body).not.toHaveTextContent("No Azure connection signs in");
     expect(screen.getByTestId("discovery-note")).toHaveTextContent(/could not be checked/);
   });
 
@@ -272,8 +285,80 @@ describe("one service does not speak for the other", () => {
     data.graph = async () => [];
     data.resources = async () => ({ total: 0, rows: [] });
     show();
-    expect(await screen.findByText("No connection yet")).toBeVisible();
+    expect(await screen.findByText("No connections yet")).toBeVisible();
     expect(screen.queryByTestId("discovery-note")).toBeNull();
+    // One action, and no table or tab without anything in it.
+    expect(screen.getAllByRole("link", { name: "Add connection" })).toHaveLength(1);
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("the history stays within reach when no list could be loaded", async () => {
+    data.azure = fails;
+    data.graph = fails;
+    show();
+    expect(await screen.findByRole("tab", { name: "Sync history" })).toBeVisible();
+    expect(screen.queryByText("No connections yet")).toBeNull();
+  });
+});
+
+describe("synchronizing", () => {
+  const job = (o: object) => ({
+    connectionId: "a1",
+    capabilities: {},
+    lastFinished: null,
+    active: [{ kind: "full", trigger: "manual", runAfter: at, progress: 0, ...o }],
+  });
+  const row = async () => within(await screen.findByTestId("azure-connection-a1"));
+
+  it("queued is not reading, and the button says why it cannot be used", async () => {
+    data.jobs = [job({ status: "queued" })];
+    show();
+    const a = await row();
+    await waitFor(() => expect(a.getByTestId("service-status")).toHaveTextContent("Queued"));
+    const button = a.getByRole("button", { name: "Sync now: Production estate" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription("A sync is already queued.");
+    expect(a.getByText("A sync is already queued.")).toBeVisible();
+    expect(a.queryByRole("progressbar")).toBeNull();
+    // The directory has no job, so its button can be used.
+    const g = within(screen.getByTestId("graph-connection-g1"));
+    expect(g.getByRole("button", { name: /^Sync now/ })).toBeEnabled();
+  });
+
+  it("a running one shows its progress", async () => {
+    data.jobs = [job({ status: "running", progress: 40, stage: "Reading inventory" })];
+    show();
+    const a = await row();
+    await waitFor(() => expect(a.getByTestId("service-status")).toHaveTextContent("Syncing"));
+    expect(a.getByRole("progressbar")).toBeVisible();
+    expect(a.getByTestId("status-detail")).toHaveTextContent("Reading inventory");
+  });
+
+  it("before the choice there is nothing to synchronize, only the choice", async () => {
+    data.subs = async () => [sub({ isSelected: false, choice: "waiting" })];
+    data.azure = async () => [azure({ lastSuccessfulSyncAt: null, capabilities: {} })];
+    show();
+    const a = await row();
+    await waitFor(() =>
+      expect(a.getByTestId("service-status")).toHaveTextContent("Awaiting selection"),
+    );
+    expect(a.queryByRole("button", { name: /^Sync now/ })).toBeNull();
+    expect(a.getByRole("button", { name: "Choose subscriptions" })).toBeVisible();
+  });
+
+  it("the history is a view of its own", async () => {
+    show();
+    await row();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByRole("tab", { name: "Sync history" })).toBeVisible();
+  });
+
+  it("without a job the history is a sentence, not an empty table", async () => {
+    query = "view=history";
+    show();
+    expect(await screen.findByText(/^No syncs yet/)).toBeVisible();
+    expect(screen.queryByRole("table")).toBeNull();
   });
 });
 
@@ -291,11 +376,12 @@ describe("what is not confirmed", () => {
     show();
     const open = within(await screen.findByTestId("tenant-unconfirmed"));
     expect(open.getByText("Staff directory")).toBeVisible();
-    expect(open.getByText(/Tenant ID entered:/)).toHaveTextContent(STAFF);
-    expect(open.getByTestId("fact-sign-in")).toHaveTextContent("Not checked yet");
+    expect(open.getByText(/Tenant ID entered:/)).toBeVisible();
+    expect(open.getByRole("button", { name: `Copy tenant ID ${STAFF}` })).toBeVisible();
+    expect(open.getByTestId("service-status")).toHaveTextContent("Access not checked");
     const staff = await tenant(STAFF);
     expect(service(staff, "Microsoft Graph").getByTestId("service-state")).toHaveTextContent(
-      "Not configured",
+      "Not connected",
     );
   });
 
@@ -329,7 +415,7 @@ describe("what is not confirmed", () => {
     ];
     show();
     const card = within(await screen.findByTestId("azure-connection-a1"));
-    expect(await card.findByText(/1 new subscription found and not monitored/)).toBeVisible();
+    expect(await card.findByText(/1 new subscription found, not monitored/)).toBeVisible();
     const rows = card.getAllByTestId("subscription");
     expect(rows).toHaveLength(5);
     expect(rows[0]).toHaveTextContent("Zeta new");
@@ -354,12 +440,12 @@ describe("what is not confirmed", () => {
   });
 });
 
-describe("part 2 of both, after the administrator consent for Azure", () => {
+describe("the directory, after the administrator consent for Azure", () => {
   it("offers the directory of the same client, and can be left", async () => {
     query = "connected=1&then=a1";
     show();
-    const part = within(await screen.findByRole("region", { name: "Part 2 of 2: the directory" }));
-    const link = part.getByRole("link", { name: "Continue with the directory" });
+    const part = within(await screen.findByRole("region", { name: "Next: Microsoft Entra ID" }));
+    const link = part.getByRole("link", { name: "Connect Microsoft Entra ID" });
     expect(link.getAttribute("href")).toContain(`client=${CLIENT}`);
     fireEvent.click(part.getByRole("button", { name: "Not now" }));
     expect(replace.mock.calls[0]![0]).not.toContain("then=");
@@ -369,13 +455,13 @@ describe("part 2 of both, after the administrator consent for Azure", () => {
     query = q;
     show();
     await tenant(STAFF);
-    expect(screen.queryByRole("region", { name: /^Part 2 of 2/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: /^Next:/ })).toBeNull();
   });
 
   it("is not shown to a viewer who opens the link", async () => {
     query = "then=a1";
     show("viewer");
     await tenant(STAFF);
-    expect(screen.queryByRole("region", { name: /^Part 2 of 2/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: /^Next:/ })).toBeNull();
   });
 });

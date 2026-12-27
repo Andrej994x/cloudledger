@@ -50,6 +50,8 @@ export async function afterAzureCheck(
   connectionId: string,
   actor: string,
   subscriptions: Found,
+  /** False: whoever asked starts the synchronization with a step of its own. */
+  startSync = true,
 ): Promise<AfterAzureCheck> {
   const stored = await recordSubscriptions(connectionId, actor, subscriptions);
   const { data } = await supabase
@@ -58,11 +60,16 @@ export async function afterAzureCheck(
     .eq("connection_id", connectionId)
     .eq("is_selected", true)
     .limit(1);
-  if (data?.length) return { next: "sync", syncQueued: await queueSync(supabase, connectionId) };
+  if (data?.length)
+    return { next: "sync", syncQueued: startSync && (await queueSync(supabase, connectionId)) };
   if (subscriptions.length === 0) return { next: "look", syncQueued: false };
   if (stored) return { next: "choose", syncQueued: false };
-  // The list could not be stored now. A job reads it again, and only it.
-  return { next: "look", syncQueued: await queueSync(supabase, connectionId, "validate") };
+  // The list could not be stored now. A job reads it again, and only it; where a step follows,
+  // that step has the button for it.
+  return {
+    next: "look",
+    syncQueued: startSync && (await queueSync(supabase, connectionId, "validate")),
+  };
 }
 
 /** Service role only in the database, which checks again that `actor` manages the connection. */

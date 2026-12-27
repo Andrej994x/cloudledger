@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ConnectionStatusBadge } from "@/components/shared/badges";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Button } from "@/components/ui/button";
-import { connectPath } from "@/features/connections/connect-path";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { useGraphConnections, useRepoQuery } from "@/lib/data/hooks";
+import { knownSyncState } from "@/features/connections/job-state";
+import { ServiceStatusBadge } from "@/features/connections/service-row";
+import { useServiceStatus } from "@/features/connections/use-service-status";
+import { connectDirectoryPath } from "@/features/connections/connect-path";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { useGraphConnections, useRepoQuery, useSyncStates } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useNow } from "@/lib/data/use-now";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
@@ -59,10 +61,6 @@ export function ClientIdentityCard({ clientId }: { clientId: string }) {
       <CardHeader>
         <div>
           <CardTitle>Microsoft Entra directories</CardTitle>
-          <CardDescription>
-            Optional, through Microsoft Graph. Each directory has its own connection and is read on
-            its own. Azure works without them.
-          </CardDescription>
         </div>
         {!!graph.data?.length && <AddDirectoryButton clientId={clientId} />}
       </CardHeader>
@@ -76,7 +74,7 @@ export function ClientIdentityCard({ clientId }: { clientId: string }) {
             Microsoft Graph is not connected for this client.{" "}
             {canConnect && (
               <Link
-                href={href(connectPath({ client: clientId, see: "directory" }))}
+                href={href(connectDirectoryPath(clientId))}
                 className="font-medium text-primary hover:underline"
               >
                 Connect Microsoft Graph
@@ -108,6 +106,8 @@ function Directory({
   const href = useHref();
   const { setClientId } = useScope();
   const now = useNow();
+  const states = useSyncStates(c.clientId);
+  const { status } = useServiceStatus(c, knownSyncState(states, c.id));
   const alertDays = useAlertDays();
   const counts = useRepoQuery(
     ["directory", "counts", c.clientId],
@@ -136,7 +136,7 @@ function Directory({
         <div className="grid min-w-0 gap-0.5">
           <h3 className="flex flex-wrap items-center gap-2 font-medium">
             <span className="wrap-anywhere">{c.displayName}</span>
-            <ConnectionStatusBadge status={c.status} />
+            <ServiceStatusBadge status={status} />
           </h3>
           <p className="text-xs text-muted-foreground">
             <DirectoryIdentity connection={c} kind={kind} />

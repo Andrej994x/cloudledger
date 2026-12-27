@@ -217,9 +217,21 @@ describe("one new application for both", () => {
     expect(second!.p_ciphertext).not.toBe(first!.p_ciphertext);
     expect(called("request_sync")).toEqual([expect.objectContaining({ p_connection_id: GRAPH })]);
     expect(afterAzureCheck.mock.calls.map((c) => c.slice(1))).toEqual([
-      [first!.p_id, expect.any(String), AZURE_OK.subscriptions],
+      [first!.p_id, expect.any(String), AZURE_OK.subscriptions, true],
     ]);
     expect(JSON.stringify([rpc.mock.calls, res])).not.toContain("TEST_ONLY");
+  });
+
+  it("startSync: false stores the same and queues nothing: the wizard starts it at its end", async () => {
+    const res = await connectSharedApplication({ ...input, startSync: false });
+    expect(res).toMatchObject({
+      ok: true,
+      azure: { connected: true, syncQueued: false },
+      graph: { connected: true, connectionId: GRAPH, syncQueued: false },
+    });
+    expect(stored()).toEqual(["create_service_principal_connection", "connect_shared_application"]);
+    expect(synced()).toBe(0);
+    expect(afterAzureCheck.mock.calls[0]![4]).toBe(false);
   });
 
   it.each([
@@ -361,6 +373,16 @@ describe("adding a service to a connected application", () => {
     expect(stored()).toEqual(["connect_shared_application"]);
     expect(called("request_sync")).toHaveLength(1);
     expect(JSON.stringify([rpc.mock.calls, res])).not.toContain("TEST_ONLY");
+  });
+
+  it("startSync: false adds Graph without queueing its first read", async () => {
+    connections = [row(AZURE, "azure")];
+    expect(await add({ startSync: false })).toMatchObject({
+      ok: true,
+      graph: { connected: true, syncQueued: false },
+    });
+    expect(stored()).toEqual(["connect_shared_application"]);
+    expect(synced()).toBe(0);
   });
 
   it("Azure is added to Graph", async () => {

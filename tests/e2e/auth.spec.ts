@@ -55,45 +55,34 @@ test.describe("first run", () => {
     await page.getByRole("button", { name: /New client/ }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("Name", { exact: true }).fill("Contoso E2E");
-    await dialog.getByRole("button", { name: /Create|Save/ }).click();
-    await expect(dialog).toBeHidden();
-    await expect(page.getByRole("main").getByText("Contoso E2E").first()).toBeVisible();
-
-    // The wizard validates identifiers locally before anything is sent to Microsoft.
-    await page.goto("/app/connections/new");
-    await page.getByRole("combobox", { name: "Client", exact: true }).click();
-    await page.getByRole("option", { name: "Contoso E2E" }).click();
-    await page.getByRole("radio", { name: /^Azure resources/ }).check();
-    await page.getByRole("link", { name: "Continue" }).click();
+    // "Create & connect" goes on with the new client; it is not asked for again.
+    await dialog.getByRole("button", { name: "Create & connect" }).click();
     await expect(page.getByTestId("chosen-client")).toContainText("Contoso E2E");
-    await page.getByLabel("Connection name").fill("Contoso production tenant");
-    await page.getByRole("button", { name: /Continue/ }).click();
-    await expect(
-      page.getByRole("heading", { name: "Create a read-only service principal" }),
-    ).toBeVisible();
-    await expect(page.getByText("Required", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: /Enter credentials/ }).click();
+    await page.getByRole("radio", { name: /^Azure resources/ }).check();
+    await page.getByRole("button", { name: "Continue" }).click();
 
-    await page.getByLabel("Directory (tenant) ID").fill("not-a-guid");
-    await page.getByLabel("Application (client) ID").fill("also-not-a-guid");
-    await page.getByRole("button", { name: "Verify and connect" }).click();
+    // The form validates identifiers locally before anything is sent to Microsoft.
+    await expect(page.getByText("Reader", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Connection name")).toHaveValue("Contoso E2E Azure");
+    await page.getByLabel("Tenant ID").fill("not-a-guid");
+    await page.getByLabel("Client ID").fill("also-not-a-guid");
+    await page.getByRole("button", { name: "Verify & connect" }).click();
     await expect(page.getByText("Enter a GUID").first()).toBeVisible();
-    // Still on the credentials step: nothing was submitted.
-    await expect(page.getByLabel("Client secret value")).toBeVisible();
+    // Still on the same step: nothing was submitted.
+    await expect(page.getByLabel("Client secret")).toBeVisible();
 
-    // Microsoft Graph is a separate, optional choice with its own steps and confirmation.
-    await page.goto("/app/connections/new");
-    await page.getByRole("combobox", { name: "Client", exact: true }).click();
-    await page.getByRole("option", { name: "Contoso E2E" }).click();
-    await page.getByRole("radio", { name: /^A Microsoft Entra directory/ }).check();
-    await page.getByRole("link", { name: "Continue" }).click();
-    await expect(page.getByText("This covers the whole tenant")).toBeVisible();
-    await page.getByRole("button", { name: /^Continue/ }).click();
-    await page.getByRole("button", { name: /^Enter credentials/ }).click();
-    await page.getByLabel("Directory (tenant) ID").fill("not-a-guid");
-    await page.getByRole("button", { name: /^Continue to review/ }).click();
+    // Microsoft Entra ID is a separate, optional choice with its own confirmation.
+    await page.getByRole("button", { name: "Back" }).click();
+    await page.getByRole("radio", { name: /^Microsoft Entra ID/ }).check();
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByText(/Tenant-wide access/)).toBeVisible();
+    await page.getByLabel("Tenant ID").fill("not-a-guid");
+    await page.getByRole("button", { name: "Verify & connect" }).click();
     await expect(page.getByText("Enter a GUID").first()).toBeVisible();
     await expect(page.getByText(/^Confirm that the whole tenant may be read/)).toBeVisible();
+
+    await page.goto("/app/clients");
+    await expect(page.getByRole("main").getByText("Contoso E2E").first()).toBeVisible();
 
     // Not connected is a state of its own, not an empty list.
     await page.goto("/app/identity");

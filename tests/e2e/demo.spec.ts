@@ -73,7 +73,7 @@ test("demo changes stay in the browser and can be reset", async ({ page }) => {
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Name", { exact: true }).fill("Browser-only Budget");
   await dialog.getByLabel("Amount", { exact: true }).fill("1234");
-  await dialog.getByRole("button", { name: /Create|Save/ }).click();
+  await dialog.getByRole("button", { name: "Create budget", exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByText("Browser-only Budget").first()).toBeVisible();
 
@@ -92,7 +92,7 @@ test("account-level actions are refused in the public demo", async ({ page }) =>
   await page.getByRole("button", { name: /New client/ }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Name", { exact: true }).fill("Should not exist");
-  await dialog.getByRole("button", { name: /Create|Save/ }).click();
+  await dialog.getByRole("button", { name: "Create client", exact: true }).click();
   await expect(page.getByText("Not available in the public demo").first()).toBeVisible();
 });
 
@@ -170,7 +170,7 @@ test("a subscription scope never narrows the data of a directory", async ({ page
   await page.goto("/demo/connections");
   // Northstar has Azure and two directories.
   await page
-    .getByRole("region", { name: /^Client Northstar/ })
+    .getByRole("region", { name: "Northstar Technologies", exact: true })
     .getByRole("button", { name: /^Resource groups and resources of/ })
     .first()
     .click();

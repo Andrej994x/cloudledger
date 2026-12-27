@@ -84,7 +84,7 @@ export function ApplicationSection({
       {manageable && partner !== undefined && on && !partnerOn && !separate && (
         <div>
           <Button size="sm" variant="outline" asChild>
-            <Link href={href(sharedWizardPath(c.id))}>
+            <Link href={href(sharedWizardPath(c.clientId, c.id))}>
               {partner ? `Reconnect ${other}` : `Add ${other} with this application`}
             </Link>
           </Button>

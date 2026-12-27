@@ -56,7 +56,10 @@ const live = (id: string, at: string, open: Overlay["open"]): Overlay => ({
 });
 
 const connection = async (page: Page) =>
-  page.getByRole("button", { name: "Details", exact: true }).first().click();
+  page
+    .getByRole("button", { name: /^Details: / })
+    .first()
+    .click();
 
 /** Shows the synthetic connections as service principals, which have more actions. Reads only. */
 const asServicePrincipal = async (page: Page) => {
@@ -79,6 +82,7 @@ const asServicePrincipal = async (page: Page) => {
 const managed = (id: string, button: string): Overlay => ({
   ...live(id, "/connections", async (page) => {
     await connection(page);
+    await page.getByRole("dialog").getByRole("tab", { name: "Authentication" }).click();
     await page.getByRole("dialog").getByRole("button", { name: button }).click();
     await expect(page.locator("[role=dialog],[role=alertdialog]")).toHaveCount(2);
   }),
@@ -116,6 +120,10 @@ const OVERLAYS: Overlay[] = [
   {
     ...live("connection-managed", "/connections", async (page) => {
       await connection(page);
+      await page
+        .getByRole("dialog")
+        .getByRole("tab", { name: /^Subscriptions/ })
+        .click();
       await expect(page.getByRole("dialog").getByRole("checkbox")).not.toHaveCount(0);
     }),
     prepare: asServicePrincipal,

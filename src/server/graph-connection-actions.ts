@@ -76,7 +76,7 @@ export async function connectMicrosoftGraph(
     return { ok: false, error: issue?.message ?? "Check the form", field: String(issue?.path[0]) };
   }
   const v = parsed.data;
-  const { supabase, user } = await authed("/app/connections/new?type=graph");
+  const { supabase, user } = await authed("/app/connections/new?see=directory");
   if (!(await hasRecentMfa(supabase))) return STEP_UP_RESULT;
   if (!(await getLiveSession(supabase))) return SESSION_ENDED;
   if (await rateLimited(supabase)) return RATE_LIMITED_RESULT;
@@ -159,7 +159,7 @@ export async function connectMicrosoftGraph(
     connectionId,
     sources: access.sources,
     permissions: access.permissions,
-    syncQueued: await queueSync(supabase, connectionId),
+    syncQueued: v.startSync && (await queueSync(supabase, connectionId)),
   };
 }
 

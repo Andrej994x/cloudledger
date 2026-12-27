@@ -14,8 +14,14 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 | M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | Complete                                                                                                                        |
 | M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Complete except automated accessibility (F-16), page-by-page visual review (G-08) and load testing (F-530)                      |
 
-## Current state (2026-12-26)
+## Current state (2026-12-27)
 
+- **Redesign of connecting, Connections and Clients (2026-12-27):** on the same branch and draft pull request. Connecting has three
+  steps instead of up to seven, starts from the client that is in view, and synchronizes only after the last action.
+  Connections shows one main state for each service, with the rest under Details; a client without a connection has one action
+  instead of empty numbers and tables. No permission, migration or worker rule changed. Synthetic data only.
+  [Design](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#312-redesign-of-connecting-and-connections),
+  [checks, review and limits](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md#18-redesign-of-connecting-connections-and-clients-2026-12-27).
 - **Client → tenant → Azure and Microsoft Graph (2026-12-26):** on the same branch and draft pull request. Connecting starts
   with the client and what to see; subscriptions are chosen before the first synchronization, and later ones need approval by
   default; Connections shows each tenant with its own Azure and Microsoft Graph state. Tested with synthetic data only. Migration

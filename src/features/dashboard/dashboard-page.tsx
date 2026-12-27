@@ -30,6 +30,7 @@ import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Segmented, SegmentedItem } from "@/components/ui/segmented";
 import { useClientMap, useConnections, useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
+import { ConnectFirst, useNothingConnected } from "@/features/connections/connect-first";
 import { ConnectionsPending } from "@/features/shared/connections-lookup";
 import { SubscriptionStates } from "@/features/shared/subscription-state";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
@@ -91,7 +92,16 @@ export function DashboardPage() {
   const scope = useScopeFilter();
   const can = useCan();
   const href = useHref();
+  const nothing = useNothingConnected(scope.scope.clientId);
 
+  // One action instead of a page of empty numbers and charts.
+  if (nothing)
+    return (
+      <>
+        <PageHeader title="Dashboard" />
+        <ConnectFirst clientId={scope.scope.clientId} />
+      </>
+    );
   return (
     <>
       <PageHeader

@@ -206,13 +206,13 @@ unit `graph/shared-application`, `domain/access-health`, `components/shared-conn
 **Client, tenant, services and monitoring scope.** `subscription-choice` runs the real engine and the members' own sessions with a
 scripted Azure: no data is collected before the choice, a choice made on an older list or during a run is refused, later subscriptions wait or are included, the tenant is the one Azure named, and one
 subscription is not read twice for a client, also not after it was excluded elsewhere. `upgrade-subscription-choice` runs from `20261225000300`. pgTAP `037_subscription_choice`; unit
-`domain/tenant-groups`, `domain/service-state`; component `connect-start`, `connect-azure-wizard`, `subscription-choice`,
-`connections-page`; browser `connect-flow` at 1280, 768 and 375 px.
+`domain/tenant-groups`, `domain/service-state`; `domain/service-status`; component `connect-flow`, `client-start`,
+`subscription-choice`, `connections-page`; browser `connect-flow` at 1440, 1280, 768, 390 and 375 px.
 
 **Several directories of one client.** `graph-identity` ("two directories of one client"): the same person in both stays
 two entries, one with a wrong secret fails alone, each has its own job, and a directory Azure names is found only by members who may see
 that client. `c1-scoped-worker` and pgTAP `032`: a controlled job takes only its own directory. `upgrade-several-directories` runs from
-`20261225000200`. Unit `domain/customer-directories`; component `identity-page`, `connect-graph-wizard`, `report-sections`.
+`20261225000200`. Unit `domain/customer-directories`; component `identity-page`, `connect-flow`, `report-sections`.
 
 **Microsoft Graph Core.** `graph-identity` drives the real queue, lease, engine and commit functions
 against a mock directory (`tests/graph/mock-graph.ts`): several tenants, one tenant in two clients and
@@ -223,7 +223,7 @@ identities, unknown types, a permission that allows changes, and the independenc
 fences, the same-application rule, credential notices, settings and retention. Unit:
 `tests/unit/graph/*` (transport guard, paging, retries, permission classification, connecting and
 replacing a secret), `domain/directory-read`, `domain/action-center-graph`; component: `identity-page`,
-`connect-graph-wizard`, `rbac-names`. **A passing mock test shows how CloudLedger reacts to a response,
+`connect-flow`, `rbac-names`. **A passing mock test shows how CloudLedger reacts to a response,
 not what Microsoft sends.** Requirement by requirement, with gaps:
 [traceability](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md).
 
@@ -297,7 +297,7 @@ refuses `E2E_BASE_URL`, and an already running server is never reused. Playwrigh
   refused; CSV export; an alert resolved in Azure that is open for the team; the details of a change;
   no horizontal overflow at 768 px and 390 px.
 - `auth.spec.ts`: `/app` requires a session; generic error for wrong credentials; sign-up
-  validation; first run — sign in, create an organization and a client, walk the Azure wizard
+  validation; first run — sign in, create an organization and a client, walk the connection steps
   to local validation (nothing is sent to Microsoft).
 - `smoke.spec.ts`: health endpoint.
 - `mfa.spec.ts`: first-time authenticator setup with the setup key (QR code shown), wrong

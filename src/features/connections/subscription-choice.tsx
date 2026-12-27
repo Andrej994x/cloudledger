@@ -1,8 +1,8 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, Search } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { RefreshCw, Search, ShieldQuestion } from "lucide-react";
+import { useId, useState } from "react";
 import { toast } from "sonner";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
@@ -14,10 +14,9 @@ import {
   useConnections,
   useRepoMutation,
   useSubscriptions,
-  useSyncStates,
   useWorkspaceKey,
 } from "@/lib/data/hooks";
-import { CHOICE_CHANGED } from "@/lib/data/repository";
+import { CHOICE_CHANGED, type EstateRepository } from "@/lib/data/repository";
 import { useCan } from "@/lib/data/workspace-context";
 import { AZURE_ROLES } from "@/lib/domain/azure-roles";
 import {
@@ -27,177 +26,125 @@ import {
   subscriptionsText,
   type SubscriptionDecision,
 } from "@/lib/domain/subscription-choice";
-import {
-  elsewhereText,
-  readElsewhere,
-  subscriptionTenant,
-  type ReadElsewhere,
-} from "@/lib/domain/tenant-groups";
+import { elsewhereText, readElsewhere, type ReadElsewhere } from "@/lib/domain/tenant-groups";
 import type { Connection, ConnectionSyncState, Subscription } from "@/lib/domain/types";
-import { cn } from "@/lib/utils";
-import { syncStateOf } from "./job-state";
-import { Mono, ReviewRows } from "./wizard-parts";
+import { OptionCard } from "./wizard-parts";
 
 const FILTER_FROM = 9;
 type Later = Connection["newSubscriptions"];
-const LATER: Record<Later, { title: string; text: string }> = {
+export const LATER: Record<Later, { title: string; text: string }> = {
   ask: {
     title: "Require approval",
-    text: "A subscription found later is listed here and nothing is read from it until somebody approves it. Those who manage the connection get a notification.",
+    text: "Nothing is read from a new subscription until somebody approves it.",
   },
   include: {
     title: "Monitor automatically",
-    text: "Every subscription the application can read later is included at the next synchronization, without asking. Those who manage the connection get a notification.",
+    text: "Every subscription the application can read is included at the next sync.",
   },
 };
 
-/** What was saved, for the step that follows. */
-export interface SavedChoice {
-  monitored: number;
-  syncQueued: boolean;
-}
-
-/** What follows from a saved choice, for the end of a wizard. */
-export const savedText = (s: SavedChoice): string =>
-  s.monitored === 0
-    ? "No subscription is monitored, so nothing is read. You can change this on the connection."
-    : `${subscriptionsText(s.monitored)} monitored. ${
-        s.syncQueued
-          ? "The first synchronization is queued. Large tenants can take several minutes."
-          : "Select Sync now on the connection to start the first synchronization."
-      }`;
-
-/** What a wizard adds to the review before the first synchronization. */
-export interface ReviewFacts {
-  client: string;
-  /** What happens with Microsoft Graph for this client, in a few words. */
-  graph: ReactNode;
-}
-/** The two steps of the choice in a wizard. */
-export type ChoiceStage = "scope" | "review";
-
 /**
- * The subscriptions of one Azure connection: which are read, and what happens with those found
- * later. Used when a connection is made and, later, in its details. Reads what is stored; asking
- * Azure again is a job of its own.
+ * The subscriptions of one Azure connection in its details: which are read, and what happens
+ * with those found later. Reads what is stored; asking Azure again is a job of its own.
  */
 export function SubscriptionChoice({
   connectionId,
   clientId,
   state,
   manageable,
-  onSaved,
-  review,
-  onStage,
 }: {
   connectionId: string;
   clientId: string;
-  /** Jobs of the connection; undefined while they are not known. */
-  state: ConnectionSyncState | undefined;
+  /** Jobs of the connection; undefined while they are not known, null when they could not be loaded. */
+  state: ConnectionSyncState | undefined | null;
   manageable: boolean;
-  onSaved?: (saved: SavedChoice) => void;
-  /** Set in a wizard: the choice is shown once more, with everything else, before it is saved. */
-  review?: ReviewFacts;
-  onStage?: (stage: ChoiceStage) => void;
 }) {
-  const [reviewing, setReviewing] = useState(false);
-  const stage = (next: boolean) => {
-    setReviewing(next);
-    onStage?.(next ? "review" : "scope");
-  };
+  const rows = useConnectionSubscriptions(connectionId, clientId);
+  if ("pending" in rows) return rows.pending;
+  const { connection, subscriptions, all, names } = rows;
+  return (
+    <div className="grid gap-4 text-sm">
+      {subscriptions.length === 0 ? (
+        <NoSubscriptions />
+      ) : manageable ? (
+        <ChoiceForm
+          connection={connection}
+          subscriptions={subscriptions}
+          elsewhere={readElsewhere(all, connection)}
+          names={names}
+          running={isReading(state)}
+        />
+      ) : (
+        <ReadOnlyList connection={connection} subscriptions={subscriptions} />
+      )}
+      <LookAgain connection={connection} state={state} />
+    </div>
+  );
+}
+
+/** Data is read now. The choice holds for a whole run, so it cannot change meanwhile. */
+export const isReading = (state: ConnectionSyncState | undefined | null): boolean =>
+  !!state?.active.some((j) => j.status === "running" && j.kind !== "validate");
+
+export function NoSubscriptions() {
+  return (
+    <p className="text-sm text-muted-foreground" data-testid="no-subscriptions">
+      No subscriptions stored yet: Azure returned none, or the list was not read. The application
+      needs the {AZURE_ROLES.reader.role} role on each subscription.
+    </p>
+  );
+}
+
+/** One connection with its stored subscriptions, or what to show while they are not known. */
+export function useConnectionSubscriptions(connectionId: string, clientId: string) {
   const connections = useConnections(clientId);
   const subscriptions = useSubscriptions(clientId);
   const connection = connections.data?.find((c) => c.id === connectionId);
   const error = connections.error ?? subscriptions.error;
   // What is already on the screen stays there when a later refresh fails.
   if (error && !(connection && subscriptions.data))
-    return (
-      <ErrorState
-        error={error}
-        onRetry={() => void Promise.all([connections.refetch(), subscriptions.refetch()])}
-      />
-    );
-  if (!connection || !subscriptions.data) return <LoadingBlock rows={3} />;
-  const mine = subscriptions.data
-    .filter((s) => s.connectionId === connectionId)
-    .sort((a, b) => a.displayName.localeCompare(b.displayName));
-  return (
-    <div className="grid gap-3 text-sm">
-      {mine.length === 0 ? (
-        <p className="text-muted-foreground">
-          No subscription is stored for this connection. Either Azure returned none, or the list was
-          not read yet. The application needs the {AZURE_ROLES.reader.role} role on each
-          subscription to monitor; after it is assigned, look again.
-        </p>
-      ) : manageable ? (
-        <ChoiceForm
-          connection={connection}
-          subscriptions={mine}
-          elsewhere={readElsewhere(subscriptions.data, connection)}
-          names={new Map(connections.data?.map((c) => [c.id, c.displayName]))}
-          running={!!state?.active.some((j) => j.status === "running" && j.kind !== "validate")}
-          onSaved={onSaved}
-          review={review}
-          reviewing={reviewing}
-          onReview={stage}
+    return {
+      pending: (
+        <ErrorState
+          error={error}
+          onRetry={() => void Promise.all([connections.refetch(), subscriptions.refetch()])}
         />
-      ) : (
-        <ReadOnlyList connection={connection} subscriptions={mine} />
-      )}
-      {!reviewing && <LookAgain connection={connection} state={state} />}
-    </div>
-  );
+      ),
+    };
+  if (!connection || !subscriptions.data) return { pending: <LoadingBlock rows={3} /> };
+  return {
+    connection,
+    subscriptions: subscriptions.data
+      .filter((s) => s.connectionId === connectionId)
+      .sort((a, b) => a.displayName.localeCompare(b.displayName)),
+    all: subscriptions.data,
+    names: new Map(connections.data?.map((c) => [c.id, c.displayName])),
+  };
 }
 
-/** The choice inside a wizard, which has no page around it that follows the jobs. */
-export function SubscriptionChoiceStep(props: {
-  connectionId: string;
-  clientId: string;
-  onSaved?: (saved: SavedChoice) => void;
-  review: ReviewFacts;
-  onStage?: (stage: ChoiceStage) => void;
-}) {
-  const states = useSyncStates(props.clientId);
-  return (
-    <SubscriptionChoice
-      {...props}
-      state={states.data && syncStateOf(states.data, props.connectionId)}
-      manageable
-    />
-  );
+/** What was saved and which synchronizations could not be queued. */
+export interface SavedChoice {
+  monitored: number;
+  queued: string[];
+  /** Per connection that was asked for: why no synchronization was queued. */
+  failed: { connectionId: string; error: string }[];
 }
 
-function ChoiceForm({
-  connection: c,
-  subscriptions,
-  elsewhere,
-  names,
-  running,
-  onSaved,
-  review,
-  reviewing,
-  onReview,
-}: {
-  connection: Connection;
-  subscriptions: Subscription[];
-  elsewhere: ReadonlyMap<string, ReadElsewhere>;
-  names: ReadonlyMap<string, string>;
-  /** Data is read now. The choice holds for a whole run, so it cannot change meanwhile. */
-  running: boolean;
-  onSaved?: (saved: SavedChoice) => void;
-  review: ReviewFacts | undefined;
-  reviewing: boolean;
-  onReview: (reviewing: boolean) => void;
-}) {
-  const id = useId();
-  const can = useCan();
+/**
+ * The choice while somebody makes it. Everything they did not change follows the stored rows,
+ * and what somebody else saved meanwhile is never overwritten.
+ */
+export function useChoice(
+  c: Connection,
+  subscriptions: readonly Subscription[],
+  onSaved?: (saved: SavedChoice) => void,
+) {
   /** Only what the person changed; everything else follows the stored rows. */
   const [changed, setChanged] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [policy, setPolicy] = useState<Later | null>(null);
   /**
-   * The stored choice when the person began to change it, or went to the review. Sent along, so
-   * that a choice somebody else saved since then is not overwritten, even when the list on the
-   * screen was refreshed.
+   * The stored choice when the person began to change it. Sent along, so that a choice somebody
+   * else saved since then is not overwritten, even when the list on the screen was refreshed.
    */
   const [began, setBegan] = useState<Seen | null>(null);
   const qc = useQueryClient();
@@ -222,7 +169,6 @@ function ChoiceForm({
     setPolicy(null);
     setBegan(null);
   };
-  const [filter, setFilter] = useState("");
   const later = policy ?? c.newSubscriptions;
   const on = (s: Subscription) => changed.get(s.id) ?? s.isSelected;
   /** What is monitored once this is saved, those included automatically since then too. */
@@ -232,17 +178,11 @@ function ChoiceForm({
    * decided only when they changed it themselves; otherwise it stays as it is.
    */
   const decided = subscriptions.filter((s) => !began || s.id in began.decisions);
-  const foundSince = subscriptions.length - decided.length;
   const { waiting } = subscriptionCounts(subscriptions);
-  const dirty =
-    waiting > 0 ||
-    later !== c.newSubscriptions ||
-    subscriptions.some((s) => on(s) !== s.isSelected);
-  /** Nothing was ever read, so the first synchronization can follow from here. */
-  const first = !c.lastSuccessfulSyncAt && c.status !== "disabled" && can("sync.trigger");
 
   const save = useRepoMutation(
-    async (r, sync: boolean): Promise<SavedChoice & { syncError?: string }> => {
+    /** `sync`: the connections to synchronize once the choice is saved. */
+    async (r, sync: readonly string[]): Promise<SavedChoice> => {
       const seen = began ?? current();
       try {
         await r.chooseSubscriptions({
@@ -261,39 +201,150 @@ function ChoiceForm({
             ),
           );
           reset();
-          onReview(false);
         }
         throw e;
       }
-      const saved = { monitored: monitored.length, syncQueued: false };
-      if (!sync || monitored.length === 0) return saved;
-      try {
-        await r.requestSync(c.id);
-        return { ...saved, syncQueued: true };
-      } catch (e) {
-        // The choice is saved either way; only the synchronization has to be asked for again.
-        return { ...saved, syncError: e instanceof Error ? e.message : String(e) };
-      }
+      // The choice is saved either way; only the synchronization has to be asked for again.
+      return {
+        monitored: monitored.length,
+        ...(await requestSyncs(
+          r,
+          sync.filter((id) => id !== c.id || monitored.length > 0),
+        )),
+      };
     },
     {
-      invalidate: ["subscriptions", "connections", "sync-jobs", "sync-states"],
+      invalidate: ["subscriptions", "connections", "graph-connections", "sync-jobs", "sync-states"],
       onSuccess: (r) => {
         reset();
-        if (r.syncError)
-          toast.warning("Choice saved, but no synchronization was queued", {
-            description: r.syncError,
-          });
-        else
-          toast.success("Choice saved", {
-            description: r.syncQueued
-              ? "The first synchronization is queued."
-              : `${subscriptionsText(r.monitored)} monitored.`,
-          });
-        onSaved?.({ monitored: r.monitored, syncQueued: r.syncQueued });
+        sayQueued(`${subscriptionsText(r.monitored)} monitored`, r);
+        onSaved?.(r);
       },
     },
   );
+  return {
+    later,
+    setPolicy: (k: Later) => {
+      begin();
+      setPolicy(k);
+    },
+    on,
+    set: (rows: readonly Subscription[], value: boolean) => {
+      begin(rows);
+      setChanged(new Map([...changed, ...rows.map((s) => [s.id, value] as const)]));
+    },
+    monitored,
+    excluded: decided.filter((s) => !on(s)).length,
+    foundSince: subscriptions.length - decided.length,
+    waiting,
+    dirty:
+      waiting > 0 ||
+      later !== c.newSubscriptions ||
+      subscriptions.some((s) => on(s) !== s.isSelected),
+    save: (sync: readonly string[]) => save.mutate(sync),
+    saving: save.isPending,
+  };
+}
+export type Choice = ReturnType<typeof useChoice>;
 
+/** Each connection is asked for on its own, so that one refusal does not stop the other. */
+export async function requestSyncs(
+  r: Pick<EstateRepository, "requestSync">,
+  ids: readonly string[],
+): Promise<Pick<SavedChoice, "queued" | "failed">> {
+  const queued: string[] = [];
+  const failed: SavedChoice["failed"] = [];
+  for (const connectionId of ids)
+    try {
+      await r.requestSync(connectionId);
+      queued.push(connectionId);
+    } catch (e) {
+      failed.push({ connectionId, error: e instanceof Error ? e.message : String(e) });
+    }
+  return { queued, failed };
+}
+
+/** Never "synced": the job is only queued. */
+export function sayQueued(what: string, r: Pick<SavedChoice, "queued" | "failed">) {
+  if (r.failed.length)
+    toast.warning(`${what}, but not every sync was queued`, {
+      description: r.failed.map((f) => f.error).join(" "),
+    });
+  else toast.success(what, { description: r.queued.length ? "The sync is queued." : undefined });
+}
+
+function ChoiceForm({
+  connection: c,
+  subscriptions,
+  elsewhere,
+  names,
+  running,
+}: {
+  connection: Connection;
+  subscriptions: Subscription[];
+  elsewhere: ReadonlyMap<string, ReadElsewhere>;
+  names: ReadonlyMap<string, string>;
+  running: boolean;
+}) {
+  const can = useCan();
+  const choice = useChoice(c, subscriptions);
+  const { monitored, dirty, saving } = choice;
+  /** Nothing was ever read, so the first synchronization can follow from here. */
+  const first = !c.lastSuccessfulSyncAt && c.status !== "disabled" && can("sync.trigger");
+  const busy = saving || running;
+  return (
+    <form
+      className="grid gap-5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        choice.save(first ? [c.id] : []);
+      }}
+    >
+      <ChoiceFields {...{ choice, subscriptions, elsewhere, names }} />
+      {running && <RunningNote />}
+      <div className="flex flex-wrap items-center gap-2">
+        {first && monitored.length > 0 ? (
+          <>
+            <Button type="submit" disabled={busy}>
+              {saving ? "Saving…" : "Save & Sync"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy || !dirty}
+              onClick={() => choice.save([])}
+            >
+              Save only
+            </Button>
+          </>
+        ) : (
+          <Button type="submit" size="sm" disabled={busy || !dirty}>
+            {saving ? "Saving…" : "Save choice"}
+          </Button>
+        )}
+        {!first && dirty && monitored.length > 0 && (
+          <span className="text-xs text-muted-foreground">Applies from the next sync on.</span>
+        )}
+      </div>
+    </form>
+  );
+}
+
+/** Which subscriptions are read, and what happens with those found later. */
+export function ChoiceFields({
+  choice,
+  subscriptions,
+  elsewhere,
+  names,
+}: {
+  choice: Choice;
+  subscriptions: readonly Subscription[];
+  elsewhere: ReadonlyMap<string, ReadElsewhere>;
+  names: ReadonlyMap<string, string>;
+}) {
+  const id = useId();
+  const [filter, setFilter] = useState("");
+  const { monitored, waiting, foundSince, later, saving } = choice;
   const needle = filter.trim().toLowerCase();
   const visible = needle
     ? subscriptions.filter(
@@ -304,70 +355,50 @@ function ChoiceForm({
     : subscriptions;
   /** Read through another connection of the client; the database refuses to read it twice. */
   const twice = (s: Subscription) => elsewhere.get(s.externalId.toLowerCase());
-  const setAll = (value: boolean) => {
-    const rows = visible.filter((s) => !value || s.isSelected || !twice(s));
-    begin(rows);
-    setChanged(new Map([...changed, ...rows.map((s) => [s.id, value] as const)]));
-  };
-  const busy = save.isPending || running;
-
-  if (review && reviewing)
-    return (
-      <ChoiceReview
-        connection={c}
-        facts={review}
-        monitored={monitored}
-        excluded={decided.filter((s) => !on(s)).length}
-        foundSince={foundSince}
-        later={later}
-        pending={save.isPending}
-        running={running}
-        canSync={first}
-        onBack={() => onReview(false)}
-        onSave={(sync) => save.mutate(sync)}
-      />
+  const setAll = (value: boolean) =>
+    choice.set(
+      visible.filter((s) => !value || s.isSelected || !twice(s)),
+      value,
     );
-
   return (
-    <form
-      className="grid gap-4"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (review) {
-          begin();
-          onReview(true);
-        } else save.mutate(first);
-      }}
-    >
-      {waiting > 0 && (
-        <p
-          role="status"
-          className="rounded-md border border-warning/40 bg-warning-soft p-3"
-          data-testid="subscriptions-waiting"
-        >
-          <span className="font-medium">
+    <>
+      <fieldset disabled={saving} className="grid min-w-0 gap-3">
+        <legend className="sr-only">Monitored subscriptions</legend>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 aria-hidden className="text-sm font-semibold">
+            Subscriptions{" "}
+            <span className="font-normal text-muted-foreground">
+              {monitored.length} of {subscriptions.length} selected
+            </span>
+          </h3>
+          <p aria-live="polite" className="sr-only">
+            {monitored.length} of {subscriptions.length} selected
+          </p>
+          {subscriptions.length > 1 && (
+            <span className="flex gap-1">
+              <Button type="button" size="xs" variant="ghost" onClick={() => setAll(true)}>
+                {needle ? "Select shown" : "Select all"}
+              </Button>
+              <Button type="button" size="xs" variant="ghost" onClick={() => setAll(false)}>
+                {needle ? "Clear shown" : "Clear"}
+              </Button>
+            </span>
+          )}
+        </div>
+        {waiting > 0 && (
+          <p role="status" className="text-xs text-warning" data-testid="subscriptions-waiting">
             {waiting === subscriptions.length
-              ? `Azure returned ${subscriptionsText(waiting)}. Choose what to monitor.`
+              ? `${subscriptionsText(waiting)} found. Nothing is read before you choose.`
               : `${subscriptionsText(waiting, "new")} ${waiting === 1 ? "waits" : "wait"} for your choice.`}
-          </span>{" "}
-          <span className="text-muted-foreground">
-            Until then only the list is stored: name, ID, state and tenant.
-          </span>
-        </p>
-      )}
-      {foundSince > 0 && (
-        <p role="status" className="rounded-md border p-3" data-testid="subscriptions-found-since">
-          {subscriptionsText(foundSince)} {foundSince === 1 ? "was" : "were"} found while you were
-          choosing. {foundSince === 1 ? "It stays" : "They stay"} as listed unless you select{" "}
-          {foundSince === 1 ? "it" : "them"}.
-        </p>
-      )}
-      <fieldset disabled={save.isPending} className="grid min-w-0 gap-3">
-        <legend className="mb-2 font-medium">Monitored subscriptions</legend>
-        <p className="text-xs text-muted-foreground">
-          Only the ones you select are read. Excluding one keeps the data already read and stops
-          updating it.
-        </p>
+          </p>
+        )}
+        {foundSince > 0 && (
+          <p role="status" className="text-xs text-warning" data-testid="subscriptions-found-since">
+            {subscriptionsText(foundSince)} {foundSince === 1 ? "was" : "were"} found while you were
+            choosing. {foundSince === 1 ? "It stays" : "They stay"} as listed unless you select{" "}
+            {foundSince === 1 ? "it" : "them"}.
+          </p>
+        )}
         {subscriptions.length >= FILTER_FROM && (
           <div className="relative">
             <Search
@@ -386,104 +417,49 @@ function ChoiceForm({
             />
           </div>
         )}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p aria-live="polite" className="text-xs">
-            <strong>{monitored.length}</strong> of {subscriptions.length} selected
-          </p>
-          {subscriptions.length > 1 && (
-            <span className="flex gap-2">
-              <Button type="button" size="sm" variant="outline" onClick={() => setAll(true)}>
-                {needle ? "Select shown" : "Select all"}
-              </Button>
-              <Button type="button" size="sm" variant="outline" onClick={() => setAll(false)}>
-                {needle ? "Clear shown" : "Clear"}
-              </Button>
-            </span>
-          )}
-        </div>
-        <ul className="grid max-h-96 gap-1.5 overflow-y-auto">
+        <ul className="max-h-96 divide-y overflow-y-auto rounded-md border">
           {visible.map((s) => (
             <Row
               key={s.id}
               subscription={s}
-              checked={on(s)}
+              checked={choice.on(s)}
               elsewhere={twice(s)}
               names={names}
-              onChange={(v) => {
-                begin([s]);
-                setChanged(new Map(changed).set(s.id, v));
-              }}
+              // While all of them wait, the line above says it once.
+              isNew={s.choice === "waiting" && waiting < subscriptions.length}
+              onChange={(v) => choice.set([s], v)}
             />
           ))}
           {visible.length === 0 && (
-            <li className="text-xs text-muted-foreground">No subscription matches.</li>
+            <li className="p-3 text-xs text-muted-foreground">No subscription matches.</li>
           )}
         </ul>
+        {monitored.length === 0 && (
+          <p role="status" className="text-xs text-warning">
+            Nothing is selected, so nothing is read through this connection.
+          </p>
+        )}
       </fieldset>
-      <fieldset disabled={save.isPending} className="grid min-w-0 gap-2">
-        <legend className="mb-2 font-medium">Subscriptions found later</legend>
-        {(["ask", "include"] as const).map((k) => (
-          <label
-            key={k}
-            className={cn(
-              "flex cursor-pointer items-start gap-3 rounded-md border p-3 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
-              later === k && "border-primary bg-primary/5",
-            )}
-          >
-            <input
-              type="radio"
+      <fieldset disabled={saving} className="@container min-w-0">
+        <legend className="sr-only">New subscriptions</legend>
+        <h3 aria-hidden className="mb-2 text-sm font-semibold">
+          New subscriptions
+        </h3>
+        <div className="grid gap-3 @lg:grid-cols-2">
+          {(["ask", "include"] as const).map((k) => (
+            <OptionCard
+              key={k}
               name={`${id}-later`}
-              className="mt-0.5 size-4 shrink-0 accent-primary outline-none"
               checked={later === k}
-              onChange={() => {
-                begin();
-                setPolicy(k);
-              }}
+              onSelect={() => choice.setPolicy(k)}
+              icon={k === "ask" ? ShieldQuestion : RefreshCw}
+              title={LATER[k].title}
+              description={LATER[k].text}
             />
-            <span className="min-w-0">
-              <span className="block font-medium">{LATER[k].title}</span>
-              <span className="block text-xs text-muted-foreground">{LATER[k].text}</span>
-            </span>
-          </label>
-        ))}
+          ))}
+        </div>
       </fieldset>
-      {monitored.length === 0 && dirty && (
-        <p role="status" className="text-xs text-warning">
-          Nothing is selected, so nothing will be read through this connection.
-        </p>
-      )}
-      {running && <RunningNote />}
-      <div className="flex flex-wrap items-center gap-2">
-        {review ? (
-          <Button type="submit">
-            Continue to review <ArrowRight aria-hidden />
-          </Button>
-        ) : first && monitored.length > 0 ? (
-          <>
-            <Button type="submit" disabled={busy}>
-              {save.isPending ? "Saving…" : "Save and start the first synchronization"}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy || !dirty}
-              onClick={() => save.mutate(false)}
-            >
-              Save only
-            </Button>
-          </>
-        ) : (
-          <Button type="submit" size="sm" disabled={busy || !dirty}>
-            {save.isPending ? "Saving…" : "Save choice"}
-          </Button>
-        )}
-        {!first && dirty && monitored.length > 0 && (
-          <span className="text-xs text-muted-foreground">
-            Applies from the next synchronization on.
-          </span>
-        )}
-      </div>
-    </form>
+    </>
   );
 }
 
@@ -492,116 +468,11 @@ interface Seen {
   later: Later;
 }
 
-function RunningNote() {
+export function RunningNote() {
   return (
     <p role="status" className="text-xs text-warning">
-      A synchronization of this connection is running with the earlier choice. This one can be saved
-      when it has finished.
+      A sync with the earlier choice is running. This one can be saved when it has finished.
     </p>
-  );
-}
-
-const REVIEW_NAMES = 10;
-
-/** Everything that was decided, before anything of a subscription is read. */
-function ChoiceReview({
-  connection: c,
-  facts,
-  monitored,
-  excluded,
-  foundSince,
-  later,
-  pending,
-  running,
-  canSync,
-  onBack,
-  onSave,
-}: {
-  connection: Connection;
-  facts: ReviewFacts;
-  monitored: Subscription[];
-  excluded: number;
-  /** Found after the person began to choose: not part of this choice. */
-  foundSince: number;
-  later: Later;
-  pending: boolean;
-  running: boolean;
-  canSync: boolean;
-  onBack: () => void;
-  onSave: (sync: boolean) => void;
-}) {
-  const heading = useRef<HTMLHeadingElement>(null);
-  // The form that held the focus is gone; the reader continues at the review.
-  useEffect(() => heading.current?.focus(), []);
-  const sync = canSync && monitored.length > 0;
-  const unnamed = monitored.filter((s) => subscriptionTenant(s, c) !== "confirmed").length;
-  const rows: [string, ReactNode][] = [
-    ["Client", facts.client],
-    ["Azure connection", c.displayName],
-    ["Directory (tenant) ID", <Mono key="t">{c.externalTenantId ?? "Not known"}</Mono>],
-    ["Application (client) ID", <Mono key="a">{c.applicationId ?? "CloudLedger's own"}</Mono>],
-    [
-      `Monitored subscriptions (${monitored.length})`,
-      monitored.length === 0 ? (
-        "None. Nothing will be read."
-      ) : (
-        <ul key="m" className="grid gap-0.5">
-          {monitored.slice(0, REVIEW_NAMES).map((s) => (
-            <li key={s.id}>{s.displayName}</li>
-          ))}
-          {monitored.length > REVIEW_NAMES && (
-            <li className="text-muted-foreground">and {monitored.length - REVIEW_NAMES} more</li>
-          )}
-        </ul>
-      ),
-    ],
-    ["Not monitored", excluded === 0 ? "None" : `${excluded}, nothing is read from them`],
-    ...(foundSince > 0
-      ? ([
-          ["Found meanwhile", `${foundSince}, not part of this choice. Go back to see the list.`],
-        ] as [string, ReactNode][])
-      : []),
-    ["Subscriptions found later", LATER[later].title],
-    ["Microsoft Graph", facts.graph],
-  ];
-  return (
-    <div className="grid gap-4" data-testid="choice-review">
-      <div>
-        <h3 ref={heading} tabIndex={-1} className="font-medium outline-none">
-          Review before the first synchronization
-        </h3>
-        <p className="text-xs text-muted-foreground">
-          The connection, its encrypted secret and the list of subscriptions are stored. This choice
-          is not saved yet, and no data of a subscription was collected.
-        </p>
-      </div>
-      <ReviewRows rows={rows} />
-      {unnamed > 0 && (
-        <p className="text-xs text-muted-foreground">
-          Azure did not name the tenant of {subscriptionsText(unnamed)}. It is shown as not
-          confirmed until Azure does.
-        </p>
-      )}
-      {running && <RunningNote />}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" variant="ghost" disabled={pending} onClick={onBack}>
-          <ArrowLeft aria-hidden /> Back
-        </Button>
-        {sync && (
-          <Button type="button" disabled={pending || running} onClick={() => onSave(true)}>
-            {pending ? "Saving…" : "Save and start the first synchronization"}
-          </Button>
-        )}
-        <Button
-          type="button"
-          variant={sync ? "outline" : "default"}
-          disabled={pending || running}
-          onClick={() => onSave(false)}
-        >
-          {!sync && pending ? "Saving…" : sync ? "Save only" : "Save choice"}
-        </Button>
-      </div>
-    </div>
   );
 }
 
@@ -610,17 +481,19 @@ function Row({
   checked,
   elsewhere,
   names,
+  isNew,
   onChange,
 }: {
   subscription: Subscription;
   checked: boolean;
+  isNew: boolean;
   elsewhere: ReadElsewhere | undefined;
   names: ReadonlyMap<string, string>;
   onChange: (checked: boolean) => void;
 }) {
   const id = `sub-${s.id}`;
   return (
-    <li className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 pointer-coarse:min-h-10">
+    <li className="flex min-h-10 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-2">
       <Checkbox
         id={id}
         checked={checked}
@@ -632,9 +505,15 @@ function Row({
         {s.displayName}
       </label>
       <span id={`${id}-more`} className="contents">
-        <SubscriptionStateBadge state={s.state} />
-        <ChoiceBadge subscription={s} />
-        <code className="min-w-0 text-xs break-all text-muted-foreground">{s.externalId}</code>
+        {s.state?.trim().toLowerCase() !== "enabled" && <SubscriptionStateBadge state={s.state} />}
+        {isNew && <Badge variant="warning">New</Badge>}
+        {s.isSelected && s.choice === "automatic" && (
+          <Badge variant="muted">Added automatically</Badge>
+        )}
+        {/* On a phone the ID has a line of its own, so the name keeps the room next to the box. */}
+        <code className="min-w-0 text-xs break-all text-muted-foreground max-sm:basis-full max-sm:pl-6">
+          {s.externalId}
+        </code>
         {elsewhere && (
           <span className="basis-full pl-6 text-xs text-warning">
             {elsewhereText(
@@ -675,8 +554,8 @@ function ReadOnlyList({
       </ul>
       {!c.isSynthetic && (
         <p className="text-xs text-muted-foreground">
-          Subscriptions found later: {LATER[c.newSubscriptions].title.toLowerCase()}. An owner or
-          administrator can change what is monitored.
+          New subscriptions: {LATER[c.newSubscriptions].title.toLowerCase()}. An owner or
+          administrator can change this.
         </p>
       )}
     </>
@@ -684,20 +563,21 @@ function ReadOnlyList({
 }
 
 /** Asks Azure for the list again, and for nothing else. */
-function LookAgain({
+export function LookAgain({
   connection: c,
   state,
 }: {
   connection: Connection;
-  state: ConnectionSyncState | undefined;
+  state: ConnectionSyncState | undefined | null;
 }) {
   const can = useCan();
   const look = useRepoMutation((r) => r.requestSync(c.id, "validate"), {
-    success: "Looking for subscriptions. The list is refreshed when it is done",
+    success: "Queued. The list is refreshed when it is done",
     invalidate: ["sync-jobs", "sync-states"],
   });
   if (c.isSynthetic || c.status === "disabled" || !can("sync.trigger")) return null;
-  const running = !!state?.active.some((j) => j.kind === "validate");
+  const job = state?.active.find((j) => j.kind === "validate");
+  const running = !!job;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Button
@@ -710,9 +590,13 @@ function LookAgain({
         Look for subscriptions
       </Button>
       <span role="status" className="text-xs text-muted-foreground">
-        {running
-          ? "Asking Azure for the list. It is refreshed here when the job is done."
-          : "Reads only the list, no data of a subscription."}
+        {state === null
+          ? "Current syncs could not be loaded. Reload the page."
+          : !job
+            ? "Reads only the list."
+            : job.status === "running"
+              ? "Asking Azure for the list…"
+              : "Queued. Azure is asked when the job starts."}
       </span>
     </div>
   );

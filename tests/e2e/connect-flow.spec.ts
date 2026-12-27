@@ -1,4 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
+import { probe } from "./responsive/probe";
+import { answerConnect, azureCheck, graphCheck, graphPermissions } from "./support/microsoft";
 import {
   auditEvents,
   createConnectionWithCapabilities,
@@ -8,13 +10,15 @@ import {
   createUserWithOrganization,
   createWaitingSubscriptions,
   subscriptionDecisions,
+  syncJobs,
 } from "./support/users";
+import { storePlaceholderSecret } from "./support/sessions";
 import { signIn } from "./support/sign-in";
 
 /**
- * Connecting, from the client to the choice of subscriptions (owner request 2026-12-26), in the
- * browser against the disposable stack. Nothing is sent to Microsoft: the steps end before a
- * credential is entered, and the found subscriptions are stored as the server stores them.
+ * Connecting in three steps (owner requests 2026-12-26), in the browser against the disposable
+ * stack. Nothing is sent to Microsoft: a test ends before the check, or `answerConnect` answers
+ * for it and stores what the server would store. Everything after that is the real product.
  */
 
 const NAMES = ["Production, Western Europe", "Sandbox", "Shared services"];
@@ -41,47 +45,184 @@ async function setUp(label: string) {
   return { owner, alpha, beta, connection };
 }
 
-test("the start leads each combination to its own steps", async ({ page }) => {
+const APP = "00000000-0000-4000-8000-0000000000e1";
+const SECRET = "E2E_ONLY_not_a_secret";
+const step = (page: Page, n: number) =>
+  page.getByRole("heading", { level: 2, name: new RegExp(`^Step ${n} of 3`) });
+const choose = (page: Page, name: RegExp) => page.getByRole("radio", { name }).check();
+const next = (page: Page) => page.getByRole("button", { name: "Continue" }).click();
+
+test("Setup asks only what the client still needs", async ({ page }) => {
   test.setTimeout(120_000);
-  const { owner, alpha, beta } = await setUp("connect-start");
+  const { owner, alpha } = await setUp("connect-start");
   await signIn(page, owner);
-  const go = page.getByRole("link", { name: "Continue" });
-  const choose = (name: RegExp) => page.getByRole("radio", { name }).check();
 
-  // A client without a connection: both, with one application.
+  // All clients: one is chosen here and becomes the client in the header. None is preselected.
   await page.goto("/app/connections/new");
+  await expect(page.getByRole("heading", { name: "Choose a client" })).toBeVisible();
   await expect(page.getByRole("radio")).toHaveCount(0);
-  await page.getByRole("combobox", { name: "Client", exact: true }).click();
-  await page.getByRole("option", { name: "Beta Logistics" }).click();
-  await choose(/^Both/);
-  await expect(page.getByRole("button", { name: "Continue" })).toBeDisabled();
-  await expect(page.getByRole("region", { name: "Azure: a role" })).toBeVisible();
-  await expect(
-    page.getByRole("region", { name: "Directory: Microsoft Graph permissions" }),
-  ).toBeVisible();
-  await choose(/^One App Registration/);
-  await go.click();
-  await expect(page).toHaveURL(new RegExp(`type=shared&client=${beta}`));
+  await page.locator("main").getByRole("button", { name: "Beta Logistics" }).click();
   await expect(page.getByTestId("chosen-client")).toContainText("Beta Logistics");
+  await expect(page.getByRole("combobox", { name: /Select client scope/ }).first()).toContainText(
+    "Beta Logistics",
+  );
 
-  // "Change" returns to the start with what was chosen; two applications begin with Azure.
-  await page.getByTestId("chosen-client").getByRole("link", { name: "Change" }).click();
-  await expect(page.getByRole("radio", { name: /^Both/ })).toBeChecked();
-  await choose(/^Two App Registrations/);
-  await go.click();
-  await expect(page.getByText(/Part 1 of 2: Azure/)).toBeVisible();
+  // A client without a connection: both, with one application or two.
+  await choose(page, /^Azure \+ Entra ID/);
+  await expect(page.getByRole("button", { name: "Continue" })).toBeDisabled();
+  await choose(page, /^One App Registration/);
+  await next(page);
+  await expect(step(page, 2)).toBeFocused();
+  await expect(page.getByRole("region", { name: "Azure + Entra ID" })).toBeVisible();
+  await expect(page.getByText("User.ReadBasic.All")).toBeVisible();
+  await expect(page.getByText("Reader", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect(page.getByRole("radio", { name: /^Azure \+ Entra ID/ })).toBeChecked();
+  await choose(page, /^Two App Registrations/);
+  await next(page);
+  for (const name of ["Azure", "Microsoft Entra ID"])
+    await expect(page.getByRole("region", { name, exact: true })).toBeVisible();
 
-  // A client with Azure: it is shown with its state, and only the directory is added.
+  // A client with Azure: only the directory is added, with the stored secret or a new one.
   await page.goto(`/app/connections/new?client=${alpha}&see=both`);
-  const has = page.getByTestId("client-has");
-  await expect(has).toContainText("Alpha Azure");
-  await expect(has).toContainText("Choose subscriptions");
-  await expect(page.getByText(/Only a directory is added/)).toBeVisible();
-  await choose(/Tenant of the Azure connection/);
-  await choose(/^One App Registration: the one of Alpha Azure/);
-  await go.click();
-  await expect(page).toHaveURL(/type=shared&source=/);
+  await expect(page.getByTestId("client-has")).toContainText("Alpha Azure (Azure)");
+  await expect(page.getByText(/Only Microsoft Entra ID is added/)).toBeVisible();
 });
+
+test("a direct link of a client opens its form; another client in the header starts over", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const { owner, beta } = await setUp("connect-direct");
+  await signIn(page, owner);
+  await page.goto(`/app/clients/${beta}`);
+  await page.locator("main").getByRole("link", { name: "Add connection" }).first().click();
+  // The client comes with the link: it is not asked for again.
+  await expect(page.getByTestId("chosen-client")).toContainText("Beta Logistics");
+  await choose(page, /^Microsoft Entra ID/);
+  await next(page);
+  await page.getByLabel("Tenant ID").fill(APP);
+  await page.getByLabel("Client secret").fill(SECRET);
+
+  await page
+    .getByRole("combobox", { name: /Select client scope/ })
+    .filter({ visible: true })
+    .first()
+    .click();
+  await page.getByRole("option", { name: /Alpha Retail/ }).click();
+  await expect(page.getByTestId("chosen-client")).toContainText("Alpha Retail");
+  await expect(step(page, 1)).toBeAttached();
+  await expect(page.getByRole("radio", { checked: true })).toHaveCount(0);
+  await expect(page.getByLabel("Client secret")).toHaveCount(0);
+  expect(await page.content()).not.toContain(SECRET);
+});
+
+for (const width of [1440, 390]) {
+  test(`from an empty organization to the first sync at ${width}px`, async ({ page }) => {
+    test.setTimeout(150_000);
+    const owner = await createUserWithOrganization(`first-sync-${width}`);
+    await page.setViewportSize({ width, height: 844 });
+    await signIn(page, owner);
+
+    // One action on the empty page; the missing client is created on the way.
+    await page.goto("/app/connections");
+    await expect(page.getByText("No connections yet")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Add connection" })).toHaveCount(1);
+    await page.getByRole("link", { name: "Add connection" }).click();
+    await page.getByRole("button", { name: "New client" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Name", { exact: true }).fill("Gamma Foods");
+    await dialog.getByRole("button", { name: "Create client", exact: true }).click();
+    await expect(page.getByTestId("chosen-client")).toContainText("Gamma Foods");
+
+    await choose(page, /^Azure \+ Entra ID/);
+    await choose(page, /^One App Registration/);
+    await next(page);
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+
+    const ids = { azure: "", graph: "" };
+    const sent = await answerConnect(page, async (values) => {
+      const more = {
+        status: "pending",
+        external_tenant_id: values.tenantId as string,
+        new_subscriptions: "ask",
+      } as const;
+      const client = values.clientId as string;
+      const add = (name: string, checks: Record<string, unknown>, extra: object = {}) =>
+        createConnectionWithCapabilities(owner.organizationId, client, name, checks, {
+          ...more,
+          ...extra,
+        });
+      ids.azure = await add("Gamma Foods", azureCheck());
+      ids.graph = await add("Gamma Foods (Microsoft Graph)", graphCheck(), {
+        provider: "microsoft_graph",
+      });
+      await createWaitingSubscriptions(owner.organizationId, client, ids.azure, NAMES, {
+        tenant_id: values.tenantId as string,
+      });
+      await Promise.all(Object.values(ids).map(storePlaceholderSecret));
+      const connected = { connected: true, syncQueued: false };
+      return {
+        ok: true,
+        azure: {
+          ...connected,
+          connectionId: ids.azure,
+          subscriptions: NAMES.length,
+          next: "choose",
+          capabilities: azureCheck(),
+        },
+        graph: {
+          ...connected,
+          connectionId: ids.graph,
+          sources: graphCheck(),
+          permissions: graphPermissions(),
+        },
+      };
+    });
+    // Nothing is sent before the fields and both confirmations are complete.
+    const verify = page.getByRole("button", { name: "Verify & connect" });
+    await page.getByLabel("Tenant ID").fill(APP);
+    await page.getByLabel("Client ID").fill(APP);
+    await page.getByLabel("Client secret").fill(SECRET);
+    await verify.click();
+    await expect(page.locator("[aria-invalid=true]").first()).toBeVisible();
+    expect(sent).toHaveLength(0);
+    await page.getByRole("checkbox", { name: /whole tenant/ }).check();
+    await page.getByRole("checkbox", { name: /One secret/ }).check();
+    await verify.click();
+
+    // Access is confirmed and stored; nothing is queued before the last action.
+    await expect(step(page, 3)).toBeFocused();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ startSync: false });
+    expect(await page.content()).not.toContain(SECRET);
+    expect([...(await syncJobs(ids.azure)), ...(await syncJobs(ids.graph))]).toEqual([]);
+    await page.getByRole("checkbox", { name: "Sandbox", exact: true }).check();
+    await expect(page.getByTestId("review-summary")).toContainText(
+      "1 subscription, 2 not monitored",
+    );
+    await expect(page.getByTestId("review-summary")).toContainText("Require approval");
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    const { problems } = await probe(page, width < 768);
+    expect(problems.filter((p) => ["squeezed", "clipped", "offscreen"].includes(p.kind))).toEqual(
+      [],
+    );
+    await page.getByRole("button", { name: "Save & Sync" }).click();
+
+    await expect(page).toHaveURL(/\/app\/connections$/);
+    for (const row of [`azure-connection-${ids.azure}`, `graph-connection-${ids.graph}`])
+      await expect(page.getByTestId(row).getByTestId("service-status")).toHaveText("Queued");
+    await expect(page.locator("main")).not.toContainText("Asking Azure");
+    expect(await syncJobs(ids.azure)).toEqual(["full, initial, queued"]);
+    expect(await syncJobs(ids.graph)).toEqual(["identity, initial, queued"]);
+    expect(await subscriptionDecisions(ids.azure)).toEqual([
+      "Production, Western Europe: person, not read",
+      "Sandbox: person, read",
+      "Shared services: person, not read",
+    ]);
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+  });
+}
 
 for (const width of [1280, 768, 375]) {
   test(`subscriptions are chosen before the first synchronization at ${width}px`, async ({
@@ -98,9 +239,10 @@ for (const width of [1280, 768, 375]) {
 
     await page.goto("/app/connections");
     await expect(page.getByTestId("waiting-subscriptions")).toContainText(
-      "3 subscriptions found. No data is collected before the choice.",
+      "3 subscriptions found. Choose what to monitor.",
     );
-    await expect(page.getByRole("button", { name: "Sync now" })).toHaveCount(0);
+    await expect(page.getByTestId("service-status")).toHaveText("Awaiting selection");
+    await expect(page.getByRole("button", { name: /^Sync now/ })).toHaveCount(0);
     expect(await overflow(page)).toBeLessThanOrEqual(0);
     await page.getByRole("button", { name: "Choose subscriptions" }).click();
 
@@ -110,10 +252,10 @@ for (const width of [1280, 768, 375]) {
     // With the keyboard: the checkbox, then the button that saves without starting anything.
     await sheet.getByRole("checkbox", { name: "Sandbox", exact: true }).focus();
     await page.keyboard.press("Space");
-    await expect(sheet.getByText("1 of 3 selected")).toBeVisible();
+    await expect(sheet.getByText("1 of 3 selected").first()).toBeVisible();
     await sheet.getByRole("button", { name: "Save only" }).focus();
     await page.keyboard.press("Enter");
-    await expect(page.getByText("Choice saved")).toBeVisible();
+    await expect(page.getByText("1 subscription monitored")).toBeVisible();
     await expect
       .poll(() => subscriptionDecisions(connection))
       .toEqual([
@@ -133,10 +275,9 @@ for (const width of [1280, 768, 375]) {
       )
       .toBe(2);
     await page.goto(`/app/connections?connection=${connection}`);
-    await expect(
-      page.getByRole("dialog").getByRole("radio", { name: /^Monitor automatically/ }),
-    ).toBeChecked();
-    await expect(page.getByRole("dialog").getByRole("checkbox", { name: "Sandbox" })).toBeChecked();
+    await sheet.getByRole("tab", { name: /^Subscriptions/ }).click();
+    await expect(sheet.getByRole("radio", { name: /^Monitor automatically/ })).toBeChecked();
+    await expect(sheet.getByRole("checkbox", { name: "Sandbox" })).toBeChecked();
   });
 }
 
@@ -144,7 +285,7 @@ test("a viewer sees what waits and cannot choose; a member of another client see
   browser,
 }) => {
   test.setTimeout(120_000);
-  const { owner, beta, connection } = await setUp("choice-roles");
+  const { owner, alpha, beta, connection } = await setUp("choice-roles");
   const [viewer, other] = await Promise.all([
     createOrganizationMember(owner.organizationId, "choice-viewer", "viewer"),
     createOrganizationMember(owner.organizationId, "choice-other", "admin", [beta]),
@@ -153,6 +294,7 @@ test("a viewer sees what waits and cannot choose; a member of another client see
   await signIn(page, viewer);
   await page.goto(`/app/connections?connection=${connection}`);
   const sheet = page.getByRole("dialog");
+  await sheet.getByRole("tab", { name: /^Subscriptions/ }).click();
   await expect(sheet.getByText("Sandbox")).toBeVisible();
   await expect(sheet.getByRole("checkbox")).toHaveCount(0);
   await expect(sheet.getByRole("button", { name: /Save|Look for/ })).toHaveCount(0);
@@ -166,8 +308,12 @@ test("a viewer sees what waits and cannot choose; a member of another client see
   await expect(second.locator("main h1").first()).toBeVisible();
   await expect(second.getByText("Alpha")).toHaveCount(0);
   await second.goto("/app/connections/new");
-  await second.getByRole("combobox", { name: "Client", exact: true }).click();
-  await expect(second.getByRole("option")).toHaveText(["Beta Logistics"]);
+  await expect(second.getByRole("heading", { name: "Choose a client" })).toBeVisible();
+  await expect(second.locator("main li button")).toHaveText(["Beta Logistics"]);
+  // A client the reader cannot see is neither used nor named by a link.
+  await second.goto(`/app/connections/new?client=${alpha}&see=azure&direct=1`);
+  await expect(second.getByRole("heading", { name: "Choose a client" })).toBeVisible();
+  await expect(second.locator("main")).not.toContainText("Alpha");
   await second.context().close();
 });
 
@@ -184,42 +330,41 @@ for (const width of [1280, 768, 375]) {
     await page.goto("/app/connections");
 
     const staff = page.getByTestId(`tenant-${ids.staff}`);
-    const azure = staff.getByRole("region", { name: /^Azure infrastructure of/ });
+    const azure = staff.getByRole("region", { name: /^Azure Infrastructure of/ });
     await expect(azure.getByText("Alpha production", { exact: true })).toBeVisible();
     await expect(azure.getByTestId("waiting-subscriptions")).toContainText("1 new subscription");
     await expect(azure.getByTestId("tenant-not-confirmed")).toHaveCount(0);
     const graph = staff.getByRole("region", { name: /^Microsoft Graph of/ });
     await expect(graph.getByText("Alpha staff directory")).toBeVisible();
-    await expect(graph.getByTestId("fact-permissions")).toContainText("Partial: 1 of 4 refused");
+    await expect(graph.getByTestId("service-status")).toHaveText("Partial");
+    await expect(graph.getByTestId("status-detail")).toContainText("3 of 4 lists up to date");
     await expect(graph.getByText("No access", { exact: true })).toBeVisible();
 
     // Found in Azure: the subscription that pays for it stays with its own tenant.
     const shoppers = page.getByTestId(`tenant-${ids.shoppers}`);
-    await expect(shoppers.getByText("Detected, not connected")).toBeVisible();
-    await expect(shoppers.getByTestId("billing-link")).toBeVisible();
+    await expect(shoppers.getByTestId("service-state")).toHaveText(["Detected, not connected"]);
     await expect(shoppers.getByText("Alpha production")).toHaveCount(0);
-    await expect(shoppers.getByTestId("service-state")).toHaveText([
-      "Not configured",
-      "Detected, authorization required",
-    ]);
+    await shoppers.getByRole("button", { name: /^About/ }).click();
+    await expect(page.getByTestId("billing-link")).toBeVisible();
+    await page.keyboard.press("Escape");
     expect(await overflow(page)).toBeLessThanOrEqual(0);
 
-    // The found directory opens its own steps with its tenant ID and no secret. The review comes
-    // before anything is sent; the test ends there.
+    // The found directory opens its form right away: client, service and tenant are decided.
+    // Its tenant differs from Azure's, so that is confirmed before anything is sent.
     await shoppers.getByRole("link", { name: /^Connect Microsoft Graph for/ }).click();
-    await page.getByRole("button", { name: /^Continue/ }).click();
-    await page.getByRole("button", { name: /^Enter credentials/ }).click();
-    await expect(page.getByLabel("Directory (tenant) ID")).toHaveValue(ids.shoppers);
-    await expect(page.getByLabel("Client secret value")).toHaveValue("");
-    await page.getByLabel("Connection name").fill("Alpha shoppers");
-    await page.getByLabel("Application (client) ID").fill("00000000-0000-4000-8000-0000000000e1");
-    await page.getByLabel("Client secret value").fill("E2E_ONLY_not_a_secret");
-    await page.getByRole("checkbox", { name: /whole tenant may be read/ }).check();
-    await page.getByRole("button", { name: /^Continue to review/ }).click();
-    await expect(page.getByRole("heading", { name: "Review" })).toBeFocused();
-    await expect(page.locator("main")).toContainText("Nothing was sent to Microsoft or saved yet");
+    await expect(step(page, 2)).toBeAttached();
+    await expect(page.getByTestId("chosen-client")).toContainText("Alpha Retail");
+    await expect(page.getByLabel("Tenant ID")).toHaveValue(ids.shoppers);
     await expect(page.locator("main")).toContainText("shoppers.example");
-    await expect(page.locator("main")).not.toContainText("E2E_ONLY");
+    await expect(page.getByLabel("Client secret")).toHaveValue("");
+    await page.getByLabel("Client ID").fill(APP);
+    await page.getByLabel("Client secret").fill(SECRET);
+    await page.getByRole("button", { name: "Verify & connect" }).click();
+    await expect(page.getByText(/^Confirm that the whole tenant may be read/)).toBeVisible();
+    await page.getByRole("checkbox", { name: /whole tenant/ }).check();
+    await page.getByRole("button", { name: "Verify & connect" }).click();
+    await expect(page.getByRole("heading", { name: "Confirm this tenant" })).toBeVisible();
+    await expect(page.locator("main")).toContainText("Nothing was sent to Microsoft or saved yet");
     expect(await overflow(page)).toBeLessThanOrEqual(0);
 
     // The scope of a subscription opens its resources and keeps the directory's own data.
@@ -262,7 +407,7 @@ test("a member of another client and a viewer see no directory that is not their
   const second = await (await browser.newContext()).newPage();
   await signIn(second, other);
   await second.goto("/app/connections");
-  await expect(second.getByText("No connection yet")).toBeVisible();
+  await expect(second.getByText("No connections yet")).toBeVisible();
   for (const id of [ids.staff, ids.shoppers])
     await expect(second.locator("main")).not.toContainText(id);
   await second.context().close();

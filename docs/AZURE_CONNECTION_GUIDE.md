@@ -74,27 +74,29 @@ Without cost access the connection is **degraded**, not broken: cost pages show
 
 ### In CloudLedger
 
-1. **Connections → Add connection** (requires the `connections.manage` permission). Choose the client, then
-   **Azure resources**, or **Both** with a Microsoft Entra directory.
-2. **Sign-in method:** give the connection a name.
-3. **Permissions:** the wizard repeats the steps above and the role table.
-4. **Credentials and check:** tenant ID, application ID, secret value, optionally the secret's
-   expiry date (the Action Center lists it 30 days before expiry, as high priority in the
-   last 7 days). CloudLedger signs in once, lists the subscriptions the application can read and
-   checks what is allowed: one small read request per source to at most three of them. On
-   success the secret is encrypted (AES-256-GCM) and stored; it is never shown again.
-5. **Monitoring scope:** choose the subscriptions to monitor. None is selected in advance.
-6. **Review**, then **Save and start the first synchronization** or **Save only**. No data of a
-   subscription is collected before this. Run `pnpm worker` locally to process the queued job.
+**Connections → Add connection** (requires the `connections.manage` permission), or **Add connection** on the page of a
+client. The client is the one in the header; without one you choose it, or create the first one, and go on. Changing the client
+in the header starts over: nothing typed, found or chosen for one client reaches another.
+
+1. **Setup:** choose **Azure resources**, or **Azure + Entra ID**. A link that names the service ("Connect Azure")
+   skips this step.
+2. **Authentication:** tenant ID, client ID, secret value, optionally the secret's expiry date (the Action Center lists
+   it 30 days before expiry, as high priority in the last 7 days). The required role is next to the form; **View setup
+   guide** has the steps above. **Verify & connect** signs in once, lists the subscriptions the
+   application can read and checks what is allowed: one small read request per source to at most three of them.
+   On success the secret is encrypted (AES-256-GCM) and stored; it is never shown again.
+3. **Review & Sync:** what was confirmed, and the subscriptions to monitor. None is selected in advance. **Save & Sync**
+   saves the choice and starts the first synchronization; **Save without sync** only saves it. No data of a subscription
+   is collected before this. Run `pnpm worker` locally to process the queued job.
 
 If verification fails nothing is stored: the pending connection is removed and the secret is
-discarded. You can leave after step 4 and choose later: the connection waits, and its card says so.
+discarded. You can leave after step 2 and choose later: the connection waits as **Awaiting selection**.
 
 ### Choosing monitored subscriptions
 
 - **No data is collected before the first choice.** Until then a synchronization, also a scheduled one, reads
   only the list of subscriptions (name, ID, state and tenant).
-- **The permission check comes before the choice.** Without it the wizard could not say which sources are allowed.
+- **The permission check comes before the choice.** Without it step 3 could not say which sources are allowed.
   It looks at up to three subscriptions of the list: one row of each Resource Graph list (resources, resource and service
   health, Defender for Cloud, Advisor, Secure Score), today's cost, the last hour of activity and the metric names of one
   resource. Those answers are not stored, only whether each source is allowed. To keep a subscription out of the

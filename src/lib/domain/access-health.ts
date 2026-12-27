@@ -52,6 +52,8 @@ export interface AccessHealth {
   checks: string[];
   /** The stored technical text, unchanged; it never holds a token or a secret. */
   detail: string | null;
+  /** Every source answered the access check; no data was read yet. */
+  confirmed?: true;
 }
 
 export const ACCESS_STATE_LABEL: Record<AccessState, string> = {
@@ -250,7 +252,7 @@ function sourcesHealth<K extends SourceCapability>(
       ? health(
           "not_checked",
           "Access was confirmed with small test requests. The first synchronization has not finished, so nothing is known about the data.",
-          { title: "Access confirmed, not read yet" },
+          { title: "Access confirmed, not read yet", confirmed: true },
         )
       : unread.length > 0
         ? health(
@@ -276,6 +278,8 @@ function sourcesHealth<K extends SourceCapability>(
         temporary.length === open.length ? " The reason is temporary." : ""
       }${notYet}`,
       {
+        // The check reads no data, so nothing may be called read after it.
+        ...(checkedOnly ? { title: "Access confirmed in part" } : {}),
         checks: ["The details name the answer for each source. Earlier data stays."],
         detail: details(open),
       },

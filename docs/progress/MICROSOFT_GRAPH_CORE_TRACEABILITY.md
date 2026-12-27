@@ -691,3 +691,61 @@ One earlier test (`error-redaction`) read less than before without failing on it
 is now read only once. It has a client for each case again, and checks that the later source was really read.
 
 **Not run:** Firefox and WebKit, a physical phone, a screen reader, and anything with the real Azure or Microsoft Graph.
+
+## 18. Redesign of connecting, Connections and Clients (2026-12-27)
+
+Request of the owner of 2026-12-26: a simpler and denser interface, without a change of what CloudLedger may read or does. Design:
+[plan 3.12](./MICROSOFT_GRAPH_CORE_PLAN.md#312-redesign-of-connecting-and-connections). No migration, no new permission, no new request to
+Microsoft, no change of the worker. Everything here was checked with synthetic data.
+
+**Files named in sections 1 to 17 that no longer exist:** `connect-start.tsx` is `connect-flow.tsx` and `connect-setup.tsx`;
+`connect-azure-wizard.tsx`, `connect-graph-wizard.tsx` and `connect-shared-wizard.tsx` are `connect-auth.tsx` and `review-sync.tsx`;
+`azure-connection-card.tsx` is `azure-row.tsx`, `graph-row.tsx` and `connection-detail.tsx`. Their tests (START, AZ, FORM) are in FLOW.
+
+Short names: FLOW = `tests/unit/components/connect-flow.test.tsx`; FIRST = `tests/unit/components/client-start.test.tsx`; STATUS =
+`tests/unit/domain/service-status.test.ts`; CONN, CHOICE and WEB-S as in section 17.
+
+| No.  | Requirement                                                                                                     | Implemented in                                       | Checked by                                                         | Status    |
+| ---- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------ | --------- |
+| R-01 | Three steps for every service, with the confirmations, the tenant checks and the access check of before         | `connect-flow.tsx`, `connect-auth.tsx`               | FLOW; WEB-S                                                        | Synthetic |
+| R-02 | The client of the header is used; without one it is chosen or created, never picked                             | `connect-flow.tsx`                                   | FLOW; FIRST; WEB-S                                                 | Synthetic |
+| R-03 | A change of the client drops the secret, the answers and the selection                                          | `connect-flow.tsx` (one flow per client)             | FLOW; WEB-S "direct link and change of client"                     | Synthetic |
+| R-04 | "Add another directory" and "Connect" of a client open the form at once                                         | `connect-path.ts`                                    | FLOW; CONN; FIRST                                                  | Synthetic |
+| R-05 | No synchronization is queued before the last action; "Save without sync" queues none                            | `startSync` of the server actions; `review-sync.tsx` | FLOW; WEB-S reads the jobs from the database; `tests/unit/graph/*` | Synthetic |
+| R-06 | One main state per service; a confirmed access is not synchronized data; the row and the details count the same | `service-status.ts`                                  | STATUS; CONN                                                       | Synthetic |
+| R-07 | A disabled "Sync now" says why                                                                                  | `syncBlockedReason`                                  | STATUS; CONN                                                       | Synthetic |
+| R-08 | A client or workspace without a connection: one action, no empty numbers, charts or tables                      | `connect-first.tsx`                                  | FIRST; WEB-S                                                       | Synthetic |
+| R-09 | A list that could not be loaded is not "nothing connected", and is not asked for without end                    | `useNothingConnected`                                | FIRST                                                              | Synthetic |
+| R-10 | No horizontal scrolling and no cut field at 1920, 1440, 1366, 1280, 1024, 768, 390 and 320 px, in both themes   | The layout follows the room of a card                | Measured on 20 screens; `tests/e2e/responsive`                     | Emulated  |
+
+**Measured** at 1920 px, visible words of all screens on the way: one application for both 1,010 → 234; Azure alone 499 → 94; a directory
+alone 746 → 111; Connections 367 → 147; a client without a connection 172 → 47. A client page with data has 371 → 284 words: its numbers
+and their reasons are kept. Before, one card of 724 px was used of 1,400 px.
+
+**Independent review** (Codex, read-only, on a separate checkout; two parts in the first round, the corrections alone in the second).
+
+| No.  | Finding                                                                                                    | Severity | Result                                                                                                                                           |
+| ---- | ---------------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| UX-1 | Two access checks at once (two applications): the later answer replaced the earlier one                    | High     | Corrected: answers are added to each other; no way on while one is open (FLOW)                                                                   |
+| UX-2 | After an administrator consent for Azure the person returns to Connections, not to Review & Sync           | High     | Not changed: the same before the redesign. Both connections are stored and listed, and the choice waits there. The step says it before it leaves |
+| UX-3 | The job that reads the list of subscriptions ignored "do not start yet"                                    | Medium   | Corrected (`tests/unit/credential-actions.test.ts`)                                                                                              |
+| UX-4 | The review named one confirmed tenant although two applications can stand in two                           | Medium   | Corrected: one line per service when they differ                                                                                                 |
+| UX-5 | An answer that arrived after a change of the client did not say for which client                           | Medium   | Corrected: the notice names the client                                                                                                           |
+| UX-6 | A refused access was called "Connected"                                                                    | High     | Corrected: "No access" when nothing is allowed, "Connected" with the problem when a part is (STATUS)                                             |
+| UX-7 | A reconnected connection with older data was called "Synced"                                               | High     | Corrected: "Connected", with the age of the data (STATUS)                                                                                        |
+| UX-8 | A waiting job hid how the last one ended; jobs that could not be loaded looked like no job                 | Medium   | Corrected (STATUS)                                                                                                                               |
+| UX-9 | The stored message, the history and the subscriptions of a client were not reachable or wrong on a failure | Medium   | Corrected (CONN)                                                                                                                                 |
+
+The second round looked at the corrections alone and named the cases they had left open. Corrected with a test each: consent preparation
+counts as an open request (UX-1); while one of the two tenants is not known yet, the other one keeps the name of its service (UX-4); a
+synchronization that was refused everything is "No access", not "Partial, 0 of 21" (UX-6); a waiting job also names a last
+synchronization that did not finish, and "Look for subscriptions" is not offered while the jobs are unknown (UX-8). It called UX-2 a gap
+as well: going on in the wizard after the consent needs its progress to be kept across the visit to Microsoft. That is a proposal of its
+own. If Azure's list cannot be stored at that moment, a job that reads only the list is queued there, as before; no data is read.
+
+Looking at the pictures found one more: at 390 px the name of a subscription in Review & Sync stood in a column of single letters, which no
+check had measured. It is corrected, and `tests/e2e/responsive/probe.ts` now reports such a column on every screen it opens ("squeezed");
+the rule failed on the earlier state.
+
+**Limits.** The wizard was run against synthetic answers of the server, never against Microsoft. The widths are emulated; no real phone,
+tablet or Safari was used. The administrator consent was not run to its end.

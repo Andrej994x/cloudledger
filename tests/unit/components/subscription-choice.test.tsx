@@ -45,7 +45,6 @@ let subs: Subscription[];
 const chooseSubscriptions = vi.fn<(v: SubscriptionChoiceInput) => Promise<void>>();
 const requestSync = vi.fn<(id: string, kind?: string) => Promise<void>>();
 const listSubscriptions = vi.fn<() => Promise<Subscription[]>>();
-const onSaved = vi.fn();
 const idle: ConnectionSyncState = {
   connectionId: "c",
   active: [],
@@ -57,7 +56,7 @@ function show({
   role = "owner",
   manageable = true,
   state = idle,
-}: { role?: Role; manageable?: boolean; state?: ConnectionSyncState | undefined } = {}) {
+}: { role?: Role; manageable?: boolean; state?: ConnectionSyncState | undefined | null } = {}) {
   const workspace = {
     mode: "live",
     basePath: "/app",
@@ -82,7 +81,6 @@ function show({
           clientId="client"
           state={state}
           manageable={manageable}
-          onSaved={onSaved}
         />
       </WorkspaceProvider>
     </QueryClientProvider>,
@@ -114,10 +112,10 @@ describe("before the first synchronization", () => {
     show();
     for (const n of [1, 2, 3]) expect(await box(`Sub ${n}`)).not.toBeChecked();
     expect(screen.getByTestId("subscriptions-waiting")).toHaveTextContent(
-      "Azure returned 3 subscriptions. Choose what to monitor.",
+      "3 subscriptions found. Nothing is read before you choose.",
     );
     expect(screen.getByRole("radio", { name: /^Require approval/ })).toBeChecked();
-    expect(screen.queryByRole("button", { name: /start the first/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save & Sync" })).toBeNull();
     expect(chooseSubscriptions).not.toHaveBeenCalled();
     expect(requestSync).not.toHaveBeenCalled();
   });
@@ -126,8 +124,12 @@ describe("before the first synchronization", () => {
     show();
     fireEvent.click(await box("Sub 2"));
     expect(document.body).toHaveTextContent("1 of 3 selected");
-    click("Save and start the first synchronization");
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith({ monitored: 1, syncQueued: true }));
+    click("Save & Sync");
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("1 subscription monitored", {
+        description: "The sync is queued.",
+      }),
+    );
     expect(chooseSubscriptions).toHaveBeenCalledExactlyOnceWith({
       connectionId: "c",
       seen: { s1: "waiting", s2: "waiting", s3: "waiting" },
@@ -145,7 +147,11 @@ describe("before the first synchronization", () => {
     show();
     fireEvent.click(await box("Sub 1"));
     click("Save only");
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith({ monitored: 1, syncQueued: false }));
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("1 subscription monitored", {
+        description: undefined,
+      }),
+    );
     expect(requestSync).not.toHaveBeenCalled();
   });
 
@@ -153,10 +159,10 @@ describe("before the first synchronization", () => {
     chooseSubscriptions.mockRejectedValue(new Error("offline"));
     show();
     fireEvent.click(await box("Sub 1"));
-    click("Save and start the first synchronization");
+    click("Save & Sync");
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
     expect(requestSync).not.toHaveBeenCalled();
-    expect(onSaved).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
     expect(await box("Sub 1")).toBeChecked();
   });
 
@@ -164,20 +170,27 @@ describe("before the first synchronization", () => {
     requestSync.mockRejectedValue(new Error("limit"));
     show();
     fireEvent.click(await box("Sub 1"));
-    click("Save and start the first synchronization");
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith({ monitored: 1, syncQueued: false }));
-    expect(toast.warning).toHaveBeenCalledWith(
-      "Choice saved, but no synchronization was queued",
-      expect.anything(),
+    click("Save & Sync");
+    await waitFor(() =>
+      expect(toast.warning).toHaveBeenCalledWith(
+        "1 subscription monitored, but not every sync was queued",
+        { description: "limit" },
+      ),
     );
+    expect(chooseSubscriptions).toHaveBeenCalledOnce();
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it("choosing none is possible, said, and starts nothing", async () => {
     show();
     await box("Sub 1");
-    expect(screen.getByText(/Nothing is selected, so nothing will be read/)).toBeVisible();
+    expect(screen.getByText(/Nothing is selected, so nothing is read/)).toBeVisible();
     click("Save choice");
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith({ monitored: 0, syncQueued: false }));
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("0 subscriptions monitored", {
+        description: undefined,
+      }),
+    );
     expect(chooseSubscriptions.mock.calls[0]![0]).toMatchObject({ monitored: [] });
     expect(requestSync).not.toHaveBeenCalled();
   });
@@ -214,8 +227,8 @@ describe("later", () => {
     expect(await box("Sub 1")).toBeChecked();
     expect(await box("Sub 2")).not.toBeChecked();
     const row = (n: number) => within(screen.getByText(`Sub ${n}`).closest("li")!);
-    expect(row(3).getByText("Waiting for a choice")).toBeVisible();
-    expect(row(2).getByText("Excluded")).toBeVisible();
+    expect(row(3).getByText("New")).toBeVisible();
+    expect(row(2).queryByText("New")).toBeNull();
     fireEvent.click(await box("Sub 3"));
     click("Save choice");
     await waitFor(() => expect(chooseSubscriptions).toHaveBeenCalledOnce());
@@ -229,7 +242,9 @@ describe("later", () => {
     show();
     await box("Sub 1");
     expect(screen.getByRole("button", { name: "Save choice" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("radio", { name: /^Monitor automatically.*without asking/ }));
+    fireEvent.click(
+      screen.getByRole("radio", { name: /^Monitor automatically.*included at the next sync/ }),
+    );
     click("Save choice");
     await waitFor(() =>
       expect(chooseSubscriptions.mock.calls[0]![0]).toMatchObject({ newSubscriptions: "include" }),
@@ -304,7 +319,9 @@ describe("later", () => {
     await act(() => client.invalidateQueries());
     await waitFor(() => expect(document.body).toHaveTextContent("1 of 2 selected"));
     click("Save choice");
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith({ monitored: 1, syncQueued: false }));
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("1 subscription monitored", expect.anything()),
+    );
     expect(chooseSubscriptions.mock.calls[0]![0]).toMatchObject({
       seen: { s3: "waiting" },
       monitored: [],
@@ -322,7 +339,7 @@ describe("later", () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
     expect(await box("Sub 1")).not.toBeChecked();
     expect(await box("Sub 3")).not.toBeChecked();
-    expect(onSaved).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it("cannot be saved while data is read, and says why", async () => {
@@ -333,7 +350,7 @@ describe("later", () => {
       } as unknown as ConnectionSyncState,
     });
     fireEvent.click(await box("Sub 3"));
-    expect(screen.getByText(/synchronization of this connection is running/)).toBeVisible();
+    expect(screen.getByText(/sync with the earlier choice is running/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Save choice" })).toBeDisabled();
   });
 
@@ -344,11 +361,24 @@ describe("later", () => {
     await waitFor(() => expect(requestSync).toHaveBeenCalledExactlyOnceWith("c", "validate"));
   });
 
-  it("while that job runs it is said and not asked for twice", async () => {
-    show({ state: { ...idle, active: [{ kind: "validate" }] } as unknown as ConnectionSyncState });
+  it.each([
+    ["queued", /^Queued\. Azure is asked when the job starts/],
+    ["running", /^Asking Azure for the list/],
+  ])("while that job is %s it is said and not asked for twice", async (status, words) => {
+    show({
+      state: { ...idle, active: [{ kind: "validate", status }] } as unknown as ConnectionSyncState,
+    });
     await box("Sub 1");
     expect(screen.getByRole("button", { name: "Look for subscriptions" })).toBeDisabled();
-    expect(screen.getByText(/Asking Azure for the list/)).toBeVisible();
+    expect(screen.getByText(words)).toBeVisible();
+    expect(document.body.textContent?.match(/Queued\. Azure|Asking Azure/g)).toHaveLength(1);
+  });
+
+  it("jobs that could not be loaded are unknown: nothing is asked, and it is said why", async () => {
+    show({ state: null });
+    await box("Sub 1");
+    expect(screen.getByRole("button", { name: "Look for subscriptions" })).toBeDisabled();
+    expect(screen.getByText(/^Current syncs could not be loaded/)).toBeVisible();
   });
 });
 
@@ -358,13 +388,13 @@ describe("limits and failures", () => {
     expect(await screen.findByText("Sub 1")).toBeVisible();
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.queryByRole("button", { name: /Save/ })).toBeNull();
-    expect(screen.getByText(/found later: require approval/)).toBeVisible();
+    expect(screen.getByText(/New subscriptions: require approval/)).toBeVisible();
   });
 
   it("no subscription: says what may be the reason and how to look again", async () => {
     subs = [];
     show();
-    expect(await screen.findByText(/Either Azure returned none, or the list was/)).toBeVisible();
+    expect(await screen.findByText(/Azure returned none, or the list was not read/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Look for subscriptions" })).toBeEnabled();
   });
 
@@ -372,7 +402,7 @@ describe("limits and failures", () => {
     listSubscriptions.mockRejectedValueOnce(new Error("offline"));
     show();
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load this data");
-    expect(screen.queryByText(/No subscription is stored/)).toBeNull();
+    expect(screen.queryByText(/No subscriptions stored/)).toBeNull();
     click("Try again");
     expect(await box("Sub 1")).toBeVisible();
   });

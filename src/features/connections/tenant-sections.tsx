@@ -1,26 +1,25 @@
 "use client";
 
-import { Building2, Cloud, ContactRound, FolderTree, Plus } from "lucide-react";
+import { Cloud, ContactRound, FolderTree, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { useId, type ReactNode } from "react";
-import { LoadingBlock } from "@/components/shared/states";
+import { CopyId } from "@/components/shared/copy-id";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { AddDirectoryButton, useCanConnect } from "@/features/identity/directories";
+import { AboutDirectory, AddDirectoryButton, useCanConnect } from "@/features/identity/directories";
 import { FITS } from "@/features/shared/state-pair";
 import { useHref } from "@/lib/data/workspace-context";
 import {
   DIRECTORY_KIND_LABEL,
-  foundSource,
-  foundStatus,
   isCustomerDirectory,
   type DirectoryKind,
   type FoundDirectory,
 } from "@/lib/domain/customer-directories";
 import { isBillingLink, tenantName, type TenantGroup } from "@/lib/domain/tenant-groups";
 import type { Client, Connection, GraphConnection } from "@/lib/domain/types";
-import { cn } from "@/lib/utils";
-import { connectDirectoryPath, connectPath } from "./connect-path";
+import { connectAzurePath, connectDirectoryPath } from "./connect-path";
+import { ServiceRow } from "./service-row";
 
 /** Whether one of the two lists of connections is known. */
 export type ListState = "ready" | "loading" | "failed";
@@ -38,23 +37,29 @@ export function ClientSection({
   const id = useId();
   return (
     <section aria-labelledby={id} data-testid={`client-${clientId}`}>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-        <h2 id={id} className="flex min-w-0 items-center gap-2 text-base font-semibold">
-          <Building2 aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-          <span className="font-normal text-muted-foreground">Client</span>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <h2 id={id} className="flex min-w-0 items-center gap-2 font-semibold">
+          <span
+            aria-hidden
+            className="size-2.5 shrink-0 rounded-full bg-muted-foreground"
+            style={client && { background: client.color }}
+          />
           <span className="min-w-0 wrap-anywhere">{client?.name ?? "Client"}</span>
         </h2>
         <AddDirectoryButton clientId={clientId} />
       </div>
-      <div className="grid gap-4">{children}</div>
+      <div className="grid gap-3">{children}</div>
     </section>
   );
 }
 
+const CARD = "min-w-0 rounded-lg border bg-card shadow-[0_1px_2px_rgba(15,23,42,0.04)]";
+const HEAD = "flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-b px-4 py-2.5";
+
 /**
- * One Microsoft Entra tenant of a client: Azure and Microsoft Graph side by side, each with its
- * own state. A service that is not configured, not known, or found but not authorized says which
- * of these it is; none of them stands for another.
+ * One Microsoft Entra tenant of a client with a row for Azure and one for Microsoft Graph, each
+ * with its own state. A service that is not connected, not known, or found but not authorized
+ * says which of these it is; none of them stands for another.
  */
 export function TenantSection({
   group: t,
@@ -62,8 +67,8 @@ export function TenantSection({
   kind,
   azure,
   graph,
-  azureCard,
-  graphCard,
+  azureRow,
+  graphRow,
 }: {
   group: TenantGroup;
   /** What Azure's inventory names for this tenant ID, whether or not it is connected. */
@@ -71,180 +76,131 @@ export function TenantSection({
   kind: DirectoryKind | null;
   azure: ListState;
   graph: ListState;
-  azureCard: (c: Connection) => ReactNode;
-  graphCard: (c: GraphConnection) => ReactNode;
+  azureRow: (c: Connection, of: string) => ReactNode;
+  graphRow: (c: GraphConnection, of: string) => ReactNode;
 }) {
   const id = useId();
-  const href = useHref();
   const canConnect = useCanConnect();
   const name = tenantName(t, link);
-  const connected = t.azure.length + t.graph.length > 0;
+  const of = name ?? t.tenantId;
   const linked = isBillingLink(link?.kind ?? null);
+  const missing = (service: Omit<MissingProps, "of">) => <Missing of={of} {...service} />;
   return (
-    <section
-      aria-labelledby={id}
-      data-testid={`tenant-${t.tenantId}`}
-      className="min-w-0 rounded-xl border bg-muted/30 p-3 sm:p-4"
-    >
-      <div className="mb-3 grid gap-1">
-        <h3 id={id} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-semibold">
+    <section aria-labelledby={id} data-testid={`tenant-${t.tenantId}`} className={CARD}>
+      <div className={HEAD}>
+        <h3 id={id} className="flex min-w-0 items-center gap-2 text-sm font-semibold">
           <FolderTree aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-          <span className="font-normal text-muted-foreground">Tenant</span>
-          {name && <span className="min-w-0 wrap-anywhere">{name}</span>}
-          <span
-            className={cn(
-              "min-w-0 font-mono break-all",
-              name ? "text-xs font-normal text-muted-foreground" : "text-sm",
-            )}
-          >
-            {t.tenantId}
-          </span>
-          {kind && isCustomerDirectory(kind) && (
-            <Badge variant="outline" className={FITS}>
-              {DIRECTORY_KIND_LABEL[kind]}
-            </Badge>
-          )}
-          {!connected && (
-            <Badge variant="muted" className={FITS}>
-              Detected, not connected
-            </Badge>
+          {name ? (
+            <span className="min-w-0 wrap-anywhere">{name}</span>
+          ) : (
+            <>
+              Tenant <span className="sr-only">{t.tenantId}</span>
+            </>
           )}
         </h3>
-        {t.detected && (
-          <p className="text-xs wrap-anywhere text-muted-foreground">
-            Source: {foundSource(t.detected)}
-            {t.detected.resourceId && (
-              <>
-                {" "}
-                (
-                <Link
-                  href={href(`/inventory/${t.detected.resourceId}`)}
-                  className="font-medium text-primary hover:underline"
-                  aria-label={`open the resource of ${t.detected.name}`}
-                >
-                  open the resource
-                </Link>
-                )
-              </>
-            )}
-            . {foundStatus(t.detected)}
-          </p>
+        <CopyId id={t.tenantId} label="tenant ID" className="text-muted-foreground" />
+        {kind && isCustomerDirectory(kind) && (
+          <Badge variant="outline" className={FITS}>
+            {DIRECTORY_KIND_LABEL[kind]}
+          </Badge>
         )}
-        {linked && (
-          <p className="text-xs text-muted-foreground" data-testid="billing-link">
-            An Azure subscription pays for this directory. That is a billing link: the subscription
-            stays in its own tenant, and gives no access to this one.
-          </p>
-        )}
+        {(t.detected || linked) && link && <AboutDirectory directory={link} billing={linked} />}
       </div>
-      <div className="grid min-w-0 gap-3 lg:grid-cols-2">
-        <Service icon={Cloud} title="Azure infrastructure" of={name ?? t.tenantId}>
-          {azure === "failed" ? (
-            <Missing label="Unknown" tone="warning">
-              The Azure connections could not be loaded, so whether Azure is configured is not
-              known.
-            </Missing>
-          ) : azure === "loading" ? (
-            <LoadingBlock rows={2} />
-          ) : t.azure.length ? (
-            t.azure.map((c) => azureCard(c))
-          ) : (
-            <Missing label="Not configured">
-              No Azure connection of this client signs in to this tenant.
-              {canConnect && !linked && (
-                <>
-                  {" "}
-                  <Link
-                    href={href(connectPath({ client: t.clientId, see: "azure" }))}
-                    className="font-medium text-primary hover:underline"
-                  >
-                    Connect Azure
-                  </Link>
-                </>
-              )}
-            </Missing>
-          )}
-        </Service>
-        <Service icon={ContactRound} title="Microsoft Graph" of={name ?? t.tenantId}>
-          {graph === "failed" ? (
-            <Missing label="Unknown" tone="warning">
-              The Microsoft Graph connections could not be loaded, so whether this directory is
-              connected is not known.
-            </Missing>
-          ) : graph === "loading" ? (
-            <LoadingBlock rows={2} />
-          ) : t.graph.length ? (
-            t.graph.map((c) => graphCard(c))
-          ) : (
-            <Missing
-              label={t.detected ? "Detected, authorization required" : "Not configured"}
-              tone={t.detected ? "warning" : "muted"}
-              action={
-                canConnect && (
-                  <Button size="sm" variant={t.detected ? "default" : "outline"} asChild>
-                    <Link
-                      href={href(connectDirectoryPath(t.clientId, t.tenantId))}
-                      aria-label={`Connect Microsoft Graph for ${name ?? t.tenantId}`}
-                    >
-                      <Plus aria-hidden /> Connect Microsoft Graph
-                    </Link>
-                  </Button>
-                )
-              }
-            >
-              {t.detected
-                ? "Nothing was read from this directory. It needs an App Registration of its own and admin consent in this tenant."
-                : "Optional. Azure access does not include it: users, groups and applications need Microsoft Graph permissions with admin consent."}
-              {!canConnect && " An owner or administrator can connect it."}
-            </Missing>
-          )}
-        </Service>
+      <div className="divide-y">
+        {azure === "failed"
+          ? missing({ icon: Cloud, title: "Azure Infrastructure", unknown: true })
+          : azure === "loading"
+            ? missing({ icon: Cloud, title: "Azure Infrastructure", loading: true })
+            : t.azure.length
+              ? t.azure.map((c) => azureRow(c, of))
+              : // The subscription that pays for a customer directory stays in its own tenant.
+                !linked &&
+                missing({
+                  icon: Cloud,
+                  title: "Azure Infrastructure",
+                  text: "No Azure connection signs in to this tenant.",
+                  connect: canConnect
+                    ? { label: "Connect Azure", href: connectAzurePath(t.clientId, t.tenantId) }
+                    : undefined,
+                })}
+        {graph === "failed"
+          ? missing({ icon: ContactRound, title: "Microsoft Graph", unknown: true })
+          : graph === "loading"
+            ? missing({ icon: ContactRound, title: "Microsoft Graph", loading: true })
+            : t.graph.length
+              ? t.graph.map((c) => graphRow(c, of))
+              : missing({
+                  icon: ContactRound,
+                  title: "Microsoft Graph",
+                  detected: !!t.detected,
+                  text: t.detected
+                    ? "Nothing was read. Needs its own App Registration and admin consent."
+                    : "Optional: users, groups and applications.",
+                  connect: canConnect
+                    ? {
+                        label: "Connect Microsoft Graph",
+                        href: connectDirectoryPath(t.clientId, t.tenantId),
+                      }
+                    : undefined,
+                })}
       </div>
     </section>
   );
 }
 
-function Service({
-  icon: Icon,
-  title,
-  of,
-  children,
-}: {
-  icon: typeof Cloud;
+interface MissingProps {
+  icon: LucideIcon;
   title: string;
-  /** The tenant, so that the regions of several tenants have different names. */
   of: string;
-  children: ReactNode;
-}) {
-  return (
-    <section aria-label={`${title} of ${of}`} className="grid min-w-0 content-start gap-3">
-      <h4 className="flex items-center gap-1.5 text-sm font-medium">
-        <Icon aria-hidden className="size-4 text-muted-foreground" /> {title}
-      </h4>
-      {children}
-    </section>
-  );
+  /** The list could not be loaded: not known is not the same as not connected. */
+  unknown?: boolean;
+  loading?: boolean;
+  detected?: boolean;
+  text?: string;
+  connect?: { label: string; href: string };
 }
 
-function Missing({
-  label,
-  tone = "muted",
-  action,
-  children,
-}: {
-  label: string;
-  tone?: "muted" | "warning";
-  action?: ReactNode;
-  children: ReactNode;
-}) {
+/** A service without a connection, in one line. */
+function Missing({ icon, title, of, unknown, loading, detected, text, connect }: MissingProps) {
+  const href = useHref();
   return (
-    <div className="grid justify-items-start gap-2 rounded-lg border border-dashed bg-card p-4 text-sm">
-      <Badge variant={tone} className={FITS} data-testid="service-state">
-        {label}
-      </Badge>
-      <p className="text-xs text-muted-foreground">{children}</p>
-      {action}
-    </div>
+    <ServiceRow
+      icon={icon}
+      title={title}
+      of={of}
+      status={
+        loading ? (
+          <span role="status">
+            <span className="sr-only">Loading…</span>
+            <Skeleton className="h-5 w-24" />
+          </span>
+        ) : (
+          <Badge
+            variant={unknown || detected ? "warning" : "muted"}
+            className={FITS}
+            data-testid="service-state"
+          >
+            {unknown ? "Unknown" : detected ? "Detected, not connected" : "Not connected"}
+          </Badge>
+        )
+      }
+      notice={
+        !loading && (
+          <p className="text-xs text-muted-foreground">
+            {unknown ? "The connections could not be loaded." : text}
+          </p>
+        )
+      }
+      actions={
+        connect && (
+          <Button size="sm" variant="outline" asChild>
+            <Link href={href(connect.href)} aria-label={`${connect.label} for ${of}`}>
+              Connect
+            </Link>
+          </Button>
+        )
+      }
+    />
   );
 }
 
@@ -252,13 +208,13 @@ function Missing({
 export function UnconfirmedSection({
   azure,
   graph,
-  azureCard,
-  graphCard,
+  azureRow,
+  graphRow,
 }: {
   azure: readonly Connection[];
   graph: readonly GraphConnection[];
-  azureCard: (c: Connection, note: ReactNode) => ReactNode;
-  graphCard: (c: GraphConnection, note: ReactNode) => ReactNode;
+  azureRow: (c: Connection, of: string, note: ReactNode) => ReactNode;
+  graphRow: (c: GraphConnection, of: string, note: ReactNode) => ReactNode;
 }) {
   const id = useId();
   if (!azure.length && !graph.length) return null;
@@ -266,7 +222,7 @@ export function UnconfirmedSection({
     <p className="text-xs text-muted-foreground">
       {c.externalTenantId ? (
         <>
-          Tenant ID entered: <span className="font-mono break-all">{c.externalTenantId}</span>
+          Tenant ID entered: <CopyId id={c.externalTenantId} label="tenant ID" />
         </>
       ) : (
         "No tenant ID yet: an administrator has not given consent."
@@ -277,19 +233,20 @@ export function UnconfirmedSection({
     <section
       aria-labelledby={id}
       data-testid="tenant-unconfirmed"
-      className="min-w-0 rounded-xl border border-dashed p-3 sm:p-4"
+      className={`${CARD} border-dashed`}
     >
-      <h3 id={id} className="flex items-center gap-2 font-semibold">
-        <FolderTree aria-hidden className="size-4 shrink-0 text-muted-foreground" /> Tenant not
-        confirmed
-      </h3>
-      <p className="mt-1 mb-3 text-xs text-muted-foreground">
-        No accepted sign-in to a tenant is recorded for these connections yet, so they are not
-        placed under one. A successful synchronization confirms the tenant.
-      </p>
-      <div className="grid min-w-0 gap-3 lg:grid-cols-2">
-        {azure.map((c) => azureCard(c, note(c)))}
-        {graph.map((c) => graphCard(c, note(c)))}
+      <div className={HEAD}>
+        <h3 id={id} className="flex items-center gap-2 text-sm font-semibold">
+          <FolderTree aria-hidden className="size-4 shrink-0 text-muted-foreground" /> Tenant not
+          confirmed
+        </h3>
+        <p className="text-xs text-muted-foreground">
+          No accepted sign-in yet. A successful sync confirms the tenant.
+        </p>
+      </div>
+      <div className="divide-y">
+        {azure.map((c) => azureRow(c, c.displayName, note(c)))}
+        {graph.map((c) => graphRow(c, c.displayName, note(c)))}
       </div>
     </section>
   );

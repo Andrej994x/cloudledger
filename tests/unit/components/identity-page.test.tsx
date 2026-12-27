@@ -2,7 +2,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { GraphConnectionCard, GraphConnectionDetail } from "@/features/connections/graph-status";
+import { GraphDetail } from "@/features/connections/connection-detail";
+import { GraphRow } from "@/features/connections/graph-row";
 import { ClientIdentityCard, graphStatusWord } from "@/features/identity/client-identity-card";
 import { IdentityPage } from "@/features/identity/identity-page";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
@@ -434,18 +435,20 @@ describe("Several directories", () => {
     show(<IdentityPage />);
     const s = within(await screen.findByRole("region", { name: "Found in Azure, not connected" }));
     const item = s.getByText(FOUND).closest("li")!;
-    expect(item).toHaveTextContent(
-      "Source: Azure inventory, resource type Microsoft.AzureActiveDirectory/ciamDirectories",
-    );
-    expect(item).toHaveTextContent(
-      /Status: Not connected to Microsoft Graph\. Azure last returned the link on/,
+    fireEvent.click(within(item).getByRole("button", { name: /^About/ }));
+    expect(await screen.findByText(/^Azure inventory, resource type/)).toHaveTextContent(
+      /ciamDirectories\. Not connected to Microsoft Graph\. Azure last returned the link on/,
     );
     const link = within(item).getByRole("link", { name: `Connect ${FOUND}` });
     const query = new URL(link.getAttribute("href")!, "http://x").searchParams;
-    expect(query.get("type")).toBe("graph");
+    expect(query.get("see")).toBe("directory");
+    expect(query.get("direct")).toBe("1");
     expect(query.get("client")).toBe(refused().clientId);
-    expect(item).toHaveTextContent(query.get("tenant")!);
-    expect(s.getByText(/This list can be incomplete/)).toBeVisible();
+    expect(
+      within(item).getByRole("button", { name: `Copy tenant ID ${query.get("tenant")}` }),
+    ).toBeVisible();
+    fireEvent.click(s.getByRole("button", { name: /^How detection works/ }));
+    expect(await screen.findByText(/This list can be incomplete/)).toBeVisible();
     // The connected directory that Azure names as well is not listed as found.
     expect(s.queryByText(/northstar-customers/)).toBeNull();
     expect(screen.getByRole("link", { name: "Add another directory" })).toBeVisible();
@@ -461,8 +464,10 @@ describe("Several directories", () => {
   it("nothing found is not 'there is none', and a failed look is not 'nothing found'", async () => {
     show(<IdentityPage />, { listResources: () => Promise.resolve({ rows: [], total: 0 }) });
     expect(await screen.findByTestId("found-none")).toHaveTextContent(
-      /No further directory was found in the Azure inventory\. This list can be incomplete/,
+      /No further directory was found in the Azure inventory\./,
     );
+    fireEvent.click(screen.getByRole("button", { name: /^How detection works/ }));
+    expect(await screen.findByText(/This list can be incomplete/)).toBeVisible();
     cleanup();
     show(<IdentityPage />, { listResources: () => Promise.reject(new Error("x")) });
     expect(
@@ -492,8 +497,8 @@ describe("Several directories", () => {
     );
     const bad = within(await screen.findByTestId(`directory-${customers.id}`));
     const good = within(screen.getByTestId(`directory-${staff.id}`));
-    expect(bad.getByText("Error")).toBeInTheDocument();
-    expect(good.getByText("Connected")).toBeInTheDocument();
+    expect(bad.getByText("Failed")).toBeInTheDocument();
+    expect(good.getByText("Synced")).toBeInTheDocument();
     expect(good.getByText(/Last complete read|lists read completely/)).toBeInTheDocument();
     fireEvent.click(good.getByRole("button", { name: `Open Identity: ${staff.displayName}` }));
     expect(nav.push).toHaveBeenLastCalledWith(`/app/identity?connection=${staff.id}`);
@@ -551,10 +556,10 @@ describe("Clients and connections", () => {
   const state = { connectionId: "x", active: [], lastFinished: null, capabilities: {} };
   it("the card belongs to Microsoft Graph and does not speak about Azure's state", () => {
     show(
-      <GraphConnectionCard
+      <GraphRow
         connection={refused()}
+        of="the tenant"
         state={state}
-        statesLoaded
         syncing={false}
         onSync={vi.fn()}
         onOpen={vi.fn()}
@@ -563,10 +568,9 @@ describe("Clients and connections", () => {
       "viewer",
     );
     const card = within(screen.getByTestId(`graph-connection-${refused().id}`));
-    expect(card.getByText(/Microsoft Graph · optional/)).toBeInTheDocument();
     expect(card.getAllByText("Read")).toHaveLength(3);
     expect(card.getByText("No access")).toBeInTheDocument();
-    expect(card.getByTestId("fact-permissions")).toHaveTextContent("Partial: 1 of 4 refused");
+    expect(card.getByTestId("service-status")).toHaveTextContent("Partial");
     expect(card.queryByRole("link", { name: "Open Identity" })).toBeNull();
     expect(card.queryByRole("button", { name: /Sync now/ })).toBeNull();
   });
@@ -606,7 +610,7 @@ describe("Clients and connections", () => {
       ...check,
     };
     show(
-      <GraphConnectionDetailOpen
+      <GraphDetailOpen
         connection={{ ...full(), permissionCheck } as GraphConnection}
         state={state}
       />,
@@ -618,15 +622,18 @@ describe("Clients and connections", () => {
 });
 
 /** The detail view uses the title parts of a sheet, which need a dialog around them. */
-function GraphConnectionDetailOpen(p: {
+function GraphDetailOpen(p: {
   connection: GraphConnection;
-  state: Parameters<typeof GraphConnectionDetail>[0]["state"];
+  state: Parameters<typeof GraphDetail>[0]["state"];
 }) {
   return (
     <Sheet open>
       <SheetContent>
-        <GraphConnectionDetail
+        <GraphDetail
           {...p}
+          sync={p.state}
+          tab="access"
+          onTab={() => {}}
           partner={null}
           separate={false}
           manageable={false}

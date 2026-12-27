@@ -173,33 +173,38 @@ test("a refused list is explained, and its older data keeps the date", async ({ 
   await expect(row).toContainText(/data of|as of|Showing/i);
 });
 
+/** Setup for a client that has nothing connected, up to the form. */
+async function openForm(page: Page, see: RegExp, apps?: RegExp) {
+  await page.goto("/app/connections/new");
+  await page.getByRole("region", { name: "Choose a client" }).locator("li button").first().click();
+  await page.getByRole("radio", { name: see }).check();
+  await page.waitForLoadState("networkidle");
+  // Offered when Azure names directories of this client; any tenant ID can be entered.
+  const another = page.getByRole("radio", { name: /^Another directory/ });
+  const next = page.getByRole("button", { name: "Continue" });
+  if (apps) await page.getByRole("radio", { name: apps }).check();
+  else if (await another.isVisible()) await another.check();
+  await next.click();
+}
+async function fill(page: Page) {
+  await page.getByLabel("Connection name").fill("Unreachable");
+  await page.getByLabel("Tenant ID").fill("d1d1d1d1-0000-4000-8000-d1d1d1d1d1d1");
+  await page.getByLabel("Client ID").fill("d1d1d1d1-0000-4000-8000-d1ffffffffff");
+  await page.getByLabel("Client secret").fill("TEST_ONLY_unreachable");
+  await page.getByRole("checkbox", { name: /whole tenant may be read/ }).check();
+}
+
 test("connecting without a way to Microsoft stores nothing", async ({ page }) => {
   test.setTimeout(120_000);
   const before = await admin()
     .from("cloud_connections")
     .select("id", { count: "exact", head: true });
   await enter(page, "t3Owner");
-  await page.goto("/app/connections/new");
-  await page.getByLabel("Client", { exact: true }).click();
-  await page.getByRole("option").first().click();
-  await page.getByRole("radio", { name: /^A Microsoft Entra directory/ }).check();
-  // Offered when Azure names directories of this client; any tenant ID can be entered.
-  const another = page.getByRole("radio", { name: /^Another directory/ });
-  const next = page.getByRole("link", { name: "Continue" });
-  await another.or(next).first().waitFor();
-  if (await another.isVisible()) await another.check();
-  await next.click();
-  await page.getByRole("button", { name: /^Continue/ }).click();
-  await page.getByRole("button", { name: /^Enter credentials/ }).click();
-  await page.getByLabel("Connection name").fill("Unreachable");
-  await page.getByLabel("Directory (tenant) ID").fill("d1d1d1d1-0000-4000-8000-d1d1d1d1d1d1");
-  await page.getByLabel("Application (client) ID").fill("d1d1d1d1-0000-4000-8000-d1ffffffffff");
-  await page.getByLabel("Client secret value").fill("TEST_ONLY_unreachable");
-  await page.getByLabel(/whole tenant may be read/).check();
-  await page.getByRole("button", { name: /^Continue to review/ }).click();
-  await page.getByRole("button", { name: "Connect and start the first read" }).click();
+  await openForm(page, /^Microsoft Entra ID/);
+  await fill(page);
+  await page.getByRole("button", { name: "Verify & connect" }).click();
   // The client's Azure tenant differs from this one, so that is confirmed first.
-  await page.getByRole("button", { name: "Confirm and connect" }).click();
+  await page.getByRole("button", { name: "Confirm & connect" }).click();
   await expect(page.getByRole("alert").first()).toContainText(
     /could not|not be reached|try again/i,
     {
@@ -220,21 +225,11 @@ test("one new application: without a way to Microsoft nothing is stored for eith
     (await admin().from("cloud_connections").select("id", { count: "exact", head: true })).count;
   const before = await count();
   await enter(page, "t3Owner");
-  await page.goto("/app/connections/new?type=shared");
-  await expect(page.getByText("One identity for both")).toBeVisible();
-  await page.getByRole("radio", { name: /A new application/ }).check();
-  await page.getByRole("button", { name: /^Continue/ }).click();
-  await page.getByRole("button", { name: /^Continue/ }).click();
-  await page.getByLabel("Client", { exact: true }).click();
-  await page.getByRole("option").first().click();
-  await page.getByLabel("Connection name").fill("Unreachable");
-  await page.getByLabel("Directory (tenant) ID").fill("d1d1d1d1-0000-4000-8000-d1d1d1d1d1d1");
-  await page.getByLabel("Application (client) ID").fill("d1d1d1d1-0000-4000-8000-d1eeeeeeeeee");
-  await page.getByLabel("Client secret value").fill("TEST_ONLY_unreachable");
-  await page.getByLabel(/whole tenant may be read/).check();
-  await page.getByLabel(/One secret will open both/).check();
-  await page.getByRole("button", { name: "Check and connect" }).click();
-  await page.getByRole("button", { name: "Confirm and connect" }).click();
+  await openForm(page, /^Azure \+ Entra ID/, /^One App Registration/);
+  await fill(page);
+  await page.getByRole("checkbox", { name: /One secret will open both/ }).check();
+  await page.getByRole("button", { name: "Verify & connect" }).click();
+  await page.getByRole("button", { name: "Confirm & connect" }).click();
   // Each service answers for itself: a temporary problem, not a missing permission.
   for (const service of ["azure", "graph"])
     await expect(page.getByTestId(`access-${service}`)).toContainText("Temporary problem", {
@@ -252,7 +247,8 @@ for (const width of [1280, 375]) {
     const c = conn("t2c2", "b2");
     await page.goto(`/app/connections?connection=${c.connectionId}`);
     const sheet = page.getByRole("dialog");
-    await expect(sheet.getByTestId("access-graph")).toContainText("Read completely");
+    await expect(sheet.getByTestId("service-status")).toHaveText("Synced");
+    await sheet.getByRole("tab", { name: "Authentication" }).click();
     await expect(sheet.getByRole("region", { name: "App Registration" })).toContainText(
       /One App Registration, also used by .*separate; the identity is not/,
     );
@@ -262,10 +258,8 @@ for (const width of [1280, 375]) {
     await expect(ask).toContainText("Do not delete the application or its secret");
     await ask.getByRole("button", { name: "Cancel" }).click();
 
-    await page.goto("/app/connections/new?type=shared");
-    await page.getByRole("radio", { name: /A new application/ }).check();
-    await page.getByRole("button", { name: /^Continue/ }).click();
-    await page.getByRole("button", { name: "View guide" }).click();
+    await openForm(page, /^Azure \+ Entra ID/, /^One App Registration/);
+    await page.getByRole("button", { name: "View setup guide" }).click();
     const guide = page.getByRole("dialog");
     await expect(guide.getByRole("heading", { name: /3\. Azure: assign the role/ })).toBeVisible();
     // Reachable to its end, and nothing is wider than the screen.
@@ -276,6 +270,6 @@ for (const width of [1280, 375]) {
     );
     expect(overflow).toBeLessThanOrEqual(0);
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("button", { name: "View guide" })).toBeFocused();
+    await expect(page.getByRole("button", { name: "View setup guide" })).toBeFocused();
   });
 }

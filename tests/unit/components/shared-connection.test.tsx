@@ -12,20 +12,16 @@ import type { Connection, GraphConnection } from "@/lib/domain/types";
 import { ROLE_PERMISSIONS } from "@/lib/permissions";
 
 /**
- * One or two App Registrations (GR-11): what each choice says, the guide behind it, one result
- * per service, and what disconnecting and replacing the secret mean when it is shared.
+ * One or two App Registrations (GR-11): the guide behind the choice, and what disconnecting and
+ * replacing the secret mean when it is shared. The flow itself is in `connect-flow.test.tsx`.
  */
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
   usePathname: () => "/app/connections/new",
   useSearchParams: () => new URLSearchParams(),
 }));
-const connectNew = vi.fn<(v: Record<string, unknown>) => Promise<unknown>>();
-const connectStored = vi.fn<(v: Record<string, unknown>) => Promise<unknown>>();
 const replaceShared = vi.fn<(v: Record<string, unknown>) => Promise<unknown>>();
 vi.mock("@/server/shared-application-actions", () => ({
-  connectSharedApplication: connectNew,
-  connectWithStoredApplication: connectStored,
   replaceSharedSecret: replaceShared,
 }));
 const replaceAzure = vi.fn();
@@ -41,12 +37,11 @@ vi.mock("sonner", () => ({ toast: { success, error: vi.fn() } }));
 const CLIENT = "00000000-0000-4000-8000-0000000000b1";
 vi.mock("@/lib/data/scope-context", () => ({ useScope: () => ({ clientId: CLIENT }) }));
 
-const { ConnectSharedWizard } = await import("@/features/connections/connect-shared-wizard");
 const { ConnectionManagement } = await import("@/features/connections/connection-management");
 const { ApplicationSection } = await import("@/features/connections/application-section");
 const { AccessHealthLine, AccessHealthView } = await import("@/features/connections/access-health");
-const { ConnectionBasics } = await import("@/features/connections/setup-guide");
-const { ClientField, OptionCard } = await import("@/features/connections/wizard-parts");
+const { SetupGuide } = await import("@/features/connections/setup-guide");
+const { OptionCard } = await import("@/features/connections/wizard-parts");
 
 const TENANT = "00000000-0000-4000-8000-0000000000d1";
 const APP = "00000000-0000-4000-8000-0000000000e1";
@@ -103,8 +98,6 @@ function show(node: ReactNode) {
   );
 }
 const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
-const pick = async (name: RegExp) => fireEvent.click(await screen.findByRole("radio", { name }));
-const tick = (name: RegExp) => fireEvent.click(screen.getByRole("checkbox", { name }));
 const type = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const text = () => document.body.textContent ?? "";
@@ -114,29 +107,6 @@ class NoResizeObserver {
   unobserve() {}
   disconnect() {}
 }
-const available = { status: "available", source: "connection_check" };
-const azureSide = {
-  connected: true,
-  connectionId: AZ,
-  next: "sync",
-  syncQueued: true,
-  subscriptions: 2,
-  capabilities: { inventory: available },
-};
-const graphSide = {
-  connected: true,
-  connectionId: GR,
-  syncQueued: true,
-  sources: { directory_users: available, directory_groups: available },
-  permissions: {
-    result: "read_only",
-    checkedAt: "2026-12-25T10:00:00Z",
-    write: [],
-    extraRead: [],
-    unclear: [],
-    missing: [],
-  },
-};
 const noConsent = {
   connected: false,
   error: "Microsoft refused every list.",
@@ -151,13 +121,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   rows = { azure: [], graph: [] };
   listClients.mockResolvedValue([{ id: CLIENT, name: "Contoso Ltd" }]);
-  connectNew.mockResolvedValue({ ok: true, azure: azureSide, graph: graphSide });
-  connectStored.mockResolvedValue({ ok: true, graph: graphSide });
 });
 
-describe("guidance in the wizards", () => {
+describe("the setup guide", () => {
   const open = () => {
-    click("View guide");
+    click("View setup guide");
     return within(screen.getByRole("dialog"));
   };
   const MODELS = [
@@ -166,18 +134,8 @@ describe("guidance in the wizards", () => {
     ["two", "graph"],
   ] as const;
 
-  it.each(MODELS)("%s application(s), %s: the short facts fit the choice", (model, service) => {
-    show(<ConnectionBasics model={model} service={service} />);
-    const facts = within(screen.getByRole("region", { name: "In short" }));
-    expect(facts.getByText(/Directory \(tenant\) ID, Application \(client\) ID/)).toBeVisible();
-    expect(!!facts.queryByText(/Azure RBAC role/)).toBe(service !== "graph");
-    expect(!!facts.queryByText("Application permissions")).toBe(service !== "azure");
-    expect(!!facts.queryByText(/in the background, without a signed-in/)).toBe(service !== "azure");
-    expect(facts.getByText(/Azure works without/)).toBeVisible();
-  });
-
   it.each(MODELS)("%s application(s), %s: the guide has only its own steps", (model, service) => {
-    show(<ConnectionBasics model={model} service={service} />);
+    show(<SetupGuide model={model} service={service} />);
     const guide = open();
     const body = screen.getByRole("dialog").textContent ?? "";
     expect(guide.getByRole("heading", { name: /1\. Register the application/ })).toBeVisible();
@@ -201,8 +159,7 @@ describe("guidance in the wizards", () => {
   it.each(["azure", "graph"] as const)(
     "a connected application, adding %s: only its approval, no new application or secret (CX-Z-03)",
     (service) => {
-      show(<ConnectionBasics model="one" service={service} existing />);
-      expect(screen.getByText(/^Nothing to enter: the IDs and the secret/)).toBeVisible();
+      show(<SetupGuide model="one" service={service} existing />);
       const guide = open();
       const body = screen.getByRole("dialog").textContent ?? "";
       expect(guide.getByRole("heading", { name: "1. Find the application" })).toBeVisible();
@@ -233,17 +190,8 @@ describe("guidance in the wizards", () => {
     expect(radio).toBeChecked();
   });
 
-  it("a failed list of clients is not shown as no client (CX-Z-05)", async () => {
-    listClients.mockRejectedValueOnce(new Error("x"));
-    show(<ClientField id="c" value="" onChange={() => {}} />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load this data");
-    expect(screen.queryByText(/Create a client first/)).toBeNull();
-    click("Try again");
-    expect(await screen.findByLabelText("Client")).toBeVisible();
-  });
-
   it("links to Microsoft's own pages, opened separately and announced", () => {
-    show(<ConnectionBasics model="one" service="both" />);
+    show(<SetupGuide model="one" service="both" />);
     const links = open().getAllByRole("link");
     const pages: string[] = Object.values(MICROSOFT_DOCS);
     expect(new Set(links.map((l) => l.getAttribute("href")))).toEqual(new Set(pages));
@@ -252,139 +200,6 @@ describe("guidance in the wizards", () => {
       expect(l).toHaveAttribute("rel", expect.stringContaining("noreferrer"));
     }
     expect(pages.every((p) => p.startsWith("https://learn.microsoft.com/en-us/"))).toBe(true);
-  });
-});
-
-describe("one new application", () => {
-  async function fill() {
-    show(<ConnectSharedWizard />);
-    await pick(/A new application/);
-    click(/^Continue/);
-    click(/^Continue/);
-    type("Connection name", "Contoso");
-    type("Directory (tenant) ID", TENANT);
-    type("Application (client) ID", APP);
-    type("Client secret value", "TEST_ONLY_secret");
-    tick(/whole tenant may be read/);
-    tick(/One secret will open both/);
-  }
-
-  it("says that the identity is shared before anything is chosen", async () => {
-    show(<ConnectSharedWizard />);
-    expect(await screen.findByText("One identity for both")).toBeVisible();
-    expect(text()).toMatch(/not isolated from each other/);
-    await pick(/A new application/);
-    click(/^Continue/);
-    for (const name of [/Azure: a role/, /Microsoft Graph: application permissions/])
-      expect(screen.getByRole("heading", { name })).toBeVisible();
-  });
-
-  it("shows one result per service and drops the secret", async () => {
-    await fill();
-    click("Check and connect");
-    for (const name of ["Azure", "Microsoft Graph"]) {
-      const side = within(await screen.findByRole("region", { name }));
-      expect(side.getByText("Connected")).toBeVisible();
-      expect(side.getByText(/Access confirmed, not read yet/)).toBeVisible();
-    }
-    expect(connectNew.mock.calls[0]![0]).toMatchObject({ clientId: CLIENT, sharedIdentity: true });
-    expect(document.body.innerHTML).not.toContain("TEST_ONLY");
-  });
-
-  it("missing consent: Azure is connected, Graph names possible causes and checks", async () => {
-    connectNew.mockResolvedValue({ ok: true, azure: azureSide, graph: noConsent });
-    await fill();
-    click("Check and connect");
-    expect(await screen.findByText("One of two connected")).toBeVisible();
-    const side = within(screen.getByRole("region", { name: "Microsoft Graph" }));
-    expect(side.getByText("Not connected")).toBeVisible();
-    expect(side.getByText(/Missing permission or consent/)).toBeVisible();
-    expect(side.getByText("Possible causes")).toBeVisible();
-    expect(side.getByText("What you can check")).toBeVisible();
-    expect(
-      within(screen.getByRole("region", { name: "Azure" })).getByText("Connected"),
-    ).toBeVisible();
-  });
-
-  it("both refused: the answer of each service is announced and the form stays", async () => {
-    connectNew.mockResolvedValue({
-      ok: false,
-      error: "Nothing was saved.",
-      field: "clientSecret",
-      health: {
-        azure: failedCheckHealth("azure", {
-          reason: "secret",
-          message: SIGN_IN_MESSAGE.credential_rejected,
-        }),
-        graph: failedCheckHealth("graph", {
-          reason: "secret",
-          message: SIGN_IN_MESSAGE.secret_rejected,
-        }),
-      },
-    });
-    await fill();
-    click("Check and connect");
-    const alert = (await screen.findByTestId("access-azure")).closest('[role="alert"]')!;
-    expect(alert).toHaveTextContent("Azure: Sign-in failed");
-    expect(alert).toHaveTextContent("Microsoft Graph: Sign-in failed");
-    expect(screen.getByLabelText("Client secret value")).toHaveAttribute("aria-invalid", "true");
-  });
-
-  it("is not sent without both confirmations", async () => {
-    await fill();
-    tick(/One secret will open both/);
-    click("Check and connect");
-    await waitFor(() => expect(screen.getAllByRole("alert").length).toBeGreaterThan(0));
-    expect(connectNew).not.toHaveBeenCalled();
-  });
-});
-
-describe("an application that is connected already", () => {
-  async function toConnect() {
-    click(/^Continue/);
-    expect(text()).toMatch(/Do not create\s+another secret/);
-    click(/^Continue/);
-  }
-
-  it("adds Microsoft Graph to Azure without asking for the secret", async () => {
-    rows.azure = [azure()];
-    show(<ConnectSharedWizard sourceId={AZ} />);
-    expect(await screen.findByRole("radio", { name: /^Contoso/ })).toBeChecked();
-    await toConnect();
-    expect(screen.queryByLabelText(/secret/i, { selector: "input[type=password]" })).toBeNull();
-    tick(/One secret will open both/);
-    click("Check and connect Microsoft Graph");
-    expect(await screen.findByText(/^Confirm that the whole tenant/)).toBeVisible();
-    expect(connectStored).not.toHaveBeenCalled();
-    tick(/whole tenant may be read/);
-    click("Check and connect Microsoft Graph");
-    await screen.findByRole("region", { name: "Microsoft Graph" });
-    expect(connectStored.mock.calls[0]![0]).toMatchObject({ sourceId: AZ, wholeTenant: true });
-    expect(screen.queryByRole("region", { name: "Azure" })).toBeNull();
-  });
-
-  it("adds Azure to Graph without the whole-tenant question", async () => {
-    rows.graph = [graph()];
-    connectStored.mockResolvedValue({ ok: true, azure: azureSide });
-    show(<ConnectSharedWizard sourceId={GR} />);
-    await screen.findByRole("radio", { name: /^Contoso Entra ID/ });
-    await toConnect();
-    expect(screen.queryByRole("checkbox", { name: /whole tenant/ })).toBeNull();
-    tick(/One secret will open both/);
-    click("Check and connect Azure");
-    expect(await screen.findByRole("region", { name: "Azure" })).toBeVisible();
-  });
-
-  it("does not offer connections that cannot share", async () => {
-    rows.azure = [
-      azure({ id: "a1", displayName: "Both already" }),
-      azure({ id: "a2", displayName: "Off", status: "disabled", applicationId: "x" }),
-      azure({ id: "a3", displayName: "Consent", authMethod: "multi_tenant_consent" }),
-    ];
-    rows.graph = [graph()];
-    show(<ConnectSharedWizard sourceId="a3" />);
-    expect(await screen.findByText(/cannot be used here/)).toBeVisible();
-    expect(screen.getAllByRole("radio")).toHaveLength(1);
   });
 });
 
@@ -488,7 +303,7 @@ describe("managing a connection", () => {
     manage(graph({ status: "disabled" }), azure());
     expect(screen.getByRole("link", { name: "Reconnect" })).toHaveAttribute(
       "href",
-      `/app/connections/new?type=shared&source=${AZ}`,
+      `/app/connections/new?client=${CLIENT}&source=${AZ}`,
     );
     expect(screen.queryByRole("button", { name: /Replace secret/ })).toBeNull();
   });
@@ -522,7 +337,7 @@ describe("which application a connection uses", () => {
     section(azure(), null);
     expect(
       screen.getByRole("link", { name: "Add Microsoft Graph with this application" }),
-    ).toHaveAttribute("href", `/app/connections/new?type=shared&source=${AZ}`);
+    ).toHaveAttribute("href", `/app/connections/new?client=${CLIENT}&source=${AZ}`);
   });
   it("does not guess while the other list is unknown", () => {
     section(azure(), undefined);

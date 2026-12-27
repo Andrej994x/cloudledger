@@ -1,28 +1,17 @@
 "use client";
 
-import type { LucideIcon } from "lucide-react";
-import Link from "next/link";
+import { Check, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { FormField } from "@/components/shared/form-field";
-import { ErrorState, LoadingBlock } from "@/components/shared/states";
+import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { TableScroll } from "@/components/ui/table";
-import { useClients } from "@/lib/data/hooks";
 import type { AccessHealth } from "@/lib/domain/access-health";
-import type { Client } from "@/lib/domain/types";
+import { AZURE_ROLES } from "@/lib/domain/azure-roles";
 import { cn } from "@/lib/utils";
 import type { GraphWarning } from "@/server/graph-warnings";
 import { AccessHealthView } from "./access-health";
-import { connectPath, type See } from "./connect-path";
 
-/** Parts shared by the wizards that connect Azure, Microsoft Graph, or both. */
+/** Parts shared by the steps that connect Azure, Microsoft Graph, or both. */
 
 /** The three permissions of Graph Core and what each one opens in the tenant (plan 4.1). */
 export const GRAPH_PERMISSIONS = [
@@ -80,54 +69,115 @@ export function PermissionTable() {
   );
 }
 
-/** Said before anybody connects Microsoft Graph, whichever application is used. */
-export function WholeTenantNote() {
+/**
+ * What has to be approved in Microsoft, in a few words. Where and how is in the guide. Neither
+ * approval includes the other, and CloudLedger cannot give either.
+ */
+export function RequiredPermissions({
+  azure = false,
+  graph = false,
+  children,
+}: {
+  azure?: boolean;
+  graph?: boolean;
+  /** The guide. */
+  children?: ReactNode;
+}) {
+  const both = azure && graph;
   return (
-    <div className="rounded-md border border-warning/40 bg-warning-soft p-3">
-      <p className="font-medium">This covers the whole tenant</p>
-      <p className="text-muted-foreground">
-        Microsoft does not divide the directory by subscription. If the tenant belongs to several
-        clients, everyone who may see this client in CloudLedger will see the people, groups and
-        applications of all of them.
+    <section
+      aria-label={
+        both
+          ? "Required permissions"
+          : `Required permissions in ${azure ? "Azure" : "Microsoft Graph"}`
+      }
+      className="grid content-start gap-3 text-sm"
+    >
+      <h3 className="font-semibold">Required permissions</h3>
+      {azure && (
+        <Permission service={both && "Azure"} scope="Subscription-level access">
+          <Badge variant="outline">{AZURE_ROLES.reader.role}</Badge>
+        </Permission>
+      )}
+      {graph && (
+        <Permission
+          service={both && "Microsoft Graph"}
+          scope="Admin consent required · Tenant-wide access"
+        >
+          {GRAPH_PERMISSIONS.map((p) => (
+            <Badge key={p.permission} variant="outline" className="font-mono font-normal">
+              {p.permission}
+            </Badge>
+          ))}
+        </Permission>
+      )}
+      <p className="text-xs text-muted-foreground">
+        Read-only. Never add {azure && "Contributor or Owner"}
+        {azure && graph && ", or "}
+        {graph && "ReadWrite permissions"}.
       </p>
+      {children && <div>{children}</div>}
+    </section>
+  );
+}
+
+function Permission({
+  service,
+  scope,
+  children,
+}: {
+  /** Named where there are two. */
+  service: string | false;
+  scope: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="grid gap-1">
+      {service && <p className="text-xs font-medium text-muted-foreground">{service}</p>}
+      <p className="flex flex-wrap gap-1">{children}</p>
+      <p className="text-xs text-muted-foreground">{scope}</p>
     </div>
   );
 }
 
-export function WizardSteps<T extends string>({
-  steps,
-  current,
-}: {
-  steps: readonly { id: T; label: string }[];
-  current: T;
-}) {
-  const index = steps.findIndex((s) => s.id === current);
+const FLOW = [
+  { id: "setup", label: "Setup" },
+  { id: "auth", label: "Authentication" },
+  { id: "review", label: "Review & Sync" },
+] as const;
+export type FlowStep = (typeof FLOW)[number]["id"];
+
+/** Where the person is: a line per step, with its number or a check when it is done. */
+export function FlowSteps({ current }: { current: FlowStep }) {
+  const index = FLOW.findIndex((s) => s.id === current);
   return (
-    <ol className="mb-6 flex flex-wrap gap-2" aria-label="Progress">
-      {steps.map((s, i) => (
+    <ol className="mb-6 grid grid-cols-3 gap-2 sm:gap-3" aria-label="Progress">
+      {FLOW.map((s, i) => (
         <li
           key={s.id}
           aria-current={s.id === current ? "step" : undefined}
           className={cn(
-            "flex items-center gap-2 rounded-full border px-3 py-1 text-xs",
-            i < index && "border-success/40 text-success",
-            s.id === current && "border-primary bg-primary/5 font-medium text-primary",
-            i > index && "text-muted-foreground",
+            "flex min-w-0 items-center gap-1.5 border-t-2 pt-2 text-xs max-[22rem]:gap-1 max-[22rem]:text-[0.6875rem]",
+            i <= index ? "border-primary" : "border-border text-muted-foreground",
+            s.id === current && "font-semibold",
           )}
         >
-          <span className="tabular-nums">{i + 1}</span> {s.label}
+          {i < index ? (
+            <Check aria-label="Done" className="size-3.5 shrink-0 text-primary" />
+          ) : (
+            <span className="tabular-nums">{i + 1}</span>
+          )}
+          <span className="min-w-0 wrap-anywhere">{s.label}</span>
         </li>
       ))}
     </ol>
   );
 }
 
-/** The first page, done by the time a wizard with a chosen client opens. */
-/** What the permission check of Azure reads, before a choice of subscriptions exists (R11.3). */
+/** What the check does before anything is synchronized (R11.3). */
 export const AZURE_CHECK_TEXT =
-  "To check the permissions, CloudLedger lists the subscriptions and sends small read requests to at most three of them. It stores the list and whether each source is allowed, nothing else of the answers.";
-
-export const START_STEP = { id: "start", label: "Client and services" } as const;
+  "reads the subscription list and sends small read requests to at most three subscriptions";
+export const GRAPH_CHECK_TEXT = "sends one small read request per list";
 
 /** Why the last attempt did not connect; with the answer of each service when a check failed. */
 export type ServiceHealth = { azure?: AccessHealth; graph?: AccessHealth };
@@ -140,8 +190,8 @@ export function WizardError({
 }) {
   if (!children) return null;
   return (
-    <div role="alert" className="mb-4 grid max-w-2xl gap-3">
-      <p className="rounded-md border border-danger/30 bg-danger/5 p-3 text-sm text-danger">
+    <div role="alert" className="grid gap-3">
+      <p className="rounded-md border border-danger/30 bg-danger-soft p-3 text-sm text-danger">
         {children}
       </p>
       {health?.azure && <AccessHealthView service="Azure" health={health.azure} />}
@@ -171,8 +221,8 @@ export function OptionCard({
   return (
     <label
       className={cn(
-        "flex cursor-pointer items-start gap-3 rounded-md border p-3 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
-        checked && "border-primary bg-primary/5",
+        "flex cursor-pointer items-start gap-3 rounded-lg border bg-card p-4 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+        checked ? "border-primary bg-primary/5" : "hover:border-primary/40",
         disabled && "cursor-not-allowed opacity-60",
       )}
     >
@@ -187,83 +237,10 @@ export function OptionCard({
       <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0">
         <span className="block text-sm font-medium wrap-anywhere">{title}</span>
-        <span className="block text-xs text-muted-foreground">{description}</span>
+        <span className="mt-0.5 block text-xs text-muted-foreground">{description}</span>
       </span>
     </label>
   );
-}
-
-export function ClientField({
-  id,
-  value,
-  onChange,
-  error,
-}: {
-  id: string;
-  value: string;
-  onChange: (id: string) => void;
-  error?: string;
-}) {
-  const clients = useClients();
-  if (clients.isLoading) return <LoadingBlock rows={1} />;
-  // Not "create a client": the list is unknown, not empty.
-  if (clients.error && !clients.data)
-    return <ErrorState error={clients.error} onRetry={() => void clients.refetch()} />;
-  if (!clients.data?.length)
-    return (
-      <p className="text-sm text-muted-foreground">
-        Create a client first on the{" "}
-        <Link className="underline" href="/app/clients">
-          Clients
-        </Link>{" "}
-        page.
-      </p>
-    );
-  return (
-    <FormField label="Client" htmlFor={id} error={error}>
-      {/* A value the reader does not see is shown as no choice, not as an empty field. */}
-      <Select
-        value={clients.data.some((c) => c.id === value) ? value : ""}
-        onValueChange={onChange}
-      >
-        <SelectTrigger id={id} className="w-full" aria-invalid={!!error}>
-          <SelectValue placeholder="Choose a client" />
-        </SelectTrigger>
-        <SelectContent>
-          {clients.data.map((c) => (
-            <SelectItem key={c.id} value={c.id}>
-              {c.name}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </FormField>
-  );
-}
-
-/**
- * The client that was chosen at the start: shown in every step and changed only there, so a
- * tenant or a secret entered for one client is never carried to another.
- */
-export function ChosenClient({ client, see }: { client: Pick<Client, "id" | "name">; see: See }) {
-  return (
-    <p className="mb-4 text-sm" data-testid="chosen-client">
-      <span className="text-muted-foreground">Client:</span>{" "}
-      <strong className="wrap-anywhere">{client.name}</strong>{" "}
-      <Link
-        href={`/app${connectPath({ client: client.id, see })}`}
-        className="ml-1 text-primary hover:underline"
-      >
-        Change
-      </Link>
-    </p>
-  );
-}
-
-/** A client named in the address, once it is known that the reader sees it. */
-export function useChosenClient(id: string | undefined): Client | null {
-  const clients = useClients();
-  return clients.data?.find((c) => c.id === id) ?? null;
 }
 
 /** A fact the person has to confirm. */
@@ -303,23 +280,6 @@ export function ConfirmCheckbox({
     </div>
   );
 }
-
-/** What was entered or chosen, shown once more before it is used. */
-export function ReviewRows({ rows }: { rows: readonly (readonly [string, ReactNode])[] }) {
-  return (
-    <dl className="grid gap-x-4 gap-y-3 rounded-md border p-3 sm:grid-cols-2">
-      {rows.map(([label, value]) => (
-        <div key={label} className="min-w-0">
-          <dt className="text-xs text-muted-foreground">{label}</dt>
-          <dd className="font-medium wrap-anywhere">{value}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-export const Mono = ({ children }: { children: ReactNode }) => (
-  <span className="font-mono text-xs break-all">{children}</span>
-);
 
 export function WarningList({ warnings }: { warnings: readonly GraphWarning[] }) {
   return (

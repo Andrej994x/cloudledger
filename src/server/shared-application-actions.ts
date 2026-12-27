@@ -138,13 +138,14 @@ async function azureSide(
   userId: string,
   id: string,
   access: Extract<AccessCheck, { ok: true }>,
+  startSync: boolean,
 ): Promise<AzureSide> {
   await recordConnectionCheck(id, userId, access.capabilities);
   return {
     connected: true,
     connectionId: id,
     subscriptions: access.subscriptions.length,
-    ...(await afterAzureCheck(supabase, id, userId, access.subscriptions)),
+    ...(await afterAzureCheck(supabase, id, userId, access.subscriptions, startSync)),
     ...(access.capabilities ? { capabilities: access.capabilities } : {}),
   };
 }
@@ -154,6 +155,7 @@ async function graphSide(
   userId: string,
   id: string,
   access: Extract<GraphAccessCheck, { ok: true }>,
+  startSync: boolean,
 ): Promise<GraphSide> {
   await recordGraphCheck(id, userId, access);
   return {
@@ -161,7 +163,7 @@ async function graphSide(
     connectionId: id,
     sources: access.sources,
     permissions: access.permissions,
-    syncQueued: await queueSync(supabase, id),
+    syncQueued: startSync && (await queueSync(supabase, id)),
   };
 }
 
@@ -201,7 +203,7 @@ export async function connectSharedApplication(
     return { ok: false, error: issue?.message ?? "Check the form", field: String(issue?.path[0]) };
   }
   const v = parsed.data;
-  const { supabase, user } = await authed("/app/connections/new?type=shared");
+  const { supabase, user } = await authed("/app/connections/new?see=both");
   if (!(await hasRecentMfa(supabase))) return STEP_UP_RESULT;
   const live = await getLiveSession(supabase);
   if (!live) return SESSION_ENDED;
@@ -323,7 +325,7 @@ export async function connectSharedApplication(
       ok: true,
       azure: notConnected("azure", azure),
       graph: graph.ok
-        ? await graphSide(supabase, user.id, source.id, graph)
+        ? await graphSide(supabase, user.id, source.id, graph, v.startSync)
         : notConnected("graph", graph),
     };
   let second: GraphSide = graph.ok
@@ -343,11 +345,15 @@ export async function connectSharedApplication(
         displayName: graphName(v.displayName),
       });
       second = added.ok
-        ? await graphSide(supabase, user.id, added.id, graph)
+        ? await graphSide(supabase, user.id, added.id, graph, v.startSync)
         : { connected: false, error: added.error };
     }
   }
-  return { ok: true, azure: await azureSide(supabase, user.id, source.id, azure), graph: second };
+  return {
+    ok: true,
+    azure: await azureSide(supabase, user.id, source.id, azure, v.startSync),
+    graph: second,
+  };
 }
 
 /** Stores the other connection, if the source still holds the secret that was checked. */
@@ -396,7 +402,7 @@ export async function connectWithStoredApplication(
     return { ok: false, error: issue?.message ?? "Check the form", field: String(issue?.path[0]) };
   }
   const v = parsed.data;
-  const { supabase, user } = await authed("/app/connections/new?type=shared");
+  const { supabase, user } = await authed("/app/connections/new?see=both");
   if (!(await hasRecentMfa(supabase))) return STEP_UP_RESULT;
   const live = await getLiveSession(supabase);
   if (!live) return SESSION_ENDED;
@@ -518,7 +524,7 @@ export async function connectWithStoredApplication(
     if (!access.ok) return refused(access.message, access);
     const added = await store();
     if (!added.ok) return added;
-    return { ok: true, azure: await azureSide(supabase, user.id, added.id, access) };
+    return { ok: true, azure: await azureSide(supabase, user.id, added.id, access, v.startSync) };
   }
   const access = await checkGraphAccess(credentials);
   if (!access.ok) {
@@ -534,7 +540,7 @@ export async function connectWithStoredApplication(
     );
   const added = await store();
   if (!added.ok) return added;
-  return { ok: true, graph: await graphSide(supabase, user.id, added.id, access) };
+  return { ok: true, graph: await graphSide(supabase, user.id, added.id, access, v.startSync) };
 }
 
 /**

@@ -118,6 +118,14 @@ describe("connecting", () => {
     expect(recordGraphCheck).toHaveBeenCalledOnce();
   });
 
+  it("startSync: false checks and stores the same, and queues no read", async () => {
+    const res = await connectMicrosoftGraph({ ...input, startSync: false });
+    expect(res).toMatchObject({ ok: true, syncQueued: false });
+    expect(called("create_graph_connection")).toHaveLength(1);
+    expect(recordGraphCheck).toHaveBeenCalledOnce();
+    expect(called("request_sync")).toEqual([]);
+  });
+
   it("without knowing who else uses the tenant nothing is asked or stored (GR-04)", async () => {
     connectionsFail = true;
     const res = await connectMicrosoftGraph(input);

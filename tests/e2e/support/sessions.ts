@@ -88,6 +88,23 @@ export async function endAllSessions(userId: string) {
 }
 
 /**
+ * Stores the placeholder of a secret for a fixture connection, as `storeFixtureCredential` of the
+ * integration tests does: without a stored one no synchronization can be asked for.
+ */
+export async function storePlaceholderSecret(connectionId: string) {
+  const sql = postgres(local(process.env.SUPABASE_DB_URL, "SUPABASE_DB_URL"), { max: 1 });
+  try {
+    await sql`insert into private.cloud_credentials
+                (connection_id, organization_id, key_version, iv, auth_tag, ciphertext)
+              select id, organization_id, 1, 'Zml4dHVyZS1pdg==', 'Zml4dHVyZS10YWc=',
+                     'Zml4dHVyZS1jaXBoZXJ0ZXh0'
+                from public.cloud_connections where id = ${connectionId}`;
+  } finally {
+    await sql.end();
+  }
+}
+
+/**
  * Calls Supabase Auth directly with the browser's own session (not through the app's pages)
  * to change the password, and returns the error code (null when it was changed).
  */

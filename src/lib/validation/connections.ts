@@ -27,11 +27,18 @@ const expiry = z
   .refine((v) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v), "Use YYYY-MM-DD")
   .refine((v) => !v || v > new Date().toISOString().slice(0, 10), "The expiry date has passed");
 
+/**
+ * Whether the first synchronization is queued as soon as the connection is stored. The wizard
+ * sends false: there it starts with the last action, after the review.
+ */
+const startSync = z.boolean().default(true);
+
 export const servicePrincipalSchema = connectionDetailsSchema.extend({
   tenantId: guid,
   applicationId: guid,
   clientSecret: clientSecretSchema,
   secretExpiresOn: expiry,
+  startSync,
 });
 export type ServicePrincipalInput = z.input<typeof servicePrincipalSchema>;
 
@@ -52,6 +59,7 @@ export const graphConnectionSchema = connectionDetailsSchema.extend({
     message: "Confirm that the whole tenant may be read and shown for this client",
   }),
   confirmed: z.array(z.enum(GRAPH_WARNINGS)).max(GRAPH_WARNINGS.length).default([]),
+  startSync,
 });
 export type GraphConnectionInput = z.input<typeof graphConnectionSchema>;
 
@@ -73,6 +81,7 @@ export const storedApplicationSchema = z.object({
   sharedIdentity,
   wholeTenant: z.boolean().default(false),
   confirmed: graphConnectionSchema.shape.confirmed,
+  startSync,
 });
 export type StoredApplicationInput = z.input<typeof storedApplicationSchema>;
 

@@ -82,9 +82,9 @@ long state badge left the screen at 320 px; "View details" was only 16 px high; 
 without a way to read the rest; and the read state pushed the Inventory table below the first screen of a phone. Complete
 reads now take one line there, and a read with something to explain keeps its own row.
 
-Found while testing Microsoft Graph Core (2026-12-25), older than it and not changed there: the Azure connection form checks a
-field when it is left. If the last field is invalid, its message moves "Verify and connect" while it is being pressed, and
-the first click is lost; the second one works (seen in Chromium). The new Microsoft Graph form checks on submit instead.
+Found while testing Microsoft Graph Core (2026-12-25): the Azure connection form checked a field when it was left, and the message
+under the last field moved "Verify and connect" while it was being pressed, so the first click was lost. Corrected with the
+redesign of connecting (2026-12-26): every form checks on submit.
 
 Open proposals that need an owner decision, because they add a read or a permission:
 

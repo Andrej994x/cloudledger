@@ -390,14 +390,14 @@ Workspace → Client → Tenant (Microsoft Entra directory)
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Grouping                | By client and tenant ID, only after an accepted sign-in or verified consent. Never by name, domain or billing link. Everything else is "Tenant not confirmed"                 |
 | Subscription and tenant | Azure's own `tenantId`, stored with each subscription. Rows stored before are not confirmed until the list is read again                                                      |
-| Detected directory      | A tenant section of its own: Azure "Not configured", Microsoft Graph "Detected, authorization required". Never connected by itself                                            |
-| Independent states      | Per connection: sign-in, permissions, last synchronization, and the health of the access. A list that could not be loaded is "Unknown"                                        |
+| Detected directory      | A tenant section of its own with one state, "Detected, not connected", and Connect. Never connected by itself                                                                 |
+| Independent states      | One main state per service ([3.12](#312-redesign-of-connecting-and-connections)); sign-in, permissions and the health of the access in its details                            |
 | Monitoring scope        | Chosen before the first synchronization. Later subscriptions: "Require approval" (default) or "Monitor automatically". Existing selections are not changed                    |
 | No double counting      | One subscription is read through one connection of a client. The database refuses a second one while the first monitors it or holds its data                                  |
 | Permission check        | Before the choice, as before (G-02): at most three subscriptions, one small request per source, only allowed or refused is stored. The form says so before the secret is sent |
 | Two people, a run       | A choice made on an older list, or while data is read, is refused as a whole                                                                                                  |
 | Scope of pages          | Client → subscription, with subscriptions listed by tenant. A subscription, project or environment never narrows Microsoft Graph data                                         |
-| Wizard                  | Client and services → permissions → credentials and check → monitoring scope → review → synchronize. Steps that do not apply are not shown                                    |
+| Wizard                  | Three steps: Setup, Authentication, Review & Sync ([3.12](#312-redesign-of-connecting-and-connections)). Parts that do not apply are not shown                                |
 | Database                | Migration `20261226000100_subscription_choice.sql`: three columns, two functions, one trigger, one more refusal in `request_sync`, worker contract 5                          |
 | Microsoft               | No new permission and no new request                                                                                                                                          |
 
@@ -405,6 +405,29 @@ Workspace → Client → Tenant (Microsoft Entra directory)
 take one client and at most one subscription, in the database functions and in the saved links and reports. A tenant as a third level would
 change those functions, about twelve pages, the budget scopes and the report parameters. With one Azure tenant per client, client and
 subscription already give the same result. It is worth its own phase when a client has Azure subscriptions in several tenants.
+
+### 3.12 Redesign of connecting and Connections
+
+Owner request, 2026-12-26: less text, fewer steps, the width of the screen in use. No permission, migration, worker rule or
+stored value changed.
+
+**One flow, `/app/connections/new`, in three steps.** The client is the one of the header; a link from a client carries it
+(`client`), a link to one service also `see`, and "Add another directory" opens the form at once (`direct`). A change of the
+client starts the flow again, so that no secret, answer or choice reaches another client.
+
+| Step           | Asks                                                                             | What happens at Microsoft and in CloudLedger                                                 |
+| -------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Setup          | Services, directory, one or two App Registrations; only what the client can need | Nothing                                                                                      |
+| Authentication | Name, tenant, application, secret, confirmations                                 | "Verify & connect": sign-in and access check, then the connection is stored. Nothing is read |
+| Review & Sync  | Subscriptions and what happens with later ones                                   | "Save & Sync" queues the synchronization. "Save without sync" does not                       |
+
+Before, a Microsoft Graph job was queued by the credentials step, before the review. The flow now sends `startSync: false`, and
+only the last action asks for the synchronization (`request_sync`). A new connection stays `pending`, and the scheduler takes only
+`active` and `degraded` ones, so a flow that is left early is never read by itself: it shows "Connected. Not synced yet."
+
+**One main state per service** (`src/lib/domain/service-status.ts`): Connected, No access, Awaiting selection, Queued, Syncing,
+Synced, Partial, Failed, Stale, Disconnected. A confirmed access is never called synchronized data, and a source that was not read is counted as
+such in the row and in the details alike. A disabled "Sync now" says why.
 
 ---
 

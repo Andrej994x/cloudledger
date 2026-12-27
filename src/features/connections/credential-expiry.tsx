@@ -1,10 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useCan, useHref } from "@/lib/data/workspace-context";
+import { useNow } from "@/lib/data/use-now";
+import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
+import { DEFAULT_CREDENTIAL_ALERT_DAYS } from "@/lib/domain/directory";
 import { formatDate } from "@/lib/domain/format";
 import { isGraph } from "@/lib/domain/shared-application";
 import type { Connection, GraphConnection } from "@/lib/domain/types";
+import { Notice } from "./service-row";
 
 type AnyConnection = Connection | GraphConnection;
 
@@ -20,6 +23,21 @@ export function credentialExpiryText(
   if (c.credentialExpiresAt) return formatDate(c.credentialExpiresAt);
   if (c.isSynthetic || c.authMethod !== "service_principal") return "Not applicable";
   return c.status === "disabled" ? "No secret stored" : "Not known";
+}
+
+/** Only when the entered date is near or past; the details always show what is known. */
+export function CredentialNotice({ connection: c }: { connection: AnyConnection }) {
+  const now = useNow();
+  const { organization } = useWorkspace();
+  if (!c.credentialExpiresAt || c.status === "disabled") return null;
+  const days = (Date.parse(c.credentialExpiresAt) - now.getTime()) / 86_400_000;
+  if (days >= (organization.settings.credential_alert_days ?? DEFAULT_CREDENTIAL_ALERT_DAYS))
+    return null;
+  return (
+    <Notice tone={days < 0 ? "danger" : "warning"} data-testid="credential-notice">
+      {days < 0 ? "Secret expired" : "Secret expires"} {formatDate(c.credentialExpiresAt)}
+    </Notice>
+  );
 }
 
 /** The date with where it comes from, or why it is not known and where the dates can be read. */

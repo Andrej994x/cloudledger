@@ -13,6 +13,8 @@ export type ProblemKind =
   | "clipped"
   /** A control cannot be clicked: something else covers it, or it cannot be scrolled to. */
   | "covered"
+  /** A word broken into single letters because its column has no room. */
+  | "squeezed"
   /** Shortened text whose full value is neither a title nor reachable otherwise. */
   | "truncated"
   /** Smaller than WCAG 2.5.8 allows (24×24 CSS px, or not enough space around it). */
@@ -107,6 +109,13 @@ export async function probe(page: Page, touch: boolean): Promise<Probe> {
       if (!visible(el)) continue;
       const cs = getComputedStyle(el);
       if (ownText) minFont = Math.min(minFont, parseFloat(cs.fontSize));
+
+      if (ownText && /\S{5}/.test(el.textContent!)) {
+        const r = el.getBoundingClientRect();
+        const line = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4;
+        if (r.width < parseFloat(cs.fontSize) * 2.5 && r.height > line * 2.5)
+          add("squeezed", `${name(el)} is ${Math.round(r.width)}px wide`);
+      }
 
       // Its own box cuts the text.
       if (ownText && !el.matches("input,select,textarea")) {

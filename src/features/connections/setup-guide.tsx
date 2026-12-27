@@ -11,7 +11,8 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
-import { AZURE_ROLES } from "@/lib/domain/azure-roles";
+import { AZURE_ROLES, nonReadDisclosure } from "@/lib/domain/azure-roles";
+import { CUSTOMER_EMAIL_NOTE } from "@/lib/domain/customer-directories";
 import { CONSENT_ROLES } from "@/lib/domain/directory";
 import { MICROSOFT_DOCS } from "@/lib/domain/microsoft-docs";
 import { GraphPermissionNames, PermissionTable } from "./wizard-parts";
@@ -27,72 +28,6 @@ interface GuideProps {
   existing?: boolean;
 }
 
-/**
- * Short guidance inside the wizards, with the detailed steps behind "View guide" (GR-11 UX).
- * Both follow the chosen model, so nobody reads steps for an application they do not use.
- */
-export function ConnectionBasics({ model, service, existing = false }: GuideProps) {
-  const facts: [string, ReactNode][] = [
-    [
-      "You need",
-      existing ? (
-        "Nothing to enter: the IDs and the secret of the connected application are used. Only the approval below is new."
-      ) : (
-        <>
-          Directory (tenant) ID, Application (client) ID and a client secret{" "}
-          {model === "one"
-            ? "of one application that serves both"
-            : `of an application only for ${service === "graph" ? "Microsoft Graph" : "Azure"}`}
-          .
-        </>
-      ),
-    ],
-  ];
-  if (service !== "graph")
-    facts.push([
-      "Azure",
-      <>
-        An Azure RBAC role: <strong>{AZURE_ROLES.reader.role}</strong> on each subscription you
-        choose. It opens nothing outside that scope.
-      </>,
-    ]);
-  if (service !== "azure")
-    facts.push(
-      [
-        "Microsoft Graph",
-        <>
-          Microsoft Graph <strong>Application permissions</strong> with{" "}
-          <strong>admin consent</strong>. They cover the whole tenant.
-        </>,
-      ],
-      [
-        "Why not Delegated",
-        "CloudLedger synchronizes in the background, without a signed-in Microsoft user. Delegated permissions need one.",
-      ],
-    );
-  facts.push([
-    "Optional",
-    service === "azure" && !existing
-      ? "Microsoft Graph is not needed. Azure works without it."
-      : "Azure works without Microsoft Graph, also when its approval is missing.",
-  ]);
-  return (
-    <section aria-label="In short" className="grid gap-3 rounded-md border bg-muted/40 p-3 text-sm">
-      <dl className="grid gap-2 sm:grid-cols-[8.5rem_minmax(0,1fr)] sm:gap-x-3">
-        {facts.map(([label, text]) => (
-          <div key={label} className="contents">
-            <dt className="font-medium">{label}</dt>
-            <dd className="-mt-2 text-muted-foreground sm:mt-0">{text}</dd>
-          </div>
-        ))}
-      </dl>
-      <div>
-        <SetupGuide model={model} service={service} existing={existing} />
-      </div>
-    </section>
-  );
-}
-
 /** The detailed steps in Microsoft Entra and Azure, with Microsoft's own pages. */
 export function SetupGuide({ model, service, existing = false }: GuideProps) {
   const azure = service !== "graph";
@@ -103,7 +38,7 @@ export function SetupGuide({ model, service, existing = false }: GuideProps) {
     <Sheet>
       <SheetTrigger asChild>
         <Button type="button" size="sm" variant="outline">
-          <BookOpen aria-hidden /> View guide
+          <BookOpen aria-hidden /> View setup guide
         </Button>
       </SheetTrigger>
       <SheetContent className="w-full overflow-y-auto sm:max-w-xl">
@@ -169,7 +104,9 @@ export function SetupGuide({ model, service, existing = false }: GuideProps) {
                 <ol className="grid list-decimal gap-1.5 pl-5">
                   <li>
                     In the Microsoft Entra admin center, open{" "}
-                    <Path>Entra ID → App registrations → New registration</Path>.
+                    <Path>Entra ID → App registrations → New registration</Path>. If you work in
+                    several directories, first switch to the right one under{" "}
+                    <Path>Settings → Directories + subscriptions</Path>.
                   </li>
                   <li>
                     Enter a name, for example{" "}
@@ -202,7 +139,7 @@ export function SetupGuide({ model, service, existing = false }: GuideProps) {
             <Part
               title={`${next}. Azure: assign the role`}
               docs={[["Assign Azure roles", "assignRole"]]}
-              note="For every subscription to monitor. CloudLedger reads only those."
+              note={`For every subscription to monitor. CloudLedger reads only those. Never assign Contributor or Owner. ${AZURE_ROLES.costManagementReader.role} is needed only if costs stay unavailable with ${AZURE_ROLES.reader.role}. ${nonReadDisclosure(AZURE_ROLES.costManagementReader)}`}
             >
               <ol className="grid list-decimal gap-1.5 pl-5">
                 <li>
@@ -240,7 +177,8 @@ export function SetupGuide({ model, service, existing = false }: GuideProps) {
                   Choose <strong>Application permissions</strong>, not Delegated permissions.
                 </li>
                 <li>
-                  Select <GraphPermissionNames />, then <strong>Add permissions</strong>.
+                  Select <GraphPermissionNames />, then <strong>Add permissions</strong>. Remove the
+                  Delegated <code>User.Read</code> that Microsoft adds; it is not needed.
                 </li>
                 <li>
                   A {CONSENT_ROLES} selects <strong>Grant admin consent for</strong> the tenant on
@@ -276,6 +214,27 @@ export function SetupGuide({ model, service, existing = false }: GuideProps) {
               note="If Microsoft refuses one, that list is not read and the others are. Data read earlier stays, with its date. CloudLedger never asks for more on its own."
             >
               <PermissionTable />
+            </Part>
+          )}
+
+          {graph && (
+            <Part title="Who sees it in CloudLedger" note={CUSTOMER_EMAIL_NOTE}>
+              <p>
+                Microsoft does not divide the directory by subscription. If the tenant belongs to
+                several clients, everyone who may see this client will see the people, groups and
+                applications of all of them. Names and email addresses are visible to Owners,
+                Administrators, Cloud Engineers and Security Analysts with access to the client.
+              </p>
+            </Part>
+          )}
+
+          {graph && (
+            <Part title="No permissions that allow changes">
+              <p>
+                CloudLedger refuses an application when it finds one, such as a name with ReadWrite.
+                If the permissions cannot be checked, the connection says &quot;Not checked&quot;
+                instead of read-only.
+              </p>
             </Part>
           )}
 

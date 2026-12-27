@@ -359,6 +359,17 @@ export async function subscriptionDecisions(connectionId: string) {
   return data.map((s) => `${s.display_name}: ${s.choice}, ${s.is_selected ? "read" : "not read"}`);
 }
 
+/** The jobs of a connection, oldest first: "full, manual, queued" (local admin API). */
+export async function syncJobs(connectionId: string) {
+  const { data, error } = await admin()
+    .from("sync_jobs")
+    .select("kind, trigger, status")
+    .eq("connection_id", connectionId)
+    .order("created_at");
+  if (error) throw error;
+  return data.map((j) => `${j.kind}, ${j.trigger}, ${j.status}`);
+}
+
 /** Rows of `reports` of one organization (local admin API). */
 export async function reportRows(organizationId: string) {
   const { data, error } = await admin()

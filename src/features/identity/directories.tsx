@@ -1,12 +1,13 @@
 "use client";
 
-import { Plus } from "lucide-react";
+import { ChevronRight, Plus } from "lucide-react";
 import Link from "next/link";
 import { useMemo } from "react";
-import { Badge } from "@/components/ui/badge";
+import { CopyId } from "@/components/shared/copy-id";
 import { Button } from "@/components/ui/button";
 import { useConnections, useGraphConnections, useRepoQuery } from "@/lib/data/hooks";
 import { connectDirectoryPath, connectPath } from "@/features/connections/connect-path";
+import { DetailsPopover } from "@/features/shared/read-details";
 import { readLinkedDirectories } from "@/lib/data/linked-directories";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import {
@@ -19,6 +20,7 @@ import {
   type DirectoryKind,
   type FoundDirectory,
 } from "@/lib/domain/customer-directories";
+import { isBillingLink } from "@/lib/domain/tenant-groups";
 import type { GraphConnection } from "@/lib/domain/types";
 
 /**
@@ -71,7 +73,9 @@ export function AddDirectoryButton({ clientId }: { clientId: string | null }) {
   if (!useCanConnect()) return null;
   return (
     <Button size="sm" variant="outline" asChild>
-      <Link href={href(connectPath({ client: clientId, see: "directory" }))}>
+      <Link
+        href={href(clientId ? connectDirectoryPath(clientId) : connectPath({ see: "directory" }))}
+      >
         <Plus aria-hidden /> Add another directory
       </Link>
     </Button>
@@ -102,55 +106,35 @@ export function FoundDirectories({
     );
   if (!found.length)
     return checked ? (
-      <p className="text-xs text-muted-foreground" data-testid="found-none">
-        No further directory was found in the Azure inventory. {DISCOVERY_LIMIT}
+      <p
+        className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground"
+        data-testid="found-none"
+      >
+        No further directory was found in the Azure inventory. <HowDetectionWorks />
       </p>
     ) : null;
   return (
     <section aria-label="Found in Azure, not connected" className="grid gap-2 text-sm">
-      <h3 className="font-medium">Found in Azure, not connected</h3>
-      <ul className="grid gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        <h3 className="font-medium">Found in Azure, not connected</h3>
+        <HowDetectionWorks />
+      </div>
+      <ul className="divide-y rounded-md border border-dashed">
         {found.map((d) => (
           <li
             key={`${d.clientId}|${d.tenantId}`}
-            className="flex flex-wrap items-start justify-between gap-3 rounded-md border border-dashed p-3"
+            className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2"
             data-testid={`found-${d.tenantId}`}
           >
-            <div className="grid min-w-0 gap-0.5">
-              <p className="flex flex-wrap items-center gap-2 font-medium">
-                <span className="wrap-anywhere">{d.name}</span>
-                <Badge variant="muted">Not connected</Badge>
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {clientName && `${clientName(d.clientId)} · `}
-                {d.kind === "azure"
-                  ? "Tenant of the Azure connection"
-                  : DIRECTORY_KIND_LABEL[d.kind]}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                Tenant <span className="font-mono break-all">{d.tenantId}</span>
-              </p>
-              <p className="text-xs wrap-anywhere text-muted-foreground">
-                Source: {foundSource(d)}
-                {d.resourceId && (
-                  <>
-                    {" "}
-                    (
-                    <Link
-                      href={href(`/inventory/${d.resourceId}`)}
-                      className="font-medium text-primary hover:underline"
-                      aria-label={`open the resource of ${d.name}`}
-                    >
-                      open the resource
-                    </Link>
-                    )
-                  </>
-                )}
-              </p>
-              <p className="text-xs text-muted-foreground">Status: {foundStatus(d)}</p>
-            </div>
+            <span className="font-medium wrap-anywhere">{d.name}</span>
+            <CopyId id={d.tenantId} label="tenant ID" className="text-muted-foreground" />
+            <span className="text-xs text-muted-foreground">
+              {clientName && `${clientName(d.clientId)} · `}
+              {d.kind === "azure" ? "Tenant of the Azure connection" : DIRECTORY_KIND_LABEL[d.kind]}
+            </span>
+            <AboutDirectory directory={d} billing={isBillingLink(d.kind)} />
             {canConnect && (
-              <Button size="sm" variant="outline" asChild>
+              <Button size="sm" variant="outline" className="sm:ml-auto" asChild>
                 <Link
                   href={href(connectDirectoryPath(d.clientId, d.tenantId))}
                   aria-label={`Connect ${d.name}`}
@@ -163,10 +147,54 @@ export function FoundDirectories({
         ))}
       </ul>
       <p className="text-xs text-muted-foreground">
-        {DISCOVERY_LIMIT} Nothing was read from the directories listed here.
+        Nothing was read from {found.length === 1 ? "this directory" : "these directories"}.
         {!canConnect && " An owner or administrator can connect one."}
       </p>
     </section>
+  );
+}
+
+/** Any other directory can be connected too; the list is no proof that there is none. */
+export function HowDetectionWorks() {
+  return (
+    <DetailsPopover label="How detection works" title="Detected directories">
+      <p>{DISCOVERY_LIMIT}</p>
+    </DetailsPopover>
+  );
+}
+
+/** Where a directory was found and what its link to a subscription means. */
+export function AboutDirectory({
+  directory: d,
+  billing,
+}: {
+  directory: FoundDirectory;
+  billing: boolean;
+}) {
+  const href = useHref();
+  return (
+    <DetailsPopover label="About" title={`How ${d.name} was found`}>
+      <div className="grid gap-2">
+        <p className="wrap-anywhere">
+          {foundSource(d)}. {foundStatus(d)}
+        </p>
+        {billing && (
+          <p data-testid="billing-link">
+            An Azure subscription pays for this directory. That is a billing link: it gives no
+            access to the directory.
+          </p>
+        )}
+        {d.resourceId && (
+          <Link
+            href={href(`/inventory/${d.resourceId}`)}
+            className="inline-flex items-center gap-0.5 font-medium text-primary hover:underline"
+            aria-label={`Open the resource of ${d.name}`}
+          >
+            Open the resource <ChevronRight aria-hidden className="size-3.5" />
+          </Link>
+        )}
+      </div>
+    </DetailsPopover>
   );
 }
 
