@@ -1,5 +1,7 @@
 "use client";
 
+import { useListKey } from "@/lib/use-page";
+import { cn } from "@/lib/utils";
 import type { ColumnDef } from "@tanstack/react-table";
 import { ExternalLink } from "lucide-react";
 import Link from "next/link";
@@ -24,11 +26,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AccessRbac } from "./access-rbac";
 import { DefenderPlans } from "./defender-plans";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
-import { StatTile } from "@/components/shared/stat-tile";
+import { StatTile, TILE_GRID } from "@/components/shared/stat-tile";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CodeBlock } from "@/components/ui/code-block";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { TableScroll } from "@/components/ui/table";
 import {
@@ -48,11 +50,12 @@ import {
 } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/input";
 import {
-  useClientMap,
   useMemberName,
   useMembers,
   useRepoMutation,
   useRepoQuery,
+  useClientName,
+  useResourcesById,
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useQueryParam } from "@/lib/data/use-query-param";
@@ -78,7 +81,12 @@ import {
 } from "@/lib/domain/types";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import { ACTIVE_FINDING_STATUSES, useSecureScores } from "@/features/shared/insights";
-import { CountNotLoaded, CountValue, useReadCoverage } from "@/features/shared/read-coverage";
+import {
+  CountNotLoaded,
+  CountValue,
+  useReadCoverage,
+  NOT_LOADED_HINT,
+} from "@/features/shared/read-coverage";
 import { useScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 
@@ -88,8 +96,8 @@ const SOURCE_LABELS: Record<FindingSource, string> = {
   advisor: "Azure Advisor",
 };
 
-/** Defender for Cloud reports High, Medium or Low; anything else is shown as not provided. */
-const PROVIDER_SEVERITIES = ["high", "medium", "low"] as const;
+/** Defender for Cloud reports High, Medium or Low, newer plans also Critical. */
+const PROVIDER_SEVERITIES = ["critical", "high", "medium", "low"] as const;
 const NOT_PROVIDED = "not_provided";
 /** Shown first on a phone. */
 const NARROW_ORDER = ["title", "severity", "status"];
@@ -129,10 +137,7 @@ export function SecurityPage() {
     : "findings";
   return (
     <>
-      <PageHeader
-        title="Microsoft security"
-        description="Microsoft Defender for Cloud assessments, Microsoft Secure Score, Defender plan settings and Azure role assignments as Microsoft reports them, with your team's workflow beside the findings."
-      />
+      <PageHeader title="Microsoft security" />
       <Tabs value={tab} onValueChange={(v) => setTab(v === "findings" ? null : v)}>
         <TabsList>
           <TabsTrigger value="findings">Findings &amp; Secure Score</TabsTrigger>
@@ -156,12 +161,13 @@ export function SecurityPage() {
 function SecurityFindings() {
   const { clientId } = useScope();
   const href = useHref();
-  const clients = useClientMap();
+  const clientName = useClientName();
   const [selectedId, setSelectedId] = useQueryParam("finding");
   const [view, setView] = useState<RecordView>("current");
   const [search, setSearch] = useState("");
   const [severities, setSeverities] = useState<string[]>([]);
   const [statuses, setStatuses] = useState<string[]>([...ACTIVE_FINDING_STATUSES]);
+  const listKey = useListKey(view, search, severities, statuses);
 
   const findings = useRepoQuery(["findings", view, clientId], (r) =>
     r.listFindings({ clientId, view }),
@@ -187,14 +193,10 @@ function SecurityFindings() {
     ],
     [findings.data, linked.data],
   );
-  const resources = useRepoQuery(["resources", "names", resourceIds], async (r) =>
-    resourceIds.length
-      ? (await r.listResources({ ids: resourceIds, pageSize: 500, includeDeleted: true })).rows
-      : [],
-  );
+  const resources = useResourcesById(resourceIds);
   const resourceName = useMemo(
-    () => new Map((resources.data ?? []).map((r) => [r.id, r.name])),
-    [resources.data],
+    () => new Map([...(resources ?? [])].map(([id, r]) => [id, r.name])),
+    [resources],
   );
   const subscriptionName = useMemo(
     () => new Map((subscriptions.data ?? []).map((s) => [s.id, s.displayName])),
@@ -222,6 +224,7 @@ function SecurityFindings() {
         rank(a.severity) - rank(b.severity) || b.firstDetectedAt.localeCompare(a.firstDetectedAt),
     );
   const open = all.filter((f) => (ACTIVE_FINDING_STATUSES as readonly string[]).includes(f.status));
+  const severe = all.filter((f) => f.severity === "critical" || f.severity === "high").length;
   const count = (n: number) =>
     findings.error ? (
       <CountNotLoaded />
@@ -261,7 +264,7 @@ function SecurityFindings() {
               {row.original.resourceId
                 ? (resourceName.get(row.original.resourceId) ?? "Resource")
                 : "Subscription"}
-              {!clientId && ` · ${clients.get(row.original.clientId)?.name ?? ""}`}
+              {!clientId && ` · ${clientName(row.original.clientId)}`}
             </p>
           </div>
         ),
@@ -291,41 +294,24 @@ function SecurityFindings() {
         ),
       },
     ],
-    [clientId, clients, resourceName, setSelectedId],
+    [clientId, clientName, resourceName, setSelectedId],
   );
 
   return (
     <>
-      <div className="mb-3 flex justify-end">
-        {
-          <ExportCsvButton<Finding>
-            name="security-findings"
-            disabled={!rows.length}
-            load={() => rows}
-            columns={[
-              {
-                header: "Severity (Microsoft)",
-                value: (f) => (f.severity ? SEVERITY_META[f.severity].label : "Not provided"),
-              },
-              { header: "Title", value: (f) => f.title },
-              { header: "Microsoft state", value: (f) => providerStateLabel(f) },
-              { header: "Workflow status", value: (f) => FINDING_STATUS_LABELS[f.status] },
-              { header: "Client", value: (f) => clients.get(f.clientId)?.name },
-              {
-                header: "Resource",
-                value: (f) => (f.resourceId ? resourceName.get(f.resourceId) : ""),
-              },
-              { header: "Source", value: (f) => SOURCE_LABELS[f.source] },
-              { header: "Microsoft identity", value: (f) => f.providerIdentity ?? "" },
-              { header: "First seen", value: (f) => f.firstDetectedAt },
-              { header: "Last returned as unhealthy", value: (f) => f.lastObservedAt },
-              { header: "Archived at", value: (f) => f.retiredAt ?? "" },
-              { header: "Remediation (Microsoft)", value: (f) => f.remediation ?? "" },
-            ]}
-          />
-        }
-      </div>
       <ScopeNotice filter={scope} />
+      <CapabilityReadState
+        capability="defender"
+        provider="Microsoft Defender for Cloud"
+        clientId={clientId}
+        about={
+          <p>
+            Defender for Cloud assessments and Secure Score as Microsoft reports them. Your
+            team&apos;s status, assignee and notes are kept in CloudLedger and are never written to
+            Azure.
+          </p>
+        }
+      />
       <SecureScoreCard
         scores={scopedScores}
         outOfScope={scope.refined && scopedScores.length === 0 && (scores.data?.length ?? 0) > 0}
@@ -337,33 +323,23 @@ function SecurityFindings() {
           emptyReadText(secureCoverage, SECURE_SCORE_SOURCE, SECURE_SCORE_NONE_RETURNED)
         }
       />
-      <CapabilityReadState
-        capability="defender"
-        provider="Microsoft Defender for Cloud"
-        clientId={clientId}
-      />
-      <div className="mb-5 grid gap-4 sm:grid-cols-3">
+      <div className={cn(TILE_GRID[3], "mb-3")}>
         <StatTile
           label={view === "current" ? "Current Defender findings" : RECORD_VIEW_LABEL[view]}
           value={count(all.length)}
           hint={
-            coverage && countLabel(all.length, coverage)
-              ? readNote
-              : ["As last returned by Microsoft Defender for Cloud", readNote]
-                  .filter(Boolean)
-                  .join(" · ")
+            findings.error
+              ? NOT_LOADED_HINT
+              : coverage && countLabel(all.length, coverage)
+                ? readNote
+                : undefined
           }
         />
+        <StatTile label="Open in your workflow" value={count(open.length)} />
         <StatTile
-          label="Open in your workflow"
-          value={count(open.length)}
-          hint="Open, acknowledged or in progress"
-        />
-        <StatTile
-          label="High severity (Microsoft)"
-          tone="danger"
-          value={count(all.filter((f) => f.severity === "high").length)}
-          hint="Severity as provided by Microsoft"
+          label="Microsoft severity Critical or High"
+          tone={severe ? "danger" : "default"}
+          value={count(severe)}
         />
       </div>
       <FilterBar>
@@ -393,7 +369,10 @@ function SecurityFindings() {
         <MultiFilter
           label="Severity (Microsoft)"
           options={[
-            ...PROVIDER_SEVERITIES.map((s) => ({
+            // "Critical" shows as a choice only when Microsoft returned one.
+            ...PROVIDER_SEVERITIES.filter(
+              (s) => s !== "critical" || all.some((f) => f.severity === s),
+            ).map((s) => ({
               value: s as string,
               label: SEVERITY_META[s].label,
               count: all.filter((f) => f.severity === s).length,
@@ -433,6 +412,33 @@ function SecurityFindings() {
             setStatuses([...ACTIVE_FINDING_STATUSES]);
           }}
         />
+        <div className="ml-auto">
+          <ExportCsvButton<Finding>
+            name="security-findings"
+            disabled={!rows.length}
+            load={() => rows}
+            columns={[
+              {
+                header: "Severity (Microsoft)",
+                value: (f) => (f.severity ? SEVERITY_META[f.severity].label : "Not provided"),
+              },
+              { header: "Title", value: (f) => f.title },
+              { header: "Microsoft state", value: (f) => providerStateLabel(f) },
+              { header: "Workflow status", value: (f) => FINDING_STATUS_LABELS[f.status] },
+              { header: "Client", value: (f) => clientName(f.clientId) },
+              {
+                header: "Resource",
+                value: (f) => (f.resourceId ? resourceName.get(f.resourceId) : ""),
+              },
+              { header: "Source", value: (f) => SOURCE_LABELS[f.source] },
+              { header: "Microsoft identity", value: (f) => f.providerIdentity ?? "" },
+              { header: "First seen", value: (f) => f.firstDetectedAt },
+              { header: "Last returned as unhealthy", value: (f) => f.lastObservedAt },
+              { header: "Archived at", value: (f) => f.retiredAt ?? "" },
+              { header: "Remediation (Microsoft)", value: (f) => f.remediation ?? "" },
+            ]}
+          />
+        </div>
       </FilterBar>
       {findings.error ? (
         <ErrorState error={findings.error} onRetry={() => void findings.refetch()} />
@@ -440,6 +446,7 @@ function SecurityFindings() {
         <DataTable
           caption="Microsoft Defender for Cloud assessments"
           data={rows}
+          filterKey={listKey}
           columns={columns}
           narrowOrder={NARROW_ORDER}
           isLoading={findings.isLoading || !scope.ready}
@@ -451,12 +458,15 @@ function SecurityFindings() {
         finding={selected}
         resourceName={selected?.resourceId ? (resourceName.get(selected.resourceId) ?? null) : null}
         resourceHref={selected?.resourceId ? href(`/inventory/${selected.resourceId}`) : null}
-        clientName={selected ? (clients.get(selected.clientId)?.name ?? "") : ""}
+        clientName={selected ? clientName(selected.clientId) : ""}
         onClose={() => setSelectedId(null)}
       />
     </>
   );
 }
+
+/** Scores listed before "Show all": the findings below are what the page is for. */
+const SCORES_SHOWN = 3;
 
 /**
  * Microsoft Secure Score per subscription, as Microsoft returned it. Scores of different
@@ -479,18 +489,13 @@ function SecureScoreCard({
   error: unknown;
   subscriptionName: (id: string) => string;
 }) {
+  const [all, setAll] = useState(false);
   const value = (n: number | null) =>
     n === null ? "Not provided" : formatNumber(n, { maximumFractionDigits: 2 });
   return (
-    <Card className="mb-5" data-testid="secure-score">
+    <Card className="mb-3" data-testid="secure-score">
       <CardHeader>
-        <div>
-          <CardTitle>Microsoft Secure Score</CardTitle>
-          <CardDescription>
-            Per subscription, as Microsoft Defender for Cloud reports it. Microsoft recalculates the
-            score periodically; each value shows when CloudLedger last read it.
-          </CardDescription>
-        </div>
+        <CardTitle>Microsoft Secure Score by subscription</CardTitle>
       </CardHeader>
       <CardContent>
         {error ? (
@@ -512,9 +517,9 @@ function SecureScoreCard({
             </p>
           )
         ) : (
-          <ul className="divide-y">
-            {scores.map((s) => (
-              <li key={s.id} className="py-3">
+          <ul className="-my-2 divide-y">
+            {(all ? scores : scores.slice(0, SCORES_SHOWN)).map((s) => (
+              <li key={s.id} className="py-2">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <span className="font-medium">
                     {subscriptionName(s.subscriptionId)}
@@ -546,7 +551,7 @@ function SecureScoreCard({
                     : " · controls may be incomplete (last read was partial)"}
                 </p>
                 {s.controls.length > 0 && (
-                  <details className="mt-2 text-sm">
+                  <details className="mt-0.5 text-xs">
                     <summary className="cursor-pointer text-muted-foreground">
                       {s.controls.length} security controls
                     </summary>
@@ -582,6 +587,18 @@ function SecureScoreCard({
                 )}
               </li>
             ))}
+            {scores.length > SCORES_SHOWN && (
+              <li className="py-2">
+                <button
+                  type="button"
+                  className="min-h-6 text-xs font-medium text-primary hover:underline"
+                  aria-expanded={all}
+                  onClick={() => setAll((v) => !v)}
+                >
+                  {all ? "Show fewer" : `Show all ${scores.length} subscriptions`}
+                </button>
+              </li>
+            )}
           </ul>
         )}
       </CardContent>

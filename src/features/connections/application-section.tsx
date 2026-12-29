@@ -1,13 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { ConnectionStatusBadge } from "@/components/shared/badges";
 import { Button } from "@/components/ui/button";
 import { useHref } from "@/lib/data/workspace-context";
 import { writePermissionMessage } from "@/lib/domain/directory";
 import { isGraph } from "@/lib/domain/shared-application";
 import type { Connection, GraphConnection } from "@/lib/domain/types";
 import { sharedWizardPath } from "./connect-path";
+import { MainStateBadge } from "./main-state";
 
 type AnyConnection = Connection | GraphConnection;
 
@@ -62,7 +62,7 @@ export function ApplicationSection({
               </Link>{" "}
               ({other})
             </span>
-            <ConnectionStatusBadge status={partner.status} />
+            <MainStateBadge connection={partner} />
           </p>
           <p className="text-xs text-muted-foreground">
             {on && partnerOn

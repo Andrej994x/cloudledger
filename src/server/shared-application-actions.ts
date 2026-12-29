@@ -1,5 +1,6 @@
 "use server";
 
+import { nameForService } from "@/lib/domain/connection-name";
 import { randomUUID } from "node:crypto";
 import type { ConnectionCheck } from "@/lib/cloud/providers/azure/probes";
 import { failedCheckHealth, type AccessHealth } from "@/lib/domain/access-health";
@@ -109,7 +110,7 @@ const NAME: Record<Provider, string> = { azure: "Azure", microsoft_graph: "Micro
 const asProvider = (p: string): Provider | null =>
   p === "azure" || p === "microsoft_graph" ? p : null;
 const other = (p: Provider): Provider => (p === "azure" ? "microsoft_graph" : "azure");
-const graphName = (name: string) => `${name.slice(0, 82)} (Microsoft Graph)`;
+const graphName = (name: string) => nameForService(name, "Microsoft Graph");
 const expiresAt = (day: string | undefined) => (day ? `${day}T00:00:00Z` : undefined);
 const sealedArgs = (id: string, clientSecret: string) => {
   const s = sealCredential(id, { type: "client_secret", clientSecret });

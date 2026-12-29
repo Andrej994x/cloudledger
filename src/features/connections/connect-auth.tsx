@@ -1,6 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
+import { nameForService } from "@/lib/domain/connection-name";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -656,7 +657,9 @@ function StoredForm({
   const refresh = useRefresh();
   const target: "azure" | "graph" = isGraph(source) ? "azure" : "graph";
   const [from, to] =
-    target === "azure" ? ["Microsoft Graph", "Azure"] : ["Azure", "Microsoft Graph"];
+    target === "azure"
+      ? (["Microsoft Graph", "Azure"] as const)
+      : (["Azure", "Microsoft Graph"] as const);
   // A disconnected connection of the same application continues with its data.
   const partner = applicationPartner(source, all);
   const [warnings, setWarnings] = useState<GraphWarning[]>([]);
@@ -667,7 +670,7 @@ function StoredForm({
     mode: "onSubmit",
     defaultValues: {
       sourceId: source.id,
-      displayName: partner?.displayName ?? `${source.displayName.slice(0, 80)} (${to})`,
+      displayName: partner?.displayName ?? nameForService(source.displayName, to),
       wholeTenant: false,
       confirmed: [],
     },

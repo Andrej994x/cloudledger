@@ -1,3 +1,4 @@
+import { formatDate } from "@/lib/domain/format";
 import { z } from "zod";
 import { todayISO } from "@/lib/domain/dates";
 import type { Permission } from "@/lib/permissions";
@@ -129,7 +130,9 @@ export function reportRange(
 }
 
 export function reportPeriod(type: ReportType, from: string, to: string) {
-  return REPORT_TYPES[type].usesPeriod ? `${from} – ${to}` : "Current state";
+  return REPORT_TYPES[type].usesPeriod
+    ? `${formatDate(from)} – ${formatDate(to)}`
+    : "Current state";
 }
 
 export function reportExportSuffix(p: ReportParams) {

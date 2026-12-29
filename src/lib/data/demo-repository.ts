@@ -43,8 +43,10 @@ import {
   type FindingUpdate,
   type HealthEventQuery,
   type MetricQuery,
+  type NotificationQuery,
   type RecommendationQuery,
   type RecommendationUpdate,
+  type ReportQuery,
   type ResourceQuery,
   type SyncJobQuery,
 } from "./repository";
@@ -173,6 +175,15 @@ function inScope(
     (!scope.projectId || r.projectId === scope.projectId) &&
     (!scope.environmentId || r.environmentId === scope.environmentId)
   );
+}
+
+/** A stable sort: records with the same value keep their order, the newest first. */
+function sortedBy<T>(rows: readonly T[], value: (r: T) => string, dir: "asc" | "desc"): T[] {
+  const sign = dir === "asc" ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const [x, y] = [value(a), value(b)];
+    return x === y ? 0 : x < y ? -sign : sign;
+  });
 }
 
 export class DemoRepository implements EstateRepository {
@@ -657,10 +668,11 @@ export class DemoRepository implements EstateRepository {
         (h) =>
           (!q.clientId || h.clientId === q.clientId) &&
           (!q.resourceId || h.resourceId === q.resourceId) &&
-          (!q.activeOnly || !h.resolvedAt),
+          (!q.activeOnly ||
+            (!h.resolvedAt && !(h.source === "service_health" && h.healthState === "available"))),
       )
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
-      .slice(0, q.limit ?? 200);
+      .slice(0, q.limit);
   }
 
   // ------------------------------------------------------------------ C2–C6 records
@@ -805,14 +817,26 @@ export class DemoRepository implements EstateRepository {
 
   // ------------------------------------------------------------------ synchronization
   async listSyncJobs(q: SyncJobQuery) {
-    return this.data.syncJobs
+    const rows = this.data.syncJobs
       .filter(
         (j) =>
           (!q.clientId || j.clientId === q.clientId) &&
           (!q.connectionId || j.connectionId === q.connectionId),
       )
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, q.limit ?? 50);
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const names = new Map(
+      [...this.data.connections, ...this.data.graphConnections].map((c) => [c.id, c.displayName]),
+    );
+    const { field, direction } = q.sort ?? { field: "createdAt", direction: "desc" };
+    return paginate(
+      sortedBy(
+        rows,
+        (j) => (field === "connection" ? (names.get(j.connectionId) ?? "") : j[field]),
+        direction,
+      ),
+      q.page,
+      q.pageSize ?? 25,
+    );
   }
 
   /** The same rules as connection_sync_states, over the in-memory jobs. */
@@ -893,18 +917,19 @@ export class DemoRepository implements EstateRepository {
   }
 
   // ------------------------------------------------------------------ notifications
-  async listNotifications(opts?: {
-    unreadOnly?: boolean;
-    limit?: number;
-  }): Promise<AppNotification[]> {
-    return this.data.notifications
+  async listNotifications(q: NotificationQuery = {}): Promise<Page<AppNotification>> {
+    const rows = this.data.notifications
       .map((n) =>
         this.overlay.notificationsRead[n.id] && !n.readAt
           ? { ...n, readAt: this.overlay.notificationsRead[n.id]! }
           : n,
       )
-      .filter((n) => !opts?.unreadOnly || !n.readAt)
-      .slice(0, opts?.limit ?? 100);
+      .filter(
+        (n) =>
+          (!q.unreadOnly || !n.readAt) &&
+          (!q.categories?.length || q.categories.includes(n.category)),
+      );
+    return paginate(rows, q.page, q.pageSize ?? 25);
   }
 
   async markNotificationsRead(ids: readonly string[] | "all") {
@@ -972,8 +997,25 @@ export class DemoRepository implements EstateRepository {
     });
   }
 
-  async listReports() {
-    return [...this.overlay.reports, ...this.data.reports];
+  async listReports(q: ReportQuery = {}) {
+    const names = new Map(
+      (await this.listClients({ includeArchived: true })).map((c) => [c.id, c.name]),
+    );
+    const { field, direction } = q.sort ?? { field: "generatedAt", direction: "desc" };
+    return paginate(
+      sortedBy(
+        [...this.overlay.reports, ...this.data.reports],
+        (r) =>
+          field === "client"
+            ? r.clientId
+              ? (names.get(r.clientId) ?? "")
+              : "\uffff"
+            : r[field === "period" ? "dateFrom" : field],
+        direction,
+      ),
+      q.page,
+      q.pageSize ?? 25,
+    );
   }
 
   async recordReport(entry: Parameters<EstateRepository["recordReport"]>[0]) {

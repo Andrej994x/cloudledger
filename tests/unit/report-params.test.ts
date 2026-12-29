@@ -42,7 +42,7 @@ describe("report scope parameters", () => {
   it("retains selected dates for period reports", () => {
     const p = reportParamsSchema.parse({ ...base, type: "monthly_cost", client: C });
     expect(reportRange(p.type, p, "2026-12-18")).toMatchObject({ from: base.from, to: base.to });
-    expect(reportPeriod(p.type, p.from, p.to)).toContain(base.from);
+    expect(reportPeriod(p.type, p.from, p.to)).toBe("01 Nov 2026 – 30 Nov 2026");
     expect(reportExportSuffix(p)).toBe("2026-11-01-2026-11-30");
   });
   it("accepts every scope combination and round-trips through the link", () => {

@@ -35,7 +35,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { HealthBadge } from "@/components/shared/badges";
-import { MultiFilter, SearchInput } from "@/components/shared/filters";
+import { MultiFilter, SearchInput, FilterBar } from "@/components/shared/filters";
 import { PageHeader } from "@/components/shared/page-header";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
@@ -48,14 +48,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { DataTable } from "@/components/shared/data-table";
 import {
   useClients,
   useEnvironments,
@@ -88,6 +81,7 @@ import type {
 import { useMediaQuery } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
 import { mapFactsNotice } from "./map-facts";
+import { AboutData } from "@/features/shared/capability-read-state";
 
 /** Above this many nodes the full map is unreadable; ask for a filter or focus instead. */
 const MAX_NODES = 350;
@@ -98,6 +92,9 @@ const HEALTH_COLOR: Record<HealthState, string> = {
   unhealthy: "var(--danger)",
   unknown: "var(--muted-foreground)",
 };
+
+/** A resource without Resource Health data has no health colour, whatever state is stored. */
+const healthColor = (r: Resource) => HEALTH_COLOR[hasHealthData(r) ? r.healthState : "unknown"];
 
 /**
  * C6: Microsoft facts about one resource, each one a record Microsoft returned for exactly this
@@ -168,7 +165,7 @@ export function useMapFacts(clientId: string, subscriptionId: string | null) {
   return {
     facts: q.error ? null : (q.data ?? null),
     notice:
-      q.isLoading || conns.isLoading
+      q.isLoading || (conns.isLoading && !q.error)
         ? null
         : mapFactsNotice(q.error, connections, visible, conns.error),
   };
@@ -221,7 +218,7 @@ const ResourceNode = memo(function ResourceNode({
         data.focused && "border-primary",
         data.dimmed && "opacity-30",
       )}
-      style={{ borderLeftColor: HEALTH_COLOR[r.healthState] }}
+      style={{ borderLeftColor: healthColor(r) }}
       title={`${r.name} · ${typeLabel(r.providerType, r.kind)} · ${healthLabel(r)}`}
     >
       <Handle type="target" position={Position.Left} className="!size-1.5 !border-0 !bg-border" />
@@ -311,7 +308,8 @@ export function MapPage() {
   const params = useSearchParams();
   const scope = useScope();
   const scopeClient = scope.clientId;
-  const { data: clients = [], isLoading: clientsLoading } = useClients();
+  const listed = useClients();
+  const clients = listed.data ?? [];
   const [pickedClient, setPickedClient] = useState<string | null>(params.get("client"));
   const clientId =
     scopeClient ??
@@ -321,9 +319,23 @@ export function MapPage() {
     <>
       <PageHeader
         title="Infrastructure Map"
-        description="How resources connect: hosting, networking, identity and data paths. Solid lines are verified from provider configuration; dashed lines are inferred."
+        description="How the resources of one client connect."
+        help={
+          <AboutData
+            title="Infrastructure Map"
+            text={
+              <p>
+                Solid lines are verified from the configuration Azure returned; dashed lines are
+                inferred by CloudLedger. A resource without a line or a badge may still have
+                connections or records that were not read.
+              </p>
+            }
+          />
+        }
       />
-      {clientsLoading ? (
+      {listed.error ? (
+        <ErrorState error={listed.error} onRetry={() => void listed.refetch()} />
+      ) : listed.isLoading ? (
         <LoadingBlock rows={6} />
       ) : !clientId ? (
         <EmptyState
@@ -561,8 +573,8 @@ function MapView({
   }, [model.all]);
 
   return (
-    <div className="grid gap-3">
-      <div className="flex flex-wrap items-center gap-2">
+    <div>
+      <FilterBar>
         {clientPicker}
         {!scope.subscriptionId && (
           <ViewSelect
@@ -640,7 +652,7 @@ function MapView({
             Expand all
           </Button>
         </div>
-        <div className="ml-auto flex gap-1" role="group" aria-label="View">
+        <div data-keep className="ml-auto flex gap-1" role="group" aria-label="View">
           <Button
             size="sm"
             variant={view === "map" ? "secondary" : "ghost"}
@@ -658,9 +670,9 @@ function MapView({
             <List aria-hidden /> Relationships
           </Button>
         </div>
-      </div>
+      </FilterBar>
       {focus && model.byId.get(focus) && (
-        <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-sm">
+        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-sm">
           <Crosshair aria-hidden className="size-4 text-primary" />
           Showing resources within
           <Select value={String(depth)} onValueChange={(v) => setDepth(Number(v))}>
@@ -692,12 +704,26 @@ function MapView({
           description="The map appears after the first inventory sync."
         />
       ) : view === "list" ? (
-        <RelationshipList rels={model.edges} byId={model.byId} href={href} />
+        <RelationshipList
+          rels={model.edges}
+          byId={model.byId}
+          href={href}
+          listKey={JSON.stringify([
+            clientId,
+            subscriptionId,
+            projectId,
+            environmentId,
+            resourceGroup,
+            categories,
+            focus,
+            depth,
+          ])}
+        />
       ) : tooLarge ? (
         <EmptyState
           icon={Network}
           title={`${drawnNodes} resources is too many to draw clearly`}
-          description="Filter by subscription, resource group, project, environment or category, collapse groups, or open a resource and choose “Show on map” to focus on its neighbourhood."
+          description="Narrow the map with a filter, collapse the groups, or open a resource and choose “Show on map”."
           action={
             <Button size="sm" onClick={() => setCollapsedKeys(new Set(groupKeys))}>
               Collapse all groups
@@ -719,10 +745,11 @@ function MapView({
         >
           <Card
             className={cn(
-              "@container relative overflow-hidden p-0",
+              "@container relative flex flex-col overflow-hidden p-0",
               fullScreen ? "h-full min-h-0" : "h-[max(16rem,min(70svh,45rem))]",
             )}
           >
+            <MapLegend notice={factsNotice} />
             <Button
               size="sm"
               variant="outline"
@@ -759,13 +786,12 @@ function MapView({
                 nodeStrokeWidth={2}
                 nodeColor={(n) =>
                   n.type === "resource"
-                    ? HEALTH_COLOR[(n.data as ResourceNodeData).resource.healthState]
+                    ? healthColor((n.data as ResourceNodeData).resource)
                     : "transparent"
                 }
                 className="!hidden md:tall:!block"
               />
             </ReactFlow>
-            <MapLegend notice={factsNotice} />
           </Card>
           <div
             ref={panelRef}
@@ -821,15 +847,15 @@ function FitToWidth() {
 }
 
 function MapLegend({ notice }: { notice: string | null }) {
-  // On a narrow or low map the legend would cover a third of it, so it opens on request. The notice
-  // about records that could not be read is always shown.
+  // Above the map, so that it never covers a resource. On a narrow or low map it opens on request.
+  // The notice about records that could not be read is always shown.
   const [open, setOpen] = useState(false);
   return (
-    <div className="pointer-events-none absolute top-2 right-2 max-w-[calc(100%-1rem)] rounded-md border bg-surface/95 px-2.5 py-1.5 text-[11px] text-muted-foreground shadow-xs">
+    <div className="shrink-0 border-b bg-surface px-3 py-1.5 text-xs text-muted-foreground">
       <Button
         variant="ghost"
         size="xs"
-        className="pointer-events-auto -mx-1.5 -my-1 @2xl:tall:hidden"
+        className="-mx-1.5 -my-1 @2xl:tall:hidden"
         aria-expanded={open}
         aria-controls="map-legend"
         onClick={() => setOpen((o) => !o)}
@@ -837,7 +863,13 @@ function MapLegend({ notice }: { notice: string | null }) {
         Legend{" "}
         <ChevronDown aria-hidden className={cn("transition-transform", open && "rotate-180")} />
       </Button>
-      <div id="map-legend" className={cn(!open && "@max-2xl:hidden short:hidden")}>
+      <div
+        id="map-legend"
+        className={cn(
+          "flex flex-wrap items-center gap-x-4 gap-y-0.5",
+          !open && "@max-2xl:hidden short:hidden",
+        )}
+      >
         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
           {(["healthy", "warning", "unhealthy", "unknown"] as const).map((h) => (
             <span key={h} className="flex items-center gap-1">
@@ -850,7 +882,7 @@ function MapLegend({ notice }: { notice: string | null }) {
             </span>
           ))}
         </div>
-        <div className="mt-1 flex items-center gap-3">
+        <div className="flex items-center gap-3">
           <span className="flex items-center gap-1">
             <svg aria-hidden width="18" height="4">
               <line x1="0" y1="2" x2="18" y2="2" stroke="currentColor" strokeWidth="1.5" />
@@ -872,7 +904,7 @@ function MapLegend({ notice }: { notice: string | null }) {
             Inferred
           </span>
         </div>
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
           {FACT_KEYS.map((k) => {
             const Icon = FACT_ICONS[k];
             return (
@@ -890,10 +922,10 @@ function MapLegend({ notice }: { notice: string | null }) {
             );
           })}
         </div>
-        <p className="mt-1 max-w-xs">No badge is not a statement about the resource.</p>
+        <p>No badge says nothing about the resource.</p>
       </div>
       {notice && (
-        <p role="status" data-testid="map-facts-notice" className="mt-1 max-w-xs text-warning">
+        <p role="status" data-testid="map-facts-notice" className="mt-0.5 text-warning">
           {notice}
         </p>
       )}
@@ -921,8 +953,8 @@ function SelectionPanel({
   if (!r)
     return (
       <Card className="p-4 text-sm text-muted-foreground">
-        Select a resource to see its connections. Each resource is a button you can reach with Tab;
-        the Relationships view lists every connection as a table.
+        Select a resource to see its connections. The Relationships view lists all of them as a
+        table.
       </Card>
     );
   const mine = rels.filter((x) => x.sourceId === r.id || x.targetId === r.id);
@@ -994,55 +1026,69 @@ function RelationshipList({
   rels,
   byId,
   href,
+  listKey,
 }: {
   rels: Relationship[];
   byId: Map<string, Resource>;
   href: (p: string) => string;
+  listKey: string;
 }) {
-  if (rels.length === 0) return <EmptyState title="No relationships in this view" />;
+  if (rels.length === 0)
+    return (
+      <EmptyState
+        title="No relationships in this view"
+        description="None was verified or inferred from what Azure returned. That does not prove the resources are unconnected."
+      />
+    );
   const name = (id: string) => byId.get(id)?.name ?? "Unknown";
+  const end = (id: string) => (
+    <Link className="font-medium hover:underline" href={href(`/inventory/${id}`)}>
+      {name(id)}
+    </Link>
+  );
   const sorted = [...rels].sort((a, b) => name(a.sourceId).localeCompare(name(b.sourceId)));
   return (
-    <Card className="p-0">
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>From</TableHead>
-            <TableHead>Relationship</TableHead>
-            <TableHead>To</TableHead>
-            <TableHead>Origin</TableHead>
-            <TableHead>Evidence</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {sorted.map((x) => (
-            <TableRow key={x.id}>
-              <TableCell className="min-w-48 wrap-anywhere">
-                <Link
-                  className="font-medium hover:underline"
-                  href={href(`/inventory/${x.sourceId}`)}
-                >
-                  {name(x.sourceId)}
-                </Link>
-              </TableCell>
-              <TableCell>{RELATIONSHIP_LABELS[x.type]}</TableCell>
-              <TableCell className="min-w-48 wrap-anywhere">
-                <Link
-                  className="font-medium hover:underline"
-                  href={href(`/inventory/${x.targetId}`)}
-                >
-                  {name(x.targetId)}
-                </Link>
-              </TableCell>
-              <TableCell className="capitalize">{x.origin}</TableCell>
-              <TableCell className="max-w-md min-w-56 text-xs wrap-anywhere text-muted-foreground">
-                {x.evidence ?? "—"}
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </Card>
+    <DataTable<Relationship>
+      caption="Relationships"
+      data={sorted}
+      filterKey={listKey}
+      dense
+      getRowId={(x) => x.id}
+      columns={[
+        {
+          id: "from",
+          header: "From",
+          accessorFn: (x) => name(x.sourceId),
+          cell: ({ row }) => end(row.original.sourceId),
+          meta: { className: "min-w-48 wrap-anywhere" },
+        },
+        {
+          id: "type",
+          header: "Relationship",
+          accessorFn: (x) => RELATIONSHIP_LABELS[x.type],
+        },
+        {
+          id: "to",
+          header: "To",
+          accessorFn: (x) => name(x.targetId),
+          cell: ({ row }) => end(row.original.targetId),
+          meta: { className: "min-w-48 wrap-anywhere" },
+        },
+        {
+          id: "origin",
+          header: "Origin",
+          accessorFn: (x) => x.origin,
+          meta: { className: "capitalize" },
+        },
+        {
+          id: "evidence",
+          header: "Evidence",
+          accessorFn: (x) => x.evidence ?? "—",
+          enableSorting: false,
+          meta: { className: "max-w-md min-w-56 text-xs wrap-anywhere text-muted-foreground" },
+        },
+      ]}
+    />
   );
 }
 

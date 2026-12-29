@@ -1,5 +1,6 @@
 "use client";
 
+import { useListKey } from "@/lib/use-page";
 import type { ColumnDef } from "@tanstack/react-table";
 import { useMemo, useState } from "react";
 import { DataTable } from "@/components/shared/data-table";
@@ -9,21 +10,23 @@ import { Badge } from "@/components/ui/badge";
 import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
-  MicrosoftSource,
   MsValue,
   NotReturnedBadge,
   RecordViewSelect,
   RecordsEmpty,
   ResourceRef,
   recordCsvBase,
+  useClientColumn,
   useProviderRecords,
   useResourcesByKey,
+  armName,
 } from "@/features/shared/provider-records";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useSubscriptions } from "@/lib/data/hooks";
 import { formatDate } from "@/lib/domain/format";
 import { DetailLine, DetailsPopover } from "@/features/shared/read-details";
 import type { ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
+import { CopyId } from "@/components/shared/copy-id";
 
 const str = (v: unknown) => (typeof v === "string" ? v : null);
 const STATE_VARIANT: Record<string, "danger" | "warning" | "success" | "outline"> = {
@@ -66,6 +69,13 @@ function PolicyName({ r }: { r: ProviderRecord }) {
   if (title) return <p className="font-medium wrap-anywhere">{title}</p>;
   const reference = str(r.data.definitionReferenceId);
   const id = r.title ?? str(r.data.definitionName);
+  if (!reference && id && GUID.test(id))
+    return (
+      <p className="flex flex-wrap items-center gap-x-1">
+        <span className="text-muted-foreground">Policy definition</span>
+        <CopyId id={id} label="policy definition ID" />
+      </p>
+    );
   return (
     <p className="wrap-anywhere">
       <span className="text-muted-foreground">
@@ -134,6 +144,7 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
     "Not reported";
   const resources = useResourcesByKey(states.map((r) => r.resourceKey));
   const [search, setSearch] = useState("");
+  const listKey = useListKey(view, search);
   const q = search.trim().toLowerCase();
   const shownStates = states.filter(
     (r) =>
@@ -144,10 +155,13 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
         .includes(q),
   );
 
+  const clientColumn = useClientColumn<ProviderRecord>(clientId);
   const assignmentColumns: ColumnDef<ProviderRecord>[] = [
     {
       id: "name",
       header: "Assignment",
+      accessorFn: (r) => r.title ?? "",
+      meta: { className: "min-w-48" },
       cell: ({ row: { original: r } }) => (
         <div className="text-sm">
           <div className="flex flex-wrap items-center gap-2">
@@ -156,32 +170,36 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
           </div>
           {r.data.assignmentVisible === false && (
             <p className="text-xs text-muted-foreground">
-              Assigned above the subscription; its definition was not readable at this scope
+              Assigned above the subscription; definition not readable here
             </p>
           )}
         </div>
       ),
     },
+    ...clientColumn,
     {
       id: "subscription",
       header: "Subscription",
+      accessorFn: (r) => subName.get(r.subscriptionId) ?? "",
       cell: ({ row: { original: r } }) => subName.get(r.subscriptionId) ?? "Subscription",
     },
     {
       id: "scope",
       header: "Scope",
+      accessorFn: (r) => str(r.data.scopeLevel) ?? "",
       cell: ({ row: { original: r } }) => (
         <MsValue value={str(r.data.scopeLevel)?.replace("_", " ") ?? null} />
       ),
     },
     {
       id: "enforcement",
-      header: "Enforcement (Microsoft)",
+      header: "Enforcement",
+      accessorFn: (r) => str(r.data.enforcementMode) ?? "",
       cell: ({ row: { original: r } }) => <MsValue value={r.data.enforcementMode} />,
     },
     {
       id: "counts",
-      header: "Policy state records by compliance state (Microsoft)",
+      header: "Records by compliance state",
       cell: ({ row: { original: r } }) => <StateCounts counts={r.data.stateCounts} />,
     },
   ];
@@ -189,6 +207,7 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
     {
       id: "state",
       header: "Compliance state",
+      accessorFn: (r) => r.state ?? "",
       cell: ({ row: { original: r } }) => (
         <div className="flex flex-wrap gap-1">
           <Badge variant={STATE_VARIANT[r.state ?? ""] ?? "outline"}>
@@ -201,24 +220,33 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
     {
       id: "resource",
       header: "Resource",
+      accessorFn: (r) => armName(r.resourceKey),
       cell: ({ row: { original: r } }) => (
-        <ResourceRef resourceKey={r.resourceKey} resources={resources} />
+        <ResourceRef clientId={r.clientId} resourceKey={r.resourceKey} resources={resources} />
       ),
     },
+    ...clientColumn,
     {
       id: "policy",
-      header: "Policy (Microsoft)",
+      header: "Policy",
+      accessorFn: (r) => r.title ?? "",
+      meta: { className: "min-w-48" },
       cell: ({ row: { original: r } }) => (
-        <div className="min-w-0 space-y-0.5 text-xs">
+        <div className="min-w-0 text-xs">
           <PolicyName r={r} />
-          <p className="wrap-anywhere text-muted-foreground">Assignment: {assignmentName(r)}</p>
-          <PolicyDetails r={r} assignment={assignmentName(r)} />
+          <div className="flex flex-wrap items-baseline gap-x-3">
+            <span className="min-w-0 wrap-anywhere text-muted-foreground">
+              Assignment: {assignmentName(r)}
+            </span>
+            <PolicyDetails r={r} assignment={assignmentName(r)} />
+          </div>
         </div>
       ),
     },
     {
       id: "time",
-      header: "Evaluated (Microsoft)",
+      header: "Evaluated",
+      accessorFn: (r) => r.providerTime ?? "",
       cell: ({ row: { original: r } }) =>
         r.providerTime ? formatDate(r.providerTime, { time: true }) : "Not reported",
     },
@@ -226,17 +254,20 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
 
   return (
     <section aria-label="Azure Policy">
-      <MicrosoftSource href="https://learn.microsoft.com/azure/governance/policy/how-to/get-compliance-data">
-        Azure Policy compliance as Microsoft evaluated it. Counts are numbers of policy state
-        records per compliance state, as returned; CloudLedger does not compute a compliance
-        percentage, evaluate policies or remediate. Only NonCompliant, Error and Conflicting records
-        are listed individually.
-      </MicrosoftSource>
       <CapabilityReadState
         capability="policy"
         provider="Azure Policy"
         clientId={clientId}
         connections={connections}
+        aboutHref="https://learn.microsoft.com/azure/governance/policy/how-to/get-compliance-data"
+        about={
+          <p>
+            Azure Policy compliance as Microsoft evaluated it. Counts are numbers of policy state
+            records per compliance state, as returned; CloudLedger does not compute a compliance
+            percentage, evaluate policies or remediate. Only NonCompliant, Error and Conflicting
+            records are listed individually.
+          </p>
+        }
       />
       <ScopeNotice
         filter={records.scopeFilter}
@@ -278,6 +309,7 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
         <>
           <DataTable
             data={assignments}
+            filterKey={listKey}
             columns={assignmentColumns}
             isLoading={records.isLoading}
             getRowId={(r) => r.id}
@@ -321,6 +353,7 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
           </FilterBar>
           <DataTable
             data={shownStates}
+            filterKey={listKey}
             columns={stateColumns}
             isLoading={records.isLoading}
             getRowId={(r) => r.id}

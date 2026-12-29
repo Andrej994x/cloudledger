@@ -1,5 +1,6 @@
 "use client";
 
+import { cn } from "@/lib/utils";
 import type { ColumnDef } from "@tanstack/react-table";
 import { TrendingDown, TrendingUp } from "lucide-react";
 import Link from "next/link";
@@ -10,7 +11,7 @@ import { ExportCsvButton, FilterBar } from "@/components/shared/filters";
 import { CurrencyAmounts } from "@/components/shared/money";
 import { PageHeader } from "@/components/shared/page-header";
 import { DataUnavailable, ErrorState } from "@/components/shared/states";
-import { StatTile } from "@/components/shared/stat-tile";
+import { StatTile, TILE_GRID } from "@/components/shared/stat-tile";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import {
@@ -48,13 +49,14 @@ import {
 import { CATEGORY_LABELS } from "@/lib/domain/resource-types";
 import type { CostGroupBy, CostRow, ResourceCategory, ForecastPoint } from "@/lib/domain/types";
 import { useCostCoverage, useCostOverview } from "@/features/shared/insights";
-import { CapabilityReadState } from "@/features/shared/capability-read-state";
+import { CapabilityReadState, AboutData } from "@/features/shared/capability-read-state";
 import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
 import { ConnectionsPending } from "@/features/shared/connections-lookup";
 import {
+  FORECAST_SOURCE,
   ForecastChart,
   ForecastTileValue,
-  forecastDetails,
+  forecastState,
   forecastTileHint,
   useForecast,
 } from "@/features/shared/forecast";
@@ -92,12 +94,15 @@ export function CostsPage() {
   const { data: subs = [] } = useSubscriptions(clientId);
   const { data: projects = [] } = useProjects(clientId);
   const { data: environments = [] } = useEnvironments();
+  // A choice made for another client is not a choice for this one.
+  const chosen = (id: string, options: readonly { id: string }[]) =>
+    id !== ALL && options.some((o) => o.id === id) ? id : null;
   const filters = {
     clientId,
     // The top-bar scope (G-01) wins; the page selects narrow further when it leaves a level open.
-    subscriptionId: scope.subscriptionId ?? (subscriptionId === ALL ? null : subscriptionId),
-    projectId: scope.projectId ?? (projectId === ALL ? null : projectId),
-    environmentId: scope.environmentId ?? (environmentId === ALL ? null : environmentId),
+    subscriptionId: scope.subscriptionId ?? chosen(subscriptionId, subs),
+    projectId: scope.projectId ?? chosen(projectId, projects),
+    environmentId: scope.environmentId ?? chosen(environmentId, environments),
   };
   const overview = useCostOverview(clientId, filters);
   const forecast = useForecast({
@@ -210,12 +215,86 @@ export function CostsPage() {
   ];
 
   const primary = overview.overview.find((o) => o.currency === cur);
+  // No amount at all in this scope: the reason then stands once instead of in every tile, chart
+  // and table.
+  const nothing =
+    !!costRead &&
+    !daily.isLoading &&
+    !daily.error &&
+    !overview.isLoading &&
+    !overview.error &&
+    !currencies.length &&
+    !overview.overview.length;
+  const hasForecast = !!forecast.summary && Object.keys(forecast.summary.totals).length > 0;
+
+  const forecastCard = (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>Microsoft forecast</CardTitle>
+          <CardDescription>
+            {formatShortDate(forecast.range.from)} – {formatShortDate(forecast.range.to)}, apart
+            from actual cost
+          </CardDescription>
+        </div>
+        <ExportCsvButton<ForecastPoint>
+          name="microsoft-forecast"
+          disabled={forecast.byProjectOrEnvironment || !forecast.summary?.subscriptions}
+          load={() =>
+            forecast.points
+              .filter(
+                (p) =>
+                  p.usageDate >= forecast.range.from &&
+                  p.usageDate <= forecast.range.to &&
+                  (!forecast.subs || forecast.subs.has(p.subscriptionId)),
+              )
+              .sort(
+                (a, b) =>
+                  a.subscriptionId.localeCompare(b.subscriptionId) ||
+                  a.usageDate.localeCompare(b.usageDate),
+              )
+          }
+          columns={[
+            {
+              header: "Subscription",
+              value: (p) => subs.find((x) => x.id === p.subscriptionId)?.displayName ?? "",
+            },
+            {
+              header: "Subscription ID",
+              value: (p) => subs.find((x) => x.id === p.subscriptionId)?.externalId ?? "",
+            },
+            { header: "Date", value: (p) => p.usageDate },
+            { header: "Forecast cost", value: (p) => p.cost },
+            { header: "Currency", value: (p) => p.currency },
+            { header: "CostStatus (Microsoft)", value: (p) => p.costStatus ?? "" },
+            { header: "Read at", value: (p) => p.retrievedAt },
+            { header: "Source", value: () => "Microsoft Cost Management forecast" },
+          ]}
+        />
+      </CardHeader>
+      <CardContent>
+        <ForecastChart forecast={forecast} currency={cur} />
+      </CardContent>
+    </Card>
+  );
 
   return (
     <>
       <PageHeader
         title="Costs"
-        description="Actual cost from Azure Cost Management: Azure's estimate until invoiced, without credits; the charges included depend on the agreement. Different currencies are always shown separately."
+        description="Actual cost from Azure Cost Management, an estimate until invoiced."
+        help={
+          <AboutData
+            title="Azure Cost Management"
+            text={
+              <p>
+                Costs as Azure returns them, without credits; the charges included depend on the
+                agreement. Amounts in different currencies are never added together. A day whose
+                cost is not reported yet is a gap, not zero. {FORECAST_SOURCE}
+              </p>
+            }
+          />
+        }
         actions={
           <ExportCsvButton<CostRow>
             name={`costs-by-${groupBy}`}
@@ -255,7 +334,7 @@ export function CostsPage() {
           <ScopeSelect
             id="cost-subscription"
             label="Subscription"
-            value={subscriptionId}
+            value={filters.subscriptionId ?? ALL}
             onChange={setSubscriptionId}
             options={subs.map((s) => ({ value: s.id, label: s.displayName }))}
           />
@@ -264,7 +343,7 @@ export function CostsPage() {
           <ScopeSelect
             id="cost-project"
             label="Project"
-            value={projectId}
+            value={filters.projectId ?? ALL}
             onChange={setProjectId}
             options={projects.map((p) => ({ value: p.id, label: p.name }))}
           />
@@ -273,7 +352,7 @@ export function CostsPage() {
           <ScopeSelect
             id="cost-env"
             label="Environment"
-            value={environmentId}
+            value={filters.environmentId ?? ALL}
             onChange={setEnvironmentId}
             options={environments.map((e) => ({ value: e.id, label: e.name }))}
           />
@@ -293,225 +372,197 @@ export function CostsPage() {
           </Segmented>
         )}
       </FilterBar>
-      <CostCoverageNotice clientId={clientId} subscriptionId={filters.subscriptionId} />
-      <CapabilityReadState
-        capability="costs"
-        provider="Azure cost data"
-        clientId={clientId}
-        onlyWhenComplete
-      />
-
-      <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatTile
-          label={RANGE_PRESET_LABELS[preset]}
-          value={
-            daily.error ? (
-              <CountNotLoaded />
-            ) : daily.isLoading ? (
-              <Skeleton className="h-7 w-28" />
-            ) : !costRead ? (
-              <ConnectionsPending clientId={clientId}>
-                <Skeleton className="h-7 w-28" />
-              </ConnectionsPending>
-            ) : Object.keys(totals).length === 0 ? (
-              <CostEmpty read={costRead} compact />
-            ) : (
-              <CurrencyAmounts totals={totals} compact />
+      {nothing ? (
+        <>
+          <CostUnavailable read={costRead} />
+          {hasForecast ? (
+            <div className="mt-4">{forecastCard}</div>
+          ) : (
+            !forecast.isLoading && (
+              <p className="mt-3 flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
+                Microsoft forecast: {forecastTileHint(forecast, costRead)}
+                {forecastState(forecast)}
+              </p>
             )
-          }
-          hint={
-            change != null ? (
-              <span className="inline-flex items-center gap-1">
-                {change >= 0 ? (
-                  <TrendingUp aria-hidden className="size-3.5" />
+          )}
+        </>
+      ) : (
+        <>
+          <CostCoverageNotice clientId={clientId} subscriptionId={filters.subscriptionId} />
+          <CapabilityReadState
+            capability="costs"
+            provider="Azure cost data"
+            clientId={clientId}
+            onlyWhenComplete
+          />
+
+          <div className={cn(TILE_GRID[4], "mb-4")}>
+            <StatTile
+              label={RANGE_PRESET_LABELS[preset]}
+              value={
+                daily.error ? (
+                  <CountNotLoaded />
+                ) : daily.isLoading ? (
+                  <Skeleton className="h-7 w-28" />
+                ) : !costRead ? (
+                  <ConnectionsPending clientId={clientId}>
+                    <Skeleton className="h-7 w-28" />
+                  </ConnectionsPending>
+                ) : Object.keys(totals).length === 0 ? (
+                  <CostEmpty read={costRead} compact />
                 ) : (
-                  <TrendingDown aria-hidden className="size-3.5" />
-                )}
-                {formatSignedPercent(change)} vs. previous period ({cur})
-              </span>
-            ) : (
-              "No comparable previous period"
-            )
-          }
-        />
-        <StatTile
-          label="Month to date"
-          value={
-            primary ? (
-              formatCurrency(primary.monthToDate, primary.currency, { compact: true })
-            ) : overview.error ? (
-              <CountNotLoaded />
-            ) : costRead ? (
-              <CostEmpty read={costRead} compact />
-            ) : (
-              "—"
-            )
-          }
-          hint={
-            primary?.dataThrough
-              ? `Billing data through ${formatShortDate(primary.dataThrough)}`
-              : undefined
-          }
-        />
-        <StatTile
-          label="Last month"
-          value={
-            primary?.mom ? (
-              formatCurrency(primary.mom.previousFullMonth, primary.currency, { compact: true })
-            ) : overview.error ? (
-              <CountNotLoaded />
-            ) : costRead && !primary ? (
-              // F-01: no amount without a complete read is never a dash that reads as zero.
-              <CostEmpty read={costRead} compact />
-            ) : (
-              "—"
-            )
-          }
-          hint={
-            primary?.mom?.change != null
-              ? `${formatSignedPercent(primary.mom.change)} month to date vs. same days${primary.mom.incomplete ? " (some days not reported yet)" : ""}`
-              : undefined
-          }
-        />
-        <StatTile
-          label="Forecast, rest of month (Microsoft)"
-          value={
-            forecast.isLoading ? (
-              <Skeleton className="h-7 w-28" />
-            ) : (
-              <ForecastTileValue forecast={forecast} />
-            )
-          }
-          hint={forecastTileHint(forecast)}
-          details={forecastDetails(forecast)}
-        />
-      </div>
+                  <CurrencyAmounts totals={totals} compact />
+                )
+              }
+              hint={
+                change != null ? (
+                  <span className="inline-flex items-center gap-1">
+                    {change >= 0 ? (
+                      <TrendingUp aria-hidden className="size-3.5" />
+                    ) : (
+                      <TrendingDown aria-hidden className="size-3.5" />
+                    )}
+                    {formatSignedPercent(change)} vs. previous period ({cur})
+                  </span>
+                ) : (
+                  "No comparable previous period"
+                )
+              }
+            />
+            <StatTile
+              label="Month to date"
+              value={
+                primary ? (
+                  formatCurrency(primary.monthToDate, primary.currency, { compact: true })
+                ) : overview.error ? (
+                  <CountNotLoaded />
+                ) : costRead ? (
+                  <CostEmpty read={costRead} compact />
+                ) : (
+                  "—"
+                )
+              }
+              hint={
+                primary?.dataThrough ? `Through ${formatShortDate(primary.dataThrough)}` : undefined
+              }
+            />
+            <StatTile
+              label="Last month"
+              value={
+                primary?.mom ? (
+                  formatCurrency(primary.mom.previousFullMonth, primary.currency, { compact: true })
+                ) : overview.error ? (
+                  <CountNotLoaded />
+                ) : costRead && !primary ? (
+                  // F-01: no amount without a complete read is never a dash that reads as zero.
+                  <CostEmpty read={costRead} compact />
+                ) : (
+                  "—"
+                )
+              }
+              hint={
+                primary?.mom?.change != null
+                  ? `This month ${formatSignedPercent(primary.mom.change)} vs. same days${primary.mom.incomplete ? " (some days not reported yet)" : ""}`
+                  : undefined
+              }
+            />
+            <StatTile
+              label="Microsoft forecast, rest of month"
+              value={
+                forecast.isLoading ? (
+                  <Skeleton className="h-7 w-28" />
+                ) : (
+                  <ForecastTileValue forecast={forecast} />
+                )
+              }
+              hint={forecastTileHint(forecast)}
+              state={forecastState(forecast)}
+            />
+          </div>
 
-      <div className="grid gap-5">
-        <Card>
-          <CardHeader>
-            <div>
-              <CardTitle>Daily cost</CardTitle>
-              <CardDescription>
-                {range.from} – {range.to}
-                {cur ? ` · ${cur}` : ""}
-              </CardDescription>
+          <div className="grid gap-4 xl:grid-cols-3">
+            <Card className="xl:col-span-2">
+              <CardHeader>
+                <div>
+                  <CardTitle>Daily cost</CardTitle>
+                  <CardDescription>
+                    {formatShortDate(range.from)} – {formatShortDate(range.to)}
+                    {cur ? `, ${cur}` : ""}
+                  </CardDescription>
+                </div>
+              </CardHeader>
+              <CardContent>
+                {daily.error ? (
+                  <ErrorState error={daily.error} onRetry={() => void daily.refetch()} />
+                ) : daily.isLoading ? (
+                  <Skeleton className="h-[240px]" />
+                ) : !cur ? (
+                  costRead ? (
+                    <CostUnavailable read={costRead} />
+                  ) : (
+                    <DataUnavailable title="No cost data for this period and scope" />
+                  )
+                ) : (
+                  <TimeSeriesChart
+                    kind={series.length > 45 ? "area" : "bar"}
+                    data={series.map((p) => ({
+                      date: p.date,
+                      amount: p.amount == null ? null : Math.round(p.amount * 100) / 100,
+                    }))}
+                    series={[{ key: "amount", label: `Daily cost (${cur})` }]}
+                    format={(v) => formatCurrency(v, cur)}
+                    height={240}
+                    summary={`Daily cost in ${cur} from ${range.from} to ${range.to}. Total ${formatCurrency(totals[cur] ?? 0, cur)}.${unknown ? ` The cost of ${unknown} day(s) is not known yet.` : ""}`}
+                  />
+                )}
+              </CardContent>
+            </Card>
+            {forecastCard}
+          </div>
+
+          <div className="mt-4">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-semibold">Breakdown</h2>
+              <div className="flex items-center gap-2">
+                <Label htmlFor="cost-group" className="text-sm text-muted-foreground">
+                  Group by
+                </Label>
+                <Select value={groupBy} onValueChange={(v) => setGroupBy(v as CostGroupBy)}>
+                  <SelectTrigger id="cost-group" className="w-44" size="sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {GROUPS.map((g) => (
+                      <SelectItem key={g.value} value={g.value}>
+                        {g.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
-          </CardHeader>
-          <CardContent>
-            {daily.error ? (
-              <ErrorState error={daily.error} onRetry={() => void daily.refetch()} />
-            ) : daily.isLoading ? (
-              <Skeleton className="h-[280px]" />
-            ) : !cur ? (
-              costRead ? (
-                <CostUnavailable read={costRead} />
-              ) : (
-                <DataUnavailable title="No cost data for this period and scope" />
-              )
+            {breakdown.error ? (
+              <ErrorState error={breakdown.error} onRetry={() => void breakdown.refetch()} />
             ) : (
-              <TimeSeriesChart
-                kind={series.length > 45 ? "area" : "bar"}
-                data={series.map((p) => ({
-                  date: p.date,
-                  amount: p.amount == null ? null : Math.round(p.amount * 100) / 100,
-                }))}
-                series={[{ key: "amount", label: `Daily cost (${cur})` }]}
-                format={(v) => formatCurrency(v, cur)}
-                height={280}
-                summary={`Daily cost in ${cur} from ${range.from} to ${range.to}. Total ${formatCurrency(totals[cur] ?? 0, cur)}.${unknown ? ` The cost of ${unknown} day(s) is not known yet.` : ""}`}
+              <DataTable
+                caption={`Costs by ${groupBy}`}
+                data={breakdownRows}
+                columns={columns}
+                isLoading={breakdown.isLoading}
+                getRowId={(r) => `${r.key}|${r.currency}`}
+                rowHref={rowHref}
+                empty={
+                  costRead
+                    ? asSentence(costEmptyText(costRead))
+                    : "No costs for this period and scope."
+                }
+                dense
+                filterKey={JSON.stringify([groupBy, cur, preset, filters])}
               />
             )}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <div>
-              <CardTitle>Forecast (Microsoft)</CardTitle>
-              <CardDescription>
-                {forecast.range.from} – {forecast.range.to}
-                {cur ? ` · ${cur}` : ""} · shown apart from actual cost
-              </CardDescription>
-            </div>
-            <ExportCsvButton<ForecastPoint>
-              name="microsoft-forecast"
-              disabled={forecast.byProjectOrEnvironment || !forecast.summary?.subscriptions}
-              load={() =>
-                forecast.points
-                  .filter(
-                    (p) =>
-                      p.usageDate >= forecast.range.from &&
-                      p.usageDate <= forecast.range.to &&
-                      (!forecast.subs || forecast.subs.has(p.subscriptionId)),
-                  )
-                  .sort(
-                    (a, b) =>
-                      a.subscriptionId.localeCompare(b.subscriptionId) ||
-                      a.usageDate.localeCompare(b.usageDate),
-                  )
-              }
-              columns={[
-                {
-                  header: "Subscription",
-                  value: (p) => subs.find((x) => x.id === p.subscriptionId)?.displayName ?? "",
-                },
-                {
-                  header: "Subscription ID",
-                  value: (p) => subs.find((x) => x.id === p.subscriptionId)?.externalId ?? "",
-                },
-                { header: "Date", value: (p) => p.usageDate },
-                { header: "Forecast cost", value: (p) => p.cost },
-                { header: "Currency", value: (p) => p.currency },
-                { header: "CostStatus (Microsoft)", value: (p) => p.costStatus ?? "" },
-                { header: "Read at", value: (p) => p.retrievedAt },
-                { header: "Source", value: () => "Microsoft Cost Management forecast" },
-              ]}
-            />
-          </CardHeader>
-          <CardContent>
-            <ForecastChart forecast={forecast} currency={cur} />
-          </CardContent>
-        </Card>
-      </div>
-
-      <div className="mt-5">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold">Breakdown</h2>
-          <div className="flex items-center gap-2">
-            <Label htmlFor="cost-group" className="text-sm text-muted-foreground">
-              Group by
-            </Label>
-            <Select value={groupBy} onValueChange={(v) => setGroupBy(v as CostGroupBy)}>
-              <SelectTrigger id="cost-group" className="w-44" size="sm">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {GROUPS.map((g) => (
-                  <SelectItem key={g.value} value={g.value}>
-                    {g.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
           </div>
-        </div>
-        {breakdown.error ? (
-          <ErrorState error={breakdown.error} onRetry={() => void breakdown.refetch()} />
-        ) : (
-          <DataTable
-            caption={`Costs by ${groupBy}`}
-            data={breakdownRows}
-            columns={columns}
-            isLoading={breakdown.isLoading}
-            getRowId={(r) => `${r.key}|${r.currency}`}
-            rowHref={rowHref}
-            empty={
-              costRead ? asSentence(costEmptyText(costRead)) : "No costs for this period and scope."
-            }
-            pageSize={20}
-          />
-        )}
-      </div>
+        </>
+      )}
     </>
   );
 }

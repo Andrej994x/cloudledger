@@ -1,5 +1,5 @@
 "use client";
-import { eventClosed, overlapsPeriod, serviceWindowLabel } from "@/lib/domain/health-event";
+import { eventClosed, overlapsPeriod, serviceEventState } from "@/lib/domain/health-event";
 
 import type { ReactNode } from "react";
 import { SeverityBadge } from "@/components/shared/badges";
@@ -104,7 +104,11 @@ import {
   AdvisorSavingsCell,
   advisorSavingsValues,
 } from "@/features/recommendations/advisor-savings";
-import { ADVISOR_SAVINGS_LIMITATIONS, SAVINGS_PERIOD_LABEL } from "@/lib/domain/advisor";
+import {
+  ADVISOR_SAVINGS_LIMITATIONS,
+  SAVINGS_PERIOD_LABEL,
+  SAVINGS_PERIOD_SHORT,
+} from "@/lib/domain/advisor";
 import { useWorkspace } from "@/lib/data/workspace-context";
 
 /** The report's subscription / project / environment refinement (F-404). */
@@ -233,6 +237,12 @@ function byKey(rows: readonly CostRow[], currency: string, n = 10) {
     .map((r) => ({ key: r.key, label: r.label ?? r.key, value: r.amount }));
 }
 
+/** Says that a list shows only the highest amounts, and of how many. */
+function highestOf(rows: readonly CostRow[], currency: string, n = 10): string | undefined {
+  const all = rows.filter((r) => r.currency === currency).length;
+  return all > n ? `Highest ${n} of ${formatNumber(all)}.` : undefined;
+}
+
 const NO_RECOMMENDATIONS = "No current Azure Advisor recommendations open in your workflow.";
 
 /** Azure Advisor records with their individual savings estimates (never summed, CBD-28a). */
@@ -264,7 +274,7 @@ function RecTable({ rows, empty }: { rows: readonly Recommendation[]; empty: str
           cell: (r) => (r.impact ? titleCase(r.impact) : "Not provided"),
         },
         {
-          header: "Savings estimate (Azure Advisor)",
+          header: `Savings estimate (Azure Advisor), ${SAVINGS_PERIOD_SHORT}`,
           cell: (r) => <AdvisorSavingsCell rec={r} />,
         },
         {
@@ -509,7 +519,7 @@ function useExecutiveBase(p: ReportParams): Built | null {
           />
         </Section>
         {primary && (
-          <Section title={`Top services (${primary})`}>
+          <Section title={`Top services (${primary})`} note={highestOf(d.services, primary, 6)}>
             <BarList
               items={byKey(d.services, primary, 6)}
               format={(v) => formatCurrency(v, primary)}
@@ -540,7 +550,7 @@ function useExecutiveBase(p: ReportParams): Built | null {
         </Section>
         <Section
           title="Azure Advisor recommendations by impact"
-          note={`Highest Advisor impact first. Each savings estimate is shown on its own, never added together. ${ADVISOR_SAVINGS_LIMITATIONS}`}
+          note={`Highest Advisor impact first${d.recs.length > topRecs.length ? `, ${topRecs.length} of ${formatNumber(d.recs.length)}` : ""}. Each savings estimate is shown on its own, never added together. ${ADVISOR_SAVINGS_LIMITATIONS}`}
         >
           <RecTable rows={topRecs} empty={advisor.empty(NO_RECOMMENDATIONS)} />
         </Section>
@@ -776,24 +786,24 @@ function useCostReportBase(p: ReportParams): Built | null {
                 />
               </Section>
               <div className="grid gap-x-8 sm:grid-cols-2">
-                <Section title={`By service (${c})`}>
+                <Section title={`By service (${c})`} note={highestOf(d.service, c)}>
                   <BarList items={byKey(d.service, c)} format={(v) => formatCurrency(v, c)} />
                 </Section>
-                <Section title={`By subscription (${c})`}>
+                <Section title={`By subscription (${c})`} note={highestOf(d.subscription, c)}>
                   <BarList
                     items={byKey(d.subscription, c)}
                     format={(v) => formatCurrency(v, c)}
                     colorIndex={1}
                   />
                 </Section>
-                <Section title={`By resource group (${c})`}>
+                <Section title={`By resource group (${c})`} note={highestOf(d.rg, c)}>
                   <BarList
                     items={byKey(d.rg, c)}
                     format={(v) => formatCurrency(v, c)}
                     colorIndex={2}
                   />
                 </Section>
-                <Section title={`Top resources (${c})`}>
+                <Section title={`Top resources (${c})`} note={highestOf(d.resource, c)}>
                   <BarList
                     items={byKey(d.resource, c)}
                     format={(v) => formatCurrency(v, c)}
@@ -960,7 +970,7 @@ function useHealthBase(p: ReportParams): Built | null {
     const [res, latest, events, scoped, connections, subs] = await Promise.all([
       fetchAllResources(r, resourceScope(p)),
       r.latestMetricTimes(p.client),
-      r.listHealthEvents({ clientId: p.client, limit: 500 }),
+      r.listHealthEvents({ clientId: p.client }),
       scopeResources(r, p),
       r.listConnections(p.client),
       r.listSubscriptions(p.client),
@@ -1052,7 +1062,7 @@ function useHealthBase(p: ReportParams): Built | null {
               {
                 header: "State",
                 cell: (e) =>
-                  e.source === "service_health" ? serviceWindowLabel(e) : titleCase(e.healthState),
+                  e.source === "service_health" ? serviceEventState(e) : titleCase(e.healthState),
               },
               {
                 header: "Started",

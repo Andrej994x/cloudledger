@@ -229,3 +229,60 @@ export function sourceReads(
     .filter((c) => c.status !== "disabled")
     .map((c) => sourceRead(c, capability, now, staleAfterHours));
 }
+
+/**
+ * One word for the reads behind a value, or null when every connection was read completely and
+ * recently. "partial" also stands for connections in different states: the value then covers
+ * only some of them.
+ */
+export function readsState(
+  reads: readonly SourceRead[],
+): Exclude<SourceReadState, "complete"> | null {
+  const open = reads.filter((r) => r.state !== "complete");
+  if (!open.length) return null;
+  const lacking = reads.filter((r) => !r.hasCompleteRead);
+  if (!lacking.length) return open.some((r) => r.state === "stale") ? "stale" : "outdated";
+  const states = new Set(lacking.map((r) => r.state));
+  return lacking.length === reads.length && states.size === 1
+    ? (lacking[0]!.state as Exclude<SourceReadState, "complete">)
+    : "partial";
+}
+
+/** The label of {@link readsState} on a tile or a line, where there is room for one word. */
+export const READS_STATE_LABEL: Record<Exclude<SourceReadState, "complete">, string> = {
+  outdated: "Not current",
+  stale: "Stale",
+  partial: "Partial",
+  unavailable: "Unavailable",
+  not_read: "Not read yet",
+};
+
+/**
+ * What the state means for the value beside it, in a few words; the reason, the times and the
+ * stored message of every connection are under its details. Null when there is nothing to add.
+ */
+export function readsShortText(reads: readonly SourceRead[]): string | null {
+  const state = readsState(reads);
+  if (!state) return null;
+  const complete = reads.filter((r) => r.hasCompleteRead);
+  const ages = complete.map((r) => r.ageHours).filter((h): h is number => h !== null);
+  const oldest = ages.length ? `${formatAge(Math.max(...ages))} ago` : "at a time not recorded";
+  switch (state) {
+    case "stale":
+      return `Last complete read ${oldest}`;
+    case "outdated":
+      return `From the last complete read, ${oldest}; a later attempt did not complete`;
+    case "partial":
+      return reads.length === 1
+        ? "Only part of the data was read"
+        : `Read completely for ${complete.length} of ${reads.length} connections`;
+    case "unavailable": {
+      const reasons = new Set(reads.map((r) => r.reason ?? "The latest read failed."));
+      return reasons.size === 1
+        ? [...reasons][0]!
+        : `Not available for ${reads.length} connections, for different reasons`;
+    }
+    case "not_read":
+      return "Filled by the next sync";
+  }
+}

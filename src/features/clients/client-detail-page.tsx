@@ -1,5 +1,6 @@
 "use client";
 
+import { cn } from "@/lib/utils";
 import {
   Archive,
   ArchiveRestore,
@@ -19,7 +20,7 @@ import { TimeSeriesChart } from "@/components/shared/charts";
 import { DataTable } from "@/components/shared/data-table";
 import { CurrencyAmounts } from "@/components/shared/money";
 import { PageHeader } from "@/components/shared/page-header";
-import { StatTile } from "@/components/shared/stat-tile";
+import { StatTile, TILE_GRID } from "@/components/shared/stat-tile";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
 import {
   AlertDialog,
@@ -67,7 +68,7 @@ import { ProjectDialog } from "@/features/projects/project-dialog";
 import { ConnectionsPending } from "@/features/shared/connections-lookup";
 import {
   ForecastTileValue,
-  forecastDetails,
+  forecastState,
   forecastTileHint,
   useForecast,
 } from "@/features/shared/forecast";
@@ -81,7 +82,7 @@ import {
 } from "@/features/reports/report-c2c6";
 import { ClientDialog } from "./client-dialog";
 import { CountNotLoaded, NOT_LOADED_HINT } from "@/features/shared/read-coverage";
-import { readDetails } from "@/features/shared/read-details";
+import { dataState } from "@/features/shared/data-state";
 import type { TileCount } from "@/features/shared/tile-count";
 import { useClientStats } from "./client-stats";
 
@@ -102,11 +103,23 @@ export function ClientDetailPage() {
   return <ClientDetail client={client} />;
 }
 
+/**
+ * Selects the whole client: the numbers here are the client's, so what they open must not stay
+ * narrowed to another client, or to a subscription, project or environment chosen before.
+ */
+function useWholeClient(clientId: string) {
+  const { setClientId, setRefinement } = useScope();
+  return () => {
+    setClientId(clientId);
+    setRefinement({ subscriptionId: null, projectId: null, environmentId: null });
+  };
+}
+
 function ClientDetail({ client: c }: { client: Client }) {
   const can = useCan();
   const href = useHref();
   const router = useRouter();
-  const { setClientId } = useScope();
+  const openForClient = useWholeClient(c.id);
   const [editing, setEditing] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const canConnect = useCanConnect() && !c.archivedAt;
@@ -136,7 +149,7 @@ function ClientDetail({ client: c }: { client: Client }) {
                 size="sm"
                 variant="outline"
                 onClick={() => {
-                  setClientId(c.id);
+                  openForClient();
                   router.push(href("/"));
                 }}
               >
@@ -188,7 +201,7 @@ function ClientDetail({ client: c }: { client: Client }) {
       ) : (
         <>
           {!noAzure && (
-            <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <div className={cn(TILE_GRID[4], "mb-4")}>
               <StatTile
                 label="Spend this month"
                 value={
@@ -207,35 +220,41 @@ function ClientDetail({ client: c }: { client: Client }) {
                     NOT_LOADED_HINT
                   ) : undefined
                 }
-                details={readDetails(
+                state={dataState(
                   s?.costRead.connections.map((x) => x.read),
                   "Cost data",
                 )}
-                href={href("/costs")}
+                {...(can("costs.view") && { href: href("/costs"), onOpen: openForClient })}
               />
               <StatTile
                 label="Resources"
                 value={s ? shownValue(s.shown.resources) : pending}
                 hint={s?.shown.resources.hint}
-                details={readDetails(s?.shown.resources.reads, "Inventory")}
+                state={dataState(s?.shown.resources.reads, "Inventory")}
                 href={href("/inventory")}
+                onOpen={openForClient}
               />
               <StatTile
                 label="Open Defender findings"
                 value={s ? shownValue(s.shown.findings) : pending}
                 hint={
                   s
-                    ? (s.shown.findings.hint ?? `${s.criticalFindings} high severity (Microsoft)`)
+                    ? (s.shown.findings.hint ?? `${s.severeFindings} critical or high (Microsoft)`)
                     : undefined
                 }
-                details={readDetails(s?.shown.findings.reads, "Microsoft Defender for Cloud")}
-                tone={s && s.criticalFindings > 0 ? "danger" : "default"}
+                state={dataState(s?.shown.findings.reads, "Microsoft Defender for Cloud")}
+                tone={s && s.severeFindings > 0 ? "danger" : "default"}
+                {...(can("security.view") && { href: href("/security"), onOpen: openForClient })}
               />
               <StatTile
                 label="Open recommendations"
                 value={s ? shownValue(s.shown.recommendations) : pending}
                 hint={s?.shown.recommendations.hint}
-                details={readDetails(s?.shown.recommendations.reads, "Azure Advisor")}
+                state={dataState(s?.shown.recommendations.reads, "Azure Advisor")}
+                {...(can("recommendations.view") && {
+                  href: href("/recommendations"),
+                  onOpen: openForClient,
+                })}
               />
             </div>
           )}
@@ -307,7 +326,6 @@ function SpendCard({ clientId }: { clientId: string }) {
       <CardHeader>
         <div>
           <CardTitle>Daily spend, last 30 days</CardTitle>
-          <CardDescription>Each currency is charted separately</CardDescription>
         </div>
       </CardHeader>
       <CardContent className="grid gap-6">
@@ -348,7 +366,7 @@ function SpendCard({ clientId }: { clientId: string }) {
             <>
               <ForecastTileValue forecast={forecast} />
               <p className="text-muted-foreground">{forecastTileHint(forecast)}</p>
-              {forecastDetails(forecast)}
+              {forecastState(forecast)}
             </>
           )}
         </div>
@@ -392,7 +410,7 @@ function MicrosoftSummaryCard({ clientId }: { clientId: string }) {
         ) : (
           <RecordCounts
             title="Microsoft records"
-            note="Counts of records Microsoft returned for this client, as returned; not a score or a verdict."
+            note="Records as Microsoft returned them; not a score."
             data={q.data}
             counts={counts}
           />
@@ -490,6 +508,7 @@ function CloudCard({ clientId }: { clientId: string }) {
             ) : (
               <DataTable<Subscription>
                 data={subs.data ?? []}
+                filterKey={clientId}
                 isLoading={subs.isLoading}
                 dense
                 getRowId={(s) => s.id}
@@ -535,6 +554,7 @@ function ProjectsCard({ clientId }: { clientId: string }) {
   const can = useCan();
   const href = useHref();
   const projects = useProjects(clientId);
+  const openForClient = useWholeClient(clientId);
   const [editing, setEditing] = useState<Project | "new" | null>(null);
   return (
     <Card>
@@ -542,14 +562,13 @@ function ProjectsCard({ clientId }: { clientId: string }) {
         <div>
           <CardTitle>Projects</CardTitle>
           <CardDescription>
-            Manage classification rules on the{" "}
             <Link
               href={href("/projects")}
+              onClick={openForClient}
               className="text-primary underline underline-offset-2 hover:decoration-2"
             >
-              Projects &amp; Environments
-            </Link>{" "}
-            page
+              Rules and environments
+            </Link>
           </CardDescription>
         </div>
         {can("projects.manage") && (
@@ -559,7 +578,9 @@ function ProjectsCard({ clientId }: { clientId: string }) {
         )}
       </CardHeader>
       <CardContent>
-        {projects.isLoading ? (
+        {projects.error ? (
+          <ErrorState error={projects.error} onRetry={() => void projects.refetch()} />
+        ) : projects.isLoading ? (
           <LoadingBlock rows={3} />
         ) : !projects.data?.length ? (
           <p className="text-sm text-muted-foreground">No projects for this client.</p>
@@ -575,6 +596,7 @@ function ProjectsCard({ clientId }: { clientId: string }) {
                 <div className="min-w-0 flex-1">
                   <Link
                     href={href(`/inventory?project=${p.id}`)}
+                    onClick={openForClient}
                     className="font-medium hover:underline"
                   >
                     {p.name}

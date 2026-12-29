@@ -1,5 +1,6 @@
 "use client";
 
+import { cn } from "@/lib/utils";
 import type { ColumnDef } from "@tanstack/react-table";
 import { ListFilter, MoreHorizontal, Play, Plus, Wand2 } from "lucide-react";
 import Link from "next/link";
@@ -7,8 +8,8 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { DataTable } from "@/components/shared/data-table";
 import { PageHeader } from "@/components/shared/page-header";
-import { StatTile } from "@/components/shared/stat-tile";
-import { ErrorState } from "@/components/shared/states";
+import { StatTile, TILE_GRID } from "@/components/shared/stat-tile";
+import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -30,11 +31,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  useClientMap,
   useEnvironments,
   useProjects,
   useRepoMutation,
   useRepoQuery,
+  useClientName,
 } from "@/lib/data/hooks";
 import { fetchAllResources, truncationNotice } from "@/lib/data/fetch-all";
 import { UNASSIGNED } from "@/lib/data/repository";
@@ -137,9 +138,10 @@ export function ProjectsPage() {
   const emptyCost = costRead ? costEmptyLabel(costRead) : "—";
   const can = useCan();
   const href = useHref();
-  const clients = useClientMap();
+  const clientName = useClientName();
   const projects = useProjects(clientId);
-  const { data: environments = [] } = useEnvironments();
+  const listedEnvironments = useEnvironments();
+  const environments = listedEnvironments.data ?? [];
   const today = todayISO();
   const from = startOfMonth(today);
   const projectCosts = useRepoQuery(["costs", "by-project", clientId, from, today], (r) =>
@@ -183,11 +185,15 @@ export function ProjectsPage() {
           </div>
         ),
       },
-      {
-        id: "client",
-        header: "Client",
-        accessorFn: (p) => clients.get(p.clientId)?.name ?? "—",
-      },
+      ...(clientId
+        ? []
+        : [
+            {
+              id: "client",
+              header: "Client",
+              accessorFn: (p: Project) => clientName(p.clientId),
+            } satisfies ColumnDef<Project>,
+          ]),
       { accessorKey: "ownerName", header: "Owner", cell: ({ getValue }) => getValue() ?? "—" },
       {
         id: "mtd",
@@ -216,7 +222,7 @@ export function ProjectsPage() {
         meta: { className: "w-28 text-right" },
       },
     ],
-    [clients, href, can, projectCosts, emptyCost],
+    [clientId, clientName, href, can, projectCosts, emptyCost],
   );
 
   return (
@@ -224,7 +230,7 @@ export function ProjectsPage() {
       <PageHeader
         scoped="client"
         title="Projects & Environments"
-        description="Group resources by the workload they serve and the stage they run in. Rules assign them automatically; manual choices on a resource always win."
+        description="Group resources by workload and stage. A manual choice on a resource always wins over a rule."
         actions={
           can("projects.manage") && (
             <Button size="sm" onClick={() => setEditingProject("new")}>
@@ -234,7 +240,7 @@ export function ProjectsPage() {
         }
       />
       <CostCoverageNotice clientId={clientId} />
-      <div className="mb-6 grid gap-4 sm:grid-cols-3">
+      <div className={cn(TILE_GRID[3], "mb-4")}>
         <StatTile
           label="Resources"
           {...tile(coverage.data?.total ?? 0, undefined)}
@@ -253,7 +259,7 @@ export function ProjectsPage() {
           href={href(`/inventory?environment=${UNASSIGNED}`)}
         />
       </div>
-      <div className="grid gap-6 xl:grid-cols-3">
+      <div className="grid gap-4 xl:grid-cols-3">
         <Card className="xl:col-span-2">
           <CardHeader>
             <CardTitle>Projects</CardTitle>
@@ -264,6 +270,7 @@ export function ProjectsPage() {
             ) : (
               <DataTable
                 data={projects.data ?? []}
+                filterKey={clientId ?? ""}
                 columns={projectColumns}
                 isLoading={projects.isLoading}
                 getRowId={(p) => p.id}
@@ -277,13 +284,21 @@ export function ProjectsPage() {
           <CardHeader>
             <div>
               <CardTitle>Environments</CardTitle>
-              <CardDescription>Shared across all clients</CardDescription>
+              <CardDescription>Shared by all clients. Spend this month.</CardDescription>
             </div>
           </CardHeader>
           <CardContent>
+            {listedEnvironments.error ? (
+              <ErrorState
+                error={listedEnvironments.error}
+                onRetry={() => void listedEnvironments.refetch()}
+              />
+            ) : listedEnvironments.isLoading ? (
+              <LoadingBlock rows={4} />
+            ) : null}
             <ul className="divide-y">
               {environments.map((e) => (
-                <li key={e.id} className="flex items-center gap-3 py-2.5 text-sm">
+                <li key={e.id} className="flex items-center gap-3 py-1.5 text-sm">
                   <span
                     aria-hidden
                     className="size-2.5 rounded-full"
@@ -302,7 +317,6 @@ export function ProjectsPage() {
                 </li>
               ))}
             </ul>
-            <p className="mt-3 text-xs text-muted-foreground">Spend shown is month to date.</p>
           </CardContent>
         </Card>
       </div>
@@ -321,9 +335,9 @@ export function ProjectsPage() {
 function RulesCard() {
   const can = useCan();
   const { clientId } = useScope();
-  const clients = useClientMap();
-  const { data: projects = [] } = useProjects();
-  const { data: environments = [] } = useEnvironments();
+  const clientName = useClientName();
+  const projects = useProjects();
+  const environments = useEnvironments();
   const rules = useRepoQuery(["rules"], (r) => r.listClassificationRules());
   const [editing, setEditing] = useState<ClassificationRule | "new" | null>(null);
   const [deleting, setDeleting] = useState<ClassificationRule | null>(null);
@@ -361,20 +375,27 @@ function RulesCard() {
       onSuccess: () => setPreview(null),
     },
   );
-  const projectName = new Map(projects.map((p) => [p.id, p.name]));
-  const envName = new Map(environments.map((e) => [e.id, e.name]));
+  /** The name, or why there is none: a list still loading or not loaded is not a missing name. */
+  const nameIn = (
+    list: { data?: readonly { id: string; name: string }[]; error: unknown },
+    id: string,
+  ) =>
+    list.data
+      ? (list.data.find((x) => x.id === id)?.name ?? "removed")
+      : list.error
+        ? "name not loaded"
+        : "…";
   const sorted = sortRules(
     (rules.data ?? []).filter((r) => !clientId || !r.clientId || r.clientId === clientId),
   );
 
   return (
-    <Card className="mt-6">
+    <Card className="mt-4">
       <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
         <div>
           <CardTitle>Classification rules</CardTitle>
           <CardDescription>
-            Evaluated in order: tag, resource group, subscription, then name rules; lower priority
-            first.
+            Order: tag, resource group, subscription, name; the lower priority number first.
           </CardDescription>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -382,7 +403,7 @@ function RulesCard() {
             size="sm"
             variant="outline"
             onClick={() => runPreview.mutate()}
-            disabled={runPreview.isPending}
+            disabled={runPreview.isPending || !sorted.length}
           >
             <Wand2 aria-hidden /> {runPreview.isPending ? "Evaluating…" : "Preview changes"}
           </Button>
@@ -421,6 +442,7 @@ function RulesCard() {
         ) : (
           <DataTable<ClassificationRule>
             data={sorted}
+            filterKey={""}
             isLoading={rules.isLoading}
             getRowId={(r) => r.id}
             dense
@@ -439,7 +461,7 @@ function RulesCard() {
                       </Badge>
                     )}
                     <p className="text-xs text-muted-foreground">
-                      {r.clientId ? (clients.get(r.clientId)?.name ?? "Client") : "All clients"}
+                      {r.clientId ? clientName(r.clientId) : "All clients"}
                     </p>
                   </div>
                 ),
@@ -462,8 +484,8 @@ function RulesCard() {
                 enableSorting: false,
                 cell: ({ row: { original: r } }) =>
                   [
-                    r.projectId && `Project: ${projectName.get(r.projectId) ?? "—"}`,
-                    r.environmentId && `Environment: ${envName.get(r.environmentId) ?? "—"}`,
+                    r.projectId && `Project: ${nameIn(projects, r.projectId)}`,
+                    r.environmentId && `Environment: ${nameIn(environments, r.environmentId)}`,
                   ]
                     .filter(Boolean)
                     .join(" · "),

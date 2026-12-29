@@ -241,6 +241,7 @@ export function buildDemoSeedRows(data: DemoDataset, target: DemoSeedTarget): De
       kind: r.kind,
       status: r.status,
       health_state: r.healthState,
+      health_checked_at: r.healthCheckedAt ?? null,
       tags: json(r.tags),
       properties: json(r.properties),
       project_id: opt(r.projectId),

@@ -1,15 +1,18 @@
 import { CONNECTIONS_FAILED, type ConnectionsLookup } from "@/features/shared/connections-lookup";
 import { formatNumber } from "@/lib/domain/format";
-import { sourceReads, sourceReadsText, type SourceRead } from "@/lib/domain/read-status";
+import { readsShortText, sourceReads, type SourceRead } from "@/lib/domain/read-status";
 import type { Capability } from "@/lib/domain/types";
 
 export interface TileCount {
   /** Null while the connections load: nothing is known yet (D-1). */
   value: string | null;
   hint: string | null;
-  /** The reads behind the value when they need explaining ("View details"). */
+  /** The reads behind the value when they need explaining. */
   reads?: SourceRead[];
 }
+
+/** Said beside a number that no complete read confirms: it is what was stored, not a total. */
+export const STORED_EARLIER = "Stored earlier, not a complete count.";
 
 /**
  * A count of Microsoft records, or why there is none (IV-02). Never `0` for a source that was
@@ -30,7 +33,7 @@ export function tileCount(
   if (error)
     return {
       value: "Not available",
-      hint: `${source} records could not be loaded. Reload the page to try again; this is not a count of zero.`,
+      hint: `${source} records could not be loaded. Reload to try again; this is not a count of zero.`,
     };
   if (lookup.state === "loading") return { value: null, hint: null };
   if (lookup.state === "failed") return { value: "Not available", hint: CONNECTIONS_FAILED };
@@ -39,17 +42,17 @@ export function tileCount(
   const open = reads.filter((r) => r.state !== "complete");
   if (open.length === 0) return { value: formatNumber(n), hint: null };
   // A complete read stands behind every connection: the count is confirmed, only not current.
-  if (reads.every((r) => r.hasCompleteRead))
-    return { value: formatNumber(n), hint: sourceReadsText(reads), reads };
-  if (n > 0)
+  if (n > 0 || reads.every((r) => r.hasCompleteRead))
     return {
       value: formatNumber(n),
-      hint: `Counted from ${reads.filter((r) => r.hasCompleteRead).length} of ${reads.length} connections. ${sourceReadsText(reads) ?? ""}`.trim(),
+      hint: [reads.some((r) => r.hasCompleteRead) ? null : STORED_EARLIER, readsShortText(reads)]
+        .filter(Boolean)
+        .join(" "),
       reads,
     };
   return {
     value: reads.every((r) => r.state === "not_read") ? "Not read yet" : "Not available",
-    hint: sourceReadsText(reads),
+    hint: readsShortText(reads),
     reads,
   };
 }

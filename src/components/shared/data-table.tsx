@@ -1,5 +1,6 @@
 "use client";
 
+import type { SortBy } from "@/lib/data/repository";
 import {
   flexRender,
   getCoreRowModel,
@@ -10,10 +11,9 @@ import {
   type SortingState,
   type VisibilityState,
 } from "@tanstack/react-table";
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState, type ReactNode } from "react";
-import { Button } from "@/components/ui/button";
+import { useMemo, useState, type ReactNode } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -23,17 +23,31 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { formatNumber } from "@/lib/domain/format";
 import { useMediaQuery } from "@/lib/use-media-query";
+import { COMPACT_PAGE_SIZE, pageCount, usePage } from "@/lib/use-page";
 import { cn } from "@/lib/utils";
+import { PagedResults, type Pagination } from "./pagination";
 
 const USUAL_ORDER: string[] = [];
 
-export interface ServerPagination {
-  page: number;
-  pageSize: number;
-  total: number;
-  onPageChange: (page: number) => void;
+/**
+ * The table keeps the value of a cell for as long as its row exists, so a name that loads after
+ * the rows would stay "…" and sort as "…" (C71-B6). New columns therefore get new rows.
+ */
+const rowsFor = <T,>(data: T[], columns: ColumnDef<T, unknown>[]): T[] =>
+  columns.length ? [...data] : data;
+
+/** Sorting state of a list that the repository sorts; `sort` is undefined for the usual order. */
+export function useServerSorting<Field extends string>(initial: { field: Field; desc: boolean }) {
+  const [sorting, onSortingChange] = useState<SortingState>([
+    { id: initial.field, desc: initial.desc },
+  ]);
+  const first = sorting[0];
+  const sort: SortBy<Field> | undefined = first && {
+    field: first.id as Field,
+    direction: first.desc ? "desc" : "asc",
+  };
+  return { sort, serverSorting: { sorting, onSortingChange } };
 }
 
 export interface ServerSorting {
@@ -49,12 +63,14 @@ export function DataTable<T>({
   data,
   columns,
   isLoading,
+  busy,
   empty,
   rowHref,
   getRowId,
   pagination,
   serverSorting,
-  pageSize = 25,
+  pageSize = COMPACT_PAGE_SIZE,
+  filterKey = "",
   caption,
   className,
   dense,
@@ -65,10 +81,11 @@ export function DataTable<T>({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- column value types vary per column
   columns: ColumnDef<T, any>[];
   isLoading?: boolean;
+  /** The next page is being read; the rows on screen are the ones of the page before. */
+  busy?: boolean;
   empty?: ReactNode;
   rowHref?: (row: T) => string | null;
   getRowId?: (row: T) => string;
-  pagination?: ServerPagination;
   serverSorting?: ServerSorting;
   pageSize?: number;
   caption?: string;
@@ -81,21 +98,43 @@ export function DataTable<T>({
    * follow in their usual order; no column is left out.
    */
   narrowOrder?: string[];
-}) {
+} & (
+  | {
+      /** Pages read from the repository. */
+      pagination: Pagination;
+      filterKey?: undefined;
+    }
+  | {
+      pagination?: undefined;
+      /**
+       * The table pages `data` itself. The key names the search, the filters and the scope behind
+       * it (`useListKey`): with another key the table starts on page 1.
+       */
+      filterKey: string;
+    }
+)) {
   const router = useRouter();
   const [sorting, setSorting] = useState<SortingState>([]);
+  const own = usePage(`${filterKey}|${JSON.stringify(sorting)}`, pageSize);
+  const pager: Pagination = pagination ?? {
+    ...own,
+    page: Math.min(own.page, pageCount(data.length, own.pageSize)),
+    total: data.length,
+  };
   const narrow = useMediaQuery("(max-width: 47.99rem)");
+  const current = useMemo(() => rowsFor(data, columns), [data, columns]);
   // TanStack Table returns non-memoizable functions; React Compiler skips this component,
   // which is the intended behaviour (the table re-renders from its own state).
   // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable({
-    data,
+    data: current,
     columns,
     getRowId,
     state: {
       sorting: serverSorting?.sorting ?? sorting,
       columnVisibility: columnVisibility ?? {},
       columnOrder: (narrow && narrowOrder) || USUAL_ORDER,
+      pagination: { pageIndex: pager.page - 1, pageSize: pager.pageSize },
     },
     onSortingChange: (updater) => {
       const current = serverSorting?.sorting ?? sorting;
@@ -103,24 +142,27 @@ export function DataTable<T>({
       if (serverSorting) serverSorting.onSortingChange(next);
       else setSorting(next);
     },
+    // One page of a longer list is not sorted here: that would order the page, not the list.
+    enableSorting: !pagination || !!serverSorting,
     manualSorting: !!serverSorting,
     manualPagination: !!pagination,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: serverSorting ? undefined : getSortedRowModel(),
     getPaginationRowModel: pagination ? undefined : getPaginationRowModel(),
-    initialState: { pagination: { pageSize } },
+    // The page is held here: a refetch or the clock of the page must not send it back to 1.
+    autoResetPageIndex: false,
   });
 
   const rows = table.getRowModel().rows;
-  const page = pagination ? pagination.page : table.getState().pagination.pageIndex + 1;
-  const size = pagination ? pagination.pageSize : table.getState().pagination.pageSize;
-  const total = pagination ? pagination.total : data.length;
-  const pages = Math.max(1, Math.ceil(total / size));
-  const setPage = (p: number) =>
-    pagination ? pagination.onPageChange(p) : table.setPageIndex(p - 1);
 
   return (
-    <div className={cn("rounded-lg border bg-card", className)}>
+    <PagedResults
+      pagination={pager}
+      busy={busy}
+      label={caption ?? "Table"}
+      className={cn("rounded-lg border bg-card", className)}
+      footerClassName="border-t"
+    >
       <Table>
         {caption && <caption className="sr-only">{caption}</caption>}
         <TableHeader>
@@ -211,37 +253,6 @@ export function DataTable<T>({
           )}
         </TableBody>
       </Table>
-      {total > size && (
-        <div className="flex items-center justify-between gap-2 border-t px-4 py-2 text-sm text-muted-foreground">
-          <span>
-            {formatNumber((page - 1) * size + 1)}–{formatNumber(Math.min(page * size, total))} of{" "}
-            {formatNumber(total)}
-          </span>
-          <div className="flex items-center gap-1">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => setPage(page - 1)}
-              disabled={page <= 1}
-              aria-label="Previous page"
-            >
-              <ChevronLeft aria-hidden />
-            </Button>
-            <span className="tabular-nums">
-              {page} / {pages}
-            </span>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => setPage(page + 1)}
-              disabled={page >= pages}
-              aria-label="Next page"
-            >
-              <ChevronRight aria-hidden />
-            </Button>
-          </div>
-        </div>
-      )}
-    </div>
+    </PagedResults>
   );
 }

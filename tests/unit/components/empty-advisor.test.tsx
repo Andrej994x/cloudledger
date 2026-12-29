@@ -5,7 +5,8 @@ import { RecommendationsPage } from "@/features/recommendations/recommendations-
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("@/components/shared/page-header", () => ({ PageHeader: () => null }));
 vi.mock("@/lib/data/hooks", () => ({
-  useClientMap: () => new Map(),
+  useClientName: () => () => "",
+  useResourcesById: () => new Map(),
   useMembers: () => ({ data: [] }),
   useMemberName: () => () => "",
   useRepoMutation: () => ({}),
@@ -25,7 +26,7 @@ vi.mock("@/features/shared/scope-filter", () => ({
 it("explains missing Advisor coverage without implying Microsoft returned zero", () => {
   render(<RecommendationsPage />);
   expect(screen.getByText(/No enabled Azure connection/)).toBeTruthy();
-  expect(screen.queryByText("Current Advisor recommendations")).toBeNull();
+  expect(screen.queryByText("Current recommendations")).toBeNull();
   expect(screen.queryByText("High impact")).toBeNull();
   expect(screen.queryByText(/match these filters/)).toBeNull();
 });

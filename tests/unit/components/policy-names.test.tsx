@@ -52,6 +52,7 @@ const rows = [
 vi.mock("@/lib/data/hooks", () => ({
   useConnections: () => ({ data: [] }),
   useSubscriptions: () => ({ data: [] }),
+  useClientName: () => (id: string) => `Client ${id}`,
   useRepoQuery: (key: unknown[]) => ({
     data: key[0] === "resources-by-key" ? new Map() : rows,
     error: null,

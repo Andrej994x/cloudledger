@@ -48,7 +48,9 @@ test("a Viewer sees stale data on every C1 surface with no worker running (C1-13
   await expect(page.getByText("Not yet collected")).toHaveCount(0);
 
   await page.goto("/app");
-  await expect(page.getByTestId("connection-freshness")).toContainText("Stale data: costs");
+  await expect(page.getByTestId("dashboard-data-notice")).toContainText(
+    /Stale Azure: stale, last complete read 5 days ago \(costs\)/,
+  );
 
   await page.goto("/app/actions");
   await expect(page.getByText("Data from Stale Azure is stale")).toBeVisible();

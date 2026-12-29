@@ -1,8 +1,8 @@
 "use client";
 
-import { ExternalLink } from "lucide-react";
+import type { ColumnDef } from "@tanstack/react-table";
 import Link from "next/link";
-import { useMemo, type ReactNode } from "react";
+import { useMemo } from "react";
 import { DataUnavailable, EmptyState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
@@ -13,8 +13,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { fetchAllResources } from "@/lib/data/fetch-all";
-import { useRepoQuery } from "@/lib/data/hooks";
+import { clientResourceKey, fetchAllResources, fetchResourcesByKey } from "@/lib/data/fetch-all";
+import { useRepoQuery, useClientName } from "@/lib/data/hooks";
 import { isRefined, useScope } from "@/lib/data/scope-context";
 import { useHref } from "@/lib/data/workspace-context";
 import { ARM_SCOPE_LABEL, armScopeLevel } from "@/lib/domain/arm-scope";
@@ -73,6 +73,30 @@ export function RecordViewSelect({
         </SelectContent>
       </Select>
     </div>
+  );
+}
+
+/** Whose record a row is, while the list covers several clients. Empty for one chosen client. */
+export function useClientColumn<T extends { clientId: string }>(
+  clientId: string | null,
+): ColumnDef<T>[] {
+  const clientName = useClientName();
+  return useMemo(
+    () =>
+      clientId
+        ? []
+        : [
+            {
+              id: "client",
+              header: "Client",
+              accessorFn: (r) => clientName(r.clientId),
+              cell: ({ row }) => (
+                <span className="text-xs wrap-anywhere">{clientName(row.original.clientId)}</span>
+              ),
+              meta: { className: "min-w-28" },
+            },
+          ],
+    [clientId, clientName],
   );
 }
 
@@ -191,19 +215,9 @@ export function useResourcesByKey(
 ): Map<string, Resource> | undefined {
   const scope = useScope();
   const unique = useMemo(() => [...new Set(keys.filter((k): k is string => !!k))].sort(), [keys]);
-  const query = useRepoQuery(["resources-by-key", scope.clientId, unique], async (r) => {
-    const out = new Map<string, Resource>();
-    for (let i = 0; i < unique.length && i < 2000; i += 100) {
-      const page = await r.listResources({
-        clientId: scope.clientId,
-        externalKeys: unique.slice(i, i + 100),
-        includeDeleted: true,
-        pageSize: 100,
-      });
-      for (const res of page.rows) out.set(res.externalId.toLowerCase(), res);
-    }
-    return out;
-  });
+  const query = useRepoQuery(["resources-by-key", scope.clientId, unique], (r) =>
+    fetchResourcesByKey(r, unique, scope.clientId),
+  );
   return query.data;
 }
 
@@ -213,10 +227,13 @@ export function useResourcesByKey(
  * inventory resource, so it is never called "Not in inventory" (D-4).
  */
 export function ResourceRef({
+  clientId,
   resourceKey,
   resources,
   fallback,
 }: {
+  /** The client of the record: another client can have the same Azure resource. */
+  clientId: string;
   resourceKey: string | null;
   /** Undefined: not looked up (yet), so a missing entry says nothing. */
   resources: Map<string, Resource> | undefined;
@@ -224,7 +241,7 @@ export function ResourceRef({
 }) {
   const href = useHref();
   if (!resourceKey) return <span className="text-muted-foreground">{fallback ?? "—"}</span>;
-  const r = resources?.get(resourceKey);
+  const r = resources?.get(clientResourceKey(clientId, resourceKey));
   if (r)
     return (
       <span className="inline-flex max-w-full flex-wrap items-center gap-1">
@@ -332,25 +349,6 @@ function EmptyReads({
       }
       details={<ReadDetails reads={reads} title={source} />}
     />
-  );
-}
-
-/** Attribution line under a section title. */
-export function MicrosoftSource({ children, href }: { children: ReactNode; href?: string }) {
-  return (
-    <p className="mb-3 text-xs text-muted-foreground">
-      {children}
-      {href && (
-        <a
-          href={href}
-          target="_blank"
-          rel="noreferrer noopener"
-          className="ml-1 inline-flex items-center gap-0.5 underline"
-        >
-          Microsoft documentation <ExternalLink aria-hidden className="size-3" />
-        </a>
-      )}
-    </p>
   );
 }
 

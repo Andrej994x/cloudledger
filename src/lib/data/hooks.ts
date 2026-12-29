@@ -10,7 +10,9 @@ import {
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { toast } from "sonner";
 import type { Client, SyncStateOverview } from "@/lib/domain/types";
+import { usePage } from "@/lib/use-page";
 import { StepUpCancelledError, withStepUp } from "@/lib/mfa/step-up";
+import { fetchResourcesById } from "./fetch-all";
 import type { EstateRepository } from "./repository";
 import { DemoActionUnavailableError } from "./repository";
 import { useScope } from "./scope-context";
@@ -38,6 +40,47 @@ export function useRepoQuery<T>(
     queryFn: () => fn(repo),
     ...options,
   });
+}
+
+/**
+ * One page of a list that is searched, filtered and sorted in the repository. `key` names the
+ * list; another key starts on page 1. While the next page of the same list is read, the rows of
+ * the page before stay (`busy`); rows of another filter or client never do.
+ */
+export function usePagedQuery<T>(
+  key: QueryKey,
+  load: (
+    repo: EstateRepository,
+    at: { page: number; pageSize: number },
+  ) => Promise<{ rows: T[]; total: number } | null>,
+  { pageSize, enabled }: { pageSize?: number; enabled?: boolean } = {},
+) {
+  const ns = useWorkspaceKey();
+  const listKey = JSON.stringify([...ns, ...key]);
+  const pager = usePage(listKey, pageSize);
+  const at = { page: pager.page, pageSize: pager.pageSize };
+  const query = useRepoQuery([...key, at.page, at.pageSize], (r) => load(r, at), {
+    enabled,
+    placeholderData: (previous, before) =>
+      before && JSON.stringify(before.queryKey.slice(0, -2)) === listKey ? previous : undefined,
+  });
+  const total = query.data?.total ?? 0;
+  return {
+    ...query,
+    rows: query.data?.rows ?? [],
+    total,
+    busy: query.isPlaceholderData,
+    pagination: { ...pager, total },
+  };
+}
+
+/**
+ * The resources that records name by id, deleted ones included. Undefined until the lookup has
+ * finished: until then nothing is known about a name.
+ */
+export function useResourcesById(ids: readonly (string | null)[]) {
+  const unique = useMemo(() => [...new Set(ids.filter((x): x is string => !!x))].sort(), [ids]);
+  return useRepoQuery(["resources", "names", unique], (r) => fetchResourcesById(r, unique)).data;
 }
 
 /** Mutation that shows a toast, explains demo restrictions and refreshes affected queries. */
@@ -84,6 +127,22 @@ export function useClients(opts?: { includeArchived?: boolean }) {
 export function useClientMap(): Map<string, Client> {
   const { data } = useClients({ includeArchived: true });
   return useMemo(() => new Map((data ?? []).map((c) => [c.id, c])), [data]);
+}
+
+/**
+ * Name of a client for a row. Until the list of clients has loaded nothing is known about a name
+ * (C71-B6), so the row says "…" and not that there is none.
+ */
+export function useClientName(): (id: string | null | undefined) => string {
+  const { isSuccess, isError } = useClients({ includeArchived: true });
+  const map = useClientMap();
+  return useCallback(
+    (id) =>
+      !id
+        ? "—"
+        : (map.get(id)?.name ?? (isSuccess ? "Removed client" : isError ? "Name not loaded" : "…")),
+    [map, isSuccess, isError],
+  );
 }
 
 export function useScopeClient(): Client | null {

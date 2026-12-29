@@ -18,7 +18,8 @@ export interface ClientStats {
   connections: number;
   degradedConnections: number;
   openFindings: number;
-  criticalFindings: number;
+  /** Findings of the two highest severities Microsoft returned. */
+  severeFindings: number;
   openRecommendations: number;
   /** Month-to-date spend per currency; empty when no cost data exists. */
   monthToDate: CurrencyTotals;
@@ -74,7 +75,8 @@ export function useClientStats(clients: readonly Client[] | undefined) {
           connections: conns.length,
           degradedConnections: conns.filter((c) => c.status !== "active").length,
           openFindings: f.length,
-          criticalFindings: f.filter((x) => x.severity === "high").length,
+          severeFindings: f.filter((x) => x.severity === "critical" || x.severity === "high")
+            .length,
           openRecommendations: openRecs,
           monthToDate: totals,
           costRead: costReadForScope(

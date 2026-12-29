@@ -125,7 +125,7 @@ function show(role: Role = "owner") {
     listGraphConnections: () => data.graph(),
     listSubscriptions: () => data.subs(),
     getSyncStates: async () => ({ connections: data.jobs }),
-    listSyncJobs: async () => [],
+    listSyncJobs: async () => ({ rows: [], total: 0 }),
     listResources,
     directoryCounts: async () => new Map([["g1", counts]]),
   } as unknown as EstateRepository;

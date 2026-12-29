@@ -5,7 +5,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { CurrencyAmounts } from "@/components/shared/money";
+import { FilterBar, SearchInput } from "@/components/shared/filters";
 import { PageHeader } from "@/components/shared/page-header";
+import { PagedResults } from "@/components/shared/pagination";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,6 +17,7 @@ import { Label } from "@/components/ui/label";
 import { useClients, useGraphConnections } from "@/lib/data/hooks";
 import { CostEmpty, CostIncompleteNote } from "@/features/shared/cost-read";
 import { useCan, useHref } from "@/lib/data/workspace-context";
+import { usePagedItems } from "@/lib/use-page";
 import { pluralize } from "@/lib/domain/format";
 import type { Client, GraphConnection } from "@/lib/domain/types";
 import { connectPath } from "@/features/connections/connect-path";
@@ -35,13 +38,20 @@ export function ClientsPage() {
   const stats = useClientStats(clients.data);
   const graph = useGraphConnections(null);
   const list = clients.data ?? [];
+  const [search, setSearch] = useState("");
+  const text = search.trim().toLowerCase();
+  const matching = list.filter(
+    (c) =>
+      !text ||
+      [c.name, c.industry, c.contactName, ...c.tags].some((x) => x?.toLowerCase().includes(text)),
+  );
+  const { visible, pagination } = usePagedItems(matching, `${showArchived}|${text}`);
 
   return (
     <>
       <PageHeader
         scoped={false}
         title="Clients"
-        description="The customers or business units you manage."
         actions={
           <>
             <div className="flex items-center gap-2">
@@ -76,22 +86,42 @@ export function ClientsPage() {
           }
         />
       ) : (
-        <ul className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
-          {list.map((c) => (
-            <li key={c.id}>
-              <ClientCard
-                client={c}
-                stats={stats.data?.get(c.id)}
-                graph={graph.data?.filter((g) => g.clientId === c.id)}
-                loading={stats.isLoading}
-                href={href(`/clients/${c.id}`)}
-                connect={
-                  canConnect && !c.archivedAt ? href(connectPath({ client: c.id })) : undefined
-                }
+        <>
+          {(list.length > 6 || !!text) && (
+            <FilterBar>
+              <SearchInput
+                value={search}
+                onChange={setSearch}
+                label="Search clients"
+                placeholder="Search client, industry, tag…"
               />
-            </li>
-          ))}
-        </ul>
+            </FilterBar>
+          )}
+          {matching.length === 0 ? (
+            <EmptyState icon={Building2} title="No clients match this search" />
+          ) : (
+            <PagedResults pagination={pagination} label="Clients">
+              <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {visible.map((c) => (
+                  <li key={c.id}>
+                    <ClientCard
+                      client={c}
+                      stats={stats.data?.get(c.id)}
+                      graph={graph.data?.filter((g) => g.clientId === c.id)}
+                      loading={stats.isLoading}
+                      href={href(`/clients/${c.id}`)}
+                      connect={
+                        canConnect && !c.archivedAt
+                          ? href(connectPath({ client: c.id }))
+                          : undefined
+                      }
+                    />
+                  </li>
+                ))}
+              </ul>
+            </PagedResults>
+          )}
+        </>
       )}
       {creating && (
         <ClientDialog
@@ -125,7 +155,7 @@ function ClientCard({
 }) {
   const empty = stats?.connections === 0 && graph?.length === 0;
   return (
-    <Card className="relative h-full p-5 transition-colors focus-within:border-primary/40 hover:border-primary/40">
+    <Card className="relative h-full p-4 transition-colors focus-within:border-primary/40 hover:border-primary/40">
       <div className="flex items-start gap-3">
         <span
           aria-hidden
@@ -189,7 +219,7 @@ function Numbers({
       {/* Spend, resources and findings come from Azure; without it there is nothing to say. */}
       {stats?.connections !== 0 && (
         <>
-          <p className="mt-4 text-xs text-muted-foreground">Spend this month</p>
+          <p className="mt-3 text-xs text-muted-foreground">Spend this month</p>
           <p className="text-xl font-semibold">
             {stats ? (
               Object.keys(stats.monthToDate).length === 0 ? (
@@ -208,7 +238,7 @@ function Numbers({
           )}
         </>
       )}
-      <dl className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
+      <dl className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
         {stats?.connections !== 0 && (
           <div className="flex items-center gap-1.5">
             <Server aria-hidden className="size-3.5 text-muted-foreground" />
@@ -249,7 +279,7 @@ function Numbers({
             <ShieldAlert
               aria-hidden
               className={
-                stats && stats.criticalFindings > 0
+                stats && stats.severeFindings > 0
                   ? "size-3.5 text-danger"
                   : "size-3.5 text-muted-foreground"
               }

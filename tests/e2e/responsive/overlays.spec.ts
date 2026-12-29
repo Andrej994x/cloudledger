@@ -42,6 +42,14 @@ const scope = (name: RegExp) => async (page: Page) =>
     .first()
     .click();
 
+/** On a phone, a page with many filters keeps them behind one button. */
+const filter = (role: "button" | "combobox", name: string) => async (page: Page) => {
+  const filters = page.getByRole("group", { name: "Filters" });
+  const all = filters.getByRole("button", { name: "All filters" });
+  if (await all.isVisible()) await all.click();
+  await filters.getByRole(role, { name }).click();
+};
+
 const demo = (id: string, at: string, open: Overlay["open"]): Overlay => ({
   id,
   access: "demo",
@@ -104,10 +112,8 @@ const OVERLAYS: Overlay[] = [
   live("inventory-columns", "/inventory", press("Columns")),
   live("inventory-views", "/inventory", press(/Saved views/)),
   live("inventory-save-view", "/inventory", menuItem(/Saved views/, "Save current view as…")),
-  live("inventory-filter", "/inventory", press("Resource group")),
-  live("map-subscriptions", "/map", async (page) =>
-    page.getByRole("combobox", { name: "Subscription" }).click(),
-  ),
+  live("inventory-filter", "/inventory", filter("button", "Resource group")),
+  live("map-subscriptions", "/map", filter("combobox", "Subscription")),
   // Records
   live("finding", "/security", async (page) => page.locator("main td button").first().click()),
   live("recommendation", "/recommendations", async (page) =>

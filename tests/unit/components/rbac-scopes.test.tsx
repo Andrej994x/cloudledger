@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ProviderRecord } from "@/lib/domain/types";
 import { resource } from "../factories";
@@ -48,11 +48,12 @@ vi.mock("@/lib/data/hooks", () => ({
     ],
   }),
   useGraphConnections: () => ({ data: [], isError: false }),
+  useClientName: () => (id: string) => `Client ${id}`,
   useSubscriptions: () => ({ data: [{ id: "s1", displayName: "Prod", connectionId: "az1" }] }),
   useRepoQuery: (key: unknown[]) => ({
     data:
       key[0] === "resources-by-key"
-        ? new Map([[VM, resource({ id: "r1", name: "vm1", externalId: VM })]])
+        ? new Map([[`c1|${VM}`, resource({ id: "r1", name: "vm1", externalId: VM })]])
         : key[1] === "managed-identities"
           ? new Map(
               ["rg", "vm", "gone", "mg"].map((id) => [
@@ -100,16 +101,21 @@ describe("role assignment scopes (D-4)", () => {
   it("resource: linked when in inventory, labelled when it is not", () => {
     expect(row("vm").getByRole("link", { name: "vm1" })).toHaveAttribute("href", "/inventory/r1");
   });
+  it("the same Azure resource of another client is not linked", () => {
+    const other = new Map([[`c2|${VM}`, resource({ id: "r2", name: "vm1", externalId: VM })]]);
+    render(<ResourceRef clientId="c1" resourceKey={VM} resources={other} />);
+    expect(screen.queryByRole("link")).toBeNull();
+  });
   it("a resource that really is missing keeps its label", () => {
     expect(row("gone").getByText("Not in inventory")).toBeInTheDocument();
   });
   it("only scopes above the subscription are inherited", () => {
-    expect(row("mg").getByText(/Inherited by this subscription/)).toBeInTheDocument();
+    expect(row("mg").getByText(/· inherited$/)).toBeInTheDocument();
   });
   it("a resource at subscription level is a resource, not inherited", () => {
     const r = row("subres");
     expect(r.getByText("Resource", { selector: "p" })).toBeInTheDocument();
-    expect(r.queryByText(/Inherited/)).toBeNull();
+    expect(r.queryByText(/inherited/i)).toBeNull();
   });
   it("no scope is not reported, not a guess", () => {
     const r = row("none");
@@ -128,6 +134,7 @@ describe("role assignment scopes (D-4)", () => {
     expect(other.queryByText("managed identity")).toBeNull();
     // No Microsoft Graph connection: the id stays, and the page says where names come from.
     expect(other.getByText("principal-sub")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^About this data/ }));
     expect(
       screen.getByText(/Names come from the client's optional Microsoft Graph connection/),
     ).toBeInTheDocument();
@@ -149,12 +156,18 @@ describe("role assignment scopes (D-4)", () => {
     expect(row("mg").queryByRole("link", { name: "id-deploy" })).toBeNull();
   });
   it("while the inventory lookup is loading or failed, nothing is called missing", () => {
-    render(<ResourceRef resourceKey={VM} resources={undefined} />);
+    render(<ResourceRef clientId="c1" resourceKey={VM} resources={undefined} />);
     expect(screen.getByText("vm1")).toBeInTheDocument();
     expect(screen.queryByText("Not in inventory")).toBeNull();
   });
   it("other views that name a container do not call it missing either", () => {
-    render(<ResourceRef resourceKey={`${SUB}/resourcegroups/rg-old`} resources={new Map()} />);
+    render(
+      <ResourceRef
+        clientId="c1"
+        resourceKey={`${SUB}/resourcegroups/rg-old`}
+        resources={new Map()}
+      />,
+    );
     expect(screen.getByText("rg-old")).toBeInTheDocument();
     expect(screen.queryByText("Not in inventory")).toBeNull();
   });

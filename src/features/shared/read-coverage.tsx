@@ -52,7 +52,7 @@ export function CountNotLoaded() {
   );
 }
 export const NOT_LOADED_HINT =
-  "The stored records could not be loaded. Reload the page to try again; this is not a count of zero.";
+  "Could not be loaded. Reload to try again; this is not a count of zero.";
 
 /** A record count, or why there is none to show (I-5: missing is not zero). */
 export function CountValue({ count, coverage }: { count: number; coverage: ReadCoverage }) {

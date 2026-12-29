@@ -1,11 +1,13 @@
 "use client";
 
+import { useListKey } from "@/lib/use-page";
+import { cn } from "@/lib/utils";
 import type { ColumnDef } from "@tanstack/react-table";
 import { useMemo, useState } from "react";
 import { DataTable } from "@/components/shared/data-table";
 import { ExportCsvButton, FilterBar, MultiFilter } from "@/components/shared/filters";
 import { HistoryTimeline } from "@/components/shared/history";
-import { StatTile } from "@/components/shared/stat-tile";
+import { StatTile, TILE_GRID } from "@/components/shared/stat-tile";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,7 +31,6 @@ import {
 import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
-  MicrosoftSource,
   MsValue,
   NotReturnedBadge,
   RecordViewSelect,
@@ -37,7 +38,9 @@ import {
   ResourceRef,
   scopedQueryState,
   useResourcesByKey,
+  useClientColumn,
   useScopedRecordKeys,
+  armName,
 } from "@/features/shared/provider-records";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useSourceTile } from "@/features/shared/source-tile";
@@ -80,13 +83,13 @@ const SEV_VARIANT: Record<string, "danger" | "warning" | "info" | "muted"> = {
 /** Azure's condition in plain words, with Microsoft's two fields as returned under it (O-2). */
 export function AlertMicrosoftState({ a }: { a: MonitorAlert }) {
   return (
-    <div className="space-y-1 text-xs">
+    <span className="inline-flex flex-wrap items-center gap-x-2 text-xs">
       <MicrosoftStateBadge value={alertMicrosoftState(a)} />
-      <p className="text-muted-foreground">
-        Monitor condition {a.monitorCondition ?? "not reported"} · alert state{" "}
-        {a.alertState ?? "not reported"} (Microsoft)
-      </p>
-    </div>
+      <span className="text-muted-foreground">
+        Condition {a.monitorCondition ?? "not reported"}, alert state{" "}
+        {a.alertState ?? "not reported"}
+      </span>
+    </span>
   );
 }
 
@@ -143,6 +146,7 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
   const [severities, setSeverities] = useState<string[]>([]);
   const [statuses, setStatuses] = useState<string[]>([]);
   const [conditions, setConditions] = useState<string[]>([]);
+  const listKey = useListKey(view, severities, statuses, conditions);
   const rows = alerts.rows.filter(
     (a) =>
       (!severities.length || severities.includes(a.severity ?? "")) &&
@@ -157,10 +161,12 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
       .sort()
       .map((v) => ({ value: v, label: v }));
 
+  const clientColumn = useClientColumn<MonitorAlert>(clientId);
   const columns: ColumnDef<MonitorAlert>[] = [
     {
       id: "sev",
       header: "Severity (Microsoft)",
+      accessorFn: (a) => a.severity ?? "",
       cell: ({ row: { original: a } }) => (
         <Badge variant={SEV_VARIANT[a.severity ?? ""] ?? "outline"}>
           {a.severity ?? "Not reported"}
@@ -171,11 +177,12 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
     {
       id: "alert",
       header: "Alert",
+      accessorFn: (a) => a.name ?? "",
       cell: ({ row: { original: a } }) => (
-        <div className="min-w-0 space-y-1">
+        <div className="min-w-0 space-y-0.5">
           <button
             type="button"
-            className="text-left font-medium hover:underline"
+            className="block text-left font-medium wrap-anywhere hover:underline"
             onClick={() => setSelectedId(a.id)}
           >
             {a.name ?? "Unnamed alert"}
@@ -186,11 +193,14 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
       ),
       meta: { className: "min-w-64 align-top" },
     },
+    ...clientColumn,
     {
       id: "target",
       header: "Target",
+      accessorFn: (a) => a.targetResourceName ?? armName(a.targetResourceKey),
       cell: ({ row: { original: a } }) => (
         <ResourceRef
+          clientId={a.clientId}
           resourceKey={a.targetResourceKey}
           resources={resources}
           fallback={a.targetResourceName}
@@ -200,7 +210,8 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
     },
     {
       id: "started",
-      header: "Started (Microsoft)",
+      header: "Started",
+      accessorFn: (a) => a.startedAt ?? "",
       cell: ({ row: { original: a } }) => (
         <span className="whitespace-nowrap tabular-nums">
           {a.startedAt ? formatDate(a.startedAt, { time: true }) : "Not reported"}
@@ -211,6 +222,7 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
     {
       id: "workflow",
       header: "Your workflow",
+      accessorFn: (a) => a.status,
       cell: ({ row: { original: a } }) => (
         <div className="text-xs">
           <AlertTeamState a={a} />
@@ -223,36 +235,39 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
 
   return (
     <section aria-label="Azure Monitor alerts">
-      <MicrosoftSource href="https://learn.microsoft.com/azure/azure-monitor/alerts/alerts-overview">
-        Fired alerts from Azure Monitor (last 30 days, as Alerts Management returns them). The
-        monitor condition and the Azure alert state are Microsoft&apos;s; your team&apos;s status
-        and assignee are kept in CloudLedger and are never written to Azure.
-      </MicrosoftSource>
       <CapabilityReadState
         capability="monitor_alerts"
         provider="Azure Monitor alerts"
         clientId={clientId}
         connections={connections}
+        aboutHref="https://learn.microsoft.com/azure/azure-monitor/alerts/alerts-overview"
+        about={
+          <p>
+            Fired alerts from Azure Monitor (last 30 days, as Alerts Management returns them). The
+            monitor condition and the Azure alert state are Microsoft&apos;s; your team&apos;s
+            status and assignee are kept in CloudLedger and are never written to Azure.
+          </p>
+        }
       />
       <ScopeNotice
         filter={alerts.scopeFilter}
         note="Alerts without a target resource are not shown in a project or environment scope."
       />
-      <div className="mb-4 grid gap-4 sm:grid-cols-3">
+      <div className={cn(TILE_GRID[3], "mb-3")}>
         <StatTile
           label="Active in Azure"
           {...tile(
             alerts.rows.filter((a) => a.monitorCondition === "Fired").length,
-            "Monitor condition Fired, as returned by Microsoft",
+            "Monitor condition Fired",
             { brief: true },
           )}
           tone="warning"
         />
         <StatTile
-          label="Sev0 or Sev1 (Microsoft)"
+          label="Microsoft severity Sev0 or Sev1"
           {...tile(
             alerts.rows.filter((a) => a.severity === "Sev0" || a.severity === "Sev1").length,
-            "Severity as returned",
+            undefined,
             { brief: true },
           )}
           tone="danger"
@@ -261,9 +276,7 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
           label="Open in your workflow"
           {...tile(
             teamOpen.length,
-            resolvedOpen
-              ? `Open, acknowledged or in progress; ${resolvedOpen} of them resolved in Azure`
-              : "Open, acknowledged or in progress",
+            resolvedOpen ? `${resolvedOpen} of them already resolved in Azure` : undefined,
             { brief: true },
           )}
         />
@@ -323,6 +336,7 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
       ) : (
         <DataTable
           data={rows}
+          filterKey={listKey}
           columns={columns}
           isLoading={alerts.isLoading}
           getRowId={(a) => a.id}

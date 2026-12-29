@@ -1,5 +1,6 @@
 "use client";
 
+import { useListKey } from "@/lib/use-page";
 import type { ColumnDef } from "@tanstack/react-table";
 import Link from "next/link";
 import { useMemo, useState } from "react";
@@ -11,7 +12,6 @@ import { usePrincipalNames, type PrincipalRef } from "@/features/identity/princi
 import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
-  MicrosoftSource,
   MsValue,
   NotReturnedBadge,
   RecordViewSelect,
@@ -19,6 +19,7 @@ import {
   ResourceRef,
   armName,
   recordCsvBase,
+  useClientColumn,
   useProviderRecords,
   useResourcesByKey,
 } from "@/features/shared/provider-records";
@@ -28,6 +29,9 @@ import { useHref } from "@/lib/data/workspace-context";
 import type { PrincipalLookup } from "@/lib/domain/directory-read";
 import { ARM_SCOPE_LABEL, armScopeLevel, type ArmScopeLevel } from "@/lib/domain/arm-scope";
 import type { ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
+import { fetchAllResources } from "@/lib/data/fetch-all";
+import { CopyId } from "@/components/shared/copy-id";
+import { formatDate } from "@/lib/domain/format";
 
 const str = (v: unknown) => (typeof v === "string" ? v : null);
 
@@ -53,11 +57,10 @@ interface ManagedIdentity {
 /** User-assigned managed identities of the inventory by their principal id. */
 function useManagedIdentities(clientId: string | null) {
   const q = useRepoQuery(["resources", "managed-identities", clientId], async (r) => {
-    const { rows } = await r.listResources({
+    const { rows } = await fetchAllResources(r, {
       clientId,
       providerTypes: ["microsoft.managedidentity/userassignedidentities"],
       withProperties: true,
-      pageSize: 500,
     });
     const byPrincipal = new Map<string, ManagedIdentity[]>();
     for (const x of rows) {
@@ -146,6 +149,7 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
   const [types, setTypes] = useState<string[]>([]);
   const [scopes, setScopes] = useState<string[]>([]);
   const [search, setSearch] = useState("");
+  const listKey = useListKey(view, types, scopes, search);
   const role = (r: ProviderRecord) =>
     roleName.get(`${r.subscriptionId}|${str(r.data.roleDefinitionName) ?? ""}`) ||
     str(r.data.roleDefinitionName) ||
@@ -163,39 +167,47 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
     );
   });
 
+  const clientColumn = useClientColumn<ProviderRecord>(clientId);
   const columns: ColumnDef<ProviderRecord>[] = [
     {
       id: "principal",
       header: "Principal",
-      cell: ({ row: { original: r } }) => (
-        <div className="text-xs">
-          {identity(r) ? (
-            <p className="text-sm font-medium wrap-anywhere">
-              <Link href={href(`/inventory/${identity(r)!.id}`)} className="hover:underline">
-                {identity(r)!.name}
-              </Link>{" "}
-              <span className="text-xs font-normal text-muted-foreground">managed identity</span>
-            </p>
-          ) : (
-            <PrincipalName lookup={named(r)} />
-          )}
-          <p className="font-mono break-all">
-            <span className="font-sans text-muted-foreground">Id </span>
-            {str(r.data.principalId) ?? "Not reported"}
-          </p>
-          <div className="mt-0.5 flex flex-wrap gap-1">
-            <Badge variant="outline" title={r.state ?? undefined}>
-              {r.state ? (PRINCIPAL_TYPE[r.state] ?? r.state) : "Type not reported"}
-            </Badge>
-            <NotReturnedBadge since={r.notReturnedSince} />
+      accessorFn: (r) => identity(r)?.name || nameText(r) || str(r.data.principalId) || "",
+      cell: ({ row: { original: r } }) => {
+        const id = str(r.data.principalId);
+        return (
+          <div className="text-xs">
+            {identity(r) ? (
+              <p className="text-sm font-medium wrap-anywhere">
+                <Link href={href(`/inventory/${identity(r)!.id}`)} className="hover:underline">
+                  {identity(r)!.name}
+                </Link>{" "}
+                <span className="text-xs font-normal text-muted-foreground">managed identity</span>
+              </p>
+            ) : (
+              <PrincipalName lookup={named(r)} />
+            )}
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              <Badge variant="outline" title={r.state ?? undefined}>
+                {r.state ? (PRINCIPAL_TYPE[r.state] ?? r.state) : "Type not reported"}
+              </Badge>
+              {id ? (
+                <CopyId id={id} label="principal ID" className="text-muted-foreground" />
+              ) : (
+                <span className="text-muted-foreground">ID not reported</span>
+              )}
+              <NotReturnedBadge since={r.notReturnedSince} />
+            </div>
           </div>
-        </div>
-      ),
+        );
+      },
       meta: { className: "min-w-56 align-top" },
     },
+    ...clientColumn,
     {
       id: "role",
       header: "Role",
+      accessorFn: role,
       cell: ({ row: { original: r } }) => (
         <div className="text-sm">
           <p className="font-medium">{role(r) || "Not reported"}</p>
@@ -209,25 +221,31 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
     {
       id: "scope",
       header: "Scope",
+      accessorFn: (r) => str(r.data.scope) ?? "",
       cell: ({ row: { original: r } }) => {
         const level = levelOf(r);
         const scope = str(r.data.scope);
+        const inherited = level === "root" || level === "management_group";
         return (
           <div className="text-xs">
-            <p>{scope ? ARM_SCOPE_LABEL[level] : "Not reported"}</p>
+            <p className="text-muted-foreground">
+              {scope ? ARM_SCOPE_LABEL[level] : "Not reported"}
+              {inherited && " · inherited"}
+            </p>
             {level === "resource" ? (
-              <ResourceRef resourceKey={r.resourceKey ?? scope} resources={resources} />
-            ) : level === "resource_group" ? (
-              // Resource groups are containers, not inventory rows: name only.
-              <p className="font-medium" title={scope ?? undefined}>
-                {armName(scope)}
+              <ResourceRef
+                clientId={r.clientId}
+                resourceKey={r.resourceKey ?? scope}
+                resources={resources}
+              />
+            ) : level === "subscription" ? (
+              <p className="font-medium wrap-anywhere" title={scope ?? undefined}>
+                {subName.get(r.subscriptionId) ?? armName(scope)}
               </p>
             ) : (
-              <p className="font-mono break-all text-muted-foreground">{scope}</p>
-            )}
-            {(level === "root" || level === "management_group") && (
-              <p className="text-muted-foreground">
-                Inherited by this subscription (assigned above it)
+              // Containers above a resource, not inventory rows: name only, the full scope on hover.
+              <p className="font-medium wrap-anywhere" title={scope ?? undefined}>
+                {armName(scope) || scope}
               </p>
             )}
           </div>
@@ -237,7 +255,8 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
     },
     {
       id: "subscription",
-      header: "Listed for subscription",
+      header: "Subscription",
+      accessorFn: (r) => subName.get(r.subscriptionId) ?? "",
       cell: ({ row: { original: r } }) => (
         <span className="text-xs">{subName.get(r.subscriptionId) ?? "Subscription"}</span>
       ),
@@ -245,9 +264,10 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
     },
     {
       id: "created",
-      header: "Created (Microsoft)",
+      header: "Created",
+      accessorFn: (r) => str(r.data.createdOn) ?? "",
       cell: ({ row: { original: r } }) => (
-        <MsValue value={str(r.data.createdOn)?.slice(0, 10) ?? null} />
+        <MsValue value={str(r.data.createdOn) ? formatDate(str(r.data.createdOn)) : null} />
       ),
       meta: { className: "w-32 align-top" },
     },
@@ -259,24 +279,31 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
 
   return (
     <section aria-label="Access (Azure RBAC)">
-      <MicrosoftSource href="https://learn.microsoft.com/azure/role-based-access-control/role-assignments-list-rest">
-        Azure role assignments that apply to each subscription, as Microsoft lists them (including
-        assignments inherited from management groups). Microsoft&apos;s list contains the id and
-        type of each principal, not its name.{" "}
-        {directory.allowed
-          ? "Names come from the client's optional Microsoft Graph connection and are shown only when tenant, type and object ID match; otherwise the id stays, with the reason."
-          : "Your role does not include names from Microsoft Entra ID, so the id is shown."}{" "}
-        A managed identity from your inventory is named. This is not effective access: deny
-        assignments, group membership, Microsoft Entra roles, classic administrators and data-plane
-        permissions are not included.
-      </MicrosoftSource>
       <CapabilityReadState
         capability="rbac"
         provider="Azure role assignments"
         clientId={clientId}
         connections={connections}
+        aboutHref="https://learn.microsoft.com/azure/role-based-access-control/role-assignments-list-rest"
+        about={
+          <p>
+            Azure role assignments that apply to each subscription, as Microsoft lists them
+            (including assignments inherited from management groups). Microsoft&apos;s list contains
+            the id and type of each principal, not its name.{" "}
+            {directory.allowed &&
+              "Names come from the client's optional Microsoft Graph connection and are shown only when tenant, type and object ID match; otherwise the id stays, with the reason."}{" "}
+            A managed identity from your inventory is named. This is not effective access: deny
+            assignments, group membership, Microsoft Entra roles, classic administrators and
+            data-plane permissions are not included.
+          </p>
+        }
       />
       <ScopeNotice filter={records.scopeFilter} />
+      {!directory.allowed && (
+        <p className="mb-3 text-xs text-muted-foreground">
+          Your role does not include names from Microsoft Entra ID, so principals are shown by ID.
+        </p>
+      )}
       <FilterBar>
         <RecordViewSelect id="rbac-view" value={view} onChange={setView} />
         <SearchInput
@@ -306,6 +333,7 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
             load={() => rows}
             columns={[
               { header: "Managed identity", value: (r) => identity(r)?.name ?? "" },
+              { header: "Name (Microsoft Entra ID)", value: nameText },
               { header: "Principal id", value: (r) => str(r.data.principalId) ?? "" },
               { header: "Principal type", value: (r) => r.state ?? "" },
               { header: "Role", value: (r) => role(r) },
@@ -331,6 +359,7 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
       ) : (
         <DataTable
           data={rows}
+          filterKey={listKey}
           columns={columns}
           isLoading={records.isLoading}
           getRowId={(r) => r.id}

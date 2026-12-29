@@ -5,6 +5,9 @@ import type { ReactNode } from "react";
 import { errorText } from "@/components/shared/states";
 import { Button } from "@/components/ui/button";
 import { TableScroll } from "@/components/ui/table";
+import { PagedResults } from "@/components/shared/pagination";
+import { usePagedItems } from "@/lib/use-page";
+import { cn } from "@/lib/utils";
 import { tileCount } from "@/features/shared/tile-count";
 import type { CsvColumn } from "@/lib/domain/csv";
 import { formatNumber } from "@/lib/domain/format";
@@ -70,6 +73,10 @@ export function Section({
   );
 }
 
+/**
+ * On the screen a long table has pages like every list; on paper all its rows are there, because
+ * the rows of the other pages are only hidden from the screen.
+ */
 export function SimpleTable<T>({
   rows,
   columns,
@@ -81,41 +88,52 @@ export function SimpleTable<T>({
   limit?: number;
   empty?: string;
 }) {
+  const listed = rows.slice(0, limit);
+  const { visible, pagination } = usePagedItems(listed, "rows");
+  const first = (pagination.page - 1) * pagination.pageSize;
   if (!rows.length) return <p className="text-sm text-muted-foreground">{empty}</p>;
   return (
     <>
-      <TableScroll>
-        <table className="w-full text-left text-xs">
-          <thead className="border-b text-muted-foreground">
-            <tr>
-              {columns.map((c) => (
-                <th
-                  key={c.header}
-                  scope="col"
-                  className={`py-1.5 pr-3 font-medium ${c.className ?? ""}`}
-                >
-                  {c.header}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y">
-            {rows.slice(0, limit).map((r, i) => (
-              <tr key={i} className="break-inside-avoid">
+      <PagedResults pagination={pagination} footerClassName="border-t px-0">
+        <TableScroll>
+          <table className="w-full text-left text-xs">
+            <thead className="border-b text-muted-foreground">
+              <tr>
                 {columns.map((c) => (
-                  <td key={c.header} className={`py-1.5 pr-3 align-top ${c.className ?? ""}`}>
-                    {c.cell(r)}
-                  </td>
+                  <th
+                    key={c.header}
+                    scope="col"
+                    className={`py-1.5 pr-3 font-medium ${c.className ?? ""}`}
+                  >
+                    {c.header}
+                  </th>
                 ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </TableScroll>
+            </thead>
+            <tbody className="divide-y">
+              {listed.map((r, i) => (
+                <tr
+                  key={i}
+                  className={cn(
+                    "break-inside-avoid",
+                    (i < first || i >= first + visible.length) && "hidden print:table-row",
+                  )}
+                >
+                  {columns.map((c) => (
+                    <td key={c.header} className={`py-1.5 pr-3 align-top ${c.className ?? ""}`}>
+                      {c.cell(r)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableScroll>
+      </PagedResults>
       {rows.length > limit && (
         <p className="mt-2 text-xs text-muted-foreground">
-          Showing {limit} of {formatNumber(rows.length)} rows. The CSV download contains all of
-          them.
+          The report lists {limit} of {formatNumber(rows.length)} rows. The CSV download contains
+          all of them.
         </p>
       )}
     </>

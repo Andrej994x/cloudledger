@@ -9,11 +9,14 @@ import { useScope } from "@/lib/data/scope-context";
 export function PageHeader({
   title,
   description,
+  help,
   actions,
   scoped = true,
 }: {
   title: string;
   description?: ReactNode;
+  /** "About this data": what the page contains, for the reader who asks. */
+  help?: ReactNode;
   actions?: ReactNode;
   /**
    * Whether the page content follows the top-bar scope: `true` for the full scope, `"client"`
@@ -23,10 +26,13 @@ export function PageHeader({
   scoped?: boolean | "client";
 }) {
   return (
-    <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+    <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
       <div className="min-w-0">
         {scoped && <ScopeLabel clientOnly={scoped === "client"} />}
-        <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{title}</h1>
+        <div className="flex flex-wrap items-center gap-x-3">
+          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{title}</h1>
+          {help}
+        </div>
         {description && (
           <p className="mt-1 max-w-3xl text-sm text-muted-foreground">{description}</p>
         )}

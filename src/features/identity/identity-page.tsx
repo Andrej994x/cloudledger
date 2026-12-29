@@ -4,12 +4,12 @@ import { ContactRound, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef } from "react";
-import { ConnectionStatusBadge } from "@/components/shared/badges";
 import { PageHeader } from "@/components/shared/page-header";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { connectDirectoryPath, connectPath } from "@/features/connections/connect-path";
+import { MainStateBadge } from "@/features/connections/main-state";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Segmented, SegmentedItem } from "@/components/ui/segmented";
 import {
@@ -21,9 +21,8 @@ import {
 } from "@/components/ui/select";
 import { TableScroll } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { SourceStateBadge } from "@/features/shared/capability-read-state";
-import { MicrosoftSource } from "@/features/shared/provider-records";
-import { useClientMap, useGraphConnections, useRepoQuery } from "@/lib/data/hooks";
+import { AboutData, SourceStateBadge } from "@/features/shared/capability-read-state";
+import { useClientMap, useClientName, useGraphConnections, useRepoQuery } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useNow } from "@/lib/data/use-now";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
@@ -72,6 +71,15 @@ const TYPE_OF_TAB: Record<Exclude<Tab, "overview" | "applications">, DirectoryOb
   groups: "group",
 };
 
+const ABOUT_LIST: Record<DirectoryObjectType, string> = {
+  user: "The basic profile only. Whether an account is enabled or a guest is not read.",
+  group: "Groups and their type. Members and owners are not read.",
+  application:
+    "The applications defined in this directory. The application (client) ID identifies the application, the object ID this entry.",
+  service_principal:
+    "The applications present in this directory, including Microsoft's own, vendors' and managed identities. The filter “Registered in this directory” keeps those defined here. Azure role assignments point to their object ID.",
+};
+
 /**
  * Identity: Microsoft Entra users, groups and applications of each connected directory (Microsoft
  * Graph Core). Everything is shown per connection, because each one is a tenant of its own:
@@ -87,7 +95,7 @@ export function IdentityPage() {
   const graph = useGraphConnections(null);
   const { found, failed, checked, kindOf } = useAzureDirectories(clientId);
   const canConnect = useCanConnect();
-  const clients = useClientMap();
+  const nameOf = useClientName();
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -112,7 +120,23 @@ export function IdentityPage() {
     <PageHeader
       scoped="client"
       title="Identity"
-      description="Users, groups and applications of Microsoft Entra ID as Microsoft Graph returns them. Read-only and optional: Azure works without it."
+      description="Users, groups and applications of Microsoft Entra ID, read-only."
+      help={
+        // The lists have their own explanation beside the state of their read.
+        tab === "overview" && (
+          <AboutData
+            title="Microsoft Graph"
+            href="https://learn.microsoft.com/graph/overview"
+            text={
+              <p>
+                Basic directory data as Microsoft Graph returns it: no group members, sign-in
+                activity, roles or effective access. A missing entry does not prove that an object
+                was deleted.
+              </p>
+            }
+          />
+        )
+      }
     />
   );
   if (!allowed)
@@ -171,14 +195,13 @@ export function IdentityPage() {
           <FoundDirectories
             found={found}
             failed={failed}
-            clientName={clientId ? undefined : (id) => clients.get(id)?.name ?? "Client"}
+            clientName={clientId ? undefined : nameOf}
           />
         </div>
       </>
     );
 
-  const clientName = (c: Pick<GraphConnection, "clientId">) =>
-    clients.get(c.clientId)?.name ?? "Client";
+  const clientName = (c: Pick<GraphConnection, "clientId">) => nameOf(c.clientId);
   const connections = [...inScope].sort(
     (a, b) =>
       Number(a.status === "disabled") - Number(b.status === "disabled") ||
@@ -197,10 +220,6 @@ export function IdentityPage() {
   return (
     <>
       {header}
-      <MicrosoftSource href="https://learn.microsoft.com/graph/overview">
-        Basic directory data only: no group members, no sign-in activity, no roles and no effective
-        access. A missing entry does not prove that an object was deleted.
-      </MicrosoftSource>
       <Tabs
         value={tab}
         onValueChange={(v) => go({ tab: v === "overview" ? null : v, q: null, view: null })}
@@ -287,7 +306,7 @@ export function IdentityPage() {
             kindOf={kindOf}
             onOpen={go}
           />
-          <div className="mt-6 grid gap-4">
+          <div className="mt-4 grid gap-3">
             <FoundDirectories
               found={found}
               failed={failed}
@@ -317,15 +336,19 @@ export function IdentityPage() {
           (["users", "groups"] as const).map((t) => (
             <TabsContent key={t} value={t}>
               {t === "users" && isCustomerDirectory(kindOf(chosen)) && (
-                <p className="mb-4 text-xs text-muted-foreground">{CUSTOMER_EMAIL_NOTE}</p>
+                <p className="mb-3 text-xs text-muted-foreground">{CUSTOMER_EMAIL_NOTE}</p>
               )}
-              <ListOf connection={chosen} type={TYPE_OF_TAB[t]} />
+              <ListOf
+                connection={chosen}
+                type={TYPE_OF_TAB[t]}
+                about={ABOUT_LIST[TYPE_OF_TAB[t]]}
+              />
             </TabsContent>
           ))}
         {chosen && (
           <TabsContent value="applications">
             <Segmented
-              className="mb-4"
+              className="mb-3"
               aria-label="Kind of application"
               value={enterprise ? "enterprise" : "registrations"}
               onValueChange={(v) => go({ view: v === "enterprise" ? "enterprise" : null })}
@@ -333,14 +356,10 @@ export function IdentityPage() {
               <SegmentedItem value="registrations">App registrations</SegmentedItem>
               <SegmentedItem value="enterprise">Enterprise applications</SegmentedItem>
             </Segmented>
-            <p className="mb-4 text-xs text-muted-foreground">
-              {enterprise
-                ? "Enterprise applications are the applications present in this directory, including Microsoft's own, vendors' and managed identities. The filter “Registered in this directory” keeps those defined here. Azure role assignments point to their object ID."
-                : "App registrations are the applications defined in this directory. The application (client) ID identifies the application; the object ID identifies this entry."}
-            </p>
             <ListOf
               connection={chosen}
               type={enterprise ? "service_principal" : "application"}
+              about={ABOUT_LIST[enterprise ? "service_principal" : "application"]}
               search={params.get("q") ?? undefined}
             />
           </TabsContent>
@@ -371,7 +390,7 @@ function ChooseDirectory({
           Choose a directory
         </h2>
         <p className="text-sm text-muted-foreground">
-          Each directory has its own users, groups and applications. They are never shown together.
+          Each directory has its own users, groups and applications.
         </p>
       </div>
       <ul className="grid gap-3 md:grid-cols-2">
@@ -384,7 +403,7 @@ function ChooseDirectory({
             >
               <span className="flex flex-wrap items-center gap-2 font-medium">
                 <span className="wrap-anywhere">{c.displayName}</span>
-                <ConnectionStatusBadge status={c.status} />
+                <MainStateBadge connection={c} />
               </span>
               <span className="text-xs text-muted-foreground">{clientName(c)}</span>
               <span className="text-xs text-muted-foreground">
@@ -404,10 +423,12 @@ function ChooseDirectory({
 function ListOf({
   connection,
   type,
+  about,
   search,
 }: {
   connection: GraphConnection;
   type: DirectoryObjectType;
+  about: string;
   search?: string;
 }) {
   const { organization } = useWorkspace();
@@ -419,6 +440,7 @@ function ListOf({
       type={type}
       read={read}
       disconnected={disconnectedText(connection)}
+      about={about}
       search={search}
     />
   );
@@ -511,20 +533,19 @@ function TenantCard({
         <div className="min-w-0">
           <CardTitle className="flex flex-wrap items-center gap-2">
             {client} <span className="font-normal text-muted-foreground">· {c.displayName}</span>
-            <ConnectionStatusBadge status={c.status} />
+            <MainStateBadge connection={c} />
             {c.isSynthetic && <Badge variant="muted">Synthetic</Badge>}
           </CardTitle>
           <CardDescription>
-            <DirectoryIdentity connection={c} kind={kind} />
+            <DirectoryIdentity connection={c} kind={kind} /> · {lastReadText(reads)}
           </CardDescription>
-          <p className="mt-0.5 text-xs text-muted-foreground">{lastReadText(reads)}</p>
           {disconnected && <p className="mt-1 text-xs text-warning">{disconnected}</p>}
           {c.status === "error" && c.statusMessage && (
             <p className="mt-1 text-xs wrap-anywhere text-warning">{c.statusMessage}</p>
           )}
         </div>
       </CardHeader>
-      <CardContent className="grid gap-5">
+      <CardContent className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <TableScroll>
           <table className="w-full text-left text-sm">
             <caption className="sr-only">Microsoft Entra lists of {client}</caption>
@@ -537,10 +558,10 @@ function TenantCard({
                 <th className="py-1 font-medium">Last attempt (UTC)</th>
               </tr>
             </thead>
-            <tbody>
-              {reads.map((r) => (
-                <tr key={r.type} className="border-t align-top" data-testid={`list-${r.type}`}>
-                  <td className="py-2 pr-4">
+            {reads.map((r) => (
+              <tbody key={r.type} className="border-t" data-testid={`list-${r.type}`}>
+                <tr className="align-top">
+                  <td className="py-1.5 pr-4">
                     <button
                       type="button"
                       className="text-left font-medium hover:underline"
@@ -549,26 +570,28 @@ function TenantCard({
                       {DIRECTORY_LABEL[r.type]}
                     </button>
                   </td>
-                  <td className="py-2 pr-4 text-right tabular-nums">
+                  <td className="py-1.5 pr-4 text-right tabular-nums">
                     <Count read={r} counts={counts} />
                   </td>
-                  <td className="min-w-52 py-2 pr-4">
+                  <td className="py-1.5 pr-4">
                     <SourceStateBadge state={r.state} />
-                    {r.state !== "complete" && (
-                      <p className="mt-1 max-w-md text-xs text-muted-foreground">
-                        {directoryReadText(r)}
-                      </p>
-                    )}
                   </td>
-                  <td className="py-2 pr-4 text-xs whitespace-nowrap">
+                  <td className="py-1.5 pr-4 text-xs whitespace-nowrap">
                     {r.lastCompleteAt ? formatDate(r.lastCompleteAt, { time: true }) : "None yet"}
                   </td>
-                  <td className="py-2 text-xs whitespace-nowrap">
+                  <td className="py-1.5 text-xs whitespace-nowrap">
                     {r.lastAttemptAt ? formatDate(r.lastAttemptAt, { time: true }) : "None yet"}
                   </td>
                 </tr>
-              ))}
-            </tbody>
+                {r.reason && (
+                  <tr>
+                    <td colSpan={5} className="pb-1.5 text-xs text-muted-foreground">
+                      {directoryReadText(r)}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            ))}
           </table>
         </TableScroll>
         <CredentialSection connection={c} reads={reads} alerts={alerts} onOpen={onOpen} />
@@ -622,8 +645,7 @@ function CredentialSection({
     <section aria-label={`Application credentials of ${c.displayName}`}>
       <h3 className="mb-1 text-sm font-medium">Application credentials</h3>
       <p className="mb-2 text-xs text-muted-foreground">
-        Expiring within {alertDays} days or expired in the last {alertDays} days, by the dates
-        Microsoft returned. Older ones are in Applications.
+        Expiring within {alertDays} days, or expired in the last {alertDays} days
       </p>
       {unread.length === lists.length ? (
         <p className="text-sm text-muted-foreground">

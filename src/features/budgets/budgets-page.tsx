@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useNow } from "@/lib/data/use-now";
 import { toISODate } from "@/lib/domain/dates";
 import { monthEnd, summarizeForecast } from "@/lib/domain/forecast";
@@ -49,18 +49,25 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  useClientMap,
   useClients,
   useEnvironments,
   useProjects,
   useRepoMutation,
   useRepoQuery,
   useSubscriptions,
+  useClientName,
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
 import { BUDGET_STATE_LABELS, type BudgetState } from "@/lib/domain/budgets";
-import { formatCurrency, formatDate, formatPercent, titleCase } from "@/lib/domain/format";
+import {
+  formatCurrency,
+  formatDate,
+  formatPercent,
+  titleCase,
+  formatShortDate,
+  pluralize,
+} from "@/lib/domain/format";
 import type { Budget } from "@/lib/domain/types";
 import {
   budgetFormSchema,
@@ -72,6 +79,8 @@ import { useBudgetStatuses, type BudgetWithStatus } from "@/features/shared/insi
 import { useScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
+import { usePagedItems, DETAILED_PAGE_SIZE } from "@/lib/use-page";
+import { PagedResults } from "@/components/shared/pagination";
 
 const STATE_VARIANT: Record<BudgetState, "success" | "warning" | "danger" | "muted"> = {
   on_track: "success",
@@ -99,12 +108,16 @@ export function BudgetsPage() {
   const statusById = new Map((statuses.data ?? []).map((s) => [s.budget.id, s]));
   const budgetName = new Map((budgets.data ?? []).map((b) => [b.id, b]));
   const editable = can("budgets.manage");
+  const listKey = JSON.stringify(scope.scope);
+  const pages = usePagedItems(budgets.data ?? [], listKey);
+  const raised = (alerts.data ?? []).filter((a) => budgetName.has(a.budgetId));
+  const alertPages = usePagedItems(raised, listKey, DETAILED_PAGE_SIZE);
 
   return (
     <>
       <PageHeader
         title="Budgets"
-        description="CloudLedger budgets track actual spend against targets per organization, client, subscription, project or environment. They don't change anything in Azure."
+        description="Kept in CloudLedger. They change nothing in Azure."
         actions={
           editable && (
             <Button size="sm" onClick={() => setEditing("new")}>
@@ -115,7 +128,7 @@ export function BudgetsPage() {
       />
       <ScopeNotice
         filter={scope}
-        message="Showing budgets defined on exactly the selected subscription, project or environment. Organization and client budgets cover more than this scope and are not shown."
+        message="Only budgets defined on exactly this scope. Organization and client budgets cover more and are not shown."
       />
       <CostCoverageNotice clientId={clientId} subscriptionId={scope.scope.subscriptionId} />
       {budgets.error ? (
@@ -125,8 +138,8 @@ export function BudgetsPage() {
       ) : !budgets.data?.length ? (
         <EmptyState
           icon={PiggyBank}
-          title="No budgets yet"
-          description="Create a budget to get alerts when spend crosses thresholds you choose."
+          title={listed.data?.length ? "No budget for exactly this scope" : "No budgets yet"}
+          description="A budget alerts you when spend crosses the thresholds you choose."
           action={
             editable && (
               <Button size="sm" onClick={() => setEditing("new")}>
@@ -136,56 +149,64 @@ export function BudgetsPage() {
           }
         />
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
-          {budgets.data.map((b) => (
-            <BudgetCard
-              key={b.id}
-              budget={b}
-              status={statusById.get(b.id)}
-              loading={statuses.isLoading}
-              editable={editable}
-              onEdit={() => setEditing(b)}
-              onDelete={() => setDeleting(b)}
-            />
-          ))}
-        </div>
+        <PagedResults pagination={pages.pagination} label="Budgets">
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {pages.visible.map((b) => (
+              <BudgetCard
+                key={b.id}
+                budget={b}
+                status={statusById.get(b.id)}
+                pending={statuses.error ? "Not loaded" : statuses.isLoading ? "…" : "No cost data"}
+                editable={editable}
+                onEdit={() => setEditing(b)}
+                onDelete={() => setDeleting(b)}
+              />
+            ))}
+          </div>
+        </PagedResults>
       )}
 
-      <Card className="mt-6">
-        <CardHeader>
-          <div>
+      {!!budgets.data?.length && (
+        <Card className="mt-4">
+          <CardHeader>
             <CardTitle>Threshold alerts</CardTitle>
-            <CardDescription>Raised once per threshold and period</CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {alerts.isLoading ? (
-            <LoadingBlock rows={3} />
-          ) : !alerts.data?.filter((a) => budgetName.has(a.budgetId)).length ? (
-            <p className="text-sm text-muted-foreground">No alerts have been raised.</p>
-          ) : (
-            <ul className="divide-y">
-              {alerts.data
-                .filter((a) => budgetName.has(a.budgetId))
-                .slice(0, 20)
-                .map((a) => (
-                  <li
-                    key={a.id}
-                    className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm"
-                  >
-                    <BellRing aria-hidden className="size-4 text-warning" />
-                    <span className="font-medium">{budgetName.get(a.budgetId)?.name}</span>
-                    <Badge variant="warning">{a.threshold}% reached</Badge>
-                    <span className="text-muted-foreground">
-                      {formatCurrency(a.actualAmount, a.currency)} spent in period from{" "}
-                      {formatDate(a.periodStart)} · raised {formatDate(a.triggeredAt)}
-                    </span>
-                  </li>
-                ))}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
+          </CardHeader>
+          <CardContent>
+            {alerts.error ? (
+              <ErrorState error={alerts.error} onRetry={() => void alerts.refetch()} />
+            ) : alerts.isLoading ? (
+              <LoadingBlock rows={3} />
+            ) : raised.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No alerts have been raised.</p>
+            ) : (
+              <PagedResults
+                pagination={alertPages.pagination}
+                label="Threshold alerts"
+                footerClassName="border-t px-0"
+              >
+                <ul className="divide-y">
+                  {alertPages.visible.map((a) => (
+                    <li
+                      key={a.id}
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm"
+                    >
+                      <BellRing aria-hidden className="size-4 text-warning" />
+                      <span className="font-medium wrap-anywhere">
+                        {budgetName.get(a.budgetId)?.name}
+                      </span>
+                      <Badge variant="warning">{a.threshold}% reached</Badge>
+                      <span className="text-muted-foreground">
+                        {formatCurrency(a.actualAmount, a.currency)} in the period from{" "}
+                        {formatDate(a.periodStart)}, raised {formatDate(a.triggeredAt)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </PagedResults>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {editing && (
         <BudgetDialog
@@ -224,28 +245,29 @@ function scopeLabel(b: Budget, names: { client?: string }): string {
 function BudgetCard({
   budget: b,
   status,
-  loading,
+  pending,
   editable,
   onEdit,
   onDelete,
 }: {
   budget: Budget;
   status?: BudgetWithStatus;
-  loading: boolean;
+  /** What stands for the amount while there is none. */
+  pending: string;
   editable: boolean;
   onEdit: () => void;
   onDelete: () => void;
 }) {
-  const clients = useClientMap();
+  const clientName = useClientName();
   const s = status?.status;
   const pct = s?.utilization != null ? s.utilization * 100 : null;
   return (
-    <Card className="p-5">
+    <Card className="h-full p-4">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="font-semibold wrap-anywhere">{b.name}</p>
           <p className="text-xs text-muted-foreground">
-            {scopeLabel(b, { client: b.clientId ? clients.get(b.clientId)?.name : undefined })} ·{" "}
+            {scopeLabel(b, { client: b.clientId ? clientName(b.clientId) : undefined })} ·{" "}
             {titleCase(b.period)}
           </p>
         </div>
@@ -272,72 +294,60 @@ function BudgetCard({
           )}
         </div>
       </div>
-      <div className="mt-4 flex items-baseline justify-between gap-2">
-        <p className="text-2xl font-semibold tabular-nums">
-          {s?.spent != null ? formatCurrency(s.spent, b.currency) : loading ? "…" : "—"}
-        </p>
+      <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2">
+        {s?.spent != null ? (
+          <p className="text-xl font-semibold tabular-nums">
+            {formatCurrency(s.spent, b.currency)}
+          </p>
+        ) : (
+          <p className="text-base text-muted-foreground">{pending}</p>
+        )}
         <p className="text-sm text-muted-foreground tabular-nums">
           of {formatCurrency(b.amount, b.currency)}
+          {pct != null && ` · ${formatPercent(pct / 100)}`}
         </p>
       </div>
-      <div className="relative mt-2">
-        <Progress
-          value={Math.min(pct ?? 0, 100)}
-          className="h-2"
-          indicatorClassName={
-            s?.state === "exceeded"
-              ? "bg-danger"
-              : s?.state === "warning"
-                ? "bg-warning"
-                : "bg-success"
-          }
-          aria-label={`${b.name}: ${pct != null ? formatPercent(pct / 100) : "no data"} used`}
-        />
-        {b.thresholds
-          .filter((t) => t < 100)
-          .map((t) => (
-            <span
-              key={t}
-              aria-hidden
-              title={`${t}% threshold`}
-              className="absolute top-0 h-2 w-px bg-foreground/40"
-              style={{ left: `${t}%` }}
-            />
-          ))}
-      </div>
-      <dl className="mt-3 grid grid-cols-[auto_auto_minmax(0,1fr)] gap-x-6 gap-y-2 text-xs">
-        <div>
-          <dt className="text-muted-foreground">Used</dt>
-          <dd className="font-medium tabular-nums">
-            {pct != null ? formatPercent(pct / 100) : "—"}
-          </dd>
+      {/* Without an amount there is no bar: an empty one would read as 0 % used. */}
+      {pct != null && (
+        <div className="relative mt-1.5">
+          <Progress
+            value={Math.min(pct, 100)}
+            className="h-2"
+            indicatorClassName={
+              s?.state === "exceeded"
+                ? "bg-danger"
+                : s?.state === "warning"
+                  ? "bg-warning"
+                  : "bg-success"
+            }
+            aria-label={`${b.name}: ${formatPercent(pct / 100)} used`}
+          />
+          {b.thresholds
+            .filter((t) => t < 100)
+            .map((t) => (
+              <span
+                key={t}
+                aria-hidden
+                title={`${t}% threshold`}
+                className="absolute top-0 h-2 w-px bg-foreground/40"
+                style={{ left: `${t}%` }}
+              />
+            ))}
         </div>
-        <div>
-          <dt className="text-muted-foreground">Spent</dt>
-          <dd className="font-medium tabular-nums">
-            {s?.spent != null ? formatCurrency(s.spent, b.currency, { compact: true }) : "—"}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-muted-foreground">Thresholds</dt>
-          <dd className="font-medium tabular-nums">{b.thresholds.join(", ")}%</dd>
-        </div>
-      </dl>
-      {status && status.unknownDays > 0 && (
-        <p className="mt-2 text-xs text-muted-foreground">
-          The cost of {status.unknownDays} day(s) in this period is not reported yet; spend covers
-          the known days only and never counts unknown days as zero.
+      )}
+      <p className="mt-2 text-xs text-muted-foreground">
+        {status &&
+          `${formatShortDate(status.period.start)} – ${formatShortDate(status.period.end)} · `}
+        alerts at {b.thresholds.join(", ")}%
+      </p>
+      {status && s?.spent != null && status.unknownDays > 0 && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          {pluralize(status.unknownDays, "day")} not reported yet and not counted as zero
         </p>
       )}
       {status && status.otherCurrencies.length > 0 && (
-        <p className="mt-2 text-xs text-warning">
-          Spend in {status.otherCurrencies.join(", ")} in this scope is not included (no currency
-          conversion).
-        </p>
-      )}
-      {status && (
-        <p className="mt-2 text-xs text-muted-foreground">
-          Period {status.period.start} – {status.period.end}
+        <p className="mt-1 text-xs text-warning">
+          Spend in {status.otherCurrencies.join(", ")} is not included (no conversion)
         </p>
       )}
       {b.active && b.period === "monthly" && <BudgetForecastLine budget={b} />}
@@ -353,13 +363,8 @@ function BudgetForecastLine({ budget: b }: { budget: Budget }) {
   const now = useNow();
   const today = toISODate(now);
   const forecast = useRepoQuery(["forecast", null], (r) => r.listCostForecast(null));
-  if (b.scopeType === "project" || b.scopeType === "environment")
-    return (
-      <p className="mt-2 text-xs text-muted-foreground">
-        Microsoft forecast: not available for a {b.scopeType} budget (Microsoft forecasts per
-        subscription).
-      </p>
-    );
+  // Microsoft forecasts per subscription, never for a project or an environment.
+  if (b.scopeType === "project" || b.scopeType === "environment") return null;
   if (!forecast.data) return null;
   const points = forecast.data.filter(
     (p) =>
@@ -370,19 +375,19 @@ function BudgetForecastLine({ budget: b }: { budget: Budget }) {
   const amount = s.totals[b.currency];
   const others = Object.keys(s.totals).filter((c) => c !== b.currency);
   return (
-    <p className="mt-2 text-xs text-muted-foreground" data-testid="budget-forecast">
+    <p className="mt-1 text-xs text-muted-foreground" data-testid="budget-forecast">
+      Microsoft forecast, rest of month:{" "}
       {amount != null ? (
         <>
-          Microsoft forecast for the rest of this month:{" "}
           <span className="font-medium text-foreground tabular-nums">
             {formatCurrency(amount, b.currency)}
-          </span>{" "}
-          (shown separately; not added to spend)
+          </span>
+          , not added to spend
         </>
       ) : (
-        <>Microsoft forecast in {b.currency}: not available for this scope.</>
+        `not available in ${b.currency}`
       )}
-      {others.length > 0 && ` Forecast in ${others.join(", ")} is not included (no conversion).`}
+      {others.length > 0 && `. ${others.join(", ")} not included (no conversion)`}
     </p>
   );
 }

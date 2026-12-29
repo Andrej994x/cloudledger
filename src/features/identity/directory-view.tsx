@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { SourceStateBadge } from "@/features/shared/capability-read-state";
 import { DetailsPopover } from "@/features/shared/read-details";
 import { Badge } from "@/components/ui/badge";
@@ -24,20 +25,27 @@ export function useAlertDays(): number {
 }
 
 /** State, dates and reason of one list's reads, above everything shown from it. */
-export function DirectoryReadLine({ read: r }: { read: DirectoryRead }) {
+export function DirectoryReadLine({
+  read: r,
+  children,
+}: {
+  read: DirectoryRead;
+  /** Further controls on the line, for example "About this data". */
+  children?: ReactNode;
+}) {
   const now = useNow();
   const text = directoryReadText(r);
   return (
     <div
-      className="mb-4 flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md border bg-surface-muted px-3 py-2 text-xs"
+      className="mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md border bg-surface-muted px-3 py-1.5 text-xs"
       data-testid={`directory-read-${r.type}`}
     >
       <SourceStateBadge state={r.state} />
       <span className="font-medium">{DIRECTORY_LABEL[r.type]}</span>
       {r.state === "complete" ? (
         <span className="text-muted-foreground">
-          Last complete read {formatDate(r.lastCompleteAt, { time: true })} UTC (
-          {relativeTime(r.lastCompleteAt, now)})
+          Read completely {relativeTime(r.lastCompleteAt, now)} (
+          {formatDate(r.lastCompleteAt, { time: true })} UTC)
         </span>
       ) : (
         <span className="min-w-0 wrap-anywhere text-muted-foreground">{text}</span>
@@ -53,6 +61,7 @@ export function DirectoryReadLine({ read: r }: { read: DirectoryRead }) {
           <p className="font-mono text-xs leading-relaxed wrap-anywhere">{r.message}</p>
         </DetailsPopover>
       )}
+      {children && <span className="ml-auto">{children}</span>}
     </div>
   );
 }

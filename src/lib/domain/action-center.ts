@@ -67,8 +67,13 @@ export interface ActionItem {
   detail: string | null;
   clientId: string | null;
   resourceId: string | null;
+  /** Name of the resource the item concerns, when it is in the inventory. */
+  resourceName: string | null;
   href: string;
+  /** Orders the list. */
   detectedAt: string;
+  /** Since when, by the source's own date; null for a state that is only known to hold now. */
+  since: string | null;
 }
 
 function sev(s: Severity | null): ActionItem["severity"] {
@@ -97,7 +102,7 @@ export function alertSeverity(s: string | null): ActionItem["severity"] {
 }
 
 /** Items without a Microsoft record of their own and without a team workflow. */
-const NO_STATE = { microsoft: null, team: null, detail: null } as const;
+const NO_STATE = { microsoft: null, team: null, detail: null, resourceName: null } as const;
 
 const ACTIVE = ["open", "acknowledged", "in_progress"];
 
@@ -125,8 +130,7 @@ export interface ActionInputs {
 export function buildActionItems(input: ActionInputs): ActionItem[] {
   const now = input.now.getTime();
   const items: ActionItem[] = [];
-  const resName = (id: string | null) =>
-    id ? (input.resources.get(id)?.name ?? "resource") : null;
+  const resName = (id: string | null) => (id && input.resources.get(id)?.name) || null;
 
   for (const f of input.findings) {
     if (!f.isCurrent || !ACTIVE.includes(f.status)) continue;
@@ -145,8 +149,10 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
       detail: null,
       clientId: f.clientId,
       resourceId: f.resourceId,
+      resourceName: resName(f.resourceId),
       href: `/security?finding=${f.id}`,
       detectedAt: f.firstDetectedAt,
+      since: f.firstDetectedAt,
     });
   }
 
@@ -168,8 +174,10 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
       detail: null,
       clientId: r.clientId,
       resourceId: r.resourceId,
+      resourceName: resName(r.resourceId),
       href: `/recommendations?recommendation=${r.id}`,
       detectedAt: r.firstDetectedAt,
+      since: r.firstDetectedAt,
     });
   }
 
@@ -201,8 +209,10 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
       detail: null,
       clientId: a.clientId,
       resourceId: a.resourceId,
+      resourceName: resName(a.resourceId),
       href: `/monitoring?tab=alerts&alert=${a.id}`,
       detectedAt: a.startedAt ?? a.firstObservedAt,
+      since: a.startedAt ?? a.firstObservedAt,
     });
   }
 
@@ -222,8 +232,9 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
       ...NO_STATE,
       clientId: budget.clientId,
       resourceId: null,
-      href: `/costs?tab=budgets&budget=${budget.id}`,
+      href: "/budgets",
       detectedAt: input.now.toISOString(),
+      since: null,
     });
   }
 
@@ -261,6 +272,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         resourceId: null,
         href: `/connections?connection=${c.id}`,
         detectedAt: becameStale,
+        since: becameStale,
       });
     }
     const job = lastFinished.get(c.id);
@@ -279,6 +291,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         resourceId: null,
         href: `/connections?connection=${c.id}`,
         detectedAt: job.finishedAt,
+        since: job.finishedAt,
       });
     }
     if (c.credentialExpiresAt) {
@@ -298,6 +311,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
           resourceId: null,
           href: `/connections?connection=${c.id}`,
           detectedAt: input.now.toISOString(),
+          since: null,
         });
       }
     }
@@ -380,10 +394,13 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         .join("\n"),
       clientId: a.clientId,
       resourceId: null,
+      resourceName: null,
       href: `/identity?tab=applications${a.type === "service_principal" ? "&view=enterprise" : ""}&connection=${a.connectionId}&q=${encodeURIComponent(a.appKey)}`,
       detectedAt: new Date(
         Math.min(now, Date.parse(a.firstEndAt) - alertDays * 86_400_000),
       ).toISOString(),
+      // The title says when it ends; the day it came into the period is CloudLedger's own rule.
+      since: null,
     });
   }
 
@@ -393,13 +410,15 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
       id: `health:${h.id}`,
       kind: "health",
       severity: null,
-      title: h.resourceId ? `${resName(h.resourceId)}: ${h.title}` : h.title,
+      title: h.title,
       why: h.summary ?? "Azure reports a health issue affecting this scope.",
       ...NO_STATE,
       clientId: h.clientId,
       resourceId: h.resourceId,
+      resourceName: resName(h.resourceId),
       href: h.resourceId ? `/inventory/${h.resourceId}?tab=monitoring` : "/monitoring",
       detectedAt: h.startedAt,
+      since: h.startedAt,
     });
   }
 

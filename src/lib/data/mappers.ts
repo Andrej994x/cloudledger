@@ -1,3 +1,4 @@
+import { readableConnectionName } from "@/lib/domain/connection-name";
 import { decodeHTMLStrict } from "entities";
 import { serviceEnd } from "@/lib/domain/health-event";
 import {
@@ -222,7 +223,7 @@ export function toConnection(r: Row<"cloud_connections">): Connection {
     id: r.id,
     clientId: r.client_id,
     provider: r.provider as Connection["provider"],
-    displayName: r.display_name,
+    displayName: readableConnectionName(r.display_name),
     authMethod: r.auth_method as Connection["authMethod"],
     externalTenantId: r.external_tenant_id,
     externalTenantName: r.external_tenant_name,

@@ -30,7 +30,7 @@ describe("StoredText", () => {
   });
 });
 
-describe("CapabilityReadState with foldComplete", () => {
+describe("CapabilityReadState with several connections", () => {
   const read = (id: string, at: string, more = {}) =>
     connection({
       id,
@@ -39,14 +39,13 @@ describe("CapabilityReadState with foldComplete", () => {
         inventory: { status: "available", checkedAt: at, lastCompleteAt: at, ...more },
       },
     });
-  const show = (connections: ReturnType<typeof connection>[], fold = true) =>
+  const show = (connections: ReturnType<typeof connection>[]) =>
     render(
       <CapabilityReadState
         capability="inventory"
         provider="Azure inventory"
         clientId={null}
         connections={{ state: "ready", connections }}
-        foldComplete={fold}
       />,
     );
   const a = read("a", "2026-12-22T09:00:00Z");
@@ -80,8 +79,10 @@ describe("CapabilityReadState with foldComplete", () => {
     expect(rows.at(-1)).toContain("2 connections");
   });
 
-  it("lists every connection where the page does not ask for one line", () => {
-    show([a, b], false);
-    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  it("names a single connection with the date of its read", () => {
+    show([a]);
+    const row = screen.getByRole("listitem");
+    expect(row).toHaveTextContent("Azure inventory · Tenant a");
+    expect(row).toHaveTextContent("Last complete read 22 Dec 2026, 09:00");
   });
 });

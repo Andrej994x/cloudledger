@@ -6,16 +6,17 @@ import { useState } from "react";
 import { SEVERITY_DOT } from "@/components/shared/severity-dot";
 import { MultiFilter } from "@/components/shared/filters";
 import { PageHeader } from "@/components/shared/page-header";
+import { PagedResults } from "@/components/shared/pagination";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox, Switch } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
-import { useClientMap, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
+import { useClientMap, usePagedQuery, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
 import { useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { StoredText } from "@/features/shared/read-details";
 import { readableSummary } from "@/lib/domain/connection-state";
-import { formatDate, relativeTime } from "@/lib/domain/format";
+import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
 import {
   DEFERRED_NOTIFICATION_CATEGORIES,
   NOTIFICATION_CATEGORIES,
@@ -23,19 +24,20 @@ import {
   type NotificationCategory,
   type NotificationPreference,
 } from "@/lib/domain/types";
+import { DETAILED_PAGE_SIZE } from "@/lib/use-page";
 import { cn } from "@/lib/utils";
 
 export const NOTIFICATION_CATEGORY_LABELS: Record<NotificationCategory, string> = {
   budget_threshold: "Budget thresholds",
-  cost_anomaly: "Cost anomaly (retired CloudLedger check)",
-  security_finding: "New critical or high security findings",
+  cost_anomaly: "Cost anomalies (no longer sent)",
+  security_finding: "New critical or high findings",
   resource_health: "Resource health incidents",
-  sync_failed: "Failed synchronizations",
-  credential_expiring: "Expiring credentials of CloudLedger connections",
-  infrastructure_change: "New Azure subscriptions found",
+  sync_failed: "Failed syncs",
+  credential_expiring: "Connection credentials expiring",
+  infrastructure_change: "New Azure subscriptions",
   recommendation: "New recommendations",
-  monitor_alert: "Azure Monitor alerts fired (Microsoft severity Sev0 or Sev1)",
-  app_credential_expiry: "Expiring application credentials (Microsoft Entra ID)",
+  monitor_alert: "Azure Monitor alerts, Sev0 and Sev1",
+  app_credential_expiry: "Entra application credentials expiring",
 };
 
 export function NotificationsPage() {
@@ -43,39 +45,55 @@ export function NotificationsPage() {
   const clients = useClientMap();
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [categories, setCategories] = useState<string[]>([]);
-  const list = useRepoQuery(["notifications", "page", unreadOnly], (r) =>
-    r.listNotifications({ unreadOnly, limit: 200 }),
+  // Three lines for each notification, so ten of them fill a screen.
+  const list = usePagedQuery(
+    ["notifications", "page", unreadOnly, categories],
+    (r, at) =>
+      r.listNotifications({
+        unreadOnly,
+        categories: categories as NotificationCategory[],
+        ...at,
+      }),
+    { pageSize: DETAILED_PAGE_SIZE },
   );
+  // Counted by the database over all of the user's notifications, not over the page.
+  const unread = useRepoQuery(["notifications", "unread"], (r) =>
+    r.listNotifications({ unreadOnly: true, pageSize: 1 }),
+  );
+  const filtered = unreadOnly || categories.length > 0;
   const mark = useRepoMutation(
     (r, ids: readonly string[] | "all") => r.markNotificationsRead(ids),
     { invalidate: ["notifications"] },
   );
-  const rows = (list.data ?? []).filter(
-    (n) => categories.length === 0 || categories.includes(n.category),
-  );
-  const unread = (list.data ?? []).filter((n) => !n.readAt).length;
 
   return (
     <>
       <PageHeader
         scoped={false}
         title="Notifications"
-        description="Alerts about budgets, security, health, synchronization and credentials. Only clients you can access are included."
+        description="For the clients you can access."
         actions={
           <Button
             size="sm"
             variant="outline"
-            disabled={unread === 0 || mark.isPending}
+            disabled={!unread.data?.total || mark.isPending}
             onClick={() => mark.mutate("all")}
           >
             <CheckCheck aria-hidden /> Mark all read
           </Button>
         }
       />
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_24rem]">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
         <Card>
           <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
-            <CardTitle>Inbox</CardTitle>
+            <CardTitle>
+              Inbox
+              {unread.data ? (
+                <span className="ml-2 font-normal text-muted-foreground">
+                  {formatNumber(unread.data.total)} unread
+                </span>
+              ) : null}
+            </CardTitle>
             <div className="flex flex-wrap items-center gap-3">
               <MultiFilter
                 label="Category"
@@ -105,20 +123,30 @@ export function NotificationsPage() {
               <ErrorState error={list.error} onRetry={() => void list.refetch()} />
             ) : list.isLoading ? (
               <LoadingBlock rows={6} />
-            ) : rows.length === 0 ? (
-              <EmptyState icon={Bell} title="Nothing here" description="You're all caught up." />
+            ) : list.total === 0 ? (
+              <EmptyState
+                icon={Bell}
+                title={filtered ? "No notifications match these filters" : "No notifications yet"}
+              />
             ) : (
-              <ul className="divide-y">
-                {rows.map((n) => (
-                  <NotificationRow
-                    key={n.id}
-                    n={n}
-                    clientName={n.clientId ? clients.get(n.clientId)?.name : undefined}
-                    href={n.linkPath ? href(n.linkPath) : null}
-                    onRead={() => !n.readAt && mark.mutate([n.id])}
-                  />
-                ))}
-              </ul>
+              <PagedResults
+                pagination={list.pagination}
+                busy={list.busy}
+                label="Notifications"
+                footerClassName="-mx-5 -mb-5 border-t px-5"
+              >
+                <ul className="divide-y">
+                  {list.rows.map((n) => (
+                    <NotificationRow
+                      key={n.id}
+                      n={n}
+                      clientName={n.clientId ? clients.get(n.clientId)?.name : undefined}
+                      href={n.linkPath ? href(n.linkPath) : null}
+                      onRead={() => !n.readAt && mark.mutate([n.id])}
+                    />
+                  ))}
+                </ul>
+              </PagedResults>
             )}
           </CardContent>
         </Card>
@@ -147,7 +175,7 @@ function NotificationRow({
   // Read items are told apart by weight, not by fading: opacity pushed their secondary text
   // below the 4.5:1 contrast minimum (F-16).
   return (
-    <li className="flex gap-3 py-3">
+    <li className="flex gap-3 py-2">
       <span
         aria-hidden
         className="mt-1.5 size-2 shrink-0 rounded-full"
@@ -169,10 +197,10 @@ function NotificationRow({
             text={readableSummary(n.body)}
             original={n.body}
             title={n.title}
-            className="mt-0.5 text-muted-foreground"
+            className="text-xs text-muted-foreground"
           />
         )}
-        <p className="mt-1 text-xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           {NOTIFICATION_CATEGORY_LABELS[n.category]}
           {clientName && ` · ${clientName}`} ·{" "}
           <time dateTime={n.createdAt} title={formatDate(n.createdAt, { time: true })}>
@@ -210,11 +238,11 @@ function PreferencesCard() {
     <Card className="h-fit">
       <CardHeader>
         <div>
-          <CardTitle>Delivery preferences</CardTitle>
+          <CardTitle>How to notify you</CardTitle>
           <CardDescription>
             {mode === "demo"
               ? "Saved in this browser. The demo never sends email."
-              : "Email alerts are sent by the CloudLedger worker through the configured email transport, only while you still have access to what they concern. Until a production provider is configured at deployment, they are written to a local outbox or the server console."}
+              : "Email needs a mail service set up by your CloudLedger operator."}
           </CardDescription>
         </div>
       </CardHeader>
@@ -228,10 +256,10 @@ function PreferencesCard() {
                 <th scope="col" className="pb-2 text-left font-medium">
                   Category
                 </th>
-                <th scope="col" className="pb-2 font-medium">
+                <th scope="col" className="px-1.5 pb-2 font-medium whitespace-nowrap">
                   In app
                 </th>
-                <th scope="col" className="pb-2 font-medium">
+                <th scope="col" className="px-1.5 pb-2 font-medium whitespace-nowrap">
                   Email
                 </th>
               </tr>
@@ -241,10 +269,10 @@ function PreferencesCard() {
                 const p = get(c);
                 return (
                   <tr key={c}>
-                    <th scope="row" className="py-2 pr-2 text-left font-normal">
+                    <th scope="row" className="py-1.5 pr-2 text-left font-normal">
                       {NOTIFICATION_CATEGORY_LABELS[c]}
                     </th>
-                    <td className="py-2 text-center">
+                    <td className="px-1.5 py-1.5 text-center">
                       <Switch
                         checked={p.inApp}
                         disabled={save.isPending}
@@ -252,7 +280,7 @@ function PreferencesCard() {
                         aria-label={`${NOTIFICATION_CATEGORY_LABELS[c]} in app`}
                       />
                     </td>
-                    <td className="py-2 text-center">
+                    <td className="px-1.5 py-1.5 text-center">
                       <Switch
                         checked={p.email}
                         disabled={save.isPending}

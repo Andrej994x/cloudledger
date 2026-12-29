@@ -1,5 +1,6 @@
 "use client";
 
+import { useListKey } from "@/lib/use-page";
 import type { ColumnDef } from "@tanstack/react-table";
 import { useMemo, useState } from "react";
 import { DataTable } from "@/components/shared/data-table";
@@ -15,7 +16,6 @@ import { Badge } from "@/components/ui/badge";
 import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
-  MicrosoftSource,
   MsValue,
   RecordsEmpty,
   ResourceRef,
@@ -154,6 +154,7 @@ export function AzureChangeHistory({ clientId }: { clientId: string | null }) {
   const [types, setTypes] = useState<string[]>([]);
   const [actorTypes, setActorTypes] = useState<string[]>([]);
   const [search, setSearch] = useState("");
+  const listKey = useListKey(types, actorTypes, search);
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -178,6 +179,7 @@ export function AzureChangeHistory({ clientId }: { clientId: string | null }) {
       {
         id: "time",
         header: "Changed (Microsoft)",
+        accessorFn: (r) => r.providerTime ?? "",
         cell: ({ row: { original: r } }) => (
           <span className="whitespace-nowrap tabular-nums">
             {r.providerTime ? formatDate(r.providerTime, { time: true }) : "Not reported"}
@@ -188,36 +190,41 @@ export function AzureChangeHistory({ clientId }: { clientId: string | null }) {
       {
         id: "change",
         header: "Change",
+        accessorFn: (r) => armName(r.resourceKey),
         cell: ({ row: { original: r } }) => {
           const { changes, total } = propertyChanges(r);
           const type = str(r.data.targetResourceType) ?? r.title;
           return (
-            <div className="min-w-0 space-y-1">
+            <div className="min-w-0 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant={CHANGE_VARIANT[r.state ?? ""] ?? "outline"}>
                   {r.state ?? "Not reported"}
                 </Badge>
-                <ResourceRef resourceKey={r.resourceKey} resources={resources} />
+                <ResourceRef
+                  clientId={r.clientId}
+                  resourceKey={r.resourceKey}
+                  resources={resources}
+                />
                 <span className="text-xs text-muted-foreground" title={type ?? undefined}>
                   {type ? typeLabel(type) : "Type not reported"}
                 </span>
               </div>
-              {changes.length > 0 && (
-                <ul className="space-y-0.5 text-xs">
-                  {changes.slice(0, 2).map((c) => (
-                    <ValueChangeLine key={c.path} change={c} />
-                  ))}
-                </ul>
-              )}
-              {total > 2 && (
-                <p className="text-xs text-muted-foreground">
-                  and {total - 2} more propert{total - 2 === 1 ? "y" : "ies"}
-                </p>
-              )}
-              <AzureChangeDetails
-                record={r}
-                subscription={subName.get(r.subscriptionId) ?? "Subscription"}
-              />
+              <div className="flex flex-wrap items-baseline gap-x-3 text-xs">
+                {changes[0] && (
+                  <ul className="min-w-0">
+                    <ValueChangeLine change={changes[0]} />
+                  </ul>
+                )}
+                {total > 1 && (
+                  <p className="text-muted-foreground">
+                    and {total - 1} more propert{total === 2 ? "y" : "ies"}
+                  </p>
+                )}
+                <AzureChangeDetails
+                  record={r}
+                  subscription={subName.get(r.subscriptionId) ?? "Subscription"}
+                />
+              </div>
             </div>
           );
         },
@@ -226,6 +233,7 @@ export function AzureChangeHistory({ clientId }: { clientId: string | null }) {
       {
         id: "who",
         header: "Actor (Microsoft)",
+        accessorFn: (r) => str(r.data.changedBy) ?? "",
         cell: ({ row: { original: r } }) => (
           <div className="text-xs">
             <p>
@@ -241,6 +249,7 @@ export function AzureChangeHistory({ clientId }: { clientId: string | null }) {
       {
         id: "subscription",
         header: "Subscription",
+        accessorFn: (r) => subName.get(r.subscriptionId) ?? "",
         cell: ({ row: { original: r } }) => (
           <span className="text-xs">{subName.get(r.subscriptionId) ?? "Subscription"}</span>
         ),
@@ -252,16 +261,19 @@ export function AzureChangeHistory({ clientId }: { clientId: string | null }) {
 
   return (
     <section aria-label="Azure change history">
-      <MicrosoftSource href="https://learn.microsoft.com/azure/governance/resource-graph/how-to/get-resource-changes">
-        Changes Azure Resource Graph recorded for resources and resource containers in the last 14
-        days, with Microsoft&apos;s actor, client and property changes. Kept by CloudLedger for your
-        change retention period. Not every change is recorded by Microsoft.
-      </MicrosoftSource>
       <CapabilityReadState
         capability="change_history"
         provider="Resource Graph change history"
         clientId={clientId}
         connections={connections}
+        aboutHref="https://learn.microsoft.com/azure/governance/resource-graph/how-to/get-resource-changes"
+        about={
+          <p>
+            Changes Azure Resource Graph recorded for resources and resource containers in the last
+            14 days, with Microsoft&apos;s actor, client and property changes. Kept by CloudLedger
+            for your change retention period. Not every change is recorded by Microsoft.
+          </p>
+        }
       />
       <ScopeNotice filter={{ ...records.scopeFilter, truncated: records.scopeFilter.truncated }} />
       <FilterBar>
@@ -331,6 +343,7 @@ export function AzureChangeHistory({ clientId }: { clientId: string | null }) {
       ) : (
         <DataTable
           data={rows}
+          filterKey={listKey}
           columns={columns}
           isLoading={records.isLoading}
           getRowId={(r) => r.id}

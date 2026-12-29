@@ -142,16 +142,6 @@ export function SourceReadList({
   );
 }
 
-/** The reads that leave something to explain, or undefined: then a tile has no details at all. */
-export function readDetails(
-  reads: readonly SourceRead[] | undefined,
-  title: string,
-): ReactNode | undefined {
-  return reads?.some((r) => r.state !== "complete") ? (
-    <ReadDetails reads={reads} title={title} />
-  ) : undefined;
-}
-
 /** "View details" for the reads behind a value; nothing when there is nothing to explain. */
 export function ReadDetails({
   reads,

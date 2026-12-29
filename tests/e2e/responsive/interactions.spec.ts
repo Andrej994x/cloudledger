@@ -108,7 +108,7 @@ test.describe("on a touch phone", () => {
       "descending",
     );
     await page.getByRole("button", { name: "Next page" }).tap();
-    await expect(page.getByText("51–100 of 125")).toBeVisible();
+    await expect(page.getByText("26–50 of 125")).toBeVisible();
     await box.locator("tbody tr").first().getByRole("link").first().tap();
     await expect(page).toHaveURL(/\/demo\/inventory\/.+/);
   });
@@ -125,6 +125,8 @@ test.describe("on a touch phone", () => {
   test("filters open, select and clear", async ({ page }) => {
     await page.goto("/demo/inventory");
     const filters = page.getByRole("group", { name: "Filters" });
+    // Many filters take one button on a phone.
+    await filters.getByRole("button", { name: "All filters" }).tap();
     await filters.getByRole("button", { name: "Category" }).tap();
     await page.getByRole("option").first().tap();
     await page.keyboard.press("Escape");

@@ -1,5 +1,7 @@
 "use client";
 
+import { useListKey } from "@/lib/use-page";
+import { cn } from "@/lib/utils";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Pencil } from "lucide-react";
 import Link from "next/link";
@@ -13,7 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { AzureLocks } from "./azure-locks";
 import { AzurePolicy } from "./azure-policy";
-import { StatTile } from "@/components/shared/stat-tile";
+import { StatTile, TILE_GRID } from "@/components/shared/stat-tile";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,12 +33,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { fetchAllResources, truncationNotice } from "@/lib/data/fetch-all";
 import { TruncationNotice } from "@/features/shared/truncation-notice";
-import { useClientMap, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
+import { useClientMap, useRepoMutation, useRepoQuery, useClientName } from "@/lib/data/hooks";
 import { isRefined, useScope } from "@/lib/data/scope-context";
 import { resourceScopeQuery } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useCan, useHref } from "@/lib/data/workspace-context";
-import { formatNumber, formatPercent } from "@/lib/domain/format";
+import { formatNumber, formatPercent, pluralize } from "@/lib/domain/format";
 import {
   effectivePolicy,
   missingTagsEmptyLabel,
@@ -50,6 +52,7 @@ import {
   type GovernancePolicyFormInput,
   type GovernancePolicyFormValues,
 } from "@/lib/validation/estate";
+import { CapabilityReadState } from "@/features/shared/capability-read-state";
 
 const GOVERNANCE_TABS = ["requirements", "policy", "locks"] as const;
 
@@ -61,10 +64,7 @@ export function GovernancePage() {
     : "requirements";
   return (
     <>
-      <PageHeader
-        title="Governance"
-        description="Your organization's own requirements (tagging, ownership, classification, budget coverage) as factual percentages, beside Azure Policy compliance and management locks exactly as Microsoft reports them."
-      />
+      <PageHeader title="Governance" />
       <Tabs value={tab} onValueChange={(v) => setTab(v === "requirements" ? null : v)}>
         <TabsList>
           <TabsTrigger value="requirements">Your requirements</TabsTrigger>
@@ -88,8 +88,10 @@ export function GovernancePage() {
 function OwnRequirements() {
   const scope = useScope();
   const { clientId } = scope;
+  const clientName = useClientName();
   const refine = resourceScopeQuery(scope);
   const href = useHref();
+  const listKey = useListKey();
   const data = useRepoQuery(["governance", clientId, refine], async (r) => {
     const [res, policies, clients, budgets] = await Promise.all([
       // Resources of the top-bar scope (G-01).
@@ -116,10 +118,18 @@ function OwnRequirements() {
 
   return (
     <>
-      <p className="mb-3 text-xs text-muted-foreground">
-        Tagging, ownership, classification and budget coverage against your own policies, as factual
-        percentages. Untaggable child resources (such as subnets) are governed through their parent.
-      </p>
+      <CapabilityReadState
+        capability="inventory"
+        provider="Azure inventory"
+        clientId={clientId}
+        about={
+          <p>
+            Shares of the resources in the inventory that meet your organization&apos;s own
+            requirements. Child resources that Azure cannot tag, such as subnets, are covered by
+            their parent. Azure Policy and locks have their own tabs.
+          </p>
+        }
+      />
       <ScopeNotice
         filter={{
           refined: isRefined(scope),
@@ -127,13 +137,13 @@ function OwnRequirements() {
           truncated: false,
           excludedClientLevel: null,
         }}
-        message="Tagging, ownership and classification cover the resources in the selected scope. Budget coverage is measured per client."
+        message="Budget coverage is measured per client, not for the narrower scope."
       />
       {!s ? (
         <LoadingBlock rows={8} />
       ) : (
         <>
-          <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className={cn(TILE_GRID[4], "mb-4")}>
             <StatTile
               label="Fully tagged"
               value={pct(s.fullyTagged)}
@@ -156,14 +166,12 @@ function OwnRequirements() {
             />
           </div>
           <TruncationNotice notice={data.data?.truncated} />
-          <div className="grid gap-6 xl:grid-cols-3">
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             <Card>
               <CardHeader>
                 <div>
                   <CardTitle>Required tag coverage</CardTitle>
-                  <CardDescription>
-                    Share of taggable resources carrying each required tag
-                  </CardDescription>
+                  <CardDescription>Of resources that can be tagged</CardDescription>
                 </div>
               </CardHeader>
               <CardContent>
@@ -199,18 +207,19 @@ function OwnRequirements() {
             </Card>
             <PoliciesCard policies={data.data?.policies ?? []} />
           </div>
-          <Card className="mt-6">
+          <Card className="mt-4">
             <CardHeader>
               <div>
                 <CardTitle>Resources missing required tags</CardTitle>
                 <CardDescription>
-                  {formatNumber(s.missingTagResources.length)} resources
+                  {pluralize(s.missingTagResources.length, "resource")}
                 </CardDescription>
               </div>
             </CardHeader>
             <CardContent>
               <DataTable<{ resource: Resource; missing: string[] }>
                 data={s.missingTagResources}
+                filterKey={listKey}
                 getRowId={(x) => x.resource.id}
                 dense
                 empty={missingTagsEmptyLabel(s)}
@@ -233,6 +242,16 @@ function OwnRequirements() {
                     header: "Type",
                     accessorFn: (x) => typeLabel(x.resource.providerType, x.resource.kind),
                   },
+                  ...(clientId
+                    ? []
+                    : [
+                        {
+                          id: "client",
+                          header: "Client",
+                          accessorFn: (x: { resource: Resource }) =>
+                            clientName(x.resource.clientId),
+                        },
+                      ]),
                   {
                     id: "rg",
                     header: "Resource group",

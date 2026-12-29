@@ -14,8 +14,12 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 | M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | Complete                                                                                                                        |
 | M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Complete except automated accessibility (F-16), page-by-page visual review (G-08) and load testing (F-530)                      |
 
-## Current state (2026-12-27)
+## Current state (2026-12-29)
 
+- **Review of all modules (2026-12-29):** on the same branch and draft pull request. Every module was viewed in the browser
+  and simplified: shorter texts, one state for each source, compact rows and one pagination for all lists. Counts, sorting and CSV files
+  cover the complete list. Several wrong or missing numbers, names and states were corrected, among them C71-B2, B3, B6 and B7. No
+  migration, permission or Microsoft request changed. Details: [UI/UX backlog](./progress/UI_UX_BACKLOG.md#status-after-the-review-of-all-modules-2026-12-29).
 - **Redesign of connecting, Connections and Clients (2026-12-27):** on the same branch and draft pull request. Connecting has three
   steps instead of up to seven, starts from the client that is in view, and synchronizes only after the last action.
   Connections shows one main state for each service, with the rest under Details; a client without a connection has one action

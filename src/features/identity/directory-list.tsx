@@ -1,12 +1,12 @@
 "use client";
 
-import { keepPreviousData } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Inbox } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { DataTable } from "@/components/shared/data-table";
 import { ExportCsvButton, FilterBar, SearchInput } from "@/components/shared/filters";
 import { DataUnavailable, EmptyState, ErrorState } from "@/components/shared/states";
+import { CopyId } from "@/components/shared/copy-id";
 import { Badge } from "@/components/ui/badge";
 import {
   Select,
@@ -22,9 +22,10 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { AboutData } from "@/features/shared/capability-read-state";
 import { NotReturnedBadge } from "@/features/shared/provider-records";
 import type { CsvColumn } from "@/lib/domain/csv";
-import { useRepoQuery } from "@/lib/data/hooks";
+import { usePagedQuery } from "@/lib/data/hooks";
 import { useNow } from "@/lib/data/use-now";
 import { useRepository } from "@/lib/data/workspace-context";
 import {
@@ -55,8 +56,6 @@ import {
   useAlertDays,
 } from "./directory-view";
 
-const PAGE_SIZE = 50;
-
 const SINGULAR: Record<DirectoryObjectType, string> = {
   user: "User",
   group: "Group",
@@ -86,30 +85,31 @@ export function DirectoryList({
   read,
   disconnected,
   search: initialSearch,
+  about,
 }: {
   type: DirectoryObjectType;
   read: DirectoryRead;
   /** Said in the file as well: the data of a disconnected connection is no longer updated. */
   disconnected: string | null;
   search?: string;
+  /** What the list contains and what it does not say. */
+  about: string;
 }) {
   const repo = useRepository();
   const alertDays = useAlertDays();
   const [search, setSearch] = useState(initialSearch ?? "");
   const [filter, setFilter] = useState<DirectoryFilter>("returned");
-  const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<DirectoryObject | null>(null);
   const query = { connectionId: read.connectionId, type, search, filter };
-  const result = useRepoQuery(
-    ["directory", read.connectionId, type, search, filter, page],
-    (r) => r.searchDirectory({ ...query, page, pageSize: PAGE_SIZE }),
-    { placeholderData: keepPreviousData, enabled: read.hasCompleteRead },
+  const result = usePagedQuery(
+    ["directory", read.connectionId, type, search, filter],
+    (r, at) => r.searchDirectory({ ...query, ...at }),
+    { enabled: read.hasCompleteRead },
   );
 
   if (!read.hasCompleteRead)
     return (
       <>
-        <DirectoryReadLine read={read} />
         {read.state === "not_read" ? (
           <EmptyState
             title={`${DIRECTORY_LABEL[type]} have not been read yet`}
@@ -125,17 +125,16 @@ export function DirectoryList({
     );
 
   const plain = !search && filter === "returned";
-  const total = result.data?.total ?? 0;
+  const { total } = result;
   return (
     <>
-      <DirectoryReadLine read={read} />
+      <DirectoryReadLine read={read}>
+        <AboutData title={DIRECTORY_LABEL[type]} text={<p>{about}</p>} />
+      </DirectoryReadLine>
       <FilterBar>
         <SearchInput
           value={search}
-          onChange={(v) => {
-            setSearch(v);
-            setPage(1);
-          }}
+          onChange={setSearch}
           label={`Search ${DIRECTORY_SHORT[type]}`}
           placeholder={
             type === "user"
@@ -145,13 +144,7 @@ export function DirectoryList({
                 : "Search name, application ID, object ID…"
           }
         />
-        <Select
-          value={filter}
-          onValueChange={(v) => {
-            setFilter(v as DirectoryFilter);
-            setPage(1);
-          }}
-        >
+        <Select value={filter} onValueChange={(v) => setFilter(v as DirectoryFilter)}>
           <SelectTrigger
             size="sm"
             aria-label={`Filter ${DIRECTORY_SHORT[type]}`}
@@ -209,12 +202,14 @@ export function DirectoryList({
       ) : (
         <DataTable
           caption={DIRECTORY_LABEL[type]}
-          data={result.data?.rows ?? []}
+          data={result.rows}
           columns={columnsOf(type, setSelected)}
           isLoading={result.isLoading}
+          busy={result.busy}
+          dense
           getRowId={(o) => o.id}
           empty={`No ${DIRECTORY_SHORT[type]} match this search and filter.`}
-          pagination={{ page, pageSize: PAGE_SIZE, total, onPageChange: setPage }}
+          pagination={result.pagination}
         />
       )}
       <Sheet open={!!selected} onOpenChange={(o) => !o && setSelected(null)}>
@@ -242,14 +237,17 @@ function columnsOf(
     cell: ({ row }) => cell(row.original),
     meta: { className: `align-top ${className ?? ""}` },
   });
-  const id = (value: string | null) => (
-    <span className="font-mono text-xs break-all">{value ?? "Not returned"}</span>
-  );
+  const id = (value: string | null, label: string) =>
+    value ? (
+      <CopyId id={value} label={label} />
+    ) : (
+      <span className="text-xs text-muted-foreground">Not returned</span>
+    );
   const name = column(
     "name",
     "Name",
     (o) => (
-      <div className="grid justify-items-start gap-1">
+      <div className="grid justify-items-start gap-0.5">
         <button
           type="button"
           onClick={() => open(o)}
@@ -260,7 +258,10 @@ function columnsOf(
         {specialType(o.properties) && <Badge variant="outline">{specialType(o.properties)}</Badge>}
         <NotReturnedBadge since={o.notReturnedSince} />
         {type === "group" && o.properties.description && (
-          <span className="text-xs wrap-anywhere text-muted-foreground">
+          <span
+            className="line-clamp-1 text-xs wrap-anywhere text-muted-foreground"
+            title={o.properties.description}
+          >
             {o.properties.description}
           </span>
         )}
@@ -269,8 +270,8 @@ function columnsOf(
     "min-w-48",
   );
   const small = (node: ReactNode) => <span className="text-xs">{node}</span>;
-  const appId = column("appId", "Application (client) ID", (o) => id(o.appId), "min-w-44");
-  const objectId = column("objectId", "Object ID", (o) => id(o.objectId), "min-w-44");
+  const appId = column("appId", "Application ID", (o) => id(o.appId, "application ID"));
+  const objectId = column("objectId", "Object ID", (o) => id(o.objectId, "object ID"));
   const credentials = column(
     "credentials",
     "Credentials",

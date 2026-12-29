@@ -5,7 +5,7 @@ import {
   MAX_RESOURCES_IN_BROWSER,
   truncationNotice,
 } from "@/lib/data/fetch-all";
-import { DATA_API_PAGE, readAll, ResultTooLargeError } from "@/lib/data/read-all";
+import { DATA_API_PAGE, readAll, readSteady, ResultTooLargeError } from "@/lib/data/read-all";
 import type { EstateRepository, ResourceQuery } from "@/lib/data/repository";
 import type { Resource } from "@/lib/domain/types";
 
@@ -26,6 +26,37 @@ function table(total: number, cap = DATA_API_PAGE) {
   };
   return { page, calls };
 }
+
+describe("readSteady", () => {
+  it.each([0, 1, 999, 1_000, 1_001, 1_999, 2_000, 2_345])("%i rows, each once", async (n) => {
+    const rows = await readSteady("rows", table(n).page, fail);
+    expect(rows).toEqual(Array.from({ length: n }, (_, i) => i));
+  });
+
+  /** After the first request one of its rows is deleted and another one appears further back. */
+  const moving = (times: number) => {
+    let list = Array.from({ length: 1_500 }, (_, i) => ({ id: `r${i}` }));
+    let left = times;
+    const page = async (from: number, to: number) => {
+      const data = list.slice(from, to + 1);
+      if (from === 0 && left-- > 0) list = [...list.slice(1), { id: `new${left}` }];
+      return { data, error: null };
+    };
+    return { page, now: () => list };
+  };
+
+  it("reads again when a row moved between two pages, although their number is the same", async () => {
+    const t = moving(2);
+    const rows = await readSteady("rows", t.page, fail);
+    expect(rows).toEqual(t.now());
+  });
+
+  it("fails, instead of leaving a row out, when the list never stands still", async () => {
+    await expect(readSteady("Clients", moving(9).page, fail)).rejects.toThrow(
+      "Clients: the list changed while it was read. Try again.",
+    );
+  });
+});
 
 describe("readAll (F-502, F-531)", () => {
   it("reads every row past the 1,000-row cap, one page at a time", async () => {
@@ -104,6 +135,6 @@ describe("fetchAllResources (F-402)", () => {
 
   it("is complete for an empty estate", async () => {
     const all = await fetchAllResources(repo(0).r, {});
-    expect(all).toEqual({ rows: [], total: 0, truncated: false });
+    expect(all).toEqual({ rows: [], total: 0, truncated: false, changed: false });
   });
 });

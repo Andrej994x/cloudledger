@@ -5,7 +5,15 @@ import { LiveRepository } from "@/lib/data/live-repository";
 import { addDays } from "@/lib/domain/dates";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { runSyncJob } from "@/lib/sync/engine";
-import { admin, createOrg, createTestUser, rawDb, seedEstate, type TestUser } from "./helpers";
+import {
+  addMember,
+  admin,
+  createOrg,
+  createTestUser,
+  rawDb,
+  seedEstate,
+  type TestUser,
+} from "./helpers";
 import {
   currentSubscription,
   ScriptedReader,
@@ -129,6 +137,98 @@ describe("B3-W1: complete reads beyond the 1,000-row Data API cap", () => {
     expect(bounded).toMatchObject({ total: 1101, truncated: true });
     expect(bounded.rows).toHaveLength(700);
     expect(truncationNotice(bounded)).toMatch(/^Only the first 700 of 1,101 resources/);
+  });
+
+  it("lists every client, archived ones included (more than 1,000)", async () => {
+    await sql`insert into public.clients (organization_id, name)
+      select ${orgId}, 'Many ' || lpad(g::text, 5, '0') from generate_series(1, 1050) g`;
+    const clients = await repo.listClients({ includeArchived: true });
+    expect(clients.filter((c) => c.name.startsWith("Many "))).toHaveLength(1050);
+    expect(new Set(clients.map((c) => c.id)).size).toBe(clients.length);
+  });
+
+  it("lists every subscription, project, budget and client of a member", async () => {
+    await sql`insert into public.cloud_subscriptions (organization_id, client_id, connection_id,
+        provider, external_id, display_name)
+      select ${orgId}, ${estate.clientId}, ${estate.connectionId}, 'azure',
+        gen_random_uuid()::text, 'Many ' || g from generate_series(1, 1020) g`;
+    await sql`insert into public.projects (organization_id, client_id, name)
+      select ${orgId}, ${estate.clientId}, 'Many ' || g from generate_series(1, 1020) g`;
+    await sql`insert into public.budgets (organization_id, client_id, scope_type, name, amount,
+        currency, period)
+      select ${orgId}, ${estate.clientId}, 'client', 'Many ' || g, 10, 'EUR', 'monthly'
+        from generate_series(1, 1020) g`;
+    const many = (rows: readonly object[], key: string) =>
+      rows.filter((r) => String((r as Record<string, unknown>)[key]).startsWith("Many ")).length;
+    expect(many(await repo.listSubscriptions(estate.clientId), "displayName")).toBe(1020);
+    expect(many(await repo.listProjects(), "name")).toBe(1020);
+    expect(many(await repo.listBudgets(), "name")).toBe(1020);
+
+    const member = await createTestUser("many-clients");
+    await addMember(orgId, member, "viewer", "restricted");
+    await sql`insert into public.client_members (organization_id, user_id, client_id)
+      select ${orgId}, ${member.id}, id from public.clients
+        where organization_id = ${orgId} and name like 'Many %'`;
+    const listed = (await repo.listMembers()).find((x) => x.userId === member.id)!;
+    expect(listed.clientIds).toHaveLength(1050);
+  });
+
+  it("a list with exactly as many rows as one request returns is complete, not an error", async () => {
+    const other = await seedEstate(orgId, "Exactly 1,000");
+    await sql`delete from public.health_events where client_id = ${other.clientId}`;
+    await sql`insert into public.health_events (organization_id, client_id, source, external_id,
+        health_state, title, started_at)
+      select ${orgId}, ${other.clientId}, 'service_health', 'exact-' || g, 'degraded', 'E ' || g,
+        now() from generate_series(1, 1000) g`;
+    expect(await repo.listHealthEvents({ clientId: other.clientId })).toHaveLength(1000);
+  });
+
+  it("sorts the complete sync history and report history, not one page", async () => {
+    const [one] = await sql<{ id: string }[]>`
+      insert into public.cloud_connections (organization_id, client_id, provider, auth_method,
+        external_tenant_id, application_id, display_name, status)
+      select organization_id, client_id, provider, auth_method, gen_random_uuid()::text,
+        gen_random_uuid()::text, '0 first', status
+        from public.cloud_connections where id = ${estate.connectionId}
+      returning id`;
+    await sql`insert into public.sync_jobs (organization_id, client_id, connection_id, kind,
+        trigger, status, created_at, finished_at)
+      select ${orgId}, ${estate.clientId}, ${estate.connectionId}, 'full', 'manual', 'succeeded',
+        now() - (g || ' minutes')::interval, now() from generate_series(1, 59) g`;
+    await sql`insert into public.sync_jobs (organization_id, client_id, connection_id, kind,
+        trigger, status, created_at, finished_at)
+      values (${orgId}, ${estate.clientId}, ${one!.id}, 'full', 'manual', 'failed',
+        now() - interval '5 days', now())`;
+    const at = { clientId: estate.clientId, page: 1, pageSize: 10 };
+    const by = async (field: "createdAt" | "connection" | "status", direction: "asc" | "desc") =>
+      (await repo.listSyncJobs({ ...at, sort: { field, direction } })).rows[0]!;
+    expect((await by("createdAt", "asc")).connectionId).toBe(one!.id);
+    expect((await by("connection", "asc")).connectionId).toBe(one!.id);
+    expect((await by("connection", "desc")).connectionId).toBe(estate.connectionId);
+    expect((await by("status", "asc")).status).toBe("failed");
+    const newest = await repo.listSyncJobs(at);
+    expect(newest.rows.map((j) => j.createdAt)).toEqual(
+      newest.rows
+        .map((j) => j.createdAt)
+        .sort()
+        .reverse(),
+    );
+
+    await sql`insert into public.reports (organization_id, client_id, report_type, date_from,
+        date_to, format, generated_by, generated_at)
+      select ${orgId}, ${estate.clientId}, 'monthly_cost', '2026-11-01', '2026-11-30', 'html',
+        ${owner.id}, now() - (g || ' minutes')::interval from generate_series(1, 30) g`;
+    await sql`insert into public.reports (organization_id, client_id, report_type, date_from,
+        date_to, format, generated_by, generated_at)
+      values (${orgId}, null, 'executive', '2026-01-01', '2026-01-31', 'csv', ${owner.id},
+        now() - interval '9 days')`;
+    const first = async (field: "reportType" | "period" | "format" | "client") =>
+      (await repo.listReports({ page: 1, pageSize: 10, sort: { field, direction: "asc" } }))
+        .rows[0]!;
+    expect((await first("reportType")).reportType).toBe("executive");
+    expect((await first("period")).dateFrom).toBe("2026-01-01");
+    expect((await first("format")).format).toBe("csv");
+    expect((await first("client")).clientId).toBe(estate.clientId);
   });
 
   it("evaluates budgets over more than 1,000 day and currency groups in the worker (F-502)", async () => {

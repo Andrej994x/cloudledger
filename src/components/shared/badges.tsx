@@ -4,7 +4,6 @@ import {
   ArrowDown,
   ArrowUp,
   CheckCircle2,
-  CircleDashed,
   CircleDot,
   CircleHelp,
   Clock,
@@ -17,7 +16,6 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import type {
-  ConnectionStatus,
   FindingStatus,
   HealthState,
   Priority,
@@ -179,19 +177,6 @@ export function PriorityBadge({ priority }: { priority: Priority | null }) {
   return <StatusBadge icon={icon} label={label} variant={variant} />;
 }
 
-const CONNECTION: Record<ConnectionStatus, [string, LucideIcon, Variant]> = {
-  pending: ["Pending", CircleDashed, "muted"],
-  active: ["Connected", CheckCircle2, "success"],
-  degraded: ["Degraded", AlertTriangle, "warning"],
-  error: ["Error", XCircle, "danger"],
-  disabled: ["Disabled", MinusCircle, "muted"],
-};
-
-export function ConnectionStatusBadge({ status }: { status: ConnectionStatus }) {
-  const [label, icon, variant] = CONNECTION[status];
-  return <StatusBadge icon={icon} label={label} variant={variant} />;
-}
-
 const SYNC: Record<SyncStatus, [string, LucideIcon, Variant, boolean?]> = {
   queued: ["Queued", Clock, "muted"],
   running: ["Running", Loader2, "info", true],
@@ -200,6 +185,8 @@ const SYNC: Record<SyncStatus, [string, LucideIcon, Variant, boolean?]> = {
   failed: ["Failed", XCircle, "danger"],
   cancelled: ["Cancelled", MinusCircle, "muted"],
 };
+
+export const syncStatusLabel = (status: SyncStatus): string => SYNC[status][0];
 
 export function SyncStatusBadge({ status }: { status: SyncStatus }) {
   const [label, icon, variant, spin] = SYNC[status];

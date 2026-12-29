@@ -1,5 +1,6 @@
 "use client";
 
+import { SAVINGS_PERIOD_SHORT } from "@/lib/domain/advisor";
 import { hasHealthData } from "@/lib/domain/health";
 import { ConnectionsPending } from "@/features/shared/connections-lookup";
 import { NothingForResource, useOwnConnection } from "./nothing-for-resource";
@@ -38,12 +39,13 @@ import { Segmented, SegmentedItem } from "@/components/ui/segmented";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ResourceMicrosoftRecords } from "./resource-microsoft-records";
 import {
-  useClientMap,
   useEnvironments,
   useProjects,
   useRepoMutation,
   useRepoQuery,
   useSubscriptions,
+  useClientName,
+  usePagedQuery,
 } from "@/lib/data/hooks";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { sanitizeConfig } from "@/lib/domain/config-diff";
@@ -69,6 +71,8 @@ import {
 import { CATEGORY_LABELS, portalUrl, typeLabel } from "@/lib/domain/resource-types";
 import type { MetricName, Resource } from "@/lib/domain/types";
 import { SubscriptionStateBadge } from "@/features/shared/subscription-state";
+import { DETAILED_PAGE_SIZE } from "@/lib/use-page";
+import { PagedResults } from "@/components/shared/pagination";
 
 const NONE = "__none__";
 
@@ -96,13 +100,12 @@ export function ResourceDetailPage() {
 
 function ResourceDetail({ resource: r }: { resource: Resource }) {
   const href = useHref();
-  const clients = useClientMap();
+  const clientName = useClientName();
   const { data: connections } = useRepoQuery(["connections", r.clientId], (repo) =>
     repo.listConnections(r.clientId),
   );
   const tenant = connections?.find((c) => c.id === r.connectionId)?.externalTenantId;
   const portal = portalUrl(r.provider, r.externalId, tenant);
-  const client = clients.get(r.clientId);
 
   return (
     <>
@@ -111,10 +114,10 @@ function ResourceDetail({ resource: r }: { resource: Resource }) {
           <ArrowLeft aria-hidden /> Inventory
         </Link>
       </Button>
-      <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <p className="mb-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-            {client?.name} · {typeLabel(r.providerType, r.kind)}
+            {clientName(r.clientId)} · {typeLabel(r.providerType, r.kind)}
           </p>
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{r.name}</h1>
           <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -194,7 +197,7 @@ function Overview({ resource: r }: { resource: Resource }) {
   const sub = subs?.find((s) => s.id === r.subscriptionId);
   const tags = Object.entries(r.tags);
   return (
-    <div className="grid gap-5 xl:grid-cols-3">
+    <div className="grid gap-4 xl:grid-cols-3">
       <Card className="xl:col-span-2">
         <CardHeader>
           <CardTitle>Details</CardTitle>
@@ -230,10 +233,7 @@ function Overview({ resource: r }: { resource: Resource }) {
       <ClassificationCard resource={r} />
       <Card className="xl:col-span-3">
         <CardHeader>
-          <div>
-            <CardTitle>Tags</CardTitle>
-            <CardDescription>{tags.length ? `${tags.length} tags` : "No tags"}</CardDescription>
-          </div>
+          <CardTitle>Tags{tags.length > 0 && ` (${tags.length})`}</CardTitle>
         </CardHeader>
         <CardContent>
           {tags.length ? (
@@ -272,10 +272,7 @@ function ClassificationCard({ resource: r }: { resource: Resource }) {
   return (
     <Card>
       <CardHeader>
-        <div>
-          <CardTitle>Classification</CardTitle>
-          <CardDescription>Business project and environment</CardDescription>
-        </div>
+        <CardTitle>Classification</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
         <div>
@@ -347,8 +344,8 @@ function Relationships({ resource: r }: { resource: Resource }) {
     return (
       <EmptyState
         icon={Link2}
-        title="No relationships discovered"
-        description="CloudLedger derives relationships from resource configuration (NICs, subnets, private endpoints, hosting plans…)."
+        title="No relationships found"
+        description="None was verified or inferred from what Azure returned. That does not prove the resource is unconnected."
       />
     );
   return (
@@ -576,7 +573,7 @@ function SecurityAndRecs({ resource: r }: { resource: Resource }) {
   // Only the connection that reads this resource says anything about it.
   const own = useOwnConnection(r);
   return (
-    <div className="grid gap-5 xl:grid-cols-2">
+    <div className="grid gap-4 xl:grid-cols-2">
       <Card>
         <CardHeader>
           <CardTitle>Microsoft Defender for Cloud findings</CardTitle>
@@ -656,6 +653,9 @@ function SecurityAndRecs({ resource: r }: { resource: Resource }) {
                     {advisorSavingsValues(x).length > 0 && (
                       <div className="text-xs">
                         <AdvisorSavingsCell rec={x} />
+                        <span className="text-muted-foreground">
+                          Savings estimate, {SAVINGS_PERIOD_SHORT}
+                        </span>
                       </div>
                     )}
                   </div>
@@ -671,31 +671,42 @@ function SecurityAndRecs({ resource: r }: { resource: Resource }) {
 }
 
 function Changes({ resource: r }: { resource: Resource }) {
-  const q = useRepoQuery(["changes", "resource", r.id], (repo) =>
-    repo.listChanges({ resourceId: r.id, pageSize: 100 }),
+  const q = usePagedQuery(
+    ["changes", "resource", r.id],
+    (repo, at) => repo.listChanges({ resourceId: r.id, ...at }),
+    { pageSize: DETAILED_PAGE_SIZE },
   );
   if (q.error) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
   if (q.isLoading) return <LoadingBlock />;
-  if (!q.data?.rows.length) return <EmptyState title="No changes recorded for this resource" />;
+  if (!q.total)
+    return (
+      <EmptyState
+        title="No changes recorded for this resource"
+        description="CloudLedger compares each inventory read with the one before. Azure's own history is under Microsoft records."
+      />
+    );
   return (
     <Card>
-      <CardContent className="pt-4">
-        <ol className="relative space-y-5 border-l pl-5">
-          {q.data.rows.map((c) => (
-            <li key={c.id}>
-              <span
-                aria-hidden
-                className="absolute -left-1.5 mt-1.5 size-3 rounded-full border-2 border-card bg-primary"
-              />
-              <p className="text-sm font-medium">{c.summary}</p>
-              <p className="text-xs text-muted-foreground">
-                {formatDate(c.detectedAt, { time: true })} · {c.actor ?? "Actor not reported"} ·{" "}
-                {CHANGE_SOURCE_LABELS[c.source]}
-              </p>
-              <ChangeDiff diff={c.diff} title={c.summary} />
-            </li>
-          ))}
-        </ol>
+      <CardContent className="pt-3">
+        <PagedResults
+          pagination={q.pagination}
+          busy={q.busy}
+          label="Changes of this resource"
+          footerClassName="border-t px-0"
+        >
+          <ol className="divide-y">
+            {q.rows.map((c) => (
+              <li key={c.id} className="py-2">
+                <p className="text-sm font-medium wrap-anywhere">{c.summary}</p>
+                <p className="text-xs text-muted-foreground">
+                  {formatDate(c.detectedAt, { time: true })} · {c.actor ?? "Actor not reported"} ·{" "}
+                  {CHANGE_SOURCE_LABELS[c.source]}
+                </p>
+                <ChangeDiff diff={c.diff} title={c.summary} />
+              </li>
+            ))}
+          </ol>
+        </PagedResults>
       </CardContent>
     </Card>
   );
@@ -720,8 +731,7 @@ function Configuration({ resource: r }: { resource: Resource }) {
         <div>
           <CardTitle>Configuration snapshot</CardTitle>
           <CardDescription>
-            Read-only properties from the provider, technical names unchanged. Properties with a
-            secret-like name are left out, and secrets inside other values are replaced with
+            As Azure returned it. Properties that may hold a secret are left out or shown as
             [redacted].
           </CardDescription>
         </div>

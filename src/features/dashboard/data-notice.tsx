@@ -1,0 +1,89 @@
+"use client";
+
+import { AlertTriangle, Clock } from "lucide-react";
+import Link from "next/link";
+import { DetailsPopover, SourceReadList } from "@/features/shared/read-details";
+import type { ScopeFilter } from "@/features/shared/scope-filter";
+import { useConnections } from "@/lib/data/hooks";
+import { useNow } from "@/lib/data/use-now";
+import { useHref, useWorkspace } from "@/lib/data/workspace-context";
+import { formatAge, listCapabilitiesShort } from "@/lib/domain/freshness";
+import { pluralize } from "@/lib/domain/format";
+import { sourceRead } from "@/lib/domain/read-status";
+import { CAPABILITIES } from "@/lib/domain/types";
+
+/**
+ * The one place on the dashboard that says how old and how complete the data is, per connection.
+ * The tiles below only carry a short state, so the same sentence does not stand in each of them.
+ * Nothing is shown when every source was read completely and recently.
+ */
+export function DashboardDataNotice({ scope }: { scope: ScopeFilter }) {
+  const { organization } = useWorkspace();
+  const href = useHref();
+  const now = useNow();
+  const connections = useConnections(scope.scope.clientId);
+  const rows = (connections.data ?? [])
+    .filter(
+      (c) =>
+        c.status !== "disabled" &&
+        (!scope.scope.subscriptionId || c.id === scope.subscriptionConnection),
+    )
+    .map((c) => {
+      const reads = CAPABILITIES.map((k) =>
+        sourceRead(c, k, now, organization.settings.stale_after_hours),
+      ).filter((r) => r.state !== "complete" && r.state !== "not_read");
+      const stale = reads.filter((r) => r.state === "stale");
+      const missing = reads.filter((r) => !r.hasCompleteRead);
+      const oldest = Math.max(...stale.map((r) => r.ageHours ?? 0));
+      const parts = [
+        stale.length
+          ? `stale, last complete read ${formatAge(oldest)} ago${
+              stale.length <= 3 ? ` (${listCapabilitiesShort(stale.map((r) => r.capability))})` : ""
+            }`
+          : null,
+        missing.length
+          ? `not available: ${listCapabilitiesShort(missing.map((r) => r.capability))}`
+          : null,
+        !stale.length && !missing.length && reads.length ? "a later sync did not complete" : null,
+      ].filter(Boolean);
+      return { c, reads, stale: stale.length > 0, text: parts.join("; ") };
+    })
+    .filter((r) => r.text);
+  if (!rows.length) return null;
+  const Icon = rows.some((r) => r.stale) ? Clock : AlertTriangle;
+  const shown = rows.slice(0, 3);
+  return (
+    <div
+      role="status"
+      data-testid="dashboard-data-notice"
+      className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/5 px-3 py-2 text-sm"
+    >
+      <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+      <ul className="min-w-0 flex-1 space-y-0.5">
+        {shown.map(({ c, reads, text }) => (
+          <li key={c.id} className="flex flex-wrap items-baseline gap-x-2">
+            <span className="min-w-0 wrap-anywhere">
+              <Link
+                href={href(`/connections?connection=${c.id}`)}
+                className="font-medium hover:underline"
+              >
+                {c.displayName}
+              </Link>
+              : {text}
+            </span>
+            <DetailsPopover title={`${c.displayName}, state of the data`}>
+              <SourceReadList reads={reads} by="source" />
+            </DetailsPopover>
+          </li>
+        ))}
+        {rows.length > shown.length && (
+          <li>
+            <Link href={href("/connections")} className="text-primary hover:underline">
+              {pluralize(rows.length - shown.length, "more connection")}
+            </Link>
+          </li>
+        )}
+      </ul>
+    </div>
+  );
+}

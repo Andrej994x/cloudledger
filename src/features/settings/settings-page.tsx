@@ -7,7 +7,7 @@ import { Controller, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { FormField } from "@/components/shared/form-field";
 import { PageHeader } from "@/components/shared/page-header";
-import { LoadingBlock } from "@/components/shared/states";
+import { LoadingBlock, ErrorState } from "@/components/shared/states";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -49,7 +49,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SecuritySettings } from "@/features/mfa/security-settings";
 import { AccountSettings } from "@/features/account/account-settings";
 import { AppearanceCard } from "@/features/account/appearance-card";
-import { useClients, useMembers, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
+import {
+  useClients,
+  useMembers,
+  useRepoMutation,
+  useRepoQuery,
+  useClientName,
+} from "@/lib/data/hooks";
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
 import { DEFAULT_CREDENTIAL_ALERT_DAYS } from "@/lib/domain/directory";
@@ -69,6 +75,8 @@ import {
   type ProfileFormInput,
   type ProfileFormValues,
 } from "@/lib/validation/settings";
+import { usePagedItems } from "@/lib/use-page";
+import { PagedResults } from "@/components/shared/pagination";
 
 const ORG_TYPES: Record<OrganizationType, string> = {
   msp: "Managed service provider",
@@ -85,11 +93,7 @@ export function SettingsPage() {
   const { mode } = useWorkspace();
   return (
     <>
-      <PageHeader
-        scoped={false}
-        title="Settings"
-        description="Organization profile, members and access, data retention, your own account and its security."
-      />
+      <PageHeader scoped={false} title="Settings" />
       <Tabs value={current} onValueChange={(v) => setTab(v === "organization" ? null : v)}>
         <TabsList>
           <TabsTrigger value="organization">Organization</TabsTrigger>
@@ -120,10 +124,10 @@ export function SettingsPage() {
   );
 }
 
-function ReadOnlyNote({ permission }: { permission: string }) {
+function ReadOnlyNote() {
   return (
     <p className="text-sm text-muted-foreground">
-      Your role can view these settings but not change them ({permission} required).
+      You can view these settings. An owner or administrator can change them.
     </p>
   );
 }
@@ -210,7 +214,7 @@ function OrganizationCard() {
               </Button>
             </div>
           ) : (
-            <ReadOnlyNote permission="org.manage" />
+            <ReadOnlyNote />
           )}
         </form>
       </CardContent>
@@ -282,8 +286,7 @@ function DataCard() {
         <div>
           <CardTitle>Synchronization &amp; retention</CardTitle>
           <CardDescription>
-            Scheduled syncs run from the CloudLedger worker. Older data is removed by the retention
-            job; the audit log is kept separately.
+            Data older than these limits is removed. The audit log is kept separately.
           </CardDescription>
         </div>
       </CardHeader>
@@ -295,7 +298,7 @@ function DataCard() {
             {field(
               "credentialAlertDays",
               "Announce expiring credentials (days before)",
-              "8–180. Connections and applications in Microsoft Entra ID; again at 7 days and on expiry",
+              "8–180. Again at 7 days and on expiry",
             )}
             {field("metricsDays", "Keep metrics (days)", "7–400")}
             {field(
@@ -313,7 +316,7 @@ function DataCard() {
               </Button>
             </div>
           ) : (
-            <ReadOnlyNote permission="org.manage" />
+            <ReadOnlyNote />
           )}
         </form>
       </CardContent>
@@ -329,8 +332,7 @@ function MembersCard() {
   const invitations = useRepoQuery(["invitations"], (r) => r.listInvitations(), {
     enabled: manage,
   });
-  const { data: clients = [] } = useClients();
-  const clientName = new Map(clients.map((c) => [c.id, c.name]));
+  const clientName = useClientName();
   const [inviting, setInviting] = useState(false);
   const [editing, setEditing] = useState<Member | null>(null);
   const [removing, setRemoving] = useState<Member | null>(null);
@@ -343,19 +345,19 @@ function MembersCard() {
     success: "Invitation revoked",
     invalidate: ["invitations"],
   });
+  const pages = usePagedItems(members.data ?? [], "members");
   const pending = (invitations.data ?? []).filter(
     (i) => !i.acceptedAt && !i.revokedAt && i.expiresAt > new Date().toISOString(),
   );
 
   return (
-    <div className="grid gap-6">
+    <div className="grid gap-4">
       <Card>
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
           <div>
             <CardTitle>Members</CardTitle>
             <CardDescription>
-              Roles decide what each person can do; client access limits which clients they see.
-              Both are enforced by the database.
+              A role decides what a person can do; client access, which clients they see.
             </CardDescription>
           </div>
           {manage && (
@@ -365,59 +367,62 @@ function MembersCard() {
           )}
         </CardHeader>
         <CardContent>
-          {members.isLoading ? (
+          {members.error ? (
+            <ErrorState error={members.error} onRetry={() => void members.refetch()} />
+          ) : members.isLoading ? (
             <LoadingBlock rows={4} />
           ) : (
-            <ul className="divide-y">
-              {(members.data ?? []).map((m) => (
-                <li key={m.userId} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-3">
-                  <div className="min-w-0 flex-1 basis-48 wrap-anywhere">
-                    <p className="font-medium">
-                      {m.fullName ?? m.email}
-                      {m.userId === user.id && (
-                        <span className="ml-2 text-xs text-muted-foreground">(you)</span>
-                      )}
-                    </p>
-                    <p className="text-xs text-muted-foreground">{m.email}</p>
-                  </div>
-                  <Badge variant="outline">{ROLE_LABELS[m.role]}</Badge>
-                  <span className="text-xs wrap-anywhere text-muted-foreground md:w-48">
-                    {m.clientAccess === "all"
-                      ? "All clients"
-                      : m.clientIds.map((id) => clientName.get(id) ?? "Client").join(", ") ||
-                        "No clients"}
-                  </span>
-                  <span className="text-xs text-muted-foreground md:w-28">
-                    Joined {formatDate(m.createdAt)}
-                  </span>
-                  {manage && (
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          className="max-md:ml-auto"
-                          aria-label={`Actions for ${m.fullName ?? m.email}`}
-                        >
-                          <MoreHorizontal aria-hidden />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem onSelect={() => setEditing(m)}>
-                          Change role or access
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          className="text-destructive"
-                          onSelect={() => setRemoving(m)}
-                        >
-                          {m.userId === user.id ? "Leave organization" : "Remove"}
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  )}
-                </li>
-              ))}
-            </ul>
+            <PagedResults pagination={pages.pagination} label="Members">
+              <ul className="divide-y">
+                {pages.visible.map((m) => (
+                  <li key={m.userId} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2">
+                    <div className="min-w-0 flex-1 basis-48 wrap-anywhere">
+                      <p className="font-medium">
+                        {m.fullName ?? m.email}
+                        {m.userId === user.id && (
+                          <span className="ml-2 text-xs text-muted-foreground">(you)</span>
+                        )}
+                      </p>
+                      <p className="text-xs text-muted-foreground">{m.email}</p>
+                    </div>
+                    <Badge variant="outline">{ROLE_LABELS[m.role]}</Badge>
+                    <span className="text-xs wrap-anywhere text-muted-foreground md:w-48">
+                      {m.clientAccess === "all"
+                        ? "All clients"
+                        : m.clientIds.map(clientName).join(", ") || "No clients"}
+                    </span>
+                    <span className="text-xs text-muted-foreground md:w-28">
+                      Joined {formatDate(m.createdAt)}
+                    </span>
+                    {manage && (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className="max-md:ml-auto"
+                            aria-label={`Actions for ${m.fullName ?? m.email}`}
+                          >
+                            <MoreHorizontal aria-hidden />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem onSelect={() => setEditing(m)}>
+                            Change role or access
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            className="text-destructive"
+                            onSelect={() => setRemoving(m)}
+                          >
+                            {m.userId === user.id ? "Leave organization" : "Remove"}
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </PagedResults>
           )}
         </CardContent>
       </Card>
@@ -430,7 +435,11 @@ function MembersCard() {
             </div>
           </CardHeader>
           <CardContent>
-            {pending.length === 0 ? (
+            {invitations.error ? (
+              <ErrorState error={invitations.error} onRetry={() => void invitations.refetch()} />
+            ) : invitations.isLoading ? (
+              <LoadingBlock rows={2} />
+            ) : pending.length === 0 ? (
               <p className="text-sm text-muted-foreground">No pending invitations.</p>
             ) : (
               <ul className="divide-y">
@@ -466,7 +475,7 @@ function MembersCard() {
           <CardTitle>Roles</CardTitle>
         </CardHeader>
         <CardContent>
-          <dl className="grid gap-3 text-sm sm:grid-cols-2">
+          <dl className="grid gap-3 text-sm sm:grid-cols-2 xl:grid-cols-3">
             {ROLES.map((r) => (
               <div key={r}>
                 <dt className="font-medium">{ROLE_LABELS[r]}</dt>
@@ -544,7 +553,8 @@ function ClientAccessFields({
   onClients: (ids: string[]) => void;
   error?: string;
 }) {
-  const { data: clients = [] } = useClients();
+  const listed = useClients();
+  const clients = listed.data ?? [];
   return (
     <fieldset className="grid gap-2">
       <legend className="mb-1 text-sm font-medium">Client access</legend>
@@ -559,6 +569,11 @@ function ClientAccessFields({
       </Select>
       {access === "restricted" && (
         <div className="grid max-h-40 gap-0.5 overflow-y-auto rounded-md border p-2 pointer-coarse:max-h-52">
+          {!listed.data && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {listed.error ? "The clients could not be loaded. Close and try again." : "Loading…"}
+            </p>
+          )}
           {clients.map((c) => (
             <div key={c.id} className="flex min-h-7 items-center gap-2 pointer-coarse:min-h-10">
               <Checkbox

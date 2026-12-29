@@ -63,10 +63,10 @@ test("a throttled cost read is named on every cost surface, never shown as no sp
   await page.keyboard.press("Escape");
   // F-07: availability counts state their Resource Health coverage.
   await expect(page.getByTestId("resources-health-hint")).toContainText(
-    "No Azure Resource Health data for these resources; their availability is unknown",
+    "Availability unknown: no Azure Resource Health data",
   );
   // F-06: the attention list is described by its actual order.
-  await expect(page.getByText("Newest items from the Action Center")).toBeVisible();
+  await expect(page.getByText(/^(Newest of \d+ open items?|Open items)$/)).toBeVisible();
   // F-08: Microsoft's subscription state, unchanged.
   await expect(page.getByTestId("subscription-states").first()).toContainText(
     "Synthetic subscription",

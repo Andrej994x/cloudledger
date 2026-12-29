@@ -1,5 +1,6 @@
 "use client";
 
+import { cn } from "@/lib/utils";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Lightbulb, PiggyBank } from "lucide-react";
 import Link from "next/link";
@@ -20,7 +21,7 @@ import {
 import { HistoryTimeline } from "@/components/shared/history";
 import { PageHeader } from "@/components/shared/page-header";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
-import { StatTile } from "@/components/shared/stat-tile";
+import { StatTile, TILE_GRID } from "@/components/shared/stat-tile";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CodeBlock } from "@/components/ui/code-block";
@@ -42,11 +43,12 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import {
-  useClientMap,
   useMemberName,
   useMembers,
   useRepoMutation,
   useRepoQuery,
+  useClientName,
+  useResourcesById,
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useQueryParam } from "@/lib/data/use-query-param";
@@ -65,7 +67,7 @@ import { ACTIVE_RECOMMENDATION_STATUSES } from "@/features/shared/insights";
 import { useScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useSourceTile } from "@/features/shared/source-tile";
-import { CapabilityReadState } from "@/features/shared/capability-read-state";
+import { CapabilityReadState, AboutData } from "@/features/shared/capability-read-state";
 import { notReturnedSince } from "@/lib/domain/not-returned";
 import { RECORD_VIEW_LABEL, recordView } from "@/lib/domain/provider-state";
 import {
@@ -73,6 +75,7 @@ import {
   ADVISOR_STATUS_LABEL,
   SAVINGS_PERIOD_LABEL,
   type AdvisorProviderStatus,
+  SAVINGS_PERIOD_SHORT,
 } from "@/lib/domain/advisor";
 import { compareDecimal } from "@/lib/domain/decimal";
 import { AdvisorSavingsCell, advisorSavingsValues } from "./advisor-savings";
@@ -113,7 +116,7 @@ export function compareSavings(a: Recommendation, b: Recommendation): number {
 export function RecommendationsPage() {
   const { clientId } = useScope();
   const href = useHref();
-  const clients = useClientMap();
+  const clientName = useClientName();
   const [selectedId, setSelectedId] = useQueryParam("recommendation");
   const [view, setView] = useState<RecordView>("current");
   const [search, setSearch] = useState("");
@@ -151,12 +154,11 @@ export function RecommendationsPage() {
     ],
     [recs.data, linked.data],
   );
-  const resources = useRepoQuery(["resources", "names", ids], async (r) =>
-    ids.length ? (await r.listResources({ ids, pageSize: 500, includeDeleted: true })).rows : [],
-  );
+  const resources = useResourcesById(ids);
   const resourceName = useMemo(
-    () => new Map((resources.data ?? []).map((r) => [r.id, r.name])),
-    [resources.data],
+    () => (id: string | null) =>
+      id ? (resources ? (resources.get(id)?.name ?? "Resource not found") : "…") : "",
+    [resources],
   );
 
   const all = scope.ready ? scope.filter(recs.data ?? []) : [];
@@ -167,9 +169,7 @@ export function RecommendationsPage() {
         (!statuses.length || statuses.includes(x.status)) &&
         (!impacts.length || impacts.includes(x.impact ?? NOT_PROVIDED)) &&
         (!search ||
-          `${x.title} ${resourceName.get(x.resourceId ?? "") ?? ""}`
-            .toLowerCase()
-            .includes(search.toLowerCase())),
+          `${x.title} ${resourceName(x.resourceId)}`.toLowerCase().includes(search.toLowerCase())),
     )
     .sort(
       (a, b) => impactRank(a) - impactRank(b) || b.firstDetectedAt.localeCompare(a.firstDetectedAt),
@@ -184,7 +184,7 @@ export function RecommendationsPage() {
     () => [
       {
         id: "impact",
-        header: "Impact (Azure Advisor)",
+        header: "Impact",
         accessorFn: (x) => impactRank(x),
         cell: ({ row }) => <PriorityBadge priority={row.original.impact} />,
       },
@@ -202,10 +202,8 @@ export function RecommendationsPage() {
               {row.original.title}
             </button>
             <p className="text-xs text-muted-foreground">
-              {row.original.resourceId
-                ? (resourceName.get(row.original.resourceId) ?? "Resource")
-                : "Subscription"}
-              {!clientId && ` · ${clients.get(row.original.clientId)?.name ?? ""}`}
+              {row.original.resourceId ? resourceName(row.original.resourceId) : "Subscription"}
+              {!clientId && ` · ${clientName(row.original.clientId)}`}
             </p>
           </div>
         ),
@@ -224,7 +222,7 @@ export function RecommendationsPage() {
       },
       {
         id: "savings",
-        header: "Savings estimate (Azure Advisor)",
+        header: `Savings estimate (${SAVINGS_PERIOD_SHORT})`,
         accessorFn: (x) => x,
         sortingFn: (a, b) => compareSavings(a.original, b.original),
         cell: ({ row }) => <AdvisorSavingsCell rec={row.original} />,
@@ -242,14 +240,26 @@ export function RecommendationsPage() {
         cell: ({ row }) => <RecommendationStatusBadge status={row.original.status} />,
       },
     ],
-    [clientId, clients, resourceName, setSelectedId],
+    [clientId, clientName, resourceName, setSelectedId],
   );
 
   return (
     <>
       <PageHeader
         title="Recommendations"
-        description="Azure Advisor recommendations, as Microsoft returns them, with your team's workflow."
+        description="From Azure Advisor, unchanged, with your team's status."
+        help={
+          <AboutData
+            title="Azure Advisor"
+            text={
+              <p>
+                Impact, solution and savings are Microsoft&apos;s. Microsoft does not document the
+                period of a savings estimate, so none is stated, and estimates are never added
+                together. Your status is kept in CloudLedger and changes nothing in Azure.
+              </p>
+            }
+          />
+        }
         actions={
           <ExportCsvButton<Recommendation>
             name="recommendations"
@@ -262,10 +272,10 @@ export function RecommendationsPage() {
               { header: "Advisor state", value: (x) => advisorStateLabel(x) },
               { header: "Record", value: (x) => RECORD_VIEW_LABEL[recordView(x)] },
               { header: "Your status", value: (x) => RECOMMENDATION_STATUS_LABELS[x.status] },
-              { header: "Client", value: (x) => clients.get(x.clientId)?.name },
+              { header: "Client", value: (x) => clientName(x.clientId) },
               {
                 header: "Resource",
-                value: (x) => (x.resourceId ? resourceName.get(x.resourceId) : ""),
+                value: (x) => resourceName(x.resourceId),
               },
               // Exact text as Advisor returned it; never summed (CBD-28a).
               { header: "savingsAmount (Azure Advisor)", value: (x) => x.advisorSavingsAmount },
@@ -297,8 +307,8 @@ export function RecommendationsPage() {
       />
       {noSource && (
         <p role="status" className="mb-4 text-sm">
-          No enabled Azure connection in this scope. Current Advisor coverage is unavailable. Any
-          saved records remain accessible.
+          No enabled Azure connection in this scope: current recommendations are unavailable. Saved
+          records stay readable.
         </p>
       )}
       {(!noSource || all.length > 0) &&
@@ -307,11 +317,9 @@ export function RecommendationsPage() {
         recs.data &&
         !recs.error &&
         scope.ready && (
-          <div className="mb-5 grid gap-4 sm:grid-cols-3">
+          <div className={cn(TILE_GRID[3], "mb-4")}>
             <StatTile
-              label={
-                view === "current" ? "Current Advisor recommendations" : RECORD_VIEW_LABEL[view]
-              }
+              label={view === "current" ? "Current recommendations" : RECORD_VIEW_LABEL[view]}
               icon={<Lightbulb />}
               {...tile(all.length, `${formatNumber(open.length)} open in your workflow`, {
                 brief: true,
@@ -322,18 +330,16 @@ export function RecommendationsPage() {
               icon={<PiggyBank />}
               {...tile(
                 all.filter((x) => advisorSavingsValues(x).length > 0).length,
-                "Estimates are shown per recommendation, never added together (Microsoft guidance).",
+                "Per recommendation, never added together",
                 { brief: true },
               )}
             />
             <StatTile
               label="High impact"
               tone="warning"
-              {...tile(
-                all.filter((x) => x.impact === "high").length,
-                "Impact as provided by Azure Advisor",
-                { brief: true },
-              )}
+              {...tile(all.filter((x) => x.impact === "high").length, "As rated by Azure Advisor", {
+                brief: true,
+              })}
             />
           </div>
         )}
@@ -418,6 +424,7 @@ export function RecommendationsPage() {
           data={rows}
           columns={columns}
           narrowOrder={NARROW_ORDER}
+          filterKey={JSON.stringify([view, search, categories, statuses, impacts, scope.scope])}
           isLoading={recs.isLoading || !scope.ready}
           getRowId={(x) => x.id}
           empty={
@@ -429,9 +436,9 @@ export function RecommendationsPage() {
       )}
       <RecommendationSheet
         rec={selected}
-        resourceName={selected?.resourceId ? (resourceName.get(selected.resourceId) ?? null) : null}
+        resourceName={selected?.resourceId ? resourceName(selected.resourceId) : null}
         resourceHref={selected?.resourceId ? href(`/inventory/${selected.resourceId}`) : null}
-        clientName={selected ? (clients.get(selected.clientId)?.name ?? "") : ""}
+        clientName={selected ? clientName(selected.clientId) : ""}
         onClose={() => setSelectedId(null)}
         onOpen={setSelectedId}
       />

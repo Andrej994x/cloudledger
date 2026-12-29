@@ -196,6 +196,13 @@ commit RPC fences, retention, `monitoring.manage`). Unit: `azure-sources`, `azur
 (the exact forecast POST path is the only new write-shaped request the guard allows),
 `azure-probes`, `domain/forecast`, `domain/c2c6-presentation`.
 
+**Long lists and numbers of all modules.** Component `pagination` (0, 1, 25, 26, 59, 636 and 1,200 records: page, size, search, sorting, a
+filter or client that changes, and the first record after a page change), `data-table`, `export-csv`; `domain/format-currency`,
+`domain/connection-name`, `domain/defender-extensions`; `data/complete-lists` (a list that changes during an export, the same Azure
+resource of two clients). `data/read-all` (a list that changes between two requests). Integration `complete-reads` (more than 1,000 clients, subscriptions, projects, budgets and clients of a
+member, exactly 1,000 events, histories sorted by the database) and `scopes` (each list returns a resource as its own page does).
+Browser `long-lists` (against the database) and `role-routes` (every module for five roles, one of them limited to one client).
+
 **One or two App Registrations (GR-11).** `shared-application` uses the real server actions, sessions and
 database functions with synthetic answers of Microsoft: Graph added to an existing Azure connection,
 separate failures, a secret replaced for both or neither, a replacement and a disconnect at the same

@@ -4,7 +4,8 @@
 > items below. **C7.2 covers requests of the owner only**: scrollbars, the illustration of the sign-in page and its height on
 > laptops, and the redesign of the public website with its contact form ([PUBLIC_SITE.md](../PUBLIC_SITE.md)). They are not items of this
 > list. **C7.3** (clear data states) answers several items below;
-> see [Status after C7.3](#status-after-c73-2026-12-24). Everything else is open and needs separate owner
+> see [Status after C7.3](#status-after-c73-2026-12-24), and so does the
+> [review of all modules](#status-after-the-review-of-all-modules-2026-12-29). Everything else is open and needs separate owner
 > approval. Items owned by C7 before this closure stay in
 > [DEVELOPMENT_FRAMEWORK.md](../DEVELOPMENT_FRAMEWORK.md#6-finding-ownership).
 
@@ -94,6 +95,66 @@ Open proposals that need an owner decision, because they add a read or a permiss
 - **Names of users, groups and applications in Azure RBAC:** decided. The owner approved Microsoft Graph Core on
   2026-12-24 as a separate, optional, read-only connection (GR-01, [plan](./MICROSOFT_GRAPH_CORE_PLAN.md)).
   Implemented on 2026-12-25 and tested with synthetic data; the live test is open.
+
+## Status after the review of all modules (2026-12-29)
+
+Owner request: a review of every module in the browser and the improvements it needs, on `feature/microsoft-graph-core`
+(draft PR #59). Tested with synthetic data; checks on physical devices are open.
+
+| ID            | Status                                                                                                                                                                 |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| O-1           | Done: a service event shows Microsoft's status and, apart from it, that its impact window ended or that Microsoft no longer returns it                                 |
+| LIM-POLICY-ID | Unchanged: the names of definitions still need the read proposed above                                                                                                 |
+| CX-C2C6-R-01  | Done: a known error of the badge records is shown while the connections load                                                                                           |
+| C71-B2        | Done: the map says that the clients could not be loaded                                                                                                                |
+| C71-B3        | Done: Members & access says that members or invitations could not be loaded                                                                                            |
+| C71-B5        | Done: a filter bar with many controls opens on request on a phone; the search stays visible                                                                            |
+| C71-B6        | Done in the shared table: it kept the value of a cell for as long as the row existed, so a late name stayed "…" and was sorted as "…". Tested in `pagination.test.tsx` |
+| C71-B7        | Done: the decimals depend on each amount alone, and an amount below half a cent reads "<€0.01". Tested in both orders in `format-currency.test.ts`                     |
+
+**Lists.** All lists use one pagination: 25 rows, 10 for detailed records, and a choice of 10, 25 or 50. Another page starts at its first
+record. A filter, sorting or client that changes starts the list on page 1. Sorting and CSV files cover the whole list, not the page.
+Tested with 0 to 1,200 records in `tests/unit/components/pagination.test.tsx` and against the database in
+`tests/e2e/long-lists.spec.ts`.
+
+**Accuracy.** Corrected in this review, apart from the entries above:
+
+| No.   | What was wrong                                                                                                          | Now                                                                                                              |
+| ----- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| UR-01 | Inventory and the map said "No data" about the health of every resource: the lists did not read the time of the check   | The time is read; `tests/integration/scopes.test.ts` compares each list with the page of the resource            |
+| UR-02 | The map coloured resources without health data like available ones                                                      | Their own colour, "Unknown or no data"                                                                           |
+| UR-03 | A page number, or a filter of one client, stayed active for another client                                              | Each list has a key of its search, filters and scope; the table component requires it                            |
+| UR-04 | Change history and audit log could repeat or miss rows between pages; their CSV files ended at 5,000 rows               | One total order; files hold the complete list, up to 50,000 rows, and say so when it is cut or changed meanwhile |
+| UR-05 | Notifications, sync history, report requests, budget alerts and health events were cut at 200 or 500 without a word     | Read in pages or completely                                                                                      |
+| UR-06 | Clients, connections, subscriptions, projects, budgets and the clients of a member ended at 1,000                       | Read completely (`tests/integration/complete-reads.test.ts`)                                                     |
+| UR-07 | Two clients with the same Azure resource: a link could open the resource of the other client                            | A resource is found by client and Microsoft id                                                                   |
+| UR-08 | Findings with severity Critical were not counted on the dashboard and in reports                                        | Counted; severities Microsoft did not return are named so                                                        |
+| UR-09 | A budget without cost data was drawn as 0 % used                                                                        | "No cost data", without a bar                                                                                    |
+| UR-10 | The numbers of a client opened the module for the client, or the subscription, chosen before                            | They open the whole client                                                                                       |
+| UR-11 | "No impacted resources listed" while the list was loading, failed or incomplete; an unreported extension counted as off | Each state has its own words                                                                                     |
+| UR-12 | One directory was "Partial" in Connections and "Degraded" in Identity                                                   | One main state with the same word on the dashboard, in Connections, Clients and Identity                         |
+
+**Independent review** (Codex, read-only, on a separate checkout, three parts). Confirmed and corrected: UR-06, UR-07, the second half
+of UR-10, UR-11, a list that changes during an export, the page of an earlier filter that came back, an attempt time shown for sources with
+different times, demo and live counting active events differently, no message after a failed export, the wording of a very small negative
+amount, a table that kept its page after a filter change, the sorting of the sync history and the report requests (now in the database), the
+connection state on the dashboard apart from the last sync, and the list of what the retention period removes. Checked and not a defect: the
+first record under the top bar after a page change (the page keeps 72 px free, tested in the browser), and exactly 1,000 rows (the database
+answers with an empty page, tested).
+
+A second round looked at these corrections alone. Corrected: "No impacted resources listed" also appeared when the last complete read was
+old or a newer one was incomplete; an extension state other than True and False counted as off; impacted resources were matched by the id of
+the event without the client; clients, connections, subscriptions, projects, budgets and the clients of a member are read again when the
+list changed between two requests, and fail rather than leave a row out.
+
+**Known limitation.** Long lists of synchronized records and CSV files are read in several requests. A row that is added or removed
+meanwhile is noticed when a record repeats or the total changes, and the file says so. One removed and one added at the same moment can
+stay unnoticed. A reading at one point in time needs a function in the database, so a migration.
+
+**Proposed, not built:** a tenant (directory) filter for the whole application. Today the top bar chooses the client, subscription,
+project and environment, and Identity chooses its directory. A tenant filter would need one rule for modules whose data has no tenant
+(budgets, projects, audit log), for clients whose Azure and Microsoft Graph tenants differ, and for links and reports. It changes the
+scope model and needs its own approval.
 
 ## Application-wide task: data already on an open page (CX-J-01)
 

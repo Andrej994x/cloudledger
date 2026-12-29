@@ -14,19 +14,20 @@ import { cn } from "@/lib/utils";
 export function NotificationsBell() {
   const [open, setOpen] = useState(false);
   const href = useHref();
-  const { data: items = [] } = useRepoQuery(["notifications", "recent"], (r) =>
-    r.listNotifications({ limit: 8 }),
+  const recent = useRepoQuery(["notifications", "recent"], (r) =>
+    r.listNotifications({ pageSize: 8 }),
   );
-  const { data: unread = [] } = useRepoQuery(["notifications", "unread"], (r) =>
-    r.listNotifications({ unreadOnly: true, limit: 100 }),
+  const unread = useRepoQuery(["notifications", "unread"], (r) =>
+    r.listNotifications({ unreadOnly: true, pageSize: 1 }),
   );
+  const items = recent.data?.rows ?? [];
   const markAll = useRepoMutation((r) => r.markNotificationsRead("all"), {
     invalidate: ["notifications"],
   });
   const markOne = useRepoMutation((r, id: string) => r.markNotificationsRead([id]), {
     invalidate: ["notifications"],
   });
-  const count = unread.length;
+  const count = unread.data?.total ?? 0;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -60,7 +61,11 @@ export function NotificationsBell() {
         <ul className="max-h-96 min-h-0 overflow-y-auto">
           {items.length === 0 && (
             <li className="px-3 py-6 text-center text-sm text-muted-foreground">
-              You&apos;re all caught up.
+              {recent.error
+                ? "Notifications could not be loaded."
+                : recent.data
+                  ? "No notifications."
+                  : "Loading…"}
             </li>
           )}
           {items.map((n) => (

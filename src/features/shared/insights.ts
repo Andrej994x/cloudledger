@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
+import { clientResourceKey, fetchResourcesById, fetchResourcesByKey } from "@/lib/data/fetch-all";
 import { useRepoQuery } from "@/lib/data/hooks";
 import type { Refinement } from "@/lib/data/scope-context";
 import { useNow } from "@/lib/data/use-now";
@@ -146,10 +147,20 @@ export function useBudgetStatuses(clientId: string | null) {
 
 /**
  * Microsoft Secure Score items as last read, one per subscription and score (P-19). Each is
- * shown on its own: scores of different subscriptions are never averaged or combined.
+ * shown on its own: scores of different subscriptions are never averaged or combined. In the order
+ * of the subscriptions' names, so every screen starts with the same ones.
  */
 export function useSecureScores(clientId: string | null) {
-  return useRepoQuery(["secure-scores", clientId], (r) => r.listSecureScores(clientId));
+  return useRepoQuery(["secure-scores", clientId], async (r) => {
+    const [scores, subscriptions] = await Promise.all([
+      r.listSecureScores(clientId),
+      // Without the names the scores are still shown, in the order of the database.
+      r.listSubscriptions(clientId).catch(() => []),
+    ]);
+    const name = new Map(subscriptions.map((x) => [x.id, x.displayName]));
+    const of = (x: (typeof scores)[number]) => name.get(x.subscriptionId) ?? "";
+    return [...scores].sort((a, b) => of(a).localeCompare(of(b), "en"));
+  });
 }
 
 /** Narrowing applied to action items in a refined scope (see `useScopeFilter`). */
@@ -190,20 +201,13 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
     const keys = [
       ...new Set(rawAlerts.map((a) => a.targetResourceKey).filter((k): k is string => !!k)),
     ];
-    const byKey = new Map<string, string>();
-    for (let i = 0; i < keys.length && i < 1000; i += 100)
-      for (const res of (
-        await r.listResources({
-          clientId,
-          externalKeys: keys.slice(i, i + 100),
-          includeDeleted: true,
-          pageSize: 100,
-        })
-      ).rows)
-        byKey.set(res.externalId.toLowerCase(), res.id);
+    const byKey = await fetchResourcesByKey(r, keys, clientId);
+    const targets = [...byKey.values()];
     const alerts = rawAlerts.map((a) => ({
       ...a,
-      resourceId: a.targetResourceKey ? (byKey.get(a.targetResourceKey) ?? null) : null,
+      resourceId: a.targetResourceKey
+        ? (byKey.get(clientResourceKey(a.clientId, a.targetResourceKey))?.id ?? null)
+        : null,
     }));
     const ids = [
       ...new Set(
@@ -212,9 +216,7 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
           .filter((x): x is string => !!x),
       ),
     ];
-    const resources = ids.length
-      ? (await r.listResources({ ids, pageSize: 500, includeDeleted: true })).rows
-      : [];
+    const resources = [...(await fetchResourcesById(r, ids)).values(), ...targets];
     return {
       findings,
       recommendations,

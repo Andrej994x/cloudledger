@@ -16,9 +16,17 @@ import { signIn } from "./support/sign-in";
 
 const ROUTES: [string, string][] = [
   ["/app", "Dashboard"],
+  ["/app/actions", "Action Center"],
+  ["/app/clients", "Clients"],
   ["/app/inventory", "Inventory"],
+  ["/app/map", "Infrastructure Map"],
+  ["/app/projects", "Projects & Environments"],
   ["/app/costs", "Costs"],
+  ["/app/budgets", "Budgets"],
   ["/app/security", "Microsoft security"],
+  ["/app/identity", "Identity"],
+  ["/app/monitoring", "Monitoring"],
+  ["/app/changes", "Changes"],
   ["/app/recommendations", "Recommendations"],
   ["/app/governance", "Governance"],
   ["/app/connections", "Cloud connections"],
@@ -36,6 +44,8 @@ test("every role renders every page heading (O-03)", async ({ browser }) => {
   const members = {
     engineer: await createOrganizationMember(owner.organizationId, "o03-eng", "cloud_engineer"),
     viewer: await createOrganizationMember(owner.organizationId, "o03-viewer", "viewer"),
+    finance: await createOrganizationMember(owner.organizationId, "o03-finance", "finance"),
+    analyst: await createOrganizationMember(owner.organizationId, "o03-sec", "security_analyst"),
     restricted: await createOrganizationMember(
       owner.organizationId,
       "o03-restricted",
@@ -61,6 +71,9 @@ test("every role renders every page heading (O-03)", async ({ browser }) => {
       }
       if ((await page.getByText("Something went wrong").count()) > 0)
         failures.push(`${role} ${route}: error boundary`);
+      // The name of a client is never shown to a member without access to it.
+      if (role === "restricted" && (await page.getByText("O-03 Client B").count()) > 0)
+        failures.push(`${role} ${route}: names a client without access`);
     }
     if (errors.length) failures.push(`${role}: page errors ${errors.join(" | ")}`);
     await context.close();

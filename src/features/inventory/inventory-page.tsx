@@ -18,11 +18,12 @@ import { ErrorState } from "@/components/shared/states";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import {
-  useClientMap,
   useEnvironments,
   useProjects,
   useRepoQuery,
   useSubscriptions,
+  useClientName,
+  usePagedQuery,
 } from "@/lib/data/hooks";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import { SubscriptionStates } from "@/features/shared/subscription-state";
@@ -39,14 +40,13 @@ import {
 } from "./inventory-view";
 import { SavedViewsMenu } from "./saved-views-menu";
 import { TypedViews } from "./typed-views";
-import { useScope } from "@/lib/data/scope-context";
+import { useScope, isRefined } from "@/lib/data/scope-context";
 import { useHref, useRepository, useWorkspace } from "@/lib/data/workspace-context";
 import { relativeTime } from "@/lib/domain/format";
 import { CATEGORY_LABELS, typeLabel } from "@/lib/domain/resource-types";
 import type { HealthState, Resource, ResourceCategory } from "@/lib/domain/types";
 import { HEALTH_LABELS, hasHealthData, healthLabel } from "@/lib/domain/health";
 
-const PAGE_SIZE = 50;
 /** Shown first on a phone. */
 const NARROW_ORDER = ["name", "healthState"];
 
@@ -99,12 +99,11 @@ export function InventoryPage() {
   const { clientId } = scope;
   const href = useHref();
   const repo = useRepository();
-  const clients = useClientMap();
+  const clientName = useClientName();
   // F-08: Microsoft's state of each subscription in scope (context only).
   const subscriptions = useSubscriptions(clientId);
   const params = useSearchParams();
   const [filters, setFilters] = useState<Filters>(() => filtersFromParams(params));
-  const [page, setPage] = useState(1);
   const [sorting, setSorting] = useState<SortingState>([{ id: "name", desc: false }]);
   // Column selection (F-17), remembered per workspace in this browser.
   const { organization } = useWorkspace();
@@ -140,7 +139,6 @@ export function InventoryPage() {
     setFilters(view.filters);
     setSorting(view.sorting.length ? view.sorting : [{ id: "name", desc: false }]);
     setHidden(view.hiddenColumns);
-    setPage(1);
     setActiveView(id);
   };
   const { data: projects = [] } = useProjects(clientId);
@@ -148,10 +146,7 @@ export function InventoryPage() {
   const projectName = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
   const envName = useMemo(() => new Map(environments.map((e) => [e.id, e.name])), [environments]);
 
-  const update = (patch: Partial<Filters>) => {
-    setFilters((f) => ({ ...f, ...patch }));
-    setPage(1);
-  };
+  const update = (patch: Partial<Filters>) => setFilters((f) => ({ ...f, ...patch }));
 
   const query: ResourceQuery = {
     clientId,
@@ -171,8 +166,8 @@ export function InventoryPage() {
       : undefined,
   };
 
-  const resources = useRepoQuery(["resources", "list", query, page], (r) =>
-    r.listResources({ ...query, page, pageSize: PAGE_SIZE }),
+  const resources = usePagedQuery(["resources", "list", query], (r, at) =>
+    r.listResources({ ...query, ...at }),
   );
   const refine = {
     subscriptionId: scope.subscriptionId,
@@ -227,7 +222,7 @@ export function InventoryPage() {
               id: "client",
               header: "Client",
               enableSorting: false,
-              cell: ({ row }) => clients.get(row.original.clientId)?.name ?? "—",
+              cell: ({ row }) => clientName(row.original.clientId),
               meta: { className: "min-w-36 wrap-anywhere" },
             } satisfies ColumnDef<Resource>,
           ]
@@ -290,7 +285,7 @@ export function InventoryPage() {
         meta: { className: "whitespace-nowrap" },
       },
     ],
-    [clientId, clients, envName, projectName, href],
+    [clientId, clientName, envName, projectName, href],
   );
 
   const active = JSON.stringify(filters) !== JSON.stringify(EMPTY);
@@ -299,7 +294,6 @@ export function InventoryPage() {
     <>
       <PageHeader
         title="Inventory"
-        description="Every discovered resource across tenants and subscriptions. Unknown resource types are listed with their original provider type."
         actions={
           <>
             <SavedViewsMenu
@@ -311,7 +305,7 @@ export function InventoryPage() {
             <ColumnsMenu columns={INVENTORY_COLUMNS} hidden={hidden} onChange={setHidden} />
             <ExportCsvButton<Resource>
               name="inventory"
-              disabled={!resources.data?.total}
+              disabled={!resources.total}
               load={async () => {
                 // Everything matching the filters; a bounded export says so (F-402).
                 const all = await fetchAllResources(repo, query);
@@ -321,7 +315,7 @@ export function InventoryPage() {
                 { header: "Name", value: (r) => r.name },
                 { header: "Type", value: (r) => r.providerType },
                 { header: "Category", value: (r) => CATEGORY_LABELS[r.category] },
-                { header: "Client", value: (r) => clients.get(r.clientId)?.name ?? "" },
+                { header: "Client", value: (r) => clientName(r.clientId) },
                 { header: "Resource group", value: (r) => r.resourceGroup },
                 { header: "Region", value: (r) => r.region },
                 {
@@ -342,7 +336,7 @@ export function InventoryPage() {
           </>
         }
       />
-      <p className="-mt-2 mb-3 empty:hidden">
+      <p className="-mt-1 mb-3 empty:hidden">
         <SubscriptionStates
           subscriptions={(subscriptions.data ?? []).filter(
             (s) => !scope.subscriptionId || s.id === scope.subscriptionId,
@@ -354,12 +348,7 @@ export function InventoryPage() {
         providerTypes={filters.providerTypes}
         onChange={(providerTypes) => update({ providerTypes })}
       />
-      <CapabilityReadState
-        capability="inventory"
-        provider="Azure inventory"
-        clientId={clientId}
-        foldComplete
-      />
+      <CapabilityReadState capability="inventory" provider="Azure inventory" clientId={clientId} />
       <FilterBar>
         <SearchInput
           value={filters.search}
@@ -444,21 +433,24 @@ export function InventoryPage() {
       ) : (
         <DataTable
           caption="Resources"
-          data={resources.data?.rows ?? []}
+          data={resources.rows}
           columns={columns}
           columnVisibility={visibilityOf(hidden)}
           narrowOrder={NARROW_ORDER}
           isLoading={resources.isLoading}
+          busy={resources.busy}
+          dense
           getRowId={(r) => r.id}
           rowHref={(r) => href(`/inventory/${r.id}`)}
-          empty={active ? "No resources match these filters." : "No resources discovered yet."}
-          serverSorting={{ sorting, onSortingChange: (s) => (setSorting(s), setPage(1)) }}
-          pagination={{
-            page,
-            pageSize: PAGE_SIZE,
-            total: resources.data?.total ?? 0,
-            onPageChange: setPage,
-          }}
+          empty={
+            active
+              ? "No resources match these filters."
+              : isRefined(scope)
+                ? "No resources in this scope."
+                : "No resources in the data read so far."
+          }
+          serverSorting={{ sorting, onSortingChange: setSorting }}
+          pagination={resources.pagination}
         />
       )}
     </>

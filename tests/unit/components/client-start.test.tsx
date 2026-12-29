@@ -13,6 +13,8 @@ import { client, connection } from "../factories";
  * numbers or tables, a short form, and the client is kept on the way to its first connection.
  */
 const push = vi.fn();
+const setClientId = vi.fn();
+const setRefinement = vi.fn();
 let params: Record<string, string> = {};
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push, replace: vi.fn() }),
@@ -28,8 +30,8 @@ vi.mock("@/lib/data/scope-context", async (orig) => ({
     subscriptionId: null,
     projectId: null,
     environmentId: null,
-    setClientId: vi.fn(),
-    setRefinement: vi.fn(),
+    setClientId,
+    setRefinement,
   }),
 }));
 const { ClientsPage } = await import("@/features/clients/clients-page");
@@ -80,6 +82,18 @@ beforeEach(() => {
   clients = [client({ id: ID, name: "Contoso Ltd" })];
   azure = async () => [];
   graph = async () => [];
+});
+
+it("a number of the client opens the whole client, not a subscription chosen before", async () => {
+  azure = async () => [connection({ clientId: ID })];
+  show(<ClientDetailPage />);
+  fireEvent.click(await screen.findByRole("link", { name: /Resources/ }));
+  expect(setClientId).toHaveBeenCalledWith(ID);
+  expect(setRefinement).toHaveBeenCalledWith({
+    subscriptionId: null,
+    projectId: null,
+    environmentId: null,
+  });
 });
 
 describe("nothing connected", () => {

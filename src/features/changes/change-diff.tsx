@@ -147,7 +147,7 @@ export function ChangeDetails({
 export function ChangeDiff({
   diff,
   title = "Detected change",
-  initial = 3,
+  initial = 1,
 }: {
   diff: readonly DiffEntry[];
   title?: string;
@@ -160,14 +160,14 @@ export function ChangeDiff({
     after: valueText(d.path, d.after),
   }));
   return (
-    <div className="mt-1.5 space-y-1">
-      <ul className="space-y-0.5 text-xs">
+    <div className="mt-0.5 flex flex-wrap items-baseline gap-x-3 text-xs">
+      <ul className="min-w-0 space-y-0.5">
         {changes.slice(0, initial).map((c) => (
           <ValueChangeLine key={c.path} change={c} />
         ))}
       </ul>
       {changes.length > initial && (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-muted-foreground">
           and {changes.length - initial} more propert
           {changes.length - initial === 1 ? "y" : "ies"}
         </p>

@@ -1,11 +1,12 @@
 "use client";
 
+import type { SyncJobSortField } from "@/lib/data/repository";
 import { Plus } from "lucide-react";
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { SyncStatusBadge } from "@/components/shared/badges";
-import { DataTable } from "@/components/shared/data-table";
+import { DataTable, useServerSorting, type ServerSorting } from "@/components/shared/data-table";
 import { PageHeader } from "@/components/shared/page-header";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,7 @@ import {
   useConnections,
   useGraphConnections,
   useRepoMutation,
+  usePagedQuery,
   useRepoQuery,
   useSubscriptions,
   useSyncStates,
@@ -317,37 +319,44 @@ export function ConnectionsPage() {
 /** The newest jobs, only to look at; nothing on the page is derived from them. */
 function History({ connections }: { connections: Pick<Connection, "id" | "displayName">[] }) {
   const { clientId } = useScope();
-  const jobs = useRepoQuery(["sync-jobs", clientId], (r) =>
-    r.listSyncJobs({ clientId, limit: 200 }),
+  const { sort, serverSorting } = useServerSorting<SyncJobSortField>({
+    field: "createdAt",
+    desc: true,
+  });
+  const jobs = usePagedQuery(["sync-jobs", clientId, sort], (r, at) =>
+    r.listSyncJobs({ clientId, sort, ...at }),
   );
   if (jobs.error) return <ErrorState error={jobs.error} onRetry={() => void jobs.refetch()} />;
-  if (jobs.data?.length === 0)
+  if (jobs.data?.total === 0)
     return (
       <p className="py-6 text-sm text-muted-foreground">
         No syncs yet. The first one appears here as soon as it is queued.
       </p>
     );
-  return <JobsTable jobs={jobs.data ?? []} loading={jobs.isLoading} connections={connections} />;
+  return <JobsTable jobs={jobs} connections={connections} serverSorting={serverSorting} />;
 }
 
 function JobsTable({
   jobs,
-  loading,
   connections,
+  serverSorting,
 }: {
-  jobs: SyncJob[];
-  loading: boolean;
+  serverSorting: ServerSorting;
+  jobs: ReturnType<typeof usePagedQuery<SyncJob>>;
   connections: Pick<Connection, "id" | "displayName">[];
 }) {
   const name = new Map(connections.map((c) => [c.id, c.displayName]));
   return (
     <DataTable<SyncJob>
-      data={jobs}
-      isLoading={loading}
+      data={jobs.rows}
+      isLoading={jobs.isLoading}
+      busy={jobs.busy}
+      pagination={jobs.pagination}
+      serverSorting={serverSorting}
+      caption="Syncs"
       getRowId={(j) => j.id}
       dense
-      pageSize={15}
-      empty="No synchronizations yet."
+      empty="No syncs yet."
       columns={[
         {
           accessorKey: "createdAt",
@@ -360,12 +369,13 @@ function JobsTable({
           id: "connection",
           header: "Connection",
           accessorFn: (j) => name.get(j.connectionId) ?? "—",
+          meta: { className: "min-w-44" },
         },
         {
           accessorKey: "kind",
           header: "Kind",
           cell: ({ getValue }) => (
-            <span className="capitalize">
+            <span className="whitespace-nowrap capitalize">
               {getValue() === "identity" ? "Microsoft Entra ID" : String(getValue())}
             </span>
           ),
@@ -383,6 +393,7 @@ function JobsTable({
         {
           id: "duration",
           header: "Duration",
+          enableSorting: false,
           accessorFn: (j) =>
             j.startedAt && j.finishedAt ? Date.parse(j.finishedAt) - Date.parse(j.startedAt) : -1,
           cell: ({ getValue }) => {

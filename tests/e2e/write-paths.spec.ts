@@ -111,10 +111,13 @@ test.describe("write paths persist (CBD-31 §6)", () => {
 
     await page.goto("/app/notifications");
     // F-04: only the produced categories are offered.
-    await expect(page.getByRole("switch", { name: "Expiring credentials in app" })).toHaveCount(0);
+    await expect(page.getByRole("switch", { name: /^Cost anomalies/ })).toHaveCount(0);
     await expect(
-      page.getByRole("switch", { name: "New Azure subscriptions found in app" }),
+      page.getByRole("switch", { name: "Connection credentials expiring in app" }),
     ).toHaveCount(1);
+    await expect(page.getByRole("switch", { name: "New Azure subscriptions in app" })).toHaveCount(
+      1,
+    );
     await expect(page.getByRole("switch", { name: "New recommendations in app" })).toHaveCount(0);
     const email = page.getByRole("switch", { name: "Budget thresholds by email" });
     await email.click();
@@ -154,7 +157,7 @@ test.describe("write paths persist (CBD-31 §6)", () => {
     if (error) throw error;
     await signIn(page, owner);
     await page.goto("/app/notifications");
-    await page.getByRole("switch", { name: "Failed synchronizations by email" }).click();
+    await page.getByRole("switch", { name: "Failed syncs by email" }).click();
     await expect
       .poll(async () => {
         const { data } = await db

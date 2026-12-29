@@ -3,6 +3,7 @@
 import { Cloud } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
+import { nameWithoutService } from "@/lib/domain/connection-name";
 import { Button } from "@/components/ui/button";
 import { SubscriptionStateBadge } from "@/features/shared/subscription-state";
 import { useScope } from "@/lib/data/scope-context";
@@ -69,7 +70,7 @@ export function AzureRow({
       icon={Cloud}
       title="Azure Infrastructure"
       of={of}
-      name={c.displayName}
+      name={nameWithoutService(c.displayName)}
       onOpen={() => onOpen()}
       synthetic={c.isSynthetic}
       status={<StatusText status={status} />}

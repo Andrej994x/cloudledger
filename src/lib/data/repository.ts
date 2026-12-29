@@ -32,6 +32,7 @@ import type {
   Member,
   MetricName,
   MetricPoint,
+  NotificationCategory,
   NotificationPreference,
   Organization,
   Page,
@@ -240,11 +241,35 @@ export interface HealthEventQuery {
   limit?: number;
 }
 
-export interface SyncJobQuery {
+/** A page of a list; 25 rows when no size is given, 200 at most. */
+export interface PageQuery {
+  page?: number;
+  pageSize?: number;
+}
+
+/** Order of a paged list, applied to the complete list. */
+export interface SortBy<Field extends string> {
+  field: Field;
+  direction: "asc" | "desc";
+}
+export type SyncJobSortField = "createdAt" | "connection" | "kind" | "trigger" | "status";
+export type ReportSortField = "generatedAt" | "reportType" | "client" | "period" | "format";
+
+export interface ReportQuery extends PageQuery {
+  /** The newest first without it. */
+  sort?: SortBy<ReportSortField>;
+}
+
+export interface SyncJobQuery extends PageQuery {
+  /** The newest first without it. */
+  sort?: SortBy<SyncJobSortField>;
   clientId?: string | null;
   connectionId?: string | null;
-  /** Newest jobs by creation time. */
-  limit?: number;
+}
+
+export interface NotificationQuery extends PageQuery {
+  unreadOnly?: boolean;
+  categories?: readonly NotificationCategory[];
 }
 
 export interface AuditQuery {
@@ -398,7 +423,8 @@ export interface EstateRepository {
   updateMonitorAlert(alertId: string, update: AlertUpdate): Promise<void>;
 
   // synchronization
-  listSyncJobs(query: SyncJobQuery): Promise<SyncJob[]>;
+  /** Newest first. */
+  listSyncJobs(query: SyncJobQuery): Promise<Page<SyncJob>>;
   /** Per-connection synchronization state, exact for every connection in scope. */
   getSyncStates(clientId?: string | null): Promise<SyncStateOverview>;
   /** `validate` reads only the list of subscriptions of an Azure connection. */
@@ -426,7 +452,8 @@ export interface EstateRepository {
   saveProject(input: ProjectInput): Promise<Project>;
 
   // notifications
-  listNotifications(opts?: { unreadOnly?: boolean; limit?: number }): Promise<AppNotification[]>;
+  /** The user's own notifications, newest first. */
+  listNotifications(query?: NotificationQuery): Promise<Page<AppNotification>>;
   markNotificationsRead(ids: readonly string[] | "all"): Promise<void>;
   getNotificationPreferences(): Promise<NotificationPreference[]>;
   saveNotificationPreferences(prefs: readonly NotificationPreference[]): Promise<void>;
@@ -441,7 +468,8 @@ export interface EstateRepository {
 
   // audit & reports
   listAuditLogs(query: AuditQuery): Promise<Page<AuditEntry>>;
-  listReports(): Promise<ReportLogEntry[]>;
+  /** Newest first. */
+  listReports(query?: ReportQuery): Promise<Page<ReportLogEntry>>;
   recordReport(entry: {
     clientId: string | null;
     /** Subscription / project / environment refinement (F-404); validated by the database. */

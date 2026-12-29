@@ -2,6 +2,7 @@
 
 import { ContactRound } from "lucide-react";
 import Link from "next/link";
+import { nameWithoutService } from "@/lib/domain/connection-name";
 import { Button } from "@/components/ui/button";
 import { useNow } from "@/lib/data/use-now";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
@@ -52,7 +53,7 @@ export function GraphRow({
       icon={ContactRound}
       title="Microsoft Graph"
       of={of}
-      name={c.displayName}
+      name={nameWithoutService(c.displayName)}
       onOpen={() => onOpen()}
       synthetic={c.isSynthetic}
       status={<StatusText status={status} />}

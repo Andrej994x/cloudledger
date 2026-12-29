@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReportSortField } from "@/lib/data/repository";
 import { ArrowLeft, Download, FileBarChart, Printer } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -9,7 +10,7 @@ import { downloadText } from "@/components/shared/filters";
 import { FormField } from "@/components/shared/form-field";
 import { Logo } from "@/components/shared/logo";
 import { PageHeader } from "@/components/shared/page-header";
-import { EmptyState, LoadingBlock } from "@/components/shared/states";
+import { EmptyState, LoadingBlock, ErrorState } from "@/components/shared/states";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -20,18 +21,20 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { DataTable } from "@/components/shared/data-table";
+import { DataTable, useServerSorting } from "@/components/shared/data-table";
 import {
-  useClientMap,
   useClients,
   useEnvironments,
+  usePagedQuery,
   useProjects,
   useRepoQuery,
   useSubscriptions,
   useWorkspaceKey,
+  useClientName,
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useHref, useRepository, useWorkspace } from "@/lib/data/workspace-context";
+import { DETAILED_PAGE_SIZE } from "@/lib/use-page";
 import { csvFilename, toCsv } from "@/lib/domain/csv";
 import { RANGE_PRESET_LABELS, rangeFromPreset, type RangePreset } from "@/lib/domain/dates";
 import { formatDate } from "@/lib/domain/format";
@@ -139,7 +142,7 @@ export function ReportsPage() {
   const scope = useScope();
   const scopeClient = scope.clientId;
   const { data: clients = [] } = useClients();
-  const clientMap = useClientMap();
+  const clientName = useClientName();
   const [type, setType] = useState<ReportType>("executive");
   const [client, setClientState] = useState<string>(scopeClient ?? ALL);
   // Subscription, project and environment start from the top-bar scope (F-404, G-01).
@@ -172,7 +175,13 @@ export function ReportsPage() {
   const [preset, setPreset] = useState<RangePreset | "custom">("last_month");
   const [custom, setCustom] = useState(() => rangeFromPreset("30d"));
   const [error, setError] = useState<string | null>(null);
-  const history = useRepoQuery(["reports"], (r) => r.listReports());
+  const { sort, serverSorting } = useServerSorting<ReportSortField>({
+    field: "generatedAt",
+    desc: true,
+  });
+  const history = usePagedQuery(["reports", sort], (r, at) => r.listReports({ sort, ...at }), {
+    pageSize: DETAILED_PAGE_SIZE,
+  });
   const record = useReportRecorder();
   const [opening, setOpening] = useState(false);
   const available = (Object.keys(REPORT_TYPES) as ReportType[]).filter((t) =>
@@ -212,7 +221,7 @@ export function ReportsPage() {
       <PageHeader
         scoped={false}
         title="Reports"
-        description="Client-ready reports built from the same data you see in CloudLedger. Print or save as PDF from the report view, or download the underlying rows as CSV."
+        description="Open a report to print it, save it as PDF or download its rows as CSV."
       />
       {!can("reports.generate") ? (
         <EmptyState
@@ -221,29 +230,28 @@ export function ReportsPage() {
           description="Ask an owner or administrator for a role with report access."
         />
       ) : (
-        <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
-          <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
+          <div className="grid content-start gap-3 sm:grid-cols-2 2xl:grid-cols-3">
             {available.map((t) => (
               <button
                 key={t}
                 type="button"
                 onClick={() => setType(t)}
                 aria-pressed={type === t}
-                className="rounded-xl border bg-card p-4 text-left transition-colors outline-none hover:border-primary/40 focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary aria-pressed:bg-primary/5"
+                className="flex flex-col rounded-xl border bg-card px-4 py-3 text-left transition-colors outline-none hover:border-primary/40 focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary aria-pressed:bg-primary/5"
               >
                 <p className="font-medium">{REPORT_TYPES[t].label}</p>
-                <p className="mt-1 text-sm text-muted-foreground">{REPORT_TYPES[t].description}</p>
+                <p className="mt-0.5 text-sm text-muted-foreground">
+                  {REPORT_TYPES[t].description}
+                </p>
               </button>
             ))}
           </div>
           <Card className="h-fit">
             <CardHeader>
-              <div>
-                <CardTitle>{REPORT_TYPES[type].label}</CardTitle>
-                <CardDescription>Choose the scope and period</CardDescription>
-              </div>
+              <CardTitle>{REPORT_TYPES[type].label}</CardTitle>
             </CardHeader>
-            <CardContent className="grid gap-4">
+            <CardContent className="grid gap-3">
               <FormField label="Client" htmlFor="rep-client">
                 <Select value={client} onValueChange={setClient}>
                   <SelectTrigger id="rep-client" className="w-full">
@@ -349,7 +357,7 @@ export function ReportsPage() {
                 </FormField>
               ) : (
                 <p className="text-sm text-muted-foreground">
-                  This report shows the current state, as of the latest sync.
+                  Shows the current state, as of the latest sync.
                 </p>
               )}
               {REPORT_TYPES[type].usesPeriod && preset === "custom" && (
@@ -384,77 +392,83 @@ export function ReportsPage() {
           </Card>
         </div>
       )}
-      <Card className="mt-6">
+      <Card className="mt-4">
         <CardHeader>
           <div>
             <CardTitle>Report requests</CardTitle>
             <CardDescription>
-              Each request made with Open report, Download CSV or Print or save as PDF is recorded
-              here and in the audit log. Viewing a report link again records nothing.
+              Opening, downloading and printing a report is recorded here and in the audit log.
             </CardDescription>
           </div>
         </CardHeader>
         <CardContent>
-          <DataTable<ReportLogEntry>
-            data={history.data ?? []}
-            isLoading={history.isLoading}
-            getRowId={(r) => r.id}
-            dense
-            pageSize={10}
-            empty="No report requests yet."
-            rowHref={(r) =>
-              href(
-                `/reports/view?${reportQueryString({
-                  type: r.reportType,
-                  client: r.clientId,
-                  subscription: r.subscriptionId,
-                  project: r.projectId,
-                  environment: r.environmentId,
-                  ...reportRange(r.reportType, { from: r.dateFrom, to: r.dateTo }),
-                })}`,
-              )
-            }
-            columns={[
-              {
-                accessorKey: "generatedAt",
-                header: "Requested",
-                cell: ({ getValue }) => formatDate(getValue() as string, { time: true }),
-              },
-              {
-                accessorKey: "reportType",
-                header: "Report",
-                cell: ({ getValue }) => REPORT_TYPES[getValue() as ReportType].label,
-              },
-              {
-                id: "client",
-                header: "Client",
-                accessorFn: (r) =>
-                  r.clientId ? (clientMap.get(r.clientId)?.name ?? "—") : "All clients",
-              },
-              {
-                id: "scope",
-                header: "Scope",
-                accessorFn: (r) =>
-                  [
-                    r.subscriptionId ? "Subscription" : null,
-                    r.projectId ? "Project" : null,
-                    r.environmentId ? (envName.get(r.environmentId) ?? "Environment") : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ") || "—",
-              },
-              {
-                id: "period",
-                header: "Period",
-                accessorFn: (r) => reportPeriod(r.reportType, r.dateFrom, r.dateTo),
-              },
-              {
-                accessorKey: "format",
-                header: "Request",
-                cell: ({ getValue }) => REPORT_REQUEST_LABELS[getValue() as ReportFormat],
-              },
-            ]}
-          />
+          {history.error ? (
+            <ErrorState error={history.error} onRetry={() => void history.refetch()} />
+          ) : (
+            <DataTable<ReportLogEntry>
+              data={history.rows}
+              isLoading={history.isLoading}
+              busy={history.busy}
+              pagination={history.pagination}
+              serverSorting={serverSorting}
+              caption="Report requests"
+              getRowId={(r) => r.id}
+              dense
+              empty="No report requests yet."
+              rowHref={(r) =>
+                href(
+                  `/reports/view?${reportQueryString({
+                    type: r.reportType,
+                    client: r.clientId,
+                    subscription: r.subscriptionId,
+                    project: r.projectId,
+                    environment: r.environmentId,
+                    ...reportRange(r.reportType, { from: r.dateFrom, to: r.dateTo }),
+                  })}`,
+                )
+              }
+              columns={[
+                {
+                  accessorKey: "generatedAt",
+                  header: "Requested",
+                  cell: ({ getValue }) => formatDate(getValue() as string, { time: true }),
+                },
+                {
+                  accessorKey: "reportType",
+                  header: "Report",
+                  cell: ({ getValue }) => REPORT_TYPES[getValue() as ReportType].label,
+                },
+                {
+                  id: "client",
+                  header: "Client",
+                  accessorFn: (r) => (r.clientId ? clientName(r.clientId) : "All clients"),
+                },
+                {
+                  id: "scope",
+                  header: "Scope",
+                  enableSorting: false,
+                  accessorFn: (r) =>
+                    [
+                      r.subscriptionId ? "Subscription" : null,
+                      r.projectId ? "Project" : null,
+                      r.environmentId ? (envName.get(r.environmentId) ?? "Environment") : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || "—",
+                },
+                {
+                  id: "period",
+                  header: "Period",
+                  accessorFn: (r) => reportPeriod(r.reportType, r.dateFrom, r.dateTo),
+                },
+                {
+                  accessorKey: "format",
+                  header: "Request",
+                  cell: ({ getValue }) => REPORT_REQUEST_LABELS[getValue() as ReportFormat],
+                },
+              ]}
+            />
+          )}
         </CardContent>
       </Card>
     </>
@@ -465,7 +479,7 @@ export function ReportViewPage() {
   const params = useSearchParams();
   const href = useHref();
   const { organization, mode } = useWorkspace();
-  const clients = useClientMap();
+  const nameOf = useClientName();
   const parsed = reportParamsSchema.safeParse({
     type: params.get("type"),
     client: params.get("client"),
@@ -501,7 +515,7 @@ export function ReportViewPage() {
       <EmptyState
         icon={FileBarChart}
         title="This report link is not valid"
-        description="The report type, client, scope or dates in this link could not be read, or the subscription, project or environment is not part of the selected client or not accessible to you. Open the report again from the Reports page."
+        description="Its type, scope or dates could not be read, or you have no access to that scope. Open the report again from the Reports page."
         action={
           <Button size="sm" asChild>
             <Link href={href("/reports")}>Back to reports</Link>
@@ -530,7 +544,7 @@ export function ReportViewPage() {
       </div>
     );
   const meta = REPORT_TYPES[p.type];
-  const clientName = p.client ? (clients.get(p.client)?.name ?? "Client") : "All clients";
+  const clientName = p.client ? nameOf(p.client) : "All clients";
 
   return (
     <article className="print-page mx-auto max-w-5xl">

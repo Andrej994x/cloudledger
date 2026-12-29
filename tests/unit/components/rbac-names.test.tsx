@@ -71,7 +71,13 @@ describe("directory names in Azure role assignments", () => {
     expect(names.length).toBeGreaterThan(0);
     expect(names.some((n) => n.textContent!.includes("Mara Keller"))).toBe(true);
     const cell = names[0]!.closest("td")!;
-    expect(cell.textContent).toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+    // Short in the row; the button copies the whole id and names it for a screen reader.
+    expect(cell.textContent).toMatch(/[0-9a-f]{8}…[0-9a-f]{4}/);
+    expect(
+      within(cell).getByRole("button", {
+        name: /^Copy principal ID [0-9a-f]{8}(-[0-9a-f]{4}){3}-/,
+      }),
+    ).toBeInTheDocument();
   });
 
   it("not connected: every principal keeps its id with the reason", async () => {
@@ -133,7 +139,7 @@ describe("directory names in Azure role assignments", () => {
       }) as never,
     });
     await screen.findAllByTestId("principal-name");
-    const cell = screen.getByText(id).closest("td")!;
+    const cell = screen.getByRole("button", { name: `Copy principal ID ${id}` }).closest("td")!;
     expect(within(cell).getByText("Foreign group")).toBeInTheDocument();
     expect(cell).toHaveTextContent(
       "Name not available: Microsoft lists the type as ForeignGroup. CloudLedger reads names only for users, groups and service principals.",

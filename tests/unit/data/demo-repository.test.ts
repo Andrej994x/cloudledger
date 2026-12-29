@@ -140,11 +140,11 @@ describe("DemoRepository overlay mutations", () => {
   it("marks notifications read", async () => {
     const { repo: r } = repo();
     const unread = await r.listNotifications({ unreadOnly: true });
-    expect(unread.length).toBeGreaterThan(0);
-    await r.markNotificationsRead([unread[0]!.id]);
-    expect(await r.listNotifications({ unreadOnly: true })).toHaveLength(unread.length - 1);
+    expect(unread.total).toBeGreaterThan(0);
+    await r.markNotificationsRead([unread.rows[0]!.id]);
+    expect((await r.listNotifications({ unreadOnly: true })).total).toBe(unread.total - 1);
     await r.markNotificationsRead("all");
-    expect(await r.listNotifications({ unreadOnly: true })).toHaveLength(0);
+    expect((await r.listNotifications({ unreadOnly: true })).total).toBe(0);
   });
 
   it("starts clean from an empty overlay (Reset demo)", async () => {
@@ -153,7 +153,7 @@ describe("DemoRepository overlay mutations", () => {
     await r1.markNotificationsRead("all");
     store.save(emptyOverlay());
     const r2 = new DemoRepository(data, store);
-    expect((await r2.listNotifications({ unreadOnly: true })).length).toBeGreaterThan(0);
+    expect((await r2.listNotifications({ unreadOnly: true })).total).toBeGreaterThan(0);
   });
 });
 

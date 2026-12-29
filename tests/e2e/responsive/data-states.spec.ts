@@ -101,7 +101,7 @@ test("a connection name that loads late still reaches the sync history", async (
     await page.goto("/app/connections?view=history");
     await named;
     const rows = page.locator("tbody tr");
-    await expect(rows).toHaveCount(15);
+    await expect(rows).toHaveCount(25);
     await expect(rows.filter({ hasText: "Meridian Commerce tenant" })).not.toHaveCount(0);
   } finally {
     await context.close();

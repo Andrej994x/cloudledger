@@ -17,7 +17,7 @@ import { MFA_REQUIRED_CODE, STEP_UP_CODE } from "@/lib/mfa/step-up";
 import type { Role } from "@/lib/permissions";
 import type { Database, Json } from "@/types/database";
 import * as m from "./mappers";
-import { readAll } from "./read-all";
+import { readAll, readSteady } from "./read-all";
 import { ADVISOR_CLOSED_STATUSES } from "@/lib/domain/provider-state";
 
 export { sanitizeSearch };
@@ -42,15 +42,20 @@ import {
   type InvitationInput,
   type MemberPatch,
   type MetricQuery,
+  type NotificationQuery,
   type OrganizationPatch,
+  type PageQuery,
   type PolicyInput,
   type SubscriptionChoiceInput,
   type ProjectInput,
   type RecommendationQuery,
   type RecommendationUpdate,
   type ResourceQuery,
+  type ReportQuery,
+  type ReportSortField,
   type ResourceSortField,
   type SyncJobQuery,
+  type SyncJobSortField,
 } from "./repository";
 
 /**
@@ -83,6 +88,26 @@ function check<T>(res: {
 }): NonNullable<T> {
   if (res.error) fail(res.error);
   return res.data as NonNullable<T>;
+}
+
+/**
+ * One page of a list. PostgREST answers a page past the end (records removed while it was open)
+ * with an error that names the real number of rows; that is an empty page of a known list, and
+ * the caller then shows the last page that exists.
+ */
+function pageOf<Row, T>(
+  res: {
+    data: Row[] | null;
+    count: number | null;
+    error: { message: string; code?: string; details?: string } | null;
+  },
+  map: (row: Row) => T,
+): Page<T> {
+  const known =
+    res.error?.code === "PGRST103" && /only (\d+) rows/.exec(res.error.details ?? "")?.[1];
+  if (known) return { rows: [], total: Number(known) };
+  const rows = check(res);
+  return { rows: rows.map(map), total: res.count ?? rows.length };
 }
 
 /** `raise exception` in CloudLedger's own database functions, written for the reader. */
@@ -129,6 +154,13 @@ function friendlyError(e: { message: string; code?: string }): string {
   return e.message;
 }
 
+/** First and last row of a page, 25 rows when none are asked for. */
+function rangeOf(q: PageQuery): { from: number; to: number } {
+  const size = Math.min(Math.max(q.pageSize ?? 25, 1), 200);
+  const from = (Math.max(q.page ?? 1, 1) - 1) * size;
+  return { from, to: from + size - 1 };
+}
+
 /** Columns matched by free-text resource search (kept identical in DemoRepository). */
 const RESOURCE_SEARCH_COLUMNS = ["name", "resource_group", "provider_type", "region", "sku"];
 
@@ -142,8 +174,23 @@ const SORT_COLUMNS: Record<ResourceSortField, string> = {
   category: "category",
 };
 
+const JOB_SORT_COLUMNS: Record<SyncJobSortField, string> = {
+  createdAt: "created_at",
+  connection: "cloud_connections(display_name)",
+  kind: "kind",
+  trigger: "trigger",
+  status: "status",
+};
+const REPORT_SORT_COLUMNS: Record<ReportSortField, string> = {
+  generatedAt: "generated_at",
+  reportType: "report_type",
+  client: "clients(name)",
+  period: "date_from",
+  format: "format",
+};
+
 const LIST_COLUMNS =
-  "id, client_id, connection_id, subscription_id, provider, external_id, name, provider_type, category, region, resource_group, sku, kind, status, health_state, tags, project_id, project_source, environment_id, environment_source, first_seen_at, last_seen_at, last_synced_at, deleted_at, missing_since, metrics_status, metrics_attempted_at, metrics_collected_at";
+  "id, client_id, connection_id, subscription_id, provider, external_id, name, provider_type, category, region, resource_group, sku, kind, status, health_state, health_checked_at, tags, project_id, project_source, environment_id, environment_source, first_seen_at, last_seen_at, last_synced_at, deleted_at, missing_since, metrics_status, metrics_attempted_at, metrics_collected_at";
 
 export class LiveRepository implements EstateRepository {
   readonly mode = "live" as const;
@@ -169,32 +216,51 @@ export class LiveRepository implements EstateRepository {
 
   // ------------------------------------------------------------------ reference data
   async listClients(opts?: { includeArchived?: boolean }) {
-    let q = this.db.from("clients").select("*").eq("organization_id", this.orgId).order("name");
-    if (!opts?.includeArchived) q = q.is("archived_at", null);
-    return check(await q).map(m.toClient);
+    const rows = await readSteady(
+      "Clients",
+      (from, to) => {
+        let q = this.db.from("clients").select("*").eq("organization_id", this.orgId);
+        if (!opts?.includeArchived) q = q.is("archived_at", null);
+        return q.order("name").order("id").range(from, to);
+      },
+      fail,
+    );
+    return rows.map(m.toClient);
   }
 
   async listConnections(clientId?: string | null) {
-    let q = this.db
-      .from("cloud_connections")
-      .select("*")
-      .eq("organization_id", this.orgId)
-      .neq("provider", "microsoft_graph")
-      .order("display_name");
-    if (clientId) q = q.eq("client_id", clientId);
-    return check(await q).map(m.toConnection);
+    const rows = await readSteady(
+      "Connections",
+      (from, to) => {
+        let q = this.db
+          .from("cloud_connections")
+          .select("*")
+          .eq("organization_id", this.orgId)
+          .neq("provider", "microsoft_graph");
+        if (clientId) q = q.eq("client_id", clientId);
+        return q.order("display_name").order("id").range(from, to);
+      },
+      fail,
+    );
+    return rows.map(m.toConnection);
   }
 
   // ------------------------------------------------------------------ Microsoft Entra directory
   async listGraphConnections(clientId?: string | null) {
-    let q = this.db
-      .from("cloud_connections")
-      .select("*")
-      .eq("organization_id", this.orgId)
-      .eq("provider", "microsoft_graph")
-      .order("display_name");
-    if (clientId) q = q.eq("client_id", clientId);
-    return check(await q).map(m.toGraphConnection);
+    const rows = await readSteady(
+      "Microsoft Graph connections",
+      (from, to) => {
+        let q = this.db
+          .from("cloud_connections")
+          .select("*")
+          .eq("organization_id", this.orgId)
+          .eq("provider", "microsoft_graph");
+        if (clientId) q = q.eq("client_id", clientId);
+        return q.order("display_name").order("id").range(from, to);
+      },
+      fail,
+    );
+    return rows.map(m.toGraphConnection);
   }
 
   async directoryCounts(clientId?: string | null) {
@@ -274,10 +340,7 @@ export class LiveRepository implements EstateRepository {
       .order("object_id")
       .order("end_at", { referencedTable: "credentials", nullsFirst: false })
       .range(from, from + size - 1);
-    return {
-      total: res.count ?? 0,
-      rows: check(res).map((r) => m.toDirectoryObject(r as unknown as Record<string, unknown>)),
-    };
+    return pageOf(res, (r) => m.toDirectoryObject(r as unknown as Record<string, unknown>));
   }
 
   async directoryNames(clientId: string, objectIds: readonly string[]): Promise<DirectoryName[]> {
@@ -303,13 +366,16 @@ export class LiveRepository implements EstateRepository {
   }
 
   async listSubscriptions(clientId?: string | null) {
-    let q = this.db
-      .from("cloud_subscriptions")
-      .select("*")
-      .eq("organization_id", this.orgId)
-      .order("display_name");
-    if (clientId) q = q.eq("client_id", clientId);
-    return check(await q).map(m.toSubscription);
+    const rows = await readSteady(
+      "Subscriptions",
+      (from, to) => {
+        let q = this.db.from("cloud_subscriptions").select("*").eq("organization_id", this.orgId);
+        if (clientId) q = q.eq("client_id", clientId);
+        return q.order("display_name").order("id").range(from, to);
+      },
+      fail,
+    );
+    return rows.map(m.toSubscription);
   }
 
   async listEnvironments() {
@@ -323,14 +389,20 @@ export class LiveRepository implements EstateRepository {
   }
 
   async listProjects(clientId?: string | null) {
-    let q = this.db
-      .from("projects")
-      .select("*")
-      .eq("organization_id", this.orgId)
-      .is("archived_at", null)
-      .order("name");
-    if (clientId) q = q.eq("client_id", clientId);
-    return check(await q).map(m.toProject);
+    const rows = await readSteady(
+      "Projects",
+      (from, to) => {
+        let q = this.db
+          .from("projects")
+          .select("*")
+          .eq("organization_id", this.orgId)
+          .is("archived_at", null);
+        if (clientId) q = q.eq("client_id", clientId);
+        return q.order("name").order("id").range(from, to);
+      },
+      fail,
+    );
+    return rows.map(m.toProject);
   }
 
   // ------------------------------------------------------------------ inventory
@@ -398,8 +470,10 @@ export class LiveRepository implements EstateRepository {
       .order(SORT_COLUMNS[sort.field], { ascending: sort.direction === "asc", nullsFirst: false })
       .order("id");
     const res = await q.range((page - 1) * pageSize, page * pageSize - 1);
-    const rows = check(res) as unknown as Database["public"]["Tables"]["resources"]["Row"][];
-    return { rows: rows.map(m.toResource), total: res.count ?? rows.length };
+    return pageOf(
+      { ...res, data: res.data as Database["public"]["Tables"]["resources"]["Row"][] | null },
+      m.toResource,
+    );
   }
 
   async getResource(id: string) {
@@ -532,20 +606,29 @@ export class LiveRepository implements EstateRepository {
   }
 
   async listBudgets(clientId?: string | null) {
-    let q = this.db.from("budgets").select("*").eq("organization_id", this.orgId).order("name");
-    if (clientId) q = q.eq("client_id", clientId);
-    return check(await q).map(m.toBudget);
+    const rows = await readSteady(
+      "Budgets",
+      (from, to) => {
+        let q = this.db.from("budgets").select("*").eq("organization_id", this.orgId);
+        if (clientId) q = q.eq("client_id", clientId);
+        return q.order("name").order("id").range(from, to);
+      },
+      fail,
+    );
+    return rows.map(m.toBudget);
   }
 
   async listBudgetAlerts(budgetId?: string | null) {
-    let q = this.db
-      .from("budget_alerts")
-      .select("*")
-      .eq("organization_id", this.orgId)
-      .order("triggered_at", { ascending: false })
-      .limit(500);
-    if (budgetId) q = q.eq("budget_id", budgetId);
-    return check(await q).map(m.toBudgetAlert);
+    const rows = await readAll(
+      "Budget alerts",
+      (from, to) => {
+        let q = this.db.from("budget_alerts").select("*").eq("organization_id", this.orgId);
+        if (budgetId) q = q.eq("budget_id", budgetId);
+        return q.order("triggered_at", { ascending: false }).order("id").range(from, to);
+      },
+      fail,
+    );
+    return rows.map(m.toBudgetAlert);
   }
 
   async saveBudget(input: BudgetInput): Promise<Budget> {
@@ -809,19 +892,26 @@ export class LiveRepository implements EstateRepository {
   }
 
   async listHealthEvents(q: HealthEventQuery) {
-    let query = this.db
-      .from("health_events")
-      .select("*")
-      .eq("organization_id", this.orgId)
-      .order("started_at", { ascending: false })
-      .limit(q.limit ?? 200);
-    if (q.clientId) query = query.eq("client_id", q.clientId);
-    if (q.resourceId) query = query.eq("resource_id", q.resourceId);
-    if (q.activeOnly)
-      query = query
-        .is("resolved_at", null)
-        .or("source.neq.service_health,health_state.neq.available");
-    return check(await query).map(m.toHealthEvent);
+    const rows = (from: number, to: number) => {
+      let query = this.db
+        .from("health_events")
+        .select("*")
+        .eq("organization_id", this.orgId)
+        .order("started_at", { ascending: false })
+        .order("id")
+        .range(from, to);
+      if (q.clientId) query = query.eq("client_id", q.clientId);
+      if (q.resourceId) query = query.eq("resource_id", q.resourceId);
+      if (q.activeOnly)
+        query = query
+          .is("resolved_at", null)
+          .or("source.neq.service_health,health_state.neq.available");
+      return query;
+    };
+    // Without a limit the list is complete: a cut one would count too few events.
+    return (
+      q.limit ? check(await rows(0, q.limit - 1)) : await readAll("Health events", rows, fail)
+    ).map(m.toHealthEvent);
   }
 
   // ------------------------------------------------------------------ changes
@@ -857,9 +947,11 @@ export class LiveRepository implements EstateRepository {
       );
     const res = await query
       .order("detected_at", { ascending: false })
+      // One synchronization writes many changes with the same time: without a second key a row
+      // could stand on two pages, or on none.
+      .order("id")
       .range((page - 1) * pageSize, page * pageSize - 1);
-    const rows = check(res);
-    return { rows: rows.map(m.toChange), total: res.count ?? rows.length };
+    return pageOf(res, m.toChange);
   }
 
   async listActivityLog(q: ActivityQuery) {
@@ -885,8 +977,7 @@ export class LiveRepository implements EstateRepository {
       .order("event_time", { ascending: false })
       .order("id")
       .range((page - 1) * pageSize, page * pageSize - 1);
-    const rows = check(res);
-    return { rows: rows.map(m.toActivityLogEntry), total: res.count ?? rows.length };
+    return pageOf(res, m.toActivityLogEntry);
   }
 
   // ------------------------------------------------------------------ C2–C6 records
@@ -1004,10 +1095,23 @@ export class LiveRepository implements EstateRepository {
 
   // ------------------------------------------------------------------ synchronization
   async listSyncJobs(q: SyncJobQuery) {
-    let query = this.db.from("sync_jobs").select("*").eq("organization_id", this.orgId);
+    const { from, to } = rangeOf(q);
+    const sort = q.sort ?? { field: "createdAt", direction: "desc" };
+    let query = this.db
+      .from("sync_jobs")
+      // The embedded name is only sorted by, never read: typed as the plain row.
+      .select((sort.field === "connection" ? "*, cloud_connections(display_name)" : "*") as "*", {
+        count: "exact",
+      })
+      .eq("organization_id", this.orgId);
     if (q.clientId) query = query.eq("client_id", q.clientId);
     if (q.connectionId) query = query.eq("connection_id", q.connectionId);
-    return check(await query.order("created_at", { ascending: false }).limit(q.limit ?? 50)).map(
+    return pageOf(
+      await query
+        .order(JOB_SORT_COLUMNS[sort.field], { ascending: sort.direction === "asc" })
+        .order("created_at", { ascending: false })
+        .order("id")
+        .range(from, to),
       m.toSyncJob,
     );
   }
@@ -1186,16 +1290,19 @@ export class LiveRepository implements EstateRepository {
   }
 
   // ------------------------------------------------------------------ notifications
-  async listNotifications(opts?: { unreadOnly?: boolean; limit?: number }) {
-    let q = this.db
+  async listNotifications(q: NotificationQuery = {}) {
+    const { from, to } = rangeOf(q);
+    let query = this.db
       .from("notifications")
-      .select("*")
+      .select("*", { count: "exact" })
       .eq("organization_id", this.orgId)
-      .eq("user_id", this.userId)
-      .order("created_at", { ascending: false })
-      .limit(opts?.limit ?? 100);
-    if (opts?.unreadOnly) q = q.is("read_at", null);
-    return check(await q).map(m.toNotification);
+      .eq("user_id", this.userId);
+    if (q.unreadOnly) query = query.is("read_at", null);
+    if (q.categories?.length) query = query.in("category", [...q.categories]);
+    return pageOf(
+      await query.order("created_at", { ascending: false }).order("id").range(from, to),
+      m.toNotification,
+    );
   }
 
   async markNotificationsRead(ids: readonly string[] | "all") {
@@ -1249,9 +1356,9 @@ export class LiveRepository implements EstateRepository {
     if (q.action) query = query.eq("action", q.action);
     const res = await query
       .order("created_at", { ascending: false })
+      .order("id")
       .range((page - 1) * pageSize, page * pageSize - 1);
-    const rows = check(res);
-    return { rows: rows.map(m.toAudit), total: res.count ?? rows.length };
+    return pageOf(res, m.toAudit);
   }
 
   // ------------------------------------------------------------------ saved views
@@ -1312,17 +1419,25 @@ export class LiveRepository implements EstateRepository {
     if (rows.length === 0) throw new Error("This saved view no longer exists.");
   }
 
-  async listReports() {
-    const rows = check(
+  async listReports(q: ReportQuery = {}) {
+    const { from, to } = rangeOf(q);
+    const sort = q.sort ?? { field: "generatedAt", direction: "desc" };
+    const page = pageOf(
       await this.db
         .from("reports")
-        .select("*")
+        .select((sort.field === "client" ? "*, clients(name)" : "*") as "*", { count: "exact" })
         .eq("organization_id", this.orgId)
+        .order(REPORT_SORT_COLUMNS[sort.field], { ascending: sort.direction === "asc" })
         .order("generated_at", { ascending: false })
-        .limit(200),
+        .order("id")
+        .range(from, to),
+      (r) => r,
     );
-    const labels = await this.actorLabels(rows.map((r) => r.generated_by));
-    return rows.map((r) => m.toReport(r, labels.get(r.generated_by) ?? null));
+    const labels = await this.actorLabels(page.rows.map((r) => r.generated_by));
+    return {
+      rows: page.rows.map((r) => m.toReport(r, labels.get(r.generated_by) ?? null)),
+      total: page.total,
+    };
   }
 
   async recordReport(entry: Parameters<EstateRepository["recordReport"]>[0]) {
@@ -1370,11 +1485,18 @@ export class LiveRepository implements EstateRepository {
     const members = check(
       await this.db.from("organization_members").select("*").eq("organization_id", this.orgId),
     );
-    const clientRows = check(
-      await this.db
-        .from("client_members")
-        .select("user_id, client_id")
-        .eq("organization_id", this.orgId),
+    // One row for each member and client: a cut list would show, and save, too few clients.
+    const clientRows = await readSteady(
+      "Clients of members",
+      (from, to) =>
+        this.db
+          .from("client_members")
+          .select("user_id, client_id")
+          .eq("organization_id", this.orgId)
+          .order("user_id")
+          .order("client_id")
+          .range(from, to),
+      fail,
     );
     const profiles = check(
       await this.db
