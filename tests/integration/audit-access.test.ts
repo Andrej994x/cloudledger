@@ -79,6 +79,17 @@ beforeAll(async () => {
   await entry(org, y, "synthetic.y");
   await entry(org, null, "synthetic.organization");
   await entry(org, deleted, "synthetic.deleted");
+  // The client's own record is the target of its entries.
+  const record = (id: string, name: string) =>
+    sql`insert into public.audit_logs (organization_id, actor_label, action, target_type, target_id, metadata)
+        values (${org}, 'Synthetic actor', ${name}, 'client', ${id}, '{}')`;
+  await record(x, "synthetic.record_x");
+  await record(y, "synthetic.record_y");
+  await record(deleted, "synthetic.record_deleted");
+  await record(foreign, "synthetic.record_foreign");
+  // An id of the client under another kind of target says nothing about the client.
+  await sql`insert into public.audit_logs (organization_id, actor_label, action, target_type, target_id, metadata)
+            values (${org}, 'Synthetic actor', 'synthetic.other_target', 'member', ${x}, '{}')`;
   // An entry that names a client of another organization is nobody's but the whole organization's.
   await entry(org, foreign, "synthetic.misattributed");
   await entry(otherOrg, foreign, "synthetic.foreign");
@@ -91,6 +102,11 @@ const ALL = [
   "synthetic.deleted",
   "synthetic.misattributed",
   "synthetic.organization",
+  "synthetic.other_target",
+  "synthetic.record_deleted",
+  "synthetic.record_foreign",
+  "synthetic.record_x",
+  "synthetic.record_y",
   "synthetic.x",
   "synthetic.y",
 ];
@@ -109,9 +125,9 @@ describe("audit log through the Data API", () => {
 
   it("an administrator limited to one client reads its entries only", async () => {
     const { actions, count } = await read(limited);
-    expect(actions).toEqual(["synthetic.x"]);
+    expect(actions).toEqual(["synthetic.record_x", "synthetic.x"]);
     // The number of hidden entries is not given away either.
-    expect(count).toBe(1);
+    expect(count).toBe(2);
   });
 
   it("the same person reads the other organization by the rights they have there", async () => {
@@ -124,18 +140,24 @@ describe("audit log through the Data API", () => {
   it("hidden entries cannot be reached by id, filter, order or aggregate", async () => {
     const hidden = await sql<{ id: string }[]>`
       select id::text from public.audit_logs
-       where organization_id = ${org} and (client_id is distinct from ${x})`;
+       where organization_id = ${org} and client_id is distinct from ${x}
+         and not (target_type = 'client' and target_id = ${x})`;
     const ids = hidden.map((r) => Number(r.id));
     expect(ids.length).toBeGreaterThan(3);
     const byId = await limited.client.from("audit_logs").select("*").in("id", ids);
     expect(byId.error).toBeNull();
     expect(byId.data).toEqual([]);
-    for (const filter of [`client_id.eq.${y},client_id.is.null`, `client_id.eq.${deleted}`]) {
+    for (const filter of [
+      `client_id.eq.${y},target_id.eq.${y}`,
+      `client_id.eq.${deleted},target_id.eq.${deleted}`,
+      "target_type.neq.client,client_id.not.is.null",
+    ]) {
       const or = await limited.client
         .from("audit_logs")
         .select("id")
         .eq("organization_id", org)
-        .or(filter);
+        .or(filter)
+        .or(`client_id.is.null,client_id.neq.${x}`);
       expect(or.data).toEqual([]);
     }
     const head = await limited.client
@@ -163,9 +185,14 @@ describe("audit log through the Data API", () => {
       .from("client_members")
       .insert({ organization_id: org, client_id: y, user_id: limited.id });
     expect(give.error).toBeNull();
-    expect((await read(limited)).actions).toEqual(["synthetic.x", "synthetic.y"]);
+    expect((await read(limited)).actions).toEqual([
+      "synthetic.record_x",
+      "synthetic.record_y",
+      "synthetic.x",
+      "synthetic.y",
+    ]);
     await db.from("client_members").delete().eq("client_id", y).eq("user_id", limited.id);
-    expect((await read(limited)).actions).toEqual(["synthetic.x"]);
+    expect((await read(limited)).actions).toEqual(["synthetic.record_x", "synthetic.x"]);
   });
 });
 
@@ -187,6 +214,9 @@ describe("what the page and its file read", () => {
     expect((await repo(limited).listAuditLogs({ clientId: y })).total).toBe(0);
     expect((await repo(limited).listAuditLogs({ action: "many.y" })).total).toBe(0);
     expect((await repo(owner).listAuditLogs({ action: "many.y" })).total).toBe(MANY);
+    // Chosen by client, the entries about the client's own record belong to it too.
+    const chosen = await repo(owner).listAuditLogs({ clientId: x, action: "synthetic.record_x" });
+    expect(chosen.rows.map((r) => r.clientId)).toEqual([x]);
   });
 });
 

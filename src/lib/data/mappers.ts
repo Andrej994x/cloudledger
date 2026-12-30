@@ -702,7 +702,8 @@ export function toAudit(r: Row<"audit_logs">): AuditEntry {
     action: r.action,
     targetType: r.target_type,
     targetId: r.target_id,
-    clientId: r.client_id,
+    // An entry about a client's own record names the client as its target only.
+    clientId: r.client_id ?? (r.target_type === "client" ? r.target_id : null),
     metadata: obj(r.metadata),
     createdAt: r.created_at,
   };

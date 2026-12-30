@@ -7,10 +7,12 @@
 --
 -- Now, as for every other table with a client:
 --   * a member with access to all clients reads every entry of the organization;
---   * a member with access to some clients reads the entries of these clients only. Entries without
---     a client (members, settings, the organization) and entries of a client that was deleted are
---     not theirs, because nothing says whom they concern. The client has to belong to the entry's
---     own organization: the table has no foreign key, and one person can be a member of several.
+--   * a member with access to some clients reads the entries of these clients only. An entry about
+--     the client's own record (created, changed) names it as its target and not in client_id.
+--     Entries without a client (members, settings, the organization) and entries of a client that
+--     was deleted are not theirs, because nothing says whom they concern. The client has to belong
+--     to the entry's own organization: the table has no foreign key, and one person can be a member
+--     of several.
 --
 -- Additive: no row changes, and nothing else reads the table with a member's rights. Whoever reads
 -- it with the service role is not affected.
@@ -21,8 +23,9 @@ drop policy audit_logs_select on public.audit_logs;
 create policy audit_logs_select on public.audit_logs for select to authenticated
   using (
     organization_id in (select private.orgs_with_permission_all_clients('audit.view'))
-    or (organization_id, client_id) in (
-      select c.organization_id, c.id from public.clients c
+    or (organization_id,
+        coalesce(client_id::text, case when target_type = 'client' then target_id end)) in (
+      select c.organization_id, c.id::text from public.clients c
        where c.id in (select private.accessible_client_ids('audit.view')))
   );
 

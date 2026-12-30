@@ -164,6 +164,9 @@ function rangeOf(q: PageQuery): { from: number; to: number } {
 }
 
 /** Columns matched by free-text resource search (kept identical in DemoRepository). */
+/** A value inside an `or` filter: no sign of it is read as part of the filter. */
+const quoted = (value: string) => `"${value.replace(/["\\]/g, "\\$&")}"`;
+
 const RESOURCE_SEARCH_COLUMNS = ["name", "resource_group", "provider_type", "region", "sku"];
 
 const SORT_COLUMNS: Record<ResourceSortField, string> = {
@@ -340,9 +343,7 @@ export class LiveRepository implements EstateRepository {
       .ilike("properties->>appOwnerOrganizationId", connection.external_tenant_id);
     const search = directorySearchText(q.search);
     if (search) {
-      // Plain text, as in directory_search: a pattern in which every sign stands for itself, as a
-      // quoted value of the filter, so that no sign of the text is read as part of the filter.
-      const quoted = (value: string) => `"${value.replace(/["\\]/g, "\\$&")}"`;
+      // Plain text, as in directory_search: a pattern in which every sign stands for itself.
       const pattern = search.replace(/[\\^$.|?*+()[\]{}]/g, "\\$&");
       rows = rows.or(
         `display_name.imatch.${quoted(pattern)},object_id.eq.${quoted(search.toLowerCase())},app_id.eq.${quoted(search.toLowerCase())}`,
@@ -1392,7 +1393,10 @@ export class LiveRepository implements EstateRepository {
       .from("audit_logs")
       .select("*", { count: "exact" })
       .eq("organization_id", this.orgId);
-    if (q.clientId) query = query.eq("client_id", q.clientId);
+    if (q.clientId) {
+      const id = quoted(q.clientId);
+      query = query.or(`client_id.eq.${id},and(target_type.eq.client,target_id.eq.${id})`);
+    }
     if (q.action) query = query.eq("action", q.action);
     const res = await query
       .order("created_at", { ascending: false })
