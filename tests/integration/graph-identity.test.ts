@@ -1104,27 +1104,23 @@ describe("Azure and Graph are independent", () => {
     const losing = (when: "stored" | "stored later") => {
       let lost = 0;
       let release: (() => Promise<unknown>) | null = null;
-      const client = (lease: string) =>
-        leaseClient(lease, async (input, init) => {
-          const url = String(input instanceof Request ? input.url : input);
-          if (
-            url.includes("/rpc/sync_commit_directory") &&
-            String(init?.body).includes('"group"')
-          ) {
-            lost++;
-            if (when === "stored") await fetch(input, init);
-            else release = () => fetch(input, init);
-            throw new TypeError("fetch failed");
-          }
-          // The database finishes while the job writes the state of the connection.
-          if (release && url.includes("/cloud_connections") && init?.method === "PATCH") {
-            const finish = release;
-            release = null;
-            await finish();
-          }
-          return fetch(input, init);
-        });
-      return { client, lost: () => lost };
+      const faulty: typeof fetch = async (input, init) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.includes("/rpc/sync_commit_directory") && String(init?.body).includes('"group"')) {
+          lost++;
+          if (when === "stored") await fetch(input, init);
+          else release = () => fetch(input, init);
+          throw new TypeError("fetch failed");
+        }
+        // The database finishes while the job writes the state of the connection.
+        if (release && url.includes("/cloud_connections") && init?.method === "PATCH") {
+          const finish = release;
+          release = null;
+          await finish();
+        }
+        return fetch(input, init);
+      };
+      return { client: (l: string) => leaseClient(l, faulty), fetch: faulty, lost: () => lost };
     };
     const workWith = async (c: Conn, client: typeof leaseClient) => {
       const jobId = await queue(c);
@@ -1172,6 +1168,46 @@ describe("Azure and Graph are independent", () => {
         await read(c1);
       }
     });
+
+    it.each([
+      ["for a while", 2],
+      ["at all", Infinity],
+    ])(
+      "and the stored state cannot be read %s: the new date is never overwritten",
+      async (_w, n) => {
+        const t = graph.tenants.get(T1)!;
+        const before = (await caps(c1)).directory_groups!.lastCompleteAt!;
+        t.groups.push(group(id(61), "Stored, then nothing could be read"));
+        const lost = losing("stored");
+        let refused = 0;
+        const client = (lease: string) =>
+          leaseClient(lease, (input, init) => {
+            const url = String(input instanceof Request ? input.url : input);
+            if (lost.lost() && /select=capabilities/.test(url) && refused < n) {
+              refused++;
+              // An interrupted connection is repeated by the client itself, an answer is not.
+              return n === Infinity
+                ? Promise.resolve(Response.json({ code: "XX000", message: "" }, { status: 500 }))
+                : Promise.reject(new TypeError("fetch failed"));
+            }
+            return lost.fetch(input, init);
+          });
+        try {
+          const jobId = await workWith(c1, client);
+          expect(refused).toBeGreaterThanOrEqual(2);
+          const now = (await caps(c1)).directory_groups!;
+          expect(Date.parse(now.lastCompleteAt!)).toBeGreaterThan(Date.parse(before));
+          expect(now.status).toBe("available");
+          const [job] = await sql<{ status: string }[]>`
+          select status from public.sync_jobs where id = ${jobId}`;
+          if (n === Infinity) expect(job!.status).not.toBe("succeeded");
+        } finally {
+          t.groups.pop();
+          await cancelQueued(c1);
+          await read(c1);
+        }
+      },
+    );
 
     it("not stored: the list keeps its earlier date and is named", async () => {
       const before = (await caps(c1)).directory_groups!.lastCompleteAt;

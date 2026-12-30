@@ -472,8 +472,8 @@ class IdentityRun {
     };
   }
 
-  /** The state of the lists as stored now; null when it cannot be read or the row is gone. */
-  private async storedState(): Promise<StoredState | null> {
+  /** The state of the lists as stored now; null when it cannot be read, undefined without a row. */
+  private async storedState(): Promise<StoredState | null | undefined> {
     const { data, error } = await this.db
       .from("cloud_connections")
       .select("capabilities, updated_at")
@@ -482,18 +482,21 @@ class IdentityRun {
       .maybeSingle();
     const fence = fenceErrorFromDb(error);
     if (fence) throw fence;
-    return error || !data
-      ? null
-      : {
+    if (error) return null;
+    return data
+      ? {
           capabilities: (data.capabilities ?? {}) as DirectoryCapabilities,
           updatedAt: data.updated_at,
-        };
+        }
+      : undefined;
   }
 
   /**
    * `state` is the connection's own state, or how it follows from its lists. The lists are
    * written over what is stored at that moment: a list that the database finished storing after
-   * its answer was lost keeps the newer date, also when that happens during this very step.
+   * its answer was lost keeps the newer date, also when that happens during this very step. What
+   * is stored has to be known for that: without it nothing is written and the job fails (the
+   * client has repeated an interrupted read by then).
    */
   private async finishConnection(
     state:
@@ -501,14 +504,17 @@ class IdentityRun {
     success: boolean,
   ) {
     const at = this.now.toISOString();
-    for (let attempt = 0; ; attempt++) {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, 100 * attempt));
       const stored = await this.storedState();
+      if (stored === undefined) return;
+      if (!stored) break;
       const capabilities = withStoredDates(
         { ...this.previous, ...this.capabilities },
-        stored?.capabilities,
+        stored.capabilities,
       );
       const { status, message } = typeof state === "function" ? state(capabilities) : state;
-      let update = this.db
+      const update = this.db
         .from("cloud_connections")
         .update({
           status,
@@ -521,13 +527,11 @@ class IdentityRun {
             : {}),
         })
         .eq("id", this.connection.id)
-        .eq("organization_id", this.job.organization_id);
-      // The last attempt writes in any case: the state of the job must not stay unsaved.
-      const last = attempt === 4 || !stored;
-      if (!last) update = update.eq("updated_at", stored.updatedAt);
-      const rows = must(await update.select("id"), "Saving the connection state");
-      if (rows.length || last) return;
+        .eq("organization_id", this.job.organization_id)
+        .eq("updated_at", stored.updatedAt);
+      if (must(await update.select("id"), "Saving the connection state").length) return;
     }
+    throw new StageError("Saving the connection state failed");
   }
 
   private async progress(progress: number, stage: string) {
