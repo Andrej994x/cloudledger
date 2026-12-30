@@ -64,7 +64,10 @@ directory of that client's connection.
 - `client_access = 'restricted'`: the member sees only clients listed in `client_members`.
   Client-scoped data (connections, resources, costs, findings, budgets, …) follows the same
   rule, enforced by `private.can_access_client()` and `private.accessible_client_ids()`.
-- Organization-wide data that is not client-specific (organization settings, environments,
+- The audit log follows the same rule since migration `20261230000100`: a restricted administrator reads
+  the entries of the listed clients. Entries without a client (members, settings, the organization) and
+  entries of a deleted client need `client_access = 'all'`, because nothing says whom they concern.
+- Other organization-wide data that is not client-specific (organization settings, environments,
   organization-level governance policies) follows the role permission only; client-level
   governance overrides follow the client rule.
 

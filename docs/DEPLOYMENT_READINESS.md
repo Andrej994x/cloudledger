@@ -109,6 +109,8 @@ Implemented on 2026-12-25, not released. Before it is offered to customers:
 - ☐ Outgoing access from the web server **and** the worker to `graph.microsoft.com` (443); both already
   need `login.microsoftonline.com`.
 - ☐ Migrations `20261225000100`, `20261225000200`, `20261225000300` and `20261226000100` and the matching worker released together (above).
+- ☐ Migrations `20261230000100` (audit log by client) and `20261230000200` (maintenance in turns). They do not change the
+  worker contract; old and new workers run before and after them.
 - ☐ The permission reference `src/lib/cloud/providers/graph/app-permissions.json` compared with
   Microsoft's current one, as part of the register review.
 

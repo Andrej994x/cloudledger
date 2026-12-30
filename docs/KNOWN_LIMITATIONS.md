@@ -234,6 +234,12 @@ do yet, so nothing is mistaken for a feature.
 - **Notices already received.** A credential notice can no longer be read after the role or the client is
   taken away. The older categories (synchronization, Azure Monitor alerts) keep their rule: a member of the
   organization still reads the ones they received before.
+- **Expired is not the same as broken.** Microsoft Graph returns end dates, not whether an application works. An
+  expired secret or certificate therefore stays listed until Microsoft no longer returns it (or a later complete read
+  shows another end date), and the text says that it is not known whether the application still works.
+- **"No open items" needs a complete and current read of everything the role may see.** Otherwise the Action Center
+  and the dashboard say what was not read or is old. What a role may not see is named as such, without a number.
+  Without a Microsoft Graph connection, which is optional, the text says that application credentials are not included.
 - **Directory data of an active connection that keeps failing is not deleted by time**; only data no
   longer returned or of a disconnected connection is (30 days).
 - **The same application can be used in two organizations of CloudLedger.** Only within one organization
@@ -297,6 +303,10 @@ do yet, so nothing is mistaken for a feature.
   page (use the browser's "Save as PDF").
 - English only; dates and numbers follow the browser locale.
 - Cost records and audit logs are kept indefinitely (no retention setting yet).
+- **A member limited to some clients does not see audit entries without a client** (members, settings, the
+  organization) or of a deleted client, and the page says so. Owners always see everything.
+- **Retention of a kind of data that always runs into its time limit is not finished by itself.** The worker reports the
+  organization and the kind on every run and goes on with all others; somebody has to look at it.
 
 ## Security
 

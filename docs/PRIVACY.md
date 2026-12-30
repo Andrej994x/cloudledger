@@ -112,7 +112,8 @@ returned. See [SECURITY.md](./SECURITY.md#3-credential-handling).
 
 ## Retention
 
-Run by worker maintenance (`apply_retention()`), configurable per organization:
+Run by worker maintenance for one kind of data of one organization after the other, so a problem in one
+does not keep other data longer ([how](./DATABASE.md#retention)). Configurable per organization:
 
 | Data                                                                                                                          | Default retention                                                                         |
 | ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |

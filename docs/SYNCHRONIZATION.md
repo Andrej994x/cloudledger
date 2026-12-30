@@ -504,4 +504,6 @@ The worker needs `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SECRET_KEY` and the
 after the current job (an idle poll is cut short). Logs never include credentials or tokens.
 
 Maintenance (every 5 minutes): `recover_stale_sync_jobs(600)`, `enqueue_scheduled_syncs()`,
-`apply_retention()`.
+`schedule_pending_sync_follow_ups()`, then retention and credential notices in small turns for up to
+30 seconds ([how](./DATABASE.md#retention)), and orphaned profile pictures. On a database without
+migration `20261230000200` the worker uses `notify_expiring_credentials()` and `apply_retention()` as before.
