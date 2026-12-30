@@ -120,6 +120,27 @@ describe("runMaintenanceTurns", () => {
     }
   });
 
+  it("an older database without any answer does not hold the worker either", async () => {
+    vi.useFakeTimers();
+    try {
+      const rpc = vi.fn((name: string) =>
+        name === "refresh_maintenance_turns"
+          ? Promise.resolve(refused("PGRST202"))
+          : new Promise<never>(() => {}),
+      );
+      const log = vi.fn();
+      const run = runMaintenanceTurns({ rpc } as never, log);
+      await vi.advanceTimersByTimeAsync(81_000);
+      await run;
+      expect(log.mock.calls.flat()).toEqual([
+        "notify_expiring_credentials gave no answer",
+        "apply_retention gave no answer",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a queue that cannot be read ends the run", async () => {
     const rpc = vi.fn(async () => refused("08006"));
     const log = vi.fn();

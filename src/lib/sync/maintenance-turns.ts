@@ -81,10 +81,12 @@ export async function runMaintenanceTurns(
 
 /** The database is older than this worker: everything in two calls, as before. */
 async function allAtOnce(db: SupabaseClient<Database>, log: (m: string) => void): Promise<void> {
-  const notices = await db.rpc("notify_expiring_credentials");
-  if (notices.error) log(`notify_expiring_credentials failed (${safeDbCode(notices.error)})`);
+  const notices = await answer(db.rpc("notify_expiring_credentials"));
+  if (notices === "none") log("notify_expiring_credentials gave no answer");
+  else if (notices.error) log(`notify_expiring_credentials failed (${safeDbCode(notices.error)})`);
   else if (notices.data) log(`created ${notices.data} credential notice(s)`);
-  const retention = await db.rpc("apply_retention");
+  const retention = await answer(db.rpc("apply_retention"));
+  if (retention === "none") return log("apply_retention gave no answer");
   if (retention.error) return log(`apply_retention failed (${safeDbCode(retention.error)})`);
   // Organizations with unreadable settings, for example, do not block the others (F-22).
   const failed = (retention.data as { failed_organizations?: unknown } | null)
