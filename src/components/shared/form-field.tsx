@@ -1,4 +1,6 @@
-import type { ReactNode } from "react";
+"use client";
+
+import { useState, type ReactNode } from "react";
 import { Label } from "@/components/ui/label";
 
 /**
@@ -15,7 +17,7 @@ export function FormField({
   label: string;
   htmlFor: string;
   error?: string;
-  hint?: string;
+  hint?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -65,9 +67,11 @@ export function ColorSwatches({
   onChange: (color: string) => void;
   label: string;
 }) {
+  // A stored colour that is not offered stays visible as the one in use.
+  const [stored] = useState(value.toLowerCase());
   return (
     <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-1.5">
-      {SWATCHES.map((c) => (
+      {[...new Set([...SWATCHES, stored])].map((c) => (
         <button
           key={c}
           type="button"

@@ -49,7 +49,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  useClients,
   useEnvironments,
   useProjects,
   useRepoMutation,
@@ -57,8 +56,8 @@ import {
   useSubscriptions,
   useClientName,
 } from "@/lib/data/hooks";
-import { useScope } from "@/lib/data/scope-context";
-import { useCan, useWorkspace } from "@/lib/data/workspace-context";
+import { useScope, type Scope } from "@/lib/data/scope-context";
+import { useAllClientsAccess, useCan, useWorkspace } from "@/lib/data/workspace-context";
 import { BUDGET_STATE_LABELS, type BudgetState } from "@/lib/domain/budgets";
 import {
   formatCurrency,
@@ -74,7 +73,15 @@ import {
   normalizeBudgetScope,
   type BudgetFormInput,
   type BudgetFormValues,
+  parseThresholds,
 } from "@/lib/validation/budget";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
+import { ThresholdPicker } from "./threshold-picker";
+import {
+  ClientScopeSelect,
+  WHOLE_ORGANIZATION,
+  WholeOrganizationNote,
+} from "@/features/shared/client-scope-select";
 import { useBudgetStatuses, type BudgetWithStatus } from "@/features/shared/insights";
 import { useScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
@@ -119,7 +126,9 @@ export function BudgetsPage() {
         title="Budgets"
         description="Kept in CloudLedger. They change nothing in Azure."
         actions={
-          editable && (
+          // An empty page offers it once, in the middle.
+          editable &&
+          !!budgets.data?.length && (
             <Button size="sm" onClick={() => setEditing("new")}>
               <Plus aria-hidden /> New budget
             </Button>
@@ -143,7 +152,7 @@ export function BudgetsPage() {
           action={
             editable && (
               <Button size="sm" onClick={() => setEditing("new")}>
-                Create budget
+                <Plus aria-hidden /> New budget
               </Button>
             )
           }
@@ -238,8 +247,8 @@ export function BudgetsPage() {
 }
 
 function scopeLabel(b: Budget, names: { client?: string }): string {
-  if (b.scopeType === "organization") return "Whole organization";
-  return `${titleCase(b.scopeType)}${names.client ? ` · ${names.client}` : ""}`;
+  if (b.scopeType === "organization") return WHOLE_ORGANIZATION;
+  return `${titleCase(b.scopeType)} · ${names.client ?? "All clients"}`;
 }
 
 function BudgetCard({
@@ -392,20 +401,52 @@ function BudgetForecastLine({ budget: b }: { budget: Budget }) {
   );
 }
 
+/** The chosen percentages as amounts, once there is a valid amount to take them of. */
+function thresholdAmounts(thresholds: string, amount: string, currency: string): string {
+  const total = Number(amount);
+  const percents = [...new Set(parseThresholds(thresholds))].filter((n) => n >= 1 && n <= 200);
+  if (!(total > 0) || !percents.length || !/^[A-Za-z]{3}$/.test(currency))
+    return "Percentages of the amount.";
+  return `That is ${percents
+    .sort((a, b) => a - b)
+    .map((n) => formatCurrency((total * n) / 100, currency.toUpperCase()))
+    .join(", ")}.`;
+}
+
+/** What a new budget covers, from the scope of the page header; nothing is assumed without one. */
+function inheritedScope(s: Scope): Pick<Partial<BudgetFormInput>, "scopeType" | "clientId"> {
+  const refined = (
+    [
+      ["subscription", s.subscriptionId],
+      ["project", s.projectId],
+      ["environment", s.environmentId],
+    ] as const
+  ).filter(([, id]) => id);
+  // A budget covers one of them, so a scope narrowed on two leaves the choice to the person.
+  if (refined.length > 1) return { clientId: s.clientId ?? undefined };
+  return {
+    scopeType: refined[0]?.[0] ?? (s.clientId ? "client" : undefined),
+    clientId: s.clientId ?? undefined,
+  };
+}
+
 function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () => void }) {
   const { organization } = useWorkspace();
-  const { clientId: scopeClient } = useScope();
-  const { data: clients = [] } = useClients();
+  const scope = useScope();
+  const inherited = inheritedScope(scope);
+  const wholeAllowed = useAllClientsAccess();
+  // The scope of a stored budget never changes: its alerts belong to what it covered.
+  const locked = !!budget;
   const { data: environments = [] } = useEnvironments();
   const form = useForm<BudgetFormInput, unknown, BudgetFormValues>({
     resolver: zodResolver(budgetFormSchema),
     defaultValues: {
       name: budget?.name ?? "",
-      scopeType: budget?.scopeType ?? (scopeClient ? "client" : "organization"),
-      clientId: budget?.clientId ?? scopeClient,
-      subscriptionId: budget?.subscriptionId ?? null,
-      projectId: budget?.projectId ?? null,
-      environmentId: budget?.environmentId ?? null,
+      scopeType: budget?.scopeType ?? inherited.scopeType,
+      clientId: budget ? budget.clientId : inherited.clientId,
+      subscriptionId: budget ? budget.subscriptionId : scope.subscriptionId,
+      projectId: budget ? budget.projectId : scope.projectId,
+      environmentId: budget ? budget.environmentId : scope.environmentId,
       amount: budget ? String(budget.amount) : "",
       currency: budget?.currency ?? organization.defaultCurrency,
       period: budget?.period ?? "monthly",
@@ -415,8 +456,13 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
   });
   const scopeType = useWatch({ control: form.control, name: "scopeType" });
   const clientId = useWatch({ control: form.control, name: "clientId" });
+  const [thresholds, amount, currency] = useWatch({
+    control: form.control,
+    name: ["thresholds", "amount", "currency"],
+  });
   const { data: subs = [] } = useSubscriptions(clientId);
   const { data: projects = [] } = useProjects(clientId);
+  const { guard, dialog } = useUnsavedGuard(form.formState.isDirty);
   const save = useRepoMutation(
     (r, v: BudgetFormValues) =>
       r.saveBudget({
@@ -432,9 +478,10 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
   );
   const err = form.formState.errors;
   const needsClient = ["client", "subscription", "project"].includes(scopeType);
+  const whole = scopeType === "organization" || (scopeType === "environment" && clientId === null);
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && guard(onClose)}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{budget ? "Edit budget" : "New budget"}</DialogTitle>
@@ -452,17 +499,28 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
             <Input id="b-name" {...form.register("name")} aria-invalid={!!err.name} />
           </FormField>
           <div className="grid gap-4 sm:grid-cols-2">
-            <FormField label="Scope" htmlFor="b-scope">
+            <FormField label="Scope" htmlFor="b-scope" error={err.scopeType?.message}>
               <Controller
                 control={form.control}
                 name="scopeType"
                 render={({ field }) => (
-                  <Select value={field.value} onValueChange={field.onChange}>
-                    <SelectTrigger id="b-scope" className="w-full">
-                      <SelectValue />
+                  <Select
+                    value={field.value ?? ""}
+                    onValueChange={field.onChange}
+                    disabled={locked}
+                  >
+                    <SelectTrigger
+                      id="b-scope"
+                      className="w-full"
+                      aria-invalid={!!err.scopeType}
+                      aria-describedby={err.scopeType ? "b-scope-error" : undefined}
+                    >
+                      <SelectValue placeholder="Choose what it covers" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="organization">Whole organization</SelectItem>
+                      {(wholeAllowed || field.value === "organization") && (
+                        <SelectItem value="organization">{WHOLE_ORGANIZATION}</SelectItem>
+                      )}
                       <SelectItem value="client">Client</SelectItem>
                       <SelectItem value="subscription">Subscription</SelectItem>
                       <SelectItem value="project">Project</SelectItem>
@@ -492,33 +550,26 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
             </FormField>
           </div>
           {(needsClient || scopeType === "environment") && (
-            <FormField
-              label={scopeType === "environment" ? "Client (optional)" : "Client"}
-              error={err.clientId?.message}
-              htmlFor="b-client"
-            >
+            <FormField label="Client" error={err.clientId?.message} htmlFor="b-client">
               <Controller
                 control={form.control}
                 name="clientId"
                 render={({ field }) => (
-                  <Select
-                    value={field.value ?? "__none__"}
-                    onValueChange={(v) => field.onChange(v === "__none__" ? null : v)}
-                  >
-                    <SelectTrigger id="b-client" className="w-full" aria-invalid={!!err.clientId}>
-                      <SelectValue placeholder="Select a client" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {scopeType === "environment" && (
-                        <SelectItem value="__none__">All clients</SelectItem>
-                      )}
-                      {clients.map((c) => (
-                        <SelectItem key={c.id} value={c.id}>
-                          {c.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <ClientScopeSelect
+                    id="b-client"
+                    value={field.value}
+                    onChange={(v) => {
+                      field.onChange(v);
+                      // They belong to the client chosen before.
+                      form.setValue("subscriptionId", null);
+                      form.setValue("projectId", null);
+                      if (form.formState.isSubmitted) void form.trigger("clientId");
+                    }}
+                    whole={wholeAllowed && scopeType === "environment"}
+                    locked={locked}
+                    invalid={!!err.clientId}
+                    describedBy={err.clientId ? "b-client-error" : undefined}
+                  />
                 )}
               />
             </FormField>
@@ -528,7 +579,8 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
               form={form}
               name="subscriptionId"
               label="Subscription"
-              options={subs.map((s) => ({ value: s.id, label: s.displayName }))}
+              options={clientId ? subs.map((s) => ({ value: s.id, label: s.displayName })) : []}
+              disabled={locked || !clientId}
               error={err.subscriptionId?.message}
             />
           )}
@@ -537,7 +589,8 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
               form={form}
               name="projectId"
               label="Project"
-              options={projects.map((p) => ({ value: p.id, label: p.name }))}
+              options={clientId ? projects.map((p) => ({ value: p.id, label: p.name })) : []}
+              disabled={locked || !clientId}
               error={err.projectId?.message}
             />
           )}
@@ -547,8 +600,18 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
               name="environmentId"
               label="Environment"
               options={environments.map((e) => ({ value: e.id, label: e.name }))}
+              disabled={locked}
               error={err.environmentId?.message}
             />
+          )}
+          {(whole || locked) && (
+            <p className="-mt-2 text-xs text-muted-foreground">
+              {whole ? (
+                <WholeOrganizationNote what="This budget covers" />
+              ) : (
+                "The scope is fixed. Create a new budget for another one."
+              )}
+            </p>
           )}
           <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_7rem]">
             <FormField label="Amount" error={err.amount?.message} htmlFor="b-amount">
@@ -570,16 +633,26 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
             </FormField>
           </div>
           <FormField
-            label="Alert thresholds (% of amount)"
+            label="Alert when spend reaches"
             error={err.thresholds?.message}
             htmlFor="b-thresholds"
-            hint="Comma-separated, e.g. 50, 80, 100"
+            hint={thresholdAmounts(thresholds, amount, currency)}
           >
-            <Input
-              id="b-thresholds"
-              {...form.register("thresholds")}
-              aria-invalid={!!err.thresholds}
-              aria-describedby={err.thresholds ? "b-thresholds-error" : "b-thresholds-hint"}
+            <Controller
+              control={form.control}
+              name="thresholds"
+              render={({ field }) => (
+                <ThresholdPicker
+                  id="b-thresholds"
+                  value={field.value}
+                  onChange={(v) => {
+                    field.onChange(v);
+                    if (form.formState.isSubmitted) void form.trigger("thresholds");
+                  }}
+                  describedBy={err.thresholds ? "b-thresholds-error" : "b-thresholds-hint"}
+                  invalid={!!err.thresholds}
+                />
+              )}
             />
           </FormField>
           <Controller
@@ -601,6 +674,7 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
             {save.isPending ? "Saving…" : budget ? "Save changes" : "Create budget"}
           </Button>
         </DialogFooter>
+        {dialog}
       </DialogContent>
     </Dialog>
   );
@@ -611,12 +685,14 @@ function IdSelect({
   name,
   label,
   options,
+  disabled,
   error,
 }: {
   form: ReturnType<typeof useForm<BudgetFormInput, unknown, BudgetFormValues>>;
   name: "subscriptionId" | "projectId" | "environmentId";
   label: string;
   options: { value: string; label: string }[];
+  disabled: boolean;
   error?: string;
 }) {
   return (
@@ -625,7 +701,7 @@ function IdSelect({
         control={form.control}
         name={name}
         render={({ field }) => (
-          <Select value={field.value ?? ""} onValueChange={field.onChange}>
+          <Select value={field.value ?? ""} onValueChange={field.onChange} disabled={disabled}>
             <SelectTrigger id={`b-${name}`} className="w-full" aria-invalid={!!error}>
               <SelectValue placeholder={`Select ${label.toLowerCase()}`} />
             </SelectTrigger>

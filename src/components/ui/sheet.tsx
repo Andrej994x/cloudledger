@@ -79,3 +79,16 @@ export function SheetBody({ className, ...props }: React.ComponentProps<"div">) 
     />
   );
 }
+
+/** The actions of a sheet, always in sight below what scrolls. */
+export function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      className={cn(
+        "flex shrink-0 flex-wrap items-center justify-end gap-2 border-t bg-popover px-5 py-3 short:sticky short:bottom-0 short:py-2",
+        className,
+      )}
+      {...props}
+    />
+  );
+}

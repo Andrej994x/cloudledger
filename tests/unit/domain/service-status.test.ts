@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { azureHealth, graphHealth } from "@/lib/domain/access-health";
 import {
+  accessConfirmedAt,
   azureReads,
+  connectionStatus,
   graphReads,
+  lastSync,
+  openReadsText,
   serviceStatus,
+  syncActivity,
   syncBlockedReason,
   type ServiceState,
 } from "@/lib/domain/service-status";
@@ -294,6 +299,91 @@ describe("the main state", () => {
     const s = of(azure(), null);
     expect(s.state).toBe("synced");
     expect(s.detail).toBe("Current syncs could not be loaded.");
+  });
+});
+
+describe("three answers: the connection, the last sync and the data", () => {
+  const options = (c: Connection, sync: ConnectionSyncState | null = idle) => ({
+    health: azureHealth(c, { total: 1, monitored: 1, waiting: 0 }),
+    reads: azureReads(c, NOW, 48),
+    sync,
+  });
+  const finished = (o: object) => ({ ...idle, lastFinished: { id: "j", ...o } }) as never;
+
+  it("old, partial or failed data does not change an accepted connection", () => {
+    const failed = finished({ kind: "full", status: "failed", finishedAt: ago(1) });
+    for (const c of [
+      azure(),
+      azure({ capabilities: all(read(200)) }),
+      azure({ status: "degraded", capabilities: { ...all(read()), costs: { status: "error" } } }),
+    ])
+      for (const sync of [idle, failed]) {
+        const s = connectionStatus(c, options(c, sync), NOW);
+        expect(s.label).toBe("Connected");
+        expect(s.detail).toBe("Access last confirmed 1 hour ago");
+      }
+    const refused = azure({ status: "error" });
+    expect(connectionStatus(refused, options(refused), NOW).state).toBe("failed");
+    // The secret expired after the data was read: old data does not make the sign-in accepted.
+    const expired = azure({
+      status: "degraded",
+      statusMessage:
+        "The client secret has expired (AADSTS7000222). Create a new secret in Microsoft Entra and replace it here.",
+    });
+    expect(connectionStatus(expired, options(expired), NOW)).toMatchObject({
+      state: "failed",
+      detail: "Sign-in failed. Showing data from 1 hour ago.",
+    });
+  });
+
+  it("access counts as confirmed by a check or by a sync that read something", () => {
+    expect(accessConfirmedAt(azure({ lastValidatedAt: ago(90) }))).toBe(ago(1));
+    expect(
+      accessConfirmedAt(azure({ lastValidatedAt: null, lastSuccessfulSyncAt: null })),
+    ).toBeNull();
+  });
+
+  it("the last sync keeps its own result; a partial one is never called successful", () => {
+    const c = azure();
+    expect(lastSync(c, finished({ kind: "full", status: "partial", finishedAt: ago(3) }))).toEqual({
+      at: ago(3),
+      status: "partial",
+      kind: null,
+    });
+    // A job of a part says which part.
+    expect(
+      lastSync(c, finished({ kind: "costs", status: "succeeded", finishedAt: ago(2) })),
+    ).toMatchObject({ kind: "costs" });
+    // An access check reads no data: only the time of the sync before it is known.
+    expect(
+      lastSync(c, finished({ kind: "validate", status: "succeeded", finishedAt: ago(0) })),
+    ).toEqual({ at: c.lastSyncAt, status: null, kind: null });
+    expect(lastSync(c, undefined)).toBeUndefined();
+    expect(lastSync(azure({ lastSyncAt: null }), idle)).toBeNull();
+    // Jobs that could not be loaded do not say that there was no sync.
+    expect(lastSync(azure({ lastSyncAt: null }), null)).toBe("not_loaded");
+    expect(lastSync(c, null)).toEqual({ at: c.lastSyncAt, status: null, kind: null });
+  });
+
+  it("only a waiting or running sync is shown beside the connection", () => {
+    expect(syncActivity(of(azure()))).toBeNull();
+    expect(syncActivity(of(azure(), job({ status: "running" })))?.state).toBe("syncing");
+  });
+
+  it("every source is in exactly one of the numbers", () => {
+    const c = azure({
+      capabilities: {
+        ...all(read(200)),
+        inventory: read(),
+        costs: { status: "error", checkedAt: ago(1) },
+        metrics: { status: "partial", checkedAt: ago(1) },
+        locks: checked(),
+      },
+    });
+    const reads = azureReads(c, NOW, 48);
+    expect(openReadsText(reads)).toBe("17 stale · 1 partly read · 1 unavailable · 1 not read yet");
+    expect(reads.complete).toBe(1);
+    expect(openReadsText(azureReads(azure(), NOW, 48))).toBeNull();
   });
 });
 

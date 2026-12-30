@@ -39,6 +39,17 @@ describe("report scope parameters", () => {
       expect(reportExportSuffix(p)).toBe("current-state");
     },
   );
+  it("an old link of the identity report covers whole directories, whatever it names", () => {
+    const p = reportParamsSchema.parse({
+      ...base,
+      type: "identity",
+      client: C,
+      subscription: S,
+      project: P,
+      environment: E,
+    });
+    expect(p).toMatchObject({ client: C, subscription: null, project: null, environment: null });
+  });
   it("retains selected dates for period reports", () => {
     const p = reportParamsSchema.parse({ ...base, type: "monthly_cost", client: C });
     expect(reportRange(p.type, p, "2026-12-18")).toMatchObject({ from: base.from, to: base.to });

@@ -66,16 +66,54 @@ test.describe("write paths persist (CBD-31 §6)", () => {
     await choose(page, "r-matchType", "Resource group");
     await page.locator("#r-matchValue").fill("rg-synthetic");
     await choose(page, "r-environmentId", "Production");
+    // The header shows all clients, so what the rule covers is asked and never assumed.
     await page.getByRole("button", { name: "Create rule" }).click();
+    await expect(page.locator("#r-clientId-error")).toBeVisible();
+    await choose(page, "r-clientId", "Whole organization (all clients)");
+    await page.getByRole("button", { name: "Create rule" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     await page.reload();
     await expect(page.getByText("Synthetic web group")).toBeVisible();
 
+    // With a client in the header the new rule is for that client.
+    await page
+      .getByRole("combobox", { name: "Select client scope" })
+      .filter({ visible: true })
+      .click();
+    await page.getByRole("option", { name: /Synthetic Write Client/ }).click();
+    await page.getByRole("button", { name: "New rule" }).click();
+    await expect(page.locator("#r-clientId")).toHaveText("Synthetic Write Client");
+    await page.locator("#r-name").fill("Synthetic client group");
+    await choose(page, "r-matchType", "Resource group");
+    await page.locator("#r-matchValue").fill("rg-client");
+    await choose(page, "r-environmentId", "Production");
+    await page.getByRole("button", { name: "Create rule" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+
+    const { data: client } = await admin()
+      .from("clients")
+      .select("id")
+      .eq("organization_id", owner.organizationId)
+      .eq("name", "Synthetic Write Client")
+      .single();
     const { data: rules } = await admin()
       .from("classification_rules")
-      .select("name, match_type, match_value")
-      .eq("organization_id", owner.organizationId);
+      .select("name, match_type, match_value, client_id")
+      .eq("organization_id", owner.organizationId)
+      .order("created_at");
     expect(rules).toEqual([
-      { name: "Synthetic web group", match_type: "resource_group", match_value: "rg-synthetic" },
+      {
+        name: "Synthetic web group",
+        match_type: "resource_group",
+        match_value: "rg-synthetic",
+        client_id: null,
+      },
+      {
+        name: "Synthetic client group",
+        match_type: "resource_group",
+        match_value: "rg-client",
+        client_id: client!.id,
+      },
     ]);
   });
 
@@ -91,6 +129,7 @@ test.describe("write paths persist (CBD-31 §6)", () => {
       .first()
       .click();
     await page.locator("#b-name").fill("Synthetic monthly budget");
+    await choose(page, "b-scope", "Whole organization");
     await page.locator("#b-amount").fill("1234");
     await page.getByRole("button", { name: "Create budget" }).click();
     await page.reload();

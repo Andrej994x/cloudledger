@@ -821,7 +821,9 @@ export class DemoRepository implements EstateRepository {
       .filter(
         (j) =>
           (!q.clientId || j.clientId === q.clientId) &&
-          (!q.connectionId || j.connectionId === q.connectionId),
+          (!q.connectionId || j.connectionId === q.connectionId) &&
+          (!q.statuses?.length || q.statuses.includes(j.status)) &&
+          (!q.kinds?.length || q.kinds.includes(j.kind)),
       )
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const names = new Map(

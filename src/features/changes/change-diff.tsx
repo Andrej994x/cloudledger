@@ -11,8 +11,11 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
+import { Fact, Facts, TechnicalDetails } from "@/features/shared/record-panel";
+import { formatDate } from "@/lib/domain/format";
 import { redactAt } from "@/lib/domain/redact";
-import type { DiffEntry } from "@/lib/domain/types";
+import { typeLabel } from "@/lib/domain/resource-types";
+import type { Change, DiffEntry } from "@/lib/domain/types";
 
 const SHORT = 60;
 
@@ -113,14 +116,18 @@ function pretty(text: string): string {
   }
 }
 
-/** "View details" of a change: opens beside the page, with room for long values. */
+/**
+ * "View details" of a change, with room for long values: what changed first, then when, by whom
+ * and where that is known from. IDs come last.
+ */
 export function ChangeDetails({
   title,
-  description,
+  source,
   children,
 }: {
   title: string;
-  description: string;
+  /** Who recorded it, and how the values are shown. */
+  source: string;
   children: ReactNode;
 }) {
   return (
@@ -132,10 +139,10 @@ export function ChangeDetails({
         <Info aria-hidden className="size-3.5 shrink-0" />
         View details
       </SheetTrigger>
-      <SheetContent className="sm:max-w-2xl">
+      <SheetContent className="sm:max-w-2xl lg:max-w-3xl">
         <SheetHeader>
           <SheetTitle className="wrap-anywhere">{title}</SheetTitle>
-          <SheetDescription>{description}</SheetDescription>
+          <SheetDescription>{source}</SheetDescription>
         </SheetHeader>
         <SheetBody className="space-y-5">{children}</SheetBody>
       </SheetContent>
@@ -148,10 +155,16 @@ export function ChangeDiff({
   diff,
   title = "Detected change",
   initial = 1,
+  facts,
+  resourceId,
 }: {
   diff: readonly DiffEntry[];
   title?: string;
   initial?: number;
+  /** When, by whom and where: `Fact`s for the details. */
+  facts?: ReactNode;
+  /** Microsoft's ID of the resource. */
+  resourceId?: string | null;
 }) {
   if (diff.length === 0) return null;
   const changes = diff.map((d) => ({
@@ -174,9 +187,14 @@ export function ChangeDiff({
       )}
       <ChangeDetails
         title={title}
-        description="Detected by CloudLedger from two inventory snapshots. Values are as stored; secrets are replaced."
+        source="Detected by CloudLedger from two inventory snapshots. Values are as stored; secrets are replaced."
       >
-        <ValueChangeList changes={changes} />
+        <section className="space-y-3">
+          <h3 className="text-sm font-semibold">Property changes ({changes.length})</h3>
+          <ValueChangeList changes={changes} />
+        </section>
+        {facts && <Facts>{facts}</Facts>}
+        {resourceId && <TechnicalDetails ids={[["Resource ID", resourceId]]} />}
       </ChangeDetails>
     </div>
   );
@@ -198,3 +216,24 @@ export const CHANGE_SOURCE_LABELS = {
   activity_log: "Azure Activity Log",
   user: "CloudLedger user",
 } as const;
+
+/** When a change was detected and what is known about who made it. */
+export function DetectedFacts({ change: c, client }: { change: Change; client?: string }) {
+  return (
+    <>
+      <Fact label="Kind of change">{CHANGE_TYPE_LABELS[c.changeType]}</Fact>
+      {c.resourceType && (
+        <Fact label="Resource type">
+          <span title={c.resourceType}>{typeLabel(c.resourceType)}</span>
+        </Fact>
+      )}
+      <Fact label="Detected">{formatDate(c.detectedAt, { time: true })} UTC</Fact>
+      {c.providerEventAt && (
+        <Fact label="Changed (Microsoft)">{formatDate(c.providerEventAt, { time: true })} UTC</Fact>
+      )}
+      <Fact label="Actor">{c.actor ?? "Not reported"}</Fact>
+      <Fact label="Source">{CHANGE_SOURCE_LABELS[c.source]}</Fact>
+      {client && <Fact label="Client">{client}</Fact>}
+    </>
+  );
+}

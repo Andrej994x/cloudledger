@@ -849,8 +849,7 @@ function RecentChangesCard({ scope }: { scope: ScopeFilter }) {
 }
 
 /**
- * One connection: its main state, the same as on the Connections page, and apart from it the
- * result of the last sync and when one last succeeded.
+ * One connection: its state in one word, and apart from it the result of the last sync.
  */
 function ConnectionLine({
   connection: c,
@@ -867,9 +866,7 @@ function ConnectionLine({
   only: string | null;
 }) {
   const href = useHref();
-  const { status } = useServiceStatus(c, sync, subscriptions);
-  const job = sync?.lastFinished;
-  const succeeded = c.lastSuccessfulSyncAt;
+  const { status, last } = useServiceStatus(c, sync, subscriptions);
   return (
     <li className="flex items-start justify-between gap-3 py-2 text-sm">
       <span className="min-w-0">
@@ -882,14 +879,11 @@ function ConnectionLine({
         <span className="block text-xs wrap-anywhere text-muted-foreground">
           {[
             client,
-            job
-              ? `last sync ${syncStatusLabel(job.status).toLowerCase()}${job.finishedAt ? ` ${relativeTime(job.finishedAt)}` : ""}`
-              : sync
+            last && last !== "not_loaded"
+              ? `last sync ${last.status ? `${syncStatusLabel(last.status).toLowerCase()} ` : ""}${relativeTime(last.at)}`
+              : last === null
                 ? "never synced"
                 : null,
-            succeeded && job?.status !== "succeeded"
-              ? `last successful sync ${relativeTime(succeeded)}`
-              : null,
           ]
             .filter(Boolean)
             .join(" · ")}

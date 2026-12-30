@@ -251,8 +251,13 @@ describe("classification rules persist and evaluate (CBD-31 §6)", () => {
     // Another organization sees none of these rules and cannot change or delete them.
     expect(await outsiderRepo.listClassificationRules()).toEqual([]);
     const [rule] = await repo.listClassificationRules();
-    await outsiderRepo.saveClassificationRule({ ...rule!, id: rule!.id, name: "Taken over" });
-    await outsiderRepo.deleteClassificationRule(rule!.id);
+    // Neither is reported as done.
+    await expect(
+      outsiderRepo.saveClassificationRule({ ...rule!, id: rule!.id, name: "Taken over" }),
+    ).rejects.toThrow("was not changed");
+    await expect(outsiderRepo.deleteClassificationRule(rule!.id)).rejects.toThrow(
+      "was not changed",
+    );
     expect((await repo.listClassificationRules()).find((r) => r.id === rule!.id)?.name).toBe(
       rule!.name,
     );

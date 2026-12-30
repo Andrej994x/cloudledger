@@ -100,9 +100,12 @@ test("a throttled cost read is named on every cost surface, never shown as no sp
   // These show more than costs and name the state of the cost read in a notice.
   for (const path of ["/app/budgets", "/app/projects"]) {
     await page.goto(path);
-    await expect(page.getByTestId("cost-coverage-notice"), path).toContainText(
-      "Azure limited the request.",
-    );
+    const notice = page.getByTestId("cost-coverage-notice");
+    await expect(notice, path).toContainText("Cost data is unavailable.");
+    // The provider's own words are one step away.
+    await notice.getByRole("button", { name: /details/i }).click();
+    await expect(page.getByText(/Azure limited the request\./).first(), path).toBeVisible();
+    await page.keyboard.press("Escape");
     await expectNoFalseZero(page);
   }
 

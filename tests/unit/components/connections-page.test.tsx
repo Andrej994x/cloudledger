@@ -117,6 +117,7 @@ function show(role: Role = "owner") {
     user: { id: "u", email: "u@one.example", fullName: "U" },
     role,
     permissions: ROLE_PERMISSIONS[role],
+    clientAccess: "all",
     memberships: [],
   } as unknown as Workspace;
   const repository = {
@@ -214,10 +215,12 @@ describe("one client, two directories, one subscription that pays for the second
     expect(card.getByText("Not read yet")).toBeVisible();
     expect(card.queryByText("7")).toBeNull();
     expect(card.queryByText("31")).toBeNull();
-    // One main state, with the same numbers as in the details.
-    expect(card.getAllByTestId("service-status")).toHaveLength(1);
-    expect(card.getByTestId("service-status")).toHaveTextContent("Partial");
-    expect(card.getByTestId("status-detail")).toHaveTextContent(/^2 of 4 lists up to date/);
+    // The connection, the last sync and the data answer separately; the numbers are those of the
+    // details.
+    expect(card.getByTestId("connection-status")).toHaveTextContent("Connected");
+    expect(card.queryByTestId("sync-activity")).toBeNull();
+    expect(card.getByTestId("data-state")).toHaveTextContent(/^2 of 4 up to date/);
+    expect(card.getByTestId("data-state")).toHaveTextContent("1 unavailable · 1 not read yet");
   });
 
   it("a member without Identity sees no directory that is not connected, and no numbers", async () => {
@@ -250,12 +253,12 @@ describe("one service does not speak for the other", () => {
     show();
     const a = within(await screen.findByTestId("azure-connection-a1"));
     const g = within(await screen.findByTestId("graph-connection-g1"));
-    await waitFor(() => expect(a.getByTestId("service-status")).toHaveTextContent("Failed"));
-    // Earlier data stays and says from when it is.
-    expect(a.getByTestId("status-detail")).toHaveTextContent(
-      /^The last sync did not finish\. Showing data from/,
-    );
-    expect(g.getByTestId("service-status")).toHaveTextContent("Synced");
+    // The sync failed; the connection itself is accepted and earlier data stays.
+    await waitFor(() => expect(a.getByTestId("last-sync")).toHaveTextContent(/^Failed · /));
+    expect(a.getByTestId("connection-status")).toHaveTextContent("Connected");
+    expect(a.getByTestId("data-state")).toHaveTextContent(/\d+ of 21 up to date/);
+    expect(g.getByTestId("last-sync")).toHaveTextContent(/^Succeeded · /);
+    expect(g.getByTestId("connection-status")).toHaveTextContent("Connected");
   });
 
   it("a list that could not be loaded is unknown, not absent; the other one stays", async () => {
@@ -315,7 +318,8 @@ describe("synchronizing", () => {
     data.jobs = [job({ status: "queued" })];
     show();
     const a = await row();
-    await waitFor(() => expect(a.getByTestId("service-status")).toHaveTextContent("Queued"));
+    await waitFor(() => expect(a.getByTestId("sync-activity")).toHaveTextContent("Queued"));
+    expect(a.getByTestId("connection-status")).toHaveTextContent("Connected");
     const button = a.getByRole("button", { name: "Sync now: Production estate" });
     expect(button).toBeDisabled();
     expect(button).toHaveAccessibleDescription("A sync is already queued.");
@@ -330,7 +334,7 @@ describe("synchronizing", () => {
     data.jobs = [job({ status: "running", progress: 40, stage: "Reading inventory" })];
     show();
     const a = await row();
-    await waitFor(() => expect(a.getByTestId("service-status")).toHaveTextContent("Syncing"));
+    await waitFor(() => expect(a.getByTestId("sync-activity")).toHaveTextContent("Syncing"));
     expect(a.getByRole("progressbar")).toBeVisible();
     expect(a.getByTestId("status-detail")).toHaveTextContent("Reading inventory");
   });
@@ -341,7 +345,7 @@ describe("synchronizing", () => {
     show();
     const a = await row();
     await waitFor(() =>
-      expect(a.getByTestId("service-status")).toHaveTextContent("Awaiting selection"),
+      expect(a.getByTestId("connection-status")).toHaveTextContent("Awaiting selection"),
     );
     expect(a.queryByRole("button", { name: /^Sync now/ })).toBeNull();
     expect(a.getByRole("button", { name: "Choose subscriptions" })).toBeVisible();
@@ -378,7 +382,7 @@ describe("what is not confirmed", () => {
     expect(open.getByText("Staff directory")).toBeVisible();
     expect(open.getByText(/Tenant ID entered:/)).toBeVisible();
     expect(open.getByRole("button", { name: `Copy tenant ID ${STAFF}` })).toBeVisible();
-    expect(open.getByTestId("service-status")).toHaveTextContent("Access not checked");
+    expect(open.getByTestId("connection-status")).toHaveTextContent("Access not checked");
     const staff = await tenant(STAFF);
     expect(service(staff, "Microsoft Graph").getByTestId("service-state")).toHaveTextContent(
       "Not connected",

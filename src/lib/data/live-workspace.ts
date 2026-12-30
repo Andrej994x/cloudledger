@@ -30,7 +30,7 @@ export async function loadLiveWorkspace(
       .maybeSingle(),
     db
       .from("organization_members")
-      .select("organization_id, role, organizations!inner(name, is_demo)")
+      .select("organization_id, role, client_access, organizations!inner(name, is_demo)")
       .eq("user_id", userId)
       .order("created_at"),
   ]);
@@ -41,7 +41,14 @@ export async function loadLiveWorkspace(
     const org = m.organizations as { name: string; is_demo: boolean } | null;
     if (!org || !isRole(m.role)) return [];
     return [
-      { organizationId: m.organization_id, name: org.name, role: m.role, isDemo: org.is_demo },
+      {
+        organizationId: m.organization_id,
+        name: org.name,
+        role: m.role,
+        isDemo: org.is_demo,
+        // Anything but "all" counts as restricted, so a wider choice is never offered by mistake.
+        clientAccess: m.client_access === "all" ? ("all" as const) : ("restricted" as const),
+      },
     ];
   });
   if (memberships.length === 0) return null;
@@ -72,6 +79,7 @@ export async function loadLiveWorkspace(
     },
     role: active.role,
     permissions: ROLE_PERMISSIONS[active.role],
-    memberships,
+    clientAccess: active.clientAccess,
+    memberships: memberships.map(({ clientAccess: _, ...m }) => m),
   };
 }

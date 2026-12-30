@@ -92,6 +92,11 @@ export interface Workspace {
   user: WorkspaceUser;
   role: Role;
   permissions: readonly Permission[];
+  /**
+   * Whether the member's role holds for every client or only for assigned ones. Records of the
+   * whole organization are reserved to the first; the database enforces it.
+   */
+  clientAccess: "all" | "restricted";
   /** Other organizations the user belongs to (live mode only). */
   memberships: { organizationId: string; name: string; role: Role; isDemo: boolean }[];
 }
@@ -265,6 +270,8 @@ export interface SyncJobQuery extends PageQuery {
   sort?: SortBy<SyncJobSortField>;
   clientId?: string | null;
   connectionId?: string | null;
+  statuses?: readonly SyncJob["status"][];
+  kinds?: readonly SyncJob["kind"][];
 }
 
 export interface NotificationQuery extends PageQuery {

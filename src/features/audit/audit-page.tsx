@@ -19,10 +19,11 @@ import { useClientName, usePagedQuery } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useRepository } from "@/lib/data/workspace-context";
 import { formatDate } from "@/lib/domain/format";
-import { REPORT_REQUEST_LABELS } from "@/features/reports/report-types";
+import { REPORT_REQUEST_LABELS, REPORT_TYPES } from "@/features/reports/report-types";
 import { DetailLine, DetailsPopover } from "@/features/shared/read-details";
 import { AUDIT_ACTIONS, auditActionLabel } from "@/lib/domain/audit-labels";
 import type { AuditEntry } from "@/lib/domain/types";
+import { ROLE_LABELS } from "@/lib/permissions";
 
 const ALL = "__all__";
 
@@ -60,6 +61,17 @@ const isTechnical = (key: string, value: unknown) =>
 
 const words = (x: string) => x.replaceAll("_", " ");
 
+/** The name the pages use for a stored code; any other value stays as it is. */
+const CODE_NAMES: Record<string, Record<string, string>> = {
+  provider: { azure: "Azure", microsoft_graph: "Microsoft Graph" },
+  role: ROLE_LABELS,
+  report_type: Object.fromEntries(Object.entries(REPORT_TYPES).map(([k, t]) => [k, t.label])),
+};
+const readable = (key: string, value: unknown) =>
+  typeof value !== "string"
+    ? value
+    : (CODE_NAMES[key]?.[value] ?? (CODE_FIELDS.has(key) ? words(value) : value));
+
 /**
  * What the entry is about, in words: the name of the object first, then what changed. Null when
  * only technical values were recorded.
@@ -80,12 +92,7 @@ function auditSummary(a: AuditEntry): string | null {
       delete rest.to;
     }
     const plain = describeMetadata(
-      Object.fromEntries(
-        Object.entries(rest).map(([k, v]) => [
-          words(k),
-          typeof v === "string" && CODE_FIELDS.has(k) ? words(v) : v,
-        ]),
-      ),
+      Object.fromEntries(Object.entries(rest).map(([k, v]) => [words(k), readable(k, v)])),
       a.action,
     );
     if (plain) parts.push(plain);

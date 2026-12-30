@@ -11,6 +11,8 @@ import {
   type Connection,
   type ConnectionSyncState,
   type GraphConnection,
+  type SyncKind,
+  type SyncStatus,
 } from "./types";
 
 /**
@@ -43,7 +45,8 @@ export const SERVICE_STATE_LABEL: Record<ServiceState, string> = {
   queued: "Queued",
   syncing: "Syncing",
   synced: "Synced",
-  partial: "Partial",
+  // Of the data. "Partial" is the word for the result of a sync.
+  partial: "Partly up to date",
   stale: "Stale data",
   failed: "Failed",
 };
@@ -60,6 +63,8 @@ export interface ReadSummary {
   newestAt: string | null;
   /** What is not complete, in words: "Unavailable: costs. Stale: metrics." */
   open: string | null;
+  /** Every source, for the numbers per state and their explanation. */
+  reads: readonly Read[];
 }
 
 export interface ServiceStatus {
@@ -69,10 +74,13 @@ export interface ServiceStatus {
   detail: string | null;
 }
 
-interface Read {
+export interface Read {
   name: string;
   state: SourceReadState;
+  /** The last complete read. */
   at: string | null;
+  /** Why the latest attempt did not complete; null when it did. */
+  reason: string | null;
 }
 
 /** More names than this are counted; the details list each of them. */
@@ -101,6 +109,7 @@ function summarize(reads: readonly Read[], noun: string): ReadSummary {
     allStale: !current && reads.some((r) => r.state === "stale"),
     newestAt: dates.at(-1) ?? null,
     open: open.length ? `${open.join(". ")}.` : null,
+    reads,
   };
 }
 
@@ -108,7 +117,12 @@ export const azureReads = (c: Connection, now: Date, staleAfterHours: number): R
   summarize(
     CAPABILITIES.map((k) => {
       const r = sourceRead(c, k, now, staleAfterHours);
-      return { name: listCapabilitiesShort([k]), state: r.state, at: r.lastCompleteAt };
+      return {
+        name: listCapabilitiesShort([k]),
+        state: r.state,
+        at: r.lastCompleteAt,
+        reason: r.reason,
+      };
     }),
     "sources",
   );
@@ -119,6 +133,7 @@ export const graphReads = (c: GraphConnection, now: Date, staleAfterHours: numbe
       name: DIRECTORY_SHORT[r.type],
       state: r.state,
       at: r.lastCompleteAt,
+      reason: r.reason,
     })),
     "lists",
   );
@@ -157,7 +172,9 @@ export function serviceStatus(
       ? status("checking", "Reading only the list of subscriptions")
       : status("syncing", running.stage);
 
-  const failed = c.status === "error" || health.state === "refused";
+  // Also when the connection is only "degraded": data from before does not make a sign-in accepted.
+  const failed =
+    c.status === "error" || health.state === "refused" || health.state === "sign_in_failed";
   if (o.awaitsChoice && !failed)
     return status("awaiting_selection", "Nothing is synced before subscriptions are chosen.");
 
@@ -188,7 +205,6 @@ export function serviceStatus(
 
   // Only the access check answered: the access is known, the data is not.
   if (!reads.read) {
-    if (health.state === "sign_in_failed") return status("failed", `${health.title}.${kept}`);
     if (!tenantConfirmed(c)) return status("not_checked", "No accepted sign-in is recorded yet.");
     if (health.confirmed) return status("connected", "Access confirmed. Not synced yet.");
     return status(
@@ -211,6 +227,92 @@ export function serviceStatus(
       `${reads.complete} of ${reads.total} ${noun} up to date. ${reads.open ?? ""}`.trim(),
     );
   return status("synced");
+}
+
+// ---------------------------------------------------------------- three separate answers
+
+/**
+ * The connection alone: whether Microsoft accepts the sign-in and lets something be read. How the
+ * last sync ended (`lastSync`) and how old the data is (`DATA_STATE_WORD`) are answers of their
+ * own, so an accepted sign-in with old data is "Connected" and not "Stale".
+ */
+export function connectionStatus(
+  c: Connection | GraphConnection,
+  o: Parameters<typeof serviceStatus>[1],
+  now: Date,
+): ServiceStatus {
+  const checks = o.sync?.active.filter((j) => j.status === "running" && j.kind === "validate");
+  const s = serviceStatus(
+    c,
+    {
+      ...o,
+      sync: { connectionId: c.id, capabilities: {}, lastFinished: null, active: checks ?? [] },
+    },
+    now,
+  );
+  if (s.state !== "synced" && s.state !== "partial" && s.state !== "stale") return s;
+  const at = accessConfirmedAt(c);
+  return {
+    state: "connected",
+    label: SERVICE_STATE_LABEL.connected,
+    detail: at ? `Access last confirmed ${relativeTime(at, now)}` : null,
+  };
+}
+
+/** When Microsoft last accepted the sign-in and answered: a check, or a sync that read something. */
+export const accessConfirmedAt = (c: Connection | GraphConnection): string | null =>
+  [c.lastValidatedAt, c.lastSuccessfulSyncAt]
+    .filter((d): d is string => !!d)
+    .sort()
+    .at(-1) ?? null;
+
+/** The sync that runs or waits now; null when none does or the jobs are not known. */
+export function syncActivity(status: ServiceStatus): ServiceStatus | null {
+  return status.state === "syncing" || status.state === "queued" ? status : null;
+}
+
+export interface LastSync {
+  at: string;
+  /** Null when only the time is known. */
+  status: SyncStatus | null;
+  kind: SyncKind | null;
+}
+
+/**
+ * The last finished sync and its own result, never shortened to "successful" (a partial one also
+ * reads data). An access check reads no data and does not count: after one, only the time of the
+ * sync before it is known here. Null when there was none, undefined while that is loading and
+ * "not_loaded" when the jobs could not be loaded and no earlier sync is recorded either.
+ */
+export function lastSync(
+  c: Pick<Connection | GraphConnection, "lastSyncAt">,
+  sync: ConnectionSyncState | undefined | null,
+): LastSync | "not_loaded" | null | undefined {
+  if (sync === undefined) return undefined;
+  const job = sync?.lastFinished;
+  if (job && job.kind !== "validate" && job.finishedAt)
+    return { at: job.finishedAt, status: job.status, kind: isMain(job) ? null : job.kind };
+  if (c.lastSyncAt) return { at: c.lastSyncAt, status: null, kind: null };
+  return sync === null ? "not_loaded" : null;
+}
+
+/** The states of the data in the order they are listed, with the words used for their numbers. */
+export const DATA_STATE_WORD: readonly (readonly [SourceReadState, string])[] = [
+  ["complete", "up to date"],
+  ["stale", "stale"],
+  ["outdated", "not refreshed"],
+  ["partial", "partly read"],
+  ["unavailable", "unavailable"],
+  ["not_read", "not read yet"],
+];
+
+/** "19 stale · 2 unavailable": every source is in exactly one of the numbers. */
+export function openReadsText(s: ReadSummary): string | null {
+  const parts = DATA_STATE_WORD.slice(1).flatMap(([state, word]) => {
+    const n = s.reads.filter((r) => r.state === state).length;
+    return n ? [`${n} ${word}`] : [];
+  });
+  return parts.length ? parts.join(" · ") : null;
 }
 
 /**

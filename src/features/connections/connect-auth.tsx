@@ -1,7 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { nameForService } from "@/lib/domain/connection-name";
+import { nameForService, nameWithoutService } from "@/lib/domain/connection-name";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -715,8 +715,10 @@ function StoredForm({
     >
       <p className="text-sm text-muted-foreground">
         Uses the App Registration and stored secret of{" "}
-        <span className="font-medium text-foreground">{source.displayName}</span> ({from}). Only the
-        approval for {to} is new.
+        <span className="font-medium text-foreground">
+          {nameWithoutService(source.displayName)}
+        </span>{" "}
+        ({from}). Only the approval for {to} is new.
       </p>
       <dl className="flex flex-wrap gap-x-8 gap-y-2 text-sm">
         {(

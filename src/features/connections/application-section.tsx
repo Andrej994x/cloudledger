@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { useHref } from "@/lib/data/workspace-context";
+import { nameWithoutService } from "@/lib/domain/connection-name";
 import { writePermissionMessage } from "@/lib/domain/directory";
 import { isGraph } from "@/lib/domain/shared-application";
 import type { Connection, GraphConnection } from "@/lib/domain/types";
@@ -58,7 +59,7 @@ export function ApplicationSection({
                 href={href(`/connections?connection=${partner.id}`)}
                 className="font-medium text-primary hover:underline"
               >
-                {partner.displayName}
+                {nameWithoutService(partner.displayName)}
               </Link>{" "}
               ({other})
             </span>

@@ -226,5 +226,7 @@ export function useMemberName(): (userId: string | null) => string | null {
     () => new Map((data ?? []).map((m) => [m.userId, m.fullName ?? m.email])),
     [data],
   );
-  return useCallback((id) => (id ? (map.get(id) ?? "Former member") : null), [map]);
+  // Until the members have loaded nothing is known about a name.
+  const missing = data ? "Former member" : "…";
+  return useCallback((id) => (id ? (map.get(id) ?? missing) : null), [map, missing]);
 }

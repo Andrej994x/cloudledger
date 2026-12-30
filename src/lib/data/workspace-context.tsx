@@ -45,6 +45,14 @@ export function useCan(): (permission: Permission) => boolean {
   return useMemo(() => (p: Permission) => canWith(permissions, p), [permissions]);
 }
 
+/**
+ * Whether the member may change records of the whole organization with a permission they hold.
+ * Like `useCan`, for UI affordances only.
+ */
+export function useAllClientsAccess(): boolean {
+  return useWorkspace().clientAccess === "all";
+}
+
 /** Prefixes an in-app path with the workspace base path ("/app" or "/demo"). */
 export function useHref(): (path: string) => string {
   const { basePath } = useWorkspace();

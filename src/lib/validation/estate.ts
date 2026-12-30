@@ -62,7 +62,8 @@ export type ProjectFormValues = z.output<typeof projectFormSchema>;
 export const classificationRuleSchema = z
   .object({
     name: z.string().trim().min(2, "At least 2 characters").max(100),
-    clientId: z.string().nullable(),
+    /** Null means the whole organization, so it has to be chosen and is never assumed. */
+    clientId: z.string({ error: "Choose where this rule applies" }).nullable(),
     matchType: z.enum(["tag", "resource_group", "subscription", "name_pattern"]),
     matchKey: optionalText(128),
     matchValue: z.string().trim().min(1, "Required").max(256),

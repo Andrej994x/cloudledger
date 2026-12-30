@@ -211,7 +211,7 @@ for (const width of [1440, 390]) {
 
     await expect(page).toHaveURL(/\/app\/connections$/);
     for (const row of [`azure-connection-${ids.azure}`, `graph-connection-${ids.graph}`])
-      await expect(page.getByTestId(row).getByTestId("service-status")).toHaveText("Queued");
+      await expect(page.getByTestId(row).getByTestId("sync-activity")).toHaveText("Queued");
     await expect(page.locator("main")).not.toContainText("Asking Azure");
     expect(await syncJobs(ids.azure)).toEqual(["full, initial, queued"]);
     expect(await syncJobs(ids.graph)).toEqual(["identity, initial, queued"]);
@@ -241,7 +241,7 @@ for (const width of [1280, 768, 375]) {
     await expect(page.getByTestId("waiting-subscriptions")).toContainText(
       "3 subscriptions found. Choose what to monitor.",
     );
-    await expect(page.getByTestId("service-status")).toHaveText("Awaiting selection");
+    await expect(page.getByTestId("connection-status")).toHaveText("Awaiting selection");
     await expect(page.getByRole("button", { name: /^Sync now/ })).toHaveCount(0);
     expect(await overflow(page)).toBeLessThanOrEqual(0);
     await page.getByRole("button", { name: "Choose subscriptions" }).click();
@@ -336,8 +336,9 @@ for (const width of [1280, 768, 375]) {
     await expect(azure.getByTestId("tenant-not-confirmed")).toHaveCount(0);
     const graph = staff.getByRole("region", { name: /^Microsoft Graph of/ });
     await expect(graph.getByText("Alpha staff directory")).toBeVisible();
-    await expect(graph.getByTestId("service-status")).toHaveText("Partial");
-    await expect(graph.getByTestId("status-detail")).toContainText("3 of 4 lists up to date");
+    // The connection is accepted; what is missing is said about the data.
+    await expect(graph.getByTestId("connection-status")).toHaveText("Connected");
+    await expect(graph.getByTestId("data-state")).toContainText("3 of 4 up to date");
     await expect(graph.getByText("No access", { exact: true })).toBeVisible();
 
     // Found in Azure: the subscription that pays for it stays with its own tenant.

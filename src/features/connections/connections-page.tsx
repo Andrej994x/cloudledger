@@ -36,7 +36,7 @@ import { ConnectFirst } from "./connect-first";
 import { connectDirectoryPath, connectPath } from "./connect-path";
 import { AzureDetail, GraphDetail, type DetailTab } from "./connection-detail";
 import { GraphRow } from "./graph-row";
-import { knownSyncState, syncStateOf } from "./job-state";
+import { knownSyncState } from "./job-state";
 import { StartedCell } from "./started-cell";
 import {
   ClientSection,
@@ -158,7 +158,6 @@ export function ConnectionsPage() {
   const canAdd = can("connections.manage") && mode === "live";
   const detail = (c: Connection | GraphConnection) => ({
     ...applicationOf(c),
-    state: syncStateOf(states.data, c.id),
     sync: knownSyncState(states, c.id),
     manageable: canAdd && !c.isSynthetic,
     tab,

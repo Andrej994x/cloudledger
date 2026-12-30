@@ -16,7 +16,17 @@ export const REPORT_REQUEST_LABELS: Record<"html" | "csv" | "pdf", string> = {
 
 export const REPORT_TYPES: Record<
   ReportType,
-  { label: string; description: string; permission: Permission; usesPeriod: boolean }
+  {
+    label: string;
+    description: string;
+    permission: Permission;
+    usesPeriod: boolean;
+    /**
+     * "directory": whole Microsoft Entra tenants of a client. A subscription, project or
+     * environment is no part of one, so the report cannot be narrowed to them.
+     */
+    scope?: "directory";
+  }
 > = {
   executive: {
     label: "Executive summary",
@@ -79,6 +89,7 @@ export const REPORT_TYPES: Record<
       "Counts of users, groups and applications per connected Microsoft Entra tenant, and applications with expired or expiring credentials, with the date of each read. No list of people.",
     permission: "identity.view",
     usesPeriod: false,
+    scope: "directory",
   },
 };
 
@@ -109,7 +120,13 @@ export const reportParamsSchema = z
   .refine((p) => p.from <= p.to, { message: "Start date must be before end date" })
   .refine((p) => (Date.parse(p.to) - Date.parse(p.from)) / 86_400_000 <= 366, {
     message: "Reports cover at most one year",
-  });
+  })
+  // An old link can still name one; the report covers whole directories and says so.
+  .transform((p) =>
+    REPORT_TYPES[p.type].scope === "directory"
+      ? { ...p, subscription: null, project: null, environment: null }
+      : p,
+  );
 export type ReportParams = z.output<typeof reportParamsSchema>;
 /** Parameters as written by callers: the refinements may be left out. */
 export type ReportParamsInput = z.input<typeof reportParamsSchema>;

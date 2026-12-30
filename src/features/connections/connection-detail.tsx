@@ -4,9 +4,8 @@ import type { ReactNode } from "react";
 import { CopyId } from "@/components/shared/copy-id";
 import { SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { SourceStateBadge } from "@/features/shared/capability-read-state";
 import { DetailsPopover } from "@/features/shared/read-details";
-import { useSubscriptions } from "@/lib/data/hooks";
+import { useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
 import { useNow } from "@/lib/data/use-now";
 import { useWorkspace } from "@/lib/data/workspace-context";
 import {
@@ -16,39 +15,21 @@ import {
   type AccessState,
 } from "@/lib/domain/access-health";
 import { connectionStatusMessage } from "@/lib/domain/connection-state";
-import { CAPABILITY_OF_TYPE, DIRECTORY_LABEL, DIRECTORY_SHORT } from "@/lib/domain/directory";
-import {
-  directoryReads,
-  directoryReadText,
-  disconnectedText,
-  type DirectoryRead,
-} from "@/lib/domain/directory-read";
+import { directoryReads, disconnectedText } from "@/lib/domain/directory-read";
 import { formatDate } from "@/lib/domain/format";
-import { connectionFreshness, type CapabilityFreshness } from "@/lib/domain/freshness";
-import { sourceRead, type SourceRead } from "@/lib/domain/read-status";
 import { serviceFacts } from "@/lib/domain/service-state";
-import { azureReads, graphReads, serviceStatus } from "@/lib/domain/service-status";
-import { awaitsChoice, subscriptionCounts } from "@/lib/domain/subscription-choice";
-import {
-  CAPABILITIES,
-  type Connection,
-  type ConnectionSyncState,
-  type GraphConnection,
-} from "@/lib/domain/types";
+import { accessConfirmedAt } from "@/lib/domain/service-status";
+import type { Connection, ConnectionSyncState, GraphConnection } from "@/lib/domain/types";
 import { AccessHealthView } from "./access-health";
 import { ApplicationSection } from "./application-section";
-import {
-  CAPABILITY_COUNT_UNIT,
-  CAPABILITY_LABELS,
-  CONNECTION_CHECK_NOTE,
-  SYNC_KIND_LABEL,
-} from "./capability-status";
 import { ConnectionManagement } from "./connection-management";
 import { CredentialExpiry } from "./credential-expiry";
-import { CapabilityFreshnessLine } from "./freshness";
 import { PermissionCheckView } from "./graph-status";
 import { ServiceFactsList } from "./service-facts";
-import { StatusText } from "./service-row";
+import { ConnectionState, DataState, LastSyncText } from "./service-overview";
+import { azureLines, graphLines } from "./source-lines";
+import { SourcesTable } from "./sources-table";
+import { useServiceStatus } from "./use-service-status";
 import { SubscriptionChoice } from "./subscription-choice";
 
 export type DetailTab = "overview" | "subscriptions" | "sources" | "access";
@@ -64,8 +45,7 @@ export interface DetailProps<C extends Connection | GraphConnection> {
   /** The other service of the same application; undefined while it is not known. */
   partner: Connection | GraphConnection | null | undefined;
   separate: boolean;
-  /** Empty while the jobs are not known; `sync` says so. */
-  state: ConnectionSyncState;
+  /** Undefined while the jobs are not known, null when they could not be loaded. */
   sync: ConnectionSyncState | undefined | null;
   manageable: boolean;
   /** Null: the part that matters now. */
@@ -131,19 +111,24 @@ function Detail({ label, value, title }: { label: string; value: ReactNode; titl
   );
 }
 
-/** What the last finished job was and how it ended. */
-const lastRun = (c: Connection | GraphConnection, state: ConnectionSyncState) =>
-  state.lastFinished ? (
-    <>
-      {formatDate(state.lastFinished.finishedAt, { time: true })}
-      <span className="text-muted-foreground">
-        {" "}
-        · {SYNC_KIND_LABEL[state.lastFinished.kind]} · {state.lastFinished.status}
-      </span>
-    </>
-  ) : (
-    formatDate(c.lastSyncAt, { time: true })
+/**
+ * The last sync that ended "Succeeded", from the sync history. The stored "last successful" time
+ * of a connection also moves after a partial sync, so it does not answer this.
+ */
+function LastSucceeded({ connection: c }: { connection: Connection | GraphConnection }) {
+  const jobs = useRepoQuery(["sync-jobs", "last-succeeded", c.id], (r) =>
+    r.listSyncJobs({
+      connectionId: c.id,
+      statuses: ["succeeded"],
+      kinds: ["full", "identity"],
+      pageSize: 1,
+    }),
   );
+  if (jobs.error) return "Not loaded";
+  if (!jobs.data) return "…";
+  const at = jobs.data.rows[0]?.finishedAt;
+  return at ? `${formatDate(at, { time: true })} UTC` : "None in the history";
+}
 
 /** The main state and its addition say these already. */
 const SAID_ABOVE: ReadonlySet<AccessState> = new Set([
@@ -155,24 +140,49 @@ const SAID_ABOVE: ReadonlySet<AccessState> = new Set([
 
 function Overview({
   connection: c,
-  status,
+  service,
   facts,
   health,
   message,
-  state,
 }: {
   connection: Connection | GraphConnection;
-  status: ReactNode;
+  service: ReturnType<typeof useServiceStatus>;
   facts: ReactNode;
   health: AccessHealth;
   /** What is recorded about the connection; not repeated when the parts below say it. */
   message: string | null;
-  state: ConnectionSyncState;
 }) {
+  const { connection, activity, last, reads } = service;
+  const noun = c.provider === "microsoft_graph" ? "lists" : "sources";
+  const confirmed = accessConfirmedAt(c);
   const reading = c.status === "active" || c.status === "degraded";
   return (
     <>
-      <div className="grid justify-items-start gap-1.5">{status}</div>
+      <div className="grid justify-items-start gap-1.5">
+        {/* When the access was confirmed stands below, with the date. */}
+        <ConnectionState
+          connection={
+            connection.detail?.startsWith("Access last confirmed")
+              ? { ...connection, detail: null }
+              : connection
+          }
+          activity={activity}
+        />
+      </div>
+      <dl className="grid grid-cols-2 gap-3">
+        <Detail label="Last sync" value={<LastSyncText last={last} exact />} />
+        <Detail
+          label={noun === "lists" ? "Lists" : "Data sources"}
+          value={<DataState {...{ reads, noun }} of={c.displayName} />}
+        />
+        {(last === "not_loaded" || (last && last.status !== "succeeded")) && (
+          <Detail
+            label="Last sync with nothing missing"
+            title="The last full sync with the result Succeeded"
+            value={<LastSucceeded connection={c} />}
+          />
+        )}
+      </dl>
       {message && !reading && message !== health.summary && (
         <p className="wrap-anywhere text-muted-foreground">{message}</p>
       )}
@@ -189,14 +199,12 @@ function Overview({
         />
       )}
       <dl className="grid grid-cols-2 gap-3">
-        <Detail label="Last sync finished" value={lastRun(c, state)} />
         <Detail
-          label="Last successful sync"
-          title="Complete or partial; see each source's last complete result"
-          value={formatDate(c.lastSuccessfulSyncAt, { time: true })}
+          label="Access last confirmed"
+          title="Microsoft accepted the sign-in and answered, in a check or in a sync"
+          value={confirmed ? `${formatDate(confirmed, { time: true })} UTC` : "Not yet"}
         />
-        <Detail label="Last validated" value={formatDate(c.lastValidatedAt, { time: true })} />
-        <Detail label="Connected" value={formatDate(c.createdAt)} />
+        <Detail label="Added" value={formatDate(c.createdAt)} />
       </dl>
     </>
   );
@@ -241,7 +249,9 @@ function Access({
         <ConnectionManagement connection={c} partner={partner} onRemoved={onRemoved} />
       )}
       <p className="text-xs text-muted-foreground">
-        Read-only. The credential is encrypted (AES-256-GCM) and never shown again.
+        {c.authMethod === "synthetic"
+          ? "Synthetic data: no credential is stored and Microsoft is never asked."
+          : "Read-only. The credential is encrypted (AES-256-GCM) and never shown again."}
       </p>
     </>
   );
@@ -249,7 +259,6 @@ function Access({
 
 export function AzureDetail({
   connection: c,
-  state,
   sync,
   tab,
   onTab,
@@ -259,21 +268,10 @@ export function AzureDetail({
   const { organization } = useWorkspace();
   const staleAfterHours = organization.settings.stale_after_hours;
   const now = useNow();
-  const freshness = connectionFreshness(c, now, staleAfterHours);
-  const sources = CAPABILITIES.map((k) => ({
-    read: sourceRead(c, k, now, staleAfterHours),
-    freshness: freshness.byCapability[k],
-  }));
-  const groups = {
-    attention: sources.filter((x) => x.read.state !== "complete" && x.read.state !== "not_read"),
-    complete: sources.filter((x) => x.read.state === "complete"),
-    unread: sources.filter((x) => x.read.state === "not_read"),
-  };
-  const mine = subs.data?.filter((s) => s.connectionId === c.id);
+  const service = useServiceStatus(c, sync, subs.data);
   // Null while the list is not known, so that "none" is never shown for it.
-  const counts = mine ? subscriptionCounts(mine) : null;
+  const { counts, choose } = service;
   const health = azureHealth(c, counts);
-  const choose = !!counts && awaitsChoice(counts) && c.status !== "disabled";
   return (
     <DetailShell
       title={c.displayName}
@@ -289,21 +287,7 @@ export function AzureDetail({
               connection={c}
               health={health}
               message={connectionStatusMessage(c)}
-              state={state}
-              status={
-                <StatusText
-                  status={serviceStatus(
-                    c,
-                    {
-                      health,
-                      reads: azureReads(c, now, staleAfterHours),
-                      sync,
-                      awaitsChoice: choose,
-                    },
-                    now,
-                  )}
-                />
-              }
+              service={service}
               facts={<ServiceFactsList facts={serviceFacts(c, health)} />}
             />
           ),
@@ -324,19 +308,11 @@ export function AzureDetail({
           id: "sources",
           label: "Data sources",
           content: (
-            <>
-              <p className="text-xs text-muted-foreground">
-                Stale after {staleAfterHours} hours without a complete read (organization setting).
-              </p>
-              <SourceGroup title="Needs attention" sources={groups.attention} {...{ c, state }} />
-              <SourceGroup title="Read completely" sources={groups.complete} {...{ c, state }} />
-              <SourceGroup
-                title="Not read yet"
-                sources={groups.unread}
-                collapsed={groups.attention.length + groups.complete.length > 0}
-                {...{ c, state }}
-              />
-            </>
+            <SourcesTable
+              noun="source"
+              lines={azureLines(c, sync, now, staleAfterHours)}
+              staleAfterHours={staleAfterHours}
+            />
           ),
         },
         {
@@ -351,7 +327,6 @@ export function AzureDetail({
 
 export function GraphDetail({
   connection: c,
-  state,
   sync,
   tab,
   onTab,
@@ -362,6 +337,7 @@ export function GraphDetail({
   const staleAfterHours = organization.settings.stale_after_hours;
   const reads = directoryReads(c, now, staleAfterHours);
   const health = graphHealth(c);
+  const service = useServiceStatus(c, sync);
   return (
     <DetailShell
       title={c.displayName}
@@ -378,16 +354,7 @@ export function GraphDetail({
               connection={c}
               health={health}
               message={disconnectedText(c) ?? c.statusMessage}
-              state={state}
-              status={
-                <StatusText
-                  status={serviceStatus(
-                    c,
-                    { health, reads: graphReads(c, now, staleAfterHours), sync },
-                    now,
-                  )}
-                />
-              }
+              service={service}
               facts={<ServiceFactsList facts={serviceFacts(c, health)} />}
             />
           ),
@@ -396,17 +363,11 @@ export function GraphDetail({
           id: "sources",
           label: "Lists",
           content: (
-            <>
-              <p className="text-xs text-muted-foreground">
-                Whole tenant. Stale after {staleAfterHours} hours without a complete read
-                (organization setting). A failed read keeps the last complete data.
-              </p>
-              <ul className="grid gap-4 sm:grid-cols-2">
-                {reads.map((r) => (
-                  <ListRow key={r.type} read={r} connection={c} state={state} />
-                ))}
-              </ul>
-            </>
+            <SourcesTable
+              noun="list"
+              lines={graphLines(c, sync, reads)}
+              staleAfterHours={staleAfterHours}
+            />
           ),
         },
         {
@@ -420,154 +381,5 @@ export function GraphDetail({
         },
       ]}
     />
-  );
-}
-
-interface SourceEntry {
-  read: SourceRead;
-  freshness: CapabilityFreshness | undefined;
-}
-
-/** Sources in the same situation; the ones that need nothing are folded, with their number. */
-function SourceGroup({
-  title,
-  sources,
-  collapsed = false,
-  c,
-  state,
-}: {
-  title: string;
-  sources: SourceEntry[];
-  collapsed?: boolean;
-  c: Connection;
-  state: ConnectionSyncState;
-}) {
-  if (!sources.length) return null;
-  const heading = `${title} (${sources.length})`;
-  const list = (
-    <ul className="mt-2 grid gap-x-6 gap-y-3 sm:grid-cols-2">
-      {sources.map((x) => (
-        <SourceRow key={x.read.capability} source={x} c={c} state={state} />
-      ))}
-    </ul>
-  );
-  return collapsed ? (
-    <details>
-      <summary className="cursor-pointer text-sm font-medium">{heading}</summary>
-      {list}
-    </details>
-  ) : (
-    <div>
-      <h3 className="text-sm font-medium">{heading}</h3>
-      {list}
-    </div>
-  );
-}
-
-function SourceRow({
-  source: { read, freshness },
-  c,
-  state,
-}: {
-  source: SourceEntry;
-  c: Connection;
-  state: ConnectionSyncState;
-}) {
-  const k = read.capability;
-  const cap = c.capabilities[k];
-  const own = state.capabilities[k];
-  const run = own?.lastRead?.result;
-  const skipped = own?.skipped?.result;
-  const retry = cap?.status !== "available" ? own?.retry : undefined;
-  // Every stored message, unchanged and once.
-  const messages = [
-    ...new Set([cap?.message, run?.message, skipped?.message].filter((m): m is string => !!m)),
-  ];
-  return (
-    <li className="grid gap-0.5 text-xs text-muted-foreground" data-testid={`source-${k}`}>
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-foreground">
-        {CAPABILITY_LABELS[k]}
-        <SourceStateBadge state={read.state} />
-      </p>
-      {read.reason && <p>{read.reason}</p>}
-      {cap?.source === "connection_check" && <p>{CONNECTION_CHECK_NOTE}</p>}
-      <CapabilityFreshnessLine f={freshness} />
-      {read.lastAttemptAt && read.lastAttemptAt !== read.lastCompleteAt && (
-        <p>Last attempt {formatDate(read.lastAttemptAt, { time: true })}</p>
-      )}
-      {run?.count != null && (
-        <p>
-          Last read returned {run.count} {CAPABILITY_COUNT_UNIT[k]}
-        </p>
-      )}
-      {skipped && <p>Not read in the latest run</p>}
-      {retry && (
-        <p>Automatic retry queued, not before {formatDate(retry.runAfter, { time: true })}</p>
-      )}
-      {messages.length > 0 && (
-        <DetailsPopover title={CAPABILITY_LABELS[k]}>
-          <p className="mb-1 font-medium">Technical message</p>
-          {messages.map((m) => (
-            <p
-              key={m}
-              className="mb-1.5 font-mono text-xs leading-relaxed wrap-anywhere"
-              data-testid="read-message"
-            >
-              {m}
-            </p>
-          ))}
-        </DetailsPopover>
-      )}
-    </li>
-  );
-}
-
-function ListRow({
-  read: r,
-  connection: c,
-  state,
-}: {
-  read: DirectoryRead;
-  connection: GraphConnection;
-  state: ConnectionSyncState;
-}) {
-  const k = CAPABILITY_OF_TYPE[r.type];
-  const cap = c.capabilities[k];
-  const own = state.capabilities[k];
-  const text = directoryReadText(r);
-  return (
-    <li className="grid gap-0.5 text-xs text-muted-foreground" data-testid={`source-${k}`}>
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-foreground">
-        {DIRECTORY_LABEL[r.type]}
-        <SourceStateBadge state={r.state} />
-      </p>
-      {text && <p>{text}</p>}
-      {cap?.source === "connection_check" && (
-        <>
-          <p>{CONNECTION_CHECK_NOTE}</p>
-          {cap.message && <p>{cap.message}</p>}
-        </>
-      )}
-      {r.lastCompleteAt && (
-        <p>Last complete read {formatDate(r.lastCompleteAt, { time: true })} UTC</p>
-      )}
-      {r.lastAttemptAt && r.lastAttemptAt !== r.lastCompleteAt && (
-        <p>Last attempt {formatDate(r.lastAttemptAt, { time: true })} UTC</p>
-      )}
-      {own?.lastRead?.result.count != null && (
-        <p>
-          Last read returned {own.lastRead.result.count} {DIRECTORY_SHORT[r.type]}
-        </p>
-      )}
-      {own?.retry && (
-        <p>Automatic retry queued, not before {formatDate(own.retry.runAfter, { time: true })}</p>
-      )}
-      {r.message && (
-        <DetailsPopover title={DIRECTORY_LABEL[r.type]}>
-          <p className="mb-1 font-medium">Technical message</p>
-          <p className="font-mono text-xs leading-relaxed wrap-anywhere">{r.message}</p>
-        </DetailsPopover>
-      )}
-    </li>
   );
 }

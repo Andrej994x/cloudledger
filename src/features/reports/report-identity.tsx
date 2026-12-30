@@ -114,9 +114,6 @@ function useIdentityData(p: ReportParams, enabled: boolean) {
 
 const refined = (p: ReportParams) => !!(p.subscription || p.project || p.environment);
 
-const NOT_IN_SCOPE =
-  "Not available in this scope: a Microsoft Entra directory belongs to a tenant, not to a subscription, project or environment.";
-
 interface ListRow {
   connection: GraphConnection;
   client: string;
@@ -167,15 +164,6 @@ export function useIdentityReport(p: ReportParams): Built | null {
       body: (
         <Section title={title}>
           <p className="text-sm text-muted-foreground">Your role does not include this report.</p>
-        </Section>
-      ),
-    };
-  if (refined(p))
-    return {
-      csv: null,
-      body: (
-        <Section title={title}>
-          <p className="text-sm text-muted-foreground">{NOT_IN_SCOPE}</p>
         </Section>
       ),
     };

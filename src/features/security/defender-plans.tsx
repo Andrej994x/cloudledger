@@ -1,6 +1,6 @@
 "use client";
 
-import { useListKey } from "@/lib/use-page";
+import { DETAILED_PAGE_SIZE, useListKey } from "@/lib/use-page";
 import { cn } from "@/lib/utils";
 import type { ColumnDef } from "@tanstack/react-table";
 import { useMemo, useState } from "react";
@@ -244,6 +244,7 @@ export function DefenderPlans({ clientId }: { clientId: string | null }) {
           getRowId={(r) => r.id}
           empty="No plans match these filters."
           caption="Defender for Cloud plan settings"
+          pageSize={DETAILED_PAGE_SIZE}
         />
       )}
     </section>

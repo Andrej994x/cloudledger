@@ -35,7 +35,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { ActivityLogView } from "./activity-log";
 import { AzureChangeHistory } from "./azure-change-history";
-import { CHANGE_SOURCE_LABELS, CHANGE_TYPE_LABELS, ChangeDiff } from "./change-diff";
+import { CHANGE_SOURCE_LABELS, CHANGE_TYPE_LABELS, ChangeDiff, DetectedFacts } from "./change-diff";
 
 const TYPE_VARIANT: Partial<Record<ChangeType, "success" | "danger" | "warning" | "muted">> = {
   created: "success",
@@ -138,7 +138,11 @@ function DetectedChanges() {
               )}
             </div>
             <p className="line-clamp-2 text-sm wrap-anywhere text-muted-foreground">{c.summary}</p>
-            <ChangeDiff diff={c.diff} title={`${c.resourceName}: ${c.summary}`} />
+            <ChangeDiff
+              diff={c.diff}
+              title={`${c.resourceName}: ${c.summary}`}
+              facts={<DetectedFacts change={c} client={clientName(c.clientId)} />}
+            />
           </div>
         ),
         // On a phone the table scrolls sideways instead of crushing the change text into a

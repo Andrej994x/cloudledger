@@ -37,7 +37,8 @@ import { useClientMap, useRepoMutation, useRepoQuery, useClientName } from "@/li
 import { isRefined, useScope } from "@/lib/data/scope-context";
 import { resourceScopeQuery } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
-import { useCan, useHref } from "@/lib/data/workspace-context";
+import { useAllClientsAccess, useCan, useHref } from "@/lib/data/workspace-context";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { formatNumber, formatPercent, pluralize } from "@/lib/domain/format";
 import {
   effectivePolicy,
@@ -283,6 +284,7 @@ function OwnRequirements() {
 
 function PoliciesCard({ policies }: { policies: GovernancePolicy[] }) {
   const can = useCan();
+  const wholeAllowed = useAllClientsAccess();
   const { clientId } = useScope();
   const clients = useClientMap();
   const [editing, setEditing] = useState<{
@@ -334,13 +336,15 @@ function PoliciesCard({ policies }: { policies: GovernancePolicy[] }) {
         )}
         {can("governance.manage") && (
           <div className="flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setEditing({ clientId: null, policy: orgPolicy })}
-            >
-              <Pencil aria-hidden /> Edit organization default
-            </Button>
+            {wholeAllowed && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setEditing({ clientId: null, policy: orgPolicy })}
+              >
+                <Pencil aria-hidden /> Edit organization default
+              </Button>
+            )}
             {clientId && (
               <Button
                 size="sm"
@@ -399,6 +403,7 @@ function PolicyDialog({
     },
   );
   const err = form.formState.errors;
+  const { guard, dialog } = useUnsavedGuard(form.formState.isDirty);
   const toggle = (
     name: "requireEnvironment" | "requireProject" | "requireBudget" | "enabled",
     label: string,
@@ -415,7 +420,7 @@ function PolicyDialog({
     />
   );
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && guard(onClose)}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>
@@ -453,6 +458,7 @@ function PolicyDialog({
             {save.isPending ? "Saving…" : "Save policy"}
           </Button>
         </DialogFooter>
+        {dialog}
       </DialogContent>
     </Dialog>
   );

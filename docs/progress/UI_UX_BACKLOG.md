@@ -157,6 +157,59 @@ project and environment, and Identity chooses its directory. A tenant filter wou
 (budgets, projects, audit log), for clients whose Azure and Microsoft Graph tenants differ, and for links and reports. It changes the
 scope model and needs its own approval.
 
+## Status after the targeted correction of forms and details (2026-12-30)
+
+Requested by the owner after an independent look at the application with real data: the scope of forms, the three
+answers about a connection, and everything that opens inside a page. No new module, no migration, no new Microsoft
+source or permission.
+
+**One order for every record.** `src/features/shared/record-panel.tsx` shows a recommendation, finding, alert, policy
+state or directory object in the same order: name and state, what Microsoft says and what can be done, the team's part,
+technical details (closed), history. The team's part stands beside the text on a wide screen and Save stays in sight.
+Closing with unsaved input asks first, also in the forms.
+
+**Corrected**
+
+| No.   | What was wrong                                                                                                                 | Now                                                                                                                   |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| UF-01 | A new rule was stored for **all clients** although the page showed one client                                                  | It takes the client of the page. With all clients the form asks, and "Whole organization" is always somebody's choice |
+| UF-02 | A member with access to some clients saw "Rule updated" for a rule of the whole organization, although the database refused it | The choice is not offered, and a refused change is an error (`tests/integration/whole-organization-records.test.ts`)  |
+| UF-03 | "Last successful sync" was also written for a partial one                                                                      | The last sync has its own result. The connection, the last sync and the age of the data are three answers             |
+| UF-04 | A resource said "no maintenance" when only the update assessment had been read                                                 | Update assessment, scheduled maintenance and Service Health impact each answer for themselves                         |
+| UF-05 | An identity report with a subscription, project or environment was empty                                                       | The form does not offer these filters and names the directories the report covers                                     |
+| UF-06 | "Client: Unspecified" in an Azure change looked like the CloudLedger client                                                    | "Application used", as the field means                                                                                |
+| UF-07 | "No data" and "Online" stood beside each other on a resource                                                                   | "Resource Health" and "Resource status" are named                                                                     |
+| UF-08 | A connection was called "… (Microsoft Graph) (Microsoft Graph)"                                                                | The service is named once                                                                                             |
+| UF-09 | Hourly metrics over two days showed every hour twice, without the day                                                          | The day, and that the times are UTC                                                                                   |
+| UF-10 | A report of all clients did not say that it covers only those the member can open                                              | "All clients you have access to"                                                                                      |
+| UF-11 | A connection whose secret had expired could still be called "Connected" while earlier data was stored                          | "Failed", with the date of the data that is shown                                                                     |
+| UF-12 | A percentage typed into a budget and not added was lost on saving or closing                                                   | It counts as typed: saved, refused with a reason, or asked about                                                      |
+| UF-13 | "Apply" used the preview of the rules as it was, also after a rule or a resource had changed                                   | It checks again and applies only what the list shows; otherwise the list is renewed and nothing changes               |
+| UF-14 | A note for a recommendation was lost when an earlier record of it was opened                                                   | It asks first                                                                                                         |
+| UF-15 | A client card did not say that a count was incomplete                                                                          | "Not completely read: Defender findings"                                                                              |
+| UF-16 | A record without a resource was said to concern the subscription                                                               | Only when Microsoft's ID says so                                                                                      |
+
+UF-11 to UF-16 come from the independent review of this change; the first of them existed before it. A second round on
+the corrections alone led to three more: an open alert keeps its note when a refresh no longer has the alert, an old count
+whose repetition failed says both, and "Azure returned nothing" for Resource Health is said only for a current read.
+
+**Simpler:** configuration as properties or raw JSON, both from the same cleaned copy; the sources of a connection as a
+table with a filter by state; budget thresholds as buttons with their amounts; the optional parts of a client closed,
+with what they hold; settings in three groups; what a preview of the rules would change, resource by resource; tables
+with several lines per row start with 10 rows; Save and Cancel stay in sight in long dialogs; the audit log names a
+provider, role or report as the pages do, with the stored code in its details.
+
+**Proposed, not built**
+
+- **Microsoft's own link of an Advisor recommendation.** Advisor can return one (`learnMoreLink`). CloudLedger does not
+  read it today, so the panel links to Microsoft's list of recommendations of the same category. Reading it changes the
+  provider contract.
+- **Checking and applying the classification rules in one step.** "Apply" evaluates the rules again right before it
+  stores the result. A change by another person in the moment between the two is not noticed (a manual assignment is
+  never overwritten). Closing that gap needs a database function, so a migration.
+- **One directory in an identity report.** The report covers all directories of the client, each by itself. Choosing one
+  needs a new key in the stored scope of a report, so a migration.
+
 ## Application-wide task: data already on an open page (CX-J-01)
 
 Recorded 2026-12-25 by decision of the owner, after the independent review of Microsoft Graph Core. **Not started; it needs its

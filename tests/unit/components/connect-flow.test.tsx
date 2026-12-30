@@ -163,6 +163,7 @@ function show(
     user: { id: "u", email: "u@one.example", fullName: "U" },
     role,
     permissions: ROLE_PERMISSIONS[role],
+    clientAccess: "all",
     memberships: [],
   } as unknown as Workspace;
   const of = (rows: object[], id: string | null) =>

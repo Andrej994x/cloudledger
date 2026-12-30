@@ -42,6 +42,7 @@ beforeAll(async () => {
     user: { id: me.userId, email: me.email, fullName: me.fullName },
     role: "owner",
     permissions: ROLE_PERMISSIONS.owner,
+    clientAccess: "all",
     memberships: [],
   };
 });
@@ -570,7 +571,8 @@ describe("Clients and connections", () => {
     const card = within(screen.getByTestId(`graph-connection-${refused().id}`));
     expect(card.getAllByText("Read")).toHaveLength(3);
     expect(card.getByText("No access")).toBeInTheDocument();
-    expect(card.getByTestId("service-status")).toHaveTextContent("Partial");
+    expect(card.getByTestId("connection-status")).toHaveTextContent("Connected");
+    expect(card.getByTestId("data-state")).toHaveTextContent("3 of 4 up to date");
     expect(card.queryByRole("link", { name: "Open Identity" })).toBeNull();
     expect(card.queryByRole("button", { name: /Sync now/ })).toBeNull();
   });
@@ -612,7 +614,7 @@ describe("Clients and connections", () => {
     show(
       <GraphDetailOpen
         connection={{ ...full(), permissionCheck } as GraphConnection}
-        state={state}
+        sync={state}
       />,
     );
     expect(screen.getByText(text)).toBeInTheDocument();
@@ -624,14 +626,13 @@ describe("Clients and connections", () => {
 /** The detail view uses the title parts of a sheet, which need a dialog around them. */
 function GraphDetailOpen(p: {
   connection: GraphConnection;
-  state: Parameters<typeof GraphDetail>[0]["state"];
+  sync: Parameters<typeof GraphDetail>[0]["sync"];
 }) {
   return (
     <Sheet open>
       <SheetContent>
         <GraphDetail
           {...p}
-          sync={p.state}
           tab="access"
           onTab={() => {}}
           partner={null}

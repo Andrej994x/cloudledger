@@ -247,7 +247,7 @@ for (const width of [1280, 375]) {
     const c = conn("t2c2", "b2");
     await page.goto(`/app/connections?connection=${c.connectionId}`);
     const sheet = page.getByRole("dialog");
-    await expect(sheet.getByTestId("service-status")).toHaveText("Synced");
+    await expect(sheet.getByTestId("connection-status")).toHaveText("Connected");
     await sheet.getByRole("tab", { name: "Authentication" }).click();
     await expect(sheet.getByRole("region", { name: "App Registration" })).toContainText(
       /One App Registration, also used by .*separate; the identity is not/,

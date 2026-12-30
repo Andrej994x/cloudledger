@@ -39,10 +39,20 @@ const LOOK: Record<ServiceState, [LucideIcon, ComponentProps<typeof Badge>["vari
 };
 
 /** The one main state of a service, as an icon and a word. */
-export function ServiceStatusBadge({ status }: { status: ServiceStatus }) {
-  const [Icon, variant] = LOOK[status.state];
+export function ServiceStatusBadge({
+  status,
+  accessOnly = false,
+  testId = "service-status",
+}: {
+  status: ServiceStatus;
+  /** It answers for the access alone, so an accepted one is good news of its own. */
+  accessOnly?: boolean;
+  testId?: string;
+}) {
+  const [Icon, look] = LOOK[status.state];
+  const variant = accessOnly && status.state === "connected" ? "success" : look;
   return (
-    <Badge variant={variant} data-testid="service-status" data-state={status.state}>
+    <Badge variant={variant} data-testid={testId} data-state={status.state}>
       <Icon aria-hidden className={cn(Icon === Loader2 && "motion-safe:animate-spin")} />
       {status.label}
     </Badge>
@@ -60,7 +70,7 @@ export interface Fact {
  * the name and the actions; then everything side by side, with the same columns in every row.
  */
 const GRID =
-  "grid min-w-0 gap-x-6 gap-y-3 px-4 py-3.5 text-sm @3xl:grid-cols-[13rem_minmax(0,1fr)_auto] @3xl:items-start @min-[70rem]:grid-cols-[14rem_16rem_minmax(0,1fr)_auto]";
+  "grid min-w-0 gap-x-6 gap-y-3 px-4 py-3.5 text-sm @3xl:grid-cols-[13rem_minmax(0,1fr)_auto] @3xl:items-start @min-[70rem]:grid-cols-[14rem_12rem_minmax(0,1fr)_auto]";
 
 /**
  * One Microsoft service of one tenant in a single row: what it is, its state, the numbers that
@@ -180,19 +190,6 @@ export function ServiceRow({
         {children && <div className="col-span-full min-w-0">{children}</div>}
       </div>
     </section>
-  );
-}
-
-export function StatusText({ status }: { status: ServiceStatus }) {
-  return (
-    <>
-      <ServiceStatusBadge status={status} />
-      {status.detail && (
-        <p className="text-xs wrap-anywhere text-muted-foreground" data-testid="status-detail">
-          {status.detail}
-        </p>
-      )}
-    </>
   );
 }
 

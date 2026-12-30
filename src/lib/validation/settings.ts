@@ -58,7 +58,8 @@ export const inviteFormSchema = z
   .object({
     email: z.string().trim().toLowerCase().email("Enter a valid email address").max(254),
     role: z.enum(ROLES),
-    clientAccess: z.enum(["all", "restricted"]),
+    /** Never assumed: "all" also covers clients added later. */
+    clientAccess: z.enum(["all", "restricted"], { error: "Choose which clients they can see" }),
     clientIds: z.array(z.string()).max(200),
   })
   .refine((v) => v.clientAccess === "all" || v.clientIds.length > 0, {

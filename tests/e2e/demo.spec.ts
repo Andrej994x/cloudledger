@@ -72,6 +72,8 @@ test("demo changes stay in the browser and can be reset", async ({ page }) => {
   await page.getByRole("button", { name: /New budget/ }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Name", { exact: true }).fill("Browser-only Budget");
+  await dialog.getByLabel("Scope", { exact: true }).click();
+  await page.getByRole("option", { name: "Whole organization" }).click();
   await dialog.getByLabel("Amount", { exact: true }).fill("1234");
   await dialog.getByRole("button", { name: "Create budget", exact: true }).click();
   await expect(dialog).toBeHidden();
@@ -277,5 +279,9 @@ test("a change row is short and its details hold the full record (C7.3)", async 
   await row.getByRole("button", { name: /View details/ }).click();
   const details = page.getByRole("dialog");
   await expect(details).toContainText("Recorded by Azure Resource Graph");
-  await expect(details).toContainText("demo-corr-");
+  await expect(details).toContainText("CC-200");
+  // The IDs wait under the technical details.
+  await expect(details.getByText(/demo-corr-/)).toBeHidden();
+  await details.getByText("Technical details").click();
+  await expect(details.getByText(/demo-corr-/).first()).toBeVisible();
 });

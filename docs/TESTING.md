@@ -216,6 +216,10 @@ subscription is not read twice for a client, also not after it was excluded else
 `domain/tenant-groups`, `domain/service-state`; `domain/service-status`; component `connect-flow`, `client-start`,
 `subscription-choice`, `connections-page`; browser `connect-flow` at 1440, 1280, 768, 390 and 375 px.
 
+**Scope of forms, and records opened from a list.** `whole-organization-records`: rules, budgets and policies of the whole
+organization against the database, as a member with access to one client. Component `scoped-forms` (rule, budget, policy, report),
+`record-details` (panel, configuration, Microsoft records) and `sources-table`; browser `write-paths` and the overlay matrix.
+
 **Several directories of one client.** `graph-identity` ("two directories of one client"): the same person in both stays
 two entries, one with a wrong secret fails alone, each has its own job, and a directory Azure names is found only by members who may see
 that client. `c1-scoped-worker` and pgTAP `032`: a controlled job takes only its own directory. `upgrade-several-directories` runs from

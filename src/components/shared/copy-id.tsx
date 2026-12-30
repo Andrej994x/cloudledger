@@ -14,6 +14,7 @@ export function CopyId({
   id,
   label,
   full = false,
+  text,
   className,
 }: {
   id: string;
@@ -21,6 +22,8 @@ export function CopyId({
   label: string;
   /** Shows the whole ID, where there is room for it. */
   full?: boolean;
+  /** A readable name to show instead; the whole ID is copied and in the title. */
+  text?: string;
   className?: string;
 }) {
   const [copied, setCopied] = useState(false);
@@ -41,8 +44,11 @@ export function CopyId({
   const Icon = copied ? Check : Copy;
   return (
     <span className={cn("inline-flex max-w-full min-w-0 items-center gap-0.5", className)}>
-      <span className={cn("font-mono text-xs", full && "break-all")} title={id}>
-        {full ? id : shortId(id)}
+      <span
+        className={cn(text ? "min-w-0 wrap-anywhere" : "font-mono text-xs", full && "break-all")}
+        title={id}
+      >
+        {text ?? (full ? id : shortId(id))}
       </span>
       <button
         type="button"

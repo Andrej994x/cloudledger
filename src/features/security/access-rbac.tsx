@@ -1,6 +1,6 @@
 "use client";
 
-import { useListKey } from "@/lib/use-page";
+import { DETAILED_PAGE_SIZE, useListKey } from "@/lib/use-page";
 import type { ColumnDef } from "@tanstack/react-table";
 import Link from "next/link";
 import { useMemo, useState } from "react";
@@ -167,6 +167,15 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
     );
   });
 
+  // One reason for all of them is said once, not in every row. A row without an ID has none.
+  const reasons = new Set(
+    rows.flatMap((r) => {
+      const n = identity(r) ? undefined : named(r);
+      return n === undefined || n?.kind === "name" ? [] : [n?.reason ?? null];
+    }),
+  );
+  const sharedReason = rows.length > 1 && reasons.size === 1 ? ([...reasons][0] ?? null) : null;
+
   const clientColumn = useClientColumn<ProviderRecord>(clientId);
   const columns: ColumnDef<ProviderRecord>[] = [
     {
@@ -176,7 +185,7 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
       cell: ({ row: { original: r } }) => {
         const id = str(r.data.principalId);
         return (
-          <div className="text-xs">
+          <div className="text-xs leading-snug">
             {identity(r) ? (
               <p className="text-sm font-medium wrap-anywhere">
                 <Link href={href(`/inventory/${identity(r)!.id}`)} className="hover:underline">
@@ -185,7 +194,7 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
                 <span className="text-xs font-normal text-muted-foreground">managed identity</span>
               </p>
             ) : (
-              <PrincipalName lookup={named(r)} />
+              <PrincipalName lookup={named(r)} shared={sharedReason} />
             )}
             <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
               <Badge variant="outline" title={r.state ?? undefined}>
@@ -347,6 +356,11 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
           />
         </div>
       </FilterBar>
+      {sharedReason && (
+        <p className="mb-2 text-xs text-muted-foreground" data-testid="principal-ids-only">
+          Principals without a name are shown by ID. {sharedReason}.
+        </p>
+      )}
       {records.error ? (
         <ErrorState error={records.error} onRetry={() => void records.refetch()} />
       ) : !records.isLoading && assignments.length === 0 && view === "current" ? (
@@ -365,6 +379,7 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
           getRowId={(r) => r.id}
           empty="No assignments match these filters."
           caption="Azure role assignments"
+          pageSize={DETAILED_PAGE_SIZE}
         />
       )}
     </section>
@@ -372,10 +387,19 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
 }
 
 /** The directory name of a principal, or why only its id is shown. */
-function PrincipalName({ lookup }: { lookup: PrincipalLookup | null }) {
+function PrincipalName({
+  lookup,
+  shared,
+}: {
+  lookup: PrincipalLookup | null;
+  /** The reason every row without a name has; it is said once above the table. */
+  shared: string | null;
+}) {
   if (!lookup) return null;
   if (lookup.kind === "id")
-    return lookup.reason ? <p className="text-muted-foreground">{lookup.reason}</p> : null;
+    return lookup.reason && lookup.reason !== shared ? (
+      <p className="text-muted-foreground">{lookup.reason}</p>
+    ) : null;
   return (
     <div data-testid="principal-name">
       <p className="text-sm font-medium wrap-anywhere">{lookup.name}</p>

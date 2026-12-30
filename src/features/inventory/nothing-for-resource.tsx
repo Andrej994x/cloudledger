@@ -8,7 +8,8 @@ import {
 } from "@/features/shared/connections-lookup";
 import { ReadDetails } from "@/features/shared/read-details";
 import { useSourceReads } from "@/features/shared/source-reads";
-import { sourceReadsText } from "@/lib/domain/read-status";
+import { formatDate } from "@/lib/domain/format";
+import { sourceReadsText, type SourceRead } from "@/lib/domain/read-status";
 import type { Capability, Resource } from "@/lib/domain/types";
 
 /** The connection that reads this resource: only its reads say anything about it. */
@@ -18,6 +19,27 @@ export function useOwnConnection(r: Pick<Resource, "clientId" | "connectionId">)
     ...all,
     connections: all.connections.filter((c) => c.id === r.connectionId),
   } satisfies ConnectionsLookup;
+}
+
+/**
+ * Why a resource has no Resource Health state: only a complete read says that Azure returned
+ * none, and an old one, or one followed by a failed attempt, says so only for its own date.
+ */
+export function noHealthReason(
+  connections: ConnectionsLookup["state"],
+  reads: readonly SourceRead[],
+): string | null {
+  if (connections === "loading") return null;
+  if (connections === "failed") return CONNECTIONS_FAILED;
+  if (!reads.length) return "Its cloud connection is not active";
+  if (!reads.every((x) => x.hasCompleteRead))
+    return "Azure Resource Health was not read completely";
+  if (reads.every((x) => x.state === "complete"))
+    return "Azure Resource Health returned nothing for it";
+  const last = reads.flatMap((x) => (x.lastCompleteAt ? [x.lastCompleteAt] : [])).sort()[0];
+  return `Nothing for it at the last complete read${last ? `, ${formatDate(last, { time: true })}` : ""}.${
+    reads.some((x) => x.reason) ? " A later attempt did not complete." : ""
+  }`;
 }
 
 /** "None" for this resource only after a complete read of the source; otherwise why not (C7.3). */

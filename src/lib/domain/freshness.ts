@@ -18,9 +18,9 @@ import {
  *
  * It is one dimension of a value and is never folded into the others: a stale capability still
  * has its stored data (never shown as zero or unavailable), and a capability that never completed
- * has no complete read (named by `noCompleteRead`), never stale. The latest attempt's outcome (partial, failed, waiting,
- * subscription not read) is reported beside the state and never refreshes it: only a complete
- * result moves `lastCompleteAt` (see `stage()` in the sync engine).
+ * has no complete read (named by `SourceReadState`), never stale. The latest attempt's outcome
+ * (partial, failed, waiting, subscription not read) is reported beside the state and never
+ * refreshes it: only a complete result moves `lastCompleteAt` (see `stage()` in the sync engine).
  *
  * Provider data latency (for example Cost Management's) is not part of this: it sets how far
  * the data reaches ("data through"), which is completeness, not freshness. No provider freshness
@@ -100,30 +100,6 @@ export function capabilityFreshness<C extends SourceCapability>(
     latestAttemptAt: status.checkedAt ?? null,
   };
 }
-
-/**
- * What a capability without a complete result has (F-02, CBD-31), never "not yet collected"
- * when a read ran: a partial read stores what it obtained, and a failed attempt is reported as
- * failed. Null when a complete result exists (fresh or stale).
- */
-export type NoCompleteRead = "not_read" | "partial" | "failed" | "not_permitted" | "no_complete";
-
-export function noCompleteRead(f: CapabilityFreshness<SourceCapability>): NoCompleteRead | null {
-  if (f.state === "fresh" || f.state === "stale") return null;
-  if (!f.attempted) return "not_read";
-  if (f.latestAttempt === "partial") return "partial";
-  if (f.latestAttempt === "error") return "failed";
-  if (f.latestAttempt === "missing_permission") return "not_permitted";
-  return "no_complete";
-}
-
-export const NO_COMPLETE_READ_TEXT: Record<NoCompleteRead, string> = {
-  not_read: "Not read yet",
-  partial: "Partial read; data from it is stored; no complete read yet",
-  failed: "Latest read failed; no complete read yet",
-  not_permitted: "Latest read not permitted; no complete read yet",
-  no_complete: "No complete read yet",
-};
 
 export interface ConnectionFreshness {
   /**

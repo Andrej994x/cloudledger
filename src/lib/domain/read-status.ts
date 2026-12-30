@@ -190,6 +190,28 @@ export function sourceReadText(r: SourceRead): string | null {
 }
 
 /**
+ * What stands after the name of a source or connection where its state is already said: the
+ * reason and the age of the data, without naming the source again. Null when read completely.
+ */
+export function shortReadText(r: SourceRead): string | null {
+  const last = r.ageHours === null ? "at a time not recorded" : `${formatAge(r.ageHours)} ago`;
+  switch (r.state) {
+    case "complete":
+      return null;
+    case "not_read":
+      return "Not read yet.";
+    case "partial":
+    case "unavailable":
+      return r.reason ?? "The latest read failed.";
+    case "stale":
+    case "outdated":
+      return `Last complete read ${last}.${
+        r.reason ? ` The latest attempt did not complete. ${r.reason}` : ""
+      }`;
+  }
+}
+
+/**
  * The same for every connection in scope: one sentence when they all say the same, otherwise how
  * many connections have no complete or no current result (each is listed under "View details").
  */

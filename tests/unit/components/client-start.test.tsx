@@ -53,6 +53,7 @@ function show(page: ReactNode, role: Role = "owner") {
     user: { id: "u", email: "u@one.example", fullName: "U" },
     role,
     permissions: ROLE_PERMISSIONS[role],
+    clientAccess: "all",
     memberships: [],
   } as unknown as Workspace;
   const known: Partial<Record<keyof EstateRepository, unknown>> = {
@@ -167,10 +168,11 @@ describe("a new client", () => {
     return within(await screen.findByRole("dialog"));
   };
 
-  it("asks for a name first; everything else waits under Additional details", async () => {
+  it("asks for a name first; the optional parts are closed", async () => {
     const dialog = await open();
     expect(dialog.getByLabelText("Name")).toBeVisible();
-    expect(dialog.getByText("Additional details").closest("details")).not.toHaveAttribute("open");
+    for (const part of ["Contact", "Description, labels and notes"])
+      expect(dialog.getByText(part).closest("details")).not.toHaveAttribute("open");
   });
 
   it("goes on with the connection of exactly the new client", async () => {
@@ -197,8 +199,12 @@ describe("a new client", () => {
     fireEvent.change(dialog.getByLabelText("Contact email"), { target: { value: "nobody" } });
     fireEvent.click(dialog.getByRole("button", { name: "Create client" }));
     await waitFor(() =>
-      expect(dialog.getByText("Additional details").closest("details")).toHaveAttribute("open"),
+      expect(dialog.getByText("Contact").closest("details")).toHaveAttribute("open"),
     );
+    // Only the part with the wrong value opens.
+    expect(
+      dialog.getByText("Description, labels and notes").closest("details"),
+    ).not.toHaveAttribute("open");
     expect(dialog.getByLabelText("Contact email")).toBeInvalid();
     expect(saveClient).not.toHaveBeenCalled();
   });

@@ -80,6 +80,7 @@ function show(node: ReactNode) {
     user: { id: "u", email: "u@one.example", fullName: "U" },
     role: "owner",
     permissions: ROLE_PERMISSIONS.owner,
+    clientAccess: "all",
     memberships: [],
   } as unknown as Workspace;
   const repository = {

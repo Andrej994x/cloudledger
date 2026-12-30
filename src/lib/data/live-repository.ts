@@ -675,7 +675,7 @@ export class LiveRepository implements EstateRepository {
   }
 
   async deleteBudget(id: string) {
-    check(await this.db.from("budgets").delete().eq("id", id));
+    checkAffected(await this.db.from("budgets").delete().eq("id", id).select("id"), "The budget");
   }
 
   // ------------------------------------------------------------------ security
@@ -1106,6 +1106,8 @@ export class LiveRepository implements EstateRepository {
       .eq("organization_id", this.orgId);
     if (q.clientId) query = query.eq("client_id", q.clientId);
     if (q.connectionId) query = query.eq("connection_id", q.connectionId);
+    if (q.statuses?.length) query = query.in("status", [...q.statuses]);
+    if (q.kinds?.length) query = query.in("kind", [...q.kinds]);
     return pageOf(
       await query
         .order(JOB_SORT_COLUMNS[sort.field], { ascending: sort.direction === "asc" })
@@ -1165,7 +1167,10 @@ export class LiveRepository implements EstateRepository {
       updated_by: this.userId,
     };
     if (input.id)
-      check(await this.db.from("governance_policies").update(values).eq("id", input.id));
+      checkAffected(
+        await this.db.from("governance_policies").update(values).eq("id", input.id).select("id"),
+        "The policy",
+      );
     else
       check(
         await this.db
@@ -1196,7 +1201,10 @@ export class LiveRepository implements EstateRepository {
       enabled: input.enabled,
     };
     if (input.id)
-      check(await this.db.from("classification_rules").update(values).eq("id", input.id));
+      checkAffected(
+        await this.db.from("classification_rules").update(values).eq("id", input.id).select("id"),
+        "The rule",
+      );
     else
       check(
         await this.db
@@ -1206,7 +1214,10 @@ export class LiveRepository implements EstateRepository {
   }
 
   async deleteClassificationRule(id: string) {
-    check(await this.db.from("classification_rules").delete().eq("id", id));
+    checkAffected(
+      await this.db.from("classification_rules").delete().eq("id", id).select("id"),
+      "The rule",
+    );
   }
 
   async applyClassification(
@@ -1264,11 +1275,13 @@ export class LiveRepository implements EstateRepository {
   }
 
   async archiveClient(id: string, archived: boolean) {
-    check(
+    checkAffected(
       await this.db
         .from("clients")
         .update({ archived_at: archived ? new Date().toISOString() : null })
-        .eq("id", id),
+        .eq("id", id)
+        .select("id"),
+      "The client",
     );
   }
 

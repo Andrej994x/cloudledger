@@ -8,12 +8,13 @@ import { useNow } from "@/lib/data/use-now";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import type { DirectoryCounts, DirectoryObjectType } from "@/lib/domain/directory";
 import { directoryReads, disconnectedText, type DirectoryRead } from "@/lib/domain/directory-read";
-import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
+import { formatDate, formatNumber } from "@/lib/domain/format";
 import { syncBlockedReason } from "@/lib/domain/service-status";
 import type { GraphConnection } from "@/lib/domain/types";
 import type { RowProps } from "./azure-row";
 import { CredentialNotice } from "./credential-expiry";
-import { Notice, ServiceRow, StatusText } from "./service-row";
+import { ConnectionState, DataState, LastSyncText } from "./service-overview";
+import { Notice, ServiceRow } from "./service-row";
 import { useServiceStatus } from "./use-service-status";
 
 const SHORT: Record<DirectoryObjectType, string> = {
@@ -44,7 +45,9 @@ export function GraphRow({
   const { organization } = useWorkspace();
   const hours = organization.settings.stale_after_hours;
   const lists = directoryReads(c, now, hours);
-  const { status, reads } = useServiceStatus(c, state);
+  const { status, connection, activity, last, reads } = useServiceStatus(c, state);
+  // Said once for all lists, and beside a number only where they differ.
+  const differ = new Set(lists.filter((r) => r.hasCompleteRead).map((r) => r.state)).size > 1;
   const running = state?.active.find((j) => j.status === "running");
   const gone = disconnectedText(c);
   return (
@@ -56,17 +59,22 @@ export function GraphRow({
       name={nameWithoutService(c.displayName)}
       onOpen={() => onOpen()}
       synthetic={c.isSynthetic}
-      status={<StatusText status={status} />}
+      status={<ConnectionState {...{ connection, activity }} />}
       progress={running?.progress}
       facts={[
+        { label: "Last sync", value: <LastSyncText last={last} /> },
         ...(reads.read
-          ? lists.map((r) => ({ label: SHORT[r.type], value: <Count read={r} counts={counts} /> }))
+          ? [
+              {
+                label: "Lists",
+                value: <DataState reads={reads} noun="lists" of={c.displayName} />,
+              },
+              ...lists.map((r) => ({
+                label: SHORT[r.type],
+                value: <Count read={r} counts={counts} differ={differ} />,
+              })),
+            ]
           : []),
-        {
-          label: "Last successful sync",
-          title: "Complete or partial; each list's last complete read is in the details",
-          value: c.lastSuccessfulSyncAt ? relativeTime(c.lastSuccessfulSyncAt, now) : "None yet",
-        },
       ]}
       notice={
         <div className="grid gap-1 empty:hidden">
@@ -105,9 +113,12 @@ export function GraphRow({
 function Count({
   read: r,
   counts,
+  differ,
 }: {
   read: DirectoryRead;
   counts: DirectoryCounts | "failed" | undefined;
+  /** The lists are not all in the same state, so each number says its own. */
+  differ: boolean;
 }) {
   if (!r.hasCompleteRead)
     return (
@@ -119,9 +130,12 @@ function Count({
     );
   const old = r.state === "complete" ? "" : r.state === "stale" ? " stale" : " older read";
   return (
-    <span title={`As of ${formatDate(r.lastCompleteAt, { time: true })} UTC`}>
+    <span
+      className={old && "text-muted-foreground"}
+      title={`As of ${formatDate(r.lastCompleteAt, { time: true })} UTC`}
+    >
       {counts && counts !== "failed" ? formatNumber(counts[r.type]) : "Read"}
-      {old && <span className="text-xs font-normal text-warning">{old}</span>}
+      {differ && old && <span className="text-xs font-normal text-warning">{old}</span>}
     </span>
   );
 }

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { AccessRbac } from "@/features/security/access-rbac";
 import { DemoRepository, memoryOverlayStore } from "@/lib/data/demo-repository";
@@ -32,6 +32,7 @@ beforeAll(async () => {
     user: { id: me.userId, email: me.email, fullName: me.fullName },
     role: "owner",
     permissions: ROLE_PERMISSIONS.owner,
+    clientAccess: "all",
     memberships: [],
   };
 });
@@ -86,6 +87,29 @@ describe("directory names in Azure role assignments", () => {
       0,
     );
     expect(screen.queryByTestId("principal-name")).toBeNull();
+  });
+
+  it("a row without an ID keeps the shared reason from being said for all", async () => {
+    const users = (withoutId: boolean): Overrides => ({
+      listGraphConnections: () => Promise.resolve([]),
+      listProviderRecords: async (q: Parameters<EstateRepository["listProviderRecords"]>[0]) => {
+        const user = (await repo.listProviderRecords(q)).find((r) => r.state === "User")!;
+        return ["one", "two", "three"].map((id, i) =>
+          withoutId && i === 0
+            ? { ...user, id, data: { ...user.data, principalId: null } }
+            : { ...user, id },
+        );
+      },
+    });
+    show(full().clientId, users(false));
+    const shared = await screen.findByTestId("principal-ids-only");
+    const reason = /by ID\. (.+)\.$/.exec(shared.textContent!)![1]!;
+    expect(screen.queryByText(reason)).toBeNull();
+    cleanup();
+    show(full().clientId, users(true));
+    expect(await screen.findAllByText(reason)).toHaveLength(2);
+    expect(screen.getByText("ID not reported")).toBeInTheDocument();
+    expect(screen.queryByTestId("principal-ids-only")).toBeNull();
   });
 
   it("another tenant's directory never names a principal, even with the same ids", async () => {
@@ -149,7 +173,11 @@ describe("directory names in Azure role assignments", () => {
 
   it("a failed lookup leaves the ids and says so", async () => {
     show(full().clientId, { directoryNames: () => Promise.reject(new Error("x")) });
-    expect((await screen.findAllByText("Names could not be loaded")).length).toBeGreaterThan(0);
+    // The reason of all of them is said once above the table, not in every row.
+    expect(await screen.findByText(/Names could not be loaded/)).toHaveAttribute(
+      "data-testid",
+      "principal-ids-only",
+    );
   });
 
   it("without identity.view no name is requested and the page says why", async () => {

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
 import { CostEmpty, CostIncompleteNote } from "@/features/shared/cost-read";
@@ -56,16 +56,10 @@ describe("CostCoverageNotice (F-503, F-504, F-01)", () => {
     const note = screen.getByTestId("cost-coverage-notice");
     // C7.3: one short sentence per connection; Azure's own message is in the details.
     expect(note).toHaveTextContent("Cost data is incomplete");
-    expect(note).toHaveTextContent(
-      "Contoso: Cost data is incomplete. Only part of the data could be read.",
-    );
-    expect(note).toHaveTextContent(
-      "Fabrikam: Cost data is currently unavailable. The connection does not have permission to read it.",
-    );
-    expect(note).toHaveTextContent(
-      "Lab: Cost data is currently unavailable. Azure limited the request.",
-    );
-    expect(note).toHaveTextContent("Never: Cost data has not been read yet.");
+    expect(note).toHaveTextContent("Contoso: Only part of the data could be read.");
+    expect(note).toHaveTextContent("Fabrikam: The connection does not have permission to read it.");
+    expect(note).toHaveTextContent("Lab: Azure limited the request.");
+    expect(note).toHaveTextContent("Never: Not read yet.");
     expect(note).not.toHaveTextContent("Northwind");
     expect(note).not.toHaveTextContent("HTTP 429");
     const details = openDetails();
@@ -80,9 +74,31 @@ describe("CostCoverageNotice (F-503, F-504, F-01)", () => {
     );
     render(<CostCoverageNotice clientId={null} />);
     const note = screen.getByTestId("cost-coverage-notice");
-    expect(note).toHaveTextContent(/Old: Cost data is stale: last complete read .*5 days ago/);
     expect(note).toHaveTextContent(
-      /Retry: Cost data is shown as of the last complete read, .*07:00\. The latest attempt did not complete\. Azure limited the request\./,
+      /^Cost data is not current\..*Old: Last complete read 5 days ago\./,
+    );
+    expect(note).toHaveTextContent(
+      /Retry: Last complete read .* ago\. The latest attempt did not complete\. Azure limited the request\./,
+    );
+  });
+});
+
+describe("one connection takes one line", () => {
+  const text = (costs?: CapabilityStatus) => {
+    set(conn("a", "Contoso", costs));
+    const { unmount } = render(<CostCoverageNotice clientId={null} />);
+    const note = screen.getByTestId("cost-coverage-notice");
+    const said = note.textContent;
+    expect(within(note).queryByRole("list")).toBeNull();
+    unmount();
+    return said;
+  };
+  it("says unavailable, incomplete or old, with the reason and without a false zero", () => {
+    expect(text(THROTTLED)).toMatch(/^Cost data is unavailable\.\s?Azure limited the request\./);
+    expect(text({ status: "partial" })).toMatch(/^Cost data is incomplete\.\s?Only part/);
+    expect(text()).toMatch(/^Cost data is unavailable\.\s?Not read yet\./);
+    expect(text({ status: "available", lastCompleteAt: "2026-12-10T08:00:00Z" })).toMatch(
+      /^Cost data is not current\.\s?Last complete read 5 days ago\./,
     );
   });
 });

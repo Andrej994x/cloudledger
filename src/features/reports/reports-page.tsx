@@ -25,6 +25,7 @@ import { DataTable, useServerSorting } from "@/components/shared/data-table";
 import {
   useClients,
   useEnvironments,
+  useGraphConnections,
   usePagedQuery,
   useProjects,
   useRepoQuery,
@@ -33,11 +34,18 @@ import {
   useClientName,
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
-import { useCan, useHref, useRepository, useWorkspace } from "@/lib/data/workspace-context";
+import {
+  useAllClientsAccess,
+  useCan,
+  useHref,
+  useRepository,
+  useWorkspace,
+} from "@/lib/data/workspace-context";
 import { DETAILED_PAGE_SIZE } from "@/lib/use-page";
 import { csvFilename, toCsv } from "@/lib/domain/csv";
 import { RANGE_PRESET_LABELS, rangeFromPreset, type RangePreset } from "@/lib/domain/dates";
-import { formatDate } from "@/lib/domain/format";
+import { nameWithoutService } from "@/lib/domain/connection-name";
+import { formatDate, pluralize } from "@/lib/domain/format";
 import type { ReportLogEntry, ReportType } from "@/lib/domain/types";
 import { ReportBody } from "./report-view";
 import {
@@ -135,6 +143,51 @@ function useReportScope(p: ReportParams | null) {
 const NOT_RECORDED =
   "CloudLedger records every report request in the audit log. Recording this one failed, so it was not carried out. Check your connection and permissions, then try again.";
 
+/** A member with access to some clients gets a report on those; it does not claim to cover all. */
+function useAllClientsLabel(): string {
+  return useAllClientsAccess() ? "All clients" : "All clients you have access to";
+}
+
+/** What an identity report covers, in place of filters that cannot narrow a directory. */
+function DirectoryScope({ clientId }: { clientId: string | null }) {
+  const { data, error } = useGraphConnections(clientId);
+  return (
+    <div
+      className="rounded-lg border bg-surface-muted px-3 py-2.5 text-sm"
+      data-testid="report-directories"
+    >
+      <p className="font-medium">Whole Microsoft Entra directories</p>
+      {error ? (
+        <p className="text-muted-foreground">The connected directories could not be loaded.</p>
+      ) : !data ? (
+        <p className="text-muted-foreground">…</p>
+      ) : data.length === 0 ? (
+        <p className="text-muted-foreground">
+          {clientId ? "No directory is connected for this client." : "No directory is connected."}
+        </p>
+      ) : (
+        <ul className="mt-0.5 list-disc pl-4 text-muted-foreground">
+          {data.slice(0, DIRECTORIES_NAMED).map((c) => (
+            <li key={c.id} className="wrap-anywhere">
+              {nameWithoutService(c.displayName)}
+            </li>
+          ))}
+          {data.length > DIRECTORIES_NAMED && (
+            <li>
+              {pluralize(data.length - DIRECTORIES_NAMED, "more directory", "more directories")}
+            </li>
+          )}
+        </ul>
+      )}
+      <p className="mt-1.5 text-xs text-muted-foreground">
+        A directory belongs to the tenant. A subscription, project or environment cannot narrow it.
+      </p>
+    </div>
+  );
+}
+
+const DIRECTORIES_NAMED = 5;
+
 export function ReportsPage() {
   const can = useCan();
   const href = useHref();
@@ -168,6 +221,8 @@ export function ReportsPage() {
     setProject(ALL);
   };
   const reportClient = client === ALL ? null : client;
+  const directory = REPORT_TYPES[type].scope === "directory";
+  const allClients = useAllClientsLabel();
   const { data: subscriptions = [] } = useSubscriptions(reportClient ?? undefined);
   const { data: projects = [] } = useProjects(reportClient ?? undefined);
   const { data: environments = [] } = useEnvironments();
@@ -193,9 +248,9 @@ export function ReportsPage() {
     const parsed = reportParamsSchema.safeParse({
       type,
       client: reportClient,
-      subscription: reportClient && subscription !== ALL ? subscription : null,
-      project: reportClient && project !== ALL ? project : null,
-      environment: environment !== ALL ? environment : null,
+      subscription: !directory && reportClient && subscription !== ALL ? subscription : null,
+      project: !directory && reportClient && project !== ALL ? project : null,
+      environment: !directory && environment !== ALL ? environment : null,
       ...reportRange(type, range),
     });
     if (!parsed.success) {
@@ -258,7 +313,7 @@ export function ReportsPage() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value={ALL}>All clients</SelectItem>
+                    <SelectItem value={ALL}>{allClients}</SelectItem>
                     {clients.map((c) => (
                       <SelectItem key={c.id} value={c.id}>
                         {c.name}
@@ -267,75 +322,81 @@ export function ReportsPage() {
                   </SelectContent>
                 </Select>
               </FormField>
-              <FormField label="Subscription" htmlFor="rep-subscription">
-                <Select
-                  value={reportClient ? subscription : ALL}
-                  onValueChange={(v) => {
-                    setEdited(true);
-                    setSubscription(v);
-                  }}
-                  disabled={!reportClient}
-                >
-                  <SelectTrigger id="rep-subscription" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={ALL}>
-                      {reportClient ? "All subscriptions" : "Select a client first"}
-                    </SelectItem>
-                    {subscriptions.map((x) => (
-                      <SelectItem key={x.id} value={x.id}>
-                        {x.displayName}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </FormField>
-              <FormField label="Project" htmlFor="rep-project">
-                <Select
-                  value={reportClient ? project : ALL}
-                  onValueChange={(v) => {
-                    setEdited(true);
-                    setProject(v);
-                  }}
-                  disabled={!reportClient}
-                >
-                  <SelectTrigger id="rep-project" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={ALL}>
-                      {reportClient ? "All projects" : "Select a client first"}
-                    </SelectItem>
-                    {projects.map((x) => (
-                      <SelectItem key={x.id} value={x.id}>
-                        {x.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </FormField>
-              <FormField label="Environment" htmlFor="rep-environment">
-                <Select
-                  value={environment}
-                  onValueChange={(v) => {
-                    setEdited(true);
-                    setEnvironment(v);
-                  }}
-                >
-                  <SelectTrigger id="rep-environment" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={ALL}>All environments</SelectItem>
-                    {environments.map((x) => (
-                      <SelectItem key={x.id} value={x.id}>
-                        {x.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </FormField>
+              {directory ? (
+                <DirectoryScope clientId={reportClient} />
+              ) : (
+                <>
+                  <FormField label="Subscription" htmlFor="rep-subscription">
+                    <Select
+                      value={reportClient ? subscription : ALL}
+                      onValueChange={(v) => {
+                        setEdited(true);
+                        setSubscription(v);
+                      }}
+                      disabled={!reportClient}
+                    >
+                      <SelectTrigger id="rep-subscription" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={ALL}>
+                          {reportClient ? "All subscriptions" : "Select a client first"}
+                        </SelectItem>
+                        {subscriptions.map((x) => (
+                          <SelectItem key={x.id} value={x.id}>
+                            {x.displayName}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </FormField>
+                  <FormField label="Project" htmlFor="rep-project">
+                    <Select
+                      value={reportClient ? project : ALL}
+                      onValueChange={(v) => {
+                        setEdited(true);
+                        setProject(v);
+                      }}
+                      disabled={!reportClient}
+                    >
+                      <SelectTrigger id="rep-project" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={ALL}>
+                          {reportClient ? "All projects" : "Select a client first"}
+                        </SelectItem>
+                        {projects.map((x) => (
+                          <SelectItem key={x.id} value={x.id}>
+                            {x.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </FormField>
+                  <FormField label="Environment" htmlFor="rep-environment">
+                    <Select
+                      value={environment}
+                      onValueChange={(v) => {
+                        setEdited(true);
+                        setEnvironment(v);
+                      }}
+                    >
+                      <SelectTrigger id="rep-environment" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={ALL}>All environments</SelectItem>
+                        {environments.map((x) => (
+                          <SelectItem key={x.id} value={x.id}>
+                            {x.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </FormField>
+                </>
+              )}
               {REPORT_TYPES[type].usesPeriod ? (
                 <FormField label="Period" htmlFor="rep-period">
                   <Select
@@ -480,6 +541,7 @@ export function ReportViewPage() {
   const href = useHref();
   const { organization, mode } = useWorkspace();
   const nameOf = useClientName();
+  const allClients = useAllClientsLabel();
   const parsed = reportParamsSchema.safeParse({
     type: params.get("type"),
     client: params.get("client"),
@@ -544,7 +606,11 @@ export function ReportViewPage() {
       </div>
     );
   const meta = REPORT_TYPES[p.type];
-  const clientName = p.client ? nameOf(p.client) : "All clients";
+  const clientName = p.client ? nameOf(p.client) : allClients;
+  const whole = meta.scope === "directory" ? ["Whole Microsoft Entra directories"] : [];
+  const narrowed =
+    meta.scope === "directory" &&
+    ["subscription", "project", "environment"].some((k) => !!params.get(k));
 
   return (
     <article className="print-page mx-auto max-w-5xl">
@@ -600,8 +666,14 @@ export function ReportViewPage() {
                 <Logo />
                 <h1 className="mt-4 text-2xl font-semibold tracking-tight">{meta.label}</h1>
                 <p className="text-sm text-muted-foreground" data-testid="report-scope">
-                  {[clientName, ...scope.labels, organization.name].join(" · ")}
+                  {[clientName, ...scope.labels, ...whole, organization.name].join(" · ")}
                 </p>
+                {narrowed && (
+                  <p className="text-xs text-muted-foreground">
+                    The link names a subscription, project or environment. A directory cannot be
+                    narrowed by it, so the report covers the whole directories.
+                  </p>
+                )}
               </div>
               <div className="shrink-0 text-xs text-muted-foreground sm:text-right">
                 <dl>

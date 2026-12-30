@@ -561,7 +561,8 @@ function useExecutiveBase(p: ReportParams): Built | null {
               { header: "Connection", cell: (c) => c.displayName },
               { header: "Status", cell: (c) => titleCase(c.status) },
               {
-                header: "Last successful sync",
+                // It also moves after a sync that read only a part.
+                header: "Last sync that read data",
                 cell: (c) => formatDate(c.lastSuccessfulSyncAt, { time: true }),
               },
               { header: "Note", cell: (c) => connectionStatusMessage(c) ?? "" },

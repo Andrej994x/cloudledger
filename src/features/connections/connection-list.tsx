@@ -12,7 +12,6 @@ import {
   useSyncStates,
 } from "@/lib/data/hooks";
 import { useHref } from "@/lib/data/workspace-context";
-import { relativeTime } from "@/lib/domain/format";
 import { isGraph } from "@/lib/domain/shared-application";
 import type {
   Connection,
@@ -22,6 +21,7 @@ import type {
 } from "@/lib/domain/types";
 import { connectAzurePath, connectDirectoryPath } from "./connect-path";
 import { knownSyncState } from "./job-state";
+import { LastSyncText } from "./service-overview";
 import { ServiceStatusBadge } from "./service-row";
 import { useServiceStatus } from "./use-service-status";
 
@@ -82,7 +82,7 @@ function Line({
   state: ConnectionSyncState | undefined | null;
 }) {
   const href = useHref();
-  const { status } = useServiceStatus(c, state, subscriptions);
+  const { status, last } = useServiceStatus(c, state, subscriptions);
   const Icon = isGraph(c) ? ContactRound : Cloud;
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
@@ -98,9 +98,13 @@ function Line({
       <ServiceStatusBadge status={status} />
       {c.isSynthetic && <Badge variant="muted">Synthetic</Badge>}
       <span className="text-xs text-muted-foreground sm:ml-auto">
-        {c.lastSuccessfulSyncAt
-          ? `Last successful sync ${relativeTime(c.lastSuccessfulSyncAt)}`
-          : "Not synced yet"}
+        {last === null ? (
+          "Not synced yet"
+        ) : (
+          <>
+            Last sync: <LastSyncText last={last} />
+          </>
+        )}
       </span>
     </li>
   );

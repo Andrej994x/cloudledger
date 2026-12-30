@@ -25,6 +25,8 @@ interface Overlay {
   open: (page: Page) => Promise<void>;
   /** Runs once, before the first page is loaded. */
   prepare?: (page: Page) => Promise<void>;
+  /** `open` changes a value, so closing asks whether to discard it. */
+  changed?: boolean;
 }
 
 const press = (name: string | RegExp) => async (page: Page) =>
@@ -122,6 +124,22 @@ const OVERLAYS: Overlay[] = [
   live("alert", "/monitoring?tab=alerts", async (page) =>
     page.locator("main td button").first().click(),
   ),
+  live("change", "/changes", press(/^View details/)),
+  live("change-azure", "/changes?tab=azure", press(/^View details/)),
+  live("policy-state", "/governance?tab=policy", async (page) =>
+    page.locator("main tbody").last().getByRole("button").first().click(),
+  ),
+  live("directory-application", "/identity?tab=applications", async (page) => {
+    const choose = page.getByRole("region", { name: "Choose a directory" });
+    const row = page.locator("main tbody td button").first();
+    await expect(choose.or(row).first()).toBeVisible();
+    if (await choose.isVisible()) await choose.getByRole("button").first().click();
+    await row.click();
+  }),
+  live("connection-sources", "/connections", async (page) => {
+    await connection(page);
+    await page.getByRole("dialog").getByRole("tab", { name: "Data sources" }).click();
+  }),
   live("connection", "/connections", connection),
   {
     ...live("connection-managed", "/connections", async (page) => {
@@ -157,12 +175,15 @@ const OVERLAYS: Overlay[] = [
   live("budget-delete", "/budgets", menuItem(/^Actions for/, "Delete")),
   live("policy-edit", "/governance", press("Edit organization default")),
   live("invite-member", "/settings?tab=members", press("Invite member")),
-  live("invite-member-clients", "/settings?tab=members", async (page) => {
-    await press("Invite member")(page);
-    await page.getByRole("combobox", { name: "Client access" }).click();
-    await page.getByRole("option", { name: "Only selected clients" }).click();
-    await expect(page.getByRole("dialog").getByRole("checkbox")).not.toHaveCount(0);
-  }),
+  {
+    ...live("invite-member-clients", "/settings?tab=members", async (page) => {
+      await press("Invite member")(page);
+      await page.getByRole("combobox", { name: "Client access" }).click();
+      await page.getByRole("option", { name: "Only selected clients" }).click();
+      await expect(page.getByRole("dialog").getByRole("checkbox")).not.toHaveCount(0);
+    }),
+    changed: true,
+  },
   // The member is restricted to some clients, so the dialog lists them all.
   live("member-role", "/settings?tab=members", async (page) => {
     await menuItem(/^Actions for .*viewer/i, "Change role or access")(page);
@@ -226,8 +247,12 @@ for (const touch of [true, false]) {
           }
           // Escape closes every one of them, the top one first.
           const open = page.locator(LAYER).filter({ visible: true });
+          const discard = page.getByRole("alertdialog", { name: "Discard your changes?" });
           for (let left = (await open.count()) - 1; left >= 0; left--) {
             await page.keyboard.press("Escape");
+            // A form that was changed asks first.
+            if (overlay.changed && left === 0)
+              await discard.getByRole("button", { name: "Discard" }).click();
             await expect.poll(() => open.count()).toBeLessThanOrEqual(left);
           }
         }

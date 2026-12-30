@@ -29,7 +29,7 @@ import { useSubscriptions } from "@/lib/data/hooks";
 import { formatDate } from "@/lib/domain/format";
 import { typeLabel } from "@/lib/domain/resource-types";
 import type { ProviderRecord } from "@/lib/domain/types";
-import { DetailLine } from "@/features/shared/read-details";
+import { Fact, Facts, TechnicalDetails } from "@/features/shared/record-panel";
 import { ChangeDetails, ValueChangeLine, ValueChangeList, valueText } from "./change-diff";
 
 interface PropertyChange {
@@ -73,7 +73,7 @@ function propertyChanges(r: ProviderRecord) {
 }
 
 /** Everything stored about one change Microsoft recorded. */
-function AzureChangeDetails({
+export function AzureChangeDetails({
   record: r,
   subscription,
 }: {
@@ -85,43 +85,14 @@ function AzureChangeDetails({
   return (
     <ChangeDetails
       title={`${r.state ?? "Change"} of ${armName(r.resourceKey) || "a resource"}`}
-      description="Recorded by Azure Resource Graph. Shown as stored; secrets are replaced."
+      source="Recorded by Azure Resource Graph. Shown as stored; secrets are replaced."
     >
-      <dl className="grid gap-1.5 text-sm">
-        <DetailLine label="Changed at">
-          {r.providerTime ? `${formatDate(r.providerTime, { time: true })} UTC` : "Not reported"}
-        </DetailLine>
-        <DetailLine label="Actor">
-          <MsValue value={r.data.changedBy} />
-          {str(r.data.changedByType) ? ` (${str(r.data.changedByType)})` : ""}
-        </DetailLine>
-        <DetailLine label="Client">
-          <MsValue value={r.data.clientType} />
-        </DetailLine>
-        <DetailLine label="Operation">
-          <MsValue value={r.data.operation} mono />
-        </DetailLine>
-        <DetailLine label="Resource type">
-          <MsValue value={type} mono />
-        </DetailLine>
-        <DetailLine label="Subscription">{subscription}</DetailLine>
-        <DetailLine label="Resource id">
-          <MsValue value={r.resourceKey} mono />
-        </DetailLine>
-        <DetailLine label="Correlation id">
-          <MsValue value={r.data.correlationId} mono />
-          {str(r.data.correlationId) && (
-            <span className="block text-xs text-muted-foreground">
-              An Activity Log event with the same id is related by id only; this does not show
-              cause.
-            </span>
-          )}
-        </DetailLine>
-      </dl>
       <section className="space-y-3">
         <h3 className="text-sm font-semibold">Property changes ({total})</h3>
         {changes.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Microsoft returned no property values.</p>
+          <p className="text-sm text-muted-foreground">
+            No property values are stored for this change.
+          </p>
         ) : (
           <ValueChangeList changes={changes} />
         )}
@@ -132,13 +103,67 @@ function AzureChangeDetails({
           </p>
         )}
       </section>
+      <Facts>
+        <Fact label="Resource type">
+          <span title={type ?? undefined}>{type ? typeLabel(type) : "Not reported"}</span>
+        </Fact>
+        <Fact label="Changed at">
+          {r.providerTime ? `${formatDate(r.providerTime, { time: true })} UTC` : "Not reported"}
+        </Fact>
+        <Fact label="Actor">
+          <Actor value={r.data.changedBy} />
+          {known(r.data.changedByType) && ` (${known(r.data.changedByType)})`}
+        </Fact>
+        <Fact label="Application used">
+          <Actor value={r.data.clientType} />
+        </Fact>
+        <Fact label="Subscription">{subscription}</Fact>
+      </Facts>
+      <TechnicalDetails
+        ids={[
+          ["Resource ID", r.resourceKey],
+          ["Correlation ID", str(r.data.correlationId)],
+        ]}
+      >
+        <Fact label="Resource type (Microsoft)">
+          <MsValue value={type} mono />
+        </Fact>
+        <Fact label="Operation permission used">
+          <MsValue value={r.data.operation} mono />
+        </Fact>
+        {str(r.data.correlationId) && (
+          <p className="text-xs text-muted-foreground">
+            An Activity Log event with the same correlation ID is related by ID only; this does not
+            show cause.
+          </p>
+        )}
+      </TechnicalDetails>
     </ChangeDetails>
+  );
+}
+
+/** Microsoft writes "Unspecified" when it had no information about the actor or application. */
+const known = (v: unknown) => {
+  const text = str(v);
+  return text && text !== "Unspecified" ? text : null;
+};
+
+function Actor({ value }: { value: unknown }) {
+  return str(value) === "Unspecified" ? (
+    <span
+      className="text-muted-foreground"
+      title='Microsoft returned "Unspecified": it had no information about this'
+    >
+      Not known to Microsoft
+    </span>
+  ) : (
+    <MsValue value={value} />
   );
 }
 
 /**
  * C2: Azure Resource Graph change history (`resourcechanges`, `resourcecontainerchanges`),
- * as Microsoft recorded it: change type, time, actor, client and property changes. Kept apart
+ * as Microsoft recorded it: change type, time, actor, application and property changes. Kept apart
  * from CloudLedger's snapshot comparison and from the Activity Log; a shared correlation id is
  * shown but never presented as cause.
  */
@@ -236,11 +261,11 @@ export function AzureChangeHistory({ clientId }: { clientId: string | null }) {
         accessorFn: (r) => str(r.data.changedBy) ?? "",
         cell: ({ row: { original: r } }) => (
           <div className="text-xs">
-            <p>
-              <MsValue value={r.data.changedBy} />
+            <p className="wrap-anywhere">
+              <Actor value={r.data.changedBy} />
             </p>
             <p className="text-muted-foreground">
-              {[str(r.data.changedByType), str(r.data.clientType)].filter(Boolean).join(" · ")}
+              {[known(r.data.changedByType), known(r.data.clientType)].filter(Boolean).join(" · ")}
             </p>
           </div>
         ),
@@ -270,8 +295,9 @@ export function AzureChangeHistory({ clientId }: { clientId: string | null }) {
         about={
           <p>
             Changes Azure Resource Graph recorded for resources and resource containers in the last
-            14 days, with Microsoft&apos;s actor, client and property changes. Kept by CloudLedger
-            for your change retention period. Not every change is recorded by Microsoft.
+            14 days, with Microsoft&apos;s actor, the application used (for example Azure Portal)
+            and the property changes. Kept by CloudLedger for your change retention period. Not
+            every change is recorded by Microsoft.
           </p>
         }
       />
@@ -314,7 +340,10 @@ export function AzureChangeHistory({ clientId }: { clientId: string | null }) {
               { header: "Resource type", value: (r) => str(r.data.targetResourceType) ?? "" },
               { header: "Changed by", value: (r) => str(r.data.changedBy) ?? "" },
               { header: "Changed by type", value: (r) => str(r.data.changedByType) ?? "" },
-              { header: "Client type", value: (r) => str(r.data.clientType) ?? "" },
+              {
+                header: "Application used (clientType)",
+                value: (r) => str(r.data.clientType) ?? "",
+              },
               { header: "Operation", value: (r) => str(r.data.operation) ?? "" },
               { header: "Correlation id", value: (r) => str(r.data.correlationId) ?? "" },
               {

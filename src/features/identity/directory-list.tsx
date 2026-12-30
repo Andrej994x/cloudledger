@@ -15,15 +15,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { AboutData } from "@/features/shared/capability-read-state";
 import { NotReturnedBadge } from "@/features/shared/provider-records";
+import {
+  Fact,
+  Facts,
+  RecordNotice,
+  RecordPanel,
+  RecordSection,
+  TechnicalDetails,
+} from "@/features/shared/record-panel";
 import type { CsvColumn } from "@/lib/domain/csv";
 import { usePagedQuery } from "@/lib/data/hooks";
 import { useNow } from "@/lib/data/use-now";
@@ -212,11 +213,7 @@ export function DirectoryList({
           pagination={result.pagination}
         />
       )}
-      <Sheet open={!!selected} onOpenChange={(o) => !o && setSelected(null)}>
-        <SheetContent className="w-full overflow-y-auto sm:max-w-lg">
-          {selected && <DirectoryDetails object={selected} />}
-        </SheetContent>
-      </Sheet>
+      {selected && <DirectoryDetails object={selected} onClose={() => setSelected(null)} />}
     </>
   );
 }
@@ -379,31 +376,19 @@ function csvColumns(
   ];
 }
 
-function DirectoryDetails({ object: o }: { object: DirectoryObject }) {
-  const now = useNow();
-  const alertDays = useAlertDays();
+function DirectoryDetails({
+  object: o,
+  onClose,
+}: {
+  object: DirectoryObject;
+  onClose: () => void;
+}) {
   const p = o.properties;
   const app = o.type === "application" || o.type === "service_principal";
-  const value = (name: string, v: string | boolean | null | undefined, mono?: boolean) => (
-    <Returned object={o} name={name} value={v} mono={mono} />
+  const value = (name: string, v: string | boolean | null | undefined) => (
+    <Returned object={o} name={name} value={v} />
   );
-  const facts: [string, ReactNode][] = [
-    ...(app
-      ? [["Application (client) ID", value("appId", o.appId, true)] as [string, ReactNode]]
-      : []),
-    [
-      "Object ID",
-      <span key="id" className="font-mono text-xs break-all">
-        {o.objectId}
-      </span>,
-    ],
-    [
-      "Tenant ID",
-      <span key="tenant" className="font-mono text-xs break-all">
-        {o.tenantId}
-      </span>,
-    ],
-  ];
+  const facts: [string, ReactNode][] = [];
   if (o.type === "user")
     facts.push(
       ["User principal name", value("userPrincipalName", o.userPrincipalName)],
@@ -417,9 +402,18 @@ function DirectoryDetails({ object: o }: { object: DirectoryObject }) {
       ["Email", value("mail", o.mail)],
       ["Description", value("description", p.description)],
     );
+  if (app)
+    facts.push([
+      "Application (client) ID",
+      o.appId ? (
+        <CopyId key="app" full id={o.appId} label="application ID" />
+      ) : (
+        value("appId", o.appId)
+      ),
+    ]);
   if (o.type === "application")
     facts.push(
-      ["Supported accounts (signInAudience)", value("signInAudience", p.signInAudience)],
+      ["Supported accounts", value("signInAudience", p.signInAudience)],
       [
         "Created",
         p.createdDateTime ? formatDate(p.createdDateTime) : value("createdDateTime", null),
@@ -429,86 +423,104 @@ function DirectoryDetails({ object: o }: { object: DirectoryObject }) {
     facts.push(
       ["Type", value("servicePrincipalType", o.subType)],
       ["Enabled for sign-in", value("accountEnabled", p.accountEnabled)],
-      [
-        "Owner organization (tenant) ID",
-        value("appOwnerOrganizationId", p.appOwnerOrganizationId, true),
-      ],
     );
   if (specialType(p)) facts.push(["Microsoft's object type", specialType(p)]);
-  facts.push(
-    ["First seen by CloudLedger", formatDate(o.firstSeenAt)],
-    ["Last returned by Microsoft", `${formatDate(o.lastSeenAt, { time: true })} UTC`],
-  );
   return (
-    <>
-      <SheetHeader>
-        <SheetTitle>{o.displayName ?? "Name not returned"}</SheetTitle>
-        <SheetDescription>{SINGULAR[o.type]} in Microsoft Entra ID</SheetDescription>
-      </SheetHeader>
-      <div className="grid gap-6 px-5 pt-4 pb-6 text-sm">
-        {o.notReturnedSince && (
-          <p className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
-            Microsoft no longer returns this object since {formatDate(o.notReturnedSince)}. It may
-            have been deleted; CloudLedger cannot tell. The entry is removed 30 days after that.
-          </p>
-        )}
-        <dl className="grid gap-3 sm:grid-cols-2">
-          {facts.map(([label, node]) => (
-            <div key={label} className="min-w-0">
-              <dt className="text-xs text-muted-foreground">{label}</dt>
-              <dd>{node}</dd>
-            </div>
-          ))}
-        </dl>
-        {app && (
-          <section>
-            <h3 className="mb-2 font-medium">Credentials</h3>
-            {o.credentials.length === 0 ? (
-              <p className="text-xs text-muted-foreground">
-                {credentialsReturned(o)
-                  ? "No credentials. Microsoft returned both lists empty."
-                  : "Not returned by Microsoft."}
+    <RecordPanel
+      recordId={o.id}
+      onClose={onClose}
+      badges={
+        <>
+          <Badge variant="outline">{SINGULAR[o.type]}</Badge>
+          {o.notReturnedSince && <Badge variant="warning">No longer returned</Badge>}
+        </>
+      }
+      title={o.displayName ?? "Name not returned"}
+      subtitle="Microsoft Entra ID"
+      workflow={null}
+      more={
+        <TechnicalDetails
+          ids={[
+            ["Object ID", o.objectId],
+            ["Tenant ID", o.tenantId],
+            [
+              "Tenant ID of the owner organization",
+              o.type === "service_principal" ? p.appOwnerOrganizationId : null,
+            ],
+          ]}
+        >
+          <Fact label="First seen by CloudLedger">{formatDate(o.firstSeenAt)}</Fact>
+          <Fact label="Last returned by Microsoft">
+            {formatDate(o.lastSeenAt, { time: true })} UTC
+          </Fact>
+        </TechnicalDetails>
+      }
+    >
+      {o.notReturnedSince && (
+        <RecordNotice tone="warning">
+          Microsoft no longer returns this object since {formatDate(o.notReturnedSince)}. It may
+          have been deleted; CloudLedger cannot tell. The entry is removed 30 days after that.
+        </RecordNotice>
+      )}
+      {app && <CredentialList object={o} />}
+      <Facts>
+        {facts.map(([label, node]) => (
+          <Fact key={label} label={label}>
+            {node}
+          </Fact>
+        ))}
+      </Facts>
+      {o.type === "user" && (
+        <p className="text-xs text-muted-foreground">
+          Only the basic profile is read. Whether the account is enabled or a guest, and the address
+          a customer of a customer directory signs in with, are not part of it.
+        </p>
+      )}
+    </RecordPanel>
+  );
+}
+
+function CredentialList({ object: o }: { object: DirectoryObject }) {
+  const now = useNow();
+  const alertDays = useAlertDays();
+  return (
+    <RecordSection title="Credentials">
+      {o.credentials.length === 0 ? (
+        <p className="text-muted-foreground">
+          {credentialsReturned(o)
+            ? "No credentials. Microsoft returned both lists empty."
+            : "Not returned by Microsoft."}
+        </p>
+      ) : (
+        <ul className="divide-y rounded-lg border">
+          {o.credentials.map((c, i) => (
+            <li key={`${c.keyId ?? "none"}-${i}`} className="px-3 py-2.5">
+              <p className="flex flex-wrap items-center gap-2 font-medium">
+                <span className="wrap-anywhere">{c.displayName ?? "No name returned"}</span>
+                <TimingBadge timing={credentialTiming(c, now, alertDays)} />
               </p>
-            ) : (
-              <ul className="grid gap-3">
-                {o.credentials.map((c, i) => (
-                  <li key={`${c.keyId ?? "none"}-${i}`} className="rounded-md border p-3 text-xs">
-                    <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                      {KIND_LABEL[c.kind]}
-                      <TimingBadge timing={credentialTiming(c, now, alertDays)} />
-                    </p>
-                    <p className="wrap-anywhere">{c.displayName ?? "No name returned"}</p>
-                    <p className="text-muted-foreground">
-                      {c.renewedByMicrosoft
-                        ? `Current certificate until ${formatDate(c.endAt)}; Microsoft renews it itself.`
-                        : endDateText(c, now)}
-                    </p>
-                    {c.usage && <p className="text-muted-foreground">Usage: {c.usage}</p>}
-                    {c.keyId && (
-                      <p className="font-mono break-all text-muted-foreground">
-                        <span className="font-sans">Key ID </span>
-                        {c.keyId}
-                      </p>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <p className="mt-3 text-xs text-muted-foreground">
-              Microsoft returns names and dates of credentials, never their values. CloudLedger
-              cannot change them.
-              {o.type === "application" &&
-                " Credentials of the enterprise application with the same application ID are listed separately."}
-            </p>
-          </section>
-        )}
-        {o.type === "user" && (
-          <p className="text-xs text-muted-foreground">
-            Only the basic profile is read. Whether the account is enabled or a guest, and the
-            address a customer of a customer directory signs in with, are not part of it.
-          </p>
-        )}
-      </div>
-    </>
+              <p className="text-xs text-muted-foreground">
+                {KIND_LABEL[c.kind]} ·{" "}
+                {c.renewedByMicrosoft
+                  ? `Current certificate until ${formatDate(c.endAt)}; Microsoft renews it itself.`
+                  : endDateText(c, now)}
+                {c.usage && ` · Usage: ${c.usage}`}
+              </p>
+              {c.keyId && (
+                <p className="flex items-center gap-1 text-xs text-muted-foreground">
+                  Key ID <CopyId id={c.keyId} label="key ID" />
+                </p>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-2 text-xs text-muted-foreground">
+        Microsoft returns names and dates of credentials, never their values. CloudLedger cannot
+        change them.
+        {o.type === "application" &&
+          " Credentials of the enterprise application with the same application ID are listed separately."}
+      </p>
+    </RecordSection>
   );
 }

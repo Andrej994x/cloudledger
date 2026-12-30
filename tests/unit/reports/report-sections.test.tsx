@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ReportBody } from "@/features/reports/report-view";
 import type { ReportCsv } from "@/features/reports/report-parts";
-import type { ReportParams } from "@/features/reports/report-types";
+import { reportParamsSchema, type ReportParams } from "@/features/reports/report-types";
 import { DemoRepository, memoryOverlayStore } from "@/lib/data/demo-repository";
 import type { EstateRepository, Workspace } from "@/lib/data/repository";
 import { WorkspaceProvider } from "@/lib/data/workspace-context";
@@ -33,6 +33,7 @@ beforeAll(() => {
     user: { id: me.userId, email: me.email, fullName: me.fullName },
     role: "owner",
     permissions: PERMISSIONS,
+    clientAccess: "all",
     memberships: [],
   };
 });
@@ -390,11 +391,16 @@ describe("Microsoft identity report", () => {
     ).toBeInTheDocument();
   });
 
-  it("is not divided by subscription, project or environment", async () => {
-    show("identity", {}, { subscription: "s1" });
-    expect(
-      await screen.findByText(/a directory belongs to a tenant|belongs to a tenant/),
-    ).toBeVisible();
+  it("covers whole directories, also when an old link names an environment", async () => {
+    const link = reportParamsSchema.parse({
+      type: "identity",
+      from: "2026-11-01",
+      to: "2026-11-30",
+      client: null,
+      environment: "00000000-0000-4000-8000-000000000001",
+    });
+    show("identity", {}, link);
+    expect(await screen.findByRole("heading", { name: "Lists per directory" })).toBeVisible();
   });
 
   it.each(["finance", "viewer"] as const)(

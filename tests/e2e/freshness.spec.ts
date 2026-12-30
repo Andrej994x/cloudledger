@@ -35,16 +35,21 @@ test("a Viewer sees stale data on every C1 surface with no worker running (C1-13
   await signIn(page, viewer);
 
   await page.goto("/app/connections");
-  await expect(page.getByTestId(`azure-connection-${connectionId}`)).toContainText(
-    "Unavailable: metrics. Stale: costs.",
-  );
+  // Connected is one answer, the state of the data another one, by number and then by name.
+  const row = page.getByTestId(`azure-connection-${connectionId}`);
+  await expect(row.getByTestId("connection-status")).toHaveText("Connected");
+  await expect(row.getByTestId("data-state")).toContainText("1 of 21 up to date");
+  await row.getByTestId("data-state").getByRole("button").click();
+  const sources = page.getByRole("dialog", { name: "Data sources of Stale Azure" });
+  await expect(sources).toContainText("costs");
+  await expect(sources).toContainText("metrics: The latest read failed.");
+  await page.keyboard.press("Escape");
 
   await page.goto(`/app/connections?connection=${connectionId}`);
   await page.getByRole("dialog").getByRole("tab", { name: "Data sources" }).click();
-  await expect(page.getByText(/Last complete result .* \(5 days ago\)$/)).toBeVisible();
-  await expect(page.getByText("Stale", { exact: true }).first()).toBeVisible();
+  await expect(page.getByTestId("source-costs")).toContainText("5 days ago");
   // F-02 (CBD-31): an attempted read without a complete result is named, never "not yet collected".
-  await expect(page.getByText("Latest read failed; no complete read yet").first()).toBeVisible();
+  await expect(page.getByTestId("source-metrics")).toContainText("Unavailable");
   await expect(page.getByText("Not yet collected")).toHaveCount(0);
 
   await page.goto("/app");

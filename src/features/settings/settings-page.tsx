@@ -2,7 +2,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Copy, MoreHorizontal, UserPlus } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { FormField } from "@/components/shared/form-field";
@@ -75,6 +75,7 @@ import {
   type ProfileFormInput,
   type ProfileFormValues,
 } from "@/lib/validation/settings";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { usePagedItems } from "@/lib/use-page";
 import { PagedResults } from "@/components/shared/pagination";
 
@@ -277,37 +278,75 @@ function DataCard() {
   const err = form.formState.errors;
   const field = (name: keyof DataSettingsInput, label: string, hint: string) => (
     <FormField label={label} htmlFor={`d-${name}`} error={err[name]?.message} hint={hint}>
-      <Input id={`d-${name}`} inputMode="numeric" {...form.register(name)} />
+      <Input
+        id={`d-${name}`}
+        inputMode="numeric"
+        {...form.register(name)}
+        aria-invalid={!!err[name]}
+        aria-describedby={`d-${name}-${err[name] ? "error" : "hint"}`}
+      />
     </FormField>
+  );
+  const group = (id: string, title: string, about: string, children: ReactNode) => (
+    <section aria-labelledby={`d-${id}`} className="grid gap-3 not-first:border-t not-first:pt-5">
+      <div>
+        <h3 id={`d-${id}`} className="text-sm font-semibold">
+          {title}
+        </h3>
+        <p className="text-xs text-muted-foreground">{about}</p>
+      </div>
+      <div className="grid items-start gap-4 sm:grid-cols-2">{children}</div>
+    </section>
   );
   return (
     <Card className="max-w-2xl">
       <CardHeader>
         <div>
           <CardTitle>Synchronization &amp; retention</CardTitle>
-          <CardDescription>
-            Data older than these limits is removed. The audit log is kept separately.
-          </CardDescription>
+          <CardDescription>For all clients of this organization.</CardDescription>
         </div>
       </CardHeader>
       <CardContent>
         <form noValidate onSubmit={form.handleSubmit((v) => save.mutate(v))} className="grid gap-4">
-          <fieldset disabled={!editable} className="grid gap-4 sm:grid-cols-2">
-            {field("syncIntervalHours", "Sync every (hours)", "1–168")}
-            {field("staleAfterHours", "Mark data stale after (hours)", "Longer than the interval")}
-            {field(
-              "credentialAlertDays",
-              "Announce expiring credentials (days before)",
-              "8–180. Again at 7 days and on expiry",
+          <fieldset disabled={!editable} className="grid gap-6">
+            {group(
+              "sync",
+              "Synchronization",
+              "When data is read, and when it counts as old.",
+              <>
+                {field("syncIntervalHours", "Sync every (hours)", "1–168")}
+                {field(
+                  "staleAfterHours",
+                  "Mark data stale after (hours)",
+                  "Longer than the interval",
+                )}
+              </>,
             )}
-            {field("metricsDays", "Keep metrics (days)", "7–400")}
-            {field(
-              "changesDays",
-              "Keep change history (days)",
-              "30–730. Also Azure change history, Backup jobs, Microsoft records no longer returned and closed alerts no longer returned",
+            {group(
+              "notices",
+              "Notices",
+              "For applications in Microsoft Entra.",
+              field(
+                "credentialAlertDays",
+                "Announce expiring credentials (days before)",
+                "8–180. Again at 7 days and on expiry",
+              ),
             )}
-            {field("syncEventsDays", "Keep sync logs (days)", "7–365")}
-            {field("notificationsDays", "Keep notifications (days)", "7–365")}
+            {group(
+              "retention",
+              "Data retention",
+              "Older data is removed from CloudLedger, never from Microsoft. The audit log is kept separately.",
+              <>
+                {field("metricsDays", "Keep metrics (days)", "7–400")}
+                {field(
+                  "changesDays",
+                  "Keep change history (days)",
+                  "30–730. Also Azure change history, Backup jobs, and records and closed alerts Microsoft no longer returns",
+                )}
+                {field("syncEventsDays", "Keep sync logs (days)", "7–365")}
+                {field("notificationsDays", "Keep notifications (days)", "7–365")}
+              </>,
+            )}
           </fieldset>
           {editable ? (
             <div>
@@ -547,7 +586,7 @@ function ClientAccessFields({
   onClients,
   error,
 }: {
-  access: "all" | "restricted";
+  access: "all" | "restricted" | undefined;
   clientIds: string[];
   onAccess: (a: "all" | "restricted") => void;
   onClients: (ids: string[]) => void;
@@ -558,9 +597,14 @@ function ClientAccessFields({
   return (
     <fieldset className="grid gap-2">
       <legend className="mb-1 text-sm font-medium">Client access</legend>
-      <Select value={access} onValueChange={(v) => onAccess(v as "all" | "restricted")}>
-        <SelectTrigger className="w-full" aria-label="Client access">
-          <SelectValue />
+      <Select value={access ?? ""} onValueChange={(v) => onAccess(v as "all" | "restricted")}>
+        <SelectTrigger
+          className="w-full"
+          aria-label="Client access"
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? "client-access-error" : undefined}
+        >
+          <SelectValue placeholder="Choose which clients they can see" />
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="all">All clients, including future ones</SelectItem>
@@ -591,7 +635,7 @@ function ClientAccessFields({
         </div>
       )}
       {error && (
-        <p role="alert" className="text-xs text-danger">
+        <p id="client-access-error" role="alert" className="text-xs text-danger">
           {error}
         </p>
       )}
@@ -603,7 +647,7 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
   const [link, setLink] = useState<{ url: string; emailSent: boolean } | null>(null);
   const form = useForm<InviteFormValues>({
     resolver: zodResolver(inviteFormSchema),
-    defaultValues: { email: "", role: "viewer", clientAccess: "all", clientIds: [] },
+    defaultValues: { email: "", role: "viewer", clientAccess: undefined, clientIds: [] },
   });
   const access = useWatch({ control: form.control, name: "clientAccess" });
   const invite = useRepoMutation((r, v: InviteFormValues) => r.createInvitation(v), {
@@ -611,8 +655,9 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
     onSuccess: (res) => setLink({ url: res.inviteUrl, emailSent: res.emailSent }),
   });
   const err = form.formState.errors;
+  const { guard, dialog } = useUnsavedGuard(form.formState.isDirty && !link);
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && guard(onClose)}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Invite a member</DialogTitle>
@@ -678,9 +723,14 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
                   <ClientAccessFields
                     access={access}
                     clientIds={field.value}
-                    onAccess={(a) => form.setValue("clientAccess", a)}
+                    onAccess={(a) =>
+                      form.setValue("clientAccess", a, {
+                        shouldDirty: true,
+                        shouldValidate: form.formState.isSubmitted,
+                      })
+                    }
                     onClients={field.onChange}
-                    error={err.clientIds?.message}
+                    error={err.clientAccess?.message ?? err.clientIds?.message}
                   />
                 )}
               />
@@ -695,6 +745,7 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
             </DialogFooter>
           </>
         )}
+        {dialog}
       </DialogContent>
     </Dialog>
   );
@@ -713,9 +764,15 @@ function MemberDialog({ member, onClose }: { member: Member; onClose: () => void
       }),
     { success: "Member updated", invalidate: ["members"], onSuccess: onClose },
   );
+  const { guard, dialog } = useUnsavedGuard(
+    role !== member.role ||
+      access !== member.clientAccess ||
+      (access === "restricted" &&
+        [...clientIds].sort().join() !== [...member.clientIds].sort().join()),
+  );
   const invalid = access === "restricted" && clientIds.length === 0;
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && guard(onClose)}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{member.fullName ?? member.email}</DialogTitle>
@@ -741,6 +798,7 @@ function MemberDialog({ member, onClose }: { member: Member; onClose: () => void
             {save.isPending ? "Saving…" : "Save"}
           </Button>
         </DialogFooter>
+        {dialog}
       </DialogContent>
     </Dialog>
   );

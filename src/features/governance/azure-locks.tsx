@@ -1,6 +1,6 @@
 "use client";
 
-import { useListKey } from "@/lib/use-page";
+import { DETAILED_PAGE_SIZE, useListKey } from "@/lib/use-page";
 import type { ColumnDef } from "@tanstack/react-table";
 import { useMemo, useState } from "react";
 import { DataTable } from "@/components/shared/data-table";
@@ -174,6 +174,7 @@ export function AzureLocks({ clientId }: { clientId: string | null }) {
           getRowId={(r) => r.id}
           empty="No locks match these filters."
           caption="Management locks"
+          pageSize={DETAILED_PAGE_SIZE}
         />
       )}
     </section>

@@ -7,9 +7,7 @@ import { nameWithoutService } from "@/lib/domain/connection-name";
 import { Button } from "@/components/ui/button";
 import { SubscriptionStateBadge } from "@/features/shared/subscription-state";
 import { useScope } from "@/lib/data/scope-context";
-import { useNow } from "@/lib/data/use-now";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
-import { relativeTime } from "@/lib/domain/format";
 import { syncBlockedReason } from "@/lib/domain/service-status";
 import { subscriptionsText } from "@/lib/domain/subscription-choice";
 import {
@@ -21,7 +19,8 @@ import {
 import type { Connection, ConnectionSyncState, Subscription } from "@/lib/domain/types";
 import { CredentialNotice } from "./credential-expiry";
 import type { DetailTab } from "./connection-detail";
-import { Notice, ServiceRow, StatusText } from "./service-row";
+import { ConnectionState, DataState, LastSyncText } from "./service-overview";
+import { Notice, ServiceRow } from "./service-row";
 import { ChoiceBadge } from "./subscription-choice";
 import { useServiceStatus } from "./use-service-status";
 
@@ -58,10 +57,13 @@ export function AzureRow({
 }) {
   const can = useCan();
   const { mode } = useWorkspace();
-  const now = useNow();
   const mine = all?.filter((s) => s.connectionId === c.id);
   const on = c.status !== "disabled";
-  const { status, reads, counts, choose } = useServiceStatus(c, state, all);
+  const { status, connection, activity, last, reads, counts, choose } = useServiceStatus(
+    c,
+    state,
+    all,
+  );
   const running = state?.active.find((j) => j.status === "running");
   const manage = mode === "live" && can("connections.manage");
   return (
@@ -73,7 +75,7 @@ export function AzureRow({
       name={nameWithoutService(c.displayName)}
       onOpen={() => onOpen()}
       synthetic={c.isSynthetic}
-      status={<StatusText status={status} />}
+      status={<ConnectionState {...{ connection, activity }} />}
       progress={running?.progress}
       facts={[
         {
@@ -86,15 +88,15 @@ export function AzureRow({
               ? "Not loaded"
               : "…",
         },
-        // "Partial" says the same numbers next to it.
-        ...(reads.read && status.state !== "partial"
-          ? [{ label: "Data sources", value: `${reads.complete} of ${reads.total} up to date` }]
+        { label: "Last sync", value: <LastSyncText last={last} /> },
+        ...(reads.read
+          ? [
+              {
+                label: "Data sources",
+                value: <DataState reads={reads} noun="sources" of={c.displayName} />,
+              },
+            ]
           : []),
-        {
-          label: "Last successful sync",
-          title: "Complete or partial; each source's last complete read is in the details",
-          value: c.lastSuccessfulSyncAt ? relativeTime(c.lastSuccessfulSyncAt, now) : "None yet",
-        },
       ]}
       notice={
         <div className="grid gap-1 empty:hidden">

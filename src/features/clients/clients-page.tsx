@@ -1,6 +1,15 @@
 "use client";
 
-import { Archive, Building2, Cable, ContactRound, Plus, Server, ShieldAlert } from "lucide-react";
+import {
+  Archive,
+  Building2,
+  Cable,
+  Clock,
+  ContactRound,
+  Plus,
+  Server,
+  ShieldAlert,
+} from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -18,14 +27,15 @@ import { useClients, useGraphConnections } from "@/lib/data/hooks";
 import { CostEmpty, CostIncompleteNote } from "@/features/shared/cost-read";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { usePagedItems } from "@/lib/use-page";
-import { pluralize } from "@/lib/domain/format";
+import { useNow } from "@/lib/data/use-now";
+import { formatDate, pluralize, relativeTime } from "@/lib/domain/format";
 import type { Client, GraphConnection } from "@/lib/domain/types";
 import { connectPath } from "@/features/connections/connect-path";
 import { graphStatusWord } from "@/features/identity/client-identity-card";
 import { useCanConnect } from "@/features/identity/directories";
 import { ClientDialog } from "./client-dialog";
 import type { TileCount } from "@/features/shared/tile-count";
-import { useClientStats, type ClientStats } from "./client-stats";
+import { useClientStats, type ClientStats, type DataAge } from "./client-stats";
 
 export function ClientsPage() {
   const can = useCan();
@@ -214,6 +224,9 @@ function Numbers({
   graph?: readonly GraphConnection[];
   loading: boolean;
 }) {
+  const findingsStale =
+    !!stats?.age?.stale.includes("Defender findings") ||
+    !!stats?.incomplete.includes("Defender findings");
   return (
     <>
       {/* Spend, resources and findings come from Azure; without it there is nothing to say. */}
@@ -262,8 +275,12 @@ function Numbers({
               : stats.connections
                 ? pluralize(stats.connections, "Azure connection")
                 : "Azure not connected"}
-            {stats && stats.degradedConnections > 0 && (
-              <span className="text-warning"> ({stats.degradedConnections} need attention)</span>
+            {stats && stats.attentionConnections > 0 && (
+              <span className="text-warning">
+                {" "}
+                ({stats.attentionConnections} {stats.attentionConnections === 1 ? "needs" : "need"}{" "}
+                attention)
+              </span>
             )}
           </dd>
         </div>
@@ -279,19 +296,78 @@ function Numbers({
             <ShieldAlert
               aria-hidden
               className={
-                stats && stats.severeFindings > 0
+                stats && stats.severeFindings > 0 && !findingsStale
                   ? "size-3.5 text-danger"
                   : "size-3.5 text-muted-foreground"
               }
             />
             <dt className="sr-only">Open findings</dt>
-            <dd>{stats ? countWords(stats.shown.findings, "open Defender findings") : "—"}</dd>
+            <dd>
+              {stats
+                ? countWords(
+                    stats.shown.findings,
+                    stats.openFindings === 1 ? "open Defender finding" : "open Defender findings",
+                  )
+                : "—"}
+            </dd>
           </div>
         )}
       </dl>
+      {stats && (stats.age || stats.incomplete.length > 0) && (
+        <Age age={stats.age} incomplete={stats.incomplete} />
+      )}
     </>
   );
 }
+
+/** How old the numbers above are, so that an old one is not taken for the present state. */
+function Age({ age, incomplete }: { age: DataAge | null; incomplete: readonly string[] }) {
+  const now = useNow();
+  const when = age && relativeTime(age.oldest, now);
+  const stale = age?.stale ?? [];
+  const some = !!age && stale.length > 0 && stale.length < age.sources;
+  return (
+    <p
+      data-testid="client-data-age"
+      title={age ? `Oldest complete read ${formatDate(age.oldest, { time: true })} UTC` : undefined}
+      className="mt-3 flex flex-wrap items-center gap-x-1.5 gap-y-1 border-t pt-2 text-xs text-muted-foreground"
+    >
+      {stale.length > 0 ? (
+        <>
+          <Badge variant="warning">
+            <Clock aria-hidden /> Stale
+          </Badge>
+          <span>
+            {some
+              ? `${sentence(listWords(stale))}: last read ${when}`
+              : `Numbers as last read ${when}`}
+          </span>
+        </>
+      ) : (
+        when && (
+          <>
+            <Clock aria-hidden className="size-3.5" />
+            Numbers as last read {when}
+          </>
+        )
+      )}
+      {incomplete.length > 0 && (
+        <span className="basis-full text-warning">
+          Not completely read: {listWords(incomplete)}
+        </span>
+      )}
+    </p>
+  );
+}
+
+/** "spend and resources" */
+function listWords(words: readonly string[]): string {
+  return words.length < 2
+    ? (words[0] ?? "")
+    : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
+}
+
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** "12 resources", or "Resources: not read yet" when there is no count to show. */
 function countWords(t: TileCount, noun: string): string {

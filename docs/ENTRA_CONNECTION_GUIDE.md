@@ -143,24 +143,38 @@ Infrastructure** and **Microsoft Graph** in a line each.
   access** (Microsoft refused) and **Failed** are different states. A number is shown only for a list that was read completely.
 - The list of detected directories can be incomplete. Any tenant ID can be entered by hand.
 
-Each service has **one main state**, with a short addition when it needs one. A problem of one service does not change the
-other one. **Details** answers three questions separately: did Microsoft accept the sign-in, what do the permissions allow,
-and how did the last synchronization end.
+Each service answers **three questions, each in its own place**: is the connection accepted, how did the last
+synchronization end, and how old is the data. One of them never stands for another. A connection with old data is
+"Connected", and a synchronization that read only a part is "Partial", never "successful".
 
-| Main state         | Meaning                                                                                     |
-| ------------------ | ------------------------------------------------------------------------------------------- |
-| Access not checked | No accepted sign-in is recorded                                                             |
-| Checking access    | The list of subscriptions is being read; no data                                            |
-| Connected          | The sign-in was accepted. **Nothing is synchronized since**, so this is not "Synced"        |
-| No access          | The sign-in was accepted, but no permission allows reading anything                         |
-| Awaiting selection | Azure only: subscriptions wait for a choice and nothing is read before it                   |
-| Queued             | A synchronization waits for the worker. Microsoft was not asked yet                         |
-| Syncing            | Data is being read, with the current step                                                   |
-| Synced             | Every source, or every list, was read completely and is current                             |
-| Partial            | Some were read completely, others not: how many, and which ones                             |
-| Stale data         | The newest complete read is older than the organization's threshold                         |
-| Failed             | The sign-in or the last synchronization failed. Earlier data stays and says from when it is |
-| Disconnected       | CloudLedger holds no secret                                                                 |
+**1. Connection.** A problem of one service does not change the other one.
+
+| State              | Meaning                                                                                                            |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| Access not checked | No accepted sign-in is recorded                                                                                    |
+| Checking access    | The list of subscriptions is being read; no data                                                                   |
+| Connected          | The sign-in was accepted. When Microsoft last answered, a check or a synchronization that read data, is next to it |
+| No access          | The sign-in was accepted, but no permission allows reading anything                                                |
+| Awaiting selection | Azure only: subscriptions wait for a choice and nothing is read before it                                          |
+| Failed             | Microsoft did not accept the sign-in. Earlier data stays and says from when it is                                  |
+| Disconnected       | CloudLedger holds no secret                                                                                        |
+
+While a synchronization waits or runs, **Queued** or **Syncing** stands beside the state.
+
+**2. Last sync.** The result of the last finished synchronization: Succeeded, Partial, Failed or Cancelled, and when.
+"Only the …" names a synchronization of one part.
+
+**3. Data.** How many sources, or lists, are in each state. Their names and reasons are one click away, and **Details**
+lists every source with its last complete read.
+
+| State         | Meaning                                                                               |
+| ------------- | ------------------------------------------------------------------------------------- |
+| Up to date    | Read completely, within the organization's threshold                                  |
+| Stale         | Read completely, longer ago than the threshold. The stored data stays visible         |
+| Not refreshed | The latest attempt did not complete. The data of the last complete read stays visible |
+| Partly read   | Only a part was read, and there is no complete read                                   |
+| Unavailable   | The latest attempt returned no data                                                   |
+| Not read yet  | No synchronization has read it                                                        |
 
 The counts come from synchronizations only, never from the access check, and are the same on the page and in Details. When
 **Sync now** cannot be used, the reason is next to it.

@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/select";
 import { useClients, useRepoMutation } from "@/lib/data/hooks";
 import type { Project } from "@/lib/domain/types";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import {
   projectFormSchema,
   type ProjectFormInput,
@@ -58,8 +59,9 @@ export function ProjectDialog({
     },
   );
   const err = form.formState.errors;
+  const { guard, dialog } = useUnsavedGuard(form.formState.isDirty);
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && guard(onClose)}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{project ? "Edit project" : "New project"}</DialogTitle>
@@ -101,10 +103,14 @@ export function ProjectDialog({
           <FormField label="Name" htmlFor="p-name" error={err.name?.message}>
             <Input id="p-name" {...form.register("name")} aria-invalid={!!err.name} />
           </FormField>
-          <FormField label="Owner" htmlFor="p-owner" error={err.ownerName?.message}>
-            <Input id="p-owner" {...form.register("ownerName")} />
+          <FormField label="Owner (optional)" htmlFor="p-owner" error={err.ownerName?.message}>
+            <Input id="p-owner" {...form.register("ownerName")} aria-invalid={!!err.ownerName} />
           </FormField>
-          <FormField label="Description" htmlFor="p-description" error={err.description?.message}>
+          <FormField
+            label="Description (optional)"
+            htmlFor="p-description"
+            error={err.description?.message}
+          >
             <Textarea id="p-description" rows={2} {...form.register("description")} />
           </FormField>
           <FormField label="Color" htmlFor="p-color">
@@ -129,6 +135,7 @@ export function ProjectDialog({
             {save.isPending ? "Saving…" : project ? "Save changes" : "Create project"}
           </Button>
         </DialogFooter>
+        {dialog}
       </DialogContent>
     </Dialog>
   );
