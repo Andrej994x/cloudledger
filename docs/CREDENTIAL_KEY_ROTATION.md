@@ -85,6 +85,9 @@ Nothing is lost; it needs the new key.
 - **It can stop anywhere**: Ctrl+C, a crash, a lost connection. Each credential is changed in one
   step, so it is stored either with the old or with the new key, and complete in both cases. Keep
   both keys configured and run the command again; it continues with what is left.
+- **A command ended by force** (`kill -9`, Task Manager) can leave its Node process working, because
+  `tsx` starts it as a second process. That is the case "two runs at once" below. Before the old key is
+  removed, see that no such process is left, then run `--check`.
 - **It can be repeated.** After a complete rotation another run processes nothing and says
   `COMPLETE` again.
 - **Two runs at once** with the same keys do not harm each other: one of them stores a credential, the

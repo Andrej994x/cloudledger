@@ -250,11 +250,16 @@ describe("a run that stops, and the next one", () => {
     const child = spawn(process.execPath, script(...ROTATE), { env: scriptEnv(BOTH) });
     await new Promise<void>((resolve, reject) => {
       child.stdout.on("data", (d) => String(d).includes("processed") && resolve());
-      child.on("exit", () => reject(new Error("finished before it was killed")));
+      child.once("exit", () => reject(new Error("finished before it was killed")));
     });
+    const ended = new Promise((resolve) => child.once("exit", (_, signal) => resolve(signal)));
     child.kill("SIGKILL");
+    expect(await ended).toBe("SIGKILL");
+    // What the database had already received is finished by then, and nothing comes after it.
     await new Promise((r) => setTimeout(r, 500));
     const rows = await stored();
+    await new Promise((r) => setTimeout(r, 500));
+    expect(await stored()).toEqual(rows);
     const left = rows.filter((r) => r.keyVersion === 1).length;
     expect(left).toBeGreaterThan(0);
     expect(left).toBeLessThan(5000);
@@ -626,9 +631,11 @@ describe("changes and other processes during a run", () => {
   }, 60_000);
 });
 
+// One process: the `tsx` command starts a second one, which goes on when only the first is killed.
 const script = (...args: string[]) => [
-  "node_modules/tsx/dist/cli.mjs",
   "--conditions=react-server",
+  "--import",
+  "tsx",
   "scripts/rotate-credentials.ts",
   ...args,
 ];
