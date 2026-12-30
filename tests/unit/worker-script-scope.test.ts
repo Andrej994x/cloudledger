@@ -178,9 +178,8 @@ describe("scripts/worker.ts in scoped mode", () => {
       "recover_stale_sync_jobs",
       "enqueue_scheduled_syncs",
       "schedule_pending_sync_follow_ups",
-      "announce_expiring_credentials",
-      "claim_retention_organization",
-      "apply_account_retention",
+      "refresh_maintenance_turns",
+      "claim_maintenance_turn",
       "avatar_orphans",
       "claim_sync_job",
     ])

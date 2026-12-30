@@ -19,7 +19,7 @@ import { serverEnv } from "@/lib/env/server";
 import type { Database, Json, Tables } from "@/types/database";
 import { GraphAuthError } from "@/lib/cloud/providers/graph/auth";
 import { ConnectionConfigError } from "./connection-errors";
-import { announceExpiringCredentials, runRetention } from "./retention";
+import { runMaintenanceTurns } from "./maintenance-turns";
 import {
   graphReaderFactory,
   singleAttemptGraphReaderFactory,
@@ -628,8 +628,7 @@ export async function runMaintenance(db: Db, log: (m: string) => void = () => {}
     log(`schedule_pending_sync_follow_ups failed (${safeDbCode(followUps.error)})`);
   else if (followUps.data) log(`queued ${followUps.data} pending follow-up job(s)`);
   // End dates pass between two synchronizations too; each threshold is announced once (GR-06).
-  await announceExpiringCredentials(db, log);
-  await runRetention(db, log);
+  await runMaintenanceTurns(db, log);
   await sweepAvatars(db, log).catch((e) =>
     log(`profile picture sweep failed (${safeErrorName(e)})`),
   );

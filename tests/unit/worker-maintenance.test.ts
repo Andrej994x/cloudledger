@@ -21,7 +21,7 @@ describe("runMaintenance", () => {
   /** A database from before 20261230000200 does not know the newer functions. */
   const olderDb = (rpc: Rpc) =>
     fakeDb(async (name) =>
-      /^(claim_retention|apply_organization|apply_account|announce_)/.test(name)
+      /_maintenance_turns?$/.test(name)
         ? {
             data: null,
             error: { message: "Could not find the function", code: "PGRST202" } as never,
@@ -47,9 +47,8 @@ describe("runMaintenance", () => {
       "recover_stale_sync_jobs",
       "enqueue_scheduled_syncs",
       "schedule_pending_sync_follow_ups",
-      "announce_expiring_credentials",
+      "refresh_maintenance_turns",
       "notify_expiring_credentials",
-      "claim_retention_organization",
       "apply_retention",
       "avatar_orphans",
     ]);
@@ -75,16 +74,15 @@ describe("runMaintenance", () => {
     const db = fakeDb(async (name) =>
       name === "enqueue_scheduled_syncs"
         ? { data: null, error: { message: "boom" } }
-        : { data: name === "claim_retention_organization" ? null : 0, error: null },
+        : { data: name === "claim_maintenance_turn" ? null : 0, error: null },
     );
     await runMaintenance(db, log);
     expect(names(db)).toEqual([
       "recover_stale_sync_jobs",
       "enqueue_scheduled_syncs",
       "schedule_pending_sync_follow_ups",
-      "announce_expiring_credentials",
-      "claim_retention_organization",
-      "apply_account_retention",
+      "refresh_maintenance_turns",
+      "claim_maintenance_turn",
       "avatar_orphans",
     ]);
     expect(log).toHaveBeenCalledWith("enqueue_scheduled_syncs failed (unknown)");
@@ -102,11 +100,7 @@ describe("runMaintenance", () => {
     );
     const text = log.mock.calls.flat().join(" ");
     expect(text).not.toContain("TEST_ONLY_CANARY");
-    for (const name of [
-      "announce_expiring_credentials",
-      "claim_retention_organization",
-      "apply_account_retention",
-    ])
+    for (const name of ["refresh_maintenance_turns", "claim_maintenance_turn"])
       expect(text).toContain(`${name} failed (XX000)`);
   });
 

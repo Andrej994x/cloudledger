@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { announceExpiringCredentials, RETENTION_KINDS, runRetention } from "@/lib/sync/retention";
+import { runMaintenanceTurns } from "@/lib/sync/maintenance-turns";
 import {
   admin,
   anon,
@@ -19,7 +19,7 @@ import {
  */
 const db = admin();
 const sql = rawDb();
-const STEP = "public.apply_organization_retention(uuid, text[], integer)";
+const TURN = "public.run_maintenance_turn(text, uuid, integer)";
 
 interface Tenant {
   org: string;
@@ -52,17 +52,22 @@ const count = async (table: string, t: Tenant) =>
       )
     )[0]!.n,
   );
-/** Only the given organizations are due; every other one of this shared database has had its turn. */
+/** Only the given organizations are due; everything else in this shared database had its turn. */
 async function due(...tenants: Tenant[]) {
-  await sql`insert into private.retention_state (organization_id, due_at)
-            select id, now() + interval '1 day' from public.organizations
-            on conflict (organization_id) do update set due_at = excluded.due_at`;
+  await db.rpc("refresh_maintenance_turns");
+  await sql`update private.maintenance_turns set due_at = now() + interval '1 day'`;
   for (const [i, t] of tenants.entries())
-    await sql`update private.retention_state set due_at = now() - interval '1 day' + make_interval(secs => ${i})
-               where organization_id = ${t.org}`;
+    await sql`update private.maintenance_turns
+                 set due_at = now() - interval '1 day' + make_interval(secs => ${i})
+               where subject_id = ${t.org}`;
 }
-const step = (t: Tenant, args: { p_kinds?: string[]; p_limit?: number } = {}) =>
-  db.rpc("apply_organization_retention", { p_org: t.org, ...args });
+const claim = async () => {
+  const { data, error } = await db.rpc("claim_maintenance_turn");
+  if (error) throw error;
+  return data as unknown as { task: string | null; subject_id: string | null };
+};
+const turn = (t: Tenant, p_task: string, p_limit?: number) =>
+  db.rpc("run_maintenance_turn", { p_task, p_subject: t.org, ...(p_limit ? { p_limit } : {}) });
 
 /** A fault that hits one organization's rows of one table. */
 async function fault(table: string, t: Tenant, statement: string) {
@@ -99,18 +104,18 @@ describe("one organization's problem is its own", () => {
     );
     await due(bad, good);
     const log = vi.fn();
-    await runRetention(db, log);
+    await runMaintenanceTurns(db, log);
     expect(await count("metric_records", bad)).toBe(5);
     expect(await count("resource_changes", bad)).toBe(0);
     expect(await count("metric_records", good)).toBe(0);
     expect(await count("resource_changes", good)).toBe(0);
     expect(log.mock.calls.flat()).toEqual([
-      `retention: metrics of organization ${bad.org} failed (XX001)`,
+      `maintenance: metrics of organization ${bad.org} failed (XX001)`,
     ]);
     // Recovery: once the cause is gone, the next turn deletes what was left.
     await repair();
     await due(bad);
-    await runRetention(db, log);
+    await runMaintenanceTurns(db, log);
     expect(await count("metric_records", bad)).toBe(0);
     expect(log).toHaveBeenCalledTimes(1);
   });
@@ -119,14 +124,14 @@ describe("one organization's problem is its own", () => {
     await Promise.all([oldMetrics(bad, 3), oldChange(bad), oldMetrics(good, 3)]);
     await fault("metric_records", bad, "perform pg_sleep(30);");
     // The real limit is 20 seconds; the shorter one here keeps the test short.
-    await sql.unsafe(`alter function ${STEP} set statement_timeout = '1s'`);
+    await sql.unsafe(`alter function ${TURN} set statement_timeout = '1s'`);
     await sql`notify pgrst, 'reload schema'`;
     await new Promise((r) => setTimeout(r, 2_000));
     try {
       await due(bad, good);
       const log = vi.fn();
       const started = Date.now();
-      await runRetention(db, log);
+      await runMaintenanceTurns(db, log);
       expect(Date.now() - started).toBeLessThan(15_000);
       expect(await count("metric_records", good)).toBe(0);
       expect(await count("resource_changes", bad)).toBe(0);
@@ -136,10 +141,10 @@ describe("one organization's problem is its own", () => {
       );
       await repair();
       await due(bad);
-      await runRetention(db, log);
+      await runMaintenanceTurns(db, log);
       expect(await count("metric_records", bad)).toBe(0);
     } finally {
-      await sql.unsafe(`alter function ${STEP} set statement_timeout = '20s'`);
+      await sql.unsafe(`alter function ${TURN} set statement_timeout = '20s'`);
       await sql`notify pgrst, 'reload schema'`;
       await new Promise((r) => setTimeout(r, 1_000));
     }
@@ -148,9 +153,9 @@ describe("one organization's problem is its own", () => {
   it("the time limits are part of the functions", async () => {
     const rows = await sql<{ proname: string; proconfig: string[] }[]>`
       select proname, proconfig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-       where n.nspname = 'public' and proname in ('claim_retention_organization',
-         'apply_organization_retention', 'apply_account_retention', 'announce_expiring_credentials')`;
-    expect(rows).toHaveLength(4);
+       where n.nspname = 'public' and proname in ('refresh_maintenance_turns',
+         'claim_maintenance_turn', 'run_maintenance_turn')`;
+    expect(rows).toHaveLength(3);
     for (const r of rows) {
       expect(r.proconfig.join(" "), r.proname).toMatch(/statement_timeout=\d+s/);
       expect(r.proconfig, r.proname).toContain("lock_timeout=2s");
@@ -162,13 +167,13 @@ describe("one organization's problem is its own", () => {
     await sql.begin(async (tx) => {
       await tx`select id from public.metric_records where organization_id = ${bad.org} limit 1 for update`;
       const started = Date.now();
-      const { data, error } = await step(bad, { p_kinds: ["metrics"] });
+      const { data, error } = await turn(bad, "metrics");
       expect(error).toBeNull();
-      expect(data).toMatchObject({ deleted: { metrics: 3 }, failed: {}, more: false });
+      expect(data).toEqual({ deleted: 3, more: false });
       expect(Date.now() - started).toBeLessThan(1_500);
     });
     expect(await count("metric_records", bad)).toBe(1);
-    await step(bad, { p_kinds: ["metrics"] });
+    await turn(bad, "metrics");
     expect(await count("metric_records", bad)).toBe(0);
   });
 
@@ -180,14 +185,21 @@ describe("one organization's problem is its own", () => {
         await tx`alter table public.organizations drop constraint organizations_settings_valid`;
         await tx`update public.organizations set settings = '{"retention_days":{"metrics":"forever"}}'
                   where id = ${bad.org}`;
-        const [{ r }] =
-          (await tx`select public.apply_organization_retention(${bad.org}) as r`) as unknown as [
-            { r: { deleted: Record<string, number>; unreadable_settings: string[] } },
-          ];
-        expect(r.unreadable_settings).toEqual(
-          expect.arrayContaining(["metrics", "changes", "sync_events", "notifications"]),
-        );
-        expect(Object.keys(r.deleted).sort()).toEqual(["activity", "directory", "staged"]);
+        const run = async (task: string) =>
+          (
+            await tx<{ r: { unreadable_settings?: boolean } }[]>`
+              select public.run_maintenance_turn(${task}, ${bad.org}) as r`
+          )[0]!.r.unreadable_settings ?? false;
+        for (const task of [
+          "metrics",
+          "changes",
+          "sync_events",
+          "notifications",
+          "provider_records",
+        ])
+          expect(await run(task), task).toBe(true);
+        for (const task of ["activity", "directory", "staged"])
+          expect(await run(task), task).toBe(false);
         throw rollback;
       }),
     ).rejects.toBe(rollback);
@@ -195,19 +207,23 @@ describe("one organization's problem is its own", () => {
 });
 
 describe("large amounts go in portions", () => {
-  it("12,000 rows are three portions, and the other organization has its turn in between", async () => {
+  it("12,000 rows are three portions, and everything else has its turn in between", async () => {
     await Promise.all([oldMetrics(bad, 12_000), oldMetrics(good, 10)]);
     await due(bad, good);
     const turns: string[] = [];
     for (;;) {
-      const { data: org, error } = await db.rpc("claim_retention_organization");
-      expect(error).toBeNull();
-      if (!org) break;
-      turns.push(org);
-      const { data } = await db.rpc("apply_organization_retention", { p_org: org });
-      expect((data as { deleted: { metrics: number } }).deleted.metrics).toBeLessThanOrEqual(5_000);
+      const { task, subject_id } = await claim();
+      if (!task) break;
+      turns.push(`${subject_id === bad.org ? "bad" : "good"}:${task}`);
+      const { data } = await db.rpc("run_maintenance_turn", {
+        p_task: task,
+        p_subject: subject_id!,
+      });
+      expect((data as { deleted: number }).deleted).toBeLessThanOrEqual(5_000);
     }
-    expect(turns).toEqual([bad.org, good.org, bad.org, bad.org]);
+    expect(turns).toHaveLength(9 + 9 + 2);
+    expect(new Set(turns.slice(0, 18)).size).toBe(18);
+    expect(turns.slice(18)).toEqual(["bad:metrics", "bad:metrics"]);
     expect(await count("metric_records", bad)).toBe(0);
   });
 
@@ -216,42 +232,57 @@ describe("large amounts go in portions", () => {
     await due(bad, good);
     const log = vi.fn();
     let time = 0;
-    // The clock passes the budget after the first organization.
-    await runRetention(db, log, { budgetMs: 10, clock: () => (time += 6) });
+    // The clock passes the budget after the nine turns of the first organization.
+    await runMaintenanceTurns(db, log, { budgetMs: 9, clock: () => time++ });
     expect(await count("metric_records", bad)).toBe(0);
     expect(await count("metric_records", good)).toBe(2);
-    expect(log).toHaveBeenCalledWith("retention: not finished in this run; the next one continues");
-    await runRetention(db, vi.fn());
+    expect(log).toHaveBeenCalledWith(
+      "maintenance: not finished in this run; the next one continues",
+    );
+    await runMaintenanceTurns(db, vi.fn());
     expect(await count("metric_records", good)).toBe(0);
   });
 
-  it("two workers never get the same organization", async () => {
-    const more = await Promise.all([1, 2].map((n) => tenant(`Retention, further ${n}`)));
-    await due(bad, good, ...more);
-    const claims = await Promise.all(
-      Array.from({ length: 4 }, () => db.rpc("claim_retention_organization")),
-    );
-    const got = claims.map((c) => c.data).filter(Boolean);
-    expect(new Set(got).size).toBe(got.length);
+  it("two workers never get the same turn", async () => {
+    await due(bad, good);
+    const got: string[] = [];
+    const worker = async () => {
+      for (let i = 0; i < 9; i++) {
+        const { task, subject_id } = await claim();
+        if (task) got.push(`${task} ${subject_id}`);
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
     // Whatever a concurrent claim passed over is still due.
-    for (;;) {
-      const { data } = await db.rpc("claim_retention_organization");
-      if (!data) break;
-      got.push(data);
-    }
-    expect(got.sort()).toEqual([bad, good, ...more].map((t) => t.org).sort());
+    for (let c = await claim(); c.task; c = await claim()) got.push(`${c.task} ${c.subject_id}`);
+    expect(got).toHaveLength(18);
+    expect(new Set(got).size).toBe(18);
+  });
+
+  it("a turn that ends the process is not the first one of the next process", async () => {
+    await oldMetrics(good, 2);
+    await due(bad, good);
+    // Nine workers that die right after their claim: every turn of the first organization.
+    for (let i = 0; i < 9; i++) expect((await claim()).subject_id).toBe(bad.org);
+    await runMaintenanceTurns(db, vi.fn());
+    expect(await count("metric_records", good)).toBe(0);
   });
 
   it("a new organization is due at once and a deleted one is forgotten", async () => {
     await due();
     const fresh = await tenant("Retention, new");
-    expect((await db.rpc("claim_retention_organization")).data).toBe(fresh.org);
+    await db.rpc("refresh_maintenance_turns");
+    const subjects: (string | null)[] = [];
+    for (let c = await claim(); c.task; c = await claim()) subjects.push(c.subject_id);
+    expect(subjects.filter((x) => x === fresh.org)).toHaveLength(9);
+    expect(subjects.filter((x) => x !== fresh.org)).toEqual([fresh.estate.connectionId]);
     await sql`delete from public.organizations where id = ${fresh.org}`;
-    expect((await step(fresh)).data).toMatchObject({ deleted: {}, failed: {}, more: false });
-    expect((await db.rpc("claim_retention_organization")).data).toBeNull();
-    const [left] =
-      await sql`select 1 from private.retention_state where organization_id = ${fresh.org}`;
-    expect(left).toBeUndefined();
+    expect((await turn(fresh, "metrics")).data).toEqual({ deleted: 0, more: false });
+    await db.rpc("refresh_maintenance_turns");
+    expect((await claim()).task).toBeNull();
+    const left = await sql`select 1 from private.maintenance_turns
+      where subject_id in (${fresh.org}, ${fresh.estate.connectionId})`;
+    expect(left).toHaveLength(0);
   });
 });
 
@@ -303,7 +334,7 @@ describe("directory data (GR-05)", () => {
     return r!;
   };
   const portion = async (t: Tenant, p_limit: number) => {
-    const { data, error } = await step(t, { p_kinds: ["directory"], p_limit });
+    const { data, error } = await turn(t, "directory", p_limit);
     expect(error).toBeNull();
     return data;
   };
@@ -315,9 +346,9 @@ describe("directory data (GR-05)", () => {
     expect(await left(id)).toMatchObject({ objects: 7, credentials: 7 });
     expect((await left(id)).capabilities).not.toEqual({});
     await disconnect(id, 31);
-    expect(await portion(bad, 5)).toMatchObject({ deleted: { directory: 5 }, more: true });
+    expect(await portion(bad, 5)).toEqual({ deleted: 5, more: true });
     expect(await left(id)).toEqual({ objects: 2, credentials: 2, capabilities: {} });
-    expect(await portion(bad, 5)).toMatchObject({ deleted: { directory: 2 }, more: false });
+    expect(await portion(bad, 5)).toEqual({ deleted: 2, more: false });
     expect(await left(id)).toEqual({ objects: 0, credentials: 0, capabilities: {} });
   });
 
@@ -335,7 +366,7 @@ describe("directory data (GR-05)", () => {
     await disconnect(id, 31);
     await sql.begin(async (tx) => {
       await tx`select 1 from public.cloud_connections where id = ${id} for update`;
-      expect(await portion(bad, 100)).toMatchObject({ failed: {} });
+      expect(await portion(bad, 100)).toEqual({ deleted: 0, more: false });
     });
     const after = await left(id);
     expect(after).toMatchObject({ objects: 7, credentials: 7 });
@@ -381,19 +412,44 @@ describe("notices about end dates", () => {
       end $f$;
       create or replace trigger test_retention_fault before insert on public.notifications
         for each row execute function private.test_retention_fault();`);
+    const connections = [bad.estate.connectionId, good.estate.connectionId];
+    const again = async () => {
+      await due();
+      await sql`update private.maintenance_turns set due_at = now() - interval '1 minute'
+                 where task = 'notices' and subject_id = any (${connections})`;
+    };
     const log = vi.fn();
-    await announceExpiringCredentials(db, log);
+    await again();
+    await runMaintenanceTurns(db, log);
     expect(await notices(good)).toBe(1);
     expect(await notices(bad)).toBe(0);
-    expect(log.mock.calls.flat().join("\n")).toContain(
-      `credential notices failed for 1 connection(s): ${bad.estate.connectionId}`,
-    );
-    expect(log.mock.calls.flat().join("\n")).not.toContain("TEST_ONLY_CANARY");
+    expect(log.mock.calls.flat().sort()).toEqual([
+      "created 1 credential notice(s)",
+      `maintenance: notices of connection ${bad.estate.connectionId} failed (P0001)`,
+    ]);
     await repair();
-    await announceExpiringCredentials(db, log);
-    await announceExpiringCredentials(db, log);
+    for (let i = 0; i < 2; i++) {
+      await again();
+      await runMaintenanceTurns(db, log);
+    }
     expect(await notices(bad)).toBe(1);
     expect(await notices(good)).toBe(1);
+  });
+
+  it("the same notices as the function of the earlier worker, and only once between them", async () => {
+    const [one, two] = [await tenant("Notices, earlier"), await tenant("Notices, now")];
+    await sql`update public.cloud_connections set credential_expires_at = now() + interval '5 days'
+               where id in (${one.estate.connectionId}, ${two.estate.connectionId})`;
+    const texts = (t: Tenant) =>
+      sql`select title, body, severity, link_path from public.notifications
+           where organization_id = ${t.org} and category = 'credential_expiring'`;
+    await db.rpc("run_maintenance_turn", { p_task: "notices", p_subject: two.estate.connectionId });
+    await db.rpc("notify_expiring_credentials");
+    const [[a], [b]] = [await texts(one), await texts(two)];
+    expect(await texts(one)).toHaveLength(1);
+    expect(await texts(two)).toHaveLength(1);
+    expect({ ...a, title: "" }).toEqual({ ...b, title: "" });
+    expect(a!.title.replace("Notices, earlier", "")).toBe(b!.title.replace("Notices, now", ""));
   });
 });
 
@@ -401,24 +457,16 @@ describe("only the worker may run it", () => {
   it.each(["signed in as an owner", "not signed in"])("%s: refused", async (who) => {
     const client = who === "not signed in" ? anon() : owner.client;
     const calls = [
-      client.rpc("claim_retention_organization"),
-      client.rpc("apply_organization_retention", { p_org: good.org }),
-      client.rpc("apply_account_retention"),
-      client.rpc("announce_expiring_credentials"),
+      client.rpc("refresh_maintenance_turns"),
+      client.rpc("claim_maintenance_turn"),
+      client.rpc("run_maintenance_turn", { p_task: "metrics", p_subject: good.org }),
     ];
     for (const r of await Promise.all(calls)) expect(r.error?.code).toBe("42501");
   });
 
   it("a request for another kind, or without a sensible portion, is refused", async () => {
-    expect((await step(good, { p_kinds: ["audit_logs"] })).error?.code).toBe("22023");
-    for (const p_limit of [0, -1, 1_000_000])
-      expect((await step(good, { p_limit })).error?.code).toBe("22023");
-  });
-
-  it("names the same kinds as the worker", async () => {
-    const { data } = await step(good);
-    expect(Object.keys((data as { deleted: object }).deleted).sort()).toEqual(
-      [...RETENTION_KINDS].sort(),
-    );
+    expect((await turn(good, "audit_logs")).error?.code).toBe("22023");
+    for (const p_limit of [-1, 1_000_000])
+      expect((await turn(good, "metrics", p_limit)).error?.code).toBe("22023");
   });
 });

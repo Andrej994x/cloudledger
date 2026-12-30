@@ -4,21 +4,20 @@
 -- organization or one lock ended the statement at its time limit, and with it the deletion for all
 -- of them, on every run. The same held for the notices about end dates.
 --
--- Now the worker asks for one organization after the other. Each answer is a transaction of its
--- own, limited in rows and time, that never waits for a row somebody else holds:
+-- Now this work is a queue of small turns. One turn is one kind of data of one organization, or
+-- the notices of one connection:
 --
---   * claim_retention_organization() names the organization whose turn it is. The turn is recorded
---     before anything is deleted, so an organization whose deletion fails is at the end of the
---     queue afterwards and cannot stop the others, also after a restart of the worker;
---   * apply_organization_retention() deletes one portion per kind of data. A kind that fails is
---     reported and does not undo the others. What is left over gets another turn;
---   * apply_account_retention() deletes old security events of accounts, which belong to no
---     organization;
---   * announce_expiring_credentials() creates the notices; a connection that fails is reported.
+--   * refresh_maintenance_turns() adds the turns of new organizations and connections;
+--   * claim_maintenance_turn() names the turn that has waited longest and moves it to the end
+--     before anything is done, so a turn that fails or runs into its time limit never keeps the
+--     front, also not after a restart of the worker;
+--   * run_maintenance_turn() does one portion of it in a transaction of its own, limited in rows
+--     and time. It never waits for a row somebody else holds. What is left over gets another turn,
+--     behind everything that is still waiting.
 --
 -- What is deleted, and after how long, does not change. apply_retention() and
--- notify_expiring_credentials() stay for a worker that does not know the new functions, and such a
--- worker works as before on this database.
+-- notify_expiring_credentials() stay unchanged for a worker that does not know the new functions, and
+-- such a worker works as before on this database.
 --
 -- Additive: no row is changed or deleted by the migration itself.
 
@@ -57,49 +56,75 @@ drop index public.directory_objects_missing_idx;
 -- ---------------------------------------------------------------------------------------------
 -- Whose turn it is
 -- ---------------------------------------------------------------------------------------------
--- No foreign key: it would make a claim wait for an organization that is being deleted.
-create table private.retention_state (
-  organization_id uuid primary key,
-  due_at timestamptz not null,
-  claimed_at timestamptz
-);
-create index retention_state_due_idx on private.retention_state (due_at, organization_id);
-alter table private.retention_state enable row level security;
-revoke all on private.retention_state from public, anon, authenticated, service_role;
-comment on table private.retention_state is
-  'When the retention of each organization is due next. Written before its data is touched, so a deletion that fails never keeps the organization at the front of the queue.';
+create function private.retention_kinds()
+returns text[]
+language sql
+immutable
+set search_path = ''
+as $$
+  select array['directory', 'staged', 'activity', 'metrics', 'changes', 'sync_events',
+               'notifications', 'provider_records', 'monitor_alerts'];
+$$;
 
-create function public.claim_retention_organization()
-returns uuid
+-- No foreign key: it would make a claim wait for an organization that is being deleted.
+create table private.maintenance_turns (
+  -- A kind of data of an organization, 'notices' of a connection, or 'security_events'.
+  task text not null,
+  subject_id uuid not null,
+  due_at timestamptz not null default '-infinity',
+  claimed_at timestamptz,
+  primary key (task, subject_id)
+);
+create index maintenance_turns_due_idx on private.maintenance_turns (due_at, subject_id, task);
+alter table private.maintenance_turns enable row level security;
+revoke all on private.maintenance_turns from public, anon, authenticated, service_role;
+comment on table private.maintenance_turns is
+  'When each part of the maintenance is due next. Written before the work starts, so work that fails never stays at the front.';
+
+create function public.refresh_maintenance_turns()
+returns void
 language plpgsql
 security definer
 set search_path = ''
 set statement_timeout = '10s'
 set lock_timeout = '2s'
 as $$
-declare
-  v uuid;
 begin
-  delete from private.retention_state s
-   where not exists (select 1 from public.organizations o where o.id = s.organization_id);
-  insert into private.retention_state (organization_id, due_at)
-  select o.id, '-infinity' from public.organizations o
-   where not exists (select 1 from private.retention_state s where s.organization_id = o.id)
+  delete from private.maintenance_turns t
+   where (t.task = any (private.retention_kinds())
+          and not exists (select 1 from public.organizations o where o.id = t.subject_id))
+      or (t.task = 'notices'
+          and not exists (select 1 from public.cloud_connections c
+                           where c.id = t.subject_id and not c.is_synthetic and c.status <> 'disabled'));
+  insert into private.maintenance_turns (task, subject_id)
+  select k, o.id from public.organizations o, unnest(private.retention_kinds()) k
+  union all
+  select 'notices', c.id from public.cloud_connections c where not c.is_synthetic and c.status <> 'disabled'
+  union all
+  select 'security_events', '00000000-0000-0000-0000-000000000000'
   on conflict do nothing;
-  update private.retention_state s
-     set due_at = now() + interval '1 hour', claimed_at = now()
-   where s.organization_id = (
-     select x.organization_id from private.retention_state x
-      where x.due_at <= now()
-      order by x.due_at, x.organization_id
-      limit 1
-      for update skip locked)
-  returning s.organization_id into v;
-  return v;
 end;
 $$;
-comment on function public.claim_retention_organization() is
-  'The organization whose retention is due, or null. Each organization is due once an hour, and again at once while something is left over.';
+
+create function public.claim_maintenance_turn(out task text, out subject_id uuid)
+language sql
+security definer
+set search_path = ''
+set statement_timeout = '10s'
+set lock_timeout = '2s'
+as $$
+  update private.maintenance_turns t
+     set due_at = now() + interval '1 hour', claimed_at = now()
+   where (t.task, t.subject_id) = (
+     select x.task, x.subject_id from private.maintenance_turns x
+      where x.due_at <= now()
+      order by x.due_at, x.subject_id, x.task
+      limit 1
+      for update skip locked)
+  returning t.task, t.subject_id;
+$$;
+comment on function public.claim_maintenance_turn() is
+  'The part of the maintenance that has waited longest, or nulls. Each part is due once an hour, and again at once while something is left over.';
 
 -- ---------------------------------------------------------------------------------------------
 -- One portion
@@ -231,8 +256,63 @@ begin
 end;
 $$;
 
-create function public.apply_organization_retention(
-  p_org uuid, p_kinds text[] default null, p_limit integer default 5000)
+-- ---------------------------------------------------------------------------------------------
+-- Notices about end dates of one connection, as notify_expiring_credentials() does for all
+-- ---------------------------------------------------------------------------------------------
+create function private.announce_credentials(p_connection uuid)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  c public.cloud_connections;
+  sent integer := 0;
+  days integer;
+  v_stage text;
+  added integer;
+begin
+  select * into c from public.cloud_connections x
+   where x.id = p_connection and not x.is_synthetic and x.status <> 'disabled';
+  if not found then
+    return 0;
+  end if;
+  if c.provider = 'microsoft_graph' then
+    sent := private.notify_directory_credentials(c.id);
+  end if;
+  days := private.credential_alert_days(c.organization_id);
+  if c.credential_expires_at is null
+     or c.credential_expires_at > now() + make_interval(days => days) then
+    return sent;
+  end if;
+  v_stage := private.credential_stage(c.credential_expires_at);
+  with ins as (
+    insert into private.credential_notices (connection_id, subject, end_at, stage)
+    select c.id, 'connection', c.credential_expires_at, s.stage
+      from (values ('first', 1), ('week', 2), ('expired', 3)) s(stage, n)
+     where s.n <= case v_stage when 'first' then 1 when 'week' then 2 else 3 end
+    on conflict do nothing
+    returning stage)
+  select count(*) into added from ins where ins.stage = v_stage;
+  if added > 0 then
+    sent := sent + private.notify(c.organization_id, c.client_id, 'credential_expiring', 'info',
+      left('Credential of ' || c.display_name || case v_stage when 'expired' then ' has expired'
+             when 'week' then ' expires within 7 days' else ' expires within ' || days || ' days' end, 200),
+      left('End date entered in CloudLedger: '
+           || to_char(c.credential_expires_at at time zone 'UTC', 'DD Mon YYYY')
+           || '. Synchronization stops when Microsoft no longer accepts the credential.', 1000),
+      '/connections',
+      'connection-credential:' || c.id || ':' || v_stage || ':'
+        || extract(epoch from c.credential_expires_at)::bigint, 'connections.view');
+  end if;
+  return sent;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------------------------
+-- One turn
+-- ---------------------------------------------------------------------------------------------
+create function public.run_maintenance_turn(p_task text, p_subject uuid, p_limit integer default 5000)
 returns jsonb
 language plpgsql
 security definer
@@ -241,30 +321,31 @@ set statement_timeout = '20s'
 set lock_timeout = '2s'
 as $$
 declare
-  all_kinds constant text[] := array['directory', 'staged', 'activity', 'metrics', 'changes',
-                                     'sync_events', 'notifications', 'provider_records',
-                                     'monitor_alerts'];
   v_settings jsonb;
-  k text;
   days integer;
   r record;
-  deleted jsonb := '{}'::jsonb;
-  failed jsonb := '{}'::jsonb;
-  unreadable text[] := '{}'::text[];
-  more boolean := false;
 begin
-  if p_limit is null or p_limit not between 1 and 50000 or not coalesce(p_kinds, all_kinds) <@ all_kinds then
-    raise exception 'Invalid retention request' using errcode = '22023';
+  if p_limit is null or p_limit not between 1 and 50000 or p_subject is null then
+    raise exception 'Invalid maintenance request' using errcode = '22023';
   end if;
-  select o.settings into v_settings from public.organizations o where o.id = p_org;
-  if not found then
-    return jsonb_build_object('deleted', deleted, 'failed', failed,
-                              'unreadable_settings', to_jsonb(unreadable), 'more', false);
-  end if;
-  foreach k in array coalesce(p_kinds, all_kinds) loop
+  if p_task = 'notices' then
+    return jsonb_build_object('sent', private.announce_credentials(p_subject));
+  elsif p_task = 'security_events' then
+    delete from private.security_events t
+     where t.id = any (array(
+       select x.id from private.security_events x
+        where x.occurred_at < now() - interval '90 days'
+        limit p_limit for update skip locked));
+    get diagnostics days = row_count;
+    select days as deleted, days >= p_limit as more into r;
+  elsif p_task = any (private.retention_kinds()) then
+    select o.settings into v_settings from public.organizations o where o.id = p_subject;
+    if not found then
+      return jsonb_build_object('deleted', 0, 'more', false);
+    end if;
     -- Periods that are not a setting hold also when the settings cannot be read, so unreadable
     -- settings never keep personal data longer.
-    days := case k
+    days := case p_task
       when 'directory' then 30
       when 'staged' then 0
       when 'activity' then 90
@@ -274,150 +355,36 @@ begin
       else private.org_setting_int(v_settings, '{retention_days,changes}', 30, 730) end;
     if days is null then
       -- Nothing is deleted on a guessed period (F-22).
-      unreadable := unreadable || k;
-      continue;
+      return jsonb_build_object('deleted', 0, 'more', false, 'unreadable_settings', true);
     end if;
-    begin
-      select * into r from private.delete_expired(p_org, k, days, p_limit);
-      deleted := deleted || jsonb_build_object(k, r.deleted);
-      more := more or r.more;
-    exception when others then
-      failed := failed || jsonb_build_object(k, sqlstate);
-    end;
-  end loop;
-  if more then
-    -- Behind every organization that is still waiting.
-    update private.retention_state set due_at = now() where organization_id = p_org;
+    select * into r from private.delete_expired(p_subject, p_task, days, p_limit);
+  else
+    raise exception 'Unknown maintenance task' using errcode = '22023';
   end if;
-  return jsonb_build_object('deleted', deleted, 'failed', failed,
-                            'unreadable_settings', to_jsonb(unreadable), 'more', more);
+  if r.more then
+    -- Behind everything that is still waiting.
+    update private.maintenance_turns t set due_at = now()
+     where t.task = p_task and t.subject_id = p_subject;
+  end if;
+  return jsonb_build_object('deleted', r.deleted, 'more', r.more);
 end;
 $$;
-comment on function public.apply_organization_retention(uuid, text[], integer) is
-  'Deletes one portion of the data of one organization that is past its period, per kind. Returns what was deleted, the kinds that failed with their SQLSTATE, the kinds whose period cannot be read, and whether something is left over.';
-
-create function public.apply_account_retention(p_limit integer default 5000)
-returns jsonb
-language plpgsql
-security definer
-set search_path = ''
-set statement_timeout = '20s'
-set lock_timeout = '2s'
-as $$
-declare
-  n integer;
-begin
-  if p_limit is null or p_limit not between 1 and 50000 then
-    raise exception 'Invalid retention request' using errcode = '22023';
-  end if;
-  delete from private.security_events t
-   where t.id = any (array(
-     select x.id from private.security_events x
-      where x.occurred_at < now() - interval '90 days'
-      limit p_limit for update skip locked));
-  get diagnostics n = row_count;
-  return jsonb_build_object('deleted', n, 'more', n >= p_limit);
-end;
-$$;
+comment on function public.run_maintenance_turn(text, uuid, integer) is
+  'One portion of one turn: deletes data past its period (deleted, more, unreadable_settings) or creates notices (sent).';
 
 comment on function public.apply_retention() is
-  'All organizations in one transaction, for a worker from before 20261230000200. The worker now uses claim_retention_organization() and apply_organization_retention().';
+  'All organizations in one transaction, for a worker from before 20261230000200. The worker now uses claim_maintenance_turn() and run_maintenance_turn().';
+comment on function public.notify_expiring_credentials() is
+  'All connections in one transaction, for a worker from before 20261230000200. See private.announce_credentials().';
 
--- ---------------------------------------------------------------------------------------------
--- Notices about end dates
--- ---------------------------------------------------------------------------------------------
--- As before; a connection that fails is undone alone, reported and tried again on the next run.
-create function public.announce_expiring_credentials()
-returns jsonb
-language plpgsql
-security definer
-set search_path = ''
-set statement_timeout = '60s'
-set lock_timeout = '2s'
-as $$
-declare
-  r record;
-  sent integer := 0;
-  v_stage text;
-  days integer;
-  added integer;
-  failed uuid[] := '{}'::uuid[];
-begin
-  for r in select c.id from public.cloud_connections c
-            where c.provider = 'microsoft_graph' and not c.is_synthetic and c.status <> 'disabled'
-            order by c.id
-  loop
-    begin
-      sent := sent + private.notify_directory_credentials(r.id);
-    exception when others then
-      failed := failed || r.id;
-    end;
-  end loop;
-  for r in select c.* from public.cloud_connections c
-            where not c.is_synthetic and c.status <> 'disabled' and c.credential_expires_at is not null
-              and c.credential_expires_at <= now()
-                  + make_interval(days => private.credential_alert_days(c.organization_id))
-            order by c.id
-  loop
-    begin
-      v_stage := private.credential_stage(r.credential_expires_at);
-      days := private.credential_alert_days(r.organization_id);
-      with ins as (
-        insert into private.credential_notices (connection_id, subject, end_at, stage)
-        select r.id, 'connection', r.credential_expires_at, s.stage
-          from (values ('first', 1), ('week', 2), ('expired', 3)) s(stage, n)
-         where s.n <= case v_stage when 'first' then 1 when 'week' then 2 else 3 end
-        on conflict do nothing
-        returning stage)
-      select count(*) into added from ins where ins.stage = v_stage;
-      if added > 0 then
-        sent := sent + private.notify(r.organization_id, r.client_id, 'credential_expiring', 'info',
-          left('Credential of ' || r.display_name || case v_stage when 'expired' then ' has expired'
-                 when 'week' then ' expires within 7 days' else ' expires within ' || days || ' days' end, 200),
-          left('End date entered in CloudLedger: '
-               || to_char(r.credential_expires_at at time zone 'UTC', 'DD Mon YYYY')
-               || '. Synchronization stops when Microsoft no longer accepts the credential.', 1000),
-          '/connections',
-          'connection-credential:' || r.id || ':' || v_stage || ':'
-            || extract(epoch from r.credential_expires_at)::bigint, 'connections.view');
-      end if;
-    exception when others then
-      if not (r.id = any (failed)) then
-        failed := failed || r.id;
-      end if;
-    end;
-  end loop;
-  return jsonb_build_object('sent', sent, 'failed_connections', to_jsonb(failed));
-end;
-$$;
-
-create or replace function public.notify_expiring_credentials()
-returns integer
-language plpgsql
-security definer
-set search_path = ''
-set statement_timeout = '60s'
-as $$
-declare
-  r jsonb := public.announce_expiring_credentials();
-begin
-  if jsonb_array_length(r -> 'failed_connections') > 0 then
-    raise warning 'Notices of % connection(s) failed', jsonb_array_length(r -> 'failed_connections');
-  end if;
-  return (r ->> 'sent')::integer;
-end;
-$$;
-
+revoke all on function private.retention_kinds() from public, anon, authenticated, service_role;
 revoke all on function private.delete_expired(uuid, text, integer, integer) from public, anon, authenticated, service_role;
-revoke all on function public.claim_retention_organization() from public, anon, authenticated;
-revoke all on function public.apply_organization_retention(uuid, text[], integer) from public, anon, authenticated;
-revoke all on function public.apply_account_retention(integer) from public, anon, authenticated;
-revoke all on function public.announce_expiring_credentials() from public, anon, authenticated;
-revoke all on function public.notify_expiring_credentials() from public, anon, authenticated;
-grant execute on function public.claim_retention_organization() to service_role;
-grant execute on function public.apply_organization_retention(uuid, text[], integer) to service_role;
-grant execute on function public.apply_account_retention(integer) to service_role;
-grant execute on function public.announce_expiring_credentials() to service_role;
-grant execute on function public.notify_expiring_credentials() to service_role;
+revoke all on function private.announce_credentials(uuid) from public, anon, authenticated, service_role;
+revoke all on function public.refresh_maintenance_turns() from public, anon, authenticated;
+revoke all on function public.claim_maintenance_turn() from public, anon, authenticated;
+revoke all on function public.run_maintenance_turn(text, uuid, integer) from public, anon, authenticated;
+grant execute on function public.refresh_maintenance_turns() to service_role;
+grant execute on function public.claim_maintenance_turn() to service_role;
+grant execute on function public.run_maintenance_turn(text, uuid, integer) to service_role;
 
 commit;

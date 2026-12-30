@@ -6,26 +6,26 @@ select plan(25);
 
 -- ------------------------------------------------------------------ who may call what
 select ok(not has_function_privilege('anon', f, 'execute'), f || ': not for anonymous callers')
-  from unnest(array['public.claim_retention_organization()',
-                    'public.apply_organization_retention(uuid, text[], integer)',
-                    'public.apply_account_retention(integer)',
-                    'public.announce_expiring_credentials()',
+  from unnest(array['public.refresh_maintenance_turns()',
+                    'public.claim_maintenance_turn()',
+                    'public.run_maintenance_turn(text, uuid, integer)',
+                    'public.apply_retention()',
                     'public.notify_expiring_credentials()']) f;
 select ok(not has_function_privilege('authenticated', f, 'execute'), f || ': not for members')
-  from unnest(array['public.claim_retention_organization()',
-                    'public.apply_organization_retention(uuid, text[], integer)',
-                    'public.apply_account_retention(integer)',
-                    'public.announce_expiring_credentials()',
+  from unnest(array['public.refresh_maintenance_turns()',
+                    'public.claim_maintenance_turn()',
+                    'public.run_maintenance_turn(text, uuid, integer)',
+                    'public.apply_retention()',
                     'public.notify_expiring_credentials()']) f;
 select ok(has_function_privilege('service_role', f, 'execute'), f || ': the worker may')
-  from unnest(array['public.claim_retention_organization()',
-                    'public.apply_organization_retention(uuid, text[], integer)',
-                    'public.apply_account_retention(integer)',
-                    'public.announce_expiring_credentials()',
+  from unnest(array['public.refresh_maintenance_turns()',
+                    'public.claim_maintenance_turn()',
+                    'public.run_maintenance_turn(text, uuid, integer)',
+                    'public.apply_retention()',
                     'public.notify_expiring_credentials()']) f;
 select ok(not has_function_privilege('service_role', 'private.delete_expired(uuid, text, integer, integer)', 'execute'),
   'nobody deletes with a period of their own');
-select ok(not has_table_privilege('service_role', 'private.retention_state', 'select, insert, update, delete'),
+select ok(not has_table_privilege('service_role', 'private.maintenance_turns', 'select, insert, update, delete'),
   'the queue is written by the functions only');
 
 -- ------------------------------------------------------------------ the policy
@@ -43,15 +43,15 @@ values ('00000000-0000-4000-8000-000000003801', 'Retention 038', 'msp',
 delete from private.security_events where occurred_at < now() - interval '80 days';
 insert into private.security_events (kind, occurred_at)
 select 'password_failed', now() - make_interval(days => d) from unnest(array[89, 91, 92]) d;
-select is(public.apply_account_retention(1), '{"deleted": 1, "more": true}'::jsonb, 'account events go in portions');
-select is(public.apply_account_retention(1), '{"deleted": 1, "more": true}'::jsonb, 'until none is due');
-select is(public.apply_account_retention(1), '{"deleted": 0, "more": false}'::jsonb, 'and not before 90 days');
+select is(public.run_maintenance_turn('security_events', '00000000-0000-0000-0000-000000000000', 1), '{"deleted": 1, "more": true}'::jsonb, 'account events go in portions');
+select is(public.run_maintenance_turn('security_events', '00000000-0000-0000-0000-000000000000', 1), '{"deleted": 1, "more": true}'::jsonb, 'until none is due');
+select is(public.run_maintenance_turn('security_events', '00000000-0000-0000-0000-000000000000', 1), '{"deleted": 0, "more": false}'::jsonb, 'and not before 90 days');
 
-select throws_ok($$ select public.apply_organization_retention('00000000-0000-4000-8000-000000003801', array['clients']) $$,
+select throws_ok($$ select public.run_maintenance_turn('clients', '00000000-0000-4000-8000-000000003801') $$,
   '22023', null, 'only data with a period can be named');
-select is(public.apply_organization_retention('00000000-0000-4000-8000-000000003801') -> 'more', 'false'::jsonb,
+select is(public.run_maintenance_turn('metrics', '00000000-0000-4000-8000-000000003801'), '{"deleted": 0, "more": false}'::jsonb,
   'nothing due is no work left');
-select is(public.apply_organization_retention(gen_random_uuid()) -> 'deleted', '{}'::jsonb,
+select is(public.run_maintenance_turn('metrics', gen_random_uuid()), '{"deleted": 0, "more": false}'::jsonb,
   'an organization that is gone is no error');
 
 select * from finish();

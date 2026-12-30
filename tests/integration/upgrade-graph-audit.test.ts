@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { announceExpiringCredentials, runRetention } from "@/lib/sync/retention";
+import { runMaintenanceTurns } from "@/lib/sync/maintenance-turns";
 import { runMaintenance } from "@/lib/sync/worker";
 import {
   addMember,
@@ -134,8 +134,7 @@ describe.runIf(PHASE === "seed")("graph audit upgrade: seed", () => {
   it("the new worker works on the earlier database", async () => {
     const s = JSON.parse(readFileSync(STATE, "utf8")) as State;
     const log = vi.fn();
-    await announceExpiringCredentials(db, log);
-    await runRetention(db, log);
+    await runMaintenanceTurns(db, log);
     expect(log.mock.calls.flat().filter((m) => /failed/.test(m))).toEqual([]);
     expect((await oldMetrics(s.other))[0]!.n).toBe(0);
     // Old data once more, for the migrated database, and a new measurement.

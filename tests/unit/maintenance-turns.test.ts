@@ -1,95 +1,108 @@
 import { describe, expect, it, vi } from "vitest";
-import { RETENTION_KINDS, runRetention } from "@/lib/sync/retention";
+import { runMaintenanceTurns } from "@/lib/sync/maintenance-turns";
 
-/** C-06: how the worker goes through the organizations; the deletion itself is tested in SQL. */
+/** C-06: how the worker goes through the turns; the deletion itself is tested in the database. */
 type Answer = { data: unknown; error: { code: string; message: string } | null };
 const ok = (data: unknown): Answer => ({ data, error: null });
 const refused = (code: string): Answer => ({
   data: null,
   error: { code, message: "TEST_ONLY_CANARY detail" },
 });
+type Turn = [task: string, subject: string];
 
-function fake(queue: string[], step: (org: string, kinds?: string[]) => Answer | Promise<Answer>) {
-  const steps: { org: string; kinds?: string[] }[] = [];
-  const rpc = vi.fn(async (name: string, args?: { p_org: string; p_kinds?: string[] }) => {
-    if (name === "claim_retention_organization") return ok(queue.shift() ?? null);
-    if (name === "apply_organization_retention") {
-      steps.push({ org: args!.p_org, kinds: args!.p_kinds });
-      return step(args!.p_org, args!.p_kinds);
+function fake(queue: Turn[], run: (...turn: Turn) => Answer) {
+  const done: Turn[] = [];
+  const rpc = vi.fn(async (name: string, args?: { p_task: string; p_subject: string }) => {
+    if (name === "refresh_maintenance_turns") return ok(null);
+    if (name === "claim_maintenance_turn") {
+      const [task, subject_id] = queue.shift() ?? [null, null];
+      return ok({ task, subject_id });
     }
-    return ok({ deleted: 0, more: false });
+    done.push([args!.p_task, args!.p_subject]);
+    return run(args!.p_task, args!.p_subject);
   });
-  return { db: { rpc } as unknown as Parameters<typeof runRetention>[0], rpc, steps };
+  return { db: { rpc } as unknown as Parameters<typeof runMaintenanceTurns>[0], rpc, done };
 }
-const done = ok({ deleted: {}, failed: {}, unreadable_settings: [], more: false });
 
-describe("runRetention", () => {
-  it("goes through every organization that is due, then the accounts", async () => {
-    const { db, rpc, steps } = fake(["a", "b", "c"], () => done);
+describe("runMaintenanceTurns", () => {
+  it("does every turn that is due, in the order of the database", async () => {
+    const turns: Turn[] = [
+      ["directory", "a"],
+      ["metrics", "b"],
+      ["security_events", "0"],
+    ];
+    const { db, done } = fake([...turns], () => ok({ deleted: 3, more: false }));
     const log = vi.fn();
-    await runRetention(db, log);
-    expect(steps).toEqual(["a", "b", "c"].map((org) => ({ org, kinds: undefined })));
-    expect(rpc.mock.calls.at(-1)![0]).toBe("apply_account_retention");
+    await runMaintenanceTurns(db, log);
+    expect(done).toEqual(turns);
     expect(log).not.toHaveBeenCalled();
   });
 
-  it("an organization that runs into the time limit is tried kind by kind; others go on", async () => {
-    const { db, steps } = fake(["slow-1", "fine"], (org, kinds) =>
-      org === "slow-1" && (!kinds || kinds.includes("metrics")) ? refused("57014") : done,
+  it("a turn that fails is named by code and the others go on", async () => {
+    const turns: Turn[] = [
+      ["metrics", "slow"],
+      ["notices", "connection-1"],
+      ["security_events", "0"],
+      ["metrics", "fine"],
+      ["notices", "connection-2"],
+    ];
+    const { db, done } = fake([...turns], (task, subject) =>
+      subject === "fine"
+        ? ok({ deleted: 1 })
+        : subject === "connection-2"
+          ? ok({ sent: 2 })
+          : refused("57014"),
     );
     const log = vi.fn();
-    await runRetention(db, log);
-    expect(steps.filter((s) => s.org === "slow-1").map((s) => s.kinds?.join() ?? "all")).toEqual([
-      "all",
-      ...RETENTION_KINDS,
-    ]);
-    expect(steps.at(-1)).toEqual({ org: "fine", kinds: undefined });
+    await runMaintenanceTurns(db, log);
+    expect(done).toEqual(turns);
     expect(log.mock.calls.flat()).toEqual([
-      "retention: organization slow-1 failed (57014); trying each kind alone",
-      "retention: metrics of organization slow-1 failed (57014)",
+      "maintenance: metrics of organization slow failed (57014)",
+      "maintenance: notices of connection connection-1 failed (57014)",
+      "maintenance: security_events failed (57014)",
+      "created 2 credential notice(s)",
     ]);
   });
 
-  it("the kind that failed comes last the next time, until it works again", async () => {
-    let broken = true;
-    const answer = (org: string, kinds?: string[]) =>
-      broken && org === "slow-2" && (!kinds || kinds.includes("directory"))
-        ? refused("57014")
-        : done;
-    await runRetention(fake(["slow-2"], answer).db, vi.fn());
-    const again = fake(["slow-2"], answer);
-    await runRetention(again.db, vi.fn());
-    expect(again.steps[0]!.kinds).toEqual(["staged"]);
-    expect(again.steps.at(-1)!.kinds).toEqual(["directory"]);
-    broken = false;
-    await runRetention(fake(["slow-2"], answer).db, vi.fn());
-    const after = fake(["slow-2"], answer);
-    await runRetention(after.db, vi.fn());
-    expect(after.steps).toEqual([{ org: "slow-2", kinds: undefined }]);
-  });
-
-  it("says each problem once, by code, and names settings it cannot read", async () => {
-    const { db } = fake(["x", "x", "x"], () =>
-      ok({ failed: { changes: "XX000" }, unreadable_settings: ["metrics"], more: true }),
+  it("settings that cannot be read are reported once for an organization", async () => {
+    const { db } = fake(
+      [
+        ["metrics", "x"],
+        ["changes", "x"],
+        ["metrics", "y"],
+      ],
+      (_task, subject) => ok({ deleted: 0, unreadable_settings: subject === "x" }),
     );
     const log = vi.fn();
-    await runRetention(db, log);
+    await runMaintenanceTurns(db, log);
     expect(log.mock.calls.flat()).toEqual([
-      "retention: changes of organization x failed (XX000)",
-      "retention: organization x has unreadable settings; not deleted: metrics",
+      "maintenance: organization x has unreadable settings; not deleted: metrics, changes",
     ]);
-    expect(log.mock.calls.flat().join()).not.toContain("TEST_ONLY_CANARY");
   });
 
-  it("stops at its time budget, between organizations and between kinds", async () => {
+  it("stops at its time budget and says that more is waiting", async () => {
     let now = 0;
-    const { db, steps } = fake(["y", "z"], (_org, kinds) => {
+    const queue: Turn[] = Array.from({ length: 5 }, (_, i) => ["metrics", `o${i}`]);
+    const { db, done } = fake(queue, () => {
       now += 20;
-      return kinds ? done : refused("57014");
+      return ok({ deleted: 0 });
     });
     const log = vi.fn();
-    await runRetention(db, log, { budgetMs: 50, clock: () => now });
-    expect(steps.map((s) => s.org)).toEqual(["y", "y", "y"]);
-    expect(log).toHaveBeenCalledWith("retention: not finished in this run; the next one continues");
+    await runMaintenanceTurns(db, log, { budgetMs: 50, clock: () => now });
+    expect(done).toHaveLength(3);
+    expect(queue).toHaveLength(2);
+    expect(log.mock.calls.flat()).toEqual([
+      "maintenance: not finished in this run; the next one continues",
+    ]);
+  });
+
+  it("a queue that cannot be read ends the run", async () => {
+    const rpc = vi.fn(async () => refused("08006"));
+    const log = vi.fn();
+    await runMaintenanceTurns({ rpc } as never, log);
+    expect(log.mock.calls.flat()).toEqual([
+      "refresh_maintenance_turns failed (08006)",
+      "claim_maintenance_turn failed (08006)",
+    ]);
   });
 });

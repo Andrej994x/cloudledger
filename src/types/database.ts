@@ -1073,17 +1073,8 @@ isOneToOne: false
               "blocking": boolean,"name": string,"organization_id": string,"other_members": number
             }[]
                            },
-"announce_expiring_credentials":
-{ Args: Record<PropertyKey, never>; Returns: Json
-                           },
-"apply_account_retention":
-{ Args: { "p_limit"?: number }; Returns: Json
-                           },
 "apply_classification":
 { Args: { "p_assignments": Json }; Returns: number
-                           },
-"apply_organization_retention":
-{ Args: { "p_kinds"?: (string)[],"p_limit"?: number,"p_org": string }; Returns: Json
                            },
 "apply_retention":
 { Args: Record<PropertyKey, never>; Returns: Json
@@ -1122,13 +1113,13 @@ isOneToOne: false
 "choose_subscriptions":
 { Args: { "p_connection_id": string,"p_monitored": (string)[],"p_new_subscriptions": string,"p_seen": Json,"p_seen_new_subscriptions": string }; Returns: number
                            },
+"claim_maintenance_turn":
+{ Args: Record<PropertyKey, never>; Returns: Record<string, unknown>
+                           },
 "claim_notification_emails":
 { Args: { "p_limit"?: number }; Returns: {
               "attempts": number,"body": string,"category": string,"id": string,"link_path": string,"organization_name": string,"recipient": string,"severity": string,"title": string
             }[]
-                           },
-"claim_retention_organization":
-{ Args: Record<PropertyKey, never>; Returns: string
                            },
 "claim_sync_job":
 { Args: { "p_contract": number,"p_worker": string }; Returns: {
@@ -1335,6 +1326,9 @@ isOneToOne: false
 "recover_stale_sync_jobs_scoped":
 { Args: { "p_connection_id": string,"p_stale_seconds"?: number }; Returns: number
                            },
+"refresh_maintenance_turns":
+{ Args: Record<PropertyKey, never>; Returns: undefined
+                           },
 "replace_connection_credential":
 { Args: { "p_auth_tag": string,"p_ciphertext": string,"p_connection_id": string,"p_expires_at"?: string,"p_iv": string,"p_key_version": number }; Returns: undefined
                            },
@@ -1365,6 +1359,9 @@ isOneToOne: false
                            },
 "rotate_connection_credential":
 { Args: { "p_auth_tag": string,"p_ciphertext": string,"p_connection_id": string,"p_expected_revision": number,"p_iv": string,"p_key_version": number }; Returns: boolean
+                           },
+"run_maintenance_turn":
+{ Args: { "p_limit"?: number,"p_subject": string,"p_task": string }; Returns: Json
                            },
 "schedule_pending_sync_follow_ups":
 { Args: { "p_limit"?: number }; Returns: number
