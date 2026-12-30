@@ -21,6 +21,7 @@ import { useClientMap } from "@/lib/data/hooks";
 import { useHref } from "@/lib/data/workspace-context";
 import type { ActionItem, ActionKind } from "@/lib/domain/action-center";
 import {
+  hasOlderSources,
   hasUnreadSources,
   noActionsText,
   notInRoleText,
@@ -178,13 +179,15 @@ export function ActionCenterPage() {
   );
 }
 
-/** What the list cannot contain: sources without a complete read, and what the role leaves out. */
+/** What the list cannot contain: sources without a current complete read, and what the role leaves out. */
 function Coverage({ coverage: c, empty }: { coverage: ActionCoverage; empty: boolean }) {
   // An empty list says it in its own text.
   const role = empty ? null : notInRoleText(c);
+  const azure = [...c.azure, ...c.older.azure];
+  const directories = [...c.directories, ...c.older.directories];
   return (
     <>
-      {hasUnreadSources(c) && (
+      {(hasUnreadSources(c) || hasOlderSources(c)) && (
         <div
           role="status"
           className="mb-3 flex flex-wrap items-center gap-x-3 rounded-lg border border-warning/40 bg-warning/5 px-3 py-1.5 text-sm"
@@ -196,6 +199,9 @@ function Coverage({ coverage: c, empty }: { coverage: ActionCoverage; empty: boo
               c.azure.length || c.directories.length
                 ? "some Microsoft sources were never read completely"
                 : null,
+              hasOlderSources(c)
+                ? "the data of some sources is old or their latest read failed"
+                : null,
               c.notLoaded.length
                 ? `expired credentials could not be loaded for ${joinNames(c.notLoaded)}`
                 : null,
@@ -204,11 +210,11 @@ function Coverage({ coverage: c, empty }: { coverage: ActionCoverage; empty: boo
               .join(", and ")}
             .
           </span>
-          {(c.azure.length > 0 || c.directories.length > 0) && (
-            <DetailsPopover title="Sources without a complete read">
+          {(azure.length > 0 || directories.length > 0) && (
+            <DetailsPopover title="Sources without a current complete read">
               <div className="grid gap-2.5">
-                {c.azure.length > 0 && <SourceReadList reads={c.azure} />}
-                {c.directories.length > 0 && <DirectoryReadList reads={c.directories} />}
+                {azure.length > 0 && <SourceReadList reads={azure} />}
+                {directories.length > 0 && <DirectoryReadList reads={directories} />}
               </div>
             </DetailsPopover>
           )}

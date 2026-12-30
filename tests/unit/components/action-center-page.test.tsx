@@ -147,7 +147,9 @@ describe("an empty Action Center", () => {
     show({ listGraphConnections: () => Promise.resolve([{ ...graph, capabilities: caps }]) });
     expect(await screen.findByText("No open items in the data read so far")).toBeVisible();
     expect(screen.queryByText("No open items")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Sources without a complete read/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Sources without a current complete read/ }),
+    );
     const details = await screen.findByRole("dialog");
     expect(details).toHaveTextContent(`${graph.displayName} · app registrations`);
   });

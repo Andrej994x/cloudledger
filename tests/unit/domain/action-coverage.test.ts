@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   actionCoverage,
+  hasOlderSources,
   hasUnreadSources,
   noActionsText,
   notInRoleText,
@@ -111,7 +112,55 @@ describe("what an empty Action Center may say", () => {
   it("only a disconnected directory: no longer updated, not 'not connected'", () => {
     const c = coverage({ graphConnections: [graph({ status: "disabled", capabilities: {} })] });
     expect(c.directories).toEqual([]);
-    expect(noActionsText(c).description).toContain("is disconnected here");
+    expect(noActionsText(c)).toMatchObject({
+      title: "No open items in the last data that was read",
+      description: expect.stringContaining("is disconnected here"),
+    });
+  });
+
+  it.each<[string, CapabilityStatus, string]>([
+    [
+      "a later read failed",
+      { status: "error", checkedAt: "2026-12-30T11:30:00Z", lastCompleteAt: read.lastCompleteAt },
+      "outdated",
+    ],
+    [
+      "the last complete read is too old",
+      {
+        status: "available",
+        checkedAt: "2026-12-20T11:00:00Z",
+        lastCompleteAt: "2026-12-20T11:00:00Z",
+      },
+      "stale",
+    ],
+  ])("%s: the empty list is about older data, for Azure and for a directory", (_w, old, state) => {
+    const directory = coverage({
+      graphConnections: [
+        graph({
+          capabilities: { directory_applications: old, directory_service_principals: read },
+        }),
+      ],
+    });
+    expect(directory.older.directories.map((d) => [d.read.type, d.read.state])).toEqual([
+      ["application", state],
+    ]);
+    const cloud = coverage({
+      connections: [
+        azure({
+          capabilities: { ...Object.fromEntries(AZURE.map((k) => [k, read])), defender: old },
+        }),
+      ],
+    });
+    expect(cloud.older.azure.map((r) => [r.capability, r.state])).toEqual([["defender", state]]);
+    for (const c of [directory, cloud]) {
+      expect(hasUnreadSources(c)).toBe(false);
+      expect(hasOlderSources(c)).toBe(true);
+      expect(noActionsText(c)).toEqual({
+        title: "No open items in the last data that was read",
+        description:
+          "The data of some Microsoft sources is old or their latest read failed, so newer items can be missing.",
+      });
+    }
   });
 
   it("Azure not connected: nothing is claimed about it", () => {
