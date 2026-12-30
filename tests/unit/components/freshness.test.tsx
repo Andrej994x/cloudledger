@@ -66,6 +66,11 @@ describe("the dashboard names old and missing reads once, for each connection", 
     expect(notice()).not.toHaveTextContent(/stale/);
   });
 
+  it("a source that was read in part is not called unavailable", () => {
+    show({ capabilities: { costs: { status: "partial" }, metrics: { status: "error" } } });
+    expect(notice()).toHaveTextContent("not available: metrics; read only in part: costs");
+  });
+
   it("each connection has its own line; more than three lead to Connections", () => {
     const old = { capabilities: { costs: { status: "available", lastCompleteAt: hoursAgo(72) } } };
     show(...Array.from({ length: 5 }, () => old as Partial<Connection>));

@@ -133,6 +133,7 @@ Tested with 0 to 1,200 records in `tests/unit/components/pagination.test.tsx` an
 | UR-10 | The numbers of a client opened the module for the client, or the subscription, chosen before                            | They open the whole client                                                                                       |
 | UR-11 | "No impacted resources listed" while the list was loading, failed or incomplete; an unreported extension counted as off | Each state has its own words                                                                                     |
 | UR-12 | One directory was "Partial" in Connections and "Degraded" in Identity                                                   | One main state with the same word on the dashboard, in Connections, Clients and Identity                         |
+| UR-13 | The dashboard called a source that was read only in part "not available"                                                | "Read only in part", apart from sources that are not available                                                   |
 
 **Independent review** (Codex, read-only, on a separate checkout, three parts). Confirmed and corrected: UR-06, UR-07, the second half
 of UR-10, UR-11, a list that changes during an export, the page of an earlier filter that came back, an attempt time shown for sources with

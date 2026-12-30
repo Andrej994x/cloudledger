@@ -256,7 +256,7 @@ function HealthOverview() {
                         <HealthBadge state={r.healthState} noData={!hasHealthData(r)} />
                         <Link
                           href={href(`/inventory/${r.id}`)}
-                          className="min-w-0 flex-1 font-medium wrap-anywhere hover:underline"
+                          className="min-w-32 flex-1 font-medium wrap-anywhere hover:underline"
                         >
                           {r.name}
                         </Link>

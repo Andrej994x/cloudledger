@@ -388,7 +388,10 @@ export function CostsPage() {
         </>
       ) : (
         <>
-          <CostCoverageNotice clientId={clientId} subscriptionId={filters.subscriptionId} />
+          {/* Not before the amounts are known: without any, the one message above replaces it. */}
+          {!daily.isLoading && !overview.isLoading && (
+            <CostCoverageNotice clientId={clientId} subscriptionId={filters.subscriptionId} />
+          )}
           <CapabilityReadState
             capability="costs"
             provider="Azure cost data"

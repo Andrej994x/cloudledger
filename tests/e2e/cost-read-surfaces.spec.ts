@@ -87,7 +87,18 @@ test("a throttled cost read is named on every cost surface, never shown as no sp
   await expect(page.getByText(/Whether this resource has costs is unknown/)).toBeVisible();
   await expectNoFalseZero(page);
 
-  for (const path of ["/app/costs", "/app/budgets", "/app/projects"]) {
+  // Costs has no amount at all: its one message gives the reason, in place of every tile and chart.
+  await page.goto("/app/costs");
+  const unavailable = page.getByRole("main").getByRole("note");
+  await expect(unavailable).toHaveCount(1);
+  await expect(unavailable).toContainText("Cost read limited by Azure");
+  await expect(unavailable).toContainText("Azure limited the request.");
+  await expect(page.getByTestId("cost-empty")).toHaveCount(0);
+  await expect(page.getByTestId("cost-coverage-notice")).toHaveCount(0);
+  await expectNoFalseZero(page);
+
+  // These show more than costs and name the state of the cost read in a notice.
+  for (const path of ["/app/budgets", "/app/projects"]) {
     await page.goto(path);
     await expect(page.getByTestId("cost-coverage-notice"), path).toContainText(
       "Azure limited the request.",

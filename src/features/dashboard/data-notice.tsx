@@ -33,7 +33,8 @@ export function DashboardDataNotice({ scope }: { scope: ScopeFilter }) {
         sourceRead(c, k, now, organization.settings.stale_after_hours),
       ).filter((r) => r.state !== "complete" && r.state !== "not_read");
       const stale = reads.filter((r) => r.state === "stale");
-      const missing = reads.filter((r) => !r.hasCompleteRead);
+      const partial = reads.filter((r) => r.state === "partial");
+      const missing = reads.filter((r) => r.state === "unavailable");
       const oldest = Math.max(...stale.map((r) => r.ageHours ?? 0));
       const parts = [
         stale.length
@@ -44,7 +45,12 @@ export function DashboardDataNotice({ scope }: { scope: ScopeFilter }) {
         missing.length
           ? `not available: ${listCapabilitiesShort(missing.map((r) => r.capability))}`
           : null,
-        !stale.length && !missing.length && reads.length ? "a later sync did not complete" : null,
+        partial.length
+          ? `read only in part: ${listCapabilitiesShort(partial.map((r) => r.capability))}`
+          : null,
+        reads.length && reads.every((r) => r.state === "outdated")
+          ? "a later sync did not complete"
+          : null,
       ].filter(Boolean);
       return { c, reads, stale: stale.length > 0, text: parts.join("; ") };
     })
