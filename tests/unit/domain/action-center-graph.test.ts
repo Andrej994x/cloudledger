@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildActionItems, type ActionInputs } from "@/lib/domain/action-center";
-import type { CredentialAlert } from "@/lib/domain/directory";
+import type { CredentialAlert, DirectoryObject } from "@/lib/domain/directory";
 import type { CapabilityStatus, GraphConnection } from "@/lib/domain/types";
 
 /** Application credentials and the Graph connection in the Action Center (plan 6.3, GR-06). */
@@ -181,8 +181,232 @@ describe("application credentials", () => {
     expect(item.microsoft!.state).toBe("not_reported");
   });
 
+  it("an expired credential is not called an outage", () => {
+    const [expired] = items({ credentialAlerts: [alert({ firstEndAt: day(-3) })] });
+    expect(expired!.why).toContain("Whether the application still works is not known");
+    expect(items()[0]!.why).not.toContain("still works");
+  });
+
+  describe("connected again after it was disconnected (C-07)", () => {
+    const old = graph({
+      status: "disabled",
+      disconnectedAt: day(-2),
+      capabilities: {
+        directory_applications: complete(day(-3)),
+        directory_service_principals: complete(day(-3)),
+      },
+    });
+    const again = (over: Partial<GraphConnection> = {}) => graph({ id: "g2", ...over });
+    const both = [alert(), alert({ connectionId: "g2" })];
+    const ids = (list: ReturnType<typeof items>) =>
+      list.filter((i) => i.kind === "credential").map((i) => i.id);
+
+    it("one item, from the newer read", () => {
+      expect(ids(items({ graphConnections: [old, again()], credentialAlerts: both }))).toEqual([
+        "app-credential:g2:app-1",
+      ]);
+    });
+
+    it("the tenant id is compared without its letters' case", () => {
+      const a = { ...old, externalTenantId: "AB-1" };
+      const b = again({ externalTenantId: "ab-1" });
+      expect(ids(items({ graphConnections: [a, b], credentialAlerts: both }))).toHaveLength(1);
+    });
+
+    it.each<[string, Partial<GraphConnection>]>([
+      ["has not read the list yet", { capabilities: {} }],
+      ["belongs to another client", { clientId: "c2" }],
+      ["reads another tenant", { externalTenantId: "t2" }],
+      ["is disconnected as well", { status: "disabled", disconnectedAt: day(-1) }],
+    ])("the older one stays while the newer connection %s", (_what, over) => {
+      expect(
+        ids(items({ graphConnections: [old, again(over)], credentialAlerts: [alert()] })),
+      ).toEqual(["app-credential:g1:app-1"]);
+    });
+
+    it("only the list that was read again is left out", () => {
+      const app = alert().credentials[0]!;
+      const list = items({
+        graphConnections: [old, again({ capabilities: { directory_applications: complete() } })],
+        credentialAlerts: [
+          alert({
+            credentials: [app, { ...app, type: "service_principal", keyId: "k2", endAt: day(9) }],
+          }),
+        ],
+      });
+      const item = list.find((i) => i.id === "app-credential:g1:app-1")!;
+      expect(item.title).toContain("in 9 days");
+      expect(item.detail!.split("\n")).toHaveLength(1);
+      expect(item.href).toContain("view=enterprise");
+    });
+  });
+
   it("nothing without Identity: the caller passes no data", () => {
     expect(items({ graphConnections: [], credentialAlerts: [] })).toEqual([]);
+  });
+});
+
+/** C-05: an unresolved expired credential stays, however long ago it ended. */
+describe("credentials that expired before the period of the alerts", () => {
+  const object = (n: number, over: Partial<DirectoryObject> = {}): DirectoryObject => ({
+    id: `row-${n}`,
+    connectionId: "g1",
+    clientId: "c1",
+    tenantId: "t1",
+    type: "application",
+    objectId: `object-${n}`,
+    displayName: `App ${n}`,
+    userPrincipalName: null,
+    mail: null,
+    appId: `app-${n}`,
+    subType: null,
+    properties: { secretsReturned: true, certificatesReturned: true },
+    firstSeenAt: day(-400),
+    lastSeenAt: day(-0.1),
+    notReturnedSince: null,
+    credentials: [
+      {
+        kind: "secret",
+        keyId: `key-${n}`,
+        usage: null,
+        displayName: `secret ${n}`,
+        startAt: null,
+        endAt: day(-200 - n),
+        renewedByMicrosoft: false,
+        notReturnedSince: null,
+      },
+    ],
+    ...over,
+  });
+  const expired = (objects: DirectoryObject[] | null, over: Partial<ActionInputs> = {}) =>
+    items({
+      credentialAlerts: [],
+      expiredApplications: [{ connectionId: "g1", type: "application", objects }],
+      ...over,
+    }).filter((i) => i.id.startsWith("app-credential-earlier"));
+
+  it.each([31, 200, 1_500, 4_000])("stays %i days after the end date", (days) => {
+    const one = object(1);
+    const [item, ...rest] = expired([
+      { ...one, credentials: [{ ...one.credentials[0]!, endAt: day(-days) }] },
+    ]);
+    expect(rest).toEqual([]);
+    expect(item).toMatchObject({
+      id: "app-credential-earlier:g1:application",
+      kind: "credential",
+      severity: null,
+      title: "App 1: client secret expired more than 30 days ago",
+      microsoft: { state: "active" },
+      href: "/identity?tab=applications&connection=g1&filter=expired",
+    });
+    expect(item!.why).toContain("Whether the application still works is not known");
+    expect(item!.detail).toContain("secret 1");
+  });
+
+  it("many of them are one item per list, with names, dates and how many more", () => {
+    const [item, ...rest] = expired(Array.from({ length: 250 }, (_, i) => object(i)));
+    expect(rest).toEqual([]);
+    expect(item!.title).toBe(
+      "250 app registrations with credentials that expired more than 30 days ago",
+    );
+    expect(item!.why).toContain("App 0, App 1, App 2 and 247 more");
+    expect(item!.detail!.split("\n")).toHaveLength(21);
+    expect(item!.detail).toContain("230 more applications in Identity");
+  });
+
+  it("app registrations and enterprise applications have their own item and link", () => {
+    const list = items({
+      credentialAlerts: [],
+      expiredApplications: [
+        { connectionId: "g1", type: "application", objects: [object(1)] },
+        {
+          connectionId: "g1",
+          type: "service_principal",
+          objects: [object(2, { type: "service_principal" })],
+        },
+      ],
+    });
+    expect(list.map((i) => i.href).sort()).toEqual([
+      "/identity?tab=applications&connection=g1&filter=expired",
+      "/identity?tab=applications&view=enterprise&connection=g1&filter=expired",
+    ]);
+  });
+
+  it("nothing is listed twice: what the alerts still cover is theirs", () => {
+    const recent = object(1);
+    const covered = {
+      ...recent,
+      credentials: [{ ...recent.credentials[0]!, endAt: day(-29) }],
+    };
+    expect(expired([covered])).toEqual([]);
+    // The period is the organization's setting.
+    expect(expired([covered], { credentialAlertDays: 8 })).toHaveLength(1);
+  });
+
+  it.each<[string, Partial<DirectoryObject["credentials"][number]>]>([
+    ["no longer returned by a complete read", { notReturnedSince: day(-1) }],
+    ["renewed by Microsoft", { renewedByMicrosoft: true }],
+    ["without an end date", { endAt: null }],
+  ])("a credential %s is not one of them", (_what, over) => {
+    const one = object(1);
+    expect(expired([{ ...one, credentials: [{ ...one.credentials[0]!, ...over }] }])).toEqual([]);
+  });
+
+  it.each<[string, Partial<GraphConnection>, RegExp]>([
+    [
+      "a refused list",
+      {
+        capabilities: {
+          directory_applications: {
+            status: "missing_permission",
+            checkedAt: day(0),
+            lastCompleteAt: day(-9),
+          },
+        },
+      },
+      /whether it still applies is not known/,
+    ],
+    [
+      "a disconnected directory",
+      { status: "disabled", disconnectedAt: day(-2) },
+      /Disconnected on/,
+    ],
+  ])("%s keeps the item and says that it is not confirmed", (_what, over, text) => {
+    const [item] = expired([object(1)], { graphConnections: [graph(over)] });
+    expect(item!.microsoft).toMatchObject({
+      state: "not_reported",
+      label: "Not confirmed by a current read",
+    });
+    expect(item!.why).toMatch(text);
+  });
+
+  it("a kind of credential the latest read left out is not called returned", () => {
+    const [item] = expired([object(1, { properties: { secretsReturned: false } })]);
+    expect(item!.microsoft!.state).toBe("not_reported");
+    expect(item!.why).toContain("client secrets");
+  });
+
+  it("a list that could not be loaded makes no item here; the page names it", () => {
+    expect(expired(null)).toEqual([]);
+  });
+
+  it("read again through a newer connection: not listed from the disconnected one", () => {
+    const connections = [
+      graph({ status: "disabled", disconnectedAt: day(-2) }),
+      graph({ id: "g2" }),
+    ];
+    const both = ["g1", "g2"].map((connectionId) => ({
+      connectionId,
+      type: "application" as const,
+      objects: [object(1, { connectionId })],
+    }));
+    expect(
+      items({
+        credentialAlerts: [],
+        graphConnections: connections,
+        expiredApplications: both,
+      }).map((i) => i.id),
+    ).toEqual(["app-credential-earlier:g2:application"]);
   });
 });
 

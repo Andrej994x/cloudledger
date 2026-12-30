@@ -1,13 +1,20 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { endDateText, KIND_LABEL, useAlertDays } from "@/features/identity/directory-view";
+import {
+  APPLICATION_LISTS,
+  countExpiredApplications,
+  expiredCountText,
+  type ExpiredApplications,
+} from "@/lib/data/expired-applications";
 import { useRepoQuery } from "@/lib/data/hooks";
 import { useNow } from "@/lib/data/use-now";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
 import {
-  CAPABILITY_OF_TYPE,
   DIRECTORY_LABEL,
   DIRECTORY_SHORT,
+  EXPIRED_IS_NOT_AN_OUTAGE_MANY,
   joinNames,
   type CredentialAlert,
   type DirectoryCounts,
@@ -16,6 +23,8 @@ import {
   directoryReads,
   directoryReadText,
   disconnectedText,
+  replacedLists,
+  withoutReplaced,
   type DirectoryRead,
 } from "@/lib/domain/directory-read";
 import type { CsvColumn } from "@/lib/domain/csv";
@@ -28,8 +37,7 @@ import {
   type FoundDirectory,
 } from "@/lib/domain/customer-directories";
 import { readLinkedDirectories } from "@/lib/data/linked-directories";
-import type { EstateRepository } from "@/lib/data/repository";
-import { formatDate, formatNumber, pluralize } from "@/lib/domain/format";
+import { formatDate, formatNumber } from "@/lib/domain/format";
 import { SOURCE_READ_LABEL } from "@/lib/domain/read-status";
 import type { Client, GraphConnection } from "@/lib/domain/types";
 import {
@@ -57,34 +65,13 @@ interface IdentityData {
   clients: Client[];
   /** Directories Azure names without a connection; null when that could not be read. */
   found: FoundDirectory[] | null;
-  /** Applications with an expired credential of any age, per connection. */
+  /**
+   * Applications with an expired credential of any age, per connection. The alerts end a fixed
+   * number of days after the end date; without this count, "none" would hide earlier ones.
+   */
   expired: Map<string, ExpiredApplications>;
-}
-/** Per list with a complete read; null: the number could not be read, which is not zero. */
-type ExpiredApplications = Partial<Record<"application" | "service_principal", number | null>>;
-
-/**
- * The alerts end a fixed number of days after the end date. Without this count, "none" would hide
- * credentials that expired earlier. Only lists with a complete read are counted, and a number that
- * cannot be read is missing for that list alone.
- */
-async function expiredApplications(r: EstateRepository, connections: readonly GraphConnection[]) {
-  const entries = await Promise.all(
-    connections.map(async (c) => {
-      const totals: ExpiredApplications = {};
-      for (const type of ["application", "service_principal"] as const) {
-        if (!c.capabilities[CAPABILITY_OF_TYPE[type]]?.lastCompleteAt) continue;
-        totals[type] = await r
-          .searchDirectory({ connectionId: c.id, type, filter: "expired", pageSize: 1 })
-          .then(
-            (page) => page?.total ?? null,
-            () => null,
-          );
-      }
-      return [c.id, totals] as const;
-    }),
-  );
-  return new Map(entries);
+  /** Lists of disconnected directories, `connection|list`, read again through a newer connection. */
+  replaced: Set<string>;
 }
 
 function useIdentityData(p: ReportParams, enabled: boolean) {
@@ -104,9 +91,25 @@ function useIdentityData(p: ReportParams, enabled: boolean) {
           ([linked, azure]) => unconnectedDirectories(linked, azure, connections),
           () => null,
         ),
-        expiredApplications(r, connections),
+        Promise.all(
+          connections.map(async (c) => [c.id, await countExpiredApplications(r, c)] as const),
+        ),
       ]);
-      return { connections, counts, alerts, clients, found, expired };
+      // A directory that was disconnected and connected again is stored twice for a while. Its
+      // credentials are listed once, from the newer read.
+      const replaced = replacedLists(connections);
+      for (const [id, totals] of expired)
+        for (const type of APPLICATION_LISTS)
+          if (replaced.has(`${id}|${type}`)) delete totals[type];
+      return {
+        connections,
+        counts,
+        alerts: withoutReplaced(alerts, connections),
+        clients,
+        found,
+        expired: new Map(expired),
+        replaced,
+      };
     },
     { enabled },
   );
@@ -168,7 +171,7 @@ export function useIdentityReport(p: ReportParams): Built | null {
       ),
     };
   if (!q.data) return notLoaded(q, title);
-  const { connections, counts, alerts, clients, found, expired } = q.data;
+  const { connections, counts, alerts, clients, found, expired, replaced } = q.data;
   const clientName = (id: string) => clients.find((c) => c.id === id)?.name ?? "Client";
   const sorted = [...connections].sort(
     (a, b) =>
@@ -202,20 +205,33 @@ export function useIdentityReport(p: ReportParams): Built | null {
         </Section>
       ),
     };
-  const credentials = credentialNote(rows.map((r) => r.read));
-  const disconnected = sorted.flatMap((c) => {
-    const text = disconnectedText(c);
-    return text ? [{ id: c.id, text: `${clientName(c.clientId)}, ${c.displayName}: ${text}` }] : [];
-  });
+  /** One line for each directory that has something to say, with its client and name. */
+  const perDirectory = (textOf: (c: GraphConnection) => string | null) =>
+    sorted.flatMap((c) => {
+      const text = textOf(c);
+      return text
+        ? [{ id: c.id, text: `${clientName(c.clientId)}, ${c.displayName}: ${text}` }]
+        : [];
+    });
+  // Lists behind the credentials below, without those that a newer connection has read again.
+  const used = rows.filter((r) => !replaced.has(`${r.connection.id}|${r.read.type}`));
+  const readsOf = (c: GraphConnection) =>
+    used.filter((r) => r.connection.id === c.id).map((r) => r.read);
+  const credentialsRead = credentialNote(used.map((r) => r.read)).read;
+  const credentialNotes = perDirectory((c) => credentialNote(readsOf(c)).note);
+  const disconnected = perDirectory(disconnectedText);
+  const repeated = perDirectory((c) =>
+    APPLICATION_LISTS.some((t) => replaced.has(`${c.id}|${t}`))
+      ? joinNames(
+          APPLICATION_LISTS.filter((t) => replaced.has(`${c.id}|${t}`)).map(
+            (t) => DIRECTORY_SHORT[t],
+          ),
+        )
+      : null,
+  );
   const connectionOf = new Map(connections.map((c) => [c.id, c]));
-  const unknownAge = sorted.flatMap((c) => {
-    const text = expiredUnknown(expired.get(c.id));
-    return text ? [{ id: c.id, text: `${clientName(c.clientId)}, ${c.displayName}: ${text}` }] : [];
-  });
-  const anyAge = sorted.flatMap((c) => {
-    const text = expiredText(expired.get(c.id));
-    return text ? [{ id: c.id, text: `${clientName(c.clientId)}, ${c.displayName}: ${text}` }] : [];
-  });
+  const unknownAge = perDirectory((c) => expiredUnknown(expired.get(c.id)));
+  const anyAge = perDirectory((c) => expiredText(expired.get(c.id)));
   return {
     csv: csv(
       "microsoft-identity",
@@ -279,9 +295,9 @@ export function useIdentityReport(p: ReportParams): Built | null {
           <SimpleTable
             rows={alerts}
             empty={
-              credentials.read === "all"
+              credentialsRead === "all"
                 ? "None in the last complete read."
-                : credentials.read === "some"
+                : credentialsRead === "some"
                   ? "None in the lists that were read completely."
                   : "Unknown: no list with application credentials was read completely yet."
             }
@@ -290,7 +306,19 @@ export function useIdentityReport(p: ReportParams): Built | null {
               { header: "Client", cell: (a) => clientName(a.clientId) },
               {
                 header: "Directory",
-                cell: (a) => connectionOf.get(a.connectionId)?.displayName ?? "",
+                cell: (a) => {
+                  const c = connectionOf.get(a.connectionId);
+                  return (
+                    <>
+                      {c?.displayName}
+                      {c?.status === "disabled" && (
+                        <span className="block text-muted-foreground">
+                          Disconnected, no longer updated
+                        </span>
+                      )}
+                    </>
+                  );
+                },
               },
               {
                 header: "Application (client) ID",
@@ -319,56 +347,59 @@ export function useIdentityReport(p: ReportParams): Built | null {
               },
             ]}
           />
-          {credentials.note && (
-            <p className="mt-2 text-xs text-muted-foreground">{credentials.note}</p>
-          )}
-          {unknownAge.length > 0 && (
-            <div className="mt-2 text-xs text-muted-foreground">
-              <p>Whether credentials expired earlier than that could not be read for:</p>
-              <ul className="mt-1 list-disc pl-5">
-                {unknownAge.map((x) => (
-                  <li key={x.id}>{x.text}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {anyAge.length > 0 && (
-            <div className="mt-2 text-xs text-muted-foreground">
-              <p>
-                Applications with an expired credential of any age, including earlier ones that are
-                not listed above. They are in Identity, Applications, with the filter “Expired
-                credential”.
-              </p>
-              <ul className="mt-1 list-disc pl-5">
-                {anyAge.map((x) => (
-                  <li key={x.id}>{x.text}</li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <DirectoryLines lines={credentialNotes}>What may be missing or old:</DirectoryLines>
+          <DirectoryLines lines={unknownAge}>
+            Whether credentials expired earlier than that could not be read for:
+          </DirectoryLines>
+          <DirectoryLines lines={anyAge}>
+            Applications with an expired credential of any age, including earlier ones that are not
+            listed above. They are in Identity, Applications, with the filter “Expired credential”.{" "}
+            {EXPIRED_IS_NOT_AN_OUTAGE_MANY}
+          </DirectoryLines>
+          <DirectoryLines lines={repeated}>
+            Not repeated here, because the same directory was read again through a newer connection:
+          </DirectoryLines>
         </Section>
       </>
     ),
   };
 }
 
+/** A note with one line for each directory it holds for; nothing when it holds for none. */
+function DirectoryLines({
+  lines,
+  children,
+}: {
+  lines: readonly { id: string; text: string }[];
+  children: ReactNode;
+}) {
+  if (!lines.length) return null;
+  return (
+    <div className="mt-2 text-xs text-muted-foreground">
+      <p>{children}</p>
+      <ul className="mt-1 list-disc pl-5">
+        {lines.map((x) => (
+          <li key={x.id}>{x.text}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** "3 app registrations and 1 enterprise application"; null when there is none. */
 function expiredText(totals: ExpiredApplications | undefined): string | null {
-  const parts = [
-    ...(totals?.application ? [pluralize(totals.application, "app registration")] : []),
-    ...(totals?.service_principal
-      ? [pluralize(totals.service_principal, "enterprise application")]
-      : []),
-  ];
+  const parts = APPLICATION_LISTS.flatMap((t) => {
+    const count = totals?.[t];
+    return count ? [expiredCountText(t, count)] : [];
+  });
   return parts.length ? joinNames(parts) : null;
 }
 
 /** Lists that were read but whose number of expired credentials could not be; null when none. */
 function expiredUnknown(totals: ExpiredApplications | undefined): string | null {
-  const lists = [
-    ...(totals?.application === null ? ["app registrations"] : []),
-    ...(totals?.service_principal === null ? ["enterprise applications"] : []),
-  ];
+  const lists = APPLICATION_LISTS.filter((t) => totals?.[t] === null).map(
+    (t) => DIRECTORY_SHORT[t],
+  );
   return lists.length ? joinNames(lists) : null;
 }
 
@@ -443,6 +474,9 @@ function csvRows({
     directory: c?.displayName ?? "",
     tenantId: c?.externalTenantId ?? "",
   });
+  /** A file is read without the notes of the page, so every row of a directory carries its state. */
+  const noteOf = (c: GraphConnection | undefined, note: string) =>
+    [c ? disconnectedText(c) : null, note].filter(Boolean).join(" ");
   const none = { name: "", appId: "", count: "", credential: "", endAt: "", readAt: "", note: "" };
   return [
     ...rows.map((r): CsvRow => ({
@@ -455,7 +489,11 @@ function csvRows({
       credential: "",
       endAt: "",
       readAt: r.read.lastCompleteAt ?? "",
-      note: directoryReadText(r.read) ?? SOURCE_READ_LABEL[r.read.state],
+      note: noteOf(
+        r.connection,
+        directoryReadText(r.read) ??
+          (r.connection.status === "disabled" ? "" : SOURCE_READ_LABEL[r.read.state]),
+      ),
     })),
     ...alerts.flatMap((a) =>
       a.credentials.map((c): CsvRow => ({
@@ -468,7 +506,7 @@ function csvRows({
         credential: KIND_LABEL[c.kind],
         endAt: c.endAt,
         readAt: a.lastSeenAt,
-        note: c.confirmed ? "" : NOT_CONFIRMED,
+        note: noteOf(connectionOf.get(a.connectionId), c.confirmed ? "" : NOT_CONFIRMED),
       })),
     ),
     ...rows.flatMap((r): CsvRow[] => {
@@ -486,7 +524,10 @@ function csvRows({
               name: DIRECTORY_LABEL[type],
               count: total === null ? "Not available" : formatNumber(total),
               readAt: r.read.lastCompleteAt ?? "",
-              note: total === null ? "The number could not be read" : "Expired at any time",
+              note: noteOf(
+                r.connection,
+                total === null ? "The number could not be read" : "Expired at any time",
+              ),
             },
           ];
     }),
@@ -534,16 +575,22 @@ export function useIdentityLine(p: ReportParams): Extra {
   return sectionOf(
     q,
     "Application credentials (Microsoft Entra ID)",
-    ({ connections, alerts, clients, expired: anyAge }) => {
-      const lines = connections.map((c) => {
-        const reads = directoryReads(c, now, organization.settings.stale_after_hours);
-        const own = alerts.filter((a) => a.connectionId === c.id);
+    ({ connections, alerts, clients, expired: anyAge, replaced }) => {
+      // A directory whose applications were all read again through a newer connection has no line.
+      const own = connections.filter((c) =>
+        APPLICATION_LISTS.some((t) => !replaced.has(`${c.id}|${t}`)),
+      );
+      const lines = own.map((c) => {
+        const reads = directoryReads(c, now, organization.settings.stale_after_hours).filter(
+          (r) => !replaced.has(`${c.id}|${r.type}`),
+        );
+        const due = alerts.filter((a) => a.connectionId === c.id);
         return {
           id: c.id,
           name: `${clients.find((x) => x.id === c.clientId)?.name ?? "Client"}, ${c.displayName}`,
-          text: credentialLine(c, reads, own, anyAge.get(c.id), alertDays, now),
+          text: credentialLine(c, reads, due, anyAge.get(c.id), alertDays, now),
           quiet:
-            !own.length &&
+            !due.length &&
             c.status !== "disabled" &&
             !expiredText(anyAge.get(c.id)) &&
             !expiredUnknown(anyAge.get(c.id)) &&

@@ -26,10 +26,13 @@ import {
   TechnicalDetails,
 } from "@/features/shared/record-panel";
 import type { CsvColumn } from "@/lib/domain/csv";
+import { fetchAllRows } from "@/lib/data/fetch-all";
 import { usePagedQuery } from "@/lib/data/hooks";
+import type { EstateRepository } from "@/lib/data/repository";
 import { useNow } from "@/lib/data/use-now";
 import { useRepository } from "@/lib/data/workspace-context";
 import {
+  CAPABILITY_OF_TYPE,
   credentialTiming,
   DIRECTORY_LABEL,
   DIRECTORY_SHORT,
@@ -39,6 +42,7 @@ import {
   type DirectoryFilter,
   type DirectoryObject,
   type DirectoryObjectType,
+  type DirectoryQuery,
 } from "@/lib/domain/directory";
 import {
   directoryEmptyText,
@@ -86,6 +90,8 @@ export function DirectoryList({
   read,
   disconnected,
   search: initialSearch,
+  filter,
+  onFilter,
   about,
 }: {
   type: DirectoryObjectType;
@@ -93,13 +99,14 @@ export function DirectoryList({
   /** Said in the file as well: the data of a disconnected connection is no longer updated. */
   disconnected: string | null;
   search?: string;
+  filter: DirectoryFilter;
+  onFilter: (filter: DirectoryFilter) => void;
   /** What the list contains and what it does not say. */
   about: string;
 }) {
   const repo = useRepository();
   const alertDays = useAlertDays();
   const [search, setSearch] = useState(initialSearch ?? "");
-  const [filter, setFilter] = useState<DirectoryFilter>("returned");
   const [selected, setSelected] = useState<DirectoryObject | null>(null);
   const query = { connectionId: read.connectionId, type, search, filter };
   const result = usePagedQuery(
@@ -139,13 +146,13 @@ export function DirectoryList({
           label={`Search ${DIRECTORY_SHORT[type]}`}
           placeholder={
             type === "user"
-              ? "Search name, email, object ID…"
+              ? "Search name, user principal name, email, object ID…"
               : type === "group"
                 ? "Search name, email, object ID…"
                 : "Search name, application ID, object ID…"
           }
         />
-        <Select value={filter} onValueChange={(v) => setFilter(v as DirectoryFilter)}>
+        <Select value={filter} onValueChange={(v) => onFilter(v as DirectoryFilter)}>
           <SelectTrigger
             size="sm"
             aria-label={`Filter ${DIRECTORY_SHORT[type]}`}
@@ -168,21 +175,7 @@ export function DirectoryList({
               name={DIRECTORY_SHORT[type].replaceAll(" ", "-")}
               disabled={!total}
               columns={csvColumns(type, disconnected ?? directoryReadText(read), read)}
-              load={async () => {
-                const rows: DirectoryObject[] = [];
-                for (let p = 1; ; p++) {
-                  const next = await repo.searchDirectory({ ...query, page: p, pageSize: 500 });
-                  rows.push(...(next?.rows ?? []));
-                  if (next && rows.length >= next.total) return rows;
-                  if (!next?.rows.length)
-                    return {
-                      rows,
-                      partial: next
-                        ? `${rows.length} of ${next.total} rows. The list changed during the export; export it again.`
-                        : `${rows.length} rows. The connection is no longer available to you.`,
-                    };
-                }
-              }}
+              load={() => exportRows(repo, query, read)}
             />
           </div>
         )}
@@ -322,6 +315,43 @@ function columnsOf(
         objectId,
       ];
   }
+}
+
+/**
+ * Every row of the list for a file, which names the date of the list's read. A synchronization
+ * can replace the list between two pages without changing the number of rows, so the read behind
+ * the file must be the same before and after.
+ */
+async function exportRows(
+  repo: EstateRepository,
+  query: DirectoryQuery,
+  read: DirectoryRead,
+): Promise<readonly DirectoryObject[] | { rows: readonly DirectoryObject[]; partial: string }> {
+  const readAt = async () => {
+    const connection = (await repo.listGraphConnections(null)).find(
+      (c) => c.id === query.connectionId,
+    );
+    if (!connection) throw new Error("The connection is no longer available to you.");
+    return connection.capabilities[CAPABILITY_OF_TYPE[query.type]]?.lastCompleteAt ?? null;
+  };
+  if ((await readAt()) !== read.lastCompleteAt)
+    throw new Error("The list was read again since this page was loaded. Load the page again.");
+  const { rows, partial } = await fetchAllRows(
+    async (at) => {
+      const page = await repo.searchDirectory({ ...query, ...at });
+      if (!page) throw new Error("The connection is no longer available to you.");
+      return page;
+    },
+    { pageSize: 500 },
+  );
+  if (partial) return { rows, partial };
+  return (await readAt()) === read.lastCompleteAt
+    ? rows
+    : {
+        rows,
+        partial:
+          "The list was read again during the export, so rows can be missing or come from two reads. Load the page again and repeat the export.",
+      };
 }
 
 /** `state` is why the list is old or no longer updated; null when it is complete and current. */

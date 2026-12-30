@@ -35,6 +35,7 @@ import { ConnectFirst, useNothingConnected } from "@/features/connections/connec
 import { ConnectionsPending } from "@/features/shared/connections-lookup";
 import { SubscriptionStates } from "@/features/shared/subscription-state";
 import { useCan, useHref } from "@/lib/data/workspace-context";
+import { hasUnreadSources, noActionsText } from "@/lib/domain/action-coverage";
 import { BUDGET_STATE_LABELS } from "@/lib/domain/budgets";
 import { totalsByCurrency } from "@/lib/domain/costs";
 import { countLabel, emptyValueLabel, SECURE_SCORE_SOURCE } from "@/lib/domain/read-coverage";
@@ -400,9 +401,11 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
           href={href("/actions")}
           value={actions.items ? formatNumber(actions.items.length) : loading}
           hint={
-            actions.wholeTenantItems
-              ? "Whole Microsoft Entra directories included"
-              : "In the Action Center"
+            actions.coverage && hasUnreadSources(actions.coverage)
+              ? "In the data read so far"
+              : actions.wholeTenantItems
+                ? "Whole Microsoft Entra directories included"
+                : "In the Action Center"
           }
         />
       )}
@@ -571,7 +574,11 @@ function TopActionsCard({ scope, className }: { scope: ScopeFilter; className?: 
   const { clientId } = scope.scope;
   const href = useHref();
   const clients = useClientMap();
-  const { items, wholeTenantItems, isLoading, error, refetch } = useActionItems(clientId, scope);
+  const { items, coverage, wholeTenantItems, isLoading, error, refetch } = useActionItems(
+    clientId,
+    scope,
+  );
+  const incomplete = !!items?.length && !!coverage && hasUnreadSources(coverage);
   return (
     <Card className={className}>
       <CardHeader>
@@ -580,6 +587,7 @@ function TopActionsCard({ scope, className }: { scope: ScopeFilter; className?: 
           <CardDescription>
             {items?.length ? `Newest of ${pluralize(items.length, "open item")}` : "Open items"}
             {wholeTenantItems && ". Whole Microsoft Entra directories included"}
+            {incomplete && ". Some sources were never read completely"}
           </CardDescription>
         </div>
         <Button asChild variant="ghost" size="sm">
@@ -591,14 +599,10 @@ function TopActionsCard({ scope, className }: { scope: ScopeFilter; className?: 
       <CardContent>
         {error ? (
           <ErrorState error={error} onRetry={refetch} />
-        ) : isLoading || !items ? (
+        ) : isLoading || !items || !coverage ? (
           <Skeleton className="h-56" />
         ) : items.length === 0 ? (
-          <EmptyState
-            icon={ListChecks}
-            title="No open items"
-            description="In the data read so far. The Action Center names sources that are not read completely."
-          />
+          <EmptyState icon={ListChecks} {...noActionsText(coverage)} />
         ) : (
           <ul className="divide-y">
             {items.slice(0, 6).map((item) => (

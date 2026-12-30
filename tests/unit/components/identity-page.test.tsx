@@ -129,6 +129,64 @@ describe("Identity overview", () => {
     expect(row).toHaveTextContent(/The last read failed\. Showing data of/);
   });
 
+  describe("application credentials", () => {
+    const alerts = (n: number) => ({
+      listCredentialAlerts: async () => {
+        const [one] = (await repo.listCredentialAlerts(null)).filter(
+          (a) => a.connectionId === full().id,
+        );
+        return Array.from({ length: n }, (_, i) => ({
+          ...one!,
+          appKey: `app-${i}`,
+          displayName: `Application ${i}`,
+        }));
+      },
+    });
+    const names = (t: Awaited<ReturnType<typeof tenant>>) =>
+      t.queryAllByRole("button", { name: /^Application \d+$/ }).map((b) => b.textContent);
+
+    it("the rest is listed in place, exactly as many as announced (C-12)", async () => {
+      show(<IdentityPage />, alerts(32));
+      const t = await tenant(full());
+      fireEvent.click(await t.findByRole("button", { name: "Show 20 more of 27" }));
+      expect(names(t)).toHaveLength(25);
+      expect(document.activeElement).toHaveTextContent("Application 5");
+      fireEvent.click(t.getByRole("button", { name: "Show 7 more" }));
+      expect(names(t)).toEqual(Array.from({ length: 32 }, (_, i) => `Application ${i}`));
+      expect(document.activeElement).toHaveTextContent("Application 25");
+      expect(t.queryByRole("button", { name: /^Show/ })).toBeNull();
+      expect(nav.replace).not.toHaveBeenCalled();
+    });
+
+    it("expired ones of any age stay visible when no alert names them (C-05)", async () => {
+      show(<IdentityPage />, {
+        ...alerts(0),
+        searchDirectory: (q: Parameters<EstateRepository["searchDirectory"]>[0]) =>
+          Promise.resolve({ rows: [], total: q.type === "application" ? 21 : 0 }),
+      });
+      const t = await tenant(full());
+      const any = within(await t.findByTestId("expired-any-age"));
+      expect(any.getByText(/still work is not known/)).toBeVisible();
+      expect(any.queryByText(/enterprise application/i)).toBeNull();
+      fireEvent.click(any.getByRole("button", { name: "21 app registrations" }));
+      const to = new URLSearchParams(String(nav.replace.mock.calls[0]![0]).split("?")[1]);
+      expect(Object.fromEntries(to)).toEqual({
+        tab: "applications",
+        connection: full().id,
+        filter: "expired",
+      });
+    });
+
+    it("a number that cannot be loaded is said, never none", async () => {
+      show(<IdentityPage />, {
+        ...alerts(0),
+        searchDirectory: () => Promise.reject(new Error("refused")),
+      });
+      const any = within(await (await tenant(full())).findByTestId("expired-any-age"));
+      expect(any.getAllByText(/could not be loaded/)).toHaveLength(2);
+    });
+  });
+
   it("a disconnected tenant keeps its data with the date it is kept until", async () => {
     show(
       <IdentityPage />,
@@ -259,6 +317,41 @@ describe("Identity lists", () => {
       expect(text).toMatch(/Client secret: 20\d\d-|Certificate: 20\d\d-|renewed by Microsoft/);
     });
 
+    describe("a list that a synchronization replaces while it is exported (C-09)", () => {
+      const later = (c: GraphConnection): GraphConnection => ({
+        ...c,
+        capabilities: {
+          ...c.capabilities,
+          directory_groups: {
+            ...c.capabilities.directory_groups!,
+            lastCompleteAt: new Date(Date.now() + 60_000).toISOString(),
+          },
+        },
+      });
+      /** The page's own read, then one answer before and one after the rows. */
+      const answers = (...given: GraphConnection[]) => {
+        const c = [full(), ...given];
+        return { listGraphConnections: () => Promise.resolve([c.length > 1 ? c.shift()! : c[0]!]) };
+      };
+
+      it("during the export: the same number of rows is not enough to call it complete", async () => {
+        const file = await exported(answers(full(), later(full())));
+        expect(file.name).toContain("partial");
+        expect(file.lines.length).toBeGreaterThan(1);
+      });
+
+      it("before the export: no file with the date of an earlier read", async () => {
+        nav.params = `tab=groups&connection=${full().id}`;
+        show(<IdentityPage />, answers(later(full())));
+        const button = await screen.findByRole("button", { name: /CSV/i });
+        await waitFor(() => expect(button).toBeEnabled());
+        fireEvent.click(button);
+        await waitFor(() => expect(button).toHaveTextContent("Export CSV"));
+        await waitFor(() => expect(button).toBeEnabled());
+        expect(files).toHaveLength(0);
+      });
+    });
+
     it("an export that ends early is a partial file", async () => {
       const list = (q: Parameters<EstateRepository["searchDirectory"]>[0]) =>
         repo.searchDirectory(q);
@@ -272,6 +365,56 @@ describe("Identity lists", () => {
       });
       expect(cut.name).toContain("partial");
     });
+  });
+
+  describe("the filter is part of the address (C-12)", () => {
+    const filters = (query: string) => {
+      const seen: string[] = [];
+      nav.params = `${query}&connection=${full().id}`;
+      show(<IdentityPage />, {
+        searchDirectory: (q: Parameters<EstateRepository["searchDirectory"]>[0]) => {
+          seen.push(`${q.type}:${q.filter}`);
+          return repo.searchDirectory(q);
+        },
+      });
+      return seen;
+    };
+
+    it("a link opens the applications it speaks about", async () => {
+      const seen = filters("tab=applications&filter=expired");
+      expect(
+        await screen.findByRole("combobox", { name: "Filter app registrations" }),
+      ).toHaveTextContent("Expired credential");
+      await waitFor(() => expect(seen).toContain("application:expired"));
+      expect(seen.every((x) => x === "application:expired")).toBe(true);
+    });
+
+    it.each(["tab=groups&filter=expired", "tab=applications&filter=anything"])(
+      "a filter the list does not have (%s) is not applied",
+      async (query) => {
+        const seen = filters(query);
+        await waitFor(() => expect(seen.length).toBeGreaterThan(0));
+        expect(new Set(seen.map((x) => x.split(":")[1]))).toEqual(new Set(["returned"]));
+      },
+    );
+  });
+
+  it("the search names what it compares, and passes a guest's name unchanged (C-01)", async () => {
+    const guest = "ana.petrova_example.com#EXT#@contoso.example";
+    const seen: (string | undefined)[] = [];
+    nav.params = `tab=users&connection=${full().id}`;
+    show(<IdentityPage />, {
+      searchDirectory: (q: Parameters<EstateRepository["searchDirectory"]>[0]) => {
+        seen.push(q.search);
+        return repo.searchDirectory(q);
+      },
+    });
+    const box = await screen.findByRole("searchbox", { name: "Search users" });
+    expect(box).toHaveAttribute("placeholder", expect.stringContaining("user principal name"));
+    fireEvent.change(box, { target: { value: guest } });
+    await waitFor(() => expect(seen).toContain(guest));
+    // Names of people are personal data: they are searched for, never put into the address.
+    expect(nav.replace).not.toHaveBeenCalled();
   });
 
   it("a refused list asks for nothing and explains itself", async () => {
@@ -555,6 +698,20 @@ describe("Clients and connections", () => {
   });
 
   const state = { connectionId: "x", active: [], lastFinished: null, capabilities: {} };
+  it("client page: expired credentials of any age, although none is due (C-05)", async () => {
+    show(<ClientIdentityCard clientId={full().clientId} />, {
+      ...connections([full()]),
+      listCredentialAlerts: () => Promise.resolve([]),
+      searchDirectory: (q: Parameters<EstateRepository["searchDirectory"]>[0]) =>
+        q.type === "application"
+          ? Promise.resolve({ rows: [], total: 3 })
+          : Promise.reject(new Error("refused")),
+    });
+    expect(await screen.findByTestId("expired-any-age")).toHaveTextContent(
+      "With an expired credential of any age: 3 app registrations. Expired credentials of any age could not be loaded for enterprise applications.",
+    );
+  });
+
   it("the card belongs to Microsoft Graph and does not speak about Azure's state", () => {
     show(
       <GraphRow

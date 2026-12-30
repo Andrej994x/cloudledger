@@ -6,7 +6,9 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useNow } from "@/lib/data/use-now";
 import { formatDate, relativeTime } from "@/lib/domain/format";
 import { CAPABILITY_SHORT } from "@/lib/domain/freshness";
-import { SOURCE_READ_LABEL, type SourceRead } from "@/lib/domain/read-status";
+import { DIRECTORY_SHORT } from "@/lib/domain/directory";
+import type { DirectoryRead } from "@/lib/domain/directory-read";
+import { SOURCE_READ_LABEL, type SourceRead, type SourceReadState } from "@/lib/domain/read-status";
 import { cn } from "@/lib/utils";
 
 /**
@@ -112,33 +114,75 @@ export function SourceReadList({
               {CAPABILITY_SHORT[r.capability]}
             </p>
           ) : (
-            <p className="mb-1 font-medium wrap-anywhere">
-              {r.connection}
-              <span className="font-normal text-muted-foreground">
-                {" "}
-                · {CAPABILITY_SHORT[r.capability]}
-              </span>
-            </p>
+            <ReadName connection={r.connection} source={CAPABILITY_SHORT[r.capability]} />
           )}
-          <dl className="grid gap-1 text-xs">
-            <DetailLine label="State">{SOURCE_READ_LABEL[r.state]}</DetailLine>
-            <DetailLine label="Last attempt">
-              <When iso={r.lastAttemptAt} none={r.state === "not_read" ? "None" : "Not recorded"} />
-            </DetailLine>
-            <DetailLine label="Last complete read">
-              <When iso={r.lastCompleteAt} none="None yet" />
-            </DetailLine>
-            {r.message && (
-              <DetailLine label="Technical message">
-                <span className="font-mono text-[11px] leading-relaxed" data-testid="read-message">
-                  {r.message}
-                </span>
-              </DetailLine>
-            )}
-          </dl>
+          <ReadFacts read={r} />
         </li>
       ))}
     </ul>
+  );
+}
+
+/** The same for Microsoft Entra lists. */
+export function DirectoryReadList({
+  reads,
+}: {
+  /** `connection` is left out when all belong to one directory, whose name is not repeated. */
+  reads: readonly { connection?: string; read: DirectoryRead }[];
+}) {
+  return (
+    <ul className="divide-y">
+      {reads.map(({ connection, read: r }) => (
+        <li key={`${r.connectionId}|${r.type}`} className="py-2.5 first:pt-0 last:pb-0">
+          {connection === undefined ? (
+            <p className="mb-1 font-medium first-letter:uppercase">{DIRECTORY_SHORT[r.type]}</p>
+          ) : (
+            <ReadName connection={connection} source={DIRECTORY_SHORT[r.type]} />
+          )}
+          {r.reason && <p className="mb-1 text-xs wrap-anywhere">{r.reason}</p>}
+          <ReadFacts read={r} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ReadName({ connection, source }: { connection: string; source: string }) {
+  return (
+    <p className="mb-1 font-medium wrap-anywhere">
+      {connection}
+      <span className="font-normal text-muted-foreground"> · {source}</span>
+    </p>
+  );
+}
+
+function ReadFacts({
+  read: r,
+}: {
+  read: {
+    state: SourceReadState;
+    lastAttemptAt: string | null;
+    lastCompleteAt: string | null;
+    message: string | null;
+  };
+}) {
+  return (
+    <dl className="grid gap-1 text-xs">
+      <DetailLine label="State">{SOURCE_READ_LABEL[r.state]}</DetailLine>
+      <DetailLine label="Last attempt">
+        <When iso={r.lastAttemptAt} none={r.state === "not_read" ? "None" : "Not recorded"} />
+      </DetailLine>
+      <DetailLine label="Last complete read">
+        <When iso={r.lastCompleteAt} none="None yet" />
+      </DetailLine>
+      {r.message && (
+        <DetailLine label="Technical message">
+          <span className="font-mono text-[11px] leading-relaxed" data-testid="read-message">
+            {r.message}
+          </span>
+        </DetailLine>
+      )}
+    </dl>
   );
 }
 

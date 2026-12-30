@@ -1,14 +1,18 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScopeFilter } from "@/features/shared/scope-filter";
-import type { Connection } from "@/lib/domain/types";
+import type { Connection, GraphConnection } from "@/lib/domain/types";
 import { connection } from "../factories";
 
 /** C1-13: freshness renders from stored timestamps and the clock only. */
 const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
 
 let connections: Connection[] = [];
-vi.mock("@/lib/data/hooks", () => ({ useConnections: () => ({ data: connections }) }));
+let directories: GraphConnection[] = [];
+vi.mock("@/lib/data/hooks", () => ({
+  useConnections: () => ({ data: connections }),
+  useGraphConnections: () => ({ data: directories }),
+}));
 vi.mock("@/lib/data/workspace-context", () => ({
   useHref: () => (h: string) => h,
   useWorkspace: () => ({ organization: { settings: { stale_after_hours: 48 } } }),
@@ -18,6 +22,7 @@ const { DashboardDataNotice } = await import("@/features/dashboard/data-notice")
 const everywhere = {
   scope: { clientId: null, subscriptionId: null, projectId: null, environmentId: null },
   subscriptionConnection: null,
+  reads: () => true,
 } as unknown as ScopeFilter;
 const notice = () => screen.queryByTestId("dashboard-data-notice");
 const show = (...list: Partial<Connection>[]) => {
@@ -26,6 +31,14 @@ const show = (...list: Partial<Connection>[]) => {
 };
 beforeEach(() => {
   connections = [];
+  directories = [];
+});
+const directory = (over: Partial<GraphConnection>): GraphConnection => ({
+  ...(connection({ id: "g1", displayName: "Entra ID" }) as unknown as GraphConnection),
+  provider: "microsoft_graph",
+  permissionCheck: null,
+  disconnectedAt: null,
+  ...over,
 });
 
 describe("the dashboard names old and missing reads once, for each connection", () => {
@@ -74,6 +87,59 @@ describe("the dashboard names old and missing reads once, for each connection", 
     show(...Array.from({ length: 5 }, () => old as Partial<Connection>));
     expect(screen.getAllByText(/stale, last complete read 3 days ago/)).toHaveLength(3);
     expect(screen.getByRole("link", { name: "2 more connections" })).toBeInTheDocument();
+  });
+});
+
+describe("Microsoft Graph has its own line in the same place (C-14)", () => {
+  const read = (hours: number) => ({
+    status: "available" as const,
+    checkedAt: hoursAgo(hours),
+    lastCompleteAt: hoursAgo(hours),
+  });
+
+  it("names old and refused lists of a directory", () => {
+    directories = [
+      directory({
+        capabilities: {
+          directory_users: read(100),
+          directory_groups: { status: "missing_permission", checkedAt: hoursAgo(1) },
+          directory_applications: read(1),
+          directory_service_principals: read(1),
+        },
+      }),
+    ];
+    show();
+    expect(notice()).toHaveTextContent(
+      "Entra ID: stale, last complete read 4 days ago (users); not available: groups",
+    );
+    expect(notice()).not.toHaveTextContent("app registrations");
+  });
+
+  it("stays in a subscription scope, which narrows Azure only", () => {
+    directories = [directory({ capabilities: { directory_users: read(100) } })];
+    connections = [
+      connection({
+        id: "other",
+        displayName: "Other subscription",
+        capabilities: { costs: { status: "available", lastCompleteAt: hoursAgo(100) } },
+      }),
+    ];
+    render(<DashboardDataNotice scope={{ ...everywhere, reads: () => false } as ScopeFilter} />);
+    expect(notice()).toHaveTextContent("Entra ID: stale");
+    expect(notice()).not.toHaveTextContent("Other subscription");
+  });
+
+  it.each<[string, Partial<GraphConnection>]>([
+    ["current lists", { capabilities: { directory_users: read(1) } }],
+    ["a first read that has not finished", { capabilities: {} }],
+    [
+      "a disconnected directory",
+      { status: "disabled", capabilities: { directory_users: read(500) } },
+    ],
+  ])("says nothing for %s", (_what, over) => {
+    directories = [directory(over)];
+    show();
+    expect(notice()).toBeNull();
   });
 });
 

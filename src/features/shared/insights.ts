@@ -5,8 +5,10 @@ import { clientResourceKey, fetchResourcesById, fetchResourcesByKey } from "@/li
 import { useRepoQuery } from "@/lib/data/hooks";
 import type { Refinement } from "@/lib/data/scope-context";
 import { useNow } from "@/lib/data/use-now";
-import { useWorkspace } from "@/lib/data/workspace-context";
+import { listExpiredApplications } from "@/lib/data/expired-applications";
+import { useCan, useWorkspace } from "@/lib/data/workspace-context";
 import { buildActionItems, type ActionItem } from "@/lib/domain/action-center";
+import { actionCoverage, type ActionCoverage } from "@/lib/domain/action-coverage";
 import { budgetSpend, evaluateBudget, type BudgetStatus } from "@/lib/domain/budgets";
 import {
   costCoverage,
@@ -170,14 +172,18 @@ export interface ActionScope {
   matches: (row: { resourceId?: string | null; subscriptionId?: string | null }) => boolean;
   budget: (b: Budget) => boolean;
   connection: (connectionId: string) => boolean;
+  /** Whether the connection's reads are behind the scope's items. */
+  reads: (connectionId: string) => boolean;
 }
 
 export function useActionItems(clientId: string | null, scope?: ActionScope) {
   const { organization } = useWorkspace();
   // CX-R1-06: Action Center freshness items advance with time on an open page.
   const now = useNow();
+  const can = useCan();
+  const identity = can("identity.view");
   const budgets = useBudgetStatuses(clientId);
-  const base = useRepoQuery(["actions", clientId], async (r) => {
+  const base = useRepoQuery(["actions", clientId, identity], async (r) => {
     const [
       findings,
       recommendations,
@@ -195,8 +201,14 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
       r.listMonitorAlerts({ clientId, statuses: ["open", "acknowledged", "in_progress"] }),
       r.listGraphConnections(clientId),
     ]);
-    // Empty for a member without `identity.view`: the database decides.
-    const credentialAlerts = graphConnections.length ? await r.listCredentialAlerts(clientId) : [];
+    // Nothing for a member without `identity.view`; the database decides the same.
+    const [credentialAlerts, expiredApplications] =
+      identity && graphConnections.length
+        ? await Promise.all([
+            r.listCredentialAlerts(clientId),
+            listExpiredApplications(r, graphConnections),
+          ])
+        : [[], []];
     // Alert targets are ARM ids: resolve them to inventory resources (scope filter, links).
     const keys = [
       ...new Set(rawAlerts.map((a) => a.targetResourceKey).filter((k): k is string => !!k)),
@@ -227,6 +239,7 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
       resources,
       graphConnections,
       credentialAlerts,
+      expiredApplications,
     };
   });
 
@@ -252,6 +265,7 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
       // tenant, so none of them narrows what Microsoft Graph returned.
       graphConnections: base.data.graphConnections,
       credentialAlerts: base.data.credentialAlerts,
+      expiredApplications: base.data.expiredApplications,
       credentialAlertDays: organization.settings.credential_alert_days,
       syncStates: keep
         ? base.data.syncStates.filter(
@@ -267,8 +281,22 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
     });
   }, [base.data, budgets.data, organization.settings, scope, now]);
 
+  // What the list is based on, from the same read as the list itself.
+  const coverage = useMemo<ActionCoverage | undefined>(() => {
+    if (!base.data || (scope?.refined && !scope.ready)) return undefined;
+    return actionCoverage({
+      connections: base.data.connections.filter((c) => !scope || scope.reads(c.id)),
+      graphConnections: base.data.graphConnections,
+      failedLists: base.data.expiredApplications.filter((l) => l.objects === null),
+      can,
+      now,
+      staleAfterHours: organization.settings.stale_after_hours,
+    });
+  }, [base.data, organization.settings, scope, now, can]);
+
   return {
     items,
+    coverage,
     /** The scope is refined and the client has directories, which it does not narrow. */
     wholeTenantItems: !!scope?.refined && !!base.data?.graphConnections.length,
     isLoading: base.isLoading || budgets.isLoading || (!!scope?.refined && !scope.ready),

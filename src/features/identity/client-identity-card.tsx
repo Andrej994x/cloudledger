@@ -9,11 +9,12 @@ import { ServiceStatusBadge } from "@/features/connections/service-row";
 import { useServiceStatus } from "@/features/connections/use-service-status";
 import { connectDirectoryPath } from "@/features/connections/connect-path";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { countExpiredApplications, expiredTotals } from "@/lib/data/expired-applications";
 import { useGraphConnections, useRepoQuery, useSyncStates } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useNow } from "@/lib/data/use-now";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
-import { DIRECTORY_LABEL } from "@/lib/domain/directory";
+import { DIRECTORY_LABEL, DIRECTORY_SHORT, joinNames } from "@/lib/domain/directory";
 import type { DirectoryKind } from "@/lib/domain/customer-directories";
 import { directoryReads, disconnectedText, lastReadText } from "@/lib/domain/directory-read";
 import { formatDate, formatNumber } from "@/lib/domain/format";
@@ -126,6 +127,14 @@ function Directory({
   const appsRead = appLists.some((r) => r.hasCompleteRead);
   const allAppsRead = appLists.every((r) => r.hasCompleteRead);
   const due = alerts.data?.filter((a) => a.connectionId === c.id).length;
+  const expired = useRepoQuery(
+    ["directory", "expired", c.id, ...appLists.map((r) => r.lastCompleteAt)],
+    (r) => countExpiredApplications(r, c),
+    { enabled: allowed && appsRead },
+  );
+  const totals = expiredTotals(expired.isError ? "failed" : expired.data, c);
+  const anyAge = totals.filter((t) => t.count).map((t) => t.text);
+  const unknown = totals.filter((t) => t.count === null).map((t) => DIRECTORY_SHORT[t.type]);
   return (
     <section
       aria-label={c.displayName}
@@ -190,6 +199,18 @@ function Directory({
                   ? "Loading application credentials…"
                   : `${due} application${due === 1 ? "" : "s"} with a credential that ends within ${alertDays} days or ended in the last ${alertDays} days${allAppsRead ? "" : ", in the lists that were read completely"}.`}
           </p>
+          {(anyAge.length > 0 || unknown.length > 0) && (
+            <p className="text-xs text-muted-foreground" data-testid="expired-any-age">
+              {[
+                anyAge.length ? `With an expired credential of any age: ${joinNames(anyAge)}.` : "",
+                unknown.length
+                  ? `Expired credentials of any age could not be loaded for ${joinNames(unknown)}.`
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+            </p>
+          )}
         </>
       ) : (
         <p className="text-xs text-muted-foreground">

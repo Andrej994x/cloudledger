@@ -15,15 +15,20 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { DetailsPopover, SourceReadList } from "@/features/shared/read-details";
+import { DetailsPopover, DirectoryReadList, SourceReadList } from "@/features/shared/read-details";
 import { StatePair } from "@/features/shared/state-pair";
-import { useClientMap, useConnections } from "@/lib/data/hooks";
-import { useNow } from "@/lib/data/use-now";
-import { useHref, useWorkspace } from "@/lib/data/workspace-context";
+import { useClientMap } from "@/lib/data/hooks";
+import { useHref } from "@/lib/data/workspace-context";
 import type { ActionItem, ActionKind } from "@/lib/domain/action-center";
+import {
+  hasUnreadSources,
+  noActionsText,
+  notInRoleText,
+  type ActionCoverage,
+} from "@/lib/domain/action-coverage";
+import { joinNames } from "@/lib/domain/directory";
 import { relativeTime } from "@/lib/domain/format";
-import { sourceRead, type SourceRead } from "@/lib/domain/read-status";
-import { useScopeFilter, type ScopeFilter } from "@/features/shared/scope-filter";
+import { useScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice, WHOLE_TENANT_ITEMS } from "@/features/shared/scope-notice";
 import { useActionItems } from "@/features/shared/insights";
 import { usePagedItems } from "@/lib/use-page";
@@ -38,31 +43,6 @@ const SEVERITY_LABEL = {
   info: "Info",
 };
 
-/** Microsoft sources whose records become items; without a complete read an item can be missing. */
-const ACTION_SOURCES = [
-  "defender",
-  "advisor",
-  "monitor_alerts",
-  "resource_health",
-  "service_health",
-] as const;
-
-function useUnreadActionSources(clientId: string | null, scope: ScopeFilter): SourceRead[] {
-  const connections = useConnections(clientId);
-  const { organization } = useWorkspace();
-  const now = useNow();
-  return (connections.data ?? [])
-    .filter(
-      (c) =>
-        c.status !== "disabled" &&
-        (!scope.scope.subscriptionId || c.id === scope.subscriptionConnection),
-    )
-    .flatMap((c) =>
-      ACTION_SOURCES.map((k) => sourceRead(c, k, now, organization.settings.stale_after_hours)),
-    )
-    .filter((r) => !r.hasCompleteRead);
-}
-
 /** Microsoft's own order of its severities; items without one come after them. */
 const SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"];
 const rank = (i: ActionItem) =>
@@ -75,13 +55,15 @@ export function ActionCenterPage() {
   const scope = useScopeFilter();
   const { clientId } = scope.scope;
   const clients = useClientMap();
-  const { items, wholeTenantItems, isLoading, error, refetch } = useActionItems(clientId, scope);
+  const { items, coverage, wholeTenantItems, isLoading, error, refetch } = useActionItems(
+    clientId,
+    scope,
+  );
   const [kinds, setKinds] = useState<string[]>([]);
   const [severities, setSeverities] = useState<string[]>([]);
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<Sort>("newest");
   const all = items ?? [];
-  const unread = useUnreadActionSources(clientId, scope);
   const clientName = (i: ActionItem) => (i.clientId && clients.get(i.clientId)?.name) || null;
   const text = search.trim().toLowerCase();
   const matching = all.filter(
@@ -89,7 +71,7 @@ export function ActionCenterPage() {
       (!kinds.length || kinds.includes(i.kind)) &&
       (!severities.length || (i.severity !== null && severities.includes(i.severity))) &&
       (!text ||
-        [i.title, i.why, i.resourceName, clientName(i)].some((x) =>
+        [i.title, i.why, i.detail, i.resourceName, clientName(i)].some((x) =>
           x?.toLowerCase().includes(text),
         )),
   );
@@ -166,20 +148,7 @@ export function ActionCenterPage() {
             : ""}
         </p>
       </FilterBar>
-      {unread.length > 0 && (
-        <div
-          role="status"
-          className="mb-3 flex flex-wrap items-center gap-x-3 rounded-lg border border-warning/40 bg-warning/5 px-3 py-1.5 text-sm"
-          data-testid="actions-incomplete"
-        >
-          <span>
-            This list may be incomplete: some Microsoft sources were never read completely.
-          </span>
-          <DetailsPopover title="Sources without a complete read">
-            <SourceReadList reads={unread} />
-          </DetailsPopover>
-        </div>
-      )}
+      {coverage && <Coverage coverage={coverage} empty={items?.length === 0} />}
       {error ? (
         <ErrorState error={error} onRetry={refetch} />
       ) : isLoading || !items ? (
@@ -187,18 +156,9 @@ export function ActionCenterPage() {
       ) : rows.length === 0 ? (
         <EmptyState
           icon={ListChecks}
-          title={
-            all.length
-              ? "No items match these filters"
-              : unread.length
-                ? "No open items in the data read so far"
-                : "No open items"
-          }
-          description={
-            all.length || unread.length
-              ? undefined
-              : "No open Microsoft records, crossed budget thresholds, failed syncs or expiring credentials."
-          }
+          {...(all.length || !coverage
+            ? { title: "No items match these filters" }
+            : noActionsText(coverage))}
         />
       ) : (
         <PagedResults
@@ -213,6 +173,51 @@ export function ActionCenterPage() {
             ))}
           </ul>
         </PagedResults>
+      )}
+    </>
+  );
+}
+
+/** What the list cannot contain: sources without a complete read, and what the role leaves out. */
+function Coverage({ coverage: c, empty }: { coverage: ActionCoverage; empty: boolean }) {
+  // An empty list says it in its own text.
+  const role = empty ? null : notInRoleText(c);
+  return (
+    <>
+      {hasUnreadSources(c) && (
+        <div
+          role="status"
+          className="mb-3 flex flex-wrap items-center gap-x-3 rounded-lg border border-warning/40 bg-warning/5 px-3 py-1.5 text-sm"
+          data-testid="actions-incomplete"
+        >
+          <span>
+            This list may be incomplete:{" "}
+            {[
+              c.azure.length || c.directories.length
+                ? "some Microsoft sources were never read completely"
+                : null,
+              c.notLoaded.length
+                ? `expired credentials could not be loaded for ${joinNames(c.notLoaded)}`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(", and ")}
+            .
+          </span>
+          {(c.azure.length > 0 || c.directories.length > 0) && (
+            <DetailsPopover title="Sources without a complete read">
+              <div className="grid gap-2.5">
+                {c.azure.length > 0 && <SourceReadList reads={c.azure} />}
+                {c.directories.length > 0 && <DirectoryReadList reads={c.directories} />}
+              </div>
+            </DetailsPopover>
+          )}
+        </div>
+      )}
+      {role && (
+        <p className="mb-3 text-xs text-muted-foreground" data-testid="actions-role">
+          {role}
+        </p>
       )}
     </>
   );

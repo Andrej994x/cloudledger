@@ -119,6 +119,10 @@ export function useScopeFilter() {
     (connectionId: string) => connectionInScope(connectionId, scope, subscriptionConnection),
     [scope, subscriptionConnection],
   );
+  const reads = useCallback(
+    (connectionId: string) => !scope.subscriptionId || connectionId === subscriptionConnection,
+    [scope.subscriptionId, subscriptionConnection],
+  );
   const ready = !refined || !!query.data;
   const truncated = query.data?.truncated ?? false;
   return useMemo(
@@ -136,6 +140,11 @@ export function useScopeFilter() {
       subscriptionConnection,
       budget,
       connection,
+      /**
+       * Whether a connection's reads are behind what the scope shows: all of them, or only the one
+       * that reads the selected subscription. A project or environment does not narrow them.
+       */
+      reads,
       /** Explains what a refined scope leaves out, or null. */
       excludedClientLevel: refined
         ? scope.projectId || scope.environmentId
@@ -155,6 +164,7 @@ export function useScopeFilter() {
       subscriptionConnection,
       budget,
       connection,
+      reads,
       scope,
     ],
   );

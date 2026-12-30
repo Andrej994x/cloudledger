@@ -4,11 +4,22 @@ import {
   daysUntil,
   DEFAULT_CREDENTIAL_ALERT_DAYS,
   DIRECTORY_SHORT,
+  earlierExpired,
+  EXPIRED_IS_NOT_AN_OUTAGE,
+  EXPIRED_IS_NOT_AN_OUTAGE_MANY,
+  joinNames,
   unconfirmedText,
   type CredentialAlert,
+  type DirectoryObject,
 } from "./directory";
-import { directoryRead, disconnectedText } from "./directory-read";
-import { formatDate } from "./format";
+import {
+  directoryRead,
+  disconnectedText,
+  replacedLists,
+  withoutReplaced,
+  type DirectoryRead,
+} from "./directory-read";
+import { formatDate, pluralize } from "./format";
 import {
   CAPABILITY_SHORT,
   connectionFreshness,
@@ -106,6 +117,10 @@ const NO_STATE = { microsoft: null, team: null, detail: null, resourceName: null
 
 const ACTIVE = ["open", "acknowledged", "in_progress"];
 
+/** Applications named in the text of one item, and in its details. */
+const NAMED_APPLICATIONS = 3;
+const DETAILED_APPLICATIONS = 20;
+
 export interface ActionInputs {
   now: Date;
   findings: readonly Finding[];
@@ -116,6 +131,16 @@ export interface ActionInputs {
   graphConnections?: readonly GraphConnection[];
   /** One entry per application with a credential near or past its end date (GR-06). */
   credentialAlerts?: readonly CredentialAlert[];
+  /**
+   * Applications with an expired credential of any age, per list. Those that ended before the
+   * period of `credentialAlerts` stay here as one item per list until Microsoft no longer returns
+   * them.
+   */
+  expiredApplications?: readonly {
+    connectionId: string;
+    type: "application" | "service_principal";
+    objects: readonly DirectoryObject[] | null;
+  }[];
   /** Days before an end date from which it is listed (organization setting). */
   credentialAlertDays?: number;
   /** Per-connection synchronization state (exact per connection, CX-C1-R2-03). */
@@ -336,7 +361,34 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
     [...graph.values()].filter((g) => g.clientId === c.clientId).length > 1
       ? ` Directory: ${c.displayName}.`
       : "";
-  for (const a of input.credentialAlerts ?? []) {
+  /** Why dates may no longer hold: a disconnected directory, or lists without a current read. */
+  const datesNote = (
+    c: GraphConnection,
+    reads: readonly DirectoryRead[],
+    credentials: CredentialAlert["credentials"],
+  ): string | null => {
+    const notCurrent = reads.filter((r) => r.state !== "complete");
+    return (
+      disconnectedText(c) ??
+      ([
+        ...notCurrent.map(
+          (r) =>
+            `${r.reason ? `${r.reason} ` : ""}The ${reads.length > 1 ? `dates from ${DIRECTORY_SHORT[r.type]} are` : "date is"} from the last complete read, ${formatDate(r.lastCompleteAt, { time: true })} UTC; whether ${reads.length > 1 ? "they still apply" : "it still applies"} is not known.`,
+        ),
+        unconfirmedText({
+          credentials: credentials.filter((k) => !notCurrent.some((r) => r.type === k.type)),
+        }),
+      ]
+        .filter(Boolean)
+        .join(" ") ||
+        null)
+    );
+  };
+  const credentialLine = (k: CredentialAlert["credentials"][number]) =>
+    `${k.kind === "certificate" ? "Certificate" : "Client secret"} ${k.displayName ?? k.keyId ?? "without a name"}: ${formatDate(k.endAt, { time: true })} UTC`;
+  // The same directory read through a newer connection is not listed a second time.
+  const graphConnections = input.graphConnections ?? [];
+  for (const a of withoutReplaced(input.credentialAlerts ?? [], graphConnections)) {
     const c = graph.get(a.connectionId);
     if (!c) continue;
     const days = daysUntil(a.firstEndAt, input.now);
@@ -347,21 +399,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
     const reads = [...new Set(a.credentials.map((k) => k.type))].map((t) =>
       directoryRead(c, t, input.now, input.staleAfterHours),
     );
-    const notCurrent = reads.filter((r) => r.state !== "complete");
-    const old =
-      disconnectedText(c) ??
-      ([
-        ...notCurrent.map(
-          (r) =>
-            `${r.reason ? `${r.reason} ` : ""}The ${reads.length > 1 ? `dates from ${DIRECTORY_SHORT[r.type]} are` : "date is"} from the last complete read, ${formatDate(r.lastCompleteAt, { time: true })} UTC; whether ${reads.length > 1 ? "they still apply" : "it still applies"} is not known.`,
-        ),
-        unconfirmedText({
-          credentials: a.credentials.filter((k) => !notCurrent.some((r) => r.type === k.type)),
-        }),
-      ]
-        .filter(Boolean)
-        .join(" ") ||
-        null);
+    const old = datesNote(c, reads, a.credentials);
     items.push({
       id: `app-credential:${a.connectionId}:${a.appKey}`,
       kind: "credential",
@@ -379,19 +417,14 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         a.credentials.length > 1
           ? `; ${a.credentials.length} credentials of this application are in this period`
           : ""
-      }.${directoryName(c)}${old ? ` ${old}` : ""}`,
+      }.${expired ? ` ${EXPIRED_IS_NOT_AN_OUTAGE}` : ""}${directoryName(c)}${old ? ` ${old}` : ""}`,
       microsoft: {
         state: old ? "not_reported" : "active",
         label: old ? "Not confirmed by a current read" : "Returned by Microsoft Entra ID",
         readAt: a.lastSeenAt,
       },
       team: null,
-      detail: a.credentials
-        .map(
-          (k) =>
-            `${k.kind === "certificate" ? "Certificate" : "Client secret"} ${k.displayName ?? k.keyId ?? "without a name"}: ${formatDate(k.endAt, { time: true })} UTC`,
-        )
-        .join("\n"),
+      detail: a.credentials.map(credentialLine).join("\n"),
       clientId: a.clientId,
       resourceId: null,
       resourceName: null,
@@ -400,6 +433,69 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         Math.min(now, Date.parse(a.firstEndAt) - alertDays * 86_400_000),
       ).toISOString(),
       // The title says when it ends; the day it came into the period is CloudLedger's own rule.
+      since: null,
+    });
+  }
+
+  // Credentials that ended before that period are still unresolved. They are one item per list,
+  // so that a directory with many old applications does not hide everything else, and the item
+  // stays until a complete read no longer returns any of them.
+  const replaced = replacedLists(graphConnections);
+  for (const list of input.expiredApplications ?? []) {
+    const c = graph.get(list.connectionId);
+    if (!c || !list.objects || replaced.has(`${list.connectionId}|${list.type}`)) continue;
+    const apps = earlierExpired(list.objects, input.now, alertDays);
+    if (!apps.length) continue;
+    const credentials = apps.flatMap((a) => a.credentials);
+    const latest = credentials
+      .map((k) => k.endAt)
+      .sort((a, b) => Date.parse(b) - Date.parse(a))[0]!;
+    const read = directoryRead(c, list.type, input.now, input.staleAfterHours);
+    const old = datesNote(c, [read], credentials);
+    const name = (a: (typeof apps)[number]) => a.displayName ?? a.appKey;
+    const only = apps.length === 1 ? apps[0]! : null;
+    items.push({
+      id: `app-credential-earlier:${c.id}:${list.type}`,
+      kind: "credential",
+      severity: null,
+      title: only
+        ? `${name(only)}: ${
+            only.credentials.length > 1
+              ? `${only.credentials.length} credentials`
+              : only.credentials[0]!.kind === "certificate"
+                ? "certificate"
+                : "client secret"
+          } expired more than ${alertDays} days ago`
+        : `${pluralize(apps.length, list.type === "application" ? "app registration" : "enterprise application")} with credentials that expired more than ${alertDays} days ago`,
+      why: `Microsoft still returned ${credentials.length > 1 ? "them" : "it"} in the last complete read.${
+        only
+          ? ""
+          : ` ${joinNames([
+              ...apps.slice(0, NAMED_APPLICATIONS).map(name),
+              ...(apps.length > NAMED_APPLICATIONS
+                ? [`${apps.length - NAMED_APPLICATIONS} more`]
+                : []),
+            ])}.`
+      } ${only ? EXPIRED_IS_NOT_AN_OUTAGE : EXPIRED_IS_NOT_AN_OUTAGE_MANY}${directoryName(c)}${old ? ` ${old}` : ""}`,
+      microsoft: {
+        state: old ? "not_reported" : "active",
+        label: old ? "Not confirmed by a current read" : "Returned by Microsoft Entra ID",
+        readAt: read.lastCompleteAt,
+      },
+      team: null,
+      detail: [
+        ...apps
+          .slice(0, DETAILED_APPLICATIONS)
+          .flatMap((a) => a.credentials.map((k) => `${name(a)}. ${credentialLine(k)}`)),
+        ...(apps.length > DETAILED_APPLICATIONS
+          ? [`${apps.length - DETAILED_APPLICATIONS} more applications in Identity`]
+          : []),
+      ].join("\n"),
+      clientId: c.clientId,
+      resourceId: null,
+      resourceName: null,
+      href: `/identity?tab=applications${list.type === "service_principal" ? "&view=enterprise" : ""}&connection=${c.id}&filter=expired`,
+      detectedAt: latest,
       since: null,
     });
   }

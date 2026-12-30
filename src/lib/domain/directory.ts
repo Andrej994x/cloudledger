@@ -286,6 +286,11 @@ export const FILTERS_OF_TYPE: Record<DirectoryObjectType, readonly DirectoryFilt
   ],
 };
 
+/** The filter named in an address, when the list has it; otherwise the list's first one. */
+export function listFilter(type: DirectoryObjectType, value: string | null): DirectoryFilter {
+  return FILTERS_OF_TYPE[type].find((f) => f === value) ?? "returned";
+}
+
 export interface DirectoryQuery {
   connectionId: string;
   type: DirectoryObjectType;
@@ -330,6 +335,72 @@ export function unconfirmedText(a: Pick<CredentialAlert, "credentials">): string
     ...(kinds.has("certificate") ? ["certificates"] : []),
   ];
   return `Microsoft's latest answer left out this application's ${joinNames(names)}; whether their dates still apply is not known.`;
+}
+
+/**
+ * Said beside an expired application credential. The end date is a fact about one credential;
+ * whether the application still signs in, with this or another credential, is not read.
+ */
+export const EXPIRED_IS_NOT_AN_OUTAGE =
+  "Whether the application still works is not known: it may use another credential.";
+export const EXPIRED_IS_NOT_AN_OUTAGE_MANY =
+  "Whether these applications still work is not known: they may use other credentials.";
+
+/** An application with credentials that ended before the period of the credential alerts. */
+export interface EarlierExpired {
+  objectId: string;
+  /** Application (client) ID, or the object id when Microsoft returned none. */
+  appKey: string;
+  displayName: string | null;
+  lastSeenAt: string;
+  /** The first to end comes first. */
+  credentials: CredentialAlert["credentials"];
+}
+
+/**
+ * Of applications with an expired credential, those whose credential ended more than `alertDays`
+ * ago, which `directory_credential_alerts` no longer lists. They stay until a complete read no
+ * longer returns the credential: time alone resolves nothing.
+ */
+export function earlierExpired(
+  objects: readonly DirectoryObject[],
+  now: Date,
+  alertDays: number,
+): EarlierExpired[] {
+  const before = now.getTime() - alertDays * 86_400_000;
+  return objects.flatMap((o) => {
+    if (o.type !== "application" && o.type !== "service_principal") return [];
+    const type = o.type;
+    const credentials = o.credentials
+      .flatMap((c) =>
+        c.endAt && !c.renewedByMicrosoft && !c.notReturnedSince && Date.parse(c.endAt) < before
+          ? [
+              {
+                type,
+                kind: c.kind,
+                keyId: c.keyId,
+                displayName: c.displayName,
+                endAt: c.endAt,
+                confirmed: !!(c.kind === "secret"
+                  ? o.properties.secretsReturned
+                  : o.properties.certificatesReturned),
+              },
+            ]
+          : [],
+      )
+      .sort((a, b) => a.endAt.localeCompare(b.endAt));
+    return credentials.length
+      ? [
+          {
+            objectId: o.objectId,
+            appKey: o.appId ?? o.objectId,
+            displayName: o.displayName,
+            lastSeenAt: o.lastSeenAt,
+            credentials,
+          },
+        ]
+      : [];
+  });
 }
 
 /** A stored directory object looked up by its object id, for Azure role assignments. */

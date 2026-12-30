@@ -4,6 +4,7 @@ import {
   DIRECTORY_OBJECT_TYPES,
   DIRECTORY_PERMISSION,
   DIRECTORY_SHORT,
+  type CredentialAlert,
   type DirectoryName,
   type DirectoryObjectType,
 } from "./directory";
@@ -147,6 +148,54 @@ export function disconnectedText(
     Date.parse(c.disconnectedAt) + DIRECTORY_RETENTION_DAYS * 86_400_000,
   ).toISOString();
   return `Disconnected on ${formatDate(c.disconnectedAt)}. The data shown is no longer updated and is deleted after ${formatDate(until)}.`;
+}
+
+/**
+ * Lists of disconnected connections that another connection of the same client and tenant has read
+ * completely since, as `connection|list`. Their stored data describes the same directory a second
+ * time, so what is listed from the newer read is not listed again from the older one. Until that
+ * read exists, the older data is the only one and stays.
+ */
+export function replacedLists(
+  connections: readonly Pick<
+    GraphConnection,
+    "id" | "clientId" | "externalTenantId" | "status" | "capabilities"
+  >[],
+): Set<string> {
+  const tenant = (c: { externalTenantId: string | null }) => c.externalTenantId?.toLowerCase();
+  const out = new Set<string>();
+  for (const old of connections) {
+    if (old.status !== "disabled" || !tenant(old)) continue;
+    for (const type of DIRECTORY_OBJECT_TYPES) {
+      const cap = CAPABILITY_OF_TYPE[type];
+      const before = Date.parse(old.capabilities[cap]?.lastCompleteAt ?? "") || 0;
+      const newer = connections.some(
+        (c) =>
+          c.status !== "disabled" &&
+          c.clientId === old.clientId &&
+          tenant(c) === tenant(old) &&
+          Date.parse(c.capabilities[cap]?.lastCompleteAt ?? "") >= before,
+      );
+      if (newer) out.add(`${old.id}|${type}`);
+    }
+  }
+  return out;
+}
+
+/** The alerts without credentials of replaced lists; an application of both lists keeps the rest. */
+export function withoutReplaced(
+  alerts: readonly CredentialAlert[],
+  connections: Parameters<typeof replacedLists>[0],
+): CredentialAlert[] {
+  const replaced = replacedLists(connections);
+  if (!replaced.size) return [...alerts];
+  return alerts.flatMap((a) => {
+    const credentials = a.credentials.filter((c) => !replaced.has(`${a.connectionId}|${c.type}`));
+    if (credentials.length === a.credentials.length) return [a];
+    if (!credentials.length) return [];
+    const type = credentials.some((c) => c.type === a.type) ? a.type : credentials[0]!.type;
+    return [{ ...a, type, credentials, firstEndAt: credentials[0]!.endAt }];
+  });
 }
 
 // ---------------------------------------------------------------- names in Azure RBAC (plan 5.4)

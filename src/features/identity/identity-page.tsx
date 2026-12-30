@@ -3,7 +3,8 @@
 import { ContactRound, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useRef } from "react";
+import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { PageHeader } from "@/components/shared/page-header";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
@@ -22,6 +23,7 @@ import {
 import { TableScroll } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AboutData, SourceStateBadge } from "@/features/shared/capability-read-state";
+import { countExpiredApplications, expiredTotals } from "@/lib/data/expired-applications";
 import { useClientMap, useClientName, useGraphConnections, useRepoQuery } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useNow } from "@/lib/data/use-now";
@@ -34,10 +36,13 @@ import {
 import {
   DIRECTORY_LABEL,
   DIRECTORY_SHORT,
+  EXPIRED_IS_NOT_AN_OUTAGE_MANY,
   joinNames,
+  listFilter,
   unconfirmedText,
   type CredentialAlert,
   type DirectoryCounts,
+  type DirectoryFilter,
   type DirectoryObjectType,
 } from "@/lib/domain/directory";
 import {
@@ -62,6 +67,8 @@ import { endDateText, KIND_LABEL, useAlertDays } from "./directory-view";
 
 const TABS = ["overview", "users", "groups", "applications"] as const;
 type Tab = (typeof TABS)[number];
+
+type PageParam = "tab" | "view" | "connection" | "q" | "filter";
 
 /** The selector's entry for the overview of every directory in scope. */
 const ALL = "all";
@@ -106,7 +113,7 @@ export function IdentityPage() {
   const tab: Tab = TABS.find((t) => t === tabParam) ?? "overview";
   const enterprise = params.get("view") === "enterprise";
   /** All parameters of this page in one navigation; what is not named keeps its value. */
-  const go = (next: Partial<Record<"tab" | "view" | "connection" | "q", string | null>>) => {
+  const go = (next: Partial<Record<PageParam, string | null>>) => {
     const p = new URLSearchParams(params.toString());
     for (const [k, v] of Object.entries(next)) {
       if (v) p.set(k, v);
@@ -222,7 +229,9 @@ export function IdentityPage() {
       {header}
       <Tabs
         value={tab}
-        onValueChange={(v) => go({ tab: v === "overview" ? null : v, q: null, view: null })}
+        onValueChange={(v) =>
+          go({ tab: v === "overview" ? null : v, q: null, view: null, filter: null })
+        }
       >
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
@@ -258,7 +267,9 @@ export function IdentityPage() {
                 </span>
                 <Select
                   value={chosen?.id ?? (tab === "overview" ? ALL : "")}
-                  onValueChange={(v) => go({ connection: v === ALL ? null : v, q: null })}
+                  onValueChange={(v) =>
+                    go({ connection: v === ALL ? null : v, q: null, filter: null })
+                  }
                 >
                   <SelectTrigger
                     ref={selector}
@@ -327,7 +338,7 @@ export function IdentityPage() {
               onChoose={(id) => {
                 // The buttons disappear with the choice; the selector names what was chosen.
                 selector.current?.focus();
-                go({ connection: id, q: null });
+                go({ connection: id });
               }}
             />
           </TabsContent>
@@ -342,6 +353,8 @@ export function IdentityPage() {
                 connection={chosen}
                 type={TYPE_OF_TAB[t]}
                 about={ABOUT_LIST[TYPE_OF_TAB[t]]}
+                filter={params.get("filter")}
+                onFilter={(filter) => go({ filter })}
               />
             </TabsContent>
           ))}
@@ -351,7 +364,9 @@ export function IdentityPage() {
               className="mb-3"
               aria-label="Kind of application"
               value={enterprise ? "enterprise" : "registrations"}
-              onValueChange={(v) => go({ view: v === "enterprise" ? "enterprise" : null })}
+              onValueChange={(v) =>
+                go({ view: v === "enterprise" ? "enterprise" : null, filter: null })
+              }
             >
               <SegmentedItem value="registrations">App registrations</SegmentedItem>
               <SegmentedItem value="enterprise">Enterprise applications</SegmentedItem>
@@ -361,6 +376,8 @@ export function IdentityPage() {
               type={enterprise ? "service_principal" : "application"}
               about={ABOUT_LIST[enterprise ? "service_principal" : "application"]}
               search={params.get("q") ?? undefined}
+              filter={params.get("filter")}
+              onFilter={(filter) => go({ filter })}
             />
           </TabsContent>
         )}
@@ -425,11 +442,16 @@ function ListOf({
   type,
   about,
   search,
+  filter,
+  onFilter,
 }: {
   connection: GraphConnection;
   type: DirectoryObjectType;
   about: string;
   search?: string;
+  /** From the address, so that a link can open the list it speaks about. */
+  filter: string | null;
+  onFilter: (filter: DirectoryFilter | null) => void;
 }) {
   const { organization } = useWorkspace();
   const now = useNow();
@@ -442,11 +464,19 @@ function ListOf({
       disconnected={disconnectedText(connection)}
       about={about}
       search={search}
+      filter={listFilter(type, filter)}
+      onFilter={(f) => onFilter(f === "returned" ? null : f)}
     />
   );
 }
 
-type Open = (next: { tab?: string; view?: string | null; connection?: string; q?: string }) => void;
+type Open = (next: {
+  tab?: string;
+  view?: string | null;
+  connection?: string;
+  q?: string;
+  filter?: DirectoryFilter;
+}) => void;
 
 const TAB_OF_TYPE: Record<DirectoryObjectType, { tab: string; view: string | null }> = {
   user: { tab: "users", view: null },
@@ -623,8 +653,13 @@ function Count({
 }
 
 const FIRST = 5;
+/** Applications added each time more of them are asked for. */
+const MORE = 20;
 
-/** Applications whose credentials ended or end soon, by the dates Microsoft returned. */
+/**
+ * Applications whose credentials ended or end soon, by the dates Microsoft returned, and how many
+ * have an expired credential of any age: time alone never makes an expired credential disappear.
+ */
 function CredentialSection({
   connection: c,
   reads,
@@ -641,6 +676,15 @@ function CredentialSection({
   const lists = reads.filter((r) => r.type === "application" || r.type === "service_principal");
   const unread = lists.filter((r) => !r.hasCompleteRead);
   const old = lists.filter((r) => r.hasCompleteRead && r.state !== "complete");
+  const expired = useRepoQuery(
+    ["directory", "expired", c.id, ...lists.map((r) => r.lastCompleteAt)],
+    (r) => countExpiredApplications(r, c),
+    { enabled: unread.length < lists.length },
+  );
+  const totals = expiredTotals(expired.isError ? "failed" : expired.data, c);
+  const [shown, setShown] = useState(FIRST);
+  const list = useRef<HTMLUListElement>(null);
+  const rest = alerts && alerts !== "failed" ? alerts.length - shown : 0;
   return (
     <section aria-label={`Application credentials of ${c.displayName}`}>
       <h3 className="mb-1 text-sm font-medium">Application credentials</h3>
@@ -665,8 +709,8 @@ function CredentialSection({
               .
             </p>
           ) : (
-            <ul className="grid gap-2 text-sm">
-              {alerts.slice(0, FIRST).map((a) => (
+            <ul ref={list} className="grid gap-2 text-sm">
+              {alerts.slice(0, shown).map((a) => (
                 <li key={a.appKey} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   <button
                     type="button"
@@ -692,14 +736,53 @@ function CredentialSection({
               ))}
             </ul>
           )}
-          {alerts.length > FIRST && (
+          {rest > 0 && (
             <button
               type="button"
-              className="mt-2 text-xs font-medium text-primary hover:underline"
-              onClick={() => onOpen({ tab: "applications", view: null, connection: c.id })}
+              className="mt-2 min-h-6 text-xs font-medium text-primary hover:underline pointer-coarse:min-h-8"
+              onClick={() => {
+                // The button can disappear: the reader continues at the first entry it added.
+                flushSync(() => setShown(shown + MORE));
+                list.current?.children[shown]?.querySelector("button")?.focus();
+              }}
             >
-              {alerts.length - FIRST} more in Applications
+              {rest > MORE ? `Show ${MORE} more of ${rest}` : `Show ${rest} more`}
             </button>
+          )}
+          {totals.some((t) => t.count !== 0) && (
+            <div className="mt-3 border-t pt-2 text-xs" data-testid="expired-any-age">
+              <p className="text-muted-foreground">With an expired credential of any age:</p>
+              <ul className="my-1 grid gap-0.5">
+                {totals.map((t) =>
+                  t.count === 0 ? null : (
+                    <li key={t.type}>
+                      {t.count === null ? (
+                        <span className="text-muted-foreground">
+                          {DIRECTORY_LABEL[t.type]}: could not be loaded
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="min-h-6 text-left font-medium text-primary hover:underline pointer-coarse:min-h-8"
+                          onClick={() =>
+                            onOpen({
+                              ...TAB_OF_TYPE[t.type],
+                              connection: c.id,
+                              filter: "expired",
+                            })
+                          }
+                        >
+                          {t.text}
+                        </button>
+                      )}
+                    </li>
+                  ),
+                )}
+              </ul>
+              {totals.some((t) => t.count) && (
+                <p className="text-muted-foreground">{EXPIRED_IS_NOT_AN_OUTAGE_MANY}</p>
+              )}
+            </div>
           )}
           {(unread.length > 0 || old.length > 0) && (
             <p className="mt-2 text-xs text-muted-foreground">

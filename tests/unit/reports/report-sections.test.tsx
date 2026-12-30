@@ -283,7 +283,10 @@ describe("Microsoft identity report", () => {
     const lists = await section("Lists per directory");
     expect(lists.getAllByText("Not read yet").length).toBeGreaterThan(3);
     const credentials = await section("Application credentials");
-    expect(credentials.getByText(/Not included, because there is no complete read/)).toBeVisible();
+    // Said for each directory by itself.
+    expect(
+      credentials.getAllByText(/Not included, because there is no complete read/),
+    ).toHaveLength((await repo.listGraphConnections(null)).length);
     expect(credentials.queryByText(/^None/)).toBeNull();
     expect(credentials.getByText(/^Unknown: no list with application credentials/)).toBeVisible();
     const csv = report.csv()!;
@@ -376,6 +379,88 @@ describe("Microsoft identity report", () => {
       ).length,
     ).toBe(3);
     expect(line.queryByText(/^No expired credential/)).toBeNull();
+  });
+
+  const values = (csv: ReportCsv) => {
+    const column = (h: string) => csv.columns.find((c) => c.header === h)!;
+    return csv.rows.map((r) => (h: string) => String(column(h).value(r) ?? ""));
+  };
+
+  it("what is missing or old is said for its directory, not for all of them (C-13)", async () => {
+    const all = await repo.listGraphConnections(null);
+    const [a, b] = all.filter((c) => c.displayName.startsWith("Northstar"));
+    show("identity", {
+      listGraphConnections: () =>
+        Promise.resolve([
+          {
+            ...a!,
+            capabilities: { ...a!.capabilities, directory_service_principals: undefined },
+          },
+          b!,
+        ]),
+    });
+    const s = await section("Application credentials");
+    const note = s.getByText(/Not included, because there is no complete read/);
+    expect(note).toHaveTextContent(`${a!.displayName}: `);
+    expect(note).toHaveTextContent("enterprise applications");
+    expect(note).not.toHaveTextContent(b!.displayName);
+  });
+
+  it("every row of a disconnected directory says so in the file (C-08)", async () => {
+    const all = await repo.listGraphConnections(null);
+    const alerts = await repo.listCredentialAlerts(null);
+    const gone = all.find((c) => alerts.some((a) => a.connectionId === c.id))!;
+    const report = show("identity", {
+      listGraphConnections: () =>
+        Promise.resolve(
+          all.map((c) =>
+            c.id === gone.id
+              ? { ...c, status: "disabled", disconnectedAt: new Date().toISOString() }
+              : c,
+          ),
+        ),
+    });
+    const s = await section("Application credentials");
+    expect(s.getAllByText("Disconnected, no longer updated").length).toBeGreaterThan(0);
+    const rows = values(report.csv()!);
+    const own = rows.filter((v) => v("Directory") === gone.displayName);
+    expect(new Set(own.map((v) => v("Record")))).toEqual(
+      new Set(["List", "Application credential", "Applications with an expired credential"]),
+    );
+    for (const v of own) expect(v("State")).toMatch(/^Disconnected on .* no longer updated/);
+    for (const v of rows.filter((x) => x("Directory") !== gone.displayName))
+      expect(v("State")).not.toContain("Disconnected");
+  });
+
+  it("a directory connected again is listed once, from the newer read (C-07)", async () => {
+    const [first] = await repo.listGraphConnections(null);
+    const alerts = (await repo.listCredentialAlerts(null)).filter(
+      (a) => a.connectionId === first!.id,
+    );
+    expect(alerts.length).toBeGreaterThan(0);
+    const newer = { ...first!, id: "newer", displayName: "Connected again" };
+    const older = { ...first!, status: "disabled", disconnectedAt: new Date().toISOString() };
+    const both = {
+      listGraphConnections: () => Promise.resolve([older, newer]),
+      listCredentialAlerts: () =>
+        Promise.resolve([...alerts, ...alerts.map((a) => ({ ...a, connectionId: "newer" }))]),
+      searchDirectory: () => Promise.resolve({ rows: [], total: 2 }),
+    };
+    const report = show("identity", both);
+    const s = await section("Application credentials");
+    expect(s.getByText(/the same directory was read again/)).toBeVisible();
+    expect(s.queryByText("Disconnected, no longer updated")).toBeNull();
+    const rows = values(report.csv()!);
+    const of = (record: string) =>
+      new Set(rows.filter((v) => v("Record") === record).map((v) => v("Directory")));
+    expect(of("Application credential")).toEqual(new Set(["Connected again"]));
+    expect(of("Applications with an expired credential")).toEqual(new Set(["Connected again"]));
+    // The stored lists of both stay visible, with their own state.
+    expect(of("List")).toEqual(new Set([first!.displayName, "Connected again"]));
+    cleanup();
+    show("executive", both);
+    const line = await section("Application credentials (Microsoft Entra ID)");
+    expect(line.queryByText(/disconnected connection/)).toBeNull();
   });
 
   it("a failed read is named and there is no file", async () => {
