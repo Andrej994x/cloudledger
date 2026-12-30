@@ -181,7 +181,7 @@ began earlier. The review covered every `createAdminClient()` call (2026-12-10):
 | `provisionDemoWorkspace`                                                                  | `getLiveSession` before seeding; the target is re-validated as a demo organization owned by the caller                                                                                                                                |
 | `resetDemoWorkspace`                                                                      | no secret key: `public.reset_demo_workspace` runs as the user and locks the live session                                                                                                                                              |
 | `uploadAvatar` (R4)                                                                       | `getLiveSession` first; the object goes only into the verified user's own folder after server-side re-encoding; the profile is then updated with the user's session, and the object is removed again if that fails                    |
-| `loadCredential`, `rotateCredentials`                                                     | worker and operator only; never reachable from a user request                                                                                                                                                                         |
+| `loadCredential`, `checkCredentials`, `rotateCredentials` (`rotation.ts`)                 | worker and operator only; never reachable from a user request                                                                                                                                                                         |
 
 Tests: `tests/unit/consent-routes.test.ts`, `tests/unit/credential-actions.test.ts`,
 `tests/integration/consent-binding.test.ts`, `tests/integration/session-termination-r3.test.ts`,
@@ -213,10 +213,16 @@ sequenceDiagram
   ciphertext copied to another connection fails to decrypt.
 - **Key versioning and rotation:** `CREDENTIAL_ENCRYPTION_KEYS="1:<b64>,2:<b64>"` with
   `CREDENTIAL_ENCRYPTION_KEY_VERSION` selecting the key for new ciphertext.
-  `pnpm credentials:rotate` re-encrypts every credential that uses an older version. Each
-  write is a compare-and-swap on the credential's revision (`rotate_connection_credential`):
-  a credential replaced or revoked meanwhile is skipped, never overwritten or re-created.
-  Run it until it reports zero skipped and zero failures before removing an old key.
+  `pnpm credentials:rotate` (`src/lib/encryption/rotation.ts`) re-encrypts every credential that
+  uses an older version, however many there are. Each write is a compare-and-swap on the
+  credential's revision (`rotate_connection_credential`): a credential replaced or revoked
+  meanwhile is skipped, never overwritten or re-created. A new envelope is opened again before it
+  replaces the old one, a credential never goes back to an older key, and the rotation is called
+  complete only after every stored credential was read back and opened with the current key, and a
+  second reading found the same revisions. It starts only with the check value of the key that the
+  application uses, so that a host with another key under the same number cannot rotate.
+  Procedure, recovery and removal of the old key:
+  [CREDENTIAL_KEY_ROTATION.md](./CREDENTIAL_KEY_ROTATION.md).
 - **Storage:** only in `private.cloud_credentials`, which `anon` and `authenticated` cannot
   read. Credential changes (`create_service_principal_connection`,
   `replace_connection_credential`, `revoke_connection_access`) are SECURITY DEFINER functions

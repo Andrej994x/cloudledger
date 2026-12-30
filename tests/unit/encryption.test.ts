@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   credentialAad,
   CredentialDecryptionError,
@@ -7,6 +7,7 @@ import {
   encryptSecret,
   reencryptIfStale,
 } from "@/lib/encryption/cipher";
+import { readCredential } from "@/lib/encryption/vault";
 
 const k1 = randomBytes(32);
 const k2 = randomBytes(32);
@@ -79,5 +80,61 @@ describe("credential cipher", () => {
     expect(rotated?.keyVersion).toBe(2);
     expect(decryptSecret(rotated!, new Map([[2, k2]]), aad)).toBe(SECRET);
     expect(reencryptIfStale(rotated!, keys, { key: k2, keyVersion: 2 }, aad)).toBeNull();
+  });
+});
+
+describe("an opened credential that is not one", () => {
+  const id = "6f1c2b8e-0000-4000-8000-000000000001";
+  const open = (plaintext: string) => {
+    try {
+      readCredential(id, encryptSecret(plaintext, { key: k1, keyVersion: 1, aad }), keys);
+    } catch (e) {
+      return e;
+    }
+    return null;
+  };
+
+  // The message of a JSON error quotes the text it could not read.
+  it.each([SECRET, `{"type":"client_secret","clientSecret":"${SECRET}`, `["${SECRET}"]`, "", "{}"])(
+    "is refused without a word of what it holds (%#)",
+    (plaintext) => {
+      const e = open(plaintext);
+      expect(e).toBeInstanceOf(CredentialDecryptionError);
+      expect((e as CredentialDecryptionError).opened).toBe(true);
+      expect(`${String(e)} ${JSON.stringify(e)} ${(e as Error).cause}`).not.toContain("TEST_ONLY");
+    },
+  );
+
+  it("is told apart from one that could not be opened", () => {
+    const rec = encryptSecret(SECRET, { key: k2, keyVersion: 1, aad });
+    expect(() => readCredential(id, rec, keys)).toThrow(
+      expect.objectContaining({ name: "CredentialDecryptionError", opened: false }) as Error,
+    );
+  });
+});
+
+describe("configured encryption keys", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+  const configured = async (value: string, version = "1") => {
+    vi.resetModules();
+    vi.stubEnv("SUPABASE_SECRET_KEY", "TEST_ONLY_secret_key_of_the_unit_test");
+    vi.stubEnv("CREDENTIAL_ENCRYPTION_KEYS", value);
+    vi.stubEnv("CREDENTIAL_ENCRYPTION_KEY_VERSION", version);
+    return (await import("@/lib/env/server")).serverEnv();
+  };
+  const [a, b] = [k1.toString("base64"), k2.toString("base64")];
+
+  it("accepts several versions", async () => {
+    const env = await configured(`1:${a},2:${b}`, "2");
+    expect([...env.CREDENTIAL_ENCRYPTION_KEYS.keys()]).toEqual([1, 2]);
+  });
+
+  it("refuses two keys with one version, and names no key", async () => {
+    const e = await configured(`1:${a},1:${b}`).catch((x: unknown) => x);
+    expect(String(e)).toContain("CREDENTIAL_ENCRYPTION_KEYS");
+    for (const key of [a, b]) expect(String(e)).not.toContain(key);
   });
 });

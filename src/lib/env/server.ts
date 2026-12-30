@@ -30,7 +30,13 @@ const schema = z.object({
         ctx.addIssue({ code: "custom", message: bad.error.issues[0]?.message ?? "invalid key" });
         return z.NEVER;
       }
-      return new Map(parsed.map((p) => [p.data!.version, p.data!.key]));
+      const keys = new Map(parsed.map((p) => [p.data!.version, p.data!.key]));
+      // Of two keys with one version only the last would be used, and nobody would be told.
+      if (keys.size !== parsed.length) {
+        ctx.addIssue({ code: "custom", message: "every key needs its own version" });
+        return z.NEVER;
+      }
+      return keys;
     }),
   CREDENTIAL_ENCRYPTION_KEY_VERSION: z.coerce.number().int().positive(),
   AZURE_MULTITENANT_CLIENT_ID: z

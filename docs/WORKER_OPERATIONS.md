@@ -189,8 +189,9 @@ request-body logging off.
 Jobs fail with a credential error after a key change.
 
 1. Make sure `CREDENTIAL_ENCRYPTION_KEYS` lists every key version still referenced.
-2. Run `pnpm credentials:rotate` from a trusted host with the same keys
-   ([SECURITY.md](./SECURITY.md)).
+2. Run `pnpm credentials:rotate --check` from a trusted host with the same keys. It changes nothing
+   and names the connections and key versions that cannot be opened. What to do about them:
+   [CREDENTIAL_KEY_ROTATION.md](./CREDENTIAL_KEY_ROTATION.md), "Recovery".
 
 ### Emails not arriving
 

@@ -43,7 +43,7 @@ owner where acceptance is allowed, before the C10 release. Mandatory gates are n
 | Health           | `GET /api/health` returns `{"status":"ok"}`                                                                                                                                              |
 | Security headers | Set for every route in `next.config.ts`                                                                                                                                                  |
 | Worker           | Separate process with graceful shutdown, heartbeats, stale-job recovery, retries; `/health`, time-budgeted runs and `Dockerfile.worker` ([WORKER_OPERATIONS.md](./WORKER_OPERATIONS.md)) |
-| Key rotation     | `pnpm credentials:rotate`                                                                                                                                                                |
+| Key rotation     | `pnpm credentials:rotate`, by [CREDENTIAL_KEY_ROTATION.md](./CREDENTIAL_KEY_ROTATION.md)                                                                                                 |
 | CI               | Lint, types, unit, pgTAP, integration, build, E2E, secret and dependency scanning on every pull request                                                                                  |
 
 ## Required before going live

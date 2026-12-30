@@ -7,7 +7,6 @@ import {
   CredentialDecryptionError,
   decryptSecret,
   encryptSecret,
-  reencryptIfStale,
   type EncryptedSecret,
 } from "./cipher";
 
@@ -16,7 +15,7 @@ import {
  * written by database functions that the signed-in user calls with their own session
  * (`create_service_principal_connection`, `replace_connection_credential`), so the caller's
  * permission is checked in the same transaction as the write. Reading (sync worker, and
- * `loadShareableCredential` for one application used twice) and key rotation use
+ * `loadShareableCredential` for one application used twice) and key rotation (`rotation.ts`) use
  * service-role-only functions.
  *
  * Plaintext secrets exist only in memory for the duration of a request or sync job.
@@ -41,16 +40,28 @@ export function sealCredential(connectionId: string, payload: CredentialPayload)
   });
 }
 
-export function openCredential(connectionId: string, record: EncryptedSecret): CredentialPayload {
-  const plaintext = decryptSecret(
-    record,
-    serverEnv().CREDENTIAL_ENCRYPTION_KEYS,
-    credentialAad(connectionId),
-  );
-  const parsed = credentialPayloadSchema.safeParse(JSON.parse(plaintext));
+/** Opens an envelope with the given keys. Errors never carry a part of what it holds. */
+export function readCredential(
+  connectionId: string,
+  record: EncryptedSecret,
+  keys: ReadonlyMap<number, Buffer>,
+): CredentialPayload {
+  const plaintext = decryptSecret(record, keys, credentialAad(connectionId));
+  let value: unknown;
+  try {
+    value = JSON.parse(plaintext);
+  } catch {
+    // The message of a JSON error quotes its input, which here is the secret.
+    value = undefined;
+  }
+  const parsed = credentialPayloadSchema.safeParse(value);
   if (!parsed.success)
-    throw new CredentialDecryptionError("Stored credential has an unknown format");
+    throw new CredentialDecryptionError("Stored credential has an unknown format", true);
   return parsed.data;
+}
+
+export function openCredential(connectionId: string, record: EncryptedSecret): CredentialPayload {
+  return readCredential(connectionId, record, serverEnv().CREDENTIAL_ENCRYPTION_KEYS);
 }
 
 /** Returns the decrypted credential, or null when none is stored (or it was revoked). */
@@ -108,58 +119,4 @@ export async function loadShareableCredential(
   } catch {
     return { ok: false, reason: "failed" };
   }
-}
-
-/**
- * Re-encrypts every credential stored with an older key version. Run after adding a new key
- * and switching CREDENTIAL_ENCRYPTION_KEY_VERSION (`pnpm credentials:rotate`).
- *
- * Each write is a compare-and-swap on the credential revision that was listed: a credential
- * replaced, rotated or revoked meanwhile is skipped (never overwritten or re-created) and
- * picked up by the next run if it still uses an old key. Expiry metadata is never touched.
- */
-export async function rotateCredentials(): Promise<{
-  rotated: number;
-  skipped: number;
-  failed: number;
-}> {
-  const db = createAdminClient();
-  const current = currentKey();
-  const { data, error } = await db.rpc("list_credentials_for_rotation", {
-    p_current_version: current.keyVersion,
-  });
-  if (error) throw new Error("Could not list credentials for rotation");
-  let rotated = 0;
-  let skipped = 0;
-  let failed = 0;
-  for (const row of data ?? []) {
-    try {
-      const next = reencryptIfStale(
-        {
-          keyVersion: row.key_version,
-          iv: row.iv,
-          authTag: row.auth_tag,
-          ciphertext: row.ciphertext,
-        },
-        serverEnv().CREDENTIAL_ENCRYPTION_KEYS,
-        current,
-        credentialAad(row.connection_id),
-      );
-      if (!next) continue;
-      const { data: swapped, error: e } = await db.rpc("rotate_connection_credential", {
-        p_connection_id: row.connection_id,
-        p_expected_revision: row.revision,
-        p_key_version: next.keyVersion,
-        p_iv: next.iv,
-        p_auth_tag: next.authTag,
-        p_ciphertext: next.ciphertext,
-      });
-      if (e) failed++;
-      else if (swapped === true) rotated++;
-      else skipped++;
-    } catch {
-      failed++;
-    }
-  }
-  return { rotated, skipped, failed };
 }

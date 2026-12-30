@@ -347,9 +347,20 @@ export class LiveRepository implements EstateRepository {
     const ids = [...new Set(objectIds.map((x) => x.toLowerCase()))];
     const batches: string[][] = [];
     for (let i = 0; i < ids.length; i += 1000) batches.push(ids.slice(i, i + 1000));
+    // One id can stand in several directories of the client, so a batch can answer with more rows.
     const rows = await Promise.all(
-      batches.map(async (p_object_ids) =>
-        check(await this.db.rpc("directory_names", { p_client: clientId, p_object_ids })),
+      batches.map((p_object_ids) =>
+        readSteady(
+          "Directory names",
+          (from, to) =>
+            this.db
+              .rpc("directory_names", { p_client: clientId, p_object_ids })
+              .order("connection_id")
+              .order("object_type")
+              .order("object_id")
+              .range(from, to),
+          fail,
+        ),
       ),
     );
     return rows.flat().map((r) => ({

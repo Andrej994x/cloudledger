@@ -413,3 +413,41 @@ test("a member of another client and a viewer see no directory that is not their
     await expect(second.locator("main")).not.toContainText(id);
   await second.context().close();
 });
+
+test("the dashboard lists Microsoft Graph connections too, each under its client", async ({
+  page,
+}) => {
+  const owner = await createUserWithOrganization("dashboard-graph");
+  const [alpha, beta] = await Promise.all([
+    createOrganizationClient(owner.organizationId, "Alpha Retail"),
+    createOrganizationClient(owner.organizationId, "Beta Logistics"),
+  ]);
+  await createConnectionWithCapabilities(owner.organizationId, alpha, "Alpha Azure", {});
+  await createConnectionWithCapabilities(
+    owner.organizationId,
+    beta,
+    "Beta directory",
+    {},
+    { provider: "microsoft_graph", status: "error" },
+  );
+  await signIn(page, owner);
+
+  const card = page
+    .locator('[data-slot="card"]')
+    .filter({ has: page.getByText("State and last sync", { exact: true }) });
+  await expect(card.getByRole("listitem")).toHaveCount(2);
+  const directory = card.getByRole("listitem").filter({ hasText: "Beta directory" });
+  await expect(directory).toContainText("Beta Logistics · Microsoft Graph");
+  // A directory that needs attention is visible here, not only on its own page.
+  await expect(directory.getByTestId("service-status")).toHaveAttribute("data-state", "failed");
+
+  await page
+    .getByRole("combobox", { name: /Select client scope/ })
+    .filter({ visible: true })
+    .first()
+    .click();
+  await page.getByRole("option", { name: /Beta Logistics/ }).click();
+  await expect(card.getByRole("listitem")).toHaveCount(1);
+  await expect(directory).toBeVisible();
+  await expect(card).not.toContainText("No cloud connections");
+});

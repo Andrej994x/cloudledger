@@ -96,7 +96,7 @@ synthetic and are never queued. See [SYNCHRONIZATION.md](./SYNCHRONIZATION.md) a
 | `pnpm screenshots`                                                                                | Regenerates `public/screenshots` from the public demo (after a build)                                                     |
 | `pnpm db:reset`                                                                                   | Recreates the **local** database from migrations                                                                          |
 | `pnpm db:types`                                                                                   | Regenerates `src/types/database.ts` after a migration                                                                     |
-| `pnpm credentials:rotate`                                                                         | Re-encrypts stored credentials with the current key version                                                               |
+| `pnpm credentials:rotate`                                                                         | Re-encrypts stored credentials with the current key version ([procedure](./CREDENTIAL_KEY_ROTATION.md))                   |
 | `pnpm check:clock`                                                                                | Checks this computer's and local Supabase's clock against internet time (two-step verification needs < 30 s drift)        |
 
 See [TESTING.md](./TESTING.md) for details.

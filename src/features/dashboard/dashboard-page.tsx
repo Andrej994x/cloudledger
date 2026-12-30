@@ -24,7 +24,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Segmented, SegmentedItem } from "@/components/ui/segmented";
-import { useClientMap, useConnections, useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
+import {
+  useClientMap,
+  useConnections,
+  useGraphConnections,
+  useRepoQuery,
+  useSubscriptions,
+} from "@/lib/data/hooks";
 import { ConnectFirst, useNothingConnected } from "@/features/connections/connect-first";
 import { ConnectionsPending } from "@/features/shared/connections-lookup";
 import { SubscriptionStates } from "@/features/shared/subscription-state";
@@ -43,9 +49,11 @@ import {
   relativeTime,
 } from "@/lib/domain/format";
 import { readsShortText } from "@/lib/domain/read-status";
+import { isGraph } from "@/lib/domain/shared-application";
 import type {
   Connection,
   ConnectionSyncState,
+  GraphConnection,
   HealthState,
   Subscription,
 } from "@/lib/domain/types";
@@ -849,7 +857,8 @@ function RecentChangesCard({ scope }: { scope: ScopeFilter }) {
 }
 
 /**
- * One connection: its state in one word, and apart from it the result of the last sync.
+ * One connection, Azure or Microsoft Graph: its state in one word, and apart from it the result
+ * of the last sync.
  */
 function ConnectionLine({
   connection: c,
@@ -858,7 +867,7 @@ function ConnectionLine({
   subscriptions,
   only,
 }: {
-  connection: Connection;
+  connection: Connection | GraphConnection;
   client: string | null;
   sync: ConnectionSyncState | undefined | null;
   subscriptions: Subscription[] | undefined;
@@ -879,6 +888,7 @@ function ConnectionLine({
         <span className="block text-xs wrap-anywhere text-muted-foreground">
           {[
             client,
+            isGraph(c) ? "Microsoft Graph" : null,
             last && last !== "not_loaded"
               ? `last sync ${last.status ? `${syncStatusLabel(last.status).toLowerCase()} ` : ""}${relativeTime(last.at)}`
               : last === null
@@ -904,15 +914,17 @@ function ConnectionsCard({ scope }: { scope: ScopeFilter }) {
   const { clientId } = scope.scope;
   const href = useHref();
   const clients = useClientMap();
-  const listed = useConnections(clientId);
+  const { subscriptionId } = scope.scope;
+  const azure = useConnections(clientId);
+  const graph = useGraphConnections(clientId);
   // A subscription scope shows the connection that reads it; project and environment scopes
-  // span the client's connections.
-  const connections = {
-    ...listed,
-    data: listed.data?.filter(
-      (c) => !scope.scope.subscriptionId || c.id === scope.subscriptionConnection,
-    ),
-  };
+  // span the client's connections. A directory belongs to no subscription.
+  const connections: (Connection | GraphConnection)[] = [
+    ...(azure.data ?? []).filter((c) => !subscriptionId || c.id === scope.subscriptionConnection),
+    ...(subscriptionId ? [] : (graph.data ?? [])),
+  ].sort((a, b) => a.displayName.localeCompare(b.displayName));
+  // Not known is not the same as none, and what was loaded before is not the current state.
+  const graphFailed = !subscriptionId && !!graph.error;
   // Each connection's last finished job, exact per connection (CX-C1-R2-03).
   const states = useRepoQuery(["sync-states", clientId], (r) => r.getSyncStates(clientId));
   // F-08: Microsoft's subscription state per subscription, as context.
@@ -931,11 +943,11 @@ function ConnectionsCard({ scope }: { scope: ScopeFilter }) {
         </Button>
       </CardHeader>
       <CardContent>
-        {connections.error ? (
-          <ErrorState error={connections.error} onRetry={() => void connections.refetch()} />
-        ) : connections.isLoading ? (
+        {azure.error ? (
+          <ErrorState error={azure.error} onRetry={() => void azure.refetch()} />
+        ) : azure.isLoading || (!subscriptionId && graph.isLoading) ? (
           <Skeleton className="h-40" />
-        ) : !connections.data?.length ? (
+        ) : !connections.length && !graphFailed ? (
           <EmptyState
             icon={Cable}
             title="No cloud connections"
@@ -943,21 +955,28 @@ function ConnectionsCard({ scope }: { scope: ScopeFilter }) {
           />
         ) : (
           <ul className="-my-2 divide-y">
-            {connections.data.slice(0, 6).map((c) => (
+            {connections.slice(0, 6).map((c) => (
               <ConnectionLine
                 key={c.id}
                 connection={c}
                 client={clientId ? null : (clients.get(c.clientId)?.name ?? null)}
                 sync={knownSyncState(states, c.id)}
                 subscriptions={subs.data}
-                only={scope.scope.subscriptionId}
+                only={subscriptionId}
               />
             ))}
-            {connections.data.length > 6 && (
+            {connections.length > 6 && (
               <li className="py-2 text-sm">
                 <Link href={href("/connections")} className="text-primary hover:underline">
-                  {pluralize(connections.data.length - 6, "more connection")}
+                  {pluralize(connections.length - 6, "more connection")}
                 </Link>
+              </li>
+            )}
+            {graphFailed && (
+              <li className="py-2 text-xs text-muted-foreground">
+                {graph.data
+                  ? "Microsoft Graph connections could not be refreshed. An earlier state is shown."
+                  : "Microsoft Graph connections could not be loaded."}
               </li>
             )}
           </ul>

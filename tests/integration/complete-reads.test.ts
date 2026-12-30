@@ -173,6 +173,30 @@ describe("B3-W1: complete reads beyond the 1,000-row Data API cap", () => {
     expect(listed.clientIds).toHaveLength(1050);
   });
 
+  it("names every principal when one id stands in several directories of a client", async () => {
+    // 700 ids are one request, and 1,400 rows are its answer.
+    const connections = await sql<{ id: string }[]>`
+      insert into public.cloud_connections (organization_id, client_id, provider, display_name,
+        auth_method, external_tenant_id, application_id, status)
+      select ${orgId}, ${estate.clientId}, 'microsoft_graph', 'Names ' || g, 'service_principal',
+        gen_random_uuid()::text, gen_random_uuid()::text, 'active' from generate_series(1, 2) g
+      returning id`;
+    await sql`
+      insert into public.directory_objects (organization_id, client_id, connection_id, tenant_id,
+        object_type, object_id, display_name, first_seen_at, last_seen_at)
+      select ${orgId}, ${estate.clientId}, c.id, c.external_tenant_id, 'user',
+        '0d0d0d0d-0000-4000-8000-' || lpad(g::text, 12, '0'), c.display_name || ' ' || g, now(), now()
+        from public.cloud_connections c, generate_series(1, 700) g
+       where c.id in ${sql(connections.map((c) => c.id))}`;
+    const wanted = Array.from(
+      { length: 700 },
+      (_, i) => `0D0D0D0D-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    );
+    const names = await repo.directoryNames(estate.clientId, wanted);
+    expect(new Set(names.map((n) => `${n.connectionId} ${n.objectId}`)).size).toBe(1400);
+    expect(names).toHaveLength(1400);
+  });
+
   it("a list with exactly as many rows as one request returns is complete, not an error", async () => {
     const other = await seedEstate(orgId, "Exactly 1,000");
     await sql`delete from public.health_events where client_id = ${other.clientId}`;

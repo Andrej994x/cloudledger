@@ -752,3 +752,79 @@ is a normal test now; the other tables stay open.
 
 **Limits.** The wizard was run against synthetic answers of the server, never against Microsoft. The widths are emulated; no real phone,
 tablet or Safari was used. The administrator consent was not run to its end.
+
+## 19. Rotation of the encryption key, and the rehearsal before real tenants (2026-12-30)
+
+Requested by the owner before a second directory and a client with an independent tenant are connected. Synthetic data
+only: no Microsoft request, no real credential or key, no migration, no new permission.
+
+**Rotation of CloudLedger's encryption key.** `pnpm credentials:rotate` read one answer of the Data API, so it handled
+1,000 credentials and did not say that more remained. It is rewritten (`src/lib/encryption/rotation.ts`), with a
+[procedure](../CREDENTIAL_KEY_ROTATION.md).
+
+| Requirement                                            | How                                                                                                                                                                                                      | Evidence (`tests/integration/credential-rotation.test.ts`)                                                                                 |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Every credential, whatever the number                  | Pages by connection id until one is empty; compared with the count of the database                                                                                                                       | 0, 1, 999, 1,000, 1,001, 1,172, 5,000 and 10,000; shorter pages; an answer that ends early or repeats                                      |
+| Safe to stop and to repeat                             | One compare-and-swap per credential                                                                                                                                                                      | Stopped on request, a killed process, a database that stops answering, lost answers, a second run                                          |
+| Concurrent changes and two rotations                   | What someone else stored stays; versions only go up                                                                                                                                                      | Replaced, revoked, deleted and added during a run; two runs at once; a newer configuration                                                 |
+| Everything stays readable                              | A new envelope is opened before it is stored; at the end all are read, opened and read again                                                                                                             | Every row opened with the cipher alone; a worker that reads all the time; a change during the final check                                  |
+| Exact report, no false success                         | Processed, rotated, skipped, failed, not confirmed, remaining; "complete" is read from the database                                                                                                      | Damaged records, wrong and missing keys, the exit code                                                                                     |
+| No key or secret in any output                         | Counts, connection ids, key versions, a one-way check value                                                                                                                                              | All output of the procedure searched for keys, secrets and envelopes                                                                       |
+| A key other than the one of the application is noticed | `--to` with the check value printed with the settings of the application. The hosts have to be compared by a person (step 2 of the procedure); the database does not know which key belongs to a version | A rotation with another key than the named one is refused; two keys under one number end as "not complete" and a third key takes over both |
+
+**Rehearsal** (`tests/isolated/e2e/onboarding.spec.ts`, [how it works](../ISOLATED_TESTING.md)). The real forms, server
+actions, `@azure/identity`, credential storage and the restricted worker, against a local stand-in of Microsoft, without a
+route to the internet. All directories hold objects with the same ids, so a mix of two tenants would be seen.
+
+| Scenario                                   | Result                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One client with Azure and Microsoft Graph  | One App Registration for both; two credentials, two synchronizations                                                                                                                                                                                                                                                              |
+| Second directory, its own App Registration | An application of another tenant is refused and nothing is stored; the other credentials stay byte for byte                                                                                                                                                                                                                       |
+| Second client, independent tenant          | Two App Registrations; one permission missing first: "No access" for that list, "3 of 4 up to date"; complete after it was granted                                                                                                                                                                                                |
+| Numbers                                    | Users, groups, app registrations and enterprise applications in the place of their own directory on Identity, Connections, the client page and in the report, for all clients and for each. The dashboard shows resources, costs and the state of every connection, no directory numbers; amounts in two currencies are not added |
+| More than 1,000 objects                    | Up to 2,310 users, 1,350 enterprise applications, 1,005 groups and 1,003 app registrations in one directory, counted in the database and the page                                                                                                                                                                                 |
+| Members                                    | A member of one client, a member without the right to directories and another organization see nothing that is not theirs on 13 pages                                                                                                                                                                                             |
+| A detected directory                       | Named, never signed in to                                                                                                                                                                                                                                                                                                         |
+| A directory that fails                     | The other four connections and all credentials are unchanged; its earlier data stays, with its age; a new secret starts one synchronization                                                                                                                                                                                       |
+| A list with a missing page                 | The earlier complete list stays; only that list is tried again by itself                                                                                                                                                                                                                                                          |
+
+**Corrected**
+
+| No.   | What was wrong                                                                                                                                                  | Now                                                          |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| BS-01 | Key rotation stopped at 1,000 credentials without a word                                                                                                        | See above                                                    |
+| BS-02 | The dashboard card "Connections" listed only Azure: a client with only Microsoft Graph had "No cloud connections", and a failed directory was not visible there | Both services, each named (`tests/e2e/connect-flow.spec.ts`) |
+| BS-03 | An error while opening a stored credential could quote a part of what it held                                                                                   | One fixed message (`tests/unit/encryption.test.ts`)          |
+| BS-04 | Of two encryption keys with the same version the last one was used silently                                                                                     | The configuration is refused                                 |
+| BS-05 | Names of principals ended at 1,000 rows when one id stands in several directories of a client                                                                   | Read completely (`tests/integration/complete-reads.test.ts`) |
+
+**Independent review** (Codex, read-only, on a separate copy; two parts, then the corrections alone).
+
+| Finding                                                                                            | Severity | Result                                                                                                                                            |
+| -------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hosts or two runs with different keys under one version                                            | High     | The command asks for the check value of the application's key; the rest is a step of the procedure, with a tested way out; see the proposal below |
+| The final check compared only the number of credentials, so one replaced meanwhile could be missed | High     | Corrected: everything is read a second time and must be the same; a last check after the old key is gone                                          |
+| The procedure showed the new key on the screen                                                     | High     | Corrected                                                                                                                                         |
+| A single damaged record under the new key stopped the rotation without a way on                    | Medium   | The refusal names the records and what to do                                                                                                      |
+| The check value had 32 bits; mixed backups, a restore and one setting were not described           | Medium   | 64 bits; described                                                                                                                                |
+| A server that repeats a page would be read for ever                                                | Low      | An error now                                                                                                                                      |
+| "The test does not shorten the page"                                                               | Low      | Not so; the test now shows the sizes it received                                                                                                  |
+| Names of principals can end at 1,000 rows                                                          | Medium   | Corrected (BS-05)                                                                                                                                 |
+| The dashboard did not say that a refresh of the Microsoft Graph connections failed                 | Medium   | Corrected                                                                                                                                         |
+| Numbers were searched in the whole page, and the synthetic directories had different object ids    | Medium   | Corrected: the place of each directory, and the same ids everywhere                                                                               |
+| A list of Microsoft Graph that changes between two pages, or a page that repeats under a new link  | High     | Not changed: part of the separate task about lists that change while they are read; a limitation                                                  |
+
+**Found and not changed:** reads that end at 1,000 rows, connections with more than about 200 subscriptions, and lists of
+Microsoft Graph that change while they are read ([known limitations](../KNOWN_LIMITATIONS.md)).
+
+**Results of the checks** (2026-12-30, new databases, synthetic data): unit and component 1,940; integration 696, with
+23 skipped by design; isolated acceptance 24 and 33 in the browser; 103 in the browser on the normal build, of the files
+this change can touch. One isolated browser test failed first: it expected two texts that the review of all modules had
+changed on 2026-12-29. It was adapted and passed. CI runs the complete browser suite, pgTAP and the schema lint.
+
+**Proposed, not built.** The database could keep the check value of every key version, so that a host with another key
+under the same number is refused when it stores its first credential. It needs a migration. Today the comparison is a
+step of the procedure.
+
+**Not proven by this.** How Microsoft words an error or orders its pages, an administrator's consent, and a real sign-in to
+the second directory or the independent tenant.

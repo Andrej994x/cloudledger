@@ -335,7 +335,7 @@ test("C2–C6: client summaries, map badges, project scope, audit filter, alert 
     timeout: 30_000,
   });
   await expect(page.getByTestId("client-forecast")).toContainText("€");
-  await expect(page.getByTestId("client-forecast")).toContainText("Separate from actual cost");
+  await expect(page.getByTestId("client-forecast")).toContainText("apart from actual cost");
   const summary = page.getByTestId("client-microsoft-summary");
   await expect(summary).toContainText("Role assignments", { timeout: 30_000 });
   await expect(summary).toContainText("Azure Monitor alerts fired");
@@ -350,9 +350,9 @@ test("C2–C6: client summaries, map badges, project scope, audit filter, alert 
 
   // Costs: Microsoft's forecast exports the client's own currency only.
   await page.goto(`/app/costs`);
-  const card = page.locator("div", {
-    has: page.getByText("Forecast (Microsoft)", { exact: true }),
-  });
+  const card = page
+    .locator('[data-slot="card"]')
+    .filter({ has: page.getByText("Microsoft forecast", { exact: true }) });
   const pending = page.waitForEvent("download");
   await card
     .getByRole("button", { name: /Export CSV/ })
