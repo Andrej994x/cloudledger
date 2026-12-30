@@ -17,7 +17,7 @@ import {
 import { fetchAllRows } from "@/lib/data/fetch-all";
 import { useClientName, usePagedQuery } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
-import { useCan, useRepository } from "@/lib/data/workspace-context";
+import { useAllClientsAccess, useCan, useRepository } from "@/lib/data/workspace-context";
 import { formatDate } from "@/lib/domain/format";
 import { REPORT_REQUEST_LABELS, REPORT_TYPES } from "@/features/reports/report-types";
 import { DetailLine, DetailsPopover } from "@/features/shared/read-details";
@@ -127,11 +127,16 @@ function AuditDetails({ entry: a }: { entry: AuditEntry }) {
   );
 }
 
+/** The database returns only these entries to a member limited to some clients. */
+const LIMITED =
+  "Your access is limited to some clients, so you see only their entries. Changes to members, settings and the organization, and entries of deleted clients, are not shown.";
+
 /** Shown first on a phone. */
 const NARROW_ORDER = ["createdAt", "action", "details"];
 
 export function AuditPage() {
   const can = useCan();
+  const everything = useAllClientsAccess();
   const { clientId } = useScope();
   const repo = useRepository();
   const clientName = useClientName();
@@ -198,7 +203,7 @@ export function AuditPage() {
         <EmptyState
           icon={ScrollText}
           title="Your role cannot view the audit log"
-          description="Owners, administrators and security analysts can review audit events."
+          description="Owners and administrators can review audit events."
         />
       </>
     );
@@ -208,8 +213,13 @@ export function AuditPage() {
       <PageHeader
         scoped="client"
         title="Audit log"
-        description="Who changed what in CloudLedger. Nobody can edit or delete an entry; the retention is set in Settings."
+        description="Who changed what in CloudLedger. Nobody can edit or delete an entry."
       />
+      {!everything && (
+        <p role="note" className="mb-4 text-xs text-muted-foreground" data-testid="audit-limited">
+          {LIMITED}
+        </p>
+      )}
       <FilterBar>
         <Select value={action} onValueChange={setAction}>
           <SelectTrigger className="h-8 w-64" aria-label="Action">
