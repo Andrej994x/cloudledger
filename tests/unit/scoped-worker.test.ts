@@ -54,12 +54,7 @@ describe("scoped maintenance", () => {
 
   it("leaves normal maintenance unchanged", async () => {
     const { db, calls } = rpcDb((name) => ({
-      data:
-        name === "apply_retention"
-          ? { failed_organizations: [] }
-          : name === "avatar_orphans"
-            ? []
-            : 0,
+      data: name === "avatar_orphans" ? [] : name === "claim_retention_organization" ? null : 0,
       error: null,
     }));
     await runMaintenance(db);
@@ -67,8 +62,9 @@ describe("scoped maintenance", () => {
       "recover_stale_sync_jobs",
       "enqueue_scheduled_syncs",
       "schedule_pending_sync_follow_ups",
-      "notify_expiring_credentials",
-      "apply_retention",
+      "announce_expiring_credentials",
+      "claim_retention_organization",
+      "apply_account_retention",
       "avatar_orphans",
     ]);
   });

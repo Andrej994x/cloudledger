@@ -19,6 +19,7 @@ import { serverEnv } from "@/lib/env/server";
 import type { Database, Json, Tables } from "@/types/database";
 import { GraphAuthError } from "@/lib/cloud/providers/graph/auth";
 import { ConnectionConfigError } from "./connection-errors";
+import { announceExpiringCredentials, runRetention } from "./retention";
 import {
   graphReaderFactory,
   singleAttemptGraphReaderFactory,
@@ -627,19 +628,8 @@ export async function runMaintenance(db: Db, log: (m: string) => void = () => {}
     log(`schedule_pending_sync_follow_ups failed (${safeDbCode(followUps.error)})`);
   else if (followUps.data) log(`queued ${followUps.data} pending follow-up job(s)`);
   // End dates pass between two synchronizations too; each threshold is announced once (GR-06).
-  const notices = await db.rpc("notify_expiring_credentials");
-  if (notices.error) log(`notify_expiring_credentials failed (${safeDbCode(notices.error)})`);
-  else if (notices.data) log(`created ${notices.data} credential notice(s)`);
-  const retention = await db.rpc("apply_retention");
-  if (retention.error) log(`apply_retention failed (${safeDbCode(retention.error)})`);
-  else {
-    // Organizations are processed independently; one that could not be processed (for
-    // example unreadable settings) is reported without blocking the others (F-22).
-    const failed = (retention.data as { failed_organizations?: unknown } | null)
-      ?.failed_organizations;
-    if (Array.isArray(failed) && failed.length > 0)
-      log(`apply_retention skipped ${failed.length} organization(s): ${failed.join(", ")}`);
-  }
+  await announceExpiringCredentials(db, log);
+  await runRetention(db, log);
   await sweepAvatars(db, log).catch((e) =>
     log(`profile picture sweep failed (${safeErrorName(e)})`),
   );

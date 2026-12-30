@@ -1073,8 +1073,17 @@ isOneToOne: false
               "blocking": boolean,"name": string,"organization_id": string,"other_members": number
             }[]
                            },
+"announce_expiring_credentials":
+{ Args: Record<PropertyKey, never>; Returns: Json
+                           },
+"apply_account_retention":
+{ Args: { "p_limit"?: number }; Returns: Json
+                           },
 "apply_classification":
 { Args: { "p_assignments": Json }; Returns: number
+                           },
+"apply_organization_retention":
+{ Args: { "p_kinds"?: (string)[],"p_limit"?: number,"p_org": string }; Returns: Json
                            },
 "apply_retention":
 { Args: Record<PropertyKey, never>; Returns: Json
@@ -1117,6 +1126,9 @@ isOneToOne: false
 { Args: { "p_limit"?: number }; Returns: {
               "attempts": number,"body": string,"category": string,"id": string,"link_path": string,"organization_name": string,"recipient": string,"severity": string,"title": string
             }[]
+                           },
+"claim_retention_organization":
+{ Args: Record<PropertyKey, never>; Returns: string
                            },
 "claim_sync_job":
 { Args: { "p_contract": number,"p_worker": string }; Returns: {
