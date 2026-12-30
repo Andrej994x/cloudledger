@@ -150,6 +150,22 @@ export function sanitizeSearch(input: string | undefined): string {
     .slice(0, 100);
 }
 
+/** Longest search text `directory_search` accepts. */
+const MAX_DIRECTORY_SEARCH = 200;
+
+/**
+ * Search text for a Microsoft Entra list. The database compares it as plain text, so every sign
+ * of a name or user principal name counts: `#`, `'`, `+`, `&`, brackets. Only control characters
+ * are left out. A longer text is cut after whole characters and then finds everything that
+ * contains its beginning.
+ */
+export function directorySearchText(input: string | undefined): string {
+  return [...(input ?? "").replace(/\p{Cc}/gu, " ").trim()]
+    .slice(0, MAX_DIRECTORY_SEARCH)
+    .join("")
+    .trim();
+}
+
 export interface Facet {
   facet: "category" | "region" | "provider_type" | "health_state" | "resource_group";
   value: string;

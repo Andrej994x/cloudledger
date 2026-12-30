@@ -21,8 +21,10 @@ import { readAll, readSteady } from "./read-all";
 import { ADVISOR_CLOSED_STATUSES } from "@/lib/domain/provider-state";
 
 export { sanitizeSearch };
+import { lookupParts } from "./fetch-all";
 import {
   UNASSIGNED,
+  directorySearchText,
   sanitizeSearch,
   type ActivityQuery,
   type AlertQuery,
@@ -206,12 +208,20 @@ export class LiveRepository implements EstateRepository {
   private async actorLabels(ids: readonly (string | null)[]): Promise<Map<string, string>> {
     const missing = [...new Set(ids.filter((x): x is string => !!x && !this.profileCache.has(x)))];
     if (missing.length) {
-      const rows = check(
-        await this.db.from("profiles").select("id, full_name, email").in("id", missing),
-      );
-      for (const p of rows) this.profileCache.set(p.id, p.full_name || p.email);
+      for (const p of await this.profiles(missing))
+        this.profileCache.set(p.id, p.full_name || p.email);
     }
     return this.profileCache;
+  }
+
+  /** Profiles by id, in requests whose address stays short enough for any number of them. */
+  private async profiles(ids: readonly string[]) {
+    const parts = await Promise.all(
+      lookupParts(ids, 200).map(async (part) =>
+        check(await this.db.from("profiles").select("id, full_name, email").in("id", part)),
+      ),
+    );
+    return parts.flat();
   }
 
   // ------------------------------------------------------------------ reference data
@@ -291,7 +301,7 @@ export class LiveRepository implements EstateRepository {
     const res = await this.db.rpc("directory_search", {
       p_connection: q.connectionId,
       p_type: q.type,
-      p_query: sanitizeSearch(q.search),
+      p_query: directorySearchText(q.search),
       p_filter: q.filter ?? "returned",
       p_limit: size,
       p_offset: ((q.page ?? 1) - 1) * size,
@@ -328,12 +338,16 @@ export class LiveRepository implements EstateRepository {
       .is("not_returned_since", null)
       .is("credentials.not_returned_since", null)
       .ilike("properties->>appOwnerOrganizationId", connection.external_tenant_id);
-    const search = sanitizeSearch(q.search);
-    if (search)
-      // "_" is a letter of the name here, as in directory_search, not "any character".
+    const search = directorySearchText(q.search);
+    if (search) {
+      // Plain text, as in directory_search: a pattern in which every sign stands for itself, as a
+      // quoted value of the filter, so that no sign of the text is read as part of the filter.
+      const quoted = (value: string) => `"${value.replace(/["\\]/g, "\\$&")}"`;
+      const pattern = search.replace(/[\\^$.|?*+()[\]{}]/g, "\\$&");
       rows = rows.or(
-        `display_name.ilike.*${search.replaceAll("_", "\\_")}*,object_id.eq.${search.toLowerCase()},app_id.eq.${search.toLowerCase()}`,
+        `display_name.imatch.${quoted(pattern)},object_id.eq.${quoted(search.toLowerCase())},app_id.eq.${quoted(search.toLowerCase())}`,
       );
+    }
     const from = ((q.page ?? 1) - 1) * size;
     const res = await rows
       .order("display_name", { nullsFirst: false })
@@ -557,14 +571,16 @@ export class LiveRepository implements EstateRepository {
     const ids = [...new Set(relationships.flatMap((r) => [r.sourceId, r.targetId]))].filter(
       (x) => x !== resourceId,
     );
-    const related = ids.length
-      ? (
+    const related = await Promise.all(
+      lookupParts(ids, 200).map(async (part) =>
+        (
           check(
-            await this.db.from("resources").select(LIST_COLUMNS).in("id", ids),
+            await this.db.from("resources").select(LIST_COLUMNS).in("id", part),
           ) as unknown as Database["public"]["Tables"]["resources"]["Row"][]
-        ).map(m.toResource)
-      : [];
-    return { relationships, related };
+        ).map(m.toResource),
+      ),
+    );
+    return { relationships, related: related.flat() };
   }
 
   // ------------------------------------------------------------------ costs & budgets
@@ -1522,15 +1538,7 @@ export class LiveRepository implements EstateRepository {
           .range(from, to),
       fail,
     );
-    const profiles = check(
-      await this.db
-        .from("profiles")
-        .select("id, email, full_name")
-        .in(
-          "id",
-          members.map((x) => x.user_id),
-        ),
-    );
+    const profiles = await this.profiles(members.map((x) => x.user_id));
     const byId = new Map(profiles.map((p) => [p.id, p]));
     return members.map((x) => ({
       userId: x.user_id,

@@ -66,15 +66,43 @@ export async function fetchAllResources(
   return { rows, total, truncated: changed || total > rows.length, changed };
 }
 
+/**
+ * Most characters the values of one request may take in its address, as they are sent. A Data API
+ * refuses a longer address as a whole (HTTP 414; the local one above about 8,000 characters), and
+ * the other half is left to the columns, the order and the remaining filters.
+ */
+export const MAX_LOOKUP_CHARS = 4_000;
+
+/**
+ * Splits values for one `in` filter each: at most `max` values and `MAX_LOOKUP_CHARS` characters.
+ * Azure resource IDs differ in length and grow when encoded, so a fixed number of them is not
+ * enough. Every value is in exactly one part; one that is too long alone gets its own request.
+ */
+export function lookupParts(values: readonly string[], max: number): string[][] {
+  const parts: string[][] = [];
+  let chars = 0;
+  for (const value of values) {
+    // The separator, and the quotes around a value that needs them, are encoded too.
+    const length = encodeURIComponent(value).length + 9;
+    const part = parts.at(-1);
+    if (part && part.length < max && chars + length <= MAX_LOOKUP_CHARS) {
+      part.push(value);
+      chars += length;
+    } else {
+      parts.push([value]);
+      chars = length;
+    }
+  }
+  return parts;
+}
+
 /** Runs `load` for parts of `items`, four at a time: a request names a bounded number of them. */
-async function inParts<T, R>(
-  items: readonly T[],
-  size: number,
-  load: (part: T[]) => Promise<R[]>,
+async function inParts<R>(
+  items: readonly string[],
+  max: number,
+  load: (part: string[]) => Promise<R[]>,
 ): Promise<R[]> {
-  const parts = Array.from({ length: Math.ceil(items.length / size) }, (_, i) =>
-    items.slice(i * size, (i + 1) * size),
-  );
+  const parts = lookupParts(items, max);
   const out: R[] = [];
   for (let i = 0; i < parts.length; i += CONCURRENCY)
     for (const rows of await Promise.all(parts.slice(i, i + CONCURRENCY).map(load)))

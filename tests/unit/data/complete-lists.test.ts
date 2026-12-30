@@ -4,6 +4,8 @@ import {
   fetchAllResources,
   fetchAllRows,
   fetchResourcesByKey,
+  lookupParts,
+  MAX_LOOKUP_CHARS,
   truncationNotice,
 } from "@/lib/data/fetch-all";
 import type { EstateRepository, ResourceQuery } from "@/lib/data/repository";
@@ -89,5 +91,56 @@ describe("resources by Microsoft's id", () => {
       const found = await fetchResourcesByKey(repo(order), [disk], null);
       expect(found.get(clientResourceKey("a", disk))?.id).toBe("here");
     }
+  });
+});
+
+/** C-02: a Data API refuses an address above its length, so the length decides, not the number. */
+describe("lookups by many values", () => {
+  const armId = (i: number, length = 0) =>
+    `/subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/rg-production-weu-${i}/providers/microsoft.compute/virtualmachines/vm-application-${i}${"x".repeat(length)}`;
+  const sent = (part: readonly string[]) =>
+    encodeURIComponent(part.map((v) => `"${v}"`).join(",")).length;
+
+  it.each([1, 100, 196, 250, 2_000])("%i resource IDs: each once, none too long", (n) => {
+    const all = Array.from({ length: n }, (_, i) => armId(i));
+    const parts = lookupParts(all, 100);
+    expect(parts.flat()).toEqual(all);
+    for (const p of parts) {
+      expect(p.length).toBeLessThanOrEqual(100);
+      expect(sent(p)).toBeLessThanOrEqual(MAX_LOOKUP_CHARS);
+    }
+  });
+
+  it("counts the characters as they are sent", () => {
+    const parts = lookupParts(
+      Array.from({ length: 100 }, (_, i) => `${"ж".repeat(40)}${i}`),
+      100,
+    );
+    for (const p of parts) expect(sent(p)).toBeLessThanOrEqual(MAX_LOOKUP_CHARS);
+    expect(parts.length).toBeGreaterThan(5);
+  });
+
+  it("a value that is too long alone is asked for alone, never left out", () => {
+    const long = armId(1, MAX_LOOKUP_CHARS);
+    expect(lookupParts([armId(0), long, armId(2)], 100)).toEqual([[armId(0)], [long], [armId(2)]]);
+    expect(lookupParts([], 100)).toEqual([]);
+  });
+
+  it("finds 1,000 resources with long IDs without one request above the limit", async () => {
+    const all = Array.from({ length: 1_000 }, (_, i) => armId(i, i % 90));
+    let longest = 0;
+    const repo = {
+      async listResources(q: ResourceQuery) {
+        longest = Math.max(longest, sent(q.externalKeys!));
+        if (sent(q.externalKeys!) > 7_000) throw new Error("414 URI Too Long");
+        const rows = q.externalKeys!.map(
+          (k) => ({ id: `id-${k}`, clientId: "a", externalId: k, deletedAt: null }) as Resource,
+        );
+        return { rows, total: rows.length };
+      },
+    } as unknown as EstateRepository;
+    const found = await fetchResourcesByKey(repo, all, null);
+    expect(found.size).toBe(1_000);
+    expect(longest).toBeGreaterThan(0);
   });
 });
