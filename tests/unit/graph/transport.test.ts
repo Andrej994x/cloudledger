@@ -241,6 +241,53 @@ describe("throttling and failures", () => {
     expect(waits).toEqual([]);
   });
 
+  describe("a connection that breaks while the answer arrives (C-10)", () => {
+    /** Status 200 and the start of a page, then `error` instead of the rest. */
+    const broken = (error: Error) => () => {
+      let sent = false;
+      return new Response(
+        new ReadableStream({
+          pull(c) {
+            if (sent) return c.error(error);
+            sent = true;
+            c.enqueue(new TextEncoder().encode('{"value":[{"id":"1"'));
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    it("is repeated like any network failure, and the list is then complete", async () => {
+      const answers = [
+        () => json({ value: [{ id: "1" }], "@odata.nextLink": nextLink("two") }),
+        broken(new TypeError("terminated")),
+        () => json({ value: [{ id: "2" }] }),
+      ];
+      const { t, waits } = transport(() => answers.shift()!());
+      await expect(t.readAll(USERS)).resolves.toEqual([{ id: "1" }, { id: "2" }]);
+      expect(waits).toHaveLength(1);
+      expect(t.requests).toBe(3);
+    });
+
+    it.each([
+      [new TypeError("terminated"), "NetworkError", /could not be reached/],
+      [new DOMException("late", "TimeoutError"), "Timeout", /did not respond in time/],
+    ])("that stays broken is a temporary error, not a wrong shape", async (error, code, text) => {
+      const { t, fetchMock } = transport(broken(error as Error), { maxRetries: 2 });
+      const failure = await t.readAll(USERS).catch((e: unknown) => e);
+      expect(failure).toBeInstanceOf(GraphApiError);
+      expect(failure).toMatchObject({ status: 0, code, transient: true });
+      expect((failure as Error).message).toMatch(text);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it("a complete answer that is not JSON is still a wrong shape and not repeated", async () => {
+      const { t, fetchMock } = transport(() => new Response("<html>", { status: 200 }));
+      await expect(t.readAll(USERS)).rejects.toThrow(/documented shape/);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("a refusal is a missing permission, not a retry and not an empty list", async () => {
     const { t, fetchMock } = transport(() =>
       json({ error: { code: "Authorization_RequestDenied", message: "x" } }, { status: 403 }),

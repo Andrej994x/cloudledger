@@ -235,7 +235,7 @@ class IdentityRun {
     const message = writePermissionMessage(check.write);
     await this.log("error", message, "permissions: write permission found; nothing read");
     this.markUnread(writeUnreadMessage(check.write));
-    await this.finishConnection("error", message, false);
+    await this.finishConnection({ status: "error", message }, false);
     return this.fail(message, true);
   }
 
@@ -248,7 +248,7 @@ class IdentityRun {
       "permissions: earlier write permission not cleared; nothing read",
     );
     this.markUnread(writeUnreadMessage(earlier.write));
-    await this.finishConnection("error", message, false);
+    await this.finishConnection({ status: "error", message }, false);
     return this.fail(message, permanent);
   }
 
@@ -262,7 +262,7 @@ class IdentityRun {
     const permanent = auth ? auth.permanent : true;
     this.markUnread(`Microsoft Entra sign-in failed: ${message}`);
     // While Microsoft Entra cannot be reached, the schedule keeps trying: nothing is refused.
-    await this.finishConnection(permanent ? "error" : "degraded", message, false);
+    await this.finishConnection({ status: permanent ? "error" : "degraded", message }, false);
     return this.fail(message, permanent);
   }
 
@@ -314,6 +314,7 @@ class IdentityRun {
     const checkedAt = this.now.toISOString();
     const requests = this.deps.reader.requestCount;
     const started = Date.now();
+    let committing: number | null = null;
     try {
       const rows = await this.deps.reader.read(type);
       this.assertLease();
@@ -327,6 +328,7 @@ class IdentityRun {
           `Saving ${DIRECTORY_SHORT[type]}`,
         );
       }
+      committing = rows.length;
       must(
         await this.db.rpc("sync_commit_directory", {
           p_job_id: this.job.id,
@@ -342,6 +344,17 @@ class IdentityRun {
     } catch (e) {
       if (isFenceError(e)) throw e;
       this.assertLease();
+      // The answer to the last step can get lost although the database stored the list. The
+      // stored state decides, so that a list that was replaced does not keep its earlier date.
+      if (
+        committing !== null &&
+        (await this.storedState())?.capabilities[cap]?.lastCompleteAt === checkedAt
+      ) {
+        this.results[cap] = { status: "succeeded", count: committing };
+        this.capabilities[cap] = { status: "available", checkedAt, lastCompleteAt: checkedAt };
+        await this.log("info", `${label}: ${committing} read`, `${cap}: read, answer was lost`);
+        return;
+      }
       const provider = e instanceof ProviderReadError ? e : null;
       const status = provider?.capabilityStatus ?? "error";
       const message =
@@ -415,8 +428,7 @@ class IdentityRun {
         .filter(Boolean)
         .join("; ") || null;
     this.stats.api_requests = this.deps.reader.requestCount;
-    const summary = directorySummary({ ...this.previous, ...this.capabilities });
-    await this.finishConnection(summary.status, summary.message, read.length > 0);
+    await this.finishConnection(directorySummary, read.length > 0);
     // Uses the capability dates just stored, so only dates of a complete read are announced.
     if (this.results.directory_applications || this.results.directory_service_principals) {
       const { error } = await this.db.rpc("sync_notify_credentials", { p_job_id: this.job.id });
@@ -460,19 +472,48 @@ class IdentityRun {
     };
   }
 
+  /** The state of the lists as stored now; null when it cannot be read or the row is gone. */
+  private async storedState(): Promise<StoredState | null> {
+    const { data, error } = await this.db
+      .from("cloud_connections")
+      .select("capabilities, updated_at")
+      .eq("id", this.connection.id)
+      .eq("organization_id", this.job.organization_id)
+      .maybeSingle();
+    const fence = fenceErrorFromDb(error);
+    if (fence) throw fence;
+    return error || !data
+      ? null
+      : {
+          capabilities: (data.capabilities ?? {}) as DirectoryCapabilities,
+          updatedAt: data.updated_at,
+        };
+  }
+
+  /**
+   * `state` is the connection's own state, or how it follows from its lists. The lists are
+   * written over what is stored at that moment: a list that the database finished storing after
+   * its answer was lost keeps the newer date, also when that happens during this very step.
+   */
   private async finishConnection(
-    status: "active" | "degraded" | "error",
-    message: string | null,
+    state:
+      { status: "active" | "degraded" | "error"; message: string | null } | typeof directorySummary,
     success: boolean,
   ) {
     const at = this.now.toISOString();
-    must(
-      await this.db
+    for (let attempt = 0; ; attempt++) {
+      const stored = await this.storedState();
+      const capabilities = withStoredDates(
+        { ...this.previous, ...this.capabilities },
+        stored?.capabilities,
+      );
+      const { status, message } = typeof state === "function" ? state(capabilities) : state;
+      let update = this.db
         .from("cloud_connections")
         .update({
           status,
           status_message: message?.slice(0, 1000) ?? null,
-          capabilities: { ...this.previous, ...this.capabilities } as JsonValue,
+          capabilities: capabilities as JsonValue,
           last_sync_at: at,
           ...(success ? { last_successful_sync_at: at } : {}),
           ...(this.permissionCheck
@@ -480,10 +521,13 @@ class IdentityRun {
             : {}),
         })
         .eq("id", this.connection.id)
-        .eq("organization_id", this.job.organization_id)
-        .select("id"),
-      "Saving the connection state",
-    );
+        .eq("organization_id", this.job.organization_id);
+      // The last attempt writes in any case: the state of the job must not stay unsaved.
+      const last = attempt === 4 || !stored;
+      if (!last) update = update.eq("updated_at", stored.updatedAt);
+      const rows = must(await update.select("id"), "Saving the connection state");
+      if (rows.length || last) return;
+    }
   }
 
   private async progress(progress: number, stage: string) {
@@ -518,6 +562,25 @@ class IdentityRun {
       p_permission: "connections.view",
     });
   }
+}
+
+interface StoredState {
+  capabilities: DirectoryCapabilities;
+  updatedAt: string;
+}
+
+/** A stored complete read that is newer than what this job knows about the list stays. */
+function withStoredDates(
+  own: DirectoryCapabilities,
+  stored: DirectoryCapabilities | undefined,
+): DirectoryCapabilities {
+  const out = { ...own };
+  for (const type of DIRECTORY_OBJECT_TYPES) {
+    const cap = CAPABILITY_OF_TYPE[type];
+    const at = Date.parse(stored?.[cap]?.lastCompleteAt ?? "");
+    if (at > (Date.parse(out[cap]?.lastCompleteAt ?? "") || 0)) out[cap] = stored![cap];
+  }
+  return out;
 }
 
 function must<T>(

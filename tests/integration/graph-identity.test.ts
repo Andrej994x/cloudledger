@@ -424,6 +424,55 @@ describe("what each member sees", () => {
     expect((await repo(owner1, org1).listConnections()).map((x) => x.id)).toEqual([azureA]);
   });
 
+  it("finds people and applications by every sign of their names (C-01)", async () => {
+    const t = graph.tenants.get(T2)!;
+    const [users, principals] = [t.users, t.servicePrincipals];
+    const guest = "ana.petrova_partner.example#EXT#@two.example";
+    const odd = 'Pay (EU), 100% & R&D *test* #1 "main" o\'b+c\\d';
+    t.users = [
+      ...users,
+      { ...user(id(50), "Ana Petrova", "two.example"), userPrincipalName: guest },
+      {
+        ...user(id(51), "Ana Other", "two.example"),
+        userPrincipalName: "ana.petrovaXpartner@two.example",
+      },
+    ];
+    t.servicePrincipals = [
+      ...principals,
+      servicePrincipal(id(52), id(152), odd, { appOwnerOrganizationId: T2 }),
+      servicePrincipal(id(53), id(153), "Pay EU 100 test 1 main", { appOwnerOrganizationId: T2 }),
+    ];
+    try {
+      await read(b2);
+      const find = async (
+        type: "user" | "service_principal",
+        search: string,
+        filter?: "registered_here",
+      ) =>
+        (await repo(owner1, org1).searchDirectory({
+          connectionId: b2.id,
+          type,
+          search,
+          filter,
+        }))!.rows.map((r) => r.userPrincipalName ?? r.displayName);
+      for (const text of [guest, guest.toUpperCase(), "#EXT#", "petrova_partner", ` ${guest} `])
+        expect(await find("user", text), text).toEqual([guest]);
+      // A shortened text finds what begins with it; a text that is nobody's name finds nobody.
+      expect(await find("user", "#EXT#@one.example")).toEqual([]);
+      for (const text of [odd, "(EU), 100%", "R&D *test*", "#1", '"main"', "o'b+c", "c\\d"])
+        for (const filter of [undefined, "registered_here"] as const)
+          expect(await find("service_principal", text, filter), `${text} ${filter}`).toEqual([odd]);
+      expect(await find("service_principal", "x".repeat(600), "registered_here")).toEqual([]);
+      // Text that looks like a filter is a text.
+      expect(await find("service_principal", "x),tenant_id.neq.(y", "registered_here")).toEqual([]);
+    } finally {
+      t.users = users;
+      t.servicePrincipals = principals;
+      await read(b2);
+      await sql`delete from public.directory_objects where connection_id = ${b2.id} and not_returned_since is not null`;
+    }
+  });
+
   it("an Azure principal gets the name of its own tenant, never of another with the same id", async () => {
     const r = repo(owner1, org1);
     const graphB = await r.listGraphConnections(b1.clientId);
@@ -1049,6 +1098,99 @@ describe("Azure and Graph are independent", () => {
     expect(data!.status).not.toBe("error");
     expect(await names(a1, "user")).toContain("Mila Adams");
     await read(a1);
+  });
+
+  describe("the answer to storing a list gets lost (C-11)", () => {
+    const losing = (when: "stored" | "stored later") => {
+      let lost = 0;
+      let release: (() => Promise<unknown>) | null = null;
+      const client = (lease: string) =>
+        leaseClient(lease, async (input, init) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (
+            url.includes("/rpc/sync_commit_directory") &&
+            String(init?.body).includes('"group"')
+          ) {
+            lost++;
+            if (when === "stored") await fetch(input, init);
+            else release = () => fetch(input, init);
+            throw new TypeError("fetch failed");
+          }
+          // The database finishes while the job writes the state of the connection.
+          if (release && url.includes("/cloud_connections") && init?.method === "PATCH") {
+            const finish = release;
+            release = null;
+            await finish();
+          }
+          return fetch(input, init);
+        });
+      return { client, lost: () => lost };
+    };
+    const workWith = async (c: Conn, client: typeof leaseClient) => {
+      const jobId = await queue(c);
+      return (await processNextJob({
+        db,
+        leaseClient: client,
+        workerId: "graph-test",
+        readerFactory: async () => {
+          throw new Error("a Graph job must never build an Azure reader");
+        },
+        graphReaderFactory: readerFactory,
+        heartbeatMs: 60_000,
+        log: (m) => logs.push(m),
+      }))!.jobId === jobId
+        ? jobId
+        : Promise.reject(new Error("another job was claimed"));
+    };
+
+    it.each(["stored", "stored later"] as const)("%s: the list has its new date", async (when) => {
+      const t = graph.tenants.get(T1)!;
+      const before = (await caps(c1)).directory_groups!.lastCompleteAt!;
+      t.groups.push(group(id(60), "Stored without an answer"));
+      const faulty = losing(when);
+      try {
+        const jobId = await workWith(c1, faulty.client);
+        expect(faulty.lost()).toBe(1);
+        expect(await names(c1, "group")).toContain("Stored without an answer");
+        const [stored] = await sql<{ at: Date }[]>`
+          select max(last_seen_at) at from public.directory_objects
+           where connection_id = ${c1.id} and object_type = 'group'`;
+        const now = (await caps(c1)).directory_groups!;
+        expect(now).toMatchObject({
+          status: "available",
+          lastCompleteAt: stored!.at.toISOString(),
+        });
+        expect(Date.parse(now.lastCompleteAt!)).toBeGreaterThan(Date.parse(before));
+        expect(await row(c1)).toMatchObject({ status: "active", status_message: null });
+        const [job] = await sql<{ status: string }[]>`
+          select status from public.sync_jobs where id = ${jobId}`;
+        // What this job knows of itself: only a confirmed list is a success.
+        expect(job!.status).toBe(when === "stored" ? "succeeded" : "partial");
+      } finally {
+        t.groups.pop();
+        await cancelQueued(c1);
+        await read(c1);
+      }
+    });
+
+    it("not stored: the list keeps its earlier date and is named", async () => {
+      const before = (await caps(c1)).directory_groups!.lastCompleteAt;
+      const client = (lease: string) =>
+        leaseClient(lease, (input, init) =>
+          String(input).includes("/rpc/sync_commit_directory") &&
+          String(init?.body).includes('"group"')
+            ? Promise.reject(new TypeError("fetch failed"))
+            : fetch(input, init),
+        );
+      await workWith(c1, client);
+      expect((await caps(c1)).directory_groups).toMatchObject({
+        status: "error",
+        lastCompleteAt: before,
+      });
+      expect((await row(c1)).status).toBe("degraded");
+      await cancelQueued(c1);
+      await read(c1);
+    });
   });
 
   it("a job another worker took over stores nothing more (F-501)", async () => {

@@ -191,6 +191,7 @@ export class GraphTransport {
       const token = await this.getToken();
       this.requests++;
       let res: Response;
+      let body: string | null = null;
       try {
         res = await this.fetchImpl(url, {
           method,
@@ -198,6 +199,9 @@ export class GraphTransport {
           redirect: "error",
           signal: AbortSignal.timeout(this.timeoutMs),
         });
+        // The body arrives after the status and can be cut off or time out by itself. That is the
+        // same network problem as before it, and not an answer with a wrong shape.
+        if (res.ok) body = await res.text();
       } catch (e) {
         if (attempt < this.maxRetries) {
           await this.sleep(backoff(attempt));
@@ -208,7 +212,7 @@ export class GraphTransport {
           e instanceof Error && e.name === "TimeoutError" ? "Timeout" : "NetworkError",
         );
       }
-      if (res.ok) return this.page(res, request);
+      if (body !== null) return this.page(body, request);
       if (RETRYABLE.has(res.status)) {
         const wait = retryAfter(res);
         if (wait !== null && wait > MAX_RETRY_WAIT_MS) {
@@ -233,10 +237,10 @@ export class GraphTransport {
     }
   }
 
-  private async page(res: Response, request: GraphRequest) {
+  private page(text: string, request: GraphRequest) {
     let body: { value?: unknown; "@odata.nextLink"?: unknown } | null;
     try {
-      body = await res.json();
+      body = JSON.parse(text);
     } catch {
       throw new GraphIncompleteError("malformed", request.operation);
     }
