@@ -2,6 +2,22 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { safeDbCode } from "@/lib/errors/safe";
 import type { Database } from "@/types/database";
 
+/**
+ * The database ends a turn after 20 seconds (PostgREST applies the function's own limit to the
+ * call). This is for a call that gets no answer at all, so that it cannot hold the worker.
+ */
+const ANSWER_MS = 40_000;
+
+async function answer<T>(call: PromiseLike<T>): Promise<T | "none"> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<"none">((r) => (timer = setTimeout(r, ANSWER_MS, "none")));
+  try {
+    return await Promise.race([call, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 interface TurnResult {
   sent?: number;
   unreadable_settings?: boolean;
@@ -20,7 +36,8 @@ export async function runMaintenanceTurns(
   { budgetMs = 30_000, clock = Date.now }: { budgetMs?: number; clock?: () => number } = {},
 ): Promise<void> {
   const until = clock() + budgetMs;
-  const refreshed = await db.rpc("refresh_maintenance_turns");
+  const refreshed = await answer(db.rpc("refresh_maintenance_turns"));
+  if (refreshed === "none") return log("refresh_maintenance_turns gave no answer");
   // PostgREST: the database does not have this function yet, its migration was not applied.
   if (refreshed.error?.code === "PGRST202") return allAtOnce(db, log);
   if (refreshed.error) log(`refresh_maintenance_turns failed (${safeDbCode(refreshed.error)})`);
@@ -30,7 +47,8 @@ export async function runMaintenanceTurns(
   const unreadable = new Map<string, string[]>();
   let finished = false;
   while (clock() < until) {
-    const claim = await db.rpc("claim_maintenance_turn");
+    const claim = await answer(db.rpc("claim_maintenance_turn"));
+    if (claim === "none") return log("claim_maintenance_turn gave no answer");
     if (claim.error) log(`claim_maintenance_turn failed (${safeDbCode(claim.error)})`);
     const { task, subject_id: subject } = (claim.data ?? {}) as {
       task?: string | null;
@@ -40,18 +58,15 @@ export async function runMaintenanceTurns(
       finished = true;
       break;
     }
-    const { data, error } = await db.rpc("run_maintenance_turn", {
-      p_task: task,
-      p_subject: subject,
-    });
-    if (error) {
+    const turn = await answer(db.rpc("run_maintenance_turn", { p_task: task, p_subject: subject }));
+    if (turn === "none" || turn.error) {
       const of = task === "notices" ? `connection ${subject}` : `organization ${subject}`;
       log(
-        `maintenance: ${task}${task === "security_events" ? "" : ` of ${of}`} failed (${safeDbCode(error)})`,
+        `maintenance: ${task}${task === "security_events" ? "" : ` of ${of}`} failed (${turn === "none" ? "no answer" : safeDbCode(turn.error)})`,
       );
       continue;
     }
-    const result = (data ?? {}) as TurnResult;
+    const result = (turn.data ?? {}) as TurnResult;
     sent += result.sent ?? 0;
     if (result.unreadable_settings)
       unreadable.set(subject, [...(unreadable.get(subject) ?? []), task]);

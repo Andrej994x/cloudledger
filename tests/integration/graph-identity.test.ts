@@ -1171,6 +1171,7 @@ describe("Azure and Graph are independent", () => {
 
     it.each([
       ["for a while", 2],
+      ["while the database refuses twice", 3],
       ["at all", Infinity],
     ])(
       "and the stored state cannot be read %s: the new date is never overwritten",
@@ -1186,7 +1187,7 @@ describe("Azure and Graph are independent", () => {
             if (lost.lost() && /select=capabilities/.test(url) && refused < n) {
               refused++;
               // An interrupted connection is repeated by the client itself, an answer is not.
-              return n === Infinity
+              return n > 2
                 ? Promise.resolve(Response.json({ code: "XX000", message: "" }, { status: 500 }))
                 : Promise.reject(new TypeError("fetch failed"));
             }
@@ -1200,7 +1201,9 @@ describe("Azure and Graph are independent", () => {
           expect(now.status).toBe("available");
           const [job] = await sql<{ status: string }[]>`
           select status from public.sync_jobs where id = ${jobId}`;
-          if (n === Infinity) expect(job!.status).not.toBe("succeeded");
+          // Of three refusals the first one hides whether the list was stored, so the job is not
+          // a full success; the last step comes through at its third attempt. Otherwise it is repeated.
+          expect(job!.status).toBe({ 2: "succeeded", 3: "partial" }[n] ?? "queued");
         } finally {
           t.groups.pop();
           await cancelQueued(c1);

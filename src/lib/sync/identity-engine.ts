@@ -495,8 +495,8 @@ class IdentityRun {
    * `state` is the connection's own state, or how it follows from its lists. The lists are
    * written over what is stored at that moment: a list that the database finished storing after
    * its answer was lost keeps the newer date, also when that happens during this very step. What
-   * is stored has to be known for that: without it nothing is written and the job fails (the
-   * client has repeated an interrupted read by then).
+   * is stored has to be known for that: when it cannot be read three times, nothing is written
+   * and the job fails.
    */
   private async finishConnection(
     state:
@@ -504,11 +504,15 @@ class IdentityRun {
     success: boolean,
   ) {
     const at = this.now.toISOString();
+    let unreadable = 0;
     for (let attempt = 0; attempt < 6; attempt++) {
       if (attempt) await new Promise((r) => setTimeout(r, 100 * attempt));
       const stored = await this.storedState();
       if (stored === undefined) return;
-      if (!stored) break;
+      if (!stored) {
+        if (++unreadable === 3) break;
+        continue;
+      }
       const capabilities = withStoredDates(
         { ...this.previous, ...this.capabilities },
         stored.capabilities,

@@ -96,6 +96,30 @@ describe("runMaintenanceTurns", () => {
     ]);
   });
 
+  it("a turn without any answer is given up, and the next run continues", async () => {
+    vi.useFakeTimers();
+    try {
+      const queue: Turn[] = [
+        ["metrics", "silent"],
+        ["metrics", "next"],
+      ];
+      const { db } = fake(queue, () => new Promise<never>(() => {}) as never);
+      const log = vi.fn();
+      const run = runMaintenanceTurns(db, log);
+      await vi.advanceTimersByTimeAsync(39_000);
+      expect(log).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await run;
+      expect(log.mock.calls.flat()).toEqual([
+        "maintenance: metrics of organization silent failed (no answer)",
+        "maintenance: not finished in this run; the next one continues",
+      ]);
+      expect(queue).toEqual([["metrics", "next"]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a queue that cannot be read ends the run", async () => {
     const rpc = vi.fn(async () => refused("08006"));
     const log = vi.fn();
