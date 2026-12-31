@@ -195,6 +195,72 @@ describe("retries and errors", () => {
     for (const ms of sleeps) expect(ms).toBeGreaterThanOrEqual(2000);
   });
 
+  describe("an answer that is cut off after its status", () => {
+    /** 200 at once, then half of the body and a broken connection. */
+    const cutOff = (name = "TypeError") =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(new TextEncoder().encode('{"value":[{"id":"first"'));
+            const e = new Error("terminated");
+            e.name = name;
+            c.error(e);
+          },
+        }),
+        { status: 200 },
+      );
+
+    it("is asked for again like any other network problem, and nothing of it is used", async () => {
+      let n = 0;
+      const { t, fetchMock } = transport(() =>
+        ++n < 3 ? cutOff() : json({ value: [{ id: "whole" }] }),
+      );
+      const pages = [];
+      for await (const p of t.pages(ArmTransport.url("/subscriptions"), "list")) pages.push(p);
+      expect(pages).toEqual([[{ id: "whole" }]]);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(t.requests).toBe(3);
+    });
+
+    it("the same for the two query endpoints, which only read", async () => {
+      let n = 0;
+      const { t } = transport(() => (++n === 1 ? cutOff() : json({ data: [] })));
+      const url = ArmTransport.url("/providers/Microsoft.ResourceGraph/resources");
+      await expect(t.request("POST", url, { query: "resources" })).resolves.toEqual({ data: [] });
+    });
+
+    it.each([
+      ["TypeError", "NetworkError"],
+      ["TimeoutError", "Timeout"],
+    ])("that never arrives is temporary, not malformed (%s)", async (name, code) => {
+      const { t, fetchMock } = transport(() => cutOff(name));
+      const e = await t.request("GET", ArmTransport.url("/subscriptions")).catch((x) => x);
+      expect(e).toBeInstanceOf(AzureApiError);
+      expect(e).toMatchObject({ status: 0, code, transient: true, capabilityStatus: "error" });
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+    });
+
+    it("an exact cost read is repeated too and keeps its digits", async () => {
+      let n = 0;
+      const { t } = transport(() =>
+        ++n === 1 ? cutOff() : new Response('{"cost":0.1234567890123456789}'),
+      );
+      const got = await t.request("GET", ArmTransport.url("/x"), undefined, {
+        exactNumberKeys: ["cost"],
+      });
+      expect(got).toEqual({ cost: "0.1234567890123456789" });
+    });
+
+    it("a whole answer that is no JSON is malformed, asked once, and not quoted", async () => {
+      const { t, fetchMock } = transport(() => new Response("<html>secret-detail</html>"));
+      const e = await t.request("GET", ArmTransport.url("/subscriptions")).catch((x) => x);
+      expect(e).toBeInstanceOf(IncompleteResultError);
+      expect(e.reason).toBe("malformed");
+      expect(String(e)).not.toContain("secret-detail");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("server retry delays are never shortened (F-151)", () => {
     const headers = (h: Record<string, string>) => ({ headers: new Headers(h) });
     const now = Date.parse("2026-12-07T12:00:00Z");
