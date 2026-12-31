@@ -35,11 +35,16 @@ test("a Viewer sees stale data on every C1 surface with no worker running (C1-13
   await signIn(page, viewer);
 
   await page.goto("/app/connections");
-  // Connected is one answer, the state of the data another one, by number and then by name.
+  // Connected is one answer, that something is missing another one; what it is stands in the details.
   const row = page.getByTestId(`azure-connection-${connectionId}`);
   await expect(row.getByTestId("connection-status")).toHaveText("Connected");
-  await expect(row.getByTestId("data-state")).toContainText("1 of 21 up to date");
-  await row.getByTestId("data-state").getByRole("button").click();
+  await expect(row.getByTestId("data-notice")).toContainText("Data incomplete.");
+  await row.getByRole("button", { name: "See what" }).click();
+  await expect(page.getByTestId("source-metrics")).toContainText("Unavailable");
+  await page.getByRole("dialog").getByRole("tab", { name: "Overview" }).click();
+  const state = page.getByRole("dialog").getByTestId("data-state");
+  await expect(state).toContainText("1 of 21 up to date");
+  await state.getByRole("button").click();
   const sources = page.getByRole("dialog", { name: "Data sources of Stale Azure" });
   await expect(sources).toContainText("costs");
   await expect(sources).toContainText("metrics: The latest read failed.");

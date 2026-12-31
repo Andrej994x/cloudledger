@@ -128,6 +128,18 @@ describe("B3-W1: complete reads beyond the 1,000-row Data API cap", () => {
     expect([...latest.values()].every((t) => t.slice(0, 10) === newest)).toBe(true);
   });
 
+  it("names every resource that is connected to one of them (L-04)", async () => {
+    await sql`
+      insert into public.resource_relationships (organization_id, client_id, source_resource_id,
+        target_resource_id, relation_type, origin)
+      select organization_id, client_id, id, ${estate.resourceId}, 'member_of', 'verified'
+        from public.resources where client_id = ${estate.clientId} and name like 'disk-%'`;
+    const { relationships, related } = await repo.listRelationshipsFor(estate.resourceId);
+    expect(relationships).toHaveLength(1100);
+    expect(new Set(related.map((r) => r.id)).size).toBe(1100);
+    await sql`delete from public.resource_relationships where target_resource_id = ${estate.resourceId}`;
+  });
+
   it("exports the complete estate and marks a bounded read as partial (F-402)", async () => {
     const all = await fetchAllResources(repo, { clientId: estate.clientId });
     expect(all).toMatchObject({ total: 1101, truncated: false });
@@ -342,6 +354,57 @@ describe("B3-W1: complete reads beyond the 1,000-row Data API cap", () => {
     expect((await first("format")).format).toBe("csv");
     expect((await first("client")).clientId).toBe(estate.clientId);
   });
+
+  it("a tenant with 250 subscriptions: stored resources are found and every date is set", async () => {
+    const db = admin();
+    const one = await seedEstate(orgId, `Wide ${randomUUID().slice(0, 6)}`);
+    setSubscription(randomUUID());
+    const reader = new ScriptedReader();
+    reader.scopeFilter = true;
+    reader.extraSubscriptions = Array.from({ length: 249 }, () => randomUUID());
+    const ids = [currentSubscription(), ...reader.extraSubscriptions];
+    await sql`update public.cloud_connections
+                 set external_tenant_id = ${TENANT}, new_subscriptions = 'include', is_synthetic = false
+               where id = ${one.connectionId}`;
+    // One stored resource in each: an address with 250 ids is refused by the Data API.
+    reader.graph = ids.map((id, n) => ({
+      ...vm(`wide-${n}`),
+      id: `/subscriptions/${id}/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/wide-${n}`,
+      subscriptionId: id,
+    }));
+    const run = async (kind: string) => {
+      const j = await db
+        .from("sync_jobs")
+        .insert({
+          organization_id: orgId,
+          client_id: one.clientId,
+          connection_id: one.connectionId,
+          kind,
+          trigger: "manual",
+          status: "running",
+          attempts: 1,
+        })
+        .select("*")
+        .single();
+      if (j.error) throw j.error;
+      const outcome = await runSyncJob(j.data, { db, provider: new AzureProvider(reader) });
+      await db.from("sync_jobs").update({ status: "succeeded" }).eq("id", j.data.id);
+      return outcome;
+    };
+    await run("inventory");
+    await sql`update public.cloud_subscriptions set last_sync_at = null where connection_id = ${one.connectionId}`;
+    // The stored machine of every subscription is found and asked about: 200 in one run, those
+    // not reached first in the next one.
+    await run("metrics");
+    expect(reader.metricCalls.size).toBe(200);
+    await run("metrics");
+    const asked = [...reader.metricCalls].join(" ").toLowerCase();
+    expect(ids.filter((id) => !asked.includes(id))).toEqual([]);
+    const [state] = await sql<{ dated: number }[]>`
+      select count(*)::int as dated from public.cloud_subscriptions
+       where connection_id = ${one.connectionId} and last_sync_at is not null`;
+    expect(state!.dated).toBe(250);
+  }, 120_000);
 
   it("evaluates budgets over more than 1,000 day and currency groups in the worker (F-502)", async () => {
     const db = admin();

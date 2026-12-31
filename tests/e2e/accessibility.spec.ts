@@ -188,7 +188,7 @@ test("signed-in pages have no accessibility violations", async ({ page }) => {
   // One client with two directories, one of them only found, and a refused list.
   await createTwoDirectories(owner.organizationId, client, ["directory_groups"]);
   await page.goto("/app/connections");
-  await expect(page.getByText("Detected, not connected")).toBeVisible();
+  await expect(page.getByText("Found in Azure. Nothing was read from it.")).toBeVisible();
   await page.waitForTimeout(500);
   for (const v of await scan(page))
     found.push(`tenants ${v.id} (${v.impact}): ${JSON.stringify(v.nodes.slice(0, 3))}`);

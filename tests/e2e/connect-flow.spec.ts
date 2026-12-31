@@ -238,10 +238,9 @@ for (const width of [1280, 768, 375]) {
     expect(await overflow(page)).toBeLessThanOrEqual(0);
 
     await page.goto("/app/connections");
-    await expect(page.getByTestId("waiting-subscriptions")).toContainText(
+    await expect(page.getByTestId("subscription-notice")).toHaveText(
       "3 subscriptions found. Choose what to monitor.",
     );
-    await expect(page.getByTestId("connection-status")).toHaveText("Awaiting selection");
     await expect(page.getByRole("button", { name: /^Sync now/ })).toHaveCount(0);
     expect(await overflow(page)).toBeLessThanOrEqual(0);
     await page.getByRole("button", { name: "Choose subscriptions" }).click();
@@ -331,20 +330,24 @@ for (const width of [1280, 768, 375]) {
 
     const staff = page.getByTestId(`tenant-${ids.staff}`);
     const azure = staff.getByRole("region", { name: /^Azure Infrastructure of/ });
-    await expect(azure.getByText("Alpha production", { exact: true })).toBeVisible();
-    await expect(azure.getByTestId("waiting-subscriptions")).toContainText("1 new subscription");
-    await expect(azure.getByTestId("tenant-not-confirmed")).toHaveCount(0);
+    await expect(azure.getByTestId("connection-status")).toHaveText("Connected");
+    await expect(azure.getByTestId("subscription-notice")).toHaveText(
+      "1 new subscription found, not monitored.",
+    );
     const graph = staff.getByRole("region", { name: /^Microsoft Graph of/ });
     await expect(graph.getByText("Alpha staff directory")).toBeVisible();
     // The connection is accepted; what is missing is said about the data.
     await expect(graph.getByTestId("connection-status")).toHaveText("Connected");
-    await expect(graph.getByTestId("data-state")).toContainText("3 of 4 up to date");
-    await expect(graph.getByText("No access", { exact: true })).toBeVisible();
+    await expect(graph.getByTestId("data-notice")).toContainText("Data incomplete.");
+    await graph.getByRole("button", { name: "See what" }).click();
+    await expect(page.getByTestId("source-directory_groups")).toContainText("No access");
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    await page.keyboard.press("Escape");
 
     // Found in Azure: the subscription that pays for it stays with its own tenant.
     const shoppers = page.getByTestId(`tenant-${ids.shoppers}`);
-    await expect(shoppers.getByTestId("service-state")).toHaveText(["Detected, not connected"]);
-    await expect(shoppers.getByText("Alpha production")).toHaveCount(0);
+    await expect(shoppers.getByTestId("service-state")).toHaveText(["Not connected"]);
+    await expect(shoppers).toContainText("Found in Azure. Nothing was read from it.");
     await shoppers.getByRole("button", { name: /^About/ }).click();
     await expect(page.getByTestId("billing-link")).toBeVisible();
     await page.keyboard.press("Escape");
@@ -370,9 +373,7 @@ for (const width of [1280, 768, 375]) {
 
     // The scope of a subscription opens its resources and keeps the directory's own data.
     await page.goto("/app/connections");
-    await page
-      .getByRole("button", { name: "Resource groups and resources of Alpha production" })
-      .click();
+    await page.getByRole("button", { name: "Resources of Alpha Azure estate" }).click();
     await expect(page).toHaveURL(/\/app\/inventory/);
     await expect(page.getByTestId("scope-label")).toContainText("Alpha production");
     await expect(page.locator("main").getByText("shoppers.example").first()).toBeVisible();

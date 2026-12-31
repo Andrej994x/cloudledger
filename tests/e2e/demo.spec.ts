@@ -173,7 +173,7 @@ test("a subscription scope never narrows the data of a directory", async ({ page
   // Northstar has Azure and two directories.
   await page
     .getByRole("region", { name: "Northstar Technologies", exact: true })
-    .getByRole("button", { name: /^Resource groups and resources of/ })
+    .getByRole("button", { name: /^Resources of/ })
     .first()
     .click();
   await expect(page).toHaveURL(/\/demo\/inventory/);

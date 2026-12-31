@@ -1229,20 +1229,19 @@ class SyncRun {
   private async loadStoredResources() {
     // C1-14: only resources of subscriptions read in this run. Those of a subscription that is
     // not read (Disabled, no longer visible) are neither requested from Azure nor re-evaluated.
-    const inScope = this.subscriptions.map((s) => s.id);
-    const rows = inScope.length
-      ? await this.selectAll<Tables<"resources">>((from, to) =>
-          this.db
-            .from("resources")
-            .select("*")
-            .eq("organization_id", this.job.organization_id)
-            .eq("connection_id", this.connection.id)
-            .in("subscription_id", inScope)
-            .is("deleted_at", null)
-            .order("id")
-            .range(from, to),
-        )
-      : [];
+    const rows = await this.perSubscription((ids) =>
+      this.selectAll<Tables<"resources">>((from, to) =>
+        this.db
+          .from("resources")
+          .select("*")
+          .eq("organization_id", this.job.organization_id)
+          .eq("connection_id", this.connection.id)
+          .in("subscription_id", ids)
+          .is("deleted_at", null)
+          .order("id")
+          .range(from, to),
+      ),
+    );
     // CX-R2-02: stored documents are history. One is current evidence only if the connection's
     // most recent inventory read returned it (`last_seen_at` is stamped with that read's time,
     // complete or not). One that read did not return, because it was incomplete, failed or
@@ -1291,6 +1290,17 @@ class SyncRun {
     this.relationships = rows
       .filter((r) => ids.has(r.source_resource_id) || ids.has(r.target_resource_id))
       .map(m.toRelationship);
+  }
+
+  /**
+   * Runs one request for a limited number of the connection's subscriptions at a time: each id
+   * stands in the address of the request, and the Data API refuses one that is too long.
+   */
+  private async perSubscription<T>(run: (ids: string[]) => Promise<T[]>): Promise<T[]> {
+    const out: T[] = [];
+    for (const part of chunk(this.subscriptions, 100))
+      out.push(...(await run(part.map((s) => s.id))));
+    return out;
   }
 
   /**
@@ -1950,25 +1960,24 @@ class SyncRun {
       );
     let closed = 0;
     if (!graph.reason) {
-      const open = await this.selectAll<Pick<Tables<"health_events">, "id" | "external_id">>(
-        (from, to) =>
-          this.db
-            .from("health_events")
-            .select("id, external_id")
-            .eq("organization_id", this.job.organization_id)
-            .eq("client_id", this.job.client_id)
-            .eq("source", "service_health")
-            // CX-R1-03: only events of subscriptions read in this run; those of a subscription
-            // not read, or of another connection of the client, are not closed by absence.
-            .in(
-              "subscription_id",
-              this.subscriptions.map((s) => s.id),
-            )
-            .is("resolved_at", null)
-            .neq("health_state", "available")
-            .order("id")
-            .range(from, to),
-        "Loading Service Health events",
+      const open = await this.perSubscription((ids) =>
+        this.selectAll<Pick<Tables<"health_events">, "id" | "external_id">>(
+          (from, to) =>
+            this.db
+              .from("health_events")
+              .select("id, external_id")
+              .eq("organization_id", this.job.organization_id)
+              .eq("client_id", this.job.client_id)
+              .eq("source", "service_health")
+              // CX-R1-03: only events of subscriptions read in this run; those of a subscription
+              // not read, or of another connection of the client, are not closed by absence.
+              .in("subscription_id", ids)
+              .is("resolved_at", null)
+              .neq("health_state", "available")
+              .order("id")
+              .range(from, to),
+          "Loading Service Health events",
+        ),
       );
       const gone = open.filter((e) => !reported.has(e.external_id)).map((e) => e.id);
       closed = gone.length;
@@ -2744,20 +2753,19 @@ class SyncRun {
     const subByExternal = new Map(this.subscriptions.map((s) => [s.external_id.toLowerCase(), s]));
     const known = new Set(
       (
-        await this.selectAll<Pick<Tables<"monitor_alerts">, "external_key">>(
-          (f, t) =>
-            this.db
-              .from("monitor_alerts")
-              .select("external_key")
-              .eq("organization_id", this.job.organization_id)
-              .eq("client_id", this.job.client_id)
-              .in(
-                "subscription_id",
-                this.subscriptions.map((s) => s.id),
-              )
-              .order("id")
-              .range(f, t),
-          "Loading alerts",
+        await this.perSubscription((ids) =>
+          this.selectAll<Pick<Tables<"monitor_alerts">, "external_key">>(
+            (f, t) =>
+              this.db
+                .from("monitor_alerts")
+                .select("external_key")
+                .eq("organization_id", this.job.organization_id)
+                .eq("client_id", this.job.client_id)
+                .in("subscription_id", ids)
+                .order("id")
+                .range(f, t),
+            "Loading alerts",
+          ),
         )
       ).map((a) => a.external_key),
     );
@@ -3581,15 +3589,15 @@ class SyncRun {
       .eq("id", this.connection.id)
       .eq("organization_id", this.job.organization_id);
     if (success)
-      await this.db
-        .from("cloud_subscriptions")
-        .update({ last_sync_at: nowIso })
-        .eq("organization_id", this.job.organization_id)
-        .eq("connection_id", this.connection.id)
-        .in(
-          "id",
-          this.subscriptions.map((s) => s.id),
-        );
+      await this.perSubscription(async (ids) => {
+        await this.db
+          .from("cloud_subscriptions")
+          .update({ last_sync_at: nowIso })
+          .eq("organization_id", this.job.organization_id)
+          .eq("connection_id", this.connection.id)
+          .in("id", ids);
+        return [];
+      });
   }
 
   private async progress(progress: number, stage: string) {

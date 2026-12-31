@@ -651,11 +651,18 @@ export class LiveRepository implements EstateRepository {
   }
 
   async listRelationshipsFor(resourceId: string) {
-    const relationships = check(
-      await this.db
-        .from("resource_relationships")
-        .select("*")
-        .or(`source_resource_id.eq.${resourceId},target_resource_id.eq.${resourceId}`),
+    const relationships = (
+      await readSteady(
+        "Relationships",
+        (from, to) =>
+          this.db
+            .from("resource_relationships")
+            .select("*")
+            .or(`source_resource_id.eq.${resourceId},target_resource_id.eq.${resourceId}`)
+            .order("id")
+            .range(from, to),
+        fail,
+      )
     ).map(m.toRelationship);
     const ids = [...new Set(relationships.flatMap((r) => [r.sourceId, r.targetId]))].filter(
       (x) => x !== resourceId,

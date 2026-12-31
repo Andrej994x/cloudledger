@@ -120,21 +120,35 @@ const credentials = async () => {
   }
 };
 const azureRow = (page: Page, id: string) => page.getByTestId(`azure-connection-${id}`);
-/** One number of a connection's row, by its label. */
-const fact = (row: Locator, label: string) =>
+/** One number of a directory on the client's page, by its label. */
+const numberIn = (row: Locator, label: string) =>
   row
     .locator("dl > div")
     .filter({ has: row.page().getByText(label, { exact: true }) })
-    .locator("dd");
-/** A connected directory with all four lists current and its own numbers. */
+    .locator("dd")
+    .first();
+/** The numbers of one directory, as Identity shows them. */
+async function expectNumbers(page: Page, id: string, numbers: Record<string, string>) {
+  await page.goto(`/app/identity?connection=${id}`);
+  for (const [list, text] of Object.entries(numbers))
+    await expect(
+      main(page).getByRole("button", { name: new RegExp(`^${list} ${text}`) }),
+    ).toBeVisible();
+  await page.goto("/app/connections");
+}
+const numbersOf = (d: Directory) => ({
+  Users: `${n(d.users)}$`,
+  Groups: `${n(d.groups)}$`,
+  "App registrations": `${n(d.applications)}$`,
+  "Enterprise applications": `${n(d.servicePrincipals)}$`,
+});
+/** A connected directory with every list current and its own numbers. */
 async function expectDirectory(page: Page, id: string, d: Directory) {
   const row = page.getByTestId(`tenant-${d.tenantId}`).getByTestId(`graph-connection-${id}`);
   await expect(row.getByTestId("connection-status")).toHaveText("Connected");
-  await expect(row.getByTestId("data-state")).toContainText("4 of 4 up to date");
-  await expect(fact(row, "Users")).toHaveText(n(d.users));
-  await expect(fact(row, "Groups")).toHaveText(n(d.groups));
-  await expect(fact(row, "App registrations")).toHaveText(n(d.applications));
-  await expect(fact(row, "Enterprise apps")).toHaveText(n(d.servicePrincipals));
+  await expect(row.getByTestId("last-sync")).toBeVisible();
+  await expect(row.getByTestId("data-notice")).toHaveCount(0);
+  await expectNumbers(page, id, numbersOf(d));
 }
 async function chooseScope(page: Page, name: string) {
   await page.goto("/app/clients");
@@ -186,12 +200,15 @@ test("a client gets Azure and Microsoft Graph with one App Registration", async 
 
   await page.reload();
   await expectDirectory(page, await connectionId(`${A.client} (Microsoft Graph)`), staff);
-  await expect(azureRow(page, await connectionId(A.client))).toContainText("2 of 2 monitored");
+  const azure = azureRow(page, await connectionId(A.client));
+  await expect(azure.getByTestId("connection-status")).toHaveText("Connected");
+  await expect(azure.getByTestId("subscription-notice")).toHaveCount(0);
   // Azure names two customer directories. Both are shown and nobody has signed in to them.
   for (const d of Object.values(LINKED_DIRECTORIES)) {
     const found = page.getByTestId(`tenant-${d.tenantId}`);
     await expect(found).toContainText(d.name);
-    await expect(found.getByTestId("service-state")).toHaveText("Detected, not connected");
+    await expect(found.getByTestId("service-state")).toHaveText("Not connected");
+    await expect(found).toContainText("Found in Azure. Nothing was read from it.");
     expect(await signInsOf(d.tenantId)).toEqual([]);
   }
   expect(await connections()).toHaveLength(2);
@@ -231,7 +248,7 @@ test("a second directory of the same client gets its own App Registration", asyn
   await expectDirectory(page, await connectionId(`${A.client} (Microsoft Graph)`), staff);
   // The other detected directory is still only detected.
   const detected = page.getByTestId(`tenant-${LINKED_DIRECTORIES.onlyDetected.tenantId}`);
-  await expect(detected.getByTestId("service-state")).toHaveText("Detected, not connected");
+  await expect(detected.getByTestId("service-state")).toHaveText("Not connected");
   expect(await signInsOf(LINKED_DIRECTORIES.onlyDetected.tenantId)).toEqual([]);
   // A credential of its own; those that were there are untouched.
   const after = await credentials();
@@ -276,10 +293,8 @@ test("a second client gets an independent tenant, first with a permission missin
   const id = await connectionId(`${B.client} Entra ID`);
   const row = page.getByTestId(`graph-connection-${id}`);
   await expect(row.getByTestId("connection-status")).toHaveText("Connected");
-  await expect(row.getByTestId("data-state")).toContainText("3 of 4 up to date");
-  await expect(fact(row, "Users")).toHaveText(n(other.users));
-  await expect(fact(row, "Groups")).toContainText("No access");
-  await expect(fact(row, "Enterprise apps")).toHaveText(n(other.servicePrincipals));
+  await expect(row.getByTestId("data-notice")).toContainText("Data incomplete.");
+  await expectNumbers(page, id, { ...numbersOf(other), Groups: ".*[Nn]o access" });
 
   // An administrator of that tenant grants it; the next synchronization completes the list.
   await change("/app", { directory: "other", change: { permissions: [...REQUIRED] } });
@@ -414,7 +429,7 @@ test("every page shows the same numbers, for all clients and for each one", asyn
     await expect(page.getByTestId(/^directory-/)).toHaveCount(keys.length);
     for (const k of keys)
       for (const [type, key] of NUMBERS)
-        await expect(fact(page.getByTestId(`directory-${ids[k]}`), LISTS[type]).first()).toHaveText(
+        await expect(numberIn(page.getByTestId(`directory-${ids[k]}`), LISTS[type])).toHaveText(
           n(DIRECTORIES[k][key]),
         );
   }
@@ -527,20 +542,20 @@ test("a directory that fails leaves the other connections alone, and gets its ow
   });
   await syncAll(0);
   // It says what happened, and keeps showing what was read before, with its age.
-  await expect(row).toContainText("Sign-in failed. Showing data from");
-  await expect(row.getByTestId("data-state")).toContainText("0 of 4 up to date");
-  await expect(fact(row, "Users")).toContainText(n(shoppers.users));
+  await expect(row.getByTestId("connection-status")).not.toHaveText("Connected");
+  await expect(row.getByTestId("status-detail")).toContainText("What to check");
+  await expectNumbers(page, ids.shoppers, { Users: n(shoppers.users) });
   await expectDirectory(page, ids.other, other);
   for (const name of [A.client, `${B.client} Azure`])
     await expect(
       azureRow(page, await connectionId(name)).getByTestId("connection-status"),
     ).toHaveText("Connected");
   const staffRow = page.getByTestId(`graph-connection-${ids.staff}`);
-  await expect(staffRow.getByTestId("data-state")).toContainText("3 of 4 up to date");
+  await expect(staffRow.getByTestId("data-notice")).toContainText("Data incomplete.");
   // Only its first page arrived; the older complete list stays whole and says that it is older.
-  await expect(fact(staffRow, "Enterprise apps")).toHaveText(
-    `${n(staff.servicePrincipals)} older read`,
-  );
+  await expectNumbers(page, ids.staff, {
+    "Enterprise applications": `${n(staff.servicePrincipals)}.+`,
+  });
   // That list alone is tried again by itself. The time until then is skipped here.
   const { data: retry, error } = await admin()
     .from("sync_jobs")

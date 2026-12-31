@@ -19,6 +19,8 @@ import {
  */
 const db = admin();
 const sql = rawDb();
+/** Kinds of data of one organization, each with its own turn (`private.retention_kinds`). */
+const KINDS = 10;
 const TURN = "public.run_maintenance_turn(text, uuid, integer)";
 
 interface Tenant {
@@ -221,9 +223,9 @@ describe("large amounts go in portions", () => {
       });
       expect((data as { deleted: number }).deleted).toBeLessThanOrEqual(5_000);
     }
-    expect(turns).toHaveLength(9 + 9 + 2);
-    expect(new Set(turns.slice(0, 18)).size).toBe(18);
-    expect(turns.slice(18)).toEqual(["bad:metrics", "bad:metrics"]);
+    expect(turns).toHaveLength(2 * KINDS + 2);
+    expect(new Set(turns.slice(0, 2 * KINDS)).size).toBe(2 * KINDS);
+    expect(turns.slice(2 * KINDS)).toEqual(["bad:metrics", "bad:metrics"]);
     expect(await count("metric_records", bad)).toBe(0);
   });
 
@@ -232,8 +234,8 @@ describe("large amounts go in portions", () => {
     await due(bad, good);
     const log = vi.fn();
     let time = 0;
-    // The clock passes the budget after the nine turns of the first organization.
-    await runMaintenanceTurns(db, log, { budgetMs: 9, clock: () => time++ });
+    // The clock passes the budget after the turns of the first organization.
+    await runMaintenanceTurns(db, log, { budgetMs: KINDS, clock: () => time++ });
     expect(await count("metric_records", bad)).toBe(0);
     expect(await count("metric_records", good)).toBe(2);
     expect(log).toHaveBeenCalledWith(
@@ -247,7 +249,7 @@ describe("large amounts go in portions", () => {
     await due(bad, good);
     const got: string[] = [];
     const worker = async () => {
-      for (let i = 0; i < 9; i++) {
+      for (let i = 0; i < KINDS; i++) {
         const { task, subject_id } = await claim();
         if (task) got.push(`${task} ${subject_id}`);
       }
@@ -255,15 +257,15 @@ describe("large amounts go in portions", () => {
     await Promise.all([worker(), worker(), worker()]);
     // Whatever a concurrent claim passed over is still due.
     for (let c = await claim(); c.task; c = await claim()) got.push(`${c.task} ${c.subject_id}`);
-    expect(got).toHaveLength(18);
-    expect(new Set(got).size).toBe(18);
+    expect(got).toHaveLength(2 * KINDS);
+    expect(new Set(got).size).toBe(2 * KINDS);
   });
 
   it("a turn that ends the process is not the first one of the next process", async () => {
     await oldMetrics(good, 2);
     await due(bad, good);
-    // Nine workers that die right after their claim: every turn of the first organization.
-    for (let i = 0; i < 9; i++) expect((await claim()).subject_id).toBe(bad.org);
+    // Workers that die right after their claim: every turn of the first organization.
+    for (let i = 0; i < KINDS; i++) expect((await claim()).subject_id).toBe(bad.org);
     await runMaintenanceTurns(db, vi.fn());
     expect(await count("metric_records", good)).toBe(0);
   });
@@ -274,7 +276,7 @@ describe("large amounts go in portions", () => {
     await db.rpc("refresh_maintenance_turns");
     const subjects: (string | null)[] = [];
     for (let c = await claim(); c.task; c = await claim()) subjects.push(c.subject_id);
-    expect(subjects.filter((x) => x === fresh.org)).toHaveLength(9);
+    expect(subjects.filter((x) => x === fresh.org)).toHaveLength(KINDS);
     expect(subjects.filter((x) => x !== fresh.org)).toEqual([fresh.estate.connectionId]);
     await sql`delete from public.organizations where id = ${fresh.org}`;
     expect((await turn(fresh, "metrics")).data).toEqual({ deleted: 0, more: false });
