@@ -13,6 +13,11 @@ import type { useServiceStatus } from "./use-service-status";
 
 type Service = ReturnType<typeof useServiceStatus>;
 type Open = (tab?: DetailTab) => void;
+/** The other service with the same application, and the end of the application's last secret. */
+export interface RowCredential {
+  partner?: Connection | GraphConnection | null;
+  lastSecretEnd?: string | null;
+}
 
 /**
  * The parts that Azure and Microsoft Graph have in common, so that both rows say the same thing
@@ -57,10 +62,12 @@ export function RowNotices({
   connection: c,
   service: { connection, activity, reads },
   onOpen,
+  credential,
   children,
 }: {
   connection: Connection | GraphConnection;
   service: Service;
+  credential?: RowCredential;
   onOpen: Open;
   children?: ReactNode;
 }) {
@@ -99,7 +106,7 @@ export function RowNotices({
           {data}
         </Notice>
       )}
-      <CredentialNotice connection={c} />
+      <CredentialNotice connection={c} {...credential} />
     </div>
   );
 }

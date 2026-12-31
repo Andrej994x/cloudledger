@@ -480,13 +480,19 @@ export class LiveRepository implements EstateRepository {
   }
 
   async listEnvironments() {
-    return check(
-      await this.db
-        .from("environments")
-        .select("*")
-        .eq("organization_id", this.orgId)
-        .order("sort_order"),
-    ).map(m.toEnvironment);
+    const rows = await readSteady(
+      "Environments",
+      (from, to) =>
+        this.db
+          .from("environments")
+          .select("*")
+          .eq("organization_id", this.orgId)
+          .order("sort_order")
+          .order("id")
+          .range(from, to),
+      fail,
+    );
+    return rows.map(m.toEnvironment);
   }
 
   async listProjects(clientId?: string | null) {
@@ -583,14 +589,21 @@ export class LiveRepository implements EstateRepository {
   }
 
   async resourceFacets(clientId?: string | null, refine: FacetRefinement = {}): Promise<Facet[]> {
-    const rows = check(
-      await this.db.rpc("inventory_facets", {
-        p_org: this.orgId,
-        p_client: clientId ?? undefined,
-        p_subscription: refine.subscriptionId ?? undefined,
-        p_project: refine.projectId ?? undefined,
-        p_environment: refine.environmentId ?? undefined,
-      }),
+    const rows = await readSteady(
+      "Inventory filters",
+      (from, to) =>
+        this.db
+          .rpc("inventory_facets", {
+            p_org: this.orgId,
+            p_client: clientId ?? undefined,
+            p_subscription: refine.subscriptionId ?? undefined,
+            p_project: refine.projectId ?? undefined,
+            p_environment: refine.environmentId ?? undefined,
+          })
+          .order("facet")
+          .order("value")
+          .range(from, to),
+      fail,
     );
     return rows.map((r) => ({
       facet: r.facet as Facet["facet"],
@@ -823,12 +836,17 @@ export class LiveRepository implements EstateRepository {
   }
 
   async getFindingHistory(findingId: string): Promise<HistoryEntry[]> {
-    const rows = check(
-      await this.db
-        .from("security_finding_history")
-        .select("*")
-        .eq("finding_id", findingId)
-        .order("created_at"),
+    const rows = await readAll(
+      "History of the finding",
+      (from, to) =>
+        this.db
+          .from("security_finding_history")
+          .select("*")
+          .eq("finding_id", findingId)
+          .order("created_at")
+          .order("id")
+          .range(from, to),
+      fail,
     );
     const labels = await this.actorLabels(rows.map((r) => r.actor_id));
     return rows.map((r) =>
@@ -914,12 +932,17 @@ export class LiveRepository implements EstateRepository {
   }
 
   async getRecommendationHistory(id: string): Promise<HistoryEntry[]> {
-    const rows = check(
-      await this.db
-        .from("recommendation_history")
-        .select("*")
-        .eq("recommendation_id", id)
-        .order("created_at"),
+    const rows = await readAll(
+      "History of the recommendation",
+      (from, to) =>
+        this.db
+          .from("recommendation_history")
+          .select("*")
+          .eq("recommendation_id", id)
+          .order("created_at")
+          .order("id")
+          .range(from, to),
+      fail,
     );
     const labels = await this.actorLabels(rows.map((r) => r.actor_id));
     return rows.map((r) =>
@@ -1147,12 +1170,17 @@ export class LiveRepository implements EstateRepository {
   }
 
   async getMonitorAlertHistory(alertId: string): Promise<HistoryEntry[]> {
-    const rows = check(
-      await this.db
-        .from("monitor_alert_history")
-        .select("*")
-        .eq("alert_id", alertId)
-        .order("created_at"),
+    const rows = await readAll(
+      "History of the alert",
+      (from, to) =>
+        this.db
+          .from("monitor_alert_history")
+          .select("*")
+          .eq("alert_id", alertId)
+          .order("created_at")
+          .order("id")
+          .range(from, to),
+      fail,
     );
     const labels = await this.actorLabels(rows.map((r) => r.actor_id));
     return rows.map((r) =>
@@ -1252,9 +1280,18 @@ export class LiveRepository implements EstateRepository {
 
   // ------------------------------------------------------------------ governance & classification
   async listPolicies() {
-    return check(
-      await this.db.from("governance_policies").select("*").eq("organization_id", this.orgId),
-    ).map(m.toPolicy);
+    const rows = await readSteady(
+      "Tag policies",
+      (from, to) =>
+        this.db
+          .from("governance_policies")
+          .select("*")
+          .eq("organization_id", this.orgId)
+          .order("id")
+          .range(from, to),
+      fail,
+    );
+    return rows.map(m.toPolicy);
   }
 
   async savePolicy(input: PolicyInput) {
@@ -1283,13 +1320,19 @@ export class LiveRepository implements EstateRepository {
   }
 
   async listClassificationRules() {
-    return check(
-      await this.db
-        .from("classification_rules")
-        .select("*")
-        .eq("organization_id", this.orgId)
-        .order("priority"),
-    ).map(m.toRule);
+    const rows = await readSteady(
+      "Classification rules",
+      (from, to) =>
+        this.db
+          .from("classification_rules")
+          .select("*")
+          .eq("organization_id", this.orgId)
+          .order("priority")
+          .order("id")
+          .range(from, to),
+      fail,
+    );
+    return rows.map(m.toRule);
   }
 
   async saveClassificationRule(input: ClassificationRuleInput) {
@@ -1482,15 +1525,21 @@ export class LiveRepository implements EstateRepository {
 
   // ------------------------------------------------------------------ saved views
   async listSavedViews(page: SavedViewPage) {
-    return check(
-      await this.db
-        .from("saved_views")
-        .select("*")
-        .eq("organization_id", this.orgId)
-        .eq("user_id", this.userId)
-        .eq("page", page)
-        .order("name"),
-    ).map(m.toSavedView);
+    const rows = await readSteady(
+      "Saved views",
+      (from, to) =>
+        this.db
+          .from("saved_views")
+          .select("*")
+          .eq("organization_id", this.orgId)
+          .eq("user_id", this.userId)
+          .eq("page", page)
+          .order("name")
+          .order("id")
+          .range(from, to),
+      fail,
+    );
+    return rows.map(m.toSavedView);
   }
 
   async createSavedView(input: { page: SavedViewPage; name: string; state: unknown }) {
@@ -1624,8 +1673,16 @@ export class LiveRepository implements EstateRepository {
 
   // ------------------------------------------------------------------ organization
   async listMembers(): Promise<Member[]> {
-    const members = check(
-      await this.db.from("organization_members").select("*").eq("organization_id", this.orgId),
+    const members = await readSteady(
+      "Members",
+      (from, to) =>
+        this.db
+          .from("organization_members")
+          .select("*")
+          .eq("organization_id", this.orgId)
+          .order("user_id")
+          .range(from, to),
+      fail,
     );
     // One row for each member and client: a cut list would show, and save, too few clients.
     const clientRows = await readSteady(
@@ -1767,13 +1824,19 @@ export class LiveRepository implements EstateRepository {
   }
 
   async listInvitations() {
-    return check(
-      await this.db
-        .from("organization_invitations")
-        // token_hash is deliberately not readable by clients (column-level grant)
-        .select("id, email, role, client_access, expires_at, accepted_at, revoked_at, created_at")
-        .eq("organization_id", this.orgId)
-        .order("created_at", { ascending: false }),
-    ).map(m.toInvitation);
+    const rows = await readSteady(
+      "Invitations",
+      (from, to) =>
+        this.db
+          .from("organization_invitations")
+          // token_hash is deliberately not readable by clients (column-level grant)
+          .select("id, email, role, client_access, expires_at, accepted_at, revoked_at, created_at")
+          .eq("organization_id", this.orgId)
+          .order("created_at", { ascending: false })
+          .order("id")
+          .range(from, to),
+      fail,
+    );
+    return rows.map(m.toInvitation);
   }
 }

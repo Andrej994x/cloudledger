@@ -937,6 +937,13 @@ export function demoDirectorySearch(
     );
 }
 
+function lastSecretEnd(o: DirectoryObject): string | null {
+  const ends = o.credentials.filter((c) => c.kind === "secret").map((c) => c.endAt);
+  return o.properties.secretsReturned && ends.length && ends.every((e) => !!e)
+    ? ends.sort().at(-1)!
+    : null;
+}
+
 /** The rules of `directory_credential_alerts`: one entry per application. */
 export function demoCredentialAlerts(
   objects: readonly DirectoryObject[],
@@ -968,6 +975,8 @@ export function demoCredentialAlerts(
       objectId: o.objectId,
       firstEndAt: due[0]!.endAt!,
       lastSeenAt: o.lastSeenAt,
+      // Of the app registration, which comes before its enterprise application.
+      lastSecretEndAt: type === "application" ? lastSecretEnd(o) : null,
       credentials: [],
     };
     entry.credentials.push(

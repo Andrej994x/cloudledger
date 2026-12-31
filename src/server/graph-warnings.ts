@@ -1,4 +1,5 @@
 import "server-only";
+import { readSteady } from "@/lib/data/read-all";
 import { failedCheckHealth } from "@/lib/domain/access-health";
 import type { GraphWarningCode } from "@/lib/validation/connections";
 import type { UserDb } from "@/server/connection-guards";
@@ -27,12 +28,22 @@ export async function warningsFor(
   supabase: UserDb,
   input: { clientId: string; organizationId: string; tenantId: string; userId: string },
 ): Promise<{ warnings: GraphWarning[]; connected: boolean } | null> {
-  const [{ data: rows, error }, { data: member, error: memberError }] = await Promise.all([
-    supabase
-      .from("cloud_connections")
-      .select("provider, client_id, external_tenant_id, status, clients(name)")
-      .eq("organization_id", input.organizationId)
-      .neq("status", "disabled"),
+  const [rows, { data: member, error: memberError }] = await Promise.all([
+    // Every connection: beyond the first 1,000 a tenant that is used already would look free (L-04).
+    readSteady(
+      "Connections",
+      (from, to) =>
+        supabase
+          .from("cloud_connections")
+          .select("id, provider, client_id, external_tenant_id, status, clients(name)")
+          .eq("organization_id", input.organizationId)
+          .neq("status", "disabled")
+          .order("id")
+          .range(from, to),
+      (e) => {
+        throw new Error(e.message);
+      },
+    ).catch(() => null),
     supabase
       .from("organization_members")
       .select("client_access")
@@ -40,7 +51,7 @@ export async function warningsFor(
       .eq("user_id", input.userId)
       .maybeSingle(),
   ]);
-  if (error || !rows || memberError || !member) return null;
+  if (!rows || memberError || !member) return null;
   const tenant = input.tenantId.toLowerCase();
   const inTenant = (r: (typeof rows)[number]) => r.external_tenant_id?.toLowerCase() === tenant;
   const warnings: GraphWarning[] = [];

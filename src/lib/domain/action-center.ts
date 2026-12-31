@@ -21,7 +21,15 @@ import {
 } from "./directory-read";
 import type { DirectoryChange } from "./directory-changes";
 import { checkHref, checkResult, objectHref, type DirectoryChecks } from "./directory-findings";
+import { directoryTitle } from "./connection-name";
 import { formatDate, pluralize } from "./format";
+import {
+  applicationPartner,
+  connectionsWith,
+  isGraph,
+  ownSecretsEnd,
+  sameStoredSecret,
+} from "./shared-application";
 import {
   CAPABILITY_SHORT,
   connectionFreshness,
@@ -328,7 +336,12 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         since: job.finishedAt,
       });
     }
-    if (c.credentialExpiresAt) {
+    // One secret of one application, stored for both services: one item, at the Azure connection.
+    const all = [...input.connections, ...(input.graphConnections ?? [])];
+    const partner = applicationPartner(c, all);
+    const shared = sameStoredSecret(c, partner);
+    if (c.credentialExpiresAt && !(shared && isGraph(c))) {
+      const names = shared ? `${c.displayName} and ${partner!.displayName}` : c.displayName;
       const days = (new Date(c.credentialExpiresAt).getTime() - now) / 86_400_000;
       if (days < alertDays) {
         items.push({
@@ -337,9 +350,11 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
           severity: null,
           title:
             days < 0
-              ? `Credentials for ${c.displayName} have expired`
-              : `Credentials for ${c.displayName} expire in ${Math.ceil(days)} days`,
-          why: "When the client secret expires, synchronization stops and data becomes stale.",
+              ? `Credentials for ${names} have expired`
+              : `Credentials for ${names} expire in ${Math.ceil(days)} days`,
+          why: `When the client secret expires, synchronization stops and data becomes stale.${
+            shared ? " Azure and Microsoft Graph use the same application." : ""
+          }`,
           ...NO_STATE,
           clientId: c.clientId,
           resourceId: null,
@@ -368,7 +383,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
   /** Named only where the client has more than one directory to look for the application in. */
   const directoryName = (c: GraphConnection) =>
     [...graph.values()].filter((g) => g.clientId === c.clientId).length > 1
-      ? ` Directory: ${c.displayName}.`
+      ? ` Directory: ${directoryTitle(c, [...graph.values()])}.`
       : "";
   /** Why dates may no longer hold: a disconnected directory, or lists without a current read. */
   const datesNote = (
@@ -409,6 +424,24 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
       directoryRead(c, t, input.now, input.staleAfterHours),
     );
     const old = datesNote(c, reads, a.credentials);
+    // CloudLedger's own application (F-03): which of its secrets is stored is not known, so only the
+    // end of the last one is certain.
+    const own = connectionsWith(
+      { clientId: a.clientId, tenantId: c.externalTenantId, applicationId: a.appId },
+      [...input.connections, ...graphConnections],
+    );
+    const lastEnd = own.length
+      ? ownSecretsEnd(own[0]!, graphConnections, [a], now + alertDays * 86_400_000)
+      : null;
+    const ownText = own.length
+      ? ` CloudLedger signs in with this application for ${joinNames(own.map((x) => x.displayName))}.${
+          lastEnd
+            ? Date.parse(lastEnd) <= now
+              ? " Every client secret it has there has expired."
+              : ` Every client secret it has there ends by ${formatDate(lastEnd)}; store a new one in Connections before that.`
+            : ""
+        }`
+      : "";
     items.push({
       id: `app-credential:${a.connectionId}:${a.appKey}`,
       kind: "credential",
@@ -426,7 +459,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         a.credentials.length > 1
           ? `; ${a.credentials.length} credentials of this application are in this period`
           : ""
-      }.${expired ? ` ${EXPIRED_IS_NOT_AN_OUTAGE}` : ""}${directoryName(c)}${old ? ` ${old}` : ""}`,
+      }.${expired ? ` ${EXPIRED_IS_NOT_AN_OUTAGE}` : ""}${ownText}${directoryName(c)}${old ? ` ${old}` : ""}`,
       microsoft: {
         state: old ? "not_reported" : "active",
         label: old ? "Not confirmed by a current read" : "Returned by Microsoft Entra ID",

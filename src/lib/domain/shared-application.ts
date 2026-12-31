@@ -1,3 +1,4 @@
+import type { CredentialAlert } from "./directory";
 import type { Connection, GraphConnection } from "./types";
 
 /**
@@ -53,6 +54,61 @@ export function sameTenant(a: AnyConnection, b: AnyConnection): boolean {
     a.clientId === b.clientId &&
     !!a.externalTenantId &&
     a.externalTenantId.toLowerCase() === b.externalTenantId?.toLowerCase()
+  );
+}
+
+/** The connections in use that sign in with one application of a directory (F-03). */
+export function connectionsWith<T extends AnyConnection>(
+  application: ApplicationIds,
+  all: readonly T[] | undefined,
+): T[] {
+  return (all ?? []).filter(
+    (c) =>
+      c.authMethod === "service_principal" &&
+      c.status !== "disabled" &&
+      sameApplication(application, idsOf(c)),
+  );
+}
+
+/**
+ * The day on which the last secret of the connection's own application ends, when every one of them
+ * ends within the alert period; null otherwise. Which of them is stored is not known, so a single
+ * one that ends says nothing certain about the connection (L-03).
+ */
+export function ownSecretsEnd(
+  c: AnyConnection,
+  directories: readonly GraphConnection[] | undefined,
+  alerts: readonly CredentialAlert[] | undefined,
+  until: number,
+): string | null {
+  if (c.isSynthetic) return null;
+  for (const a of alerts ?? []) {
+    const read = directories?.find((d) => d.id === a.connectionId);
+    if (
+      read &&
+      read.status !== "disabled" &&
+      a.lastSecretEndAt &&
+      Date.parse(a.lastSecretEndAt) <= until &&
+      connectionsWith(
+        { clientId: a.clientId, tenantId: read.externalTenantId, applicationId: a.appId },
+        [c],
+      ).length
+    )
+      return a.lastSecretEndAt;
+  }
+  return null;
+}
+
+/** One secret, stored for both services with the same entered end date: said once (L-08). */
+export function sameStoredSecret(
+  c: AnyConnection,
+  partner: AnyConnection | null | undefined,
+): boolean {
+  return (
+    !!partner &&
+    partner.status !== "disabled" &&
+    !!c.credentialExpiresAt &&
+    c.credentialExpiresAt === partner.credentialExpiresAt
   );
 }
 

@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GraphConnectionInput } from "@/lib/validation/connections";
-import { addMember, admin, createOrg, createTestUser, type Db, type TestUser } from "./helpers";
+import {
+  addMember,
+  admin,
+  createOrg,
+  createTestUser,
+  rawDb,
+  type Db,
+  type TestUser,
+} from "./helpers";
 
 /**
  * What connecting Microsoft Graph tells a member about a tenant other clients use (GR-04,
@@ -41,6 +49,7 @@ let owner: TestUser;
 let foreignOwner: TestUser;
 let restricted: TestUser;
 let alpha: string;
+let org: string;
 
 async function client(org: string, name: string) {
   const { data, error } = await db
@@ -76,7 +85,7 @@ beforeAll(async () => {
     createTestUser("notice-foreign"),
     createTestUser("notice-restricted"),
   ]);
-  const org = await createOrg(owner, "Tenant notice");
+  org = await createOrg(owner, "Tenant notice");
   const other = await createOrg(foreignOwner, "Tenant notice elsewhere");
   alpha = await client(org, "Notice Alpha");
   const beta = await client(org, "Notice Beta");
@@ -150,6 +159,23 @@ describe("an owner who sees every client", () => {
     expect(checkGraphAccess).not.toHaveBeenCalled();
     expect(codes(await attempt(owner, UNUSED))).toEqual([]);
     expect(checkGraphAccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("is told also when the connection stands behind 1,000 others (L-04)", async () => {
+    const sql = rawDb();
+    const far = randomUUID();
+    const late = await client(org, "Notice Late");
+    await sql`insert into public.cloud_connections (organization_id, client_id, provider,
+        display_name, auth_method, external_tenant_id, application_id, status)
+      select ${org}, ${late}, 'microsoft_graph', 'Many ' || g, 'service_principal',
+        gen_random_uuid()::text, gen_random_uuid()::text, 'active' from generate_series(1, 1005) g`;
+    await sql`insert into public.cloud_connections (id, organization_id, client_id, provider,
+        display_name, auth_method, external_tenant_id, application_id, status)
+      values (${"ffffffff-ffff-4fff-bfff-" + randomUUID().slice(-12)}, ${org}, ${late},
+        'microsoft_graph', 'The last', 'service_principal', ${far}, gen_random_uuid()::text, 'active')`;
+    expect(codes(await attempt(owner, far))).toEqual(["tenant_in_other_clients"]);
+    await sql`delete from public.cloud_connections where client_id = ${late}`;
+    await sql.end();
   });
 
   it("learns nothing about another organization", async () => {

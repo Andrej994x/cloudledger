@@ -173,6 +173,94 @@ describe("B3-W1: complete reads beyond the 1,000-row Data API cap", () => {
     expect(listed.clientIds).toHaveLength(1050);
   });
 
+  it("lists every environment, rule, policy, saved view, invitation, member and filter (L-04)", async () => {
+    const n = 1050;
+    await sql`insert into public.environments (organization_id, name, kind)
+      select ${orgId}, 'Many ' || g, 'custom' from generate_series(1, ${n}) g`;
+    await sql`insert into public.classification_rules (organization_id, client_id, name, match_type,
+        match_value, project_id)
+      select ${orgId}, ${estate.clientId}, 'Many ' || g, 'name_pattern', 'never-' || g,
+        ${estate.projectId} from generate_series(1, ${n}) g`;
+    await sql`insert into public.governance_policies (organization_id, client_id, required_tags)
+      select ${orgId}, id, array['many'] from public.clients
+        where organization_id = ${orgId} and name like 'Many %'`;
+    await sql`insert into public.saved_views (organization_id, user_id, page, name, state)
+      select ${orgId}, ${owner.id}, 'changes', 'Many ' || g, '{}' from generate_series(1, ${n}) g`;
+    // Invitations of a long time: an organization may write only a few each hour.
+    await sql.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`insert into public.organization_invitations (organization_id, email, role,
+          token_hash, revoked_at)
+        select ${orgId}, 'many' || g || '@invite.example', 'viewer',
+          encode(sha256(convert_to(gen_random_uuid()::text, 'UTF8')), 'hex'), now()
+          from generate_series(1, ${n}) g`;
+    });
+    await sql`insert into public.resources (organization_id, client_id, connection_id,
+        subscription_id, provider, external_id, name, provider_type, category, region, resource_group)
+      select ${orgId}, ${estate.clientId}, ${estate.connectionId}, ${estate.subscriptionId}, 'azure',
+        '/subscriptions/x/resourceGroups/many-' || g || '/providers/Microsoft.Compute/disks/f',
+        'f' || g, 'microsoft.compute/disks', 'storage', 'westeurope', 'many-' || g
+        from generate_series(1, ${n}) g`;
+    const many = (rows: readonly { name: string }[]) =>
+      new Set(rows.filter((r) => r.name.startsWith("Many ")).map((r) => r.name)).size;
+    expect(many(await repo.listEnvironments())).toBe(n);
+    const rules = await repo.listClassificationRules();
+    expect(many(rules)).toBe(n);
+    expect(rules.map((r) => r.priority)).toEqual(
+      rules.map((r) => r.priority).sort((a, b) => a - b),
+    );
+    const policies = (await repo.listPolicies()).filter((p) => p.requiredTags[0] === "many");
+    expect(policies).toHaveLength(1050);
+    expect(many(await repo.listSavedViews("changes"))).toBe(n);
+    expect(new Set((await repo.listInvitations()).map((i) => i.email)).size).toBeGreaterThanOrEqual(
+      n,
+    );
+    const groups = (await repo.resourceFacets(estate.clientId)).filter(
+      (f) => f.facet === "resource_group" && f.value.startsWith("many-"),
+    );
+    expect(groups).toHaveLength(n);
+  });
+
+  it("reads the whole history of a finding, a recommendation and an alert (L-04)", async () => {
+    const n = 1010;
+    const [finding] = await sql<{ id: string }[]>`
+      select id from public.security_findings where organization_id = ${orgId} limit 1`;
+    const [recommendation] = await sql<{ id: string }[]>`
+      select id from public.recommendations where organization_id = ${orgId} limit 1`;
+    const add = (table: string, column: string, id: string) =>
+      sql`insert into ${sql("public." + table)} (organization_id, client_id, ${sql(column)},
+          event_type, note, created_at)
+        select ${orgId}, ${estate.clientId}, ${id}, 'note', 'N ' || g,
+          now() - (g || ' minutes')::interval from generate_series(1, ${n}) g`;
+    await add("security_finding_history", "finding_id", finding!.id);
+    await add("recommendation_history", "recommendation_id", recommendation!.id);
+    const notes = (rows: readonly { note: string | null }[]) =>
+      new Set(rows.map((r) => r.note).filter((x) => x?.startsWith("N "))).size;
+    expect(notes(await repo.getFindingHistory(finding!.id))).toBe(n);
+    expect(notes(await repo.getRecommendationHistory(recommendation!.id))).toBe(n);
+  });
+
+  it("records a report of a restricted member for every one of 1,050 clients (C-18)", async () => {
+    const member = await createTestUser("many-reports");
+    await addMember(orgId, member, "cloud_engineer", "restricted");
+    await sql`insert into public.client_members (organization_id, user_id, client_id)
+      select ${orgId}, ${member.id}, id from public.clients
+        where organization_id = ${orgId} and name like 'Many %'`;
+    const mine = new LiveRepository(member.client, orgId, member.id);
+    await mine.recordReport({
+      clientId: null,
+      reportType: "executive",
+      dateFrom: "2026-12-01",
+      dateTo: "2026-12-31",
+      format: "csv",
+    });
+    const [written] = await sql<{ rows: number; clients: number; whole: number }[]>`
+      select count(*)::int as rows, count(distinct client_id)::int as clients,
+        count(*) filter (where client_id is null)::int as whole
+        from public.reports where generated_by = ${member.id}`;
+    expect(written).toEqual({ rows: 1050, clients: 1050, whole: 0 });
+  });
+
   it("names every principal when one id stands in several directories of a client", async () => {
     // 700 ids are one request, and 1,400 rows are its answer.
     const connections = await sql<{ id: string }[]>`
@@ -340,7 +428,18 @@ describe("B3-W1: complete reads beyond the 1,000-row Data API cap", () => {
       .select("id")
       .single();
     if (budget.error) throw budget.error;
+    // One that stands behind 1,000 others is evaluated too, and so is a rule (L-04).
+    const last = "ffffffff-ffff-4fff-bfff-" + randomUUID().slice(-12);
+    await sql`insert into public.budgets (organization_id, client_id, scope_type, name, amount,
+        currency, thresholds)
+      select ${orgId}, ${clientId}, 'client', 'Far ' || g, 1000000, 'JPY', array[100]
+        from generate_series(1, 1000) g`;
+    await sql`insert into public.budgets (id, organization_id, client_id, scope_type, name, amount,
+        currency, thresholds)
+      values (${last}, ${orgId}, ${clientId}, 'client', 'Last cap', 1, 'EUR', array[100])`;
     await job();
+    const far = await db.from("budget_alerts").select("currency").eq("budget_id", last);
+    expect(far.data).toEqual([{ currency: "EUR" }]);
     const alerts = await db
       .from("budget_alerts")
       .select("threshold, currency, actual_amount")

@@ -20,6 +20,7 @@ export function GraphRow({
   syncing,
   onSync,
   onOpen,
+  credential,
   note,
 }: RowProps & { connection: GraphConnection }) {
   const can = useCan();
@@ -40,7 +41,7 @@ export function GraphRow({
       status={rowStatus(service)}
       facts={rowFacts(service, state)}
       notice={
-        <RowNotices connection={c} service={service} onOpen={onOpen}>
+        <RowNotices {...{ connection: c, service, onOpen, credential }}>
           {note}
           {gone && <Notice>{gone}</Notice>}
         </RowNotices>

@@ -37,6 +37,7 @@ import {
 } from "@/lib/domain/advisor";
 import { advisorIdentity, advisorIdentityKey } from "@/lib/domain/advisor-identity";
 import type {
+  Budget,
   Capability,
   CapabilityStatus,
   HealthState,
@@ -1372,14 +1373,19 @@ class SyncRun {
     const existing = new Map(existingRows.map((r) => [r.external_id_key, r]));
     const firstSync = !this.connection.last_successful_sync_at;
 
-    const [rulesRows] = await Promise.all([
-      this.db
-        .from("classification_rules")
-        .select("*")
-        .eq("organization_id", this.job.organization_id)
-        .or(`client_id.is.null,client_id.eq.${this.job.client_id}`),
-    ]);
-    const rules = sortRules(must(rulesRows, "Loading classification rules failed").map(m.toRule));
+    // Every rule: a rule beyond the first 1,000 would silently classify nothing (L-04).
+    const rulesRows = await this.selectAll<Tables<"classification_rules">>(
+      (from, to) =>
+        this.db
+          .from("classification_rules")
+          .select("*")
+          .eq("organization_id", this.job.organization_id)
+          .or(`client_id.is.null,client_id.eq.${this.job.client_id}`)
+          .order("id")
+          .range(from, to),
+      "Loading classification rules failed",
+    );
+    const rules = sortRules(rulesRows.map(m.toRule));
 
     const nowIso = this.now.toISOString();
     const upserts: TablesInsert<"resources">[] = [];
@@ -3456,18 +3462,26 @@ class SyncRun {
 
   private async evaluateBudgets() {
     if (this.results.costs?.status !== "succeeded") return;
-    const budgets = must(
-      await this.db
-        .from("budgets")
-        .select("*")
-        .eq("organization_id", this.job.organization_id)
-        .eq("active", true)
-        .or(`client_id.is.null,client_id.eq.${this.job.client_id}`),
-      "Loading budgets failed",
+    // Every budget: one beyond the first 1,000 would never warn (L-04).
+    const budgets = (
+      await this.selectAll<Tables<"budgets">>(
+        (from, to) =>
+          this.db
+            .from("budgets")
+            .select("*")
+            .eq("organization_id", this.job.organization_id)
+            .eq("active", true)
+            .or(`client_id.is.null,client_id.eq.${this.job.client_id}`)
+            .order("id")
+            .range(from, to),
+        "Loading budgets failed",
+      )
     ).map(m.toBudget);
-    for (const b of budgets) {
-      const from = addDays(this.today, -400);
-      const data = await this.costSummary("Loading budget costs", {
+    const from = addDays(this.today, -400);
+    // Budgets of one scope have the same costs, read once for all of them.
+    const read = async (b: Budget) => ({
+      coverage: await this.coverageOf(b.clientId, b.subscriptionId),
+      data: await this.costSummary("Loading budget costs", {
         p_org: this.job.organization_id,
         p_from: from,
         p_to: this.today,
@@ -3476,7 +3490,14 @@ class SyncRun {
         p_subscription: b.subscriptionId ?? undefined,
         p_project: b.projectId ?? undefined,
         p_environment: b.environmentId ?? undefined,
-      });
+      }),
+    });
+    const scopes = new Map<string, ReturnType<typeof read>>();
+    for (const b of budgets) {
+      const scope = [b.clientId, b.subscriptionId, b.projectId, b.environmentId].join("|");
+      const known = scopes.get(scope) ?? read(b);
+      scopes.set(scope, known);
+      const { data, coverage } = await known;
       // Budgets are single-currency: other currencies are never converted or summed in. The
       // series is dense over the scope's cost coverage: a covered day without records is a
       // confirmed zero (F-13), any other missing day is unknown, never zero (F-24).
@@ -3491,7 +3512,7 @@ class SyncRun {
         b.currency,
         from,
         this.today,
-        await this.coverageOf(b.clientId, b.subscriptionId),
+        coverage,
       );
       const spend = budgetSpend(series, b.period, this.today);
       const status = evaluateBudget(b, spend.spent);

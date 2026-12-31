@@ -16,7 +16,7 @@ import {
   TechnicalDetails,
 } from "@/features/shared/record-panel";
 import { fetchResourcesByKey, clientResourceKey } from "@/lib/data/fetch-all";
-import { usePagedQuery, useRepoQuery } from "@/lib/data/hooks";
+import { useConnections, useGraphConnections, usePagedQuery, useRepoQuery } from "@/lib/data/hooks";
 import { useNow } from "@/lib/data/use-now";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import {
@@ -45,6 +45,7 @@ import {
 } from "@/lib/domain/directory-relations";
 import { formatDate, pluralize } from "@/lib/domain/format";
 import { IMPACT_TEXT } from "@/lib/domain/high-impact-permissions";
+import { connectionsWith } from "@/lib/domain/shared-application";
 import {
   credentialsReturned,
   endDateText,
@@ -311,6 +312,7 @@ function Overview({ object: o }: { object: DirectoryObject }) {
           <Counterpart object={o} />
         )}
       </Facts>
+      {(o.type === "application" || o.type === "service_principal") && <UsedHere object={o} />}
       {o.type === "service_principal" && o.origin && o.origin !== "tenant" && (
         <p className="text-xs text-muted-foreground">{ORIGIN_TEXT[o.origin]}</p>
       )}
@@ -321,6 +323,36 @@ function Overview({ object: o }: { object: DirectoryObject }) {
         </p>
       )}
     </div>
+  );
+}
+
+/** That CloudLedger itself signs in with this application (F-03), and for which connections. */
+function UsedHere({ object: o }: { object: DirectoryObject }) {
+  const href = useHref();
+  const azure = useConnections(o.clientId);
+  const graph = useGraphConnections(o.clientId);
+  const own = connectionsWith(
+    { clientId: o.clientId, tenantId: o.tenantId, applicationId: o.appId },
+    [...(azure.data ?? []), ...(graph.data ?? [])],
+  );
+  if (!own.length) return null;
+  const secrets = o.credentials.filter((c) => c.kind === "secret" && !c.notReturnedSince).length;
+  return (
+    <RecordNotice>
+      CloudLedger signs in with this application:{" "}
+      {own.map((c, i) => (
+        <span key={c.id}>
+          {i > 0 && ", "}
+          <Link
+            href={href(`/connections?connection=${c.id}`)}
+            className="font-medium text-primary hover:underline"
+          >
+            {c.displayName}
+          </Link>
+        </span>
+      ))}
+      .{secrets > 1 && " Which of its secrets is stored is not known."}
+    </RecordNotice>
   );
 }
 

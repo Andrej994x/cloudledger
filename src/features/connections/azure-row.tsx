@@ -11,7 +11,7 @@ import { subscriptionsText } from "@/lib/domain/subscription-choice";
 import { readElsewhere, subscriptionTenant } from "@/lib/domain/tenant-groups";
 import type { Connection, ConnectionSyncState, Subscription } from "@/lib/domain/types";
 import type { DetailTab } from "./connection-detail";
-import { rowFacts, RowNotices, rowStatus, rowSync } from "./row-parts";
+import { rowFacts, RowNotices, rowStatus, rowSync, type RowCredential } from "./row-parts";
 import { Notice, ServiceRow } from "./service-row";
 import { useServiceStatus } from "./use-service-status";
 
@@ -23,6 +23,7 @@ export interface RowProps {
   syncing: boolean;
   onSync: () => void;
   onOpen: (tab?: DetailTab) => void;
+  credential?: RowCredential;
   note?: ReactNode;
 }
 
@@ -35,6 +36,7 @@ export function AzureRow({
   syncing,
   onSync,
   onOpen,
+  credential,
   note,
 }: RowProps & {
   connection: Connection;
@@ -89,7 +91,7 @@ export function AzureRow({
       status={rowStatus(service)}
       facts={rowFacts(service, state)}
       notice={
-        <RowNotices connection={c} service={service} onOpen={onOpen}>
+        <RowNotices {...{ connection: c, service, onOpen, credential }}>
           {note}
           {about.map((text, i) => (
             <Notice

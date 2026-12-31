@@ -245,7 +245,7 @@ describe("retries and errors", () => {
       const { t } = transport(() =>
         ++n === 1 ? cutOff() : new Response('{"cost":0.1234567890123456789}'),
       );
-      const got = await t.request("GET", ArmTransport.url("/x"), undefined, {
+      const got = await t.request<unknown>("GET", ArmTransport.url("/x"), undefined, {
         exactNumberKeys: ["cost"],
       });
       expect(got).toEqual({ cost: "0.1234567890123456789" });
@@ -253,9 +253,11 @@ describe("retries and errors", () => {
 
     it("a whole answer that is no JSON is malformed, asked once, and not quoted", async () => {
       const { t, fetchMock } = transport(() => new Response("<html>secret-detail</html>"));
-      const e = await t.request("GET", ArmTransport.url("/subscriptions")).catch((x) => x);
+      const e = await t
+        .request("GET", ArmTransport.url("/subscriptions"))
+        .catch((x: IncompleteResultError) => x);
       expect(e).toBeInstanceOf(IncompleteResultError);
-      expect(e.reason).toBe("malformed");
+      expect(e).toMatchObject({ reason: "malformed" });
       expect(String(e)).not.toContain("secret-detail");
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });

@@ -381,6 +381,7 @@ export function toCredentialAlerts(v: Json): CredentialAlert[] {
     objectId: String(a.object_id),
     firstEndAt: String(a.first_end_at),
     lastSeenAt: String(a.last_seen_at),
+    lastSecretEndAt: str(a.last_secret_end_at),
     credentials: list(a.credentials).map((c) => ({
       type: appType(c.object_type),
       kind: c.kind === "certificate" ? ("certificate" as const) : ("secret" as const),

@@ -3,7 +3,8 @@ import { buildActionItems, type ActionInputs } from "@/lib/domain/action-center"
 import type { CredentialAlert, DirectoryObject } from "@/lib/domain/directory";
 import type { DirectoryChange } from "@/lib/domain/directory-changes";
 import type { DirectoryChecks } from "@/lib/domain/directory-findings";
-import type { CapabilityStatus, GraphConnection } from "@/lib/domain/types";
+import type { CapabilityStatus, Connection, GraphConnection } from "@/lib/domain/types";
+import { connection } from "../factories";
 
 /** Application credentials and the Graph connection in the Action Center (plan 6.3, GR-06). */
 const now = new Date("2026-12-24T12:00:00Z");
@@ -43,6 +44,7 @@ const alert = (over: Partial<CredentialAlert> = {}): CredentialAlert => ({
   objectId: "o1",
   firstEndAt: day(5),
   lastSeenAt: day(-0.1),
+  lastSecretEndAt: null,
   credentials: [
     {
       type: "application",
@@ -70,6 +72,80 @@ const items = (over: Partial<ActionInputs> = {}) =>
     credentialAlerts: [alert()],
     ...over,
   });
+
+describe("CloudLedger's own application (F-03, L-08)", () => {
+  const own = { applicationId: "APP-1", credentialExpiresAt: null } as const;
+  const azure = (over: Partial<Connection> = {}) =>
+    connection({
+      id: "a1",
+      clientId: "c1",
+      displayName: "Contoso Azure",
+      externalTenantId: "T1",
+      applicationId: "app-1",
+      authMethod: "service_principal",
+      status: "active",
+      isSynthetic: false,
+      lastSyncAt: day(-0.1),
+      lastSuccessfulSyncAt: day(-0.1),
+      credentialExpiresAt: null,
+      ...over,
+    });
+  const app = (over: Partial<ActionInputs> = {}) =>
+    items({ graphConnections: [graph(own)], connections: [azure()], ...over }).find((i) =>
+      i.id.startsWith("app-credential:"),
+    )!;
+
+  it("is named with the connections that use it, and no secret is said to be the stored one", () => {
+    const { why } = app();
+    expect(why).toContain(
+      "CloudLedger signs in with this application for Contoso Azure and Contoso Entra ID.",
+    );
+    // One secret that ends is not the end of the connection while another one may be stored.
+    expect(why).not.toMatch(/every client secret|stored secret/i);
+  });
+
+  it("only the end of the last secret is certain for the connection", () => {
+    const at = (n: number) => app({ credentialAlerts: [alert({ lastSecretEndAt: day(n) })] }).why;
+    expect(at(9)).toContain("Every client secret it has there ends by 02 Jan 2027");
+    expect(at(-1)).toContain("Every client secret it has there has expired.");
+    // Another one ends after the alert period.
+    expect(at(200)).not.toContain("Every client secret");
+  });
+
+  it.each<[string, Partial<Connection>]>([
+    ["another application", { applicationId: "app-2" }],
+    ["another tenant with the same application id", { externalTenantId: "t2" }],
+    ["another client", { clientId: "c2" }],
+    ["a disconnected connection", { status: "disabled" }],
+    [
+      "CloudLedger's shared application, without a secret here",
+      { authMethod: "multi_tenant_consent" },
+    ],
+  ])("%s is not taken for it", (_name, over) => {
+    const { why } = app({
+      graphConnections: [graph({ applicationId: "other" })],
+      connections: [azure(over)],
+    });
+    expect(why).not.toContain("CloudLedger signs in");
+  });
+
+  it("one secret with one entered date for both services is one item", () => {
+    const both = (azureDate: string, graphDate: string) =>
+      items({
+        credentialAlerts: [],
+        connections: [azure({ credentialExpiresAt: azureDate })],
+        graphConnections: [graph({ applicationId: "app-1", credentialExpiresAt: graphDate })],
+      }).filter((i) => i.kind === "credential");
+    const same = both(day(5), day(5));
+    expect(same).toHaveLength(1);
+    expect(same[0]).toMatchObject({
+      id: "credential:a1",
+      title: "Credentials for Contoso Azure and Contoso Entra ID expire in 5 days",
+    });
+    // Two dates can be two secrets: both stay.
+    expect(both(day(5), day(6))).toHaveLength(2);
+  });
+});
 
 describe("application credentials", () => {
   it("one item per application, with Microsoft's date, no severity and a link to it", () => {

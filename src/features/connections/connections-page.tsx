@@ -22,12 +22,20 @@ import {
   usePagedQuery,
   useSubscriptions,
   useSyncStates,
+  useRepoQuery,
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
+import { useNow } from "@/lib/data/use-now";
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { readableSummary } from "@/lib/domain/connection-state";
-import { applicationPartner, isGraph, sameTenant } from "@/lib/domain/shared-application";
+import { DEFAULT_CREDENTIAL_ALERT_DAYS } from "@/lib/domain/directory";
+import {
+  applicationPartner,
+  isGraph,
+  ownSecretsEnd,
+  sameTenant,
+} from "@/lib/domain/shared-application";
 import { groupByTenant } from "@/lib/domain/tenant-groups";
 import type { Connection, GraphConnection, SyncJob } from "@/lib/domain/types";
 import { AzureRow } from "./azure-row";
@@ -67,7 +75,7 @@ function ListError({
 
 export function ConnectionsPage() {
   const { clientId } = useScope();
-  const { mode } = useWorkspace();
+  const { mode, organization } = useWorkspace();
   const can = useCan();
   const href = useHref();
   const clients = useClientMap();
@@ -109,6 +117,15 @@ export function ConnectionsPage() {
   const graphList = listState(graph);
   // The tenant of an Azure connection is a section of its own already.
   const detected = found.filter((d) => d.kind !== "azure");
+  // One request for all rows, and only for those who may see the applications of a directory.
+  const alerts = useRepoQuery(
+    ["directory", "alerts", clientId],
+    (r) => r.listCredentialAlerts(clientId),
+    { enabled: can("identity.view") && !!graph.data?.length },
+  );
+  const until =
+    useNow().getTime() +
+    (organization.settings.credential_alert_days ?? DEFAULT_CREDENTIAL_ALERT_DAYS) * 86_400_000;
   const clientName = (id: string) => clients.get(id)?.name ?? "Client";
   const groups = groupByTenant(connections.data ?? [], graph.data ?? [], detected).sort((a, b) =>
     clientName(a.clientId).localeCompare(clientName(b.clientId)),
@@ -124,6 +141,10 @@ export function ConnectionsPage() {
   const rowProps = (c: Connection | GraphConnection, of: string, note?: ReactNode) => ({
     of,
     note,
+    credential: {
+      partner: applicationOf(c).partner,
+      lastSecretEnd: ownSecretsEnd(c, graph.data, alerts.data, until),
+    },
     state: knownSyncState(states, c.id),
     // Only its own request holds a connection's button, never another one's.
     syncing: sync.isPending && sync.variables === c.id,

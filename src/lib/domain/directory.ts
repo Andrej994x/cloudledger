@@ -484,6 +484,11 @@ export interface CredentialAlert {
   objectId: string;
   firstEndAt: string;
   lastSeenAt: string;
+  /**
+   * When the last client secret of the app registration ends; null when one has no end date or was
+   * not confirmed by the latest answer (F-03).
+   */
+  lastSecretEndAt: string | null;
   credentials: {
     type: "application" | "service_principal";
     kind: "secret" | "certificate";

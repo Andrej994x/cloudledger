@@ -304,6 +304,59 @@ as $$
            lower(h.display_name), h.object_type, h.object_id), '[]'::jsonb) from hit h;
 $$;
 
+-- Credentials near or past their end date, one entry per application, as before, plus the day on which
+-- the last client secret of the app registration ends (F-03): null when one of them has no end date or
+-- was not confirmed by the latest answer. For the application CloudLedger itself signs in with it is the
+-- only certain statement, because nothing tells which of the secrets is the stored one (L-03).
+create or replace function public.directory_credential_alerts(p_org uuid, p_client uuid default null)
+returns jsonb
+language sql
+stable
+set search_path = ''
+as $$
+  with due as (
+    select k.connection_id, k.client_id, coalesce(o.app_id, o.object_id) app_key, o.app_id,
+           o.object_type, o.object_id, o.display_name, k.kind, k.key_id, k.credential_key,
+           k.display_name credential_name, k.end_at, k.last_seen_at,
+           k.last_seen_at >= o.last_seen_at confirmed
+      from public.directory_credentials k
+      join public.directory_objects o on o.connection_id = k.connection_id
+       and o.object_type = k.object_type and o.object_id = k.object_id
+     where k.organization_id = p_org and (p_client is null or k.client_id = p_client)
+       and k.not_returned_since is null and o.not_returned_since is null
+       and not k.renewed_by_microsoft
+       and k.end_at <= now() + make_interval(days => private.credential_alert_days(p_org))
+       and k.end_at >= now() - make_interval(days => private.credential_alert_days(p_org))
+  ), apps as (
+    select connection_id, client_id, app_key, max(app_id) app_id,
+           (array_agg(display_name order by case object_type when 'application' then 0 else 1 end,
+                                            display_name))[1] display_name,
+           (array_agg(object_type order by case object_type when 'application' then 0 else 1 end))[1] object_type,
+           (array_agg(object_id order by case object_type when 'application' then 0 else 1 end,
+                                         object_id))[1] object_id,
+           min(end_at) first_end_at, min(last_seen_at) last_seen_at,
+           jsonb_agg(jsonb_build_object('object_type', object_type, 'kind', kind, 'key_id', key_id,
+                                        'display_name', credential_name, 'end_at', end_at,
+                                        'confirmed', confirmed)
+                     order by end_at, credential_key) credentials
+      from due group by connection_id, client_id, app_key
+  ), known as (
+    select a.*, s.last_secret_end_at
+      from apps a
+      left join lateral (
+        select case when bool_and(k.end_at is not null and k.last_seen_at >= r.last_seen_at)
+                    then max(k.end_at) end last_secret_end_at
+          from public.directory_objects r
+          join public.directory_credentials k on k.connection_id = r.connection_id
+           and k.object_type = r.object_type and k.object_id = r.object_id
+         where r.connection_id = a.connection_id and r.object_type = 'application'
+           and r.app_id = a.app_id and r.not_returned_since is null
+           and k.kind = 'secret' and k.not_returned_since is null) s on true
+  )
+  select coalesce(jsonb_agg(to_jsonb(a) order by a.first_end_at, a.connection_id, a.app_key), '[]'::jsonb)
+    from known a;
+$$;
+
 -- ---------------------------------------------------------------------------------------------
 -- Relations of one object
 -- ---------------------------------------------------------------------------------------------
