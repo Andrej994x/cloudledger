@@ -909,11 +909,9 @@ describe("Clients and connections", () => {
       "viewer",
     );
     const card = within(screen.getByTestId(`graph-connection-${refused().id}`));
-    expect(card.getAllByText("Read")).toHaveLength(3);
-    expect(card.getByText("No access")).toBeInTheDocument();
     expect(card.getByTestId("connection-status")).toHaveTextContent("Connected");
-    expect(card.getByTestId("data-state")).toHaveTextContent("3 of 4 up to date");
-    expect(card.queryByRole("link", { name: "Open Identity" })).toBeNull();
+    expect(card.getByTestId("data-notice")).toHaveTextContent("Data incomplete.");
+    expect(card.queryByRole("link", { name: /Identity/ })).toBeNull();
     expect(card.queryByRole("button", { name: /Sync now/ })).toBeNull();
   });
 

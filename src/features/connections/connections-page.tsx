@@ -12,7 +12,7 @@ import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { HowDetectionWorks, useAzureDirectories } from "@/features/identity/directories";
+import { useAzureDirectories } from "@/features/identity/directories";
 import { StoredText } from "@/features/shared/read-details";
 import {
   useClientMap,
@@ -20,7 +20,6 @@ import {
   useGraphConnections,
   useRepoMutation,
   usePagedQuery,
-  useRepoQuery,
   useSubscriptions,
   useSyncStates,
 } from "@/lib/data/hooks";
@@ -74,7 +73,7 @@ export function ConnectionsPage() {
   const clients = useClientMap();
   const connections = useConnections(clientId);
   const graph = useGraphConnections(clientId);
-  const { found, failed, checked, kindOf, linkOf } = useAzureDirectories(clientId);
+  const { found, failed, kindOf, kindSource, linkOf } = useAzureDirectories(clientId);
   const allSubs = useSubscriptions(clientId);
   const states = useSyncStates(clientId);
   const [selected, setSelected] = useQueryParam("connection");
@@ -114,12 +113,6 @@ export function ConnectionsPage() {
   const groups = groupByTenant(connections.data ?? [], graph.data ?? [], detected).sort((a, b) =>
     clientName(a.clientId).localeCompare(clientName(b.clientId)),
   );
-  const counts = useRepoQuery(
-    ["directory", "counts", clientId],
-    (r) => r.directoryCounts(clientId),
-    { enabled: can("identity.view") && !!graph.data?.length },
-  );
-  const names = new Map((connections.data ?? []).map((c) => [c.id, c.displayName]));
   const open = (id: string, part: DetailTab | null = null) => {
     setTab(part);
     setSelected(id);
@@ -138,22 +131,10 @@ export function ConnectionsPage() {
     onOpen: (part?: DetailTab) => open(c.id, part),
   });
   const azureRow = (c: Connection, of: string, note?: ReactNode) => (
-    <AzureRow
-      key={c.id}
-      connection={c}
-      subscriptions={allSubs.data}
-      subscriptionsFailed={!!allSubs.error}
-      names={names}
-      {...rowProps(c, of, note)}
-    />
+    <AzureRow key={c.id} connection={c} subscriptions={allSubs.data} {...rowProps(c, of, note)} />
   );
   const graphRow = (c: GraphConnection, of: string, note?: ReactNode) => (
-    <GraphRow
-      key={c.id}
-      connection={c}
-      counts={can("identity.view") ? (counts.error ? "failed" : counts.data?.get(c.id)) : undefined}
-      {...rowProps(c, of, note)}
-    />
+    <GraphRow key={c.id} connection={c} {...rowProps(c, of, note)} />
   );
   const canAdd = can("connections.manage") && mode === "live";
   const detail = (c: Connection | GraphConnection) => ({
@@ -188,6 +169,7 @@ export function ConnectionsPage() {
                 kind={
                   t.graph[0] ? kindOf(t.graph[0]) : (linkOf(t.clientId, t.tenantId)?.kind ?? null)
                 }
+                kindSource={kindSource}
                 azure={azureList}
                 graph={graphList}
                 azureRow={azureRow}
@@ -198,16 +180,10 @@ export function ConnectionsPage() {
           </ClientSection>
         ))
       )}
-      {groups.length > 0 && (failed || checked) && (
-        <div
-          className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground"
-          data-testid="discovery-note"
-        >
-          {failed
-            ? "Further directories in Azure could not be checked."
-            : `${detected.length || "No"} further ${detected.length === 1 ? "directory" : "directories"} detected in Azure.`}
-          <HowDetectionWorks />
-        </div>
+      {groups.length > 0 && failed && (
+        <p className="text-xs text-muted-foreground" data-testid="discovery-note">
+          Whether Azure names further directories could not be checked.
+        </p>
       )}
     </div>
   );

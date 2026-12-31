@@ -236,7 +236,11 @@ function Choose({
           </>
         }
       >
-        <ChoiceFields {...{ choice, subscriptions, names }} elsewhere={readElsewhere(all, c)} />
+        <ChoiceFields
+          connection={c}
+          {...{ choice, subscriptions, names }}
+          elsewhere={readElsewhere(all, c)}
+        />
         {again}
         {children}
       </Layout>

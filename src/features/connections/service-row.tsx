@@ -18,7 +18,6 @@ import {
 import { useId, type ComponentProps, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
 import type { ServiceState, ServiceStatus } from "@/lib/domain/service-status";
 import { cn } from "@/lib/utils";
 
@@ -62,19 +61,20 @@ export function ServiceStatusBadge({
 export interface Fact {
   label: string;
   value: ReactNode;
-  title?: string;
 }
 
 /**
- * By the room of the card, not of the window: one column; then the state and the numbers between
- * the name and the actions; then everything side by side, with the same columns in every row.
+ * By the room of the card, not of the window: on a phone one part below the other; then the name
+ * beside the actions; then everything side by side, with the same columns in every row, so that
+ * Azure and Microsoft Graph line up.
  */
 const GRID =
-  "grid min-w-0 gap-x-6 gap-y-3 px-4 py-3.5 text-sm @3xl:grid-cols-[13rem_minmax(0,1fr)_auto] @3xl:items-start @min-[70rem]:grid-cols-[14rem_12rem_minmax(0,1fr)_auto]";
+  "grid min-w-0 gap-x-6 gap-y-3 px-4 py-3 text-sm @2xl:grid-cols-[minmax(0,1fr)_auto] @4xl:grid-cols-[minmax(0,15rem)_9rem_minmax(0,1fr)_auto] @4xl:items-center";
 
 /**
- * One Microsoft service of one tenant in a single row: what it is, its state, the numbers that
- * matter and what can be done. Everything else is in the details.
+ * One Microsoft service of one tenant in a single row: what it is, whether it is connected, how
+ * the last synchronization ended, what needs somebody, and what can be done. Everything else is
+ * in the details.
  */
 export function ServiceRow({
   testId,
@@ -85,12 +85,10 @@ export function ServiceRow({
   onOpen,
   synthetic = false,
   status,
-  progress,
   facts = [],
   notice,
   actions,
   sync,
-  children,
 }: {
   testId?: string;
   icon: LucideIcon;
@@ -102,19 +100,19 @@ export function ServiceRow({
   onOpen?: () => void;
   synthetic?: boolean;
   status: ReactNode;
-  /** Of the running synchronization. */
-  progress?: number;
   facts?: readonly Fact[];
   notice?: ReactNode;
   /** Before "Sync now" and "Details". */
   actions?: ReactNode;
   sync?: {
-    /** Why it cannot be used now; shown, because a switched-off button does not say it. */
+    /** Why it cannot be used now. */
     blocked: string | null;
-    running: boolean;
+    /** A sync that runs or waits: the button says so itself. */
+    active: "running" | "queued" | null;
+    /** The reason is not said anywhere else in the row. */
+    explain: boolean;
     onSync: () => void;
   };
-  children?: ReactNode;
 }) {
   const id = useId();
   return (
@@ -140,27 +138,24 @@ export function ServiceRow({
             )}
           </div>
         </div>
-        <div className="grid min-w-0 justify-items-start gap-1">
-          {status}
-          {progress !== undefined && (
-            <Progress value={progress} aria-label="Sync progress" className="mt-1 h-1.5 max-w-56" />
-          )}
+        <div className="flex min-w-0 flex-wrap items-center gap-x-6 gap-y-2 @2xl:col-span-2 @2xl:row-start-2 @4xl:contents">
+          <div className="min-w-0">{status}</div>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-8 gap-y-1.5 empty:hidden">
+            {facts.length > 0 && (
+              <dl className="flex min-w-0 flex-wrap gap-x-8 gap-y-1.5">
+                {facts.map((f) => (
+                  <div key={f.label} className="min-w-0">
+                    <dt className="text-xs text-muted-foreground">{f.label}</dt>
+                    <dd>{f.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+            {notice}
+          </div>
         </div>
-        <div className="min-w-0 @3xl:col-start-2 @3xl:row-start-2 @min-[70rem]:col-start-auto @min-[70rem]:row-start-auto">
-          {facts.length > 0 && (
-            <dl className="flex flex-wrap gap-x-5 gap-y-2">
-              {facts.map((f) => (
-                <div key={f.label} className="min-w-0" title={f.title}>
-                  <dt className="text-xs text-muted-foreground">{f.label}</dt>
-                  <dd className="font-medium tabular-nums">{f.value}</dd>
-                </div>
-              ))}
-            </dl>
-          )}
-          {notice && <div className={cn(facts.length > 0 && "mt-2")}>{notice}</div>}
-        </div>
-        <div className="grid gap-1 @3xl:col-start-3 @3xl:row-span-2 @3xl:row-start-1 @3xl:justify-items-end @min-[70rem]:col-start-auto @min-[70rem]:row-auto">
-          <div className="flex flex-wrap gap-2 @3xl:justify-end">
+        <div className="grid min-w-0 gap-1 @2xl:col-start-2 @2xl:row-start-1 @2xl:justify-items-end @4xl:col-start-4">
+          <div className="flex flex-wrap items-center gap-2 @2xl:justify-end">
             {actions}
             {sync && (
               <Button
@@ -170,9 +165,17 @@ export function ServiceRow({
                 aria-label={`Sync now: ${name}`}
                 aria-describedby={sync.blocked ? id : undefined}
                 onClick={sync.onSync}
+                className="min-w-26"
               >
-                <RefreshCw aria-hidden className={cn(sync.running && "motion-safe:animate-spin")} />{" "}
-                Sync now
+                <RefreshCw
+                  aria-hidden
+                  className={cn(sync.active === "running" && "motion-safe:animate-spin")}
+                />{" "}
+                {sync.active === "running"
+                  ? "Syncing…"
+                  : sync.active === "queued"
+                    ? "Queued"
+                    : "Sync now"}
               </Button>
             )}
             {onOpen && (
@@ -182,12 +185,16 @@ export function ServiceRow({
             )}
           </div>
           {sync?.blocked && (
-            <p id={id} className="max-w-56 text-xs text-muted-foreground @3xl:text-right">
+            <p
+              id={id}
+              className={
+                sync.explain ? "max-w-64 text-xs text-muted-foreground @2xl:text-right" : "sr-only"
+              }
+            >
               {sync.blocked}
             </p>
           )}
         </div>
-        {children && <div className="col-span-full min-w-0">{children}</div>}
       </div>
     </section>
   );
@@ -196,9 +203,15 @@ export function ServiceRow({
 /** A short amber or red line about something that needs somebody. */
 export function Notice({
   tone = "warning",
+  action,
   children,
   ...props
-}: { tone?: "warning" | "danger"; children: ReactNode } & ComponentProps<"p">) {
+}: {
+  tone?: "warning" | "danger";
+  /** Where it can be looked at or solved. */
+  action?: { label: string; onClick: () => void };
+  children: ReactNode;
+} & ComponentProps<"p">) {
   return (
     <p
       className={cn(
@@ -208,7 +221,21 @@ export function Notice({
       {...props}
     >
       <AlertTriangle aria-hidden className="mt-0.5 size-3 shrink-0" />
-      <span className="min-w-0 wrap-anywhere">{children}</span>
+      <span className="min-w-0 wrap-anywhere">
+        {children}
+        {action && (
+          <>
+            {" "}
+            <button
+              type="button"
+              onClick={action.onClick}
+              className="rounded-sm font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:min-h-8"
+            >
+              {action.label}
+            </button>
+          </>
+        )}
+      </span>
     </p>
   );
 }

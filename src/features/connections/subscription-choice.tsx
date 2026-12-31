@@ -26,8 +26,15 @@ import {
   subscriptionsText,
   type SubscriptionDecision,
 } from "@/lib/domain/subscription-choice";
-import { elsewhereText, readElsewhere, type ReadElsewhere } from "@/lib/domain/tenant-groups";
+import {
+  elsewhereText,
+  readElsewhere,
+  subscriptionTenant,
+  type ReadElsewhere,
+} from "@/lib/domain/tenant-groups";
 import type { Connection, ConnectionSyncState, Subscription } from "@/lib/domain/types";
+import { cn } from "@/lib/utils";
+import { useOpenResources } from "./azure-row";
 import { OptionCard } from "./wizard-parts";
 
 const FILTER_FROM = 9;
@@ -300,7 +307,7 @@ function ChoiceForm({
         choice.save(first ? [c.id] : []);
       }}
     >
-      <ChoiceFields {...{ choice, subscriptions, elsewhere, names }} />
+      <ChoiceFields connection={c} {...{ choice, subscriptions, elsewhere, names }} />
       {running && <RunningNote />}
       <div className="flex flex-wrap items-center gap-2">
         {first && monitored.length > 0 ? (
@@ -332,11 +339,13 @@ function ChoiceForm({
 
 /** Which subscriptions are read, and what happens with those found later. */
 export function ChoiceFields({
+  connection: c,
   choice,
   subscriptions,
   elsewhere,
   names,
 }: {
+  connection: Connection;
   choice: Choice;
   subscriptions: readonly Subscription[];
   elsewhere: ReadonlyMap<string, ReadElsewhere>;
@@ -422,6 +431,7 @@ export function ChoiceFields({
             <Row
               key={s.id}
               subscription={s}
+              connection={c}
               checked={choice.on(s)}
               elsewhere={twice(s)}
               names={names}
@@ -434,6 +444,7 @@ export function ChoiceFields({
             <li className="p-3 text-xs text-muted-foreground">No subscription matches.</li>
           )}
         </ul>
+        <TenantNotNamed connection={c} subscriptions={subscriptions} />
         {monitored.length === 0 && (
           <p role="status" className="text-xs text-warning">
             Nothing is selected, so nothing is read through this connection.
@@ -478,6 +489,7 @@ export function RunningNote() {
 
 function Row({
   subscription: s,
+  connection,
   checked,
   elsewhere,
   names,
@@ -485,6 +497,7 @@ function Row({
   onChange,
 }: {
   subscription: Subscription;
+  connection: Connection;
   checked: boolean;
   isNew: boolean;
   elsewhere: ReadElsewhere | undefined;
@@ -524,7 +537,63 @@ function Row({
           </span>
         )}
       </span>
+      <SubscriptionMore subscription={s} connection={connection} className="max-sm:pl-6" />
     </li>
+  );
+}
+
+/** The way to what was read of a subscription, and whether Azure named its tenant. */
+function SubscriptionMore({
+  subscription: s,
+  connection: c,
+  className,
+}: {
+  subscription: Subscription;
+  connection: Connection;
+  className?: string;
+}) {
+  const can = useCan();
+  const open = useOpenResources();
+  return (
+    <>
+      {s.lastSyncAt && can("inventory.view") && (
+        <button
+          type="button"
+          className={cn(
+            "rounded-sm text-xs font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:min-h-8",
+            className,
+          )}
+          aria-label={`Resource groups and resources of ${s.displayName}`}
+          onClick={() => open(s.clientId, s.id)}
+        >
+          Resources
+        </button>
+      )}
+      {subscriptionTenant(s, c) === "another" && (
+        <span className="basis-full text-xs text-warning" data-testid="another-tenant">
+          Azure now names another tenant: <span className="font-mono break-all">{s.tenantId}</span>.
+          It is not read through this connection.
+        </span>
+      )}
+    </>
+  );
+}
+
+/** Said once for all of them; what Azure did not name is not assumed. */
+function TenantNotNamed({
+  connection: c,
+  subscriptions,
+}: {
+  connection: Connection;
+  subscriptions: readonly Subscription[];
+}) {
+  const n = subscriptions.filter((s) => subscriptionTenant(s, c) === "not_named").length;
+  if (!n || c.isSynthetic) return null;
+  return (
+    <p className="text-xs text-muted-foreground" data-testid="tenant-not-confirmed">
+      Tenant not confirmed: Azure has not named it for {subscriptionsText(n)} yet. The next sync
+      reads it.
+    </p>
   );
 }
 
@@ -548,10 +617,15 @@ function ReadOnlyList({
           <li key={s.id} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="font-medium wrap-anywhere">{s.displayName}</span>
             <ChoiceBadge subscription={s} />
+            {s.state?.trim().toLowerCase() !== "enabled" && (
+              <SubscriptionStateBadge state={s.state} />
+            )}
             <code className="min-w-0 text-xs break-all text-muted-foreground">{s.externalId}</code>
+            <SubscriptionMore subscription={s} connection={c} />
           </li>
         ))}
       </ul>
+      <TenantNotNamed connection={c} subscriptions={subscriptions} />
       {!c.isSynthetic && (
         <p className="text-xs text-muted-foreground">
           New subscriptions: {LATER[c.newSubscriptions].title.toLowerCase()}. An owner or

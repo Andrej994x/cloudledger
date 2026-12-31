@@ -7,15 +7,15 @@ import { CopyId } from "@/components/shared/copy-id";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { AboutDirectory, AddDirectoryButton, useCanConnect } from "@/features/identity/directories";
+import {
+  AboutDirectory,
+  AddDirectoryButton,
+  DirectoryTypeBadge,
+  useCanConnect,
+} from "@/features/identity/directories";
 import { FITS } from "@/features/shared/state-pair";
 import { useHref } from "@/lib/data/workspace-context";
-import {
-  DIRECTORY_KIND_LABEL,
-  isCustomerDirectory,
-  type DirectoryKind,
-  type FoundDirectory,
-} from "@/lib/domain/customer-directories";
+import type { DirectoryKind, FoundDirectory, KindSource } from "@/lib/domain/customer-directories";
 import { isBillingLink, tenantName, type TenantGroup } from "@/lib/domain/tenant-groups";
 import type { Client, Connection, GraphConnection } from "@/lib/domain/types";
 import { connectAzurePath, connectDirectoryPath } from "./connect-path";
@@ -65,6 +65,7 @@ export function TenantSection({
   group: t,
   link,
   kind,
+  kindSource,
   azure,
   graph,
   azureRow,
@@ -74,6 +75,7 @@ export function TenantSection({
   /** What Azure's inventory names for this tenant ID, whether or not it is connected. */
   link: FoundDirectory | null;
   kind: DirectoryKind | null;
+  kindSource: KindSource;
   azure: ListState;
   graph: ListState;
   azureRow: (c: Connection, of: string) => ReactNode;
@@ -99,12 +101,10 @@ export function TenantSection({
           )}
         </h3>
         <CopyId id={t.tenantId} label="tenant ID" className="text-muted-foreground" />
-        {kind && isCustomerDirectory(kind) && (
-          <Badge variant="outline" className={FITS}>
-            {DIRECTORY_KIND_LABEL[kind]}
-          </Badge>
+        {(t.graph.length > 0 || t.detected) && (
+          <DirectoryTypeBadge kind={kind} source={kindSource} />
         )}
-        {(t.detected || linked) && link && <AboutDirectory directory={link} billing={linked} />}
+        {t.detected && link && <AboutDirectory directory={link} billing={linked} />}
       </div>
       <div className="divide-y">
         {azure === "failed"
@@ -118,7 +118,11 @@ export function TenantSection({
                 missing({
                   icon: Cloud,
                   title: "Azure Infrastructure",
-                  text: "No Azure connection signs in to this tenant.",
+                  // Not offered as if it were known to have subscriptions (C-15).
+                  text:
+                    kind || !t.graph.length
+                      ? undefined
+                      : "Only where this directory has Azure subscriptions. A customer directory has none of its own.",
                   connect: canConnect
                     ? { label: "Connect Azure", href: connectAzurePath(t.clientId, t.tenantId) }
                     : undefined,
@@ -132,9 +136,8 @@ export function TenantSection({
               : missing({
                   icon: ContactRound,
                   title: "Microsoft Graph",
-                  detected: !!t.detected,
                   text: t.detected
-                    ? "Nothing was read. Needs its own App Registration and admin consent."
+                    ? "Found in Azure. Nothing was read from it."
                     : "Optional: users, groups and applications.",
                   connect: canConnect
                     ? {
@@ -155,13 +158,12 @@ interface MissingProps {
   /** The list could not be loaded: not known is not the same as not connected. */
   unknown?: boolean;
   loading?: boolean;
-  detected?: boolean;
   text?: string;
   connect?: { label: string; href: string };
 }
 
 /** A service without a connection, in one line. */
-function Missing({ icon, title, of, unknown, loading, detected, text, connect }: MissingProps) {
+function Missing({ icon, title, of, unknown, loading, text, connect }: MissingProps) {
   const href = useHref();
   return (
     <ServiceRow
@@ -176,16 +178,17 @@ function Missing({ icon, title, of, unknown, loading, detected, text, connect }:
           </span>
         ) : (
           <Badge
-            variant={unknown || detected ? "warning" : "muted"}
+            variant={unknown ? "warning" : "muted"}
             className={FITS}
             data-testid="service-state"
           >
-            {unknown ? "Unknown" : detected ? "Detected, not connected" : "Not connected"}
+            {unknown ? "Unknown" : "Not connected"}
           </Badge>
         )
       }
       notice={
-        !loading && (
+        !loading &&
+        (unknown || text) && (
           <p className="text-xs text-muted-foreground">
             {unknown ? "The connections could not be loaded." : text}
           </p>

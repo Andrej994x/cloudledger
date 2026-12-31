@@ -9,6 +9,11 @@ import { ROLE_PERMISSIONS, type Role } from "@/lib/permissions";
 /** Choosing what is read of an Azure connection, before the first synchronization and later. */
 const toast = { success: vi.fn(), warning: vi.fn(), error: vi.fn() };
 vi.mock("sonner", () => ({ toast }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock("@/lib/data/scope-context", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  useScope: () => ({ clientId: null, setClientId: vi.fn(), setRefinement: vi.fn() }),
+}));
 const { SubscriptionChoice } = await import("@/features/connections/subscription-choice");
 
 const connection = (o: Partial<Connection> = {}) =>

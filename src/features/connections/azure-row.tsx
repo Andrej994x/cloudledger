@@ -2,26 +2,17 @@
 
 import { Cloud } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState, type ReactNode } from "react";
-import { nameWithoutService } from "@/lib/domain/connection-name";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { SubscriptionStateBadge } from "@/features/shared/subscription-state";
+import { nameWithoutService } from "@/lib/domain/connection-name";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
-import { syncBlockedReason } from "@/lib/domain/service-status";
 import { subscriptionsText } from "@/lib/domain/subscription-choice";
-import {
-  elsewhereText,
-  readElsewhere,
-  subscriptionTenant,
-  type ReadElsewhere,
-} from "@/lib/domain/tenant-groups";
+import { readElsewhere, subscriptionTenant } from "@/lib/domain/tenant-groups";
 import type { Connection, ConnectionSyncState, Subscription } from "@/lib/domain/types";
-import { CredentialNotice } from "./credential-expiry";
 import type { DetailTab } from "./connection-detail";
-import { ConnectionState, DataState, LastSyncText } from "./service-overview";
+import { rowFacts, RowNotices, rowStatus, rowSync } from "./row-parts";
 import { Notice, ServiceRow } from "./service-row";
-import { ChoiceBadge } from "./subscription-choice";
 import { useServiceStatus } from "./use-service-status";
 
 export interface RowProps {
@@ -35,12 +26,10 @@ export interface RowProps {
   note?: ReactNode;
 }
 
-/** One Azure connection of a tenant with the subscriptions it can read. */
+/** One Azure connection of a tenant. Its subscriptions are in the details. */
 export function AzureRow({
   connection: c,
   subscriptions: all,
-  subscriptionsFailed,
-  names,
   of,
   state,
   syncing,
@@ -51,21 +40,43 @@ export function AzureRow({
   connection: Connection;
   /** Every stored subscription in view; undefined while the list is not known. */
   subscriptions: readonly Subscription[] | undefined;
-  subscriptionsFailed: boolean;
-  /** Names of the connections in view, by ID. */
-  names: ReadonlyMap<string, string>;
 }) {
   const can = useCan();
-  const { mode } = useWorkspace();
-  const mine = all?.filter((s) => s.connectionId === c.id);
+  const { mode, organization } = useWorkspace();
+  const mine = all?.filter((s) => s.connectionId === c.id) ?? [];
   const on = c.status !== "disabled";
-  const { status, connection, activity, last, reads, counts, choose } = useServiceStatus(
-    c,
-    state,
-    all,
-  );
-  const running = state?.active.find((j) => j.status === "running");
+  const service = useServiceStatus(c, state, all);
+  const { counts, choose } = service;
   const manage = mode === "live" && can("connections.manage");
+  const elsewhere = readElsewhere(all ?? [], c);
+  const subscriptions = { label: "Subscriptions", onClick: () => onOpen("subscriptions") };
+  /** What the subscriptions need somebody for; their list is behind each line. */
+  const about =
+    !counts || !on
+      ? []
+      : [
+          counts.waiting
+            ? choose
+              ? `${subscriptionsText(counts.waiting)} found. Choose what to monitor.`
+              : `${subscriptionsText(counts.waiting, "new")} found, not monitored.`
+            : null,
+          service.reads.read && !counts.total ? "Azure returned no subscription." : null,
+          counts.total && !counts.monitored && !counts.waiting
+            ? "No subscription is monitored."
+            : null,
+          counted(
+            mine.filter((s) => subscriptionTenant(s, c) === "another").length,
+            "belongs to another tenant now",
+            "belong to another tenant now",
+          ),
+          counted(
+            mine.filter(
+              (s) => (s.isSelected || s.lastSyncAt) && elsewhere.has(s.externalId.toLowerCase()),
+            ).length,
+            "is also read through another connection",
+            "are also read through another connection",
+          ),
+        ].filter((x): x is string => !!x);
   return (
     <ServiceRow
       testId={`azure-connection-${c.id}`}
@@ -74,211 +85,84 @@ export function AzureRow({
       of={of}
       name={nameWithoutService(c.displayName)}
       onOpen={() => onOpen()}
-      synthetic={c.isSynthetic}
-      status={<ConnectionState {...{ connection, activity }} />}
-      progress={running?.progress}
-      facts={[
-        {
-          label: "Subscriptions",
-          value: counts
-            ? counts.total === 0
-              ? "None stored"
-              : `${counts.monitored} of ${counts.total} monitored`
-            : subscriptionsFailed
-              ? "Not loaded"
-              : "…",
-        },
-        { label: "Last sync", value: <LastSyncText last={last} /> },
-        ...(reads.read
-          ? [
-              {
-                label: "Data sources",
-                value: <DataState reads={reads} noun="sources" of={c.displayName} />,
-              },
-            ]
-          : []),
-      ]}
+      synthetic={c.isSynthetic && mode === "live" && !organization.isDemo}
+      status={rowStatus(service)}
+      facts={rowFacts(service, state)}
       notice={
-        <div className="grid gap-1 empty:hidden">
+        <RowNotices connection={c} service={service} onOpen={onOpen}>
           {note}
-          {!!counts?.waiting && on && (
-            <Notice data-testid="waiting-subscriptions">
-              {choose
-                ? `${subscriptionsText(counts.waiting)} found. Choose what to monitor.`
-                : `${subscriptionsText(counts.waiting, "new")} found, not monitored.`}
+          {about.map((text, i) => (
+            <Notice
+              key={text}
+              action={i === 0 && !(counts?.waiting && manage) ? subscriptions : undefined}
+              data-testid="subscription-notice"
+            >
+              {text}
             </Notice>
-          )}
-          <CredentialNotice connection={c} />
-        </div>
+          ))}
+        </RowNotices>
       }
       actions={
-        !!counts?.waiting &&
-        on &&
-        manage && (
-          <Button
-            size="sm"
-            variant={choose ? "default" : "outline"}
-            onClick={() => onOpen("subscriptions")}
-          >
-            Choose subscriptions
-          </Button>
-        )
+        <>
+          {!!counts?.waiting && on && manage && (
+            <Button
+              size="sm"
+              variant={choose ? "default" : "outline"}
+              onClick={() => onOpen("subscriptions")}
+            >
+              Choose subscriptions
+            </Button>
+          )}
+          {mine.some((s) => s.lastSyncAt) && (
+            <ResourcesButton connection={c} subscriptions={mine} />
+          )}
+        </>
       }
       // Refused by the database too: there is nothing to read before the choice.
       sync={
         can("sync.trigger") && on && !choose
-          ? {
-              blocked: syncBlockedReason({
-                status: status.state,
-                sync: state,
-                requesting: syncing,
-                provider: c.provider,
-              }),
-              running: running !== undefined,
-              onSync,
-            }
+          ? rowSync(c, service, state, syncing, onSync)
           : undefined
       }
-    >
-      {mine && mine.length > 0 && (
-        <SubscriptionTree
-          connection={c}
-          subscriptions={mine}
-          elsewhere={readElsewhere(all ?? [], c)}
-          names={names}
-        />
-      )}
-    </ServiceRow>
+    />
   );
 }
 
-const FIRST = 5;
+const counted = (n: number, one: string, many: string): string | null =>
+  n ? `${subscriptionsText(n)} ${n === 1 ? one : many}.` : null;
 
-/**
- * The subscriptions under a connection. Those Azure named for this tenant come first; one whose
- * tenant Azure did not name, or named another, is listed apart as not confirmed.
- */
-function SubscriptionTree({
+/** The inventory of the client, narrowed where the connection reads a single subscription. */
+function ResourcesButton({
   connection: c,
   subscriptions,
-  elsewhere,
-  names,
 }: {
   connection: Connection;
   subscriptions: readonly Subscription[];
-  elsewhere: ReadonlyMap<string, ReadElsewhere>;
-  names: ReadonlyMap<string, string>;
 }) {
-  const [all, setAll] = useState(false);
-  const order = (s: Subscription) => (s.choice === "waiting" ? 0 : s.isSelected ? 1 : 2);
-  const sorted = [...subscriptions].sort(
-    (a, b) => order(a) - order(b) || a.displayName.localeCompare(b.displayName),
-  );
-  const confirmed = sorted.filter((s) => subscriptionTenant(s, c) === "confirmed");
-  const open = sorted.filter((s) => subscriptionTenant(s, c) !== "confirmed");
-  const shown = all ? confirmed : confirmed.slice(0, FIRST);
-  const shownOpen = all ? open : open.slice(0, Math.max(0, FIRST - shown.length));
-  const hidden = sorted.length - shown.length - shownOpen.length;
-  const row = (s: Subscription) => (
-    <SubscriptionRow
-      key={s.id}
-      subscription={s}
-      connection={c}
-      elsewhere={elsewhere.get(s.externalId.toLowerCase())}
-      names={names}
-    />
-  );
-  const list = "grid gap-x-6 gap-y-1.5 sm:grid-cols-2 xl:grid-cols-3";
+  const can = useCan();
+  const open = useOpenResources();
+  if (!can("inventory.view")) return null;
+  const read = subscriptions.filter((s) => s.lastSyncAt);
   return (
-    <section
-      aria-label={`Subscriptions of ${c.displayName}`}
-      className="grid gap-2 border-t border-dashed pt-3 lg:ml-6.5"
+    <Button
+      size="sm"
+      variant="ghost"
+      aria-label={`Resources of ${nameWithoutService(c.displayName)}`}
+      onClick={() => open(c.clientId, read.length === 1 ? read[0]!.id : null)}
     >
-      {shown.length > 0 && <ul className={list}>{shown.map(row)}</ul>}
-      {open.length > 0 && (
-        <div data-testid="tenant-not-confirmed" className="grid gap-1.5">
-          <p className="text-xs text-muted-foreground">
-            <span className="font-medium text-foreground">
-              Tenant not confirmed ({open.length})
-            </span>{" "}
-            Azure has not named the tenant of {open.length === 1 ? "this one" : "these"} yet. The
-            next sync reads it.
-          </p>
-          {shownOpen.length > 0 && <ul className={list}>{shownOpen.map(row)}</ul>}
-        </div>
-      )}
-      {(hidden > 0 || all) && sorted.length > FIRST && (
-        <Button
-          size="xs"
-          variant="ghost"
-          className="-ml-2 justify-self-start"
-          aria-expanded={all}
-          onClick={() => setAll(!all)}
-        >
-          {all ? "Show fewer" : `Show all ${sorted.length} subscriptions`}
-        </Button>
-      )}
-    </section>
+      Resources
+    </Button>
   );
 }
 
-function SubscriptionRow({
-  subscription: s,
-  connection: c,
-  elsewhere,
-  names,
-}: {
-  subscription: Subscription;
-  connection: Connection;
-  elsewhere: ReadElsewhere | undefined;
-  names: ReadonlyMap<string, string>;
-}) {
-  const can = useCan();
-  const href = useHref();
+/** Opens the inventory with exactly this client, and subscription, chosen at the top. */
+export function useOpenResources() {
   const router = useRouter();
+  const href = useHref();
   const scope = useScope();
-  const enabled = s.state?.trim().toLowerCase() === "enabled";
-  return (
-    <li
-      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5"
-      data-testid="subscription"
-    >
-      <span className="min-w-0 wrap-anywhere">{s.displayName}</span>
-      {!enabled && <SubscriptionStateBadge state={s.state} />}
-      <ChoiceBadge subscription={s} />
-      {s.lastSyncAt && can("inventory.view") && (
-        <button
-          type="button"
-          className="rounded-sm text-xs font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:min-h-8"
-          aria-label={`Resource groups and resources of ${s.displayName}`}
-          onClick={() => {
-            scope.setClientId(s.clientId);
-            scope.setRefinement({
-              subscriptionId: s.id,
-              projectId: null,
-              environmentId: null,
-            });
-            router.push(href("/inventory"));
-          }}
-        >
-          Resources
-        </button>
-      )}
-      {subscriptionTenant(s, c) === "another" && (
-        <span className="basis-full text-xs text-warning">
-          Azure now names another tenant: <span className="font-mono break-all">{s.tenantId}</span>.
-          It is not read through this connection.
-        </span>
-      )}
-      {elsewhere && (
-        <span className="basis-full text-xs text-muted-foreground">
-          {elsewhereText(
-            elsewhere,
-            names.get(elsewhere.connectionId) ?? "another connection",
-            s.isSelected || !!s.lastSyncAt,
-          )}
-        </span>
-      )}
-    </li>
-  );
+  return (clientId: string, subscriptionId: string | null) => {
+    scope.setClientId(clientId);
+    scope.setRefinement({ subscriptionId, projectId: null, environmentId: null });
+    router.push(href("/inventory"));
+  };
 }
