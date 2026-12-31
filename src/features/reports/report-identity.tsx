@@ -27,6 +27,8 @@ import {
   withoutReplaced,
   type DirectoryRead,
 } from "@/lib/domain/directory-read";
+import { directoryTitles } from "@/lib/domain/connection-name";
+import { CHECK_TEXT, type DirectoryChecks } from "@/lib/domain/directory-findings";
 import type { CsvColumn } from "@/lib/domain/csv";
 import {
   DIRECTORY_KIND_LABEL,
@@ -72,28 +74,38 @@ interface IdentityData {
   expired: Map<string, ExpiredApplications>;
   /** Lists of disconnected directories, `connection|list`, read again through a newer connection. */
   replaced: Set<string>;
+  /** Owners, permissions and members; null when they could not be read. */
+  checks: Map<string, DirectoryChecks> | null;
 }
 
 function useIdentityData(p: ReportParams, enabled: boolean) {
   return useRepoQuery(
-    ["report", "identity", p.client],
+    ["report", "identity", p.client, p.directory],
     async (r): Promise<IdentityData> => {
-      const [connections, clients] = await Promise.all([
+      const [every, clients] = await Promise.all([
         r.listGraphConnections(p.client),
         r.listClients(),
       ]);
+      // One directory: nothing of another one is read or shown. Its title still tells it apart.
+      const connections = every.filter((c) => !p.directory || c.id === p.directory);
+      const titles = directoryTitles(every);
       const [counts, alerts] = connections.length
         ? await Promise.all([r.directoryCounts(p.client), r.listCredentialAlerts(p.client)])
         : [new Map<string, DirectoryCounts>(), []];
       // Two additions to the report: when one cannot be read, the report says so and stays.
-      const [found, expired] = await Promise.all([
-        Promise.all([readLinkedDirectories(r, p.client), r.listConnections(p.client)]).then(
-          ([linked, azure]) => unconnectedDirectories(linked, azure, connections),
-          () => null,
-        ),
+      const [found, expired, checks] = await Promise.all([
+        p.directory
+          ? []
+          : Promise.all([readLinkedDirectories(r, p.client), r.listConnections(p.client)]).then(
+              ([linked, azure]) => unconnectedDirectories(linked, azure, connections),
+              () => null,
+            ),
         Promise.all(
           connections.map(async (c) => [c.id, await countExpiredApplications(r, c)] as const),
         ),
+        connections.length
+          ? r.directoryChecks(p.client).catch(() => null)
+          : new Map<string, DirectoryChecks>(),
       ]);
       // A directory that was disconnected and connected again is stored twice for a while. Its
       // credentials are listed once, from the newer read.
@@ -102,13 +114,17 @@ function useIdentityData(p: ReportParams, enabled: boolean) {
         for (const type of APPLICATION_LISTS)
           if (replaced.has(`${id}|${type}`)) delete totals[type];
       return {
-        connections,
+        connections: connections.map((c) => ({ ...c, displayName: titles.get(c.id)! })),
         counts,
-        alerts: withoutReplaced(alerts, connections),
+        alerts: withoutReplaced(
+          alerts.filter((a) => connections.some((c) => c.id === a.connectionId)),
+          connections,
+        ),
         clients,
         found,
         expired: new Map(expired),
         replaced,
+        checks,
       };
     },
     { enabled },
@@ -171,7 +187,7 @@ export function useIdentityReport(p: ReportParams): Built | null {
       ),
     };
   if (!q.data) return notLoaded(q, title);
-  const { connections, counts, alerts, clients, found, expired, replaced } = q.data;
+  const { connections, counts, alerts, clients, found, expired, replaced, checks } = q.data;
   const clientName = (id: string) => clients.find((c) => c.id === id)?.name ?? "Client";
   const sorted = [...connections].sort(
     (a, b) =>
@@ -230,12 +246,16 @@ export function useIdentityReport(p: ReportParams): Built | null {
       : null,
   );
   const connectionOf = new Map(connections.map((c) => [c.id, c]));
+  // The data of a disconnected directory is no longer updated; its lists above say so.
+  const facts = sorted
+    .filter((c) => c.status !== "disabled")
+    .flatMap((c) => directoryFacts(c, clientName(c.clientId), checks?.get(c.id)));
   const unknownAge = perDirectory((c) => expiredUnknown(expired.get(c.id)));
   const anyAge = perDirectory((c) => expiredText(expired.get(c.id)));
   return {
     csv: csv(
       "microsoft-identity",
-      csvRows({ rows, alerts, found: found ?? [], expired, connectionOf, clientName }),
+      csvRows({ rows, facts, alerts, found: found ?? [], expired, connectionOf, clientName }),
       CSV_COLUMNS,
     ),
     body: (
@@ -287,6 +307,39 @@ export function useIdentityReport(p: ReportParams): Built | null {
             </p>
           )}
           <NotConnected found={found} clientName={clientName} />
+        </Section>
+        <Section
+          title="Applications and groups"
+          note="CloudLedger's counts from what Microsoft returned: owners, granted Microsoft Graph application permissions, federated credentials and group members. They are facts with their coverage, not a security rating."
+        >
+          {checks ? (
+            <SimpleTable
+              rows={facts}
+              empty="No connected directory."
+              columns={[
+                {
+                  header: "Directory",
+                  cell: (r) => (
+                    <>
+                      <span className="wrap-anywhere">{r.connection.displayName}</span>
+                      <span className="block text-muted-foreground">{r.client}</span>
+                    </>
+                  ),
+                },
+                { header: "What", cell: (r) => r.label },
+                { header: "Count", cell: (r) => r.count, className: "text-right tabular-nums" },
+                {
+                  header: "Covers",
+                  cell: (r) => r.note ?? "Every object",
+                  className: "min-w-52 print:min-w-0",
+                },
+              ]}
+            />
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Owners, permissions and members could not be loaded.
+            </p>
+          )}
         </Section>
         <Section
           title="Application credentials"
@@ -435,11 +488,78 @@ function NotConnected({
   );
 }
 
+interface Fact {
+  connection: GraphConnection;
+  client: string;
+  label: string;
+  count: string;
+  /** What the number does not cover; null when every object was read. */
+  note: string | null;
+}
+
+/** Owners, permissions, origin and members of one directory; an unread one is never a zero. */
+function directoryFacts(
+  connection: GraphConnection,
+  client: string,
+  n: DirectoryChecks | undefined,
+): Fact[] {
+  if (!n) return [];
+  const applications = !!connection.capabilities.directory_applications?.lastCompleteAt;
+  const principals = !!connection.capabilities.directory_service_principals?.lastCompleteAt;
+  const groups = !!connection.capabilities.directory_groups?.lastCompleteAt;
+  const fact = (label: string, count: number, read: number, of: number, listed: boolean): Fact => ({
+    connection,
+    client,
+    label,
+    count:
+      !listed || (!read && of > 0)
+        ? "Not read yet"
+        : read >= of
+          ? formatNumber(count)
+          : count
+            ? `At least ${formatNumber(count)}`
+            : "None found so far",
+    note: !listed
+      ? "The list has no complete read"
+      : read < of
+        ? `Known for ${formatNumber(read)} of ${formatNumber(of)}`
+        : null,
+  });
+  const own = n.servicePrincipals - n.originMicrosoft;
+  const listed = (label: string, count: number) =>
+    fact(label, count, n.servicePrincipals, n.servicePrincipals, principals);
+  return [
+    fact(CHECK_TEXT.no_owner.label, n.noOwner, n.ownersRead, n.applications, applications),
+    fact(
+      "App registrations with one owner",
+      n.oneOwner,
+      n.ownersRead,
+      n.applications,
+      applications,
+    ),
+    fact(
+      "App registrations with federated credentials",
+      n.federated,
+      n.federatedRead,
+      n.applications,
+      applications,
+    ),
+    fact(CHECK_TEXT.high_impact.label, n.highImpact, n.grantsRead, own, principals),
+    listed("Enterprise applications registered in this directory", n.originTenant),
+    listed("Enterprise applications of Microsoft", n.originMicrosoft),
+    listed("Enterprise applications of other organizations", n.originExternal),
+    listed("Enterprise applications of unknown origin", n.originUnknown),
+    listed("Managed identities", n.managedIdentities),
+    fact("Groups whose members were read", n.membersRead, n.groups, n.groups, groups),
+  ];
+}
+
 const NOT_CONFIRMED = "not in the latest answer; may no longer apply";
 
 interface CsvRow {
   record:
     | "List"
+    | "Applications and groups"
     | "Application credential"
     | "Applications with an expired credential"
     | "Directory not connected";
@@ -457,6 +577,7 @@ interface CsvRow {
 
 function csvRows({
   rows,
+  facts,
   alerts,
   found,
   expired,
@@ -464,6 +585,7 @@ function csvRows({
   clientName,
 }: {
   rows: readonly ListRow[];
+  facts: readonly Fact[];
   alerts: readonly CredentialAlert[];
   found: readonly FoundDirectory[];
   expired: IdentityData["expired"];
@@ -494,6 +616,15 @@ function csvRows({
         directoryReadText(r.read) ??
           (r.connection.status === "disabled" ? "" : SOURCE_READ_LABEL[r.read.state]),
       ),
+    })),
+    ...facts.map((r): CsvRow => ({
+      ...none,
+      record: "Applications and groups",
+      client: r.client,
+      ...directoryOf(r.connection),
+      name: r.label,
+      count: r.count,
+      note: noteOf(r.connection, r.note ?? ""),
     })),
     ...alerts.flatMap((a) =>
       a.credentials.map((c): CsvRow => ({
@@ -549,7 +680,7 @@ const CSV_COLUMNS: CsvColumn<CsvRow>[] = [
   { header: "Client", value: (r) => r.client },
   { header: "Directory", value: (r) => r.directory },
   { header: "Tenant ID", value: (r) => r.tenantId },
-  { header: "List or application", value: (r) => r.name },
+  { header: "List, count or application", value: (r) => r.name },
   { header: "Application (client) ID", value: (r) => r.appId },
   { header: "Count", value: (r) => r.count },
   { header: "Credential", value: (r) => r.credential },

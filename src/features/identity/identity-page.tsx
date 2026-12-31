@@ -23,7 +23,13 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AboutData } from "@/features/shared/capability-read-state";
-import { useClientMap, useClientName, useGraphConnections, useRepoQuery } from "@/lib/data/hooks";
+import {
+  useClientMap,
+  useClientName,
+  useGraphConnections,
+  useRepoQuery,
+  useDirectoryTitle,
+} from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useNow } from "@/lib/data/use-now";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
@@ -101,6 +107,7 @@ const ABOUT_LIST: Record<DirectoryObjectType, string> = {
  * for a list that was read completely, with the date of that read.
  */
 export function IdentityPage() {
+  const title = useDirectoryTitle();
   const { clientId, setClientId } = useScope();
   const can = useCan();
   const href = useHref();
@@ -223,7 +230,7 @@ export function IdentityPage() {
     (a, b) =>
       Number(a.status === "disabled") - Number(b.status === "disabled") ||
       clientName(a).localeCompare(clientName(b)) ||
-      a.displayName.localeCompare(b.displayName),
+      title(a).localeCompare(title(b)),
   );
   const wanted = params.get("connection");
   const chosen = wanted
@@ -307,7 +314,7 @@ export function IdentityPage() {
                     {connections.map((c) => (
                       <SelectItem key={c.id} value={c.id}>
                         {clientId ? "" : `${clientName(c)} · `}
-                        {c.displayName}
+                        {title(c)}
                         {kindOf(c) && ` · ${DIRECTORY_CLASS_LABEL[directoryClass(kindOf(c))]}`}
                         {c.status === "disabled" ? " (disconnected)" : ""}
                       </SelectItem>
@@ -317,7 +324,7 @@ export function IdentityPage() {
               </>
             ) : (
               <span className="font-medium">
-                {clientName(chosen!)} · {chosen!.displayName}
+                {clientName(chosen!)} · {title(chosen!)}
               </span>
             )}
             {chosen && tab !== "overview" && (
@@ -439,6 +446,7 @@ function ChooseDirectory({
   kindSource: KindSource;
   onChoose: (connectionId: string) => void;
 }) {
+  const title = useDirectoryTitle();
   const { organization } = useWorkspace();
   const now = useNow();
   return (
@@ -460,7 +468,7 @@ function ChooseDirectory({
               className="grid h-full w-full content-start gap-1 rounded-lg border bg-card p-4 text-left text-sm outline-none hover:border-primary/40 focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span className="flex flex-wrap items-center gap-2 font-medium">
-                <span className="wrap-anywhere">{c.displayName}</span>
+                <span className="wrap-anywhere">{title(c)}</span>
                 {(kindOf(c) || kindSource !== "loading") && (
                   <Badge variant={kindOf(c) ? "outline" : "muted"}>
                     {DIRECTORY_CLASS_LABEL[directoryClass(kindOf(c))]}
@@ -632,6 +640,7 @@ function TenantCard({
   alerts: CredentialAlert[] | "failed" | "not_shown" | undefined;
   onOpen: Open;
 }) {
+  const title = useDirectoryTitle();
   const { lists } = useDirectoryReads(c);
   const disconnected = disconnectedText(c);
   return (
@@ -639,7 +648,7 @@ function TenantCard({
       <CardHeader>
         <div className="min-w-0">
           <CardTitle className="flex flex-wrap items-center gap-2">
-            {client} <span className="font-normal text-muted-foreground">· {c.displayName}</span>
+            {client} <span className="font-normal text-muted-foreground">· {title(c)}</span>
             <DirectoryTypeBadge kind={kind} source={kindSource} />
             <MainStateBadge connection={c} />
             {c.isSynthetic && <Badge variant="muted">Synthetic</Badge>}
@@ -671,7 +680,7 @@ function TenantCard({
           </ul>
           <ReadSummary connection={c} />
         </div>
-        <section aria-label={`Checks of ${c.displayName}`}>
+        <section aria-label={`Checks of ${title(c)}`}>
           <h3 className="mb-1.5 text-sm font-medium">Checks</h3>
           <ChecksList connection={c} checks={checks} />
         </section>
@@ -724,6 +733,7 @@ function CredentialSection({
   alerts: CredentialAlert[] | "failed" | undefined;
   onOpen: Open;
 }) {
+  const title = useDirectoryTitle();
   const now = useNow();
   const alertDays = useAlertDays();
   const lists = reads.filter((r) => r.type === "application" || r.type === "service_principal");
@@ -734,7 +744,7 @@ function CredentialSection({
   const rest = alerts && alerts !== "failed" ? alerts.length - shown : 0;
   return (
     <section
-      aria-label={`Application credentials of ${c.displayName}`}
+      aria-label={`Application credentials of ${title(c)}`}
       className="border-t pt-4 lg:col-span-2"
     >
       <h3 className="mb-1 text-sm font-medium">Application credentials</h3>

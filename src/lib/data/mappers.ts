@@ -919,13 +919,14 @@ export function toAudit(r: Row<"audit_logs">): AuditEntry {
 
 function reportScope(
   scope: unknown,
-): Pick<ReportLogEntry, "subscriptionId" | "projectId" | "environmentId"> {
+): Pick<ReportLogEntry, "subscriptionId" | "projectId" | "environmentId" | "connectionId"> {
   const s = scope && typeof scope === "object" ? (scope as Record<string, unknown>) : {};
   const id = (v: unknown) => (typeof v === "string" && v ? v : null);
   return {
     subscriptionId: id(s.subscriptionId),
     projectId: id(s.projectId),
     environmentId: id(s.environmentId),
+    connectionId: id(s.connectionId),
   };
 }
 

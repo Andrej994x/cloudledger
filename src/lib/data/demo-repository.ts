@@ -1078,6 +1078,7 @@ export class DemoRepository implements EstateRepository {
       subscriptionId: scope?.subscriptionId ?? null,
       projectId: scope?.projectId ?? null,
       environmentId: scope?.environmentId ?? null,
+      connectionId: scope?.connectionId ?? null,
       id: crypto.randomUUID(),
       generatedAt: this.now(),
       generatedBy: this.actor(),

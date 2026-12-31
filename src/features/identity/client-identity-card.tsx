@@ -9,7 +9,12 @@ import { ServiceStatusBadge } from "@/features/connections/service-row";
 import { useServiceStatus } from "@/features/connections/use-service-status";
 import { connectDirectoryPath } from "@/features/connections/connect-path";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { useGraphConnections, useRepoQuery, useSyncStates } from "@/lib/data/hooks";
+import {
+  useGraphConnections,
+  useRepoQuery,
+  useSyncStates,
+  useDirectoryTitle,
+} from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { DIRECTORY_LABEL } from "@/lib/domain/directory";
@@ -110,6 +115,7 @@ function Directory({
   kindSource: KindSource;
   allowed: boolean;
 }) {
+  const title = useDirectoryTitle();
   const router = useRouter();
   const href = useHref();
   const { setClientId } = useScope();
@@ -126,14 +132,14 @@ function Directory({
   const note = disconnectedText(c) ?? c.statusMessage;
   return (
     <section
-      aria-label={c.displayName}
+      aria-label={title(c)}
       className="grid gap-3 not-first:border-t not-first:pt-5"
       data-testid={`directory-${c.id}`}
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="grid min-w-0 gap-0.5">
           <h3 className="flex flex-wrap items-center gap-2 font-medium">
-            <span className="wrap-anywhere">{c.displayName}</span>
+            <span className="wrap-anywhere">{title(c)}</span>
             <DirectoryTypeBadge kind={kind} source={kindSource} />
             <ServiceStatusBadge status={status} />
           </h3>
@@ -145,7 +151,7 @@ function Directory({
           <Button
             size="sm"
             variant="outline"
-            aria-label={`Open Identity: ${c.displayName}`}
+            aria-label={`Open Identity: ${title(c)}`}
             onClick={() => {
               setClientId(c.clientId);
               router.push(href(`/identity?connection=${c.id}`));

@@ -207,6 +207,27 @@ const TYPE_OF_PRINCIPAL: Record<string, Exclude<DirectoryObjectType, "applicatio
   ServicePrincipal: "service_principal",
 };
 
+/**
+ * Why a principal has no name (F-04). Only "not_found" says something about the principal itself;
+ * every other cause is a limit of what was read.
+ */
+export type NameCause =
+  "not_found" | "incomplete" | "no_permission" | "unsupported" | "not_connected";
+export const NAME_CAUSES = [
+  "not_found",
+  "incomplete",
+  "no_permission",
+  "unsupported",
+  "not_connected",
+] as const satisfies readonly NameCause[];
+export const NAME_CAUSE_LABEL: Record<NameCause, string> = {
+  not_found: "Not found in the directory",
+  incomplete: "Directory not fully read",
+  no_permission: "No permission to read names",
+  unsupported: "Type that is not read",
+  not_connected: "Directory not connected",
+};
+
 export type PrincipalLookup =
   | {
       kind: "name";
@@ -214,81 +235,102 @@ export type PrincipalLookup =
       secondary: string | null;
       /** Why the name may be out of date; null when the last complete read returned it. */
       note: string | null;
+      /** The directory is read, but no longer returns this object. */
+      gone: boolean;
+      /** The object the name comes from. */
+      object: { connectionId: string; type: DirectoryObjectType; objectId: string };
     }
   /** The id stays, with the reason; null while names are loading or the role has no access. */
-  | { kind: "id"; reason: string | null };
+  | { kind: "id"; reason: string | null; cause: NameCause | null };
 
 /**
  * The name of an Azure role assignment's principal, only when the match is certain: same client
  * (the caller passes one client's data), the tenant of the Azure connection equals the tenant of
  * the Graph connection, the principal type equals the object type, and the object id is equal.
  * A service principal is matched by its own object id, never by an app registration. Everything
- * else keeps the id and says why.
+ * else keeps the id and says why; a principal that is not found is never called deleted.
  */
 export function principalName(
-  principal: { id: string; type: string | null },
+  principal: { id: string; type: string | null; createdOn?: string | null },
   azure: Pick<Connection, "externalTenantId"> | undefined,
   graph: readonly GraphConnection[],
   names: readonly DirectoryName[],
   now: Date,
   staleAfterHours: number,
 ): PrincipalLookup {
+  const without = (cause: NameCause, reason: string): PrincipalLookup => ({
+    kind: "id",
+    reason,
+    cause,
+  });
   const type = principal.type ? TYPE_OF_PRINCIPAL[principal.type] : undefined;
   if (!type)
-    return {
-      kind: "id",
-      reason: principal.type
+    return without(
+      "unsupported",
+      principal.type
         ? `Name not available: Microsoft lists the type as ${principal.type}. CloudLedger reads names only for users, groups and service principals.`
         : "Name not available: Microsoft did not report the principal type",
-    };
+    );
   const tenant = azure?.externalTenantId?.toLowerCase();
-  if (!tenant) return { kind: "id", reason: "The tenant of the Azure connection is not known" };
+  if (!tenant) return without("not_connected", "The tenant of the Azure connection is not known");
   // The active connection first; a disconnected one still holds data for 30 days.
-  const connection = graph
+  const connections = graph
     .filter((g) => g.externalTenantId?.toLowerCase() === tenant)
-    .sort((a, b) => Number(a.status === "disabled") - Number(b.status === "disabled"))[0];
+    .sort((a, b) => Number(a.status === "disabled") - Number(b.status === "disabled"));
+  const connection = connections[0];
   if (!connection)
-    return {
-      kind: "id",
-      reason: graph.length
+    return without(
+      "not_connected",
+      graph.length
         ? "Microsoft Graph is not connected for this tenant"
         : "Microsoft Graph is not connected",
-    };
+    );
   const read = directoryRead(connection, type, now, staleAfterHours);
   const id = principal.id.toLowerCase();
-  const match = names.find(
-    (n) =>
-      n.connectionId === connection.id &&
-      n.tenantId.toLowerCase() === tenant &&
-      n.type === type &&
-      n.objectId.toLowerCase() === id,
-  );
-  if (match?.displayName || match?.userPrincipalName) {
+  const matchIn = (c: GraphConnection) =>
+    names.find(
+      (n) =>
+        n.connectionId === c.id &&
+        n.tenantId.toLowerCase() === tenant &&
+        n.type === type &&
+        n.objectId.toLowerCase() === id,
+    );
+  // A directory that was just connected again has no list yet. Until its first complete read the
+  // names of the earlier connection of the same tenant and client stay, with their date (C-17).
+  const from = read.hasCompleteRead ? [connection] : connections;
+  const holder = from.find((c) => matchIn(c)?.displayName || matchIn(c)?.userPrincipalName);
+  if (holder) {
+    const match = matchIn(holder)!;
     const old =
-      !!match.notReturnedSince || connection.status === "disabled" || read.state !== "complete";
+      !!match.notReturnedSince || holder.status === "disabled" || read.state !== "complete";
     return {
       kind: "name",
       name: (match.displayName ?? match.userPrincipalName)!,
       secondary: match.displayName ? match.userPrincipalName : null,
       note: old ? `Last seen on ${formatDate(match.lastSeenAt)}` : null,
+      gone: !!match.notReturnedSince && holder.status !== "disabled" && read.state === "complete",
+      object: { connectionId: holder.id, type, objectId: match.objectId },
     };
   }
-  if (match) return { kind: "id", reason: "Microsoft returned no name" };
+  if (matchIn(connection)) return without("incomplete", "Microsoft returned no name");
   if (connection.status === "disabled")
-    return { kind: "id", reason: "Microsoft Graph is disconnected" };
-  if (read.denied) return { kind: "id", reason: `No permission to read ${DIRECTORY_SHORT[type]}` };
+    return without("not_connected", "Microsoft Graph is disconnected");
+  if (read.denied)
+    return without("no_permission", `No permission to read ${DIRECTORY_SHORT[type]}`);
   if (!read.hasCompleteRead)
-    return {
-      kind: "id",
-      reason:
-        read.state === "not_read"
-          ? `${capital(DIRECTORY_SHORT[type])} have not been read yet`
-          : `${capital(DIRECTORY_SHORT[type])} could not be read`,
-    };
-  return {
-    kind: "id",
-    reason: `Not found in the last complete read (${formatDate(read.lastCompleteAt)})`,
-  };
+    return without(
+      "incomplete",
+      read.state === "not_read"
+        ? `${capital(DIRECTORY_SHORT[type])} have not been read yet`
+        : `${capital(DIRECTORY_SHORT[type])} could not be read`,
+    );
+  const last = formatDate(read.lastCompleteAt);
+  if (principal.createdOn && Date.parse(principal.createdOn) > Date.parse(read.lastCompleteAt!))
+    return without("incomplete", `Assigned after the last complete read (${last})`);
+  return without(
+    read.state === "complete" ? "not_found" : "incomplete",
+    `Not found in the last complete read (${last})${read.state === "complete" ? "" : ", which is out of date"}`,
+  );
 }
 
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

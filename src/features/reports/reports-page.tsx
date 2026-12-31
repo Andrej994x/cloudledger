@@ -24,6 +24,7 @@ import {
 import { DataTable, useServerSorting } from "@/components/shared/data-table";
 import {
   useClients,
+  useDirectoryTitle,
   useEnvironments,
   useGraphConnections,
   usePagedQuery,
@@ -44,8 +45,8 @@ import {
 import { DETAILED_PAGE_SIZE } from "@/lib/use-page";
 import { csvFilename, toCsv } from "@/lib/domain/csv";
 import { RANGE_PRESET_LABELS, rangeFromPreset, type RangePreset } from "@/lib/domain/dates";
-import { nameWithoutService } from "@/lib/domain/connection-name";
-import { formatDate, pluralize } from "@/lib/domain/format";
+import { directoryTitle } from "@/lib/domain/connection-name";
+import { formatDate } from "@/lib/domain/format";
 import type { ReportLogEntry, ReportType } from "@/lib/domain/types";
 import { ReportBody } from "./report-view";
 import {
@@ -84,6 +85,7 @@ function useReportRecorder() {
           subscriptionId: p.subscription,
           projectId: p.project,
           environmentId: p.environment,
+          connectionId: p.directory,
         },
         reportType: p.type,
         dateFrom: dates.from,
@@ -103,17 +105,19 @@ function useReportRecorder() {
  * producing an unscoped, mislabelled or empty report.
  */
 function useReportScope(p: ReportParams | null) {
-  const refined = !!(p && (p.subscription || p.project || p.environment));
+  const refined = !!(p && (p.subscription || p.project || p.environment || p.directory));
   const checked = !!(p && (p.client || refined));
   const q = useRepoQuery(reportScopeKey(p), async (r) => {
-    if (!p || !checked) return { clients: [], subscriptions: [], projects: [], environments: [] };
-    const [clients, subscriptions, projects, environments] = await Promise.all([
+    if (!p || !checked)
+      return { clients: [], subscriptions: [], projects: [], environments: [], directories: [] };
+    const [clients, subscriptions, projects, environments, directories] = await Promise.all([
       p.client ? r.listClients({ includeArchived: true }) : Promise.resolve([]),
       p.subscription && p.client ? r.listSubscriptions(p.client) : Promise.resolve([]),
       p.project && p.client ? r.listProjects(p.client) : Promise.resolve([]),
       p.environment ? r.listEnvironments() : Promise.resolve([]),
+      p.directory ? r.listGraphConnections(p.client) : Promise.resolve([]),
     ]);
-    return { clients, subscriptions, projects, environments };
+    return { clients, subscriptions, projects, environments, directories };
   });
   if (!p) return { status: "invalid" as const, labels: [] };
   if (!checked) return { status: "valid" as const, labels: [] };
@@ -128,7 +132,13 @@ function useReportScope(p: ReportParams | null) {
     ? q.data.projects.find((x) => x.id === p.project && x.clientId === p.client)
     : null;
   const env = p.environment ? q.data.environments.find((e) => e.id === p.environment) : null;
-  if ((p.subscription && !sub) || (p.project && !project) || (p.environment && !env))
+  const directory = p.directory ? q.data.directories.find((d) => d.id === p.directory) : null;
+  if (
+    (p.subscription && !sub) ||
+    (p.project && !project) ||
+    (p.environment && !env) ||
+    (p.directory && !directory)
+  )
     return { status: "invalid" as const, labels: [] };
   return {
     status: "valid" as const,
@@ -136,6 +146,7 @@ function useReportScope(p: ReportParams | null) {
       sub ? `Subscription: ${sub.displayName}` : null,
       project ? `Project: ${project.name}` : null,
       env ? `Environment: ${env.name}` : null,
+      directory ? `Directory: ${directoryTitle(directory, q.data.directories)}` : null,
     ].filter((x): x is string => !!x),
   };
 }
@@ -148,45 +159,55 @@ function useAllClientsLabel(): string {
   return useAllClientsAccess() ? "All clients" : "All clients you have access to";
 }
 
-/** What an identity report covers, in place of filters that cannot narrow a directory. */
-function DirectoryScope({ clientId }: { clientId: string | null }) {
+/** Every directory or one of them, in place of filters that cannot narrow a directory (H-09). */
+function DirectoryScope({
+  clientId,
+  value,
+  onChange,
+}: {
+  clientId: string | null;
+  value: string;
+  onChange: (id: string) => void;
+}) {
   const { data, error } = useGraphConnections(clientId);
+  const title = useDirectoryTitle();
+  const clientName = useClientName();
   return (
-    <div
-      className="rounded-lg border bg-surface-muted px-3 py-2.5 text-sm"
-      data-testid="report-directories"
-    >
-      <p className="font-medium">Whole Microsoft Entra directories</p>
+    <div className="grid gap-1.5" data-testid="report-directories">
       {error ? (
-        <p className="text-muted-foreground">The connected directories could not be loaded.</p>
-      ) : !data ? (
-        <p className="text-muted-foreground">…</p>
-      ) : data.length === 0 ? (
-        <p className="text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
+          The connected directories could not be loaded.
+        </p>
+      ) : data?.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
           {clientId ? "No directory is connected for this client." : "No directory is connected."}
         </p>
       ) : (
-        <ul className="mt-0.5 list-disc pl-4 text-muted-foreground">
-          {data.slice(0, DIRECTORIES_NAMED).map((c) => (
-            <li key={c.id} className="wrap-anywhere">
-              {nameWithoutService(c.displayName)}
-            </li>
-          ))}
-          {data.length > DIRECTORIES_NAMED && (
-            <li>
-              {pluralize(data.length - DIRECTORIES_NAMED, "more directory", "more directories")}
-            </li>
-          )}
-        </ul>
+        <FormField label="Directory" htmlFor="rep-directory">
+          <Select value={value} onValueChange={onChange} disabled={!data}>
+            <SelectTrigger id="rep-directory" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>
+                {data ? `All directories (${data.length})` : "All directories"}
+              </SelectItem>
+              {data?.map((c) => (
+                <SelectItem key={c.id} value={c.id}>
+                  {title(c)}
+                  {!clientId && ` (${clientName(c.clientId)})`}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </FormField>
       )}
-      <p className="mt-1.5 text-xs text-muted-foreground">
-        A directory belongs to the tenant. A subscription, project or environment cannot narrow it.
+      <p className="text-xs text-muted-foreground">
+        A subscription, project or environment cannot narrow a directory.
       </p>
     </div>
   );
 }
-
-const DIRECTORIES_NAMED = 5;
 
 export function ReportsPage() {
   const can = useCan();
@@ -213,12 +234,14 @@ export function ReportsPage() {
     setEnvironment(scope.environmentId ?? ALL);
     /* eslint-enable react-hooks/set-state-in-effect */
   }, [edited, scope.clientId, scope.subscriptionId, scope.projectId, scope.environmentId]);
+  const [directoryId, setDirectoryId] = useState<string>(ALL);
   const setClient = (id: string) => {
     setEdited(true);
     setClientState(id);
     // Subscriptions and projects belong to one client.
     setSubscription(ALL);
     setProject(ALL);
+    setDirectoryId(ALL);
   };
   const reportClient = client === ALL ? null : client;
   const directory = REPORT_TYPES[type].scope === "directory";
@@ -227,6 +250,7 @@ export function ReportsPage() {
   const { data: projects = [] } = useProjects(reportClient ?? undefined);
   const { data: environments = [] } = useEnvironments();
   const envName = new Map(environments.map((e) => [e.id, e.name]));
+  const directoryName = useDirectoryTitle();
   const [preset, setPreset] = useState<RangePreset | "custom">("last_month");
   const [custom, setCustom] = useState(() => rangeFromPreset("30d"));
   const [error, setError] = useState<string | null>(null);
@@ -251,6 +275,7 @@ export function ReportsPage() {
       subscription: !directory && reportClient && subscription !== ALL ? subscription : null,
       project: !directory && reportClient && project !== ALL ? project : null,
       environment: !directory && environment !== ALL ? environment : null,
+      directory: directory && directoryId !== ALL ? directoryId : null,
       ...reportRange(type, range),
     });
     if (!parsed.success) {
@@ -323,7 +348,11 @@ export function ReportsPage() {
                 </Select>
               </FormField>
               {directory ? (
-                <DirectoryScope clientId={reportClient} />
+                <DirectoryScope
+                  clientId={reportClient}
+                  value={directoryId}
+                  onChange={setDirectoryId}
+                />
               ) : (
                 <>
                   <FormField label="Subscription" htmlFor="rep-subscription">
@@ -484,6 +513,7 @@ export function ReportsPage() {
                     subscription: r.subscriptionId,
                     project: r.projectId,
                     environment: r.environmentId,
+                    directory: r.connectionId,
                     ...reportRange(r.reportType, { from: r.dateFrom, to: r.dateTo }),
                   })}`,
                 )
@@ -513,6 +543,7 @@ export function ReportsPage() {
                       r.subscriptionId ? "Subscription" : null,
                       r.projectId ? "Project" : null,
                       r.environmentId ? (envName.get(r.environmentId) ?? "Environment") : null,
+                      r.connectionId ? directoryName(r.connectionId) : null,
                     ]
                       .filter(Boolean)
                       .join(" · ") || "—",
@@ -548,6 +579,7 @@ export function ReportViewPage() {
     subscription: params.get("subscription"),
     project: params.get("project"),
     environment: params.get("environment"),
+    directory: params.get("directory"),
     from: params.get("from"),
     to: params.get("to"),
   });
@@ -607,7 +639,8 @@ export function ReportViewPage() {
     );
   const meta = REPORT_TYPES[p.type];
   const clientName = p.client ? nameOf(p.client) : allClients;
-  const whole = meta.scope === "directory" ? ["Whole Microsoft Entra directories"] : [];
+  const whole =
+    meta.scope === "directory" && !p.directory ? ["All connected Microsoft Entra directories"] : [];
   const narrowed =
     meta.scope === "directory" &&
     ["subscription", "project", "environment"].some((k) => !!params.get(k));
@@ -670,8 +703,8 @@ export function ReportViewPage() {
                 </p>
                 {narrowed && (
                   <p className="text-xs text-muted-foreground">
-                    The link names a subscription, project or environment. A directory cannot be
-                    narrowed by it, so the report covers the whole directories.
+                    The link names a subscription, project or environment. That cannot narrow a
+                    directory, so the report covers all of it.
                   </p>
                 )}
               </div>

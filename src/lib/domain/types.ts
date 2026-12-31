@@ -707,10 +707,11 @@ export type NotificationCategory =
   | "infrastructure_change"
   | "recommendation"
   | "monitor_alert"
-  | "app_credential_expiry";
+  | "app_credential_expiry"
+  | "identity_alert";
 /**
  * Categories CloudLedger produces today (the synchronization's `notify` and the worker's
- * credential notices), and so the only ones
+ * credential and identity notices), and so the only ones
  * offered as delivery preferences (F-04, OD-30-7). `cost_anomaly` remains only on earlier
  * notifications: anomaly detection was retired by the V1 product contract (PC-1).
  */
@@ -722,6 +723,7 @@ export const NOTIFICATION_CATEGORIES: NotificationCategory[] = [
   "sync_failed",
   "credential_expiring",
   "app_credential_expiry",
+  "identity_alert",
   "infrastructure_change",
 ];
 
@@ -815,6 +817,8 @@ export interface ReportLogEntry {
   subscriptionId: string | null;
   projectId: string | null;
   environmentId: string | null;
+  /** The one directory an identity report covers (H-09); null for every directory. */
+  connectionId: string | null;
   reportType: ReportType;
   dateFrom: string;
   dateTo: string;

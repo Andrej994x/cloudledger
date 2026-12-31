@@ -26,7 +26,13 @@ import {
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
 import { useHref } from "@/lib/data/workspace-context";
-import type { PrincipalLookup } from "@/lib/domain/directory-read";
+import { objectHref } from "@/lib/domain/directory-findings";
+import {
+  NAME_CAUSE_LABEL,
+  NAME_CAUSES,
+  type NameCause,
+  type PrincipalLookup,
+} from "@/lib/domain/directory-read";
 import { ARM_SCOPE_LABEL, armScopeLevel, type ArmScopeLevel } from "@/lib/domain/arm-scope";
 import type { ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
 import { fetchAllResources } from "@/lib/data/fetch-all";
@@ -37,6 +43,15 @@ const str = (v: unknown) => (typeof v === "string" ? v : null);
 
 /** The assignment's level, read from the scope Microsoft returned (D-4). */
 const levelOf = (r: ProviderRecord) => armScopeLevel(str(r.data.scope));
+
+/** Whether a principal has a name, and why not; only two of them say something about it. */
+type NameState = NameCause | "named" | "gone";
+const NAME_STATES = ["named", "gone", ...NAME_CAUSES] as const;
+const NAME_STATE_LABEL: Record<NameState, string> = {
+  named: "With a name",
+  gone: "No longer returned by the directory",
+  ...NAME_CAUSE_LABEL,
+};
 
 /** Microsoft's principal types in words; another value is shown as returned. */
 const PRINCIPAL_TYPE: Record<string, string> = {
@@ -106,6 +121,7 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
           type: r.state,
           clientId: r.clientId,
           connectionId: connectionOf.get(r.subscriptionId) ?? null,
+          createdOn: str(r.data.createdOn),
         }
       : null;
   };
@@ -148,17 +164,25 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
   };
   const [types, setTypes] = useState<string[]>([]);
   const [scopes, setScopes] = useState<string[]>([]);
+  const [causes, setCauses] = useState<string[]>([]);
   const [search, setSearch] = useState("");
-  const listKey = useListKey(view, types, scopes, search);
+  const listKey = useListKey(view, types, scopes, causes, search);
   const role = (r: ProviderRecord) =>
     roleName.get(`${r.subscriptionId}|${str(r.data.roleDefinitionName) ?? ""}`) ||
     str(r.data.roleDefinitionName) ||
     "";
+  /** "named", or why there is only an id; null while names are loading or not shown to this role. */
+  const nameState = (r: ProviderRecord): NameState | null => {
+    if (identity(r)) return "named";
+    const n = named(r);
+    return n?.kind === "name" ? (n.gone ? "gone" : "named") : (n?.cause ?? null);
+  };
   const rows = assignments.filter((r) => {
     const q = search.trim().toLowerCase();
     return (
       (!types.length || types.includes(r.state ?? "")) &&
       (!scopes.length || scopes.includes(levelOf(r))) &&
+      (!causes.length || causes.includes(nameState(r) ?? "")) &&
       (!q ||
         [identity(r)?.name, nameText(r), str(r.data.principalId), role(r), str(r.data.scope)]
           .join(" ")
@@ -301,9 +325,10 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
             the id and type of each principal, not its name.{" "}
             {directory.allowed &&
               "Names come from the client's optional Microsoft Graph connection and are shown only when tenant, type and object ID match; otherwise the id stays, with the reason."}{" "}
-            A managed identity from your inventory is named. This is not effective access: deny
-            assignments, group membership, Microsoft Entra roles, classic administrators and
-            data-plane permissions are not included.
+            A principal that is not found may have been deleted or belong to another directory;
+            which of the two is not known. A managed identity from your inventory is named. This is
+            not effective access: deny assignments, group membership, Microsoft Entra roles, classic
+            administrators and data-plane permissions are not included.
           </p>
         }
       />
@@ -335,6 +360,18 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
           selected={scopes}
           onChange={setScopes}
         />
+        {directory.allowed && (
+          <MultiFilter
+            label="Name"
+            options={NAME_STATES.map((v) => ({
+              value: v,
+              label: NAME_STATE_LABEL[v],
+              count: assignments.filter((r) => nameState(r) === v).length,
+            })).filter((o) => o.count > 0 || causes.includes(o.value))}
+            selected={causes}
+            onChange={setCauses}
+          />
+        )}
         <div className="ml-auto">
           <ExportCsvButton<ProviderRecord>
             name="role-assignments"
@@ -343,6 +380,13 @@ export function AccessRbac({ clientId }: { clientId: string | null }) {
             columns={[
               { header: "Managed identity", value: (r) => identity(r)?.name ?? "" },
               { header: "Name (Microsoft Entra ID)", value: nameText },
+              {
+                header: "Name state",
+                value: (r) => {
+                  const state = nameState(r);
+                  return state ? NAME_STATE_LABEL[state] : "";
+                },
+              },
               { header: "Principal id", value: (r) => str(r.data.principalId) ?? "" },
               { header: "Principal type", value: (r) => r.state ?? "" },
               { header: "Role", value: (r) => role(r) },
@@ -395,6 +439,7 @@ function PrincipalName({
   /** The reason every row without a name has; it is said once above the table. */
   shared: string | null;
 }) {
+  const href = useHref();
   if (!lookup) return null;
   if (lookup.kind === "id")
     return lookup.reason && lookup.reason !== shared ? (
@@ -402,7 +447,12 @@ function PrincipalName({
     ) : null;
   return (
     <div data-testid="principal-name">
-      <p className="text-sm font-medium wrap-anywhere">{lookup.name}</p>
+      <Link
+        href={href(objectHref(lookup.object))}
+        className="text-sm font-medium wrap-anywhere hover:underline"
+      >
+        {lookup.name}
+      </Link>
       {lookup.secondary && <p className="wrap-anywhere">{lookup.secondary}</p>}
       {lookup.note && <p className="text-muted-foreground">{lookup.note}</p>}
     </div>

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRepoQuery } from "@/lib/data/hooks";
+import { useRepoQuery, useDirectoryTitle } from "@/lib/data/hooks";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import {
   checkCountText,
@@ -32,6 +32,7 @@ export function ChecksList({
   connection: GraphConnection;
   checks: ReturnType<typeof useDirectoryChecks>;
 }) {
+  const title = useDirectoryTitle();
   const href = useHref();
   const n = checks.data?.get(c.id);
   if (checks.isError)
@@ -39,7 +40,7 @@ export function ChecksList({
   if (!n)
     return <p className="text-xs text-muted-foreground">{checks.data ? "Unknown" : "Loading…"}</p>;
   return (
-    <ul className="grid gap-1 text-sm" aria-label={`Checks of ${c.displayName}`}>
+    <ul className="grid gap-1 text-sm" aria-label={`Checks of ${title(c)}`}>
       {DIRECTORY_CHECKS.map((check) => {
         const r = checkResult(check, c, n);
         return (

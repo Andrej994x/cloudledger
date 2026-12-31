@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { useClientName } from "@/lib/data/hooks";
+import { useClientName, useDirectoryTitle } from "@/lib/data/hooks";
 import { useHref } from "@/lib/data/workspace-context";
 import {
   checkCountText,
@@ -23,6 +23,7 @@ import {
  * directories it applies to. The applications themselves are listed once, in Security.
  */
 export function IdentityAdvice() {
+  const title = useDirectoryTitle();
   const d = useCheckedDirectories();
   const href = useHref();
   const clientName = useClientName();
@@ -59,7 +60,7 @@ export function IdentityAdvice() {
                     className="flex flex-wrap items-center justify-between gap-x-4 gap-y-0.5 px-3 py-2"
                   >
                     <span className="min-w-0 wrap-anywhere">
-                      {c.displayName}
+                      {title(c)}
                       {!d.clientId && (
                         <span className="text-muted-foreground"> · {clientName(c.clientId)}</span>
                       )}
@@ -67,7 +68,7 @@ export function IdentityAdvice() {
                     <Link
                       href={href(checkHref(check, c.id))}
                       className="font-medium text-primary hover:underline"
-                      aria-label={`${checkCountText(result)} in ${c.displayName}: ${CHECK_TEXT[check].label}`}
+                      aria-label={`${checkCountText(result)} in ${title(c)}: ${CHECK_TEXT[check].label}`}
                     >
                       {checkCountText(result)}
                     </Link>
@@ -87,8 +88,8 @@ export function IdentityAdvice() {
       )}
       {unread.length > 0 && (
         <p className="mt-3 text-xs text-muted-foreground">
-          Not everything was read in {unread.map((c) => c.displayName).join(", ")}. Security,
-          Identity says what is missing.
+          Not everything was read in {unread.map(title).join(", ")}. Security, Identity says what is
+          missing.
         </p>
       )}
     </>
@@ -100,6 +101,7 @@ export function IdentityAdvice() {
  * complete answers; Microsoft's compliance data is in the tabs beside it.
  */
 export function IdentityGovernance() {
+  const title = useDirectoryTitle();
   const d = useCheckedDirectories();
   const href = useHref();
   const clientName = useClientName();
@@ -127,7 +129,7 @@ export function IdentityGovernance() {
               <CardHeader>
                 <CardTitle className="wrap-anywhere">
                   {!d.clientId && `${clientName(c.clientId)} · `}
-                  {c.displayName}
+                  {title(c)}
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid content-start gap-1.5 text-sm">

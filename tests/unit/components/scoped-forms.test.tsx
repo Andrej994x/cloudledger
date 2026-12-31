@@ -309,11 +309,8 @@ describe("a report of Microsoft Entra directories", () => {
     for (const label of ["Subscription", "Project", "Environment"])
       expect(screen.queryByLabelText(label)).toBeNull();
     const covers = screen.getByTestId("report-directories");
-    expect(covers).toHaveTextContent("Whole Microsoft Entra directories");
-    const names = (await repo.listGraphConnections(client)).map((c) =>
-      c.displayName.replace(/ \(Microsoft Graph\)$/, ""),
-    );
-    await waitFor(() => expect(covers).toHaveTextContent(names[0]!));
+    const own = await repo.listGraphConnections(client);
+    await waitFor(() => expect(covers).toHaveTextContent(`All directories (${own.length})`));
     fireEvent.click(screen.getByRole("button", { name: "Open report" }));
     await waitFor(() => expect(push).toHaveBeenCalledOnce());
     // The subscription of the header would have made this report empty.
@@ -323,10 +320,29 @@ describe("a report of Microsoft Entra directories", () => {
       subscriptionId: null,
       projectId: null,
       environmentId: null,
+      connectionId: null,
     });
     // Another report has its filters back, with the scope of the header.
     fireEvent.click(screen.getByRole("button", { name: /^Governance/ }));
     expect(screen.getByLabelText("Subscription")).toHaveTextContent(subscription!.displayName);
+  });
+
+  it("one directory of several can be chosen, and the request names it (H-09)", async () => {
+    const [first] = await repo.listGraphConnections(null);
+    const own = await repo.listGraphConnections(first!.clientId);
+    expect(own.length).toBeGreaterThan(1);
+    scope = { clientId: first!.clientId };
+    const record = vi.spyOn(repo, "recordReport");
+    show(<ReportsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Microsoft identity/ }));
+    const select = await screen.findByLabelText("Directory");
+    await waitFor(() => expect(select).toBeEnabled());
+    fireEvent.keyDown(select, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: own[1]!.displayName }));
+    fireEvent.click(screen.getByRole("button", { name: "Open report" }));
+    await waitFor(() => expect(push).toHaveBeenCalledOnce());
+    expect(push.mock.calls[0]![0]).toContain(`directory=${own[1]!.id}`);
+    expect(record.mock.calls[0]![0].scope).toMatchObject({ connectionId: own[1]!.id });
   });
 
   it("all clients of a member with access to some are called that", async () => {

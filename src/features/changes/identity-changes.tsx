@@ -16,7 +16,12 @@ import {
 } from "@/components/ui/select";
 import { WholeTenantNote } from "@/features/identity/identity-findings";
 import { DetailsPopover } from "@/features/shared/read-details";
-import { useClientName, useGraphConnections, usePagedQuery } from "@/lib/data/hooks";
+import {
+  useClientName,
+  useGraphConnections,
+  usePagedQuery,
+  useDirectoryTitle,
+} from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useQueryParams } from "@/lib/data/use-query-param";
 import { useHref, useWorkspace } from "@/lib/data/workspace-context";
@@ -53,6 +58,7 @@ const oneOf = <T extends string>(all: readonly T[], v: string | null): T | null 
 
 /** Differences between two complete reads of the connected directories (F-01). */
 export function IdentityChanges() {
+  const title = useDirectoryTitle();
   const { clientId } = useScope();
   const { organization } = useWorkspace();
   const [params, setParams] = useQueryParams();
@@ -136,7 +142,7 @@ export function IdentityChanges() {
               [ALL, `All ${directories.length} directories`],
               ...directories.map((c): [string, string] => [
                 c.id,
-                `${clientId ? "" : `${clientName(c.clientId)} · `}${c.displayName}`,
+                `${clientId ? "" : `${clientName(c.clientId)} · `}${title(c)}`,
               ]),
             ]}
           />
@@ -235,10 +241,11 @@ function useColumns(
   directories: readonly GraphConnection[],
   withDirectory: boolean,
 ): ColumnDef<DirectoryChange>[] {
+  const title = useDirectoryTitle();
   const href = useHref();
   const clientName = useClientName();
   return useMemo(() => {
-    const directory = new Map(directories.map((c) => [c.id, c.displayName]));
+    const directory = new Map(directories.map((c) => [c.id, title(c)]));
     return [
       {
         id: "detected",
@@ -302,7 +309,7 @@ function useColumns(
         meta: { className: "w-56 align-top" },
       },
     ];
-  }, [clientName, directories, href, withDirectory]);
+  }, [clientName, directories, title, href, withDirectory]);
 }
 
 /** Values before and after, and which members; only where there is more than the line says. */

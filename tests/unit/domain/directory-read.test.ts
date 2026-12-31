@@ -215,6 +215,8 @@ describe("names of Azure RBAC principals (plan 5.4)", () => {
       name: "Mila Adams",
       secondary: "mila@one.example",
       note: null,
+      gone: false,
+      object: { connectionId: "g1", type: "user", objectId: "p-1" },
     });
   });
 
@@ -265,7 +267,10 @@ describe("names of Azure RBAC principals (plan 5.4)", () => {
       "Microsoft Graph is disconnected",
     ],
   ] as const)("%s: the id stays, with the reason", (_what, o, reason) => {
-    expect(look(o as unknown as Parameters<typeof look>[0])).toEqual({ kind: "id", reason });
+    const r = look(o as unknown as Parameters<typeof look>[0]);
+    expect(r).toMatchObject({ kind: "id", reason });
+    // None of these says that the principal is gone.
+    expect((r as { cause: string }).cause).not.toBe("not_found");
   });
 
   it.each(["ForeignGroup", "Device", "AgentUser"])(
@@ -273,8 +278,12 @@ describe("names of Azure RBAC principals (plan 5.4)", () => {
     (type) => {
       const reason = `Name not available: Microsoft lists the type as ${type}. CloudLedger reads names only for users, groups and service principals.`;
       // An object with the same id under another type is no match, and connecting changes nothing.
-      expect(look({ type, names: [name({ type: "group" })] })).toEqual({ kind: "id", reason });
-      expect(look({ type, graph: [] })).toEqual({ kind: "id", reason });
+      expect(look({ type, names: [name({ type: "group" })] })).toEqual({
+        kind: "id",
+        reason,
+        cause: "unsupported",
+      });
+      expect(look({ type, graph: [] })).toMatchObject({ kind: "id", reason });
     },
   );
 
@@ -282,6 +291,7 @@ describe("names of Azure RBAC principals (plan 5.4)", () => {
     expect(look({ type: null })).toEqual({
       kind: "id",
       reason: "Name not available: Microsoft did not report the principal type",
+      cause: "unsupported",
     });
   });
 
@@ -296,6 +306,70 @@ describe("names of Azure RBAC principals (plan 5.4)", () => {
       },
     ])
       expect((look(o) as { note: string }).note).toMatch(/^Last seen on .*2026/);
+  });
+
+  describe("why there is no name (F-04)", () => {
+    const cause = (o: Parameters<typeof look>[0] & { createdOn?: string }) => {
+      const r = principalName(
+        { id: "P-1", type: "User", createdOn: o.createdOn },
+        { externalTenantId: "T-1" },
+        o.graph ?? [graph(all)],
+        o.names ?? [],
+        NOW,
+        STALE,
+      );
+      return r.kind === "id" ? r.cause : r.kind;
+    };
+    it("only a current, complete list says that the principal is not there", () => {
+      expect(cause({})).toBe("not_found");
+      const old = { status: "available" as const, checkedAt: at(99), lastCompleteAt: at(99) };
+      expect(cause({ graph: [graph({ directory_users: old })] })).toBe("incomplete");
+      const failed = { status: "error" as const, checkedAt: at(1), lastCompleteAt: at(9) };
+      expect(cause({ graph: [graph({ directory_users: failed })] })).toBe("incomplete");
+      expect(cause({ graph: [graph({})] })).toBe("incomplete");
+      expect(cause({ graph: [] })).toBe("not_connected");
+    });
+    it("an assignment newer than the read is not called missing", () => {
+      expect(cause({ createdOn: at(0) })).toBe("incomplete");
+      expect(cause({ createdOn: at(50) })).toBe("not_found");
+    });
+    it("an object the directory stopped returning keeps its name and is marked", () => {
+      expect(look({ names: [name({ notReturnedSince: at(1) })] })).toMatchObject({ gone: true });
+      expect(
+        look({
+          graph: [graph(all, { status: "disabled" })],
+          names: [name({ notReturnedSince: at(1) })],
+        }),
+      ).toMatchObject({ kind: "name", gone: false });
+    });
+  });
+
+  describe("after connecting the same directory again (C-17)", () => {
+    const old = () => graph(all, { id: "g0", status: "disabled" });
+    const fresh = (over: Record<string, CapabilityStatus> = {}) => graph(over, { id: "g1" });
+    const stored = name({ connectionId: "g0", lastSeenAt: "2026-12-10T00:00:00Z" });
+
+    it("the names of the earlier connection stay until the first complete read", () => {
+      expect(look({ graph: [old(), fresh()], names: [stored] })).toMatchObject({
+        name: "Mila Adams",
+        note: expect.stringMatching(/^Last seen on .*2026/),
+        object: { connectionId: "g0" },
+      });
+    });
+    it("afterwards only the new one answers", () => {
+      expect(look({ graph: [old(), fresh(all)], names: [stored] })).toMatchObject({
+        kind: "id",
+        cause: "not_found",
+      });
+    });
+    it("never the name of another tenant", () => {
+      const other = graph(all, { id: "g0", status: "disabled", externalTenantId: "t-9" });
+      expect(
+        look({ graph: [other, fresh()], names: [{ ...stored, tenantId: "t-9" }] }),
+      ).toMatchObject({ kind: "id", reason: "Users have not been read yet" });
+      // Also when the stored row claims the right tenant but its connection belongs to another.
+      expect(look({ graph: [other, fresh()], names: [stored] })).toMatchObject({ kind: "id" });
+    });
   });
 
   it("an active connection of the tenant wins over a disconnected one", () => {

@@ -69,10 +69,11 @@ function show(
     subscription: null,
     project: null,
     environment: null,
+    directory: null,
     from: "2026-11-01",
     to: "2026-11-30",
     ...over,
-  };
+  } as ReportParams;
   render(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
@@ -250,6 +251,11 @@ describe("Microsoft identity report", () => {
       capabilities: {},
     }));
 
+  const values = (csv: ReportCsv) => {
+    const column = (h: string) => csv.columns.find((c) => c.header === h)!;
+    return csv.rows.map((r) => (h: string) => String(column(h).value(r) ?? ""));
+  };
+
   it("lists each tenant's counts and applications, and no person", async () => {
     const report = show("identity");
     const lists = await section("Lists per directory");
@@ -294,10 +300,12 @@ describe("Microsoft identity report", () => {
     const kind = csv.columns[0]!;
     const listed = csv.rows.filter((r) => kind.value(r) === "List");
     expect(new Set(listed.map((r) => count.value(r)))).toEqual(new Set(["Not read yet"]));
-    // Nor is a count of expired credentials given for a list nobody read.
+    // Nor is a count of expired credentials given for a list nobody read, or one of its owners.
     expect(new Set(csv.rows.map((r) => kind.value(r)))).toEqual(
-      new Set(["List", "Directory not connected"]),
+      new Set(["List", "Applications and groups", "Directory not connected"]),
     );
+    const facts = csv.rows.filter((r) => kind.value(r) === "Applications and groups");
+    expect(new Set(facts.map((r) => count.value(r)))).toEqual(new Set(["Not read yet"]));
   });
 
   it("names both directories of a client, and the one that is not connected as not included", async () => {
@@ -318,6 +326,47 @@ describe("Microsoft identity report", () => {
     for (const d of ["Northstar Entra ID", "Northstar Customers", "meridian-shoppers.example"])
       expect(directories).toContain(d);
     expect(csv.rows.every((r) => /^[0-9a-f-]{36}$/.test(value(r, "Tenant ID")))).toBe(true);
+  });
+
+  it("one directory: nothing of another one is in the report or the file (H-09)", async () => {
+    const [one] = await repo.listGraphConnections(null);
+    const report = show("identity", {}, { directory: one!.id });
+    await section("Applications and groups");
+    const csv = report.csv()!;
+    const tenant = csv.columns.find((c) => c.header === "Tenant ID")!;
+    expect(new Set(csv.rows.map((r) => tenant.value(r)))).toEqual(new Set([one!.externalTenantId]));
+    expect(screen.queryByTestId("report-found-directories")).toBeNull();
+    expect(document.body).not.toHaveTextContent("Northstar Customers");
+  });
+
+  it("owners and permissions: a number with what it covers, never a zero for the unread", async () => {
+    show("identity");
+    const facts = await section("Applications and groups");
+    expect(facts.getAllByText("App registrations without an owner").length).toBeGreaterThan(1);
+    cleanup();
+    // The lists were read, the owners and permissions of no application were.
+    const checks = await repo.directoryChecks(null);
+    const report = show("identity", {
+      directoryChecks: () =>
+        Promise.resolve(
+          new Map(
+            [...checks].map(([id, n]) => [id, { ...n, ownersRead: 0, noOwner: 0, grantsRead: 0 }]),
+          ),
+        ),
+    });
+    await section("Applications and groups");
+    const rows = values(report.csv()!).filter(
+      (v) => v("List, count or application") === "App registrations without an owner",
+    );
+    expect(rows.length).toBeGreaterThan(1);
+    for (const v of rows) expect(v("Count")).toBe("Not read yet");
+  });
+
+  it("owners that cannot be loaded are said, and the rest of the report stays", async () => {
+    show("identity", { directoryChecks: fails });
+    const s = await section("Applications and groups");
+    expect(s.getByText("Owners, permissions and members could not be loaded.")).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Lists per directory" })).toBeVisible();
   });
 
   it("credentials that expired long ago are counted although no alert names them", async () => {
@@ -363,7 +412,7 @@ describe("Microsoft identity report", () => {
       csv.columns.find((c) => c.header === header)!.value(r);
     const numbers = csv.rows
       .filter((r) => value("Record", r) === "Applications with an expired credential")
-      .map((r) => `${value("List or application", r)}: ${value("Count", r)}`);
+      .map((r) => `${value("List, count or application", r)}: ${value("Count", r)}`);
     expect(new Set(numbers)).toEqual(
       new Set(["App registrations: Not available", "Enterprise applications: 2"]),
     );
@@ -380,11 +429,6 @@ describe("Microsoft identity report", () => {
     ).toBe(3);
     expect(line.queryByText(/^No expired credential/)).toBeNull();
   });
-
-  const values = (csv: ReportCsv) => {
-    const column = (h: string) => csv.columns.find((c) => c.header === h)!;
-    return csv.rows.map((r) => (h: string) => String(column(h).value(r) ?? ""));
-  };
 
   it("what is missing or old is said for its directory, not for all of them (C-13)", async () => {
     const all = await repo.listGraphConnections(null);

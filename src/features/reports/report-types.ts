@@ -86,7 +86,7 @@ export const REPORT_TYPES: Record<
   identity: {
     label: "Microsoft identity",
     description:
-      "Counts of users, groups and applications per connected Microsoft Entra tenant, and applications with expired or expiring credentials, with the date of each read. No list of people.",
+      "Counts per connected Microsoft Entra directory, application credentials that expired or end soon, owners and high-impact permissions, with the date of each read. No list of people.",
     permission: "identity.view",
     usesPeriod: false,
     scope: "directory",
@@ -111,6 +111,8 @@ export const reportParamsSchema = z
     subscription: optionalId,
     project: optionalId,
     environment: optionalId,
+    /** One directory (its Microsoft Graph connection); only in a report on directories (H-09). */
+    directory: optionalId,
     from: isoDate,
     to: isoDate,
   })
@@ -125,7 +127,7 @@ export const reportParamsSchema = z
   .transform((p) =>
     REPORT_TYPES[p.type].scope === "directory"
       ? { ...p, subscription: null, project: null, environment: null }
-      : p,
+      : { ...p, directory: null },
   );
 export type ReportParams = z.output<typeof reportParamsSchema>;
 /** Parameters as written by callers: the refinements may be left out. */
@@ -133,7 +135,14 @@ export type ReportParamsInput = z.input<typeof reportParamsSchema>;
 
 // The lookup fetches whole lists, but only for dimensions present in this scope.
 export function reportScopeKey(p: ReportParams | null) {
-  return ["report-scope", p?.client ?? null, !!p?.subscription, !!p?.project, !!p?.environment];
+  return [
+    "report-scope",
+    p?.client ?? null,
+    !!p?.subscription,
+    !!p?.project,
+    !!p?.environment,
+    !!p?.directory,
+  ];
 }
 
 // Snapshot requests still require two dates in the audit schema. Record the UTC
@@ -162,5 +171,6 @@ export function reportQueryString(p: ReportParamsInput): string {
   if (p.subscription) q.set("subscription", p.subscription);
   if (p.project) q.set("project", p.project);
   if (p.environment) q.set("environment", p.environment);
+  if (p.directory) q.set("directory", p.directory);
   return q.toString();
 }

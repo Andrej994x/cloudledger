@@ -537,8 +537,11 @@ export interface EstateRepository {
   listReports(query?: ReportQuery): Promise<Page<ReportLogEntry>>;
   recordReport(entry: {
     clientId: string | null;
-    /** Subscription / project / environment refinement (F-404); validated by the database. */
-    scope?: FacetRefinement;
+    /**
+     * Subscription / project / environment refinement (F-404), or one directory of an identity
+     * report (H-09); validated by the database.
+     */
+    scope?: FacetRefinement & { connectionId?: string | null };
     reportType: ReportType;
     dateFrom: string;
     dateTo: string;

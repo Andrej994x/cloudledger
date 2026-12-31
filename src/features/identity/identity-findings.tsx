@@ -15,7 +15,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useClientName, useGraphConnections, usePagedQuery } from "@/lib/data/hooks";
+import {
+  useClientName,
+  useGraphConnections,
+  usePagedQuery,
+  useDirectoryTitle,
+} from "@/lib/data/hooks";
 import { isRefined, useScope } from "@/lib/data/scope-context";
 import { useQueryParams } from "@/lib/data/use-query-param";
 import { useHref } from "@/lib/data/workspace-context";
@@ -108,6 +113,7 @@ export function WholeTenantNote() {
  * Microsoft's assessment and has no severity; each line says what was returned and when.
  */
 export function IdentityFindings() {
+  const title = useDirectoryTitle();
   const d = useCheckedDirectories();
   const [params, setParams] = useQueryParams();
   const alertDays = useAlertDays();
@@ -157,7 +163,7 @@ export function IdentityFindings() {
               {d.directories.map((c) => (
                 <SelectItem key={c.id} value={c.id}>
                   {!d.clientId && `${clientName(c.clientId)} · `}
-                  {c.displayName}
+                  {title(c)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -172,7 +178,7 @@ export function IdentityFindings() {
         <ul className="mb-3 grid gap-0.5 text-xs text-muted-foreground" aria-label="Not fully read">
           {open.map(({ connection: c, result }) => (
             <li key={c.id}>
-              <span className="font-medium">{c.displayName}:</span> {result.text}
+              <span className="font-medium">{title(c)}:</span> {result.text}
             </li>
           ))}
         </ul>
@@ -223,11 +229,12 @@ function useColumns(
   directories: readonly GraphConnection[],
   withDirectory: boolean,
 ): ColumnDef<DirectoryFinding>[] {
+  const title = useDirectoryTitle();
   const href = useHref();
   const clientName = useClientName();
   return useMemo(() => {
     const top = "align-top";
-    const directory = new Map(directories.map((c) => [c.id, c.displayName]));
+    const directory = new Map(directories.map((c) => [c.id, title(c)]));
     const evidence: Record<DirectoryCheck, string> = {
       expired: "Credentials",
       expiring: "Credentials",
@@ -285,7 +292,7 @@ function useColumns(
         meta: { className: top },
       },
     ];
-  }, [check, clientName, directories, href, withDirectory]);
+  }, [check, clientName, directories, title, href, withDirectory]);
 }
 
 function Evidence({ finding: f }: { finding: DirectoryFinding }) {

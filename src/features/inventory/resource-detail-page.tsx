@@ -51,6 +51,7 @@ import {
 } from "@/lib/data/hooks";
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useHref } from "@/lib/data/workspace-context";
+import { objectHref } from "@/lib/domain/directory-findings";
 import { sanitizeConfig } from "@/lib/domain/config-diff";
 import { costCoverage, denseDailySeries, totalsByCurrency } from "@/lib/domain/costs";
 import { asSentence, costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
@@ -237,6 +238,42 @@ const Help = ({ children }: { children: ReactNode }) => (
   <span className="block text-xs text-muted-foreground">{children}</span>
 );
 
+/**
+ * The enterprise application Microsoft Entra ID holds for this resource's managed identity, by
+ * the resource id Microsoft names there (F-08). Nothing without one: whether the resource has an
+ * identity in a directory that is not connected is not known.
+ */
+function ManagedIdentities({ resource: r }: { resource: Resource }) {
+  const href = useHref();
+  const allowed = useCan()("identity.view");
+  const { data } = useRepoQuery(
+    ["directory", "azure-identities", r.clientId, r.externalId],
+    (repo) => repo.azureIdentities(r.clientId, [r.externalId]),
+    { enabled: allowed },
+  );
+  if (!data?.length) return null;
+  return (
+    <Field label="Managed identity">
+      {data.map((x) => (
+        <Link
+          key={`${x.connectionId}|${x.objectId}`}
+          href={href(
+            objectHref({
+              type: "service_principal",
+              connectionId: x.connectionId,
+              objectId: x.objectId,
+            }),
+          )}
+          className="block font-medium wrap-anywhere text-primary hover:underline"
+        >
+          {x.displayName ?? x.objectId}
+        </Link>
+      ))}
+      <Help>In Microsoft Entra ID</Help>
+    </Field>
+  );
+}
+
 function Overview({ resource: r }: { resource: Resource }) {
   const { data: subs } = useSubscriptions(r.clientId);
   const sub = subs?.find((s) => s.id === r.subscriptionId);
@@ -287,6 +324,7 @@ function Overview({ resource: r }: { resource: Resource }) {
               )}
             </Field>
             <Field label="Kind">{r.kind}</Field>
+            <ManagedIdentities resource={r} />
             <Field label="First seen">{formatDate(r.firstSeenAt)}</Field>
             <Field label="Last seen in Azure">{relativeTime(r.lastSeenAt)}</Field>
             <Field label="Last read">{relativeTime(r.lastSyncedAt)}</Field>

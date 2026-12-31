@@ -13,6 +13,8 @@ export interface PrincipalRef {
   clientId: string;
   /** The Azure connection that listed the assignment; its tenant must equal the directory's. */
   connectionId: string | null;
+  /** When the assignment was created, by Microsoft. */
+  createdOn?: string | null;
 }
 
 /**
@@ -56,10 +58,11 @@ export function usePrincipalNames(
   return {
     allowed,
     lookup: (p) => {
-      if (!allowed) return { kind: "id", reason: null };
+      if (!allowed) return { kind: "id", reason: null, cause: null };
       if (graph.isError || names.isError)
-        return { kind: "id", reason: "Names could not be loaded" };
-      if (!graph.data || (wanted.length > 0 && !names.data)) return { kind: "id", reason: null };
+        return { kind: "id", reason: "Names could not be loaded", cause: "incomplete" };
+      if (!graph.data || (wanted.length > 0 && !names.data))
+        return { kind: "id", reason: null, cause: null };
       return principalName(
         p,
         connections.find((c) => c.id === p.connectionId),

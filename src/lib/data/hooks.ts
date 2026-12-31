@@ -9,7 +9,8 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { toast } from "sonner";
-import type { Client, SyncStateOverview } from "@/lib/domain/types";
+import { directoryTitles, nameWithoutService } from "@/lib/domain/connection-name";
+import type { Client, GraphConnection, SyncStateOverview } from "@/lib/domain/types";
 import { usePage } from "@/lib/use-page";
 import { StepUpCancelledError, withStepUp } from "@/lib/mfa/step-up";
 import { fetchResourcesById } from "./fetch-all";
@@ -212,6 +213,22 @@ export function useConnections(clientId?: string | null) {
 export function useGraphConnections(clientId?: string | null) {
   return useRepoQuery(["graph-connections", clientId ?? null], (r) =>
     r.listGraphConnections(clientId),
+  );
+}
+
+/** What a directory is called, the same on every page; see `directoryTitles`. */
+export function useDirectoryTitle(): (c: GraphConnection | string | null | undefined) => string {
+  const { data } = useGraphConnections();
+  const titles = useMemo(() => directoryTitles(data ?? []), [data]);
+  return useCallback(
+    (c) => {
+      const id = typeof c === "string" ? c : c?.id;
+      return (
+        (id && titles.get(id)) ||
+        (typeof c === "object" && c ? nameWithoutService(c.displayName) : "Directory")
+      );
+    },
+    [titles],
   );
 }
 

@@ -13,10 +13,11 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Checkbox, Switch } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { useClientMap, usePagedQuery, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
-import { useHref, useWorkspace } from "@/lib/data/workspace-context";
+import { useHref, useWorkspace, useCan } from "@/lib/data/workspace-context";
 import { StoredText } from "@/features/shared/read-details";
 import { readableSummary } from "@/lib/domain/connection-state";
 import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
+import { NOTIFICATION_PERMISSION } from "@/lib/domain/notification-access";
 import {
   DEFERRED_NOTIFICATION_CATEGORIES,
   NOTIFICATION_CATEGORIES,
@@ -38,10 +39,12 @@ export const NOTIFICATION_CATEGORY_LABELS: Record<NotificationCategory, string> 
   recommendation: "New recommendations",
   monitor_alert: "Azure Monitor alerts, Sev0 and Sev1",
   app_credential_expiry: "Entra application credentials expiring",
+  identity_alert: "Entra applications: last owner gone, high-impact permission granted",
 };
 
 export function NotificationsPage() {
   const href = useHref();
+  const can = useCan();
   const clients = useClientMap();
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [categories, setCategories] = useState<string[]>([]);
@@ -97,12 +100,9 @@ export function NotificationsPage() {
             <div className="flex flex-wrap items-center gap-3">
               <MultiFilter
                 label="Category"
-                options={[...NOTIFICATION_CATEGORIES, ...DEFERRED_NOTIFICATION_CATEGORIES].map(
-                  (c) => ({
-                    value: c,
-                    label: NOTIFICATION_CATEGORY_LABELS[c],
-                  }),
-                )}
+                options={[...NOTIFICATION_CATEGORIES, ...DEFERRED_NOTIFICATION_CATEGORIES]
+                  .filter((c) => can(NOTIFICATION_PERMISSION[c]))
+                  .map((c) => ({ value: c, label: NOTIFICATION_CATEGORY_LABELS[c] }))}
                 selected={categories}
                 onChange={setCategories}
               />
@@ -219,6 +219,9 @@ function NotificationRow({
 
 function PreferencesCard() {
   const { mode } = useWorkspace();
+  const can = useCan();
+  // Only what this role can receive; a stored setting of another category stays as it is.
+  const offered = NOTIFICATION_CATEGORIES.filter((c) => can(NOTIFICATION_PERMISSION[c]));
   const prefs = useRepoQuery(["notifications", "preferences"], (r) =>
     r.getNotificationPreferences(),
   );
@@ -230,9 +233,7 @@ function PreferencesCard() {
   const get = (c: NotificationCategory): NotificationPreference =>
     current.get(c) ?? { category: c, inApp: true, email: false };
   const update = (c: NotificationCategory, patch: Partial<NotificationPreference>) =>
-    save.mutate(
-      NOTIFICATION_CATEGORIES.map((cat) => (cat === c ? { ...get(cat), ...patch } : get(cat))),
-    );
+    save.mutate(offered.map((cat) => (cat === c ? { ...get(cat), ...patch } : get(cat))));
 
   return (
     <Card className="h-fit">
@@ -265,7 +266,7 @@ function PreferencesCard() {
               </tr>
             </thead>
             <tbody className="divide-y">
-              {NOTIFICATION_CATEGORIES.map((c) => {
+              {offered.map((c) => {
                 const p = get(c);
                 return (
                   <tr key={c}>

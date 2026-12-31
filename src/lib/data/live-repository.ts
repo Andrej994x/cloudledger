@@ -1566,6 +1566,7 @@ export class LiveRepository implements EstateRepository {
         ...(entry.scope?.subscriptionId ? { subscriptionId: entry.scope.subscriptionId } : {}),
         ...(entry.scope?.projectId ? { projectId: entry.scope.projectId } : {}),
         ...(entry.scope?.environmentId ? { environmentId: entry.scope.environmentId } : {}),
+        ...(entry.scope?.connectionId ? { connectionId: entry.scope.connectionId } : {}),
       },
       report_type: entry.reportType,
       date_from: entry.dateFrom,
@@ -1588,9 +1589,31 @@ export class LiveRepository implements EstateRepository {
           .single(),
       );
       if (member.client_access === "restricted") {
-        clientIds = check(
-          await this.db.from("clients").select("id").eq("organization_id", this.orgId),
-        ).map((c) => c.id);
+        // A report on one directory is about that directory's client alone.
+        const one = entry.scope?.connectionId;
+        // Every client, also beyond the first 1,000: a cut list would record a report that
+        // covers more clients than its records say (C-18).
+        clientIds = one
+          ? check(
+              await this.db
+                .from("cloud_connections")
+                .select("client_id")
+                .eq("organization_id", this.orgId)
+                .eq("id", one),
+            ).map((c) => c.client_id)
+          : (
+              await readSteady(
+                "Clients of the report",
+                (from, to) =>
+                  this.db
+                    .from("clients")
+                    .select("id")
+                    .eq("organization_id", this.orgId)
+                    .order("id")
+                    .range(from, to),
+                fail,
+              )
+            ).map((c) => c.id);
         if (clientIds.length === 0) throw new Error("No client to report on");
       }
     }
