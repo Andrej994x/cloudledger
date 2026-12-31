@@ -200,12 +200,15 @@ const REPORTS = [
   "identity",
 ] as const;
 
-/** With several directories one is chosen first; with one directory its list is already open. */
-async function chooseDirectory(page: Page) {
+/**
+ * With several directories one is chosen first; with one directory its list is already open.
+ * `name` is for a list that the first directory does not have.
+ */
+async function chooseDirectory(page: Page, name?: RegExp) {
   const choose = page.getByRole("region", { name: "Choose a directory" });
   const table = page.locator("main tbody tr").first();
   await choose.or(table).first().waitFor({ timeout: 20_000 });
-  if (await choose.isVisible()) await choose.getByRole("button").first().click();
+  if (await choose.isVisible()) await choose.getByRole("button", { name }).first().click();
   await table.waitFor({ timeout: 20_000 });
 }
 
@@ -252,7 +255,10 @@ function modules(access: "demo" | "dense" | "sparse" | "viewer"): Screen[] {
     m("security-access", "/security?tab=access"),
     m("identity-choose", "/identity?tab=users"),
     m("identity-users", "/identity?tab=users", { prepare: chooseDirectory }),
-    m("identity-groups", "/identity?tab=groups", { prepare: chooseDirectory }),
+    // The first directory of the demo has no permission for groups, so its list is never shown.
+    m("identity-groups", "/identity?tab=groups", {
+      prepare: (page) => chooseDirectory(page, access === "demo" ? /^Northstar/ : undefined),
+    }),
     m("identity-applications", "/identity?tab=applications", { prepare: chooseDirectory }),
     m("identity-enterprise", "/identity?tab=applications&view=enterprise", {
       prepare: chooseDirectory,

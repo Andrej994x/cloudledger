@@ -78,6 +78,8 @@ test.describe("on a touch phone", () => {
     const menu = page.getByRole("button", { name: "Open navigation" });
     const client = page.getByRole("combobox", { name: "Select client scope" });
     await expect(client).toBeInViewport();
+    // Before the list is there, the page is too short to scroll.
+    await expect(page.locator("main tbody tr").nth(9)).toBeVisible();
     await page.evaluate(() => window.scrollTo(0, 900));
     await expect(menu).toBeInViewport();
     await expect(client).not.toBeInViewport();
