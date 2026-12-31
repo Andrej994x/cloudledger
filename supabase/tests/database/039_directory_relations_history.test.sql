@@ -324,7 +324,7 @@ select is(pg_temp.f('service_principal', 'registered_here'), 'a1', 'registered i
 reset role;
 insert into public.directory_objects (organization_id, client_id, connection_id, tenant_id, object_type, object_id,
   display_name, properties, first_seen_at, last_seen_at)
-select organization_id, client_id, id, external_tenant_id, 'service_principal', 'sort-' || n, n,
+select organization_id, client_id, id, external_tenant_id, 'service_principal', 'sort-' || right(md5(n), 8), n,
        jsonb_build_object('appOwnerOrganizationId', external_tenant_id), now(), now()
   from public.cloud_connections, unnest(array['zz beta', 'ZZ Alpha', 'zz Gamma']) n where id = pg_temp.id('e1');
 set local role authenticated;
