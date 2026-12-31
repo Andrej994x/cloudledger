@@ -136,7 +136,7 @@ Infrastructure** and **Microsoft Graph** in a line each.
 - **The tenant ID is the only key.** Two connections are in one tenant when both signed in to the same tenant ID. A
   common name, domain or billing link does not put them together.
 - **Tenant not confirmed:** the connection holds a tenant ID that somebody entered, and no accepted sign-in is recorded.
-- **Detected, not connected:** the Azure inventory names this directory, and nothing was read from it. It is
+- **Not connected, "Found in Azure":** the Azure inventory names this directory, and nothing was read from it. It is
   not connected by itself. It needs its own App Registration and admin consent **in that directory**. The Azure
   subscription that pays for it stays in its own tenant and gives no access to it.
 - **Not connected** (nobody connected the service), **Unknown** (CloudLedger could not load the answer), **No

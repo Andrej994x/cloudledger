@@ -30,10 +30,11 @@ Ground rules that every change must respect:
 
 1. **Read-only cloud access.** Provider code may only issue `GET` requests (plus the documented
    `POST` query endpoints of Resource Graph and Cost Management, which are read operations).
-   Nothing may create, modify or delete customer cloud resources. Microsoft Graph
-   is `GET` only, five fixed lists, through its own optional connection, permissions and
-   transport, never through the Azure one. The customer may use one application for both services of
-   one client (GR-11); the two connections stay separate (`docs/PRODUCT_CONTRACT.md` PC-15).
+   Nothing may create, modify or delete customer cloud resources. Microsoft Graph is `GET` only,
+   the fixed requests of `src/lib/cloud/providers/graph/requests.ts`, through its own optional
+   connection, permissions and transport, never through the Azure one. The customer may use one
+   application for both services of one client (GR-11); the two connections stay separate
+   (`docs/PRODUCT_CONTRACT.md` PC-15).
 2. **Tenant isolation is enforced in the database.** Every public table has RLS and explicit
    grants (`supabase/migrations`). Application code uses the user-scoped Supabase client;
    the secret-key client (`src/lib/supabase/admin.ts`) is reserved for the worker,
@@ -49,7 +50,8 @@ Ground rules that every change must respect:
 6. **No CloudLedger technical conclusions.** CloudLedger does not generate security verdicts,
    recommendations, scores, forecasts, anomalies or savings estimates; Microsoft is the source
    of technical intelligence, attributed and unchanged, and provider state never overwrites the
-   customer's workflow (`docs/PRODUCT_CONTRACT.md`).
+   customer's workflow (`docs/PRODUCT_CONTRACT.md`). Identity checks state facts from complete reads,
+   without severity or advice (PC-16).
 
 Commands: `pnpm check` (format, lint, types, unit tests), `pnpm test:integration:isolated`
 (integration tests on a separate disposable stack, `pnpm test:stack up` first; plain

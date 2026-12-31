@@ -857,8 +857,8 @@ the audit log as the limited member before the migration and sees all entries (C
 
 **Migrations.** `20261230000100_audit_log_client_access.sql` and `20261230000200_maintenance_turns.sql`. Tested on new
 databases, on every earlier migration in order, and as an upgrade of a database with data, credentials and queued jobs: no row
-changed. **Not applied to the development database.** Until then C-03 is open there, and the worker uses the earlier retention
-functions. The worker contract stays 5.
+changed. **Applied to the development database on 2026-12-31** with the owner's approval, after a backup and a test restore.
+The worker contract stays 5.
 
 **Independent review** (Codex, read-only). First round, four findings of medium severity, all confirmed and corrected: a kind of
 data that always runs into its limit could keep later kinds waiting when the worker is started for each run; one slow connection
@@ -885,8 +885,8 @@ not found. The first CI run failed on one browser test, the value of a chart aft
 mouse back to 0,0 after a tap, which hides the value after some 15 ms; the earlier version does the same (4 of 6 each). The
 test now rests that mouse on the chart and expects every tap to change the value: 24 of 24 on Linux, before 6 of 12.
 
-**Decisions of the owner that are open.** Whether a limited administrator may see entries without a client (now: no), and
-whether older expired credentials belong in the Action Center as one entry per list (now: yes) or only on Identity.
+**Decided by the owner on 2026-12-31.** A limited administrator does not see entries without a client, and expired credentials
+stay in the Action Center until a reliable read resolves them. Both are as built.
 
-**Not changed, and why.** C-15 to C-18 belong to later batches of the audit. The Azure transport also reads the answer outside its
-retry loop, as C-10 did for Microsoft Graph; an interrupted answer there fails that part of the synchronization, which is repeated later.
+**Later batches.** C-15 to C-18, the same retry for an interrupted answer of Azure, and the rest of the audit are in
+[Identity expansion of V1](./IDENTITY_V1_EXPANSION.md).

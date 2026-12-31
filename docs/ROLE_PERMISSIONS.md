@@ -53,8 +53,10 @@ Generated from `ROLE_PERMISSIONS` (do not edit by hand; regenerate when the matr
 | `audit.view`             |   ✓   |       ✓       |       —        |    —    |        —         |   —    |
 | `notifications.view`     |   ✓   |       ✓       |       ✓        |    ✓    |        ✓         |   ✓    |
 
-`identity.view` (GR-03) opens the Microsoft Entra directory: the Identity module, names in Azure role
-assignments, the "Microsoft identity" report and notices about application credentials. A directory
+`identity.view` (GR-03) opens the Microsoft Entra directory: the Identity module, the Identity tabs of Security and
+Changes, names in Azure role assignments, applications in the global search, the "Microsoft identity" report, notices
+about applications, and every number of a directory, also in the history of synchronizations (C-16). Without it a member sees
+only that a connection exists and whether it works. A directory
 covers a whole tenant, so a restricted member who may see one client of a shared tenant sees the whole
 directory of that client's connection.
 

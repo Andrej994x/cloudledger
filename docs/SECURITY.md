@@ -43,9 +43,10 @@ issue).
   Manager (PC-15 in [PRODUCT_CONTRACT.md](./PRODUCT_CONTRACT.md)). It has no function that sends an
   arbitrary request. Before every request, Microsoft's paging links included, it refuses:
   - any method other than `GET`, any origin other than `https://graph.microsoft.com`, and redirects;
-  - any path other than four v1.0 lists (users, groups, applications, service principals) and the
-    connected application's own `appRoleAssignments`;
-  - any property selection other than CloudLedger's own, and any other query parameter.
+  - any path other than four v1.0 lists (users, groups, applications, service principals), the owners,
+    members, federated credentials and `appRoleAssignments` of one of their objects, and one service
+    principal by its id;
+  - any `$select` or `$expand` other than CloudLedger's own, and any other query parameter.
 - **An application that can change something is refused (GR-10).** The application permissions Microsoft
   returns are compared with its published reference before the connection is stored and in every
   synchronization. Entra directory roles, Azure roles, ownership and delegated permissions are not
@@ -127,14 +128,22 @@ flowchart LR
 
 ### Directory data (Microsoft Graph Core)
 
-`directory_objects` and `directory_credentials` hold personal data of a customer's whole tenant.
+`directory_objects` and `directory_credentials` hold personal data of a customer's whole tenant. `directory_links`,
+`directory_link_reads`, `directory_api_permissions`, `directory_changes` and `directory_read_results` hold ids, permissions,
+dates and numbers, and are protected in the same way.
 
 - **Read:** only with `identity.view` and access to the client, by row-level security. The functions the
-  pages use (`directory_summary`, `directory_search`, `directory_names`, `directory_credential_alerts`)
-  run with the caller's rights, so a manipulated id returns nothing.
+  pages use (all `directory_*` functions) run with the caller's rights, so a manipulated id returns nothing.
+- **Numbers of a directory are information of the directory (C-16).** A synchronization job is readable with
+  `connections.view`, so a trigger moves the numbers per list from the job to `directory_read_results`, and its
+  events need `identity.view`. State and reason of a failure stay with the job.
+- **Notifications follow today's access (L-07).** Each carries the permission it was sent under. Whoever loses the
+  client or the permission no longer reads its title, text or link, also not through the Data API.
+- **History** holds no name, address or profile value of a person; a constraint refuses the name of a user.
 - **Write:** only a leased `identity` job, and only rows of its own connection, organization, client and
   tenant (`private.enforce_directory_row`, `private.enforce_sync_lease`). An Azure job cannot write
-  them, and an identity job cannot write Azure data.
+  them, and an identity job cannot write Azure data. Relations, reads and history are written only by
+  `sync_commit_directory` and `sync_commit_directory_links`; not even the server key can write them directly.
 - **Names in Azure role assignments** need the same organization, client, tenant, principal type and
   object id. The same object id in another tenant never matches.
 - **One application for both services only by choice (GR-11):** within an organization the database refuses
@@ -161,6 +170,7 @@ flowchart LR
 - **Logs, job events and the audit log** contain statuses, allowlisted codes and counts, never a name, an
   address, a token or a secret. Secret hints, keys and thumbprints are dropped while parsing.
 - Tests: `supabase/tests/database/035_microsoft_graph_core.test.sql`, `036_shared_application.test.sql`,
+  `039_directory_relations_history.test.sql`, `tests/integration/graph-relations.test.ts`,
   `tests/integration/shared-application.test.ts`,
   `tests/integration/graph-identity.test.ts`, `tests/integration/graph-tenant-notice.test.ts`,
   `tests/integration/authorization-matrix-r3.test.ts`, `tests/isolated/graph.acceptance.test.ts`.

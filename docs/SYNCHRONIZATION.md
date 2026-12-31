@@ -185,11 +185,12 @@ stateDiagram-v2
 | `governance` | locks, RBAC role assignments, Azure Policy (C2, C5)                                                       |
 | `monitoring` | Monitor alerts, Backup items, Backup jobs, patch assessment, impacted resources, planned maintenance (C5) |
 | `validate`   | none (authenticates and refreshes the subscription list)                                                  |
-| `identity`   | Microsoft Graph connections only: users, groups, app registrations, enterprise applications               |
+| `identity`   | Microsoft Graph connections only: users, groups, applications and their relations                         |
 
 The narrow kinds `changes`, `governance` and `monitoring` exist for bounded retries; users and
 the scheduler start `full` jobs. Existing connections get the C2–C6 capabilities on their next
-Full Sync without any user action (worker contract 3; Microsoft Graph Core raised it to 4).
+Full Sync without any user action (worker contract 3; Microsoft Graph Core raised it to 4, the choice of subscriptions
+to 5, the relations of a directory to 6).
 
 A `full` job runs these stages in order. **Each stage fails in isolation**: an error is
 recorded against its capability and the next stage still runs.
@@ -425,7 +426,11 @@ App Registration for both (GR-11): two connections, two jobs, and a failure of o
    `sync_commit_directory` in one transaction, which also stores the date of the read). A failed,
    incomplete or refused read keeps the last complete list. An empty user list is a failed read,
    because every tenant has at least one user.
-4. **Objects missing from a complete read** get `not_returned_since`, never "deleted".
+4. **Objects missing from complete reads.** The first one without an object only remembers it (`missing_since`); the
+   second sets `not_returned_since` (L-02). Never "deleted": reading to the last page does not prove one moment in time.
+   **Relations** follow after the lists: owners, granted permissions, federated credentials and direct members, each with
+   its own state (`sync_commit_directory_links`). A failed relation never stops a list. Differences between two complete
+   reads become the history. [Details](./progress/IDENTITY_V1_EXPANSION.md).
 5. **Throttling:** `Retry-After` is honoured. A longer wait is stored per tenant and application, shared
    by every connection that uses the same pair, and the unread lists are retried later. A postponed
    list keeps its data and date and is shown as not read again, not as current.

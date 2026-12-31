@@ -111,6 +111,14 @@ Implemented on 2026-12-25, not released. Before it is offered to customers:
 - ☐ Migrations `20261225000100`, `20261225000200`, `20261225000300` and `20261226000100` and the matching worker released together (above).
 - ☐ Migrations `20261230000100` (audit log by client) and `20261230000200` (maintenance in turns). They do not change the
   worker contract; old and new workers run before and after them.
+- ☐ Migrations `20261231000100` to `20261231000300` before the matching application and worker (contract 6). They stop
+  while a synchronization runs, so the worker is stopped first. A worker of contract 5 may run on the upgraded database; the
+  new one refuses a database without them.
+- ☐ A general worker (or a schedule of its maintenance) runs in production: it alone deletes old history, directory rows,
+  metrics and notifications. `pnpm worker:dev` never deletes. Check after the first day that
+  `private.maintenance_turns` has no turn that is due for more than a few hours.
+- ☐ Limits of the hosted Data API that were only measured locally: rows per answer (1,000), length of an address, and the
+  statement time limit for `authenticated` with the largest expected directory (U-06).
 - ☐ The permission reference `src/lib/cloud/providers/graph/app-permissions.json` compared with
   Microsoft's current one, as part of the register review.
 

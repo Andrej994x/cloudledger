@@ -59,8 +59,8 @@ retention (below) or with the connection.
 
 A separate, optional, read-only connection (GR-01), implemented on 2026-12-25 for the customer's own
 application ([guide](./ENTRA_CONNECTION_GUIDE.md)), separate from the one for Azure or, by the customer's
-choice, the same one (GR-11). It is **not released**: no real directory has been
-read, and the legal review below comes first.
+choice, the same one (GR-11). It is **not released**: real directories were read only in the owner's
+own local test, and the legal review below comes first.
 
 **The access covers the whole tenant.** The Azure Reader role is granted per subscription. The Graph
 permissions used here are not: they open the directory of the whole Entra tenant, including people
@@ -76,11 +76,14 @@ The customer can withdraw the consent in Entra at any time. Disconnecting in Clo
 stored credential and stops reading, but the consent and the application stay in the customer's
 tenant until the customer removes them there.
 
-| Source                                        | What is stored                                                                   | Personal data                         | Not requested or not kept                                                                           |
-| --------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Users                                         | Object id, display name, first and last name, user principal name, email address | Yes, of every person in the directory | Photo and open extensions, although the permission allows them; sign-ins, account state, job title  |
-| Groups                                        | Object id, name, description, email address, type                                | Possible in names and descriptions    | Memberships, owners, conversations                                                                  |
-| App registrations and enterprise applications | Ids, name, type, and the ids, names and dates of their credentials               | Possible in names                     | Secret values, keys, certificate thumbprints and secret hints are dropped before storage or logging |
+| Source                                                | What is stored                                                                   | Personal data                                      | Not requested or not kept                                                                           |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Users                                                 | Object id, display name, first and last name, user principal name, email address | Yes, of every person in the directory              | Photo and open extensions, although the permission allows them; sign-ins, account state, job title  |
+| Groups                                                | Object id, name, description, email address, type                                | Possible in names and descriptions                 | Owners, conversations                                                                               |
+| Direct members of groups; owners of applications      | Object id and type of the member or owner                                        | Yes: who belongs to a group or owns an application | Any other property of the person; members of nested groups; hidden members                          |
+| Permissions and federated credentials of applications | Ids and names of permissions; name, issuer and subject of a federated credential | Possible in a subject                              | Delegated permission grants                                                                         |
+| Changes between two reads                             | Id of the object, what changed, two dates; name of a group or application        | Ids of people; never a name or address             | Earlier and later values of a person's profile                                                      |
+| App registrations and enterprise applications         | Ids, name, type, and the ids, names and dates of their credentials               | Possible in names                                  | Secret values, keys, certificate thumbprints and secret hints are dropped before storage or logging |
 
 **Purpose.** Showing the directory to the members responsible for it, showing a name instead of an id
 in Azure role assignments, and showing when application credentials expire. A name is linked to an id
@@ -91,7 +94,8 @@ monitor people, and is never shared between clients or organizations.
 database. Names and email addresses from the directory never appear in logs, job events or the audit
 log. Reports contain no list of people, and the user list has no export. Azure role assignments show a
 name only to members who may see Identity; their CSV contains ids, not names. Notifications name
-applications, never people, and go only to members who may see Identity.
+applications, never people, go only to members who may see Identity, and can no longer be read by a member who
+loses that access.
 
 **Who sees it (GR-03).** Owner, Administrator, Cloud Engineer and Security Analyst, each only for the
 clients they may see. Finance and Viewer see that a connection exists and whether it works.
@@ -99,7 +103,8 @@ clients they may see. Finance and Viewer see that a connection exists and whethe
 **Deletion (GR-05).** Data that Microsoft no longer returns is deleted after 30 days, and so is all data
 of a connection that has been disconnected for 30 days. Deleting the connection deletes all its
 directory data at once. While a connection is active but its reads fail, the last complete data stays
-visible with its date and is not deleted by time.
+visible with its date and is not deleted by time. The history of changes is kept for 90 days, or for 30 to 365 days if the
+organization chooses so. Relations are deleted with their object.
 
 **Before release:** the public Privacy Policy and the agreements with customers must cover this
 processing ([LEGAL_REVIEW.md](./LEGAL_REVIEW.md)).
