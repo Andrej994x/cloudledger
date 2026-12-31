@@ -220,7 +220,8 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
                   area: "granted_permission",
                   action: "added",
                   highImpact: true,
-                  from: addDays(todayISO(), -NEW_GRANT_DAYS),
+                  // Today is one of the days, as in the period the item links to.
+                  from: addDays(todayISO(), 1 - NEW_GRANT_DAYS),
                   ...at,
                 }),
               { pageSize: 500 },

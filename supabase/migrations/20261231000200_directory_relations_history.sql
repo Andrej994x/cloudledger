@@ -73,8 +73,12 @@ create table public.directory_links (
            and details - array['roleId', 'resourceName', 'grantedAt', 'resourceAppId', 'permissionId',
                                'kind', 'name', 'issuer', 'subject', 'audiences'] = '{}'::jsonb),
   first_seen_at timestamptz not null,
-  -- Only for a list of several pages: the first complete read without the entry (as for objects).
+  -- Only for a list of several pages: the first complete read without the entry (as for objects), and the
+  -- read before it, which still had it.
   missing_since timestamptz,
+  missing_after timestamptz,
+  -- So far only in answers the history cannot compare. The next one it can compare records it as added.
+  unconfirmed boolean not null default false,
   constraint directory_links_key unique (connection_id, object_id, relation, link_key),
   constraint directory_links_object_check check (object_type = case relation
     when 'group_member' then 'group'
@@ -105,9 +109,11 @@ create table public.directory_link_reads (
                                 'visibility_unknown', 'too_many', 'refused', 'failed', 'limit')),
   links integer not null default 0 check (links >= 0),
   read_at timestamptz,
-  -- What the read of `read_at` could leave out; null when it covered everything. The history compares
-  -- only what both reads were able to show.
-  read_reason text,
+  -- Starting points of the history, which compares only what both reads were able to show: the last read
+  -- that listed every person and group, and the last one that listed everything. A longer list leaves
+  -- out service principals; the one of a group that hides its members, or may hide them, proves nothing.
+  listed_at timestamptz,
+  complete_at timestamptz,
   checked_at timestamptz not null,
   primary key (connection_id, object_id, relation),
   check (state = 'complete' or reason is not null),
@@ -188,6 +194,7 @@ create table private.directory_baselines (
   connection_id uuid not null references public.cloud_connections (id) on delete cascade,
   capability text not null,
   shape integer not null,
+  started_at timestamptz not null,
   read_at timestamptz not null,
   primary key (connection_id, capability)
 );
@@ -541,6 +548,7 @@ declare
   creds integer := 0;
   creds_marked integer := 0;
   v_from timestamptz;
+  v_start timestamptz;
   events jsonb := '[]'::jsonb;
   more jsonb;
   -- The format the engine writes at the end of the job.
@@ -583,7 +591,7 @@ begin
 
   -- The read this one is compared with. None: this read is the starting point.
   if private.try_timestamptz(conn.capabilities -> cap ->> 'lastCompleteAt') is not null then
-    select b.read_at into v_from from private.directory_baselines b
+    select b.read_at, b.started_at into v_from, v_start from private.directory_baselines b
      where b.connection_id = conn.id and b.capability = cap and b.shape = c_shape;
   end if;
 
@@ -668,11 +676,12 @@ begin
        set not_returned_since = t.missing_since
      where t.connection_id = j.connection_id and t.object_type = p_object_type
        and t.not_returned_since is null and t.missing_since is not null and t.last_seen_at <> p_now
-    returning t.object_id, t.display_name
+    returning t.object_id, t.display_name, t.last_seen_at
   )
+  -- It happened after the read that still had the object, unless that was before the starting point.
   select count(*), coalesce(jsonb_agg(jsonb_build_object('area', 'object', 'action', 'not_returned',
            'object_type', p_object_type, 'object_id', g.object_id, 'object_name', g.display_name,
-           'details', '{}'::jsonb, 'read_from', v_from)), '[]'::jsonb)
+           'details', '{}'::jsonb, 'read_from', g.last_seen_at)) filter (where g.last_seen_at >= v_start), '[]'::jsonb)
     into marked, more from gone g;
   if v_from is not null then
     events := events || more;
@@ -800,10 +809,10 @@ begin
   end if;
 
   perform private.record_directory_changes(conn, p_now, events);
-  insert into private.directory_baselines (connection_id, capability, shape, read_at)
-  values (j.connection_id, cap, c_shape, p_now)
+  insert into private.directory_baselines (connection_id, capability, shape, started_at, read_at)
+  values (j.connection_id, cap, c_shape, p_now, p_now)
   on conflict (connection_id, capability) do update
-     set shape = excluded.shape, read_at = excluded.read_at;
+     set shape = excluded.shape, started_at = coalesce(v_start, excluded.started_at), read_at = excluded.read_at;
 
   -- The list and the date of its complete read belong together: a job that ends before its last
   -- step must not leave new rows beside an old date.
@@ -882,18 +891,20 @@ begin
   -- Objects of this read that the directory holds. One that appeared between the two lists waits for
   -- the next synchronization.
   create temporary table if not exists link_objects (object_id text primary key, object_name text, app_id text,
-    state text, reason text, paged boolean, unlisted text, earlier timestamptz, earlier_reason text) on commit drop;
+    state text, reason text, paged boolean, listed boolean, whole boolean, earlier timestamptz,
+    earlier_listed timestamptz, earlier_whole timestamptz) on commit drop;
   truncate pg_temp.link_objects;
   insert into pg_temp.link_objects
-  select s.object_id, o.display_name, o.app_id, s.state, s.reason, s.paged, s.unlisted, k.read_at, k.read_reason
+  select s.object_id, o.display_name, o.app_id, s.state, s.reason, s.paged,
+         s.state <> 'not_read' and coalesce(s.reason, '') not in ('hidden_membership', 'visibility_unknown'),
+         s.state = 'complete', k.read_at, k.listed_at, k.complete_at
     -- The rows of one object are read page by page; one that says "not read" holds for all of them.
     from (select lower(r.payload ->> 'object_id') object_id,
                  case when bool_or(r.payload ->> 'state' = 'not_read') then 'not_read'
                       when bool_or(r.payload ->> 'state' = 'partial') then 'partial' else 'complete' end state,
                  coalesce(max(r.payload ->> 'reason') filter (where r.payload ->> 'state' = 'not_read'),
                           max(r.payload ->> 'reason')) reason,
-                 bool_or(coalesce((r.payload ->> 'paged')::boolean, false)) paged,
-                 max(r.payload ->> 'unlisted') unlisted
+                 bool_or(coalesce((r.payload ->> 'paged')::boolean, false)) paged
             from private.sync_snapshot_rows r
            where r.job_id = j.id and r.generation = j.claim_generation and r.kind = 'directory_link'
              and r.payload ->> 'relation' = p_relation
@@ -936,96 +947,102 @@ begin
            display_name = excluded.display_name, read_at = excluded.read_at;
   end if;
 
-  -- New entries.
+  -- New entries. `listed` and `whole` say whether this answer was able to show an entry of its kind.
   create temporary table if not exists link_events (object_id text, action text, target_type text, target_id text,
-    details jsonb) on commit drop;
+    details jsonb, read_from timestamptz) on commit drop;
   truncate pg_temp.link_events;
   with ins as (
     insert into public.directory_links (organization_id, client_id, connection_id, relation, object_type,
-        object_id, link_key, target_type, target_id, details, first_seen_at)
+        object_id, link_key, target_type, target_id, details, first_seen_at, unconfirmed)
     select j.organization_id, j.client_id, j.connection_id, p_relation, otype, i.object_id, i.link_key,
-           i.target_type, i.target_id, i.details, p_now
+           i.target_type, i.target_id, i.details, p_now,
+           not case when i.target_type = 'servicePrincipal' then o.whole else o.listed end
       from pg_temp.links_in i
+      join pg_temp.link_objects o on o.object_id = i.object_id
      where not exists (select 1 from public.directory_links l
                         where l.connection_id = j.connection_id and l.object_id = i.object_id
                           and l.relation = p_relation and l.link_key = i.link_key)
-    returning object_id, target_type, target_id, details
+    returning object_id, target_type, target_id, details, unconfirmed
+  ), noted as (
+    insert into pg_temp.link_events select object_id, 'added', target_type, target_id, details from ins
+     where not unconfirmed
   )
-  insert into pg_temp.link_events select object_id, 'added', target_type, target_id, details from ins;
-  get diagnostics n_added = row_count;
+  select count(*) into n_added from ins;
 
-  -- Entries that differ, or came back before their absence was confirmed.
+  -- Entries that differ, came back before their absence was confirmed, or can be compared now.
   with upd as (
     update public.directory_links l
-       set details = i.details, target_type = i.target_type, target_id = i.target_id, missing_since = null
+       set details = i.details, target_type = i.target_type, target_id = i.target_id, missing_since = null,
+           missing_after = null, unconfirmed = b.unconfirmed and not s.shown
       from pg_temp.links_in i
-     where l.connection_id = j.connection_id and l.object_id = i.object_id and l.relation = p_relation
-       and l.link_key = i.link_key
-       and (l.missing_since is not null or l.details is distinct from i.details
-            or l.target_type is distinct from i.target_type)
-    returning l.object_id, l.link_key, l.target_type, l.target_id, l.details
+      join pg_temp.link_objects o on o.object_id = i.object_id
+      cross join lateral (select case when i.target_type = 'servicePrincipal' then o.whole else o.listed end) s(shown)
+      join public.directory_links b on b.connection_id = j.connection_id and b.object_id = i.object_id
+       and b.relation = p_relation and b.link_key = i.link_key
+     where l.id = b.id
+       and (b.missing_since is not null or (b.unconfirmed and s.shown) or b.details is distinct from i.details
+            or b.target_type is distinct from i.target_type)
+    returning l.object_id, l.target_type, l.target_id, l.details,
+      case when b.unconfirmed and s.shown then 'added'
+           when p_relation = 'federated_credential' and b.details is distinct from i.details then 'changed' end action
   )
   insert into pg_temp.link_events
-  select u.object_id, 'changed', u.target_type, u.target_id, u.details
-    from upd u
-   where p_relation = 'federated_credential';
+  select u.object_id, u.action, u.target_type, u.target_id, u.details from upd u where u.action is not null;
 
   -- Entries Microsoft no longer returned. From a list of one page at once; from a longer one after the
-  -- second complete read in a row. Types the answer can leave out (`unlisted`), and the members of a
-  -- group that hides them or may hide them, say nothing.
+  -- second complete read in a row. An answer that was not able to show an entry says nothing about it.
   with gone as (
     delete from public.directory_links l
      using pg_temp.link_objects o
      where l.connection_id = j.connection_id and l.relation = p_relation and l.object_id = o.object_id
-       and o.state <> 'not_read' and coalesce(o.reason, '') not in ('hidden_membership', 'visibility_unknown')
-       and l.target_type is distinct from o.unlisted
+       and case when l.target_type = 'servicePrincipal' then o.whole else o.listed end
        and (not o.paged or l.missing_since is not null)
        and not exists (select 1 from pg_temp.links_in i
                         where i.object_id = l.object_id and i.link_key = l.link_key)
-    returning l.object_id, l.target_type, l.target_id, l.details
+    returning l.object_id, l.target_type, l.target_id, l.details, l.unconfirmed, l.missing_after
+  ), noted as (
+    insert into pg_temp.link_events select object_id, 'removed', target_type, target_id, details, missing_after
+      from gone where not unconfirmed
   )
-  insert into pg_temp.link_events select object_id, 'removed', target_type, target_id, details from gone;
-  get diagnostics n_removed = row_count;
+  select count(*) into n_removed from gone;
   update public.directory_links l
-     set missing_since = p_now
+     set missing_since = p_now,
+         missing_after = case when l.target_type = 'servicePrincipal' then o.earlier_whole else o.earlier_listed end
     from pg_temp.link_objects o
    where l.connection_id = j.connection_id and l.relation = p_relation and l.object_id = o.object_id
      and o.paged and l.missing_since is null
-     and o.state <> 'not_read' and coalesce(o.reason, '') not in ('hidden_membership', 'visibility_unknown')
-     and l.target_type is distinct from o.unlisted
+     and case when l.target_type = 'servicePrincipal' then o.whole else o.listed end
      and not exists (select 1 from pg_temp.links_in i
                       where i.object_id = l.object_id and i.link_key = l.link_key);
 
   insert into public.directory_link_reads as t (organization_id, client_id, connection_id, relation, object_type,
-      object_id, state, reason, links, read_at, read_reason, checked_at)
+      object_id, state, reason, links, read_at, listed_at, complete_at, checked_at)
   select j.organization_id, j.client_id, j.connection_id, p_relation, otype, o.object_id, o.state, o.reason,
          coalesce(n.links, 0), case when o.state = 'not_read' then o.earlier else p_now end,
-         case when o.state = 'not_read' then o.earlier_reason else o.reason end, p_now
+         case when o.listed then p_now else o.earlier_listed end,
+         case when o.whole then p_now else o.earlier_whole end, p_now
     from pg_temp.link_objects o
     left join (select l.object_id, count(*) links from public.directory_links l
                 where l.connection_id = j.connection_id and l.relation = p_relation
                 group by l.object_id) n on n.object_id = o.object_id
   on conflict (connection_id, object_id, relation) do update
      set state = excluded.state, reason = excluded.reason, links = excluded.links,
-         read_at = excluded.read_at, read_reason = excluded.read_reason, checked_at = excluded.checked_at;
+         read_at = excluded.read_at, listed_at = excluded.listed_at, complete_at = excluded.complete_at,
+         checked_at = excluded.checked_at;
 
-  -- History, only for objects that had been read before, and only for what both reads were able to show: a
-  -- member that an earlier incomplete list lacked is not new.
-  delete from pg_temp.link_events e
-   using pg_temp.link_objects o
-   where o.object_id = e.object_id
-     and (o.earlier is null
-          or exists (select 1 from unnest(array[o.reason, o.earlier_reason]) r(reason)
-                      where r.reason is not null
-                        and not (r.reason = 'service_principals_not_listed'
-                                 and e.target_type is distinct from 'servicePrincipal')));
+  -- History: since the last read that was able to show the entry. Without one, this read is the start.
+  update pg_temp.link_events e
+     set read_from = coalesce(e.read_from, case when e.target_type = 'servicePrincipal' then o.earlier_whole
+                                                else o.earlier_listed end)
+    from pg_temp.link_objects o where o.object_id = e.object_id;
+  delete from pg_temp.link_events where read_from is null;
   if p_relation = 'group_member' then
     select coalesce(jsonb_agg(jsonb_build_object('area', 'member', 'action', 'changed', 'object_type', 'group',
              'object_id', x.object_id, 'object_name', x.object_name,
              'details', jsonb_build_object('added', x.added, 'removed', x.removed, 'left', x.links,
-               'addedIds', x.added_ids, 'removedIds', x.removed_ids), 'read_from', x.earlier)), '[]'::jsonb)
+               'addedIds', x.added_ids, 'removedIds', x.removed_ids), 'read_from', x.read_from)), '[]'::jsonb)
       into more
-      from (select o.object_id, o.object_name, o.earlier, k.links,
+      from (select o.object_id, o.object_name, min(e.read_from) read_from, k.links,
                    count(*) filter (where e.action = 'added') added,
                    count(*) filter (where e.action = 'removed') removed,
                    coalesce(to_jsonb((array_agg(e.target_type || ':' || e.target_id order by e.target_id)
@@ -1033,10 +1050,10 @@ begin
                    coalesce(to_jsonb((array_agg(e.target_type || ':' || e.target_id order by e.target_id)
                      filter (where e.action = 'removed'))[1:50]), '[]'::jsonb) removed_ids
               from pg_temp.link_events e
-              join pg_temp.link_objects o on o.object_id = e.object_id and o.earlier is not null
+              join pg_temp.link_objects o on o.object_id = e.object_id
               join public.directory_link_reads k on k.connection_id = j.connection_id
                and k.object_id = o.object_id and k.relation = p_relation
-             group by o.object_id, o.object_name, o.earlier, k.links) x;
+             group by o.object_id, o.object_name, k.links) x;
   elsif p_relation = 'granted_permission' then
     select coalesce(jsonb_agg(jsonb_build_object('area', v_area, 'action', e.action, 'object_type', otype,
              'object_id', o.object_id, 'object_name', o.object_name, 'target_type', e.target_type,
@@ -1044,10 +1061,10 @@ begin
              'details', jsonb_strip_nulls(jsonb_build_object('permissionId', e.details -> 'roleId',
                'permission', a.value, 'api', coalesce(e.details ->> 'resourceName', api.display_name),
                'apiId', coalesce(api.app_id, a.resource_app_id), 'grantedAt', e.details -> 'grantedAt')),
-             'high_impact', h.permission_id is not null, 'read_from', o.earlier)), '[]'::jsonb)
+             'high_impact', h.permission_id is not null, 'read_from', e.read_from)), '[]'::jsonb)
       into more
       from pg_temp.link_events e
-      join pg_temp.link_objects o on o.object_id = e.object_id and o.earlier is not null
+      join pg_temp.link_objects o on o.object_id = e.object_id
       left join public.directory_api_permissions a on a.connection_id = j.connection_id
        and a.resource_id = e.target_id and a.kind = 'role' and a.permission_id = e.details ->> 'roleId'
       left join public.directory_objects api on api.connection_id = j.connection_id
@@ -1062,10 +1079,10 @@ begin
                then case when o.state = 'complete' then jsonb_build_object('left', k.links) else '{}'::jsonb end
                else jsonb_strip_nulls(jsonb_build_object('name', e.details -> 'name', 'issuer', e.details -> 'issuer',
                       'subject', e.details -> 'subject', 'audiences', e.details -> 'audiences')) end,
-             'read_from', o.earlier)), '[]'::jsonb)
+             'read_from', e.read_from)), '[]'::jsonb)
       into more
       from pg_temp.link_events e
-      join pg_temp.link_objects o on o.object_id = e.object_id and o.earlier is not null
+      join pg_temp.link_objects o on o.object_id = e.object_id
       join public.directory_link_reads k on k.connection_id = j.connection_id
        and k.object_id = o.object_id and k.relation = p_relation;
   end if;

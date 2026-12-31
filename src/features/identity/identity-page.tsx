@@ -73,6 +73,7 @@ import {
 import { DirectoryList } from "./directory-list";
 import { endDateText, KIND_LABEL, useAlertDays } from "./directory-view";
 import { ChecksList, useDirectoryChecks } from "./identity-checks";
+import { MissingDirectory } from "./missing-directory";
 import { DirectoryObjectPanel } from "./object-panel";
 import { ReadSummary, useDirectoryReads } from "./read-summary";
 
@@ -108,7 +109,7 @@ const ABOUT_LIST: Record<DirectoryObjectType, string> = {
  */
 export function IdentityPage() {
   const title = useDirectoryTitle();
-  const { clientId, setClientId } = useScope();
+  const { clientId } = useScope();
   const can = useCan();
   const href = useHref();
   // Every directory the reader can see, so that a link to one outside the scope can say so.
@@ -246,8 +247,6 @@ export function IdentityPage() {
         : enterprise
           ? "service_principal"
           : "application";
-  const elsewhere =
-    wanted && !chosen ? (graph.data.find((c) => c.id === wanted) ?? null) : undefined;
 
   const open = (row: DirectoryObject) => setOpened({ link: linked, id: row.objectId, row });
 
@@ -266,24 +265,10 @@ export function IdentityPage() {
           <TabsTrigger value="groups">Groups</TabsTrigger>
           <TabsTrigger value="applications">Applications</TabsTrigger>
         </TabsList>
-        {elsewhere !== undefined && (
-          <p
-            role="status"
-            className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-warning/40 bg-warning-soft p-3 text-sm"
-          >
-            {elsewhere ? (
-              <>
-                <span>
-                  This directory belongs to {clientName(elsewhere)}, not to the selected client.
-                </span>
-                <Button size="sm" variant="outline" onClick={() => setClientId(elsewhere.clientId)}>
-                  Switch to {clientName(elsewhere)}
-                </Button>
-              </>
-            ) : (
-              "This directory is not available. It was removed, or you have no access to its client."
-            )}
-          </p>
+        {wanted && !chosen && (
+          <div className="mt-4">
+            <MissingDirectory id={wanted} />
+          </div>
         )}
         {(connections.length > 1 || (chosen && tab !== "overview")) && (
           <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">

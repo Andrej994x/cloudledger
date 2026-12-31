@@ -456,6 +456,41 @@ describe("Microsoft identity report", () => {
     expect(note).not.toHaveTextContent(b!.displayName);
   });
 
+  it("a number from an older read says so in the file, like on the page", async () => {
+    const alerts = await repo.listCredentialAlerts(null);
+    const all = await repo.listGraphConnections(null);
+    const old = all.find((c) => alerts.some((a) => a.connectionId === c.id))!;
+    const at = new Date(Date.now() - 20 * 86_400_000).toISOString();
+    const failed = { status: "error", checkedAt: at, lastCompleteAt: at, message: "No answer" };
+    const report = show("identity", {
+      listGraphConnections: () =>
+        Promise.resolve([
+          {
+            ...old,
+            capabilities: {
+              ...old.capabilities,
+              directory_applications: failed,
+              directory_service_principals: failed,
+            },
+          },
+        ]),
+    });
+    const s = await section("Applications and groups");
+    expect(s.getAllByText(/the latest synchronization did not read it again/).length).toBe(9);
+    const rows = values(report.csv()!);
+    const of = (record: string) => rows.filter((v) => v("Record") === record);
+    for (const v of of("Applications and groups")) {
+      expect(v("Last complete read")).not.toBe("");
+      if (v("List, count or application") !== "Groups whose members were read")
+        expect(v("State")).toMatch(/Data of .*: the latest synchronization did not read it again/);
+    }
+    expect(of("Application credential").length).toBeGreaterThan(0);
+    for (const v of of("Application credential"))
+      expect(v("State")).toContain("Data may be out of date");
+    for (const v of of("Applications with an expired credential"))
+      expect(v("State")).toMatch(/^Expired at any time\. ./);
+  });
+
   it("every row of a disconnected directory says so in the file (C-08)", async () => {
     const all = await repo.listGraphConnections(null);
     const alerts = await repo.listCredentialAlerts(null);

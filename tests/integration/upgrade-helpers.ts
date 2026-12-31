@@ -62,6 +62,7 @@ export function withoutGraphRows(payload: Record<string, unknown>): Record<strin
       .filter((c) => c.provider === "microsoft_graph")
       .map((c) => c.id),
   );
+  const newer = new Set<unknown>(["app_credential_expiry", "identity_alert"]);
   const strip = (row: SeedRow): SeedRow => {
     const copy = { ...row };
     delete copy.permission_check;
@@ -74,11 +75,15 @@ export function withoutGraphRows(payload: Record<string, unknown>): Record<strin
       .filter((c) => !graph.has(c.id))
       .map(strip),
     sync_jobs: rows("sync_jobs").filter((j) => j.kind !== "identity"),
-    notifications: rows("notifications").filter((n) => n.category !== "app_credential_expiry"),
+    notifications: rows("notifications").filter((n) => !newer.has(n.category)),
     notification_preferences: rows("notification_preferences").filter(
-      (n) => n.category !== "app_credential_expiry",
+      (n) => !newer.has(n.category),
     ),
     directory_objects: [],
     directory_credentials: [],
+    directory_links: [],
+    directory_link_reads: [],
+    directory_api_permissions: [],
+    directory_changes: [],
   };
 }

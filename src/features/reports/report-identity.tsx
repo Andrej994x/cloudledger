@@ -12,12 +12,15 @@ import { useNow } from "@/lib/data/use-now";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
 import {
   APPLICATION_LISTS,
+  CAPABILITY_OF_TYPE,
   DIRECTORY_LABEL,
   DIRECTORY_SHORT,
   EXPIRED_IS_NOT_AN_OUTAGE_MANY,
   joinNames,
   type CredentialAlert,
   type DirectoryCounts,
+  type DirectoryObjectType,
+  type DirectoryRelation,
 } from "@/lib/domain/directory";
 import {
   directoryReads,
@@ -28,7 +31,7 @@ import {
   type DirectoryRead,
 } from "@/lib/domain/directory-read";
 import { directoryTitles } from "@/lib/domain/connection-name";
-import { CHECK_TEXT, type DirectoryChecks } from "@/lib/domain/directory-findings";
+import { CHECK_TEXT, factsAge, type DirectoryChecks } from "@/lib/domain/directory-findings";
 import type { CsvColumn } from "@/lib/domain/csv";
 import {
   DIRECTORY_KIND_LABEL,
@@ -247,13 +250,31 @@ export function useIdentityReport(p: ReportParams): Built | null {
   // The data of a disconnected directory is no longer updated; its lists above say so.
   const facts = sorted
     .filter((c) => c.status !== "disabled")
-    .flatMap((c) => directoryFacts(c, clientName(c.clientId), checks?.get(c.id)));
+    .flatMap((c) =>
+      directoryFacts(
+        c,
+        clientName(c.clientId),
+        checks?.get(c.id),
+        now,
+        organization.settings.stale_after_hours,
+      ),
+    );
   const unknownAge = perDirectory((c) => expiredUnknown(expired.get(c.id)));
   const anyAge = perDirectory((c) => expiredText(expired.get(c.id)));
   return {
     csv: csv(
       "microsoft-identity",
-      csvRows({ rows, facts, alerts, found: found ?? [], expired, connectionOf, clientName }),
+      csvRows({
+        rows,
+        facts,
+        alerts,
+        found: found ?? [],
+        expired,
+        connectionOf,
+        credentialNoteOf: (id) =>
+          connectionOf.has(id) ? credentialNote(readsOf(connectionOf.get(id)!)).note : null,
+        clientName,
+      }),
       CSV_COLUMNS,
     ),
     body: (
@@ -328,7 +349,7 @@ export function useIdentityReport(p: ReportParams): Built | null {
                 { header: "Count", cell: (r) => r.count, className: "text-right tabular-nums" },
                 {
                   header: "Covers",
-                  cell: (r) => r.note ?? "Every object",
+                  cell: (r) => [r.note ?? "Every object", r.age].filter(Boolean).join(". "),
                   className: "min-w-52 print:min-w-0",
                 },
               ]}
@@ -493,6 +514,10 @@ interface Fact {
   count: string;
   /** What the number does not cover; null when every object was read. */
   note: string | null;
+  /** That it rests on an older read; null when that is current. */
+  age: string | null;
+  /** The last complete read of the list it counts. */
+  readAt: string | null;
 }
 
 /** Owners, permissions, origin and members of one directory; an unread one is never a zero. */
@@ -500,55 +525,90 @@ function directoryFacts(
   connection: GraphConnection,
   client: string,
   n: DirectoryChecks | undefined,
+  now: Date,
+  staleAfterHours: number,
 ): Fact[] {
   if (!n) return [];
-  const applications = !!connection.capabilities.directory_applications?.lastCompleteAt;
-  const principals = !!connection.capabilities.directory_service_principals?.lastCompleteAt;
-  const groups = !!connection.capabilities.directory_groups?.lastCompleteAt;
-  const fact = (label: string, count: number, read: number, of: number, listed: boolean): Fact => ({
-    connection,
-    client,
-    label,
-    count:
-      !listed || (!read && of > 0)
-        ? "Not read yet"
-        : read >= of
-          ? formatNumber(count)
-          : count
-            ? `At least ${formatNumber(count)}`
-            : "None found so far",
-    note: !listed
-      ? "The list has no complete read"
-      : read < of
-        ? `Known for ${formatNumber(read)} of ${formatNumber(of)}`
-        : null,
-  });
+  const fact = (
+    label: string,
+    count: number,
+    read: number,
+    of: number,
+    list: DirectoryObjectType,
+    relation: DirectoryRelation | null,
+  ): Fact => {
+    const readAt = connection.capabilities[CAPABILITY_OF_TYPE[list]]?.lastCompleteAt ?? null;
+    const listed = !!readAt;
+    return {
+      connection,
+      client,
+      label,
+      readAt,
+      age: factsAge([list], relation, connection, now, staleAfterHours),
+      count:
+        !listed || (!read && of > 0)
+          ? "Not read yet"
+          : read >= of
+            ? formatNumber(count)
+            : count
+              ? `At least ${formatNumber(count)}`
+              : "None found so far",
+      note: !listed
+        ? "The list has no complete read"
+        : read < of
+          ? `Known for ${formatNumber(read)} of ${formatNumber(of)}`
+          : null,
+    };
+  };
   const own = n.servicePrincipals - n.originMicrosoft;
   const listed = (label: string, count: number) =>
-    fact(label, count, n.servicePrincipals, n.servicePrincipals, principals);
+    fact(label, count, n.servicePrincipals, n.servicePrincipals, "service_principal", null);
   return [
-    fact(CHECK_TEXT.no_owner.label, n.noOwner, n.ownersRead, n.applications, applications),
+    fact(
+      CHECK_TEXT.no_owner.label,
+      n.noOwner,
+      n.ownersRead,
+      n.applications,
+      "application",
+      "application_owner",
+    ),
     fact(
       "App registrations with one owner",
       n.oneOwner,
       n.ownersRead,
       n.applications,
-      applications,
+      "application",
+      "application_owner",
     ),
     fact(
       "App registrations with federated credentials",
       n.federated,
       n.federatedRead,
       n.applications,
-      applications,
+      "application",
+      "federated_credential",
     ),
-    fact(CHECK_TEXT.high_impact.label, n.highImpact, n.grantsRead, own, principals),
+    fact(
+      CHECK_TEXT.high_impact.label,
+      n.highImpact,
+      n.grantsRead,
+      own,
+      "service_principal",
+      "granted_permission",
+    ),
     listed("Enterprise applications registered in this directory", n.originTenant),
     listed("Enterprise applications of Microsoft", n.originMicrosoft),
     listed("Enterprise applications of other organizations", n.originExternal),
     listed("Enterprise applications of unknown origin", n.originUnknown),
     listed("Managed identities", n.managedIdentities),
-    fact("Groups whose members were read", n.membersRead, n.groups, n.groups, groups),
+    fact(
+      "Groups whose members were read",
+      n.membersRead,
+      n.groups,
+      n.groups,
+      "group",
+      "group_member",
+    ),
   ];
 }
 
@@ -580,6 +640,7 @@ function csvRows({
   found,
   expired,
   connectionOf,
+  credentialNoteOf,
   clientName,
 }: {
   rows: readonly ListRow[];
@@ -588,6 +649,8 @@ function csvRows({
   found: readonly FoundDirectory[];
   expired: IdentityData["expired"];
   connectionOf: ReadonlyMap<string, GraphConnection>;
+  /** What may be missing or old in the lists with credentials of a connection. */
+  credentialNoteOf: (connectionId: string) => string | null;
   clientName: (id: string) => string;
 }): CsvRow[] {
   const directoryOf = (c: GraphConnection | undefined) => ({
@@ -622,7 +685,8 @@ function csvRows({
       ...directoryOf(r.connection),
       name: r.label,
       count: r.count,
-      note: noteOf(r.connection, r.note ?? ""),
+      readAt: r.readAt ?? "",
+      note: noteOf(r.connection, [r.note && `${r.note}.`, r.age].filter(Boolean).join(" ")),
     })),
     ...alerts.flatMap((a) =>
       a.credentials.map((c): CsvRow => ({
@@ -635,7 +699,12 @@ function csvRows({
         credential: KIND_LABEL[c.kind],
         endAt: c.endAt,
         readAt: a.lastSeenAt,
-        note: noteOf(connectionOf.get(a.connectionId), c.confirmed ? "" : NOT_CONFIRMED),
+        note: noteOf(
+          connectionOf.get(a.connectionId),
+          [c.confirmed ? null : `${NOT_CONFIRMED}.`, credentialNoteOf(a.connectionId)]
+            .filter(Boolean)
+            .join(" "),
+        ),
       })),
     ),
     ...rows.flatMap((r): CsvRow[] => {
@@ -655,7 +724,12 @@ function csvRows({
               readAt: r.read.lastCompleteAt ?? "",
               note: noteOf(
                 r.connection,
-                total === null ? "The number could not be read" : "Expired at any time",
+                [
+                  total === null ? "The number could not be read." : "Expired at any time.",
+                  directoryReadText(r.read),
+                ]
+                  .filter(Boolean)
+                  .join(" "),
               ),
             },
           ];

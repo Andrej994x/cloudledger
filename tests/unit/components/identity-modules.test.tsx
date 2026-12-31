@@ -178,6 +178,23 @@ describe("Security: identity checks", () => {
     expect(card.getAllByText(why)).toHaveLength(1);
   });
 
+  it.each([
+    ["Security", SecurityPage, "check=no_owner"],
+    ["Changes", ChangesPage, "area=member"],
+  ] as const)(
+    "%s: a directory that is not available is said, never replaced by all the others",
+    async (_, Page, more) => {
+      nav.params = `tab=identity&${more}&connection=00000000-0000-4000-8000-00000000eeee`;
+      const asked = vi.fn(() => Promise.reject(new Error("not asked")));
+      show(<Page />, { directoryFindings: asked, listDirectoryChanges: asked });
+      expect(await screen.findByText(/^This directory is not available/)).toBeVisible();
+      expect(screen.queryByRole("table")).toBeNull();
+      expect(asked).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Show all directories" }));
+      expect(String(nav.replace.mock.lastCall![0])).not.toContain("connection=");
+    },
+  );
+
   it("another check or directory is one change of the address", async () => {
     nav.params = `tab=identity&check=expired&connection=${northstar().id}`;
     show(<SecurityPage />);
@@ -254,6 +271,24 @@ describe("Changes: Microsoft Entra ID", () => {
     expect(screen.getByRole("combobox", { name: "What changed" })).toHaveTextContent(
       "Granted permissions",
     );
+  });
+
+  it("the link of the Action Center shows only what it counted", async () => {
+    nav.params = `tab=identity&connection=${northstar().id}&area=high_impact&action=added`;
+    const asked = vi.fn((q: Parameters<EstateRepository["listDirectoryChanges"]>[0]) =>
+      repo.listDirectoryChanges(q),
+    );
+    show(<ChangesPage />, { listDirectoryChanges: asked });
+    await screen.findByText(/^Permission granted: Application\.ReadWrite\.All/);
+    expect(asked.mock.lastCall![0]).toMatchObject({
+      area: "granted_permission",
+      action: "added",
+      highImpact: true,
+    });
+    expect(screen.getByRole("combobox", { name: "What changed" })).toHaveTextContent(
+      "High-impact permissions",
+    );
+    expect(screen.getByRole("combobox", { name: "Period" })).toHaveTextContent("Last 30 days");
   });
 
   it("one object: its whole history, whatever the period", async () => {

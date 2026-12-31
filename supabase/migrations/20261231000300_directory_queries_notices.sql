@@ -1146,6 +1146,9 @@ begin
     select 1 from public.cloud_connections c
     where c.id = v_connection and c.organization_id = new.organization_id and c.provider = 'microsoft_graph'
       and (new.client_id is null or c.client_id = new.client_id)
+      -- The same answer for one the person may not see and for one that does not exist. The worker's key
+      -- has no person.
+      and ((select auth.uid()) is null or c.client_id in (select private.accessible_client_ids('identity.view')))
   )) then
     raise exception 'directory is not part of this report' using errcode = '42501';
   end if;

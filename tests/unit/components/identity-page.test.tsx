@@ -546,6 +546,38 @@ describe("Identity lists", () => {
       expect(to.get("connection")).toBe(full().id);
     });
 
+    it("no enterprise application is said only after a complete read of that list", async () => {
+      const none: Overrides = {
+        searchDirectory: (q: Parameters<EstateRepository["searchDirectory"]>[0]) =>
+          q.type === "service_principal"
+            ? Promise.resolve({ rows: [], total: 0 })
+            : repo.searchDirectory(q),
+      };
+      const d = await openObject("application", "Reporting export", none);
+      expect(await d.findByText("None in this directory")).toBeVisible();
+      cleanup();
+      const at = new Date(Date.now() - 20 * 86_400_000).toISOString();
+      for (const [status, text] of [
+        [undefined, /^Unknown: that list was not read/],
+        [
+          { status: "error", checkedAt: at, lastCompleteAt: at },
+          /^None in the last complete read,/,
+        ],
+      ] as const) {
+        const unread = await openObject("application", "Reporting export", {
+          ...none,
+          listGraphConnections: async () =>
+            (await repo.listGraphConnections(null)).map((c) => ({
+              ...c,
+              capabilities: { ...c.capabilities, directory_service_principals: status },
+            })),
+        });
+        expect(await unread.findByText(text)).toBeVisible();
+        expect(unread.queryByText("None in this directory")).toBeNull();
+        cleanup();
+      }
+    });
+
     it("requested and granted permissions are never one list", async () => {
       const app = await openObject("application", "northstar-deploy-pipeline");
       expect(app.getByRole("heading", { name: /^API permissions: requested/ })).toBeVisible();

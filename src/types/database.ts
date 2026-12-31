@@ -369,14 +369,14 @@ isOneToOne: false
                   ]
                 },"directory_link_reads": {
                   Row: {
-                    "checked_at": string,"client_id": string,"connection_id": string,"links": number,"object_id": string,"object_type": string,"organization_id": string,"read_at": string | null,"read_reason": string | null,"reason": string | null,"relation": string,"state": string
+                    "checked_at": string,"client_id": string,"complete_at": string | null,"connection_id": string,"links": number,"listed_at": string | null,"object_id": string,"object_type": string,"organization_id": string,"read_at": string | null,"reason": string | null,"relation": string,"state": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "checked_at": string,"client_id": string,"connection_id": string,"links"?: number,"object_id": string,"object_type": string,"organization_id": string,"read_at"?: string | null,"read_reason"?: string | null,"reason"?: string | null,"relation": string,"state": string
+                    "checked_at": string,"client_id": string,"complete_at"?: string | null,"connection_id": string,"links"?: number,"listed_at"?: string | null,"object_id": string,"object_type": string,"organization_id": string,"read_at"?: string | null,"reason"?: string | null,"relation": string,"state": string
                   }
                   Update: {
-                    "checked_at"?: string,"client_id"?: string,"connection_id"?: string,"links"?: number,"object_id"?: string,"object_type"?: string,"organization_id"?: string,"read_at"?: string | null,"read_reason"?: string | null,"reason"?: string | null,"relation"?: string,"state"?: string
+                    "checked_at"?: string,"client_id"?: string,"complete_at"?: string | null,"connection_id"?: string,"links"?: number,"listed_at"?: string | null,"object_id"?: string,"object_type"?: string,"organization_id"?: string,"read_at"?: string | null,"reason"?: string | null,"relation"?: string,"state"?: string
                   }
                   Relationships: [
                     {
@@ -401,14 +401,14 @@ isOneToOne: false
                   ]
                 },"directory_links": {
                   Row: {
-                    "client_id": string,"connection_id": string,"details": NonNullable<Json>,"first_seen_at": string,"id": string,"link_key": string,"missing_since": string | null,"object_id": string,"object_type": string,"organization_id": string,"relation": string,"target_id": string | null,"target_type": string | null
+                    "client_id": string,"connection_id": string,"details": NonNullable<Json>,"first_seen_at": string,"id": string,"link_key": string,"missing_after": string | null,"missing_since": string | null,"object_id": string,"object_type": string,"organization_id": string,"relation": string,"target_id": string | null,"target_type": string | null,"unconfirmed": boolean
                   }
                   ComputedFields: never
                   Insert: {
-                    "client_id": string,"connection_id": string,"details"?: NonNullable<Json>,"first_seen_at": string,"id"?: string,"link_key": string,"missing_since"?: string | null,"object_id": string,"object_type": string,"organization_id": string,"relation": string,"target_id"?: string | null,"target_type"?: string | null
+                    "client_id": string,"connection_id": string,"details"?: NonNullable<Json>,"first_seen_at": string,"id"?: string,"link_key": string,"missing_after"?: string | null,"missing_since"?: string | null,"object_id": string,"object_type": string,"organization_id": string,"relation": string,"target_id"?: string | null,"target_type"?: string | null,"unconfirmed"?: boolean
                   }
                   Update: {
-                    "client_id"?: string,"connection_id"?: string,"details"?: NonNullable<Json>,"first_seen_at"?: string,"id"?: string,"link_key"?: string,"missing_since"?: string | null,"object_id"?: string,"object_type"?: string,"organization_id"?: string,"relation"?: string,"target_id"?: string | null,"target_type"?: string | null
+                    "client_id"?: string,"connection_id"?: string,"details"?: NonNullable<Json>,"first_seen_at"?: string,"id"?: string,"link_key"?: string,"missing_after"?: string | null,"missing_since"?: string | null,"object_id"?: string,"object_type"?: string,"organization_id"?: string,"relation"?: string,"target_id"?: string | null,"target_type"?: string | null,"unconfirmed"?: boolean
                   }
                   Relationships: [
                     {

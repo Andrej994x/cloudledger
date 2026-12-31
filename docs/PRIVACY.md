@@ -101,7 +101,8 @@ loses that access.
 clients they may see. Finance and Viewer see that a connection exists and whether it works.
 
 **Deletion (GR-05).** Data that Microsoft no longer returns is deleted after 30 days, and so is all data
-of a connection that has been disconnected for 30 days. Deleting the connection deletes all its
+of a connection that has been disconnected for 30 days, its history of changes included, also when the
+organization keeps the history longer. Deleting the connection deletes all its
 directory data at once. While a connection is active but its reads fail, the last complete data stays
 visible with its date and is not deleted by time. The history of changes is kept for 90 days, or for 30 to 365 days if the
 organization chooses so. Relations are deleted with their object.

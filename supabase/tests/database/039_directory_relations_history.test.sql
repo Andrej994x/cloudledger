@@ -3,7 +3,7 @@
 -- ids are the same in every directory on purpose: nothing may cross from one to another.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(113);
+select plan(121);
 
 -- Organizations O1 (clients A and B) and O2 (client C). e1: directory of A; e2: the same tenant for B;
 -- e3: another tenant of A; e4: directory of C.
@@ -90,7 +90,7 @@ create function pg_temp.sp(p_id text, p_name text, p_owner text, p_more jsonb de
 create function pg_temp.rel(p_relation text, p_object text, p_links text[], p_state text default 'complete',
                             p_reason text default null, p_paged boolean default false) returns jsonb language sql as $$
   select jsonb_strip_nulls(jsonb_build_object('relation', p_relation, 'object_id', p_object, 'state', p_state,
-    'reason', p_reason, 'paged', p_paged, 'unlisted', case p_reason when 'service_principals_not_listed' then 'servicePrincipal' end, 'links', coalesce((select jsonb_agg(jsonb_build_object('key', split_part(l, ':', 2),
+    'reason', p_reason, 'paged', p_paged, 'links', coalesce((select jsonb_agg(jsonb_build_object('key', split_part(l, ':', 2),
       'target_type', split_part(l, ':', 1), 'target_id', split_part(l, ':', 2))) from unnest(p_links) l), '[]'::jsonb))) $$;
 create function pg_temp.grants(p_object text, p_roles text[]) returns jsonb language sql as $$
   select jsonb_build_object('relation', 'granted_permission', 'object_id', p_object, 'state', 'complete',
@@ -244,7 +244,8 @@ select is((select string_agg(target_id, ' ' order by target_id) from public.dire
 select is((select string_agg((details ->> 'added') || '+' || (details ->> 'removed') || '=' || (details ->> 'left') || (details ->> 'addedIds') || (details ->> 'removedIds'), ' ' order by detected_at)
              from public.directory_changes where connection_id = pg_temp.id('e1') and area = 'member'),
   '1+0=3["user:u2"][] 0+1=2[]["user:u1"]', 'a group''s members change as one entry, with identifiers and no names');
--- What a group may hide proves nothing: neither that a member left nor, afterwards, that one is new.
+-- What a group may hide proves nothing: neither that a member left nor that one is new. The next list that
+-- shows everybody is compared with the last one that did.
 select pg_temp.links('b3', 'group_member', '[]'::jsonb, 1);
 select pg_temp.read('b3', 'group', jsonb_build_array(pg_temp.obj('group', 'g9', 'Unclear')), 1);
 select pg_temp.links('b3', 'group_member', jsonb_build_array(pg_temp.rel('group_member', 'g9', array['user:u1'])), 2);
@@ -253,10 +254,34 @@ select pg_temp.links('b3', 'group_member', jsonb_build_array(
 select is((select string_agg(target_id, ' ') from public.directory_links where connection_id = pg_temp.id('e3') and object_id = 'g9'), 'u1',
   'an answer that does not say whether the group hides its members removes nobody');
 select pg_temp.links('b3', 'group_member', jsonb_build_array(pg_temp.rel('group_member', 'g9', array['user:u1', 'user:u7'])), 4);
-select is(pg_temp.events('e3'), 'none', 'and a member that such an answer lacked is not new');
+create function pg_temp.member_events(p_from numeric) returns text language sql as $$
+  select string_agg((h.details ->> 'addedIds') || (h.details ->> 'removedIds') || ' ' || b.h || '-' || e.h, ' ' order by h.detected_at)
+    from public.directory_changes h
+    join (select distinct n / 100.0 h from generate_series(100, 700) n) b on pg_temp.at(b.h) = h.read_from
+    join (select distinct n / 100.0 h from generate_series(100, 700) n) e on pg_temp.at(e.h) = h.detected_at
+   where h.connection_id = pg_temp.id('e3') and h.area = 'member' and h.detected_at >= pg_temp.at(p_from) $$;
+select matches(pg_temp.member_events(4), '^\["user:u7"\]\[\] 2\.0+-4\.0+$', 'a new member is one since the last whole list, not since that answer');
 select pg_temp.links('b3', 'group_member', jsonb_build_array(pg_temp.rel('group_member', 'g9', array['user:u7'])), 5);
-select is((select details -> 'removedIds' from public.directory_changes where connection_id = pg_temp.id('e3') and area = 'member'), '["user:u1"]'::jsonb,
+select is((select details -> 'removedIds' from public.directory_changes where connection_id = pg_temp.id('e3') and area = 'member' and detected_at = pg_temp.at(5)), '["user:u1"]'::jsonb,
   'between two whole lists the change is recorded');
+select pg_temp.links('b3', 'group_member', jsonb_build_array(
+    pg_temp.rel('group_member', 'g9', array['user:u7', 'user:u8'], 'partial', 'visibility_unknown')), 5.01);
+select pg_temp.links('b3', 'group_member', jsonb_build_array(pg_temp.rel('group_member', 'g9', array['user:u7', 'user:u8'])), 5.02);
+select matches(pg_temp.member_events(5.01), '^\["user:u8"\]\[\] 5\.0+-5\.020*$',
+  'a member first seen in an answer that cannot be compared is recorded by the next one that can');
+-- A longer list leaves out service principals: they are compared between the lists that showed them.
+select pg_temp.links('b3', 'group_member', jsonb_build_array(pg_temp.rel('group_member', 'g9', array['user:u7', 'user:u8', 'servicePrincipal:s1'])), 5.03);
+select pg_temp.links('b3', 'group_member', jsonb_build_array(
+    pg_temp.rel('group_member', 'g9', array['user:u7', 'user:u8', 'user:u9'], 'partial', 'service_principals_not_listed', true)), 5.04);
+select pg_temp.links('b3', 'group_member', jsonb_build_array(pg_temp.rel('group_member', 'g9', array['user:u7', 'user:u8', 'user:u9'])), 5.05);
+select matches(pg_temp.member_events(5.03), '^\["servicePrincipal:s1"\]\[\] 5\.020*-5\.030* \["user:u9"\]\[\] 5\.030*-5\.040* \[\]\["servicePrincipal:s1"\] 5\.030*-5\.050*$',
+  'a service principal is new or gone only between two lists that show them');
+select pg_temp.links('b3', 'group_member', jsonb_build_array(
+    pg_temp.rel('group_member', 'g9', array['user:u7', 'user:u8'], 'partial', 'service_principals_not_listed', true)), 5.06);
+select pg_temp.links('b3', 'group_member', jsonb_build_array(
+    pg_temp.rel('group_member', 'g9', array['user:u7', 'user:u8'], 'partial', 'service_principals_not_listed', true)), 5.07);
+select matches(pg_temp.member_events(5.06), '^\[\]\["user:u9"\] 5\.050*-5\.070*$',
+  'an entry confirmed as gone was there until the read before its first absence');
 -- One attempt stores a list once: a repeated commit is no second read.
 select pg_temp.read('b3', 'group', jsonb_build_array(pg_temp.obj('group', 'g9', 'Unclear')), 5.1);
 select pg_temp.lease('b3');
@@ -269,6 +294,11 @@ select pg_temp.links('b1', 'federated_credential', jsonb_build_array(
   '{"relation":"federated_credential","object_id":"a1","state":"complete","links":[{"key":"f1","details":{"name":"github","issuer":"https://issuer.example","subject":"repo:y","audiences":["api://AzureADTokenExchange"]}}]}'::jsonb), 6);
 select is((select action || ':' || (details ->> 'subject') from public.directory_changes where connection_id = pg_temp.id('e1') and area = 'federated_credential'),
   'changed:repo:y', 'a federated credential that trusts another subject is a change');
+select pg_temp.links('b1', 'federated_credential', '[{"relation":"federated_credential","object_id":"a1","state":"complete","paged":true,"links":[]}]', 6.1);
+select pg_temp.links('b1', 'federated_credential', jsonb_build_array(
+  '{"relation":"federated_credential","object_id":"a1","state":"complete","links":[{"key":"f1","details":{"name":"github","issuer":"https://issuer.example","subject":"repo:y","audiences":["api://AzureADTokenExchange"]}}]}'::jsonb), 6.2);
+select is((select count(*)::int from public.directory_changes where connection_id = pg_temp.id('e1') and area = 'federated_credential'), 1,
+  'one that was missing once and came back as it was is not');
 
 -- Objects, credentials and requested permissions.
 select pg_temp.read('b1', 'application', jsonb_build_array(
@@ -285,8 +315,8 @@ select is((select object_name || '' from public.directory_changes where connecti
 select is((select details -> 'fields' from public.directory_changes where connection_id = pg_temp.id('e1') and object_type = 'user'),
   '{"displayName": null}'::jsonb, 'nor the values of their profile');
 select pg_temp.read('b1', 'user', jsonb_build_array(pg_temp.obj('user', 'u1', 'Ana Renamed', '{"user_principal_name":"ana@t1.example"}')), 3);
-select is((select action || '/' || object_id from public.directory_changes where connection_id = pg_temp.id('e1') and object_type = 'user' and detected_at = pg_temp.at(3)),
-  'not_returned/u2', 'a person absent twice is "not returned", which is not a statement of deletion');
+select is((select action || '/' || object_id || '/' || (read_from = pg_temp.at(1)) from public.directory_changes where connection_id = pg_temp.id('e1') and object_type = 'user' and detected_at = pg_temp.at(3)),
+  'not_returned/u2/true', 'a person absent twice is "not returned", which is not a statement of deletion');
 select pg_temp.read('b1', 'user', jsonb_build_array(pg_temp.obj('user', 'u1', 'Ana Renamed', '{"user_principal_name":"ana@t1.example"}'), pg_temp.obj('user', 'u2', 'Bojan Example')), 4);
 select is((select action || '/' || object_id from public.directory_changes where connection_id = pg_temp.id('e1') and object_type = 'user' and detected_at = pg_temp.at(4)),
   'returned_again/u2', 'and can come back');
@@ -295,6 +325,13 @@ update private.directory_baselines set shape = 0 where connection_id = pg_temp.i
 select pg_temp.read('b1', 'user', jsonb_build_array(pg_temp.obj('user', 'u1', 'Third name'), pg_temp.obj('user', 'u2', 'Bojan Example')), 5);
 select is((select count(*)::int from public.directory_changes where connection_id = pg_temp.id('e1') and detected_at = pg_temp.at(5) and object_type = 'user'), 0,
   'a read that asked for other properties is not compared with the one before');
+-- An object that was gone before the history began is no change of it.
+select pg_temp.read('b4', 'group', jsonb_build_array(pg_temp.obj('group', 'old-1', 'Stays'), pg_temp.obj('group', 'old-2', 'Gone before')), 1);
+delete from private.directory_baselines where connection_id = pg_temp.id('e4') and capability = 'directory_groups';
+select pg_temp.read('b4', 'group', jsonb_build_array(pg_temp.obj('group', 'old-1', 'Stays')), 2);
+select pg_temp.read('b4', 'group', jsonb_build_array(pg_temp.obj('group', 'old-1', 'Stays')), 3);
+select is((select (not_returned_since = pg_temp.at(2))::text from public.directory_objects where connection_id = pg_temp.id('e4') and object_id = 'old-2') || pg_temp.events('e4'),
+  'truenone', 'an object that was gone before the starting point is marked, and is no change');
 -- Very many changes of one kind.
 select pg_temp.read('b1', 'group', (select jsonb_agg(pg_temp.obj('group', 'bulk-' || n, 'Bulk ' || n)) from generate_series(1, 1200) n)
   || jsonb_build_array(pg_temp.obj('group', 'g1', 'Operations'), pg_temp.obj('group', 'g2', 'Hidden group')), 2);
@@ -458,8 +495,22 @@ select throws_ok($$ select pg_temp.report('identity', 'c2', jsonb_build_object('
 select throws_ok($$ select pg_temp.report('executive', 'c1', jsonb_build_object('connectionId', pg_temp.id('e1'))) $$, '42501', null, 'and no other report does');
 select throws_ok($$ select pg_temp.report('identity', null, jsonb_build_object('connectionId', pg_temp.id('e4'))) $$, '42501', null, 'nor one of another organization');
 select is((select count(*)::int from public.reports), 1, 'the owner sees that it was made');
+-- A directory of a client the person may not see answers exactly like one that does not exist.
+create function pg_temp.report_error(p_connection uuid) returns text language plpgsql as $$
+declare s text; m text;
+begin
+  perform pg_temp.report('identity', null, jsonb_build_object('connectionId', p_connection));
+  return 'saved';
+exception when others then
+  get stacked diagnostics s = returned_sqlstate, m = message_text;
+  return s || ' ' || m;
+end $$;
+select is(pg_temp.report_error(pg_temp.id('e4')), pg_temp.report_error('39393939-0000-4000-8000-00000000dead'), 'a directory of another organization is answered like one that does not exist');
+select pg_temp.as_user(3);
+select is(pg_temp.report_error(pg_temp.id('e2')), pg_temp.report_error('39393939-0000-4000-8000-00000000dead'), 'and so is one of a client the person may not see');
 select pg_temp.as_user(2);
 select is((select count(*)::int from public.reports), 0, 'without identity.view it is not listed');
+select is(pg_temp.report_error(pg_temp.id('e1')), '42501 directory is not part of this report', 'and no directory can be found by trying');
 reset role;
 select set_config('request.jwt.claims', '{}', true);
 

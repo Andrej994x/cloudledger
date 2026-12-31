@@ -18,7 +18,7 @@ import {
 import { fetchResourcesByKey, clientResourceKey } from "@/lib/data/fetch-all";
 import { useConnections, useGraphConnections, usePagedQuery, useRepoQuery } from "@/lib/data/hooks";
 import { useNow } from "@/lib/data/use-now";
-import { useCan, useHref } from "@/lib/data/workspace-context";
+import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import {
   credentialTiming,
   groupKindText,
@@ -28,6 +28,7 @@ import {
 } from "@/lib/domain/directory";
 import { directoryChangeText } from "@/lib/domain/directory-changes";
 import { objectHref } from "@/lib/domain/directory-findings";
+import { directoryRead } from "@/lib/domain/directory-read";
 import {
   credentialHealth,
   HEALTH_LABEL,
@@ -391,10 +392,22 @@ function Counterpart({ object: o }: { object: DirectoryObject }) {
   const found = useRepoQuery(["directory", "counterpart", o.connectionId, other, o.appId], (r) =>
     r.searchDirectory({ connectionId: o.connectionId, type: other, search: o.appId!, pageSize: 1 }),
   );
+  const connections = useGraphConnections();
+  const connection = connections.data?.find((c) => c.id === o.connectionId);
+  const now = useNow();
+  const { organization } = useWorkspace();
   // Of a vendor's application there is no registration here, which its origin already says.
   if (o.type === "service_principal" && o.origin !== "tenant") return null;
   const row = found.data?.rows[0];
   if (o.subType === "ManagedIdentity") return null;
+  const read =
+    connection && directoryRead(connection, other, now, organization.settings.stale_after_hours);
+  // Only a complete read of the other list can say that there is none.
+  const none = !read?.lastCompleteAt
+    ? "Unknown: that list was not read completely yet"
+    : read.state === "complete"
+      ? "None in this directory"
+      : "None in the last complete read, which is not current";
   return (
     <Fact label={SINGULAR[other]}>
       {row ? (
@@ -406,7 +419,7 @@ function Counterpart({ object: o }: { object: DirectoryObject }) {
         />
       ) : (
         <span className="text-muted-foreground">
-          {found.isSuccess ? "None in this directory" : found.isError ? "Not loaded" : "…"}
+          {found.isSuccess && connections.isSuccess ? none : found.isError ? "Not loaded" : "…"}
         </span>
       )}
     </Fact>

@@ -60,7 +60,9 @@ Direct members are collected with the existing permission. CloudLedger does not 
 - members of nested groups are not resolved;
 - Microsoft's v1.0 answer leaves out service principals, so a group never proves that an application is not a member;
 - a group with hidden membership is marked "hidden", never "no members";
-- a list that came on several pages can have changed in between; a missing member counts as gone only after two reads.
+- a list that came on several pages can have changed in between; a missing member counts as gone only after two reads;
+- a group with more than 50,000 members is not collected. It says so itself, and the report counts it as not read. The other
+  groups stay complete, as with hidden membership: another synchronization would not change it.
 
 A change of members is one entry per group and read with numbers, and up to 50 ids.
 
@@ -71,10 +73,14 @@ A change of members is one entry per group and read with numbers, and up to 50 i
 - **Two complete reads.** An object, or an entry of a list with several pages, is "no longer returned" only after two
   complete reads without it (L-02). Reading to the last page does not prove one moment in time, and CloudLedger never says
   "deleted".
-- **Partial, failed and refused reads create nothing.** An answer also states what it could not show. An entry is recorded as
-  added or no longer returned only when both the earlier and the new answer would have shown it. A list of members that
-  leaves out service principals therefore still says which people and groups came and went, and nothing about service
-  principals; an answer about a group with hidden or unclear membership removes nobody and records nothing.
+- **Partial, failed and refused reads create nothing.** An answer also states what it could not show. An entry is compared
+  with the last answer that was able to show it, which can be older than the last one. A list of members that leaves out
+  service principals therefore still says which people and groups came and went, and nothing about service principals; an
+  answer about a group with hidden or unclear membership removes nobody and records nothing. What such an answer shows for
+  the first time is recorded by the next one that can be compared.
+- **Between which reads.** Every change names the last read before it that still had the earlier state. An absence is confirmed
+  by the second read, so its period starts with the read before the first absence. An object that was already missing when
+  the history began is marked, and is no change.
 - **One attempt of a synchronization stores each list once.** A repeated commit is refused by the database, so it can never
   count as the second read without an entry.
 - **No name of a person is stored in the history.** It is read from the directory while it is stored there, and is gone with
@@ -83,6 +89,8 @@ A change of members is one entry per group and read with numbers, and up to 50 i
   organization (`pnpm worker:dev`) still deletes nothing: on a computer that runs only that worker, the history stays until a
   general worker runs its maintenance. In a hosted environment the general worker does it; see
   [Deployment readiness](../DEPLOYMENT_READINESS.md).
+- **A disconnected directory** loses its history with its other data, 30 days after it was disconnected (GR-05), also when the
+  organization keeps the history longer.
 - More than 1,000 changes of one kind in one read are one entry with their number.
 
 ## 5. Permissions with a high impact (F-12)

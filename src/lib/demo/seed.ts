@@ -213,7 +213,9 @@ export function buildDemoSeedRows(data: DemoDataset, target: DemoSeedTarget): De
         reason: r.reason,
         links: r.links,
         read_at: r.readAt,
-        read_reason: r.state === "partial" ? r.reason : null,
+        listed_at:
+          r.reason === "hidden_membership" || r.reason === "visibility_unknown" ? null : r.readAt,
+        complete_at: r.state === "complete" ? r.readAt : null,
         checked_at: r.checkedAt,
       })),
     ),

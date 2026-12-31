@@ -15,6 +15,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { WholeTenantNote } from "@/features/identity/identity-findings";
+import { MissingDirectory } from "@/features/identity/missing-directory";
 import { DetailsPopover } from "@/features/shared/read-details";
 import {
   useClientName,
@@ -45,6 +46,8 @@ import { formatDate, formatNumber } from "@/lib/domain/format";
 import type { GraphConnection } from "@/lib/domain/types";
 
 const ALL = "all";
+/** Of the granted permissions only those with a high impact; what the Action Center links to. */
+const HIGH_IMPACT = "high_impact";
 /** Longest period a person can choose here; the organization can keep more or less. */
 type Period = RangePreset | "all";
 const PERIODS: Period[] = ["7d", "30d", "90d", "mtd", "last_month", "all"];
@@ -67,8 +70,12 @@ export function IdentityChanges() {
   const [period, setPeriod] = useState<Period>("30d");
   const [search, setSearch] = useState("");
   const directories = graph.data ?? [];
-  const chosen = directories.find((c) => c.id === params.get("connection")) ?? null;
-  const area = oneOf<DirectoryChangeArea>(DIRECTORY_CHANGE_AREAS, params.get("area"));
+  const wanted = params.get("connection");
+  const chosen = directories.find((c) => c.id === wanted) ?? null;
+  const highImpact = params.get("area") === HIGH_IMPACT;
+  const area = highImpact
+    ? "granted_permission"
+    : oneOf<DirectoryChangeArea>(DIRECTORY_CHANGE_AREAS, params.get("area"));
   const action = oneOf<DirectoryChangeAction>(DIRECTORY_CHANGE_ACTIONS, params.get("action"));
   const objectId = chosen ? params.get("object") : null;
   const range = period === "all" || objectId ? null : rangeFromPreset(period);
@@ -78,16 +85,26 @@ export function IdentityChanges() {
     area,
     action,
     objectId,
+    highImpact,
     from: range?.from ?? null,
     to: range?.to ?? null,
     search,
   };
-  const list = usePagedQuery(["directory", "change-list", query], (r, at) =>
-    r.listDirectoryChanges({ ...query, ...at }),
+  const list = usePagedQuery(
+    ["directory", "change-list", query],
+    (r, at) => r.listDirectoryChanges({ ...query, ...at }),
+    { enabled: !wanted || !!chosen },
   );
   const columns = useColumns(directories, !chosen && directories.length > 1);
   if (graph.error) return <ErrorState error={graph.error} onRetry={() => void graph.refetch()} />;
   if (graph.isLoading) return <LoadingBlock rows={4} />;
+  if (wanted && !chosen)
+    return (
+      <MissingDirectory
+        id={wanted}
+        onShowAll={() => setParams({ connection: null, object: null })}
+      />
+    );
   if (!directories.length)
     return (
       <EmptyState
@@ -150,11 +167,12 @@ export function IdentityChanges() {
         <Choice
           label="What changed"
           className="w-56"
-          value={area ?? ALL}
+          value={highImpact ? HIGH_IMPACT : (area ?? ALL)}
           onChange={(v) => setParams({ area: v === ALL ? null : v })}
           options={[
             [ALL, "Everything"],
             ...DIRECTORY_CHANGE_AREAS.map((a): [string, string] => [a, CHANGE_AREA_LABEL[a]]),
+            [HIGH_IMPACT, "High-impact permissions"],
           ]}
         />
         <Choice

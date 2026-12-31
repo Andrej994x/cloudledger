@@ -41,6 +41,7 @@ import { IMPACT_TEXT } from "@/lib/domain/high-impact-permissions";
 import type { GraphConnection } from "@/lib/domain/types";
 import { useAlertDays } from "./directory-view";
 import { useDirectoryChecks } from "./identity-checks";
+import { MissingDirectory } from "./missing-directory";
 
 const ALL = "all";
 export const isCheck = (v: string | null): v is DirectoryCheck =>
@@ -132,14 +133,18 @@ export function IdentityFindings() {
   const clientName = useClientName();
   const asked = params.get("check");
   const check: DirectoryCheck = isCheck(asked) ? asked : "expired";
-  const chosen = d.directories.find((c) => c.id === params.get("connection")) ?? null;
+  const wanted = params.get("connection");
+  const chosen = d.directories.find((c) => c.id === wanted) ?? null;
   const list = usePagedQuery(
     ["directory", "findings", check, d.clientId, chosen?.id ?? null],
     (r, at) =>
       r.directoryFindings({ check, clientId: d.clientId, connectionId: chosen?.id ?? null, ...at }),
+    { enabled: !wanted || !!chosen },
   );
   const columns = useColumns(check, d.directories, d.directories.length > 1 && !chosen);
   const state = DirectoriesState({ of: d });
+  if (wanted && !chosen && !d.isLoading && !d.error)
+    return <MissingDirectory id={wanted} onShowAll={() => setParams({ connection: null })} />;
   if (state) return state;
   const results = d.results(check, chosen?.id);
   const open = results.filter((r) => r.result.text || r.old);

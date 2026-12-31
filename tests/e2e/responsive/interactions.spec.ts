@@ -270,6 +270,27 @@ test.describe("on a touch phone", () => {
   });
 });
 
+/**
+ * A chart is drawn again a moment after its window became narrower (up to 266 ms in WebKit on a busy
+ * computer). Until then it has its old width, which must not make the page scroll sideways or lie
+ * on what is beside it: the dashboard at 568×320 was 329 px too wide this way, once in many runs.
+ */
+test("a chart that has not followed a narrower window yet does not widen the page", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await page.goto("/demo");
+  await page.locator("main .recharts-wrapper").first().waitFor();
+  await settle(page);
+  const wide = await page.evaluate(() => {
+    const charts = [...document.querySelectorAll<HTMLElement>("main .recharts-wrapper")];
+    // Measured at once, before the chart can answer.
+    for (const c of charts) c.style.width = "1100px";
+    return document.documentElement.scrollWidth - document.documentElement.clientWidth;
+  });
+  expect(wide).toBeLessThanOrEqual(0);
+});
+
 test.describe("demo tour", () => {
   for (const size of [phone, sideways, { width: 320, height: 568 }, { width: 1280, height: 720 }])
     test(`every step stays on a ${size.width}×${size.height} screen`, async ({ page }) => {

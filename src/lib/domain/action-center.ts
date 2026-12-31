@@ -598,7 +598,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
           .join("\n"),
         clientId: c.clientId,
         resourceId: null,
-        href: `/changes?tab=identity&connection=${c.id}&area=granted_permission`,
+        href: `/changes?tab=identity&connection=${c.id}&area=high_impact&action=added`,
         detectedAt: newest,
         since: newest,
       });

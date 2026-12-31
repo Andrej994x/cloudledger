@@ -32,8 +32,6 @@ export interface RelationRow {
   reason?: LinkReason;
   /** The entries came on several pages, so the list can have changed in between. */
   paged?: boolean;
-  /** Entries of this type can be missing from the answer, so their absence says nothing. */
-  unlisted?: "servicePrincipal";
   links: DirectoryLinkRow[];
 }
 
@@ -245,7 +243,6 @@ export async function readRelation(
         state: reason ? "partial" : "complete",
         ...(reason ? { reason } : {}),
         ...(pages > 1 ? { paged: true } : {}),
-        ...(members ? { unlisted: "servicePrincipal" as const } : {}),
         links: extra,
       },
     ]);

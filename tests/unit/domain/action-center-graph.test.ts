@@ -591,6 +591,6 @@ describe("app registrations without an owner and newly granted permissions", () 
     expect(item!.why).toContain("Tool 1, Tool 2, Tool 3 and 27 more");
     expect(item!.detail!.split("\n")).toHaveLength(20);
     expect(item!.detectedAt).toBe(day(-1));
-    expect(item!.href).toContain("area=granted_permission");
+    expect(item!.href).toContain("&area=high_impact&action=added");
   });
 });

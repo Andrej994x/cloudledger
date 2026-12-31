@@ -1,4 +1,9 @@
-import { CAPABILITY_OF_RELATION, CAPABILITY_OF_TYPE } from "./directory";
+import {
+  CAPABILITY_OF_RELATION,
+  CAPABILITY_OF_TYPE,
+  type DirectoryObjectType,
+  type DirectoryRelation,
+} from "./directory";
 import type { ReadableConnection } from "./directory-read";
 import { formatDate, formatNumber, pluralize } from "./format";
 import type { ImpactReason } from "./high-impact-permissions";
@@ -194,29 +199,40 @@ export function checkResult(
   };
 }
 
-/**
- * That a check rests on an older read, with its date; null when everything it uses is current. A
- * relation that was read in part is not old: what it lacks is said by its coverage.
- */
-export function checkAge(
+/** That a check rests on an older read, with its date; null when everything it uses is current. */
+export const checkAge = (
   check: DirectoryCheck,
   c: ReadableConnection,
   now: Date,
   staleAfterHours: number,
-): string | null {
-  const lists =
+): string | null =>
+  factsAge(
     check === "no_owner"
-      ? (["application"] as const)
+      ? ["application"]
       : check === "high_impact"
-        ? (["service_principal"] as const)
-        : (["application", "service_principal"] as const);
-  const relation =
-    check === "no_owner" || check === "high_impact"
-      ? c.capabilities[CAPABILITY_OF_RELATION[RELATION_OF_CHECK[check]]]
-      : undefined;
+        ? ["service_principal"]
+        : ["application", "service_principal"],
+    check === "no_owner" || check === "high_impact" ? RELATION_OF_CHECK[check] : null,
+    c,
+    now,
+    staleAfterHours,
+  );
+
+/**
+ * The same for any number made of these lists and this relation. A relation that was read in part
+ * is not old: what it lacks is said by its coverage.
+ */
+export function factsAge(
+  lists: readonly DirectoryObjectType[],
+  relation: DirectoryRelation | null,
+  c: ReadableConnection,
+  now: Date,
+  staleAfterHours: number,
+): string | null {
+  const related = relation ? c.capabilities[CAPABILITY_OF_RELATION[relation]] : undefined;
   const used = [
     ...lists.map((t) => c.capabilities[CAPABILITY_OF_TYPE[t]]),
-    ...(relation?.status === "partial" ? [] : [relation]),
+    ...(related?.status === "partial" ? [] : [related]),
   ].map((status) => connectionRead(status, now, staleAfterHours));
   // A synchronization that stopped before it read anything is recorded on the connection.
   const missed = c.status === "error" || used.some((r) => r.latestIncomplete);
