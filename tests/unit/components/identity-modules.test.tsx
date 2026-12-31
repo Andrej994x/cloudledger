@@ -195,6 +195,18 @@ describe("Security: identity checks", () => {
     },
   );
 
+  it("a directory that cannot be looked up elsewhere still has a way back", async () => {
+    nav.params = "tab=identity&connection=00000000-0000-4000-8000-00000000eeee";
+    const [one] = graph;
+    window.localStorage.setItem("test", JSON.stringify({ clientId: one!.clientId }));
+    show(<SecurityPage />, {
+      listGraphConnections: (clientId: string | null) =>
+        clientId ? repo.listGraphConnections(clientId) : Promise.reject(new Error("no answer")),
+    });
+    expect(await screen.findByText(/could not be loaded/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Show all directories" })).toBeVisible();
+  });
+
   it("another check or directory is one change of the address", async () => {
     nav.params = `tab=identity&check=expired&connection=${northstar().id}`;
     show(<SecurityPage />);

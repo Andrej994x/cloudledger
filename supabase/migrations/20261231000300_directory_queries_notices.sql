@@ -69,7 +69,7 @@ language sql
 stable
 set search_path = ''
 as $$
-  select (to_jsonb(o) - 'organization_id' - 'created_at' - 'updated_at')
+  select (to_jsonb(o) - 'organization_id' - 'created_at' - 'updated_at' - 'secrets_read_at' - 'certificates_read_at')
     || jsonb_build_object(
       'origin', private.directory_origin(o.object_type, o.sub_type, o.properties, o.tenant_id),
       'credentials', coalesce((

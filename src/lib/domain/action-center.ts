@@ -20,7 +20,13 @@ import {
   type DirectoryRead,
 } from "./directory-read";
 import type { DirectoryChange } from "./directory-changes";
-import { checkHref, checkResult, objectHref, type DirectoryChecks } from "./directory-findings";
+import {
+  checkAge,
+  checkHref,
+  checkResult,
+  objectHref,
+  type DirectoryChecks,
+} from "./directory-findings";
 import { directoryTitle } from "./connection-name";
 import { formatDate, pluralize } from "./format";
 import {
@@ -550,15 +556,16 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
     const owners = n && checkResult("no_owner", c, n);
     if (owners?.count && !replaced.has(`${c.id}|application`)) {
       const readAt = c.capabilities.directory_application_owners?.lastCompleteAt ?? null;
+      const old = checkAge("no_owner", c, input.now, input.staleAfterHours);
       items.push({
         id: `app-owner:${c.id}`,
         kind: "identity",
         severity: null,
         title: `${pluralize(owners.count, "app registration")} without an owner in ${c.displayName}`,
-        why: `Microsoft returned a complete, empty list of owners${owners.count > 1 ? " for each" : ""}.${owners.text ? ` ${owners.text}` : ""}`,
+        why: `Microsoft returned a complete, empty list of owners${owners.count > 1 ? " for each" : ""}.${[owners.text, old].flatMap((t) => (t ? [` ${t}`] : [])).join("")}`,
         microsoft: {
-          state: "active",
-          label: "Returned by Microsoft Entra ID",
+          state: old ? "not_reported" : "active",
+          label: old ? "Not confirmed by a current read" : "Returned by Microsoft Entra ID",
           readAt,
         },
         team: null,

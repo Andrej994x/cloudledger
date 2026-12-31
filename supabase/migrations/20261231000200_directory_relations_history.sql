@@ -31,6 +31,9 @@ $$;
 -- Objects
 -- ---------------------------------------------------------------------------------------------
 alter table public.directory_objects add column missing_since timestamptz;
+-- The last answers that held the application's list of secrets, and of certificates. Microsoft can leave one out.
+alter table public.directory_objects add column secrets_read_at timestamptz;
+alter table public.directory_objects add column certificates_read_at timestamptz;
 comment on column public.directory_objects.missing_since is
   'The first complete read that did not return the object. A second one in a row sets not_returned_since; a read that returns it clears both.';
 alter table public.directory_objects drop constraint directory_objects_properties_check;
@@ -615,11 +618,12 @@ begin
              p_object_type object_type, s.object_id, s.p ->> 'display_name' object_name,
              case when t.id is not null and t.not_returned_since is null
                   then jsonb_build_object('fields', d.fields) else '{}'::jsonb end details,
-             v_from read_from
+             -- Of an object that the last read lacked: since the one that still had it.
+             case when t.id is not null and t.not_returned_since is null then t.last_seen_at else v_from end read_from
         from pg_temp.staged_objects s
         left join public.directory_objects t on t.connection_id = j.connection_id
          and t.object_type = p_object_type and t.object_id = s.object_id
-        cross join lateral (select case when t.id is not null then
+        cross join lateral (select case when t.last_seen_at >= v_start then
                private.directory_object_difference(t, s.p) end) d(fields)
        where t.id is null or t.not_returned_since is not null or d.fields is not null) x;
     events := events || more;
@@ -632,16 +636,17 @@ begin
              s.p ->> 'display_name' object_name,
              jsonb_strip_nulls(jsonb_build_object('kind', c.e ->> 'kind', 'keyId', c.e ->> 'key_id',
                'name', c.e ->> 'display_name', 'startAt', c.e ->> 'start_at', 'endAt', c.e ->> 'end_at')) details,
-             v_from read_from
+             h.read_at read_from
         from pg_temp.staged_objects s
         join public.directory_objects t on t.connection_id = j.connection_id
          and t.object_type = p_object_type and t.object_id = s.object_id and t.not_returned_since is null
         cross join lateral jsonb_array_elements(case when jsonb_typeof(s.p -> 'credentials') = 'array'
                                                      then s.p -> 'credentials' else '[]'::jsonb end) c(e)
+        cross join lateral (select case c.e ->> 'kind' when 'secret' then t.secrets_read_at
+                                                       else t.certificates_read_at end) h(read_at)
        where coalesce(s.p ->> 'sub_type', '') <> 'ManagedIdentity'
-         -- The earlier answer has to contain the list, or its content was not known.
-         and coalesce((t.properties ->> case c.e ->> 'kind' when 'secret' then 'secretsReturned'
-                                                            else 'certificatesReturned' end)::boolean, false)
+         -- Compared with the last answer that held the list. Without one its content was not known.
+         and h.read_at >= v_start
          and not exists (select 1 from public.directory_credentials k
                           where k.connection_id = j.connection_id and k.object_type = p_object_type
                             and k.object_id = s.object_id and k.kind = c.e ->> 'kind'
@@ -651,11 +656,13 @@ begin
 
   insert into public.directory_objects as t (organization_id, client_id, connection_id, tenant_id,
       object_type, object_id, display_name, user_principal_name, mail, app_id, sub_type, properties,
-      first_seen_at, last_seen_at, missing_since, not_returned_since)
+      first_seen_at, last_seen_at, secrets_read_at, certificates_read_at, missing_since, not_returned_since)
   select j.organization_id, j.client_id, j.connection_id, lower(conn.external_tenant_id),
          p_object_type, s.object_id, p ->> 'display_name', p ->> 'user_principal_name',
          p ->> 'mail', lower(p ->> 'app_id'), p ->> 'sub_type',
-         coalesce(p -> 'properties', '{}'::jsonb), p_now, p_now, null, null
+         coalesce(p -> 'properties', '{}'::jsonb), p_now, p_now,
+         case when (p -> 'properties' ->> 'secretsReturned')::boolean then p_now end,
+         case when (p -> 'properties' ->> 'certificatesReturned')::boolean then p_now end, null, null
     from pg_temp.staged_objects s
   on conflict (connection_id, object_type, object_id) do update
      set display_name = excluded.display_name,
@@ -665,6 +672,8 @@ begin
          sub_type = excluded.sub_type,
          properties = excluded.properties,
          last_seen_at = excluded.last_seen_at,
+         secrets_read_at = coalesce(excluded.secrets_read_at, t.secrets_read_at),
+         certificates_read_at = coalesce(excluded.certificates_read_at, t.certificates_read_at),
          missing_since = null,
          not_returned_since = null;
   get diagnostics written = row_count;
@@ -733,13 +742,13 @@ begin
                   and coalesce((o.properties ->> case t.kind when 'secret' then 'secretsReturned'
                                                  else 'certificatesReturned' end)::boolean, false)))
       returning t.object_id, o.display_name, t.kind, t.key_id, t.display_name credential_name, t.start_at,
-                t.end_at, t.renewed_by_microsoft, o.last_seen_at = p_now as object_returned
+                t.end_at, t.renewed_by_microsoft, t.last_seen_at, o.last_seen_at = p_now as object_returned
     )
     select count(*), coalesce(jsonb_agg(jsonb_build_object('area', 'credential', 'action', 'removed',
              'object_type', p_object_type, 'object_id', g.object_id, 'object_name', g.display_name,
              'details', jsonb_strip_nulls(jsonb_build_object('kind', g.kind, 'keyId', g.key_id,
-               'name', g.credential_name, 'startAt', g.start_at, 'endAt', g.end_at)), 'read_from', v_from))
-             filter (where g.object_returned and not g.renewed_by_microsoft), '[]'::jsonb)
+               'name', g.credential_name, 'startAt', g.start_at, 'endAt', g.end_at)), 'read_from', g.last_seen_at))
+             filter (where g.object_returned and not g.renewed_by_microsoft and g.last_seen_at >= v_start), '[]'::jsonb)
       into creds_marked, more from gone g;
     if v_from is not null then
       events := events || more;
@@ -770,14 +779,13 @@ begin
     select coalesce(jsonb_agg(jsonb_build_object('area', 'requested_permission', 'action', 'added',
              'object_type', 'application', 'object_id', i.object_id, 'object_name', o.display_name,
              'details', jsonb_strip_nulls(jsonb_build_object('permissionId', i.details -> 'permissionId',
-               'apiId', i.details -> 'resourceAppId', 'kind', i.details -> 'kind')), 'read_from', v_from)), '[]'::jsonb)
+               'apiId', i.details -> 'resourceAppId', 'kind', i.details -> 'kind')), 'read_from', k.read_at)), '[]'::jsonb)
       into more
       from ins i join public.directory_objects o on o.connection_id = j.connection_id
        and o.object_type = 'application' and o.object_id = i.object_id
-       -- Known before this read, with its requested permissions.
-       and exists (select 1 from public.directory_link_reads k
-                    where k.connection_id = j.connection_id and k.object_id = i.object_id
-                      and k.relation = 'requested_permission' and k.read_at is not null);
+      -- Known before this read, with its requested permissions: the last answer that held them.
+      join public.directory_link_reads k on k.connection_id = j.connection_id and k.object_id = i.object_id
+       and k.relation = 'requested_permission' and k.read_at >= v_start;
     if v_from is not null then
       events := events || more;
     end if;
@@ -793,8 +801,10 @@ begin
     select coalesce(jsonb_agg(jsonb_build_object('area', 'requested_permission', 'action', 'removed',
              'object_type', 'application', 'object_id', g.object_id, 'object_name', g.object_name,
              'details', jsonb_strip_nulls(jsonb_build_object('permissionId', g.details -> 'permissionId',
-               'apiId', g.details -> 'resourceAppId', 'kind', g.details -> 'kind')), 'read_from', v_from)), '[]'::jsonb)
-      into more from gone g;
+               'apiId', g.details -> 'resourceAppId', 'kind', g.details -> 'kind')), 'read_from', k.read_at)), '[]'::jsonb)
+      into more
+      from gone g join public.directory_link_reads k on k.connection_id = j.connection_id and k.object_id = g.object_id
+       and k.relation = 'requested_permission' and k.read_at >= v_start;
     if v_from is not null then
       events := events || more;
     end if;

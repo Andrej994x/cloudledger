@@ -267,7 +267,10 @@ export function IdentityPage() {
         </TabsList>
         {wanted && !chosen && (
           <div className="mt-4">
-            <MissingDirectory id={wanted} />
+            <MissingDirectory
+              id={wanted}
+              onShowAll={tab === "overview" ? () => go({ connection: null }) : undefined}
+            />
           </div>
         )}
         {(connections.length > 1 || (chosen && tab !== "overview")) && (
@@ -324,15 +327,17 @@ export function IdentityPage() {
           </div>
         )}
         <TabsContent value="overview">
-          <Overview
-            connections={connections}
-            shown={chosen ? [chosen] : connections}
-            clientName={clientName}
-            clientId={clientId}
-            kindOf={kindOf}
-            kindSource={kindSource}
-            onOpen={go}
-          />
+          {(chosen || !wanted) && (
+            <Overview
+              connections={connections}
+              shown={chosen ? [chosen] : connections}
+              clientName={clientName}
+              clientId={clientId}
+              kindOf={kindOf}
+              kindSource={kindSource}
+              onOpen={go}
+            />
+          )}
           <div className="mt-4 grid gap-3">
             <FoundDirectories
               found={found}

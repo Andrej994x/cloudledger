@@ -80,7 +80,8 @@ A change of members is one entry per group and read with numbers, and up to 50 i
   the first time is recorded by the next one that can be compared.
 - **Between which reads.** Every change names the last read before it that still had the earlier state. An absence is confirmed
   by the second read, so its period starts with the read before the first absence. An object that was already missing when
-  the history began is marked, and is no change.
+  the history began is marked, and is no change. Secrets, certificates and requested permissions come with their
+  application; when Microsoft leaves one of these lists out, the next answer is compared with the last one that held it.
 - **One attempt of a synchronization stores each list once.** A repeated commit is refused by the database, so it can never
   count as the second read without an entry.
 - **No name of a person is stored in the history.** It is read from the directory while it is stored there, and is gone with

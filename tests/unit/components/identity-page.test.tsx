@@ -680,6 +680,13 @@ describe("Identity lists", () => {
     expect(await screen.findByText(/^This directory is not available\./)).toBeVisible();
     expect(screen.getByRole("heading", { name: "Choose a directory" })).toBeVisible();
     expect(searchDirectory).not.toHaveBeenCalled();
+    cleanup();
+    // The overview does not show the others either, until the person asks for them.
+    nav.params = "connection=00000000-0000-4000-8000-00000000ffff";
+    show(<IdentityPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Show all directories" }));
+    expect(screen.queryAllByTestId(/^tenant-/)).toEqual([]);
+    expect(String(nav.replace.mock.lastCall![0])).not.toContain("connection=");
   });
 });
 

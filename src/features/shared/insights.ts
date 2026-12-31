@@ -188,7 +188,9 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
   const can = useCan();
   const identity = can("identity.view");
   const budgets = useBudgetStatuses(clientId);
-  const base = useRepoQuery(["actions", clientId, identity], async (r) => {
+  // A new day moves the period of the newly granted permissions, here and where the item leads.
+  const today = todayISO(now);
+  const base = useRepoQuery(["actions", clientId, identity, today], async (r) => {
     const [
       findings,
       recommendations,
@@ -221,7 +223,7 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
                   action: "added",
                   highImpact: true,
                   // Today is one of the days, as in the period the item links to.
-                  from: addDays(todayISO(), 1 - NEW_GRANT_DAYS),
+                  from: addDays(today, 1 - NEW_GRANT_DAYS),
                   ...at,
                 }),
               { pageSize: 500 },

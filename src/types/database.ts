@@ -433,14 +433,14 @@ isOneToOne: false
                   ]
                 },"directory_objects": {
                   Row: {
-                    "app_id": string | null,"client_id": string,"connection_id": string,"created_at": string,"display_name": string | null,"first_seen_at": string,"id": string,"last_seen_at": string,"mail": string | null,"missing_since": string | null,"not_returned_since": string | null,"object_id": string,"object_type": string,"organization_id": string,"properties": NonNullable<Json>,"sub_type": string | null,"tenant_id": string,"updated_at": string,"user_principal_name": string | null
+                    "app_id": string | null,"certificates_read_at": string | null,"client_id": string,"connection_id": string,"created_at": string,"display_name": string | null,"first_seen_at": string,"id": string,"last_seen_at": string,"mail": string | null,"missing_since": string | null,"not_returned_since": string | null,"object_id": string,"object_type": string,"organization_id": string,"properties": NonNullable<Json>,"secrets_read_at": string | null,"sub_type": string | null,"tenant_id": string,"updated_at": string,"user_principal_name": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "app_id"?: string | null,"client_id": string,"connection_id": string,"created_at"?: string,"display_name"?: string | null,"first_seen_at": string,"id"?: string,"last_seen_at": string,"mail"?: string | null,"missing_since"?: string | null,"not_returned_since"?: string | null,"object_id": string,"object_type": string,"organization_id": string,"properties"?: NonNullable<Json>,"sub_type"?: string | null,"tenant_id": string,"updated_at"?: string,"user_principal_name"?: string | null
+                    "app_id"?: string | null,"certificates_read_at"?: string | null,"client_id": string,"connection_id": string,"created_at"?: string,"display_name"?: string | null,"first_seen_at": string,"id"?: string,"last_seen_at": string,"mail"?: string | null,"missing_since"?: string | null,"not_returned_since"?: string | null,"object_id": string,"object_type": string,"organization_id": string,"properties"?: NonNullable<Json>,"secrets_read_at"?: string | null,"sub_type"?: string | null,"tenant_id": string,"updated_at"?: string,"user_principal_name"?: string | null
                   }
                   Update: {
-                    "app_id"?: string | null,"client_id"?: string,"connection_id"?: string,"created_at"?: string,"display_name"?: string | null,"first_seen_at"?: string,"id"?: string,"last_seen_at"?: string,"mail"?: string | null,"missing_since"?: string | null,"not_returned_since"?: string | null,"object_id"?: string,"object_type"?: string,"organization_id"?: string,"properties"?: NonNullable<Json>,"sub_type"?: string | null,"tenant_id"?: string,"updated_at"?: string,"user_principal_name"?: string | null
+                    "app_id"?: string | null,"certificates_read_at"?: string | null,"client_id"?: string,"connection_id"?: string,"created_at"?: string,"display_name"?: string | null,"first_seen_at"?: string,"id"?: string,"last_seen_at"?: string,"mail"?: string | null,"missing_since"?: string | null,"not_returned_since"?: string | null,"object_id"?: string,"object_type"?: string,"organization_id"?: string,"properties"?: NonNullable<Json>,"secrets_read_at"?: string | null,"sub_type"?: string | null,"tenant_id"?: string,"updated_at"?: string,"user_principal_name"?: string | null
                   }
                   Relationships: [
                     {

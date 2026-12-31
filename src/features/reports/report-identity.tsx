@@ -12,6 +12,7 @@ import { useNow } from "@/lib/data/use-now";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
 import {
   APPLICATION_LISTS,
+  CAPABILITY_OF_RELATION,
   CAPABILITY_OF_TYPE,
   DIRECTORY_LABEL,
   DIRECTORY_SHORT,
@@ -21,6 +22,7 @@ import {
   type DirectoryCounts,
   type DirectoryObjectType,
   type DirectoryRelation,
+  type IdentityCapability,
 } from "@/lib/domain/directory";
 import {
   directoryReads,
@@ -348,6 +350,10 @@ export function useIdentityReport(p: ReportParams): Built | null {
                 { header: "What", cell: (r) => r.label },
                 { header: "Count", cell: (r) => r.count, className: "text-right tabular-nums" },
                 {
+                  header: "Last complete read (UTC)",
+                  cell: (r) => (r.readAt ? formatDate(r.readAt, { time: true }) : "None yet"),
+                },
+                {
                   header: "Covers",
                   cell: (r) => [r.note ?? "Every object", r.age].filter(Boolean).join(". "),
                   className: "min-w-52 print:min-w-0",
@@ -516,7 +522,7 @@ interface Fact {
   note: string | null;
   /** That it rests on an older read; null when that is current. */
   age: string | null;
-  /** The last complete read of the list it counts. */
+  /** The last complete read it rests on: of the relation, or of the list when it only counts that. */
   readAt: string | null;
 }
 
@@ -537,8 +543,12 @@ function directoryFacts(
     list: DirectoryObjectType,
     relation: DirectoryRelation | null,
   ): Fact => {
-    const readAt = connection.capabilities[CAPABILITY_OF_TYPE[list]]?.lastCompleteAt ?? null;
-    const listed = !!readAt;
+    const completeAt = (capability: IdentityCapability) =>
+      connection.capabilities[capability]?.lastCompleteAt ?? null;
+    const listed = !!completeAt(CAPABILITY_OF_TYPE[list]);
+    const readAt = completeAt(
+      relation ? CAPABILITY_OF_RELATION[relation] : CAPABILITY_OF_TYPE[list],
+    );
     return {
       connection,
       client,

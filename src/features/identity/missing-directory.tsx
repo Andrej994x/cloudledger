@@ -12,8 +12,8 @@ export function MissingDirectory({ id, onShowAll }: { id: string; onShowAll?: ()
   const { clientId, setClientId } = useScope();
   const clientName = useClientName();
   const graph = useGraphConnections();
-  if (!graph.data) return null;
-  const found = graph.data.find((c) => c.id === id);
+  if (graph.isLoading) return null;
+  const found = graph.data?.find((c) => c.id === id);
   const elsewhere = found && !!clientId && found.clientId !== clientId ? found : null;
   return (
     <div
@@ -25,7 +25,9 @@ export function MissingDirectory({ id, onShowAll }: { id: string; onShowAll?: ()
           ? `This directory belongs to ${clientName(elsewhere.clientId)}, not to the selected client.`
           : found
             ? "This directory is disconnected. It is no longer read, so nothing is shown about it here."
-            : "This directory is not available. It was removed, or you have no access to its client."}
+            : graph.data
+              ? "This directory is not available. It was removed, or you have no access to its client."
+              : "This directory is not in this view. Whether it belongs to another client could not be loaded."}
       </span>
       {elsewhere && (
         <Button size="sm" variant="outline" onClick={() => setClientId(elsewhere.clientId)}>

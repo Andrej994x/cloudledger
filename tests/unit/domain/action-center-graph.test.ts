@@ -553,6 +553,21 @@ describe("app registrations without an owner and newly granted permissions", () 
     }) as DirectoryChange;
   const list = (over: Partial<ActionInputs>) => items({ credentialAlerts: [], ...over });
 
+  it("owners from an earlier read are not called what Microsoft returns now", () => {
+    const at = day(-20);
+    const old = { status: "error", checkedAt: at, lastCompleteAt: at };
+    const [item] = list({
+      directoryChecks: checks(),
+      graphConnections: [
+        graph({
+          capabilities: { directory_applications: old, directory_application_owners: old },
+        } as unknown as Partial<GraphConnection>),
+      ],
+    }).filter((i) => i.id.startsWith("app-owner"));
+    expect(item!.microsoft).toMatchObject({ state: "not_reported" });
+    expect(item!.why).toMatch(/Data of .*: the latest synchronization did not read it again\.$/);
+  });
+
   it("one line per directory with the way to the list", () => {
     const [item, ...rest] = list({ directoryChecks: checks() });
     expect(rest).toEqual([]);

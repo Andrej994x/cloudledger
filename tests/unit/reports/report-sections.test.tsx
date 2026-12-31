@@ -484,6 +484,13 @@ describe("Microsoft identity report", () => {
       if (v("List, count or application") !== "Groups whose members were read")
         expect(v("State")).toMatch(/Data of .*: the latest synchronization did not read it again/);
     }
+    // Owners have a read of their own, which can be older than the one of the list.
+    const owners = of("Applications and groups").find((v) =>
+      v("List, count or application").startsWith("App registrations with one owner"),
+    )!;
+    expect(owners("Last complete read")).toBe(
+      old.capabilities.directory_application_owners!.lastCompleteAt,
+    );
     expect(of("Application credential").length).toBeGreaterThan(0);
     for (const v of of("Application credential"))
       expect(v("State")).toContain("Data may be out of date");

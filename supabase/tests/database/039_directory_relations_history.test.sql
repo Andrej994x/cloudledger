@@ -3,7 +3,7 @@
 -- ids are the same in every directory on purpose: nothing may cross from one to another.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(121);
+select plan(123);
 
 -- Organizations O1 (clients A and B) and O2 (client C). e1: directory of A; e2: the same tenant for B;
 -- e3: another tenant of A; e4: directory of C.
@@ -332,6 +332,20 @@ select pg_temp.read('b4', 'group', jsonb_build_array(pg_temp.obj('group', 'old-1
 select pg_temp.read('b4', 'group', jsonb_build_array(pg_temp.obj('group', 'old-1', 'Stays')), 3);
 select is((select (not_returned_since = pg_temp.at(2))::text from public.directory_objects where connection_id = pg_temp.id('e4') and object_id = 'old-2') || pg_temp.events('e4'),
   'truenone', 'an object that was gone before the starting point is marked, and is no change');
+-- An answer can leave out the secrets or the requested permissions: the next one is compared with the last that held them.
+create function pg_temp.b4(p_name text, p_hours numeric, p_more jsonb) returns void language sql as $$
+  select pg_temp.read('b4', 'application', jsonb_build_array(pg_temp.app('a1', p_name, p_more), pg_temp.app('a0', 'Other')), p_hours) $$;
+select pg_temp.b4('Shop', 4, '{"credentials":[{"kind":"secret","credential_key":"k1","end_at":"@soon"}],"requested":[{"key":"x:role:r1","resourceAppId":"x","permissionId":"r1","kind":"role"}]}');
+select pg_temp.b4('Shop', 4.1, '{"properties":{"secretsReturned":false,"certificatesReturned":true}}');
+select pg_temp.b4('Shop', 4.2, '{"credentials":[{"kind":"secret","credential_key":"k1","end_at":"@soon"},{"kind":"secret","credential_key":"k2","end_at":"@soon"}],"requested":[]}');
+select is((select string_agg(area || '/' || action || '/' || (read_from = pg_temp.at(4)), ' ' order by area) from public.directory_changes
+            where connection_id = pg_temp.id('e4') and detected_at > pg_temp.at(4)),
+  'credential/added/true requested_permission/removed/true', 'both are recorded, since the answer that still held the list');
+select pg_temp.read('b4', 'application', jsonb_build_array(pg_temp.app('a0', 'Other')), 4.3);
+select pg_temp.b4('Shop, new name', 4.4, '{"credentials":[{"kind":"secret","credential_key":"k2","end_at":"@soon"}]}');
+select is((select string_agg(area || '/' || action || '/' || (read_from = pg_temp.at(4.2)), ' ' order by area) from public.directory_changes
+            where connection_id = pg_temp.id('e4') and detected_at > pg_temp.at(4.2)),
+  'credential/removed/true object/changed/true', 'an application the last read lacked is compared with the one before');
 -- Very many changes of one kind.
 select pg_temp.read('b1', 'group', (select jsonb_agg(pg_temp.obj('group', 'bulk-' || n, 'Bulk ' || n)) from generate_series(1, 1200) n)
   || jsonb_build_array(pg_temp.obj('group', 'g1', 'Operations'), pg_temp.obj('group', 'g2', 'Hidden group')), 2);
@@ -381,7 +395,8 @@ select is((select string_agg(r ->> 'connection_id', ',') from jsonb_array_elemen
 select is((select string_agg(k, ',') from jsonb_object_keys(public.directory_checks(pg_temp.id('a1'))) k where k not in (pg_temp.id('e1')::text, pg_temp.id('e3')::text)), null,
   'and only its numbers');
 select pg_temp.as_user(4);
-select is((select count(*)::int from public.directory_links) + (select count(*)::int from public.directory_changes), 0, 'another organization reads nothing');
+select is((select count(*)::int from public.directory_links where connection_id <> pg_temp.id('e4'))
+        + (select count(*)::int from public.directory_changes where connection_id <> pg_temp.id('e4')), 0, 'another organization reads nothing but its own');
 select is(public.directory_relations(pg_temp.id('e1'), 'application_owner', 'a1'), null, 'also not by the id of a connection');
 
 -- 6. Lists, relations and checks
