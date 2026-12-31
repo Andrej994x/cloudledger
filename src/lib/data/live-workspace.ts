@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { isRole, ROLE_PERMISSIONS } from "@/lib/permissions";
 import type { Database } from "@/types/database";
 import { toOrganization } from "./mappers";
+import { readSteady } from "./read-all";
 import type { Workspace } from "./repository";
 
 type Db = SupabaseClient<Database>;
@@ -22,22 +23,30 @@ export async function loadLiveWorkspace(
   userId: string,
   preferredOrgId: string | null,
 ): Promise<Workspace | null> {
-  const [profileRes, membershipsRes] = await Promise.all([
+  const [profileRes, rows] = await Promise.all([
     db
       .from("profiles")
       .select("email, full_name, avatar_path, default_organization_id")
       .eq("id", userId)
       .maybeSingle(),
-    db
-      .from("organization_members")
-      .select("organization_id, role, client_access, organizations!inner(name, is_demo)")
-      .eq("user_id", userId)
-      .order("created_at"),
+    readSteady(
+      "Organizations",
+      (from, to) =>
+        db
+          .from("organization_members")
+          .select("organization_id, role, client_access, organizations!inner(name, is_demo)")
+          .eq("user_id", userId)
+          .order("created_at")
+          .order("organization_id")
+          .range(from, to),
+      (error) => {
+        throw error;
+      },
+    ),
   ]);
   if (profileRes.error) throw profileRes.error;
-  if (membershipsRes.error) throw membershipsRes.error;
 
-  const memberships = (membershipsRes.data ?? []).flatMap((m) => {
+  const memberships = rows.flatMap((m) => {
     const org = m.organizations as { name: string; is_demo: boolean } | null;
     if (!org || !isRole(m.role)) return [];
     return [

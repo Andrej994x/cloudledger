@@ -144,6 +144,40 @@ describe("Security: identity checks", () => {
     expect(await screen.findByText(/^Nothing is known yet/)).toBeVisible();
   });
 
+  it.each([
+    ["failed", { status: "error", message: "No answer" }, /the latest synchronization did not/],
+    ["is old", { status: "available" }, /: no newer read\./],
+  ])("a complete read whose successor %s is not called current", async (_, status, why) => {
+    const at = new Date(Date.now() - 20 * 86_400_000).toISOString();
+    const old = { ...status, checkedAt: at, lastCompleteAt: at };
+    const c = {
+      ...northstar(),
+      capabilities: {
+        ...northstar().capabilities,
+        directory_applications: old,
+        directory_application_owners: old,
+      },
+    };
+    const reads = {
+      ...only({ noOwner: 0, expired: 0, expiring: 0, highImpact: 0 }),
+      listGraphConnections: () => Promise.resolve([c]),
+      directoryFindings: () => Promise.resolve({ rows: [], total: 0 }),
+    };
+    nav.params = "tab=identity&check=no_owner";
+    const security = show(<SecurityPage />, reads);
+    expect(await screen.findByText(/^None in the last complete read, which is not/)).toBeVisible();
+    expect(screen.getByRole("list", { name: "Not fully read" })).toHaveTextContent(why);
+    security.unmount();
+    nav.params = "tab=identity";
+    const advice = show(<RecommendationsPage />, reads);
+    expect(await screen.findByText("Nothing stands out in what was read so far.")).toBeVisible();
+    advice.unmount();
+    show(<GovernancePage />, reads);
+    const card = within(await screen.findByTestId(`governance-${c.id}`));
+    // The same sentence of several checks stands once.
+    expect(card.getAllByText(why)).toHaveLength(1);
+  });
+
   it("another check or directory is one change of the address", async () => {
     nav.params = `tab=identity&check=expired&connection=${northstar().id}`;
     show(<SecurityPage />);
@@ -179,7 +213,7 @@ describe("Recommendations: identity", () => {
     all.unmount();
     show(<RecommendationsPage />, only({ ...zero, grantsRead: 1 }));
     expect(await screen.findByText("Nothing stands out in what was read so far.")).toBeVisible();
-    expect(screen.getByText(/^Not everything was read in Northstar Entra ID/)).toBeVisible();
+    expect(screen.getByText(/^Data of Northstar Entra ID is incomplete/)).toBeVisible();
   });
 });
 

@@ -54,6 +54,10 @@ export class ListChangedError extends Error {
  * `readAll` for the lists people keep themselves (clients, projects, access of members): every
  * page repeats the last row of the page before. A row added or removed in between moves it, and
  * the list is read again instead of being shown, or saved, with a row missing.
+ *
+ * Changes that cancel each other out before that row leave it in its place, and with it every row
+ * after it: such a list is the one from the moment its earlier page was read. Only a row that
+ * changes its place in the order itself can be missed, so what is saved is read in order of its id.
  */
 export async function readSteady<T>(
   what: string,

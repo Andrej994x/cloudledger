@@ -1,7 +1,12 @@
 "use client";
 
 import { useMemo } from "react";
-import { clientResourceKey, fetchResourcesById, fetchResourcesByKey } from "@/lib/data/fetch-all";
+import {
+  clientResourceKey,
+  fetchAllRows,
+  fetchResourcesById,
+  fetchResourcesByKey,
+} from "@/lib/data/fetch-all";
 import { useRepoQuery } from "@/lib/data/hooks";
 import type { Refinement } from "@/lib/data/scope-context";
 import { useNow } from "@/lib/data/use-now";
@@ -208,16 +213,18 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
             r.listCredentialAlerts(clientId),
             listExpiredApplications(r, graphConnections, clientId),
             r.directoryChecks(clientId),
-            r
-              .listDirectoryChanges({
-                clientId,
-                area: "granted_permission",
-                action: "added",
-                highImpact: true,
-                from: addDays(todayISO(), -NEW_GRANT_DAYS),
-                pageSize: 500,
-              })
-              .then((page) => page.rows),
+            fetchAllRows(
+              (at) =>
+                r.listDirectoryChanges({
+                  clientId,
+                  area: "granted_permission",
+                  action: "added",
+                  highImpact: true,
+                  from: addDays(todayISO(), -NEW_GRANT_DAYS),
+                  ...at,
+                }),
+              { pageSize: 500 },
+            ).then((all) => all.rows),
           ])
         : [[], [], undefined, []];
     // Alert targets are ARM ids: resolve them to inventory resources (scope filter, links).

@@ -183,6 +183,14 @@ describe("B3-W1: complete reads beyond the 1,000-row Data API cap", () => {
         where organization_id = ${orgId} and name like 'Many %'`;
     const listed = (await repo.listMembers()).find((x) => x.userId === member.id)!;
     expect(listed.clientIds).toHaveLength(1050);
+
+    // Saving the member again keeps all of them, and takes away many at once.
+    const now = async () =>
+      (await repo.listMembers()).find((x) => x.userId === member.id)!.clientIds.length;
+    await repo.updateMember(member.id, { role: "finance", clientIds: listed.clientIds });
+    expect(await now()).toBe(1050);
+    await repo.updateMember(member.id, { clientIds: listed.clientIds.slice(0, 40) });
+    expect(await now()).toBe(40);
   });
 
   it("lists every environment, rule, policy, saved view, invitation, member and filter (L-04)", async () => {

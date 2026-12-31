@@ -56,6 +56,12 @@ const PAGES = [
   "/app/identity?tab=applications",
   "/app/identity?tab=applications&view=enterprise",
   "/app/security?tab=access",
+  "/app/security?tab=identity&check=expired",
+  "/app/security?tab=identity&check=no_owner",
+  "/app/security?tab=identity&check=high_impact",
+  "/app/changes?tab=identity",
+  "/app/recommendations?tab=identity",
+  "/app/governance?tab=identity",
   "/app/connections",
   "/app/clients",
   "/app/actions",
@@ -97,7 +103,7 @@ const contentOf = (t: TenantKey) => [
 
 for (const s of SUBJECTS) {
   test(`${s.name}: ${PAGES.length} pages show only permitted directories`, async ({ page }) => {
-    test.setTimeout(200_000);
+    test.setTimeout(300_000);
     await enter(page, s.name);
     const forbidden = TENANTS.filter((t) => !s.tenants.includes(t)).flatMap(contentOf);
     const found: Record<string, string[]> = {};
@@ -145,6 +151,9 @@ test("another organization's or client's connection in the address opens nothing
     `/app/identity?tab=applications&connection=${conn("t2c1", "b1").connectionId}&q=DIR`,
     `/app/connections?connection=${hidden.connectionId}`,
     `/app/clients/${hidden.clientId}`,
+    `/app/changes?tab=identity&connection=${hidden.connectionId}`,
+    `/app/security?tab=identity&check=no_owner&connection=${hidden.connectionId}`,
+    `/app/governance?tab=identity&connection=${conn("t2c1", "b1").connectionId}`,
     `/app/reports/view?type=identity&client=${hidden.clientId}&from=${FROM}&to=${TO}`,
   ]) {
     await page.goto(url);

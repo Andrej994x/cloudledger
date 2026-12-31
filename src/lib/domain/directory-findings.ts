@@ -1,7 +1,8 @@
 import { CAPABILITY_OF_RELATION, CAPABILITY_OF_TYPE } from "./directory";
 import type { ReadableConnection } from "./directory-read";
-import { formatNumber, pluralize } from "./format";
+import { formatDate, formatNumber, pluralize } from "./format";
 import type { ImpactReason } from "./high-impact-permissions";
+import { connectionRead } from "./read-coverage";
 
 /**
  * What stands out in a directory by its own facts: an end date, an owner list Microsoft returned
@@ -191,6 +192,41 @@ export function checkResult(
         ? null
         : `Known for ${formatNumber(read)} of ${formatNumber(of)} ${check === "no_owner" ? "app registrations" : "enterprise applications"}.`,
   };
+}
+
+/**
+ * That a check rests on an older read, with its date; null when everything it uses is current. A
+ * relation that was read in part is not old: what it lacks is said by its coverage.
+ */
+export function checkAge(
+  check: DirectoryCheck,
+  c: ReadableConnection,
+  now: Date,
+  staleAfterHours: number,
+): string | null {
+  const lists =
+    check === "no_owner"
+      ? (["application"] as const)
+      : check === "high_impact"
+        ? (["service_principal"] as const)
+        : (["application", "service_principal"] as const);
+  const relation =
+    check === "no_owner" || check === "high_impact"
+      ? c.capabilities[CAPABILITY_OF_RELATION[RELATION_OF_CHECK[check]]]
+      : undefined;
+  const used = [
+    ...lists.map((t) => c.capabilities[CAPABILITY_OF_TYPE[t]]),
+    ...(relation?.status === "partial" ? [] : [relation]),
+  ].map((status) => connectionRead(status, now, staleAfterHours));
+  // A synchronization that stopped before it read anything is recorded on the connection.
+  const missed = c.status === "error" || used.some((r) => r.latestIncomplete);
+  const old = used.filter((r) => r.completeAt && (r.stale || r.latestIncomplete || missed));
+  if (!old.length) return null;
+  const from = old.map((r) => r.completeAt!).sort()[0]!;
+  const date = `${formatDate(from, { time: true })} UTC`;
+  return missed
+    ? `Data of ${date}: the latest synchronization did not read it again.`
+    : `Data of ${date}: no newer read.`;
 }
 
 /** "3", "At least 3" or "Unknown". */

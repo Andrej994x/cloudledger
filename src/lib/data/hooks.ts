@@ -29,6 +29,15 @@ export function useWorkspaceKey(): readonly unknown[] {
   return useMemo(() => [ws.mode, ws.organization.id] as const, [ws.mode, ws.organization.id]);
 }
 
+/**
+ * The last part of every key: what was read with one role is not shown after the role changed,
+ * also where the page asks for the permission only before the request (C-16).
+ */
+function useAccessKey(): string {
+  const { role, clientAccess } = useWorkspace();
+  return `${role}:${clientAccess}`;
+}
+
 export function useRepoQuery<T>(
   key: QueryKey,
   fn: (repo: EstateRepository) => Promise<T>,
@@ -36,8 +45,9 @@ export function useRepoQuery<T>(
 ) {
   const repo = useRepository();
   const ns = useWorkspaceKey();
+  const access = useAccessKey();
   return useQuery<T, Error, T, QueryKey>({
-    queryKey: [...ns, ...key],
+    queryKey: [...ns, ...key, access],
     queryFn: () => fn(repo),
     ...options,
   });
@@ -57,13 +67,16 @@ export function usePagedQuery<T>(
   { pageSize, enabled }: { pageSize?: number; enabled?: boolean } = {},
 ) {
   const ns = useWorkspaceKey();
+  const access = useAccessKey();
   const listKey = JSON.stringify([...ns, ...key]);
   const pager = usePage(listKey, pageSize);
   const at = { page: pager.page, pageSize: pager.pageSize };
   const query = useRepoQuery([...key, at.page, at.pageSize], (r) => load(r, at), {
     enabled,
     placeholderData: (previous, before) =>
-      before && JSON.stringify(before.queryKey.slice(0, -2)) === listKey ? previous : undefined,
+      before?.queryKey.at(-1) === access && JSON.stringify(before.queryKey.slice(0, -3)) === listKey
+        ? previous
+        : undefined,
   });
   const total = query.data?.total ?? 0;
   return {

@@ -126,7 +126,13 @@ const listResources = vi.fn();
 const never = () => new Promise<never>(() => {});
 const fails = () => Promise.reject(new Error("offline"));
 
-function show(role: Role = "owner") {
+function show(role: Role = "owner", more: Partial<EstateRepository> = {}) {
+  const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = (of: Role) => tree(of, more, queries);
+  const view = render(page(role));
+  return { ...view, as: (of: Role) => view.rerender(page(of)) };
+}
+function tree(role: Role, more: Partial<EstateRepository>, queries: QueryClient) {
   const workspace = {
     mode: "live",
     basePath: "/app",
@@ -146,15 +152,14 @@ function show(role: Role = "owner") {
     listSyncJobs: async () => ({ rows: [], total: 0 }),
     listResources,
     directoryCounts: async () => new Map([["g1", counts]]),
+    ...more,
   } as unknown as EstateRepository;
-  return render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
+  return (
+    <QueryClientProvider client={queries}>
       <WorkspaceProvider workspace={workspace} repository={repository}>
         <ConnectionsPage />
       </WorkspaceProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
 }
 const tenant = async (id: string) => within(await screen.findByTestId(`tenant-${id}`));
@@ -520,6 +525,21 @@ describe("what is not confirmed", () => {
     });
     expect(push).toHaveBeenCalledWith("/app/inventory");
   });
+});
+
+it("what was read of a directory with one role is gone when the role changes (C-16)", async () => {
+  const app = "00000000-0000-4000-8000-0000000000f1";
+  data.graph = async () => [graph({ applicationId: app })];
+  const asked = vi.fn(async () => [
+    { connectionId: "g1", clientId: CLIENT, appId: app, lastSecretEndAt: at, credentials: [] },
+  ]);
+  const page = show("owner", { listCredentialAlerts: asked as never });
+  const notice = /^Every secret of its application in Microsoft Entra ID has expired/;
+  expect(await screen.findByText(notice)).toBeVisible();
+  page.as("viewer");
+  await tenant(STAFF);
+  expect(screen.queryByText(notice)).toBeNull();
+  expect(asked).toHaveBeenCalledTimes(1);
 });
 
 describe("the directory, after the administrator consent for Azure", () => {

@@ -182,6 +182,30 @@ describe("an empty Action Center", () => {
   });
 });
 
+it("counts every newly granted permission, also beyond the first page", async () => {
+  const at = new Date().toISOString();
+  const grants = Array.from({ length: 501 }, (_, i) => ({
+    id: `grant-${i}`,
+    connectionId: graph.id,
+    clientId: graph.clientId,
+    objectType: "service_principal",
+    objectId: `sp-${i}`,
+    objectName: `App ${i}`,
+    area: "granted_permission",
+    action: "added",
+    details: { permission: "Directory.ReadWrite.All" },
+    detectedAt: at,
+  }));
+  show({
+    listDirectoryChanges: ((q: { page: number; pageSize: number }) =>
+      Promise.resolve({
+        rows: grants.slice((q.page - 1) * q.pageSize, q.page * q.pageSize),
+        total: grants.length,
+      })) as never,
+  });
+  expect(await screen.findByText(/^501 high-impact permissions newly granted in/)).toBeVisible();
+});
+
 describe("credentials that expired long ago", () => {
   it("stay as one item, found by the name of each application", async () => {
     const apps = Array.from({ length: 12 }, (_, i) => app(i, 90 + i));

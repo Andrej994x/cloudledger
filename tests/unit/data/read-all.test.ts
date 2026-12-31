@@ -51,6 +51,21 @@ describe("readSteady", () => {
     expect(rows).toEqual(t.now());
   });
 
+  it("changes that cancel each other out within a page read before leave no other row out", async () => {
+    let list = Array.from({ length: 1_500 }, (_, i) => ({ id: `r${i}` }));
+    const before = list;
+    const rows = await readSteady(
+      "rows",
+      async (from, to) => {
+        const data = list.slice(from, to + 1);
+        if (from === 0) list = [{ id: "new" }, ...list.filter((r) => r.id !== "r5")];
+        return { data, error: null };
+      },
+      fail,
+    );
+    expect(rows).toEqual(before);
+  });
+
   it("fails, instead of leaving a row out, when the list never stands still", async () => {
     await expect(readSteady("Clients", moving(9).page, fail)).rejects.toThrow(
       "Clients: the list changed while it was read. Try again.",

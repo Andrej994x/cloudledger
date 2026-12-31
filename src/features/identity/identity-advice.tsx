@@ -34,7 +34,10 @@ export function IdentityAdvice() {
     found: d.results(check).filter((r) => r.result.count),
   })).filter((a) => a.found.length);
   const unread = d.directories.filter((c) =>
-    DIRECTORY_CHECKS.some((check) => d.results(check, c.id)[0]?.result.complete !== true),
+    DIRECTORY_CHECKS.some((check) => {
+      const r = d.results(check, c.id)[0];
+      return r?.result.complete !== true || r.old;
+    }),
   );
   return (
     <>
@@ -88,8 +91,8 @@ export function IdentityAdvice() {
       )}
       {unread.length > 0 && (
         <p className="mt-3 text-xs text-muted-foreground">
-          Not everything was read in {unread.map(title).join(", ")}. Security, Identity says what is
-          missing.
+          Data of {unread.map(title).join(", ")} is incomplete or not current. Security, Identity
+          checks says what is missing.
         </p>
       )}
     </>
@@ -117,6 +120,10 @@ export function IdentityGovernance() {
       <div className="grid gap-4 xl:grid-cols-2">
         {d.directories.map((c) => {
           const n = d.numbers(c.id);
+          // Usually the same sentence for every check, so it stands once.
+          const old = [
+            ...new Set(DIRECTORY_CHECKS.map((check) => d.results(check, c.id)[0]?.old)),
+          ].filter((text) => !!text);
           const several = n ? Math.max(0, n.ownersRead - n.noOwner - n.oneOwner) : 0;
           const owners: [string, number][] = n
             ? [
@@ -133,6 +140,11 @@ export function IdentityGovernance() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid content-start gap-1.5 text-sm">
+                {old.map((text) => (
+                  <p key={text} className="text-xs text-warning">
+                    {text}
+                  </p>
+                ))}
                 {DIRECTORY_CHECKS.map((check) => {
                   const r = d.results(check, c.id)[0]?.result;
                   return (

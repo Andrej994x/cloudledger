@@ -1760,17 +1760,33 @@ export class LiveRepository implements EstateRepository {
     }
     if (patch.clientIds) {
       const wanted: string[] = [...new Set(patch.clientIds)];
-      // The ids are interpolated into a PostgREST filter below, so only accept UUIDs.
       if (wanted.some((id) => !UUID_RE.test(id))) throw new RepositoryError("Invalid client id");
       // Remove clients no longer granted, then add new ones. Composite foreign keys reject
-      // clients that belong to another organization.
-      let del = this.db
-        .from("client_members")
-        .delete()
-        .eq("organization_id", this.orgId)
-        .eq("user_id", userId);
-      if (wanted.length) del = del.not("client_id", "in", `(${wanted.join(",")})`);
-      check(await del);
+      // clients that belong to another organization. An address holds about 200 ids, so what goes
+      // is looked up first instead of naming everything that stays.
+      const assigned = await readSteady(
+        "Clients of the member",
+        (from, to) =>
+          this.db
+            .from("client_members")
+            .select("client_id")
+            .eq("organization_id", this.orgId)
+            .eq("user_id", userId)
+            .order("client_id")
+            .range(from, to),
+        fail,
+      );
+      const keep = new Set(wanted);
+      const gone = assigned.map((a) => a.client_id).filter((id) => !keep.has(id));
+      for (const part of lookupParts(gone, 100))
+        check(
+          await this.db
+            .from("client_members")
+            .delete()
+            .eq("organization_id", this.orgId)
+            .eq("user_id", userId)
+            .in("client_id", part),
+        );
       if (wanted.length) {
         check(
           await this.db.from("client_members").upsert(

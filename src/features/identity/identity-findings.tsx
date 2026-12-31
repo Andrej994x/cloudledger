@@ -22,9 +22,11 @@ import {
   useDirectoryTitle,
 } from "@/lib/data/hooks";
 import { isRefined, useScope } from "@/lib/data/scope-context";
+import { useNow } from "@/lib/data/use-now";
 import { useQueryParams } from "@/lib/data/use-query-param";
-import { useHref } from "@/lib/data/workspace-context";
+import { useHref, useWorkspace } from "@/lib/data/workspace-context";
 import {
+  checkAge,
   checkResult,
   checkTotal,
   CHECK_TEXT,
@@ -49,6 +51,8 @@ export function useCheckedDirectories() {
   const { clientId } = useScope();
   const graph = useGraphConnections(clientId);
   const checks = useDirectoryChecks(clientId);
+  const now = useNow();
+  const { stale_after_hours: staleAfter } = useWorkspace().organization.settings;
   // A disconnected directory is no longer read: nothing can be said about it now.
   const directories = useMemo(
     () => (graph.data ?? []).filter((c) => c.status !== "disabled"),
@@ -59,7 +63,15 @@ export function useCheckedDirectories() {
       .filter((c) => !only || c.id === only)
       .flatMap((c) => {
         const n = checks.data?.get(c.id);
-        return n ? [{ connection: c, result: checkResult(check, c, n) }] : [];
+        return n
+          ? [
+              {
+                connection: c,
+                result: checkResult(check, c, n),
+                old: checkAge(check, c, now, staleAfter),
+              },
+            ]
+          : [];
       });
   return {
     clientId,
@@ -130,7 +142,7 @@ export function IdentityFindings() {
   const state = DirectoriesState({ of: d });
   if (state) return state;
   const results = d.results(check, chosen?.id);
-  const open = results.filter((r) => r.result.text);
+  const open = results.filter((r) => r.result.text || r.old);
   const text = CHECK_TEXT[check];
   return (
     <>
@@ -176,9 +188,10 @@ export function IdentityFindings() {
       </p>
       {open.length > 0 && (
         <ul className="mb-3 grid gap-0.5 text-xs text-muted-foreground" aria-label="Not fully read">
-          {open.map(({ connection: c, result }) => (
+          {open.map(({ connection: c, result, old }) => (
             <li key={c.id}>
-              <span className="font-medium">{title(c)}:</span> {result.text}
+              <span className="font-medium">{title(c)}:</span>{" "}
+              {[result.text, old].filter(Boolean).join(" ")}
             </li>
           ))}
         </ul>
@@ -194,20 +207,25 @@ export function IdentityFindings() {
           getRowId={(f) => `${f.id}`}
           pagination={list.pagination}
           caption={text.label}
-          empty={emptyText(results.map((r) => r.result))}
+          empty={emptyText(
+            results.map((r) => r.result),
+            results.some((r) => r.old),
+          )}
         />
       )}
     </>
   );
 }
 
-/** "None" only when everything was read. */
-const emptyText = (results: readonly CheckResult[]): string =>
+/** "None" only when everything was read, and "now" only when that read is current. */
+const emptyText = (results: readonly CheckResult[], old: boolean): string =>
   results.some((r) => r.count === null)
     ? "Nothing is known yet: the lists behind this check have not been read completely."
     : results.some((r) => !r.complete)
       ? "None among the applications that were read."
-      : "None. Every application of the connected directories was read.";
+      : old
+        ? "None in the last complete read, which is not current."
+        : "None. Every application of the connected directories was read.";
 
 export function DocsLink({ href }: { href: string }) {
   return (
