@@ -4,7 +4,7 @@ import { useCallback, useState } from "react";
 import { useScope } from "@/lib/data/scope-context";
 
 /** Rows per page a person can choose; compact lists start with 25, detailed ones with 10. */
-export const PAGE_SIZES = [10, 25, 50] as const;
+export const PAGE_SIZES = [10, 25, 50, 100] as const;
 export const COMPACT_PAGE_SIZE = 25;
 export const DETAILED_PAGE_SIZE = 10;
 

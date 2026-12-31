@@ -248,9 +248,19 @@ function announce({ azure, graph }: Outcome, client: string) {
     });
 }
 
-/** A name nobody has to think about; it can be changed and is not used twice. */
-function suggestName(client: string, kind: Kind, taken: readonly string[]): string {
-  const base = `${client.slice(0, 80)}${kind === "both" ? "" : ` ${kind === "azure" ? "Azure" : "Entra ID"}`}`;
+/**
+ * A name nobody has to think about; it can be changed and is not used twice. A directory that
+ * Azure names has that name (usually its domain), so that two of one client differ at once (H-01).
+ */
+export function suggestName(
+  client: string,
+  kind: Kind,
+  taken: readonly string[],
+  directory: string | null = null,
+): string {
+  const base =
+    directory?.slice(0, 90) ??
+    `${client.slice(0, 80)}${kind === "both" ? "" : ` ${kind === "azure" ? "Azure" : "Entra ID"}`}`;
   const used = new Set(taken.map((n) => n.toLowerCase()));
   for (let n = 1; ; n++) {
     const name = n === 1 ? base : `${base} ${n}`;
@@ -365,6 +375,19 @@ function ApplicationForm({
   const id = (name: string) => `${kind}-${name}`;
   const typed = tenantIdOf(useWatch({ control: form.control, name: "tenantId" }));
   const known = kind === "azure" ? undefined : found.find((d) => d.tenantId === typed);
+  const suggested = suggestName(
+    client.name,
+    kind,
+    existing.map((c) => c.displayName),
+    // The tenant of Azure has the name of its connection here, which is not the directory's.
+    known?.resourceId ? known.name : null,
+  );
+  const named = !!form.formState.dirtyFields.displayName;
+  const { resetField } = form;
+  // Follows the tenant that is entered, until somebody writes a name.
+  useEffect(() => {
+    if (!named) resetField("displayName", { defaultValue: suggested });
+  }, [named, suggested, resetField]);
   const confirming = warnings.length > 0;
 
   const send = form.handleSubmit((values) => {

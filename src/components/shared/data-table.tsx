@@ -163,7 +163,7 @@ export function DataTable<T>({
       className={cn("rounded-lg border bg-card", className)}
       footerClassName="border-t"
     >
-      <Table>
+      <Table stickyHeader={rows.length > 10}>
         {caption && <caption className="sr-only">{caption}</caption>}
         <TableHeader>
           {table.getHeaderGroups().map((hg) => (

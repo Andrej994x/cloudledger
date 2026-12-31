@@ -13,7 +13,7 @@ import { AccessHealthView } from "./access-health";
 
 /** Parts shared by the steps that connect Azure, Microsoft Graph, or both. */
 
-/** The three permissions of Graph Core and what each one opens in the tenant (plan 4.1). */
+/** The three permissions, what CloudLedger shows of each, and what each one opens in the tenant. */
 export const GRAPH_PERMISSIONS = [
   {
     permission: "User.ReadBasic.All",
@@ -22,13 +22,14 @@ export const GRAPH_PERMISSIONS = [
   },
   {
     permission: "Group.ReadBasic.All",
-    shows: "Name, description, type and email address of every group",
-    opens: "Basic properties of every group. No members and no content",
+    shows: "Name, description, type, email address and direct members of every group",
+    opens:
+      "Basic properties and members of every group. No content, and no members of a group that hides them",
   },
   {
     permission: "Application.Read.All",
     shows:
-      "App registrations and enterprise applications, with the names and dates of their secrets and certificates",
+      "App registrations and enterprise applications: owners, application permissions, federated credentials, and the names and dates of secrets and certificates",
     opens: "Every application in the tenant with all its properties. Never a secret value",
   },
 ] as const;

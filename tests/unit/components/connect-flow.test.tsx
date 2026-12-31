@@ -516,6 +516,23 @@ describe("links that name the service", () => {
     expect(await screen.findByRole("radio", { name: /^Microsoft Entra ID/ })).toBeChecked();
   });
 
+  it("the domain Azure names is the suggested name, until somebody writes another (H-01)", async () => {
+    data.azure = [azure()];
+    data.graph = [graph()];
+    data.found = [ciam];
+    show({ client: CLIENT, see: "directory", tenant: T2, direct: true });
+    await form("Microsoft Entra ID");
+    const name = () => field("Connection name").value;
+    await waitFor(() => expect(name()).toBe("shoppers.example"));
+    // Another tenant: the name does not stay behind.
+    fireEvent.change(field("Tenant ID"), { target: { value: T1 } });
+    await waitFor(() => expect(name()).toBe("Contoso Entra ID"));
+    fireEvent.change(field("Connection name"), { target: { value: "Shop customers" } });
+    fireEvent.change(field("Tenant ID"), { target: { value: T2 } });
+    await waitFor(() => expect(text()).toMatch(/Customer directory/));
+    expect(name()).toBe("Shop customers");
+  });
+
   it("Add another directory asks only which one, not for the service", async () => {
     data.azure = [azure()];
     data.graph = [graph()];

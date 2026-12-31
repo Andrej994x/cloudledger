@@ -1,8 +1,9 @@
 "use client";
 
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-react";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -22,6 +23,57 @@ export interface Pagination {
   onPageChange: (page: number) => void;
   /** Without it the number of rows is fixed. */
   onPageSizeChange?: (size: number) => void;
+}
+
+/** The page as a number that can be typed; a number past the end opens the last page. */
+function PageField({
+  page,
+  pages,
+  label,
+  onPage,
+}: {
+  page: number;
+  pages: number;
+  label: string;
+  onPage: (page: number) => void;
+}) {
+  const [typed, setTyped] = useState<string | null>(null);
+  const leave = (move: boolean) => {
+    const n = typed ? Number(typed) : NaN;
+    setTyped(null);
+    if (move && n >= 1) {
+      const next = Math.min(n, pages);
+      if (next !== page) onPage(next);
+    }
+  };
+  return (
+    <span className="flex items-center gap-1.5 px-1 whitespace-nowrap tabular-nums">
+      <Input
+        aria-label={`Page of ${label}, 1 to ${pages}`}
+        inputMode="numeric"
+        autoComplete="off"
+        value={typed ?? String(page)}
+        // On focus for the keyboard, on click because the press itself places the cursor after it.
+        onFocus={(e) => e.target.select()}
+        onClick={(e) => typed === null && e.currentTarget.select()}
+        onChange={(e) => setTyped(e.target.value.replace(/\D/g, "").slice(0, 7))}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            leave(true);
+          } else if (e.key === "Escape" && typed !== null) {
+            e.stopPropagation();
+            leave(false);
+          }
+        }}
+        // Leaving the field is not a request for another page.
+        onBlur={() => leave(false)}
+        className="h-8 px-1 text-center"
+        style={{ width: `${String(pages).length + 3}ch` }}
+      />
+      / {formatNumber(pages)}
+    </span>
+  );
 }
 
 /**
@@ -128,9 +180,14 @@ export function PagedResults({
               <div className="flex items-center">
                 {step(1, "First page", ChevronsLeft, page <= 1)}
                 {step(page - 1, "Previous page", ChevronLeft, page <= 1)}
-                <span className="px-1.5 whitespace-nowrap tabular-nums">
-                  {formatNumber(page)} / {formatNumber(pages)}
-                </span>
+                {/* With three pages the buttons reach every one of them. */}
+                {pages > 3 ? (
+                  <PageField page={page} pages={pages} label={label} onPage={go} />
+                ) : (
+                  <span className="px-1.5 whitespace-nowrap tabular-nums">
+                    {page} / {pages}
+                  </span>
+                )}
                 {step(page + 1, "Next page", ChevronRight, page >= pages)}
                 {step(pages, "Last page", ChevronsRight, page >= pages)}
               </div>

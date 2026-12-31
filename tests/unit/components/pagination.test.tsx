@@ -89,6 +89,40 @@ describe("pages of a list", () => {
     expect(button("Next page")).toBeDisabled();
   });
 
+  it("a page can be typed; past the end is the last page, and nothing is not page 0", async () => {
+    render(<DataTable filterKey="" data={make(636)} columns={columns} caption="Things" />);
+    const field = screen.getByRole("textbox", { name: "Page of Things, 1 to 26" });
+    await userEvent.type(field, "12{Enter}");
+    expect(screen.getByRole("status")).toHaveTextContent("276–300 of 636");
+    await userEvent.click(field);
+    await userEvent.type(field, "9000{Enter}");
+    expect(screen.getByRole("status")).toHaveTextContent("626–636 of 636");
+    for (const typed of ["0{Enter}", "{Backspace}{Enter}", "abc{Enter}", "3{Escape}"]) {
+      await userEvent.click(field);
+      await userEvent.type(field, typed);
+      expect(screen.getByRole("status")).toHaveTextContent("626–636 of 636");
+      expect(field).toHaveValue("26");
+    }
+    // Leaving the field with a number in it opens nothing.
+    await userEvent.click(field);
+    await userEvent.type(field, "5");
+    await userEvent.tab();
+    expect(screen.getByRole("status")).toHaveTextContent("626–636 of 636");
+  });
+
+  it("three pages need no field: the buttons reach every one", () => {
+    render(<DataTable filterKey="" data={make(59)} columns={columns} />);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByText("1 / 3")).toBeInTheDocument();
+  });
+
+  it("a hundred rows can be shown at once", async () => {
+    render(<DataTable filterKey="" data={make(636)} columns={columns} />);
+    await chooseRows(100);
+    expect(body()).toHaveLength(100);
+    expect(screen.getByRole("status")).toHaveTextContent("1–100 of 636");
+  });
+
   it("does not move the page when the start of the list is on the screen", async () => {
     render(<DataTable filterKey="" data={make(59)} columns={columns} />);
     const rect = vi.spyOn(Element.prototype, "getBoundingClientRect");
