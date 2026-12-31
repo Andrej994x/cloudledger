@@ -179,6 +179,47 @@ Each is one transaction and refuses to run while a synchronization is running. T
 (contract 5) and the new one (6). The new worker refuses a database without the migrations. Order: stop the worker, back up, migrate,
 start the new application and worker.
 
+### Upgrading the local development environment
+
+Only after the owner's explicit approval, in this order, in PowerShell. Dependencies, environment variables and the Supabase
+configuration do not change.
+
+1. Wait until no synchronization runs. Stop the worker and then the application with Ctrl+C in their terminals.
+2. Back up the database to a new folder outside the repository and check that the file is not empty:
+
+   ```powershell
+   $folder = "C:\dev\cloudledger-backups\devdb-$(Get-Date -Format yyyyMMdd-HHmm)"
+   New-Item -ItemType Directory $folder
+   docker exec supabase_db_cloudledger pg_dump -U supabase_admin -d postgres -Fc -f /tmp/before-identity.dump
+   docker cp supabase_db_cloudledger:/tmp/before-identity.dump "$folder\postgres.dump"
+   Get-Item "$folder\postgres.dump" | Select-Object Length
+   ```
+
+   Before the earlier upgrades this file was also restored into a copy without network and compared table by table. Do the same.
+
+3. Take the new version. `--ff-only` refuses if the checkout has commits of its own:
+
+   ```powershell
+   git -C C:\dev\CloudLedger pull --ff-only origin feature/microsoft-graph-core
+   ```
+
+4. In `C:\dev\CloudLedger`: list the migrations, check that exactly the three of 2026-12-31 are missing, and apply them. Never use
+   `db reset` here: it deletes all data.
+
+   ```powershell
+   npx supabase migration list --local
+   npx supabase migration up --local
+   ```
+
+5. Start the application and the worker of the one organization as before (`pnpm worker:dev start --organization <id>`). Never start the
+   general worker.
+6. Sign in. Every Microsoft Graph connection says "Data incomplete.", all earlier data is there, and Changes has no entry of a
+   directory. Nothing was read from Microsoft yet. Section 12 is next, with its own approval.
+
+If step 4 fails, nothing of that migration was applied: each is one transaction. Going back to the earlier code should need no
+restore: the earlier worker was tested on the upgraded database, and every function the earlier application calls kept its form (compared, not
+run). To undo the migrations themselves, restore the backup.
+
 ## 11. Measured
 
 On one development computer (12 logical processors), with a disposable database beside other programs and a synthetic Microsoft
@@ -187,15 +228,15 @@ Graph that answers at once. The times therefore show CloudLedger and its databas
 
 | Directory                                                                                                  | Read         | Requests to Graph | Calls to the database | Time    | Added memory |
 | ---------------------------------------------------------------------------------------------------------- | ------------ | ----------------- | --------------------- | ------- | ------------ |
-| 17,000 objects: 10,000 users, 1,000 groups, 1,000 app registrations, 5,000 enterprise applications         | first        | 557               | 125                   | 12–15 s | 26–38 MB     |
+| 17,000 objects: 10,000 users, 1,000 groups, 1,000 app registrations, 5,000 enterprise applications         | first        | 557               | 125                   | 12–15 s | 26–39 MB     |
 |                                                                                                            | unchanged    | 557               | 125                   | 7–11 s  | 7 MB         |
-|                                                                                                            | with changes | 597               | 125                   | 7 s     | 21 MB        |
-| 100,000 objects: 90,000 users, 5,000 groups, 1,000 app registrations, 4,000 enterprise applications (U-02) | first        | 721               | 301                   | 23–28 s | 133–139 MB   |
-|                                                                                                            | unchanged    | 721               | 301                   | 27 s    | 47 MB        |
-| 100 directories of one organization with about 80 objects each, one after the other (U-07)                 | first        | –                 | –                     | 38–45 s | –            |
+|                                                                                                            | with changes | 597               | 125                   | 7 s     | 10–21 MB     |
+| 100,000 objects: 90,000 users, 5,000 groups, 1,000 app registrations, 4,000 enterprise applications (U-02) | first        | 721               | 301                   | 23–28 s | 133–148 MB   |
+|                                                                                                            | unchanged    | 721               | 301                   | 25–27 s | 47–64 MB     |
+| 100 directories of one organization with about 80 objects each, one after the other (U-07)                 | first        | –                 | –                     | 38–49 s | –            |
 
-- **Pages.** At 100,000 objects every list, filter, check and search answers in under 0.4 s; the list of all expired credentials
-  of any age takes about 1 s. With 100 directories the Connections page asks three questions, checks, changes, search and
+- **Pages.** At 100,000 objects every list, filter, check and search answers in under 0.5 s; the list of all expired credentials
+  of any age takes about 1 s, and about 2 s in four questions for 100 directories. With 100 directories the Connections page asks three questions, checks, changes, search and
   the Action Center one each. Names for 5,000 role assignments take 0.2–0.3 s (U-05).
 - **Right after a first large read** the database does not know the size of the new tables yet and can choose a slow plan. The
   same questions were measured with deliberately empty statistics: the slowest takes 2.3 s. Before the correction three of them ran into the
@@ -294,6 +335,44 @@ C-01 to C-14 were corrected on 2026-12-30
 | H-11                      | Implemented                                 | The compact type of C-15                                                                                                                                                                                                                            |
 | U-01                      | Open                                        | Needs a separate approval; repeated reads were tested with synthetic data                                                                                                                                                                           |
 | U-02, U-04, U-05, U-07    | Measured                                    | Section 11. The report asks one question for the expired credentials of all directories                                                                                                                                                             |
-| U-03                      | Measured                                    | One small directory beside all others: the reading functions read its own rows only                                                                                                                                                                 |
+| U-03                      | Measured                                    | One small directory beside all the others: its warnings, checks and changes answer in 7 to 59 ms, because the reading functions read its own rows only                                                                                              |
 | U-06                      | Hosting                                     | [Deployment readiness](../DEPLOYMENT_READINESS.md)                                                                                                                                                                                                  |
 | U-08                      | Implemented                                 | This document and the ones it links to                                                                                                                                                                                                              |
+
+## 14. Independent reviews
+
+Codex CLI, another AI agent, read an export of the code in three rounds and nine parts. It ran nothing, and it reported itself that it did
+not read everything in full. Each finding was checked in the code before anything was changed, and the confirmed ones were corrected with a
+test. The corrections after the third round were not reviewed again.
+
+| Round | Parts                                           | Corrected | Rejected or decided |
+| ----- | ----------------------------------------------- | --------- | ------------------- |
+| 1     | Database, collectors, interface, complete lists | 12        | 2                   |
+| 2     | Database, history, interface                    | 8         | 3                   |
+| 3     | Corrections of round 2: history, interface      | 7         | 0                   |
+
+**Corrected, the ones that mattered most:** an incomplete list of members removed members and wrote a change; "no owner" stayed
+after Microsoft no longer found the application; numbers of unread objects stood in a message that is readable without
+`identity.view`; a repeated commit counted as a second read; an old or failed read was shown as a current "none"; data read
+with one role stayed on the page after a change of the role; a change of members was lost when an answer that proves nothing lay
+between two complete ones; saving a report told an existing directory the person may not see from one that does not exist;
+an unavailable directory in the address was replaced by all the others.
+
+**Rejected with evidence**
+
+- `visibility: null` of a group is not "hidden": Microsoft's own example of the list returns it, and hidden membership can only be set
+  when a group is created.
+- A row that moves from an unread page to one already read, while a long list is loaded, can be missed. The result equals the list at the
+  moment the earlier page was read. It is recorded under [Known limitations](../KNOWN_LIMITATIONS.md).
+
+**Decided, not changed**
+
+- A group above 50,000 members says so itself and does not make the relation of the whole directory incomplete (section 3).
+- The history of a disconnected directory goes after 30 days with its other data (section 4, GR-05).
+- A notice about a credential is sent although the latest read failed. It says that the date comes from the last answer, because the owner
+  decided that unresolved credentials stay visible (C-05).
+
+The reviewers did not finish a complete list of who may read and run what. It was made from the database itself: nobody without a session
+has a right to any table or function, every table has row-level security, every table with data of a directory asks for
+`identity.view`, every function with the rights of its owner has a fixed search path, and every function a member can run works with
+that member's rights or checks the scope itself.

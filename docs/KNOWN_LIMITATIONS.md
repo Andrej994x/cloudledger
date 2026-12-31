@@ -391,6 +391,9 @@ do yet, so nothing is mistaken for a feature.
   does not say that there are more. Classification rules, budgets, policies, members, invitations, environments, saved views,
   histories, relationships of a resource, the choices of a filter in Inventory and the notice about a tenant used twice are now
   read to the end, as the lists, reports and files were before (`tests/integration/complete-reads.test.ts`).
+- **A long list that changes while it is loaded.** A list of more than 1,000 rows is read in several requests, with checks that notice most
+  changes in between. When one row is removed and another one is added at the same moment, in a part that was read already, the result is the
+  list as it was when that part was read. The next loading shows the new one.
 - **More than about 200 monitored subscriptions in one connection (corrected 2026-12-31).** Requests that name every
   subscription go in parts of 100. Checked with 250 synthetic subscriptions; no real tenant of that size was read.
 - **A Microsoft Graph list that changes while its pages are read (L-02).** Microsoft does not promise one state for all
