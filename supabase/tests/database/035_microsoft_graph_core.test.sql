@@ -5,7 +5,7 @@
 -- Every id, tenant and address is invented.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(165);
+select plan(167);
 
 -- Fixture: organizations O1 (clients A and B) and O2 (client C). Tenant T1 is connected to A and
 -- B of O1 and to C of O2; tenant T2 to A only.
@@ -95,8 +95,10 @@ select throws_ok($$ select pg_temp.job('b9', 'd1', 'identity', 'queued') $$, '22
 select throws_ok($$ select * from public.claim_sync_job('old-worker', 3) $$, '22023', null,
   'a worker built before Microsoft Graph Core cannot claim');
 select is(private.provider_capabilities('microsoft_graph'),
-  array['directory_users', 'directory_groups', 'directory_applications', 'directory_service_principals'],
-  'four directory sources');
+  array['directory_users', 'directory_groups', 'directory_applications', 'directory_service_principals',
+        'directory_application_owners', 'directory_service_principal_owners', 'directory_federated_credentials',
+        'directory_granted_permissions', 'directory_group_members'],
+  'four directory lists and the five relations read after them');
 select is(cardinality(private.provider_capabilities('azure')), 21, 'the Azure sources are unchanged');
 select is(private.capability_sync_kind('directory_groups'), 'identity', 'directory sources retry as identity');
 select ok((select bool_and('identity.view' = any (private.role_permissions(r)))
@@ -143,8 +145,16 @@ select is(pg_temp.commit_read('b1', 'user', jsonb_build_array(
   'a complete read is stored');
 select is((select tenant_id || '|' || object_id from public.directory_objects where display_name = 'Mila Example'),
   '35353535-0000-4000-8000-000000000001|aaaa0001', 'rows carry the connection''s tenant and a lower-case id');
+select pg_temp.commit_read('b1', 'user', jsonb_build_array(pg_temp.obj('user', 'aaaa0002', 'Jon Example')),
+  (select t0 + interval '30 minutes' from t_base));
+select is((select (missing_since = (select t0 + interval '30 minutes' from t_base))::text || '|' || (not_returned_since is null)::text
+             from public.directory_objects where connection_id = '00000000-0000-4000-8000-0000000035e1' and object_id = 'aaaa0001'),
+  'true|true', 'one complete read without an object is remembered, and says nothing yet (L-02)');
 select pg_temp.commit_read('b1', 'user', jsonb_build_array(pg_temp.obj('user', 'aaaa0002', 'Jon Renamed')),
   (select t0 + interval '1 hour' from t_base));
+select is((select not_returned_since from public.directory_objects
+            where connection_id = '00000000-0000-4000-8000-0000000035e1' and object_id = 'aaaa0001'),
+  (select t0 + interval '30 minutes' from t_base), 'after the second one it counts as not returned since the first');
 select is((select count(*)::int from public.directory_objects where connection_id = '00000000-0000-4000-8000-0000000035e1'
             and object_id = 'aaaa0001' and not_returned_since is not null), 1,
   'an object that is no longer returned is kept and marked, never called deleted');
@@ -422,7 +432,7 @@ select is((select title from public.notifications where category = 'app_credenti
             and user_id = '00000000-0000-4000-8000-0000000035f1'), 'Billing sync: a credential expires within 7 days',
   'a later stage is announced once per application');
 select ok((select bool_and(body like 'Directory: ' || c.display_name || '. Microsoft returned %'
-                  and link_path = '/identity?tab=applications&connection=' || c.id)
+                  and link_path = '/identity?tab=applications&connection=' || c.id || '&object=app-1')
             from public.notifications n, public.cloud_connections c
            where n.category = 'app_credential_expiry' and n.organization_id = c.organization_id
              and c.id = '00000000-0000-4000-8000-0000000035e1'), 'and it says in which directory');
@@ -432,7 +442,7 @@ select is((select distinct severity from public.notifications where category = '
 delete from public.notifications where category = 'app_credential_expiry' and organization_id = '00000000-0000-4000-8000-0000000035a1';
 select public.notify_expiring_credentials();
 select is(pg_temp.notices(1), 0, 'a deleted notice does not come back');
--- The link opens the list that holds the credential; for both lists, the overview.
+-- The link opens the application that holds the credential; the app registration when both lists do.
 create function pg_temp.link_after(p_app interval, p_sp interval) returns text language plpgsql as $$
 begin
   update public.directory_credentials set end_at = now() + case object_type when 'application' then p_app else p_sp end
@@ -445,10 +455,11 @@ end;
 $$;
 create temp table t_ends as select object_type, object_id, credential_key, end_at from public.directory_credentials
  where connection_id = '00000000-0000-4000-8000-0000000035e1';
-select is(pg_temp.link_after('300 days', '5 days'), '/identity?tab=applications&view=enterprise&connection=e1',
-  'an enterprise application''s credential opens the enterprise applications');
+select is(pg_temp.link_after('300 days', '5 days'), '/identity?tab=applications&view=enterprise&connection=e1&object=sp-1',
+  'an enterprise application''s credential opens that enterprise application');
 delete from public.notifications where category = 'app_credential_expiry' and organization_id = '00000000-0000-4000-8000-0000000035a1';
-select is(pg_temp.link_after('4 days', '4 days'), '/identity?connection=e1', 'credentials in both lists open the overview');
+select is(pg_temp.link_after('4 days', '4 days'), '/identity?tab=applications&connection=e1&object=app-1',
+  'credentials in both lists open the app registration');
 delete from public.notifications where category = 'app_credential_expiry' and organization_id = '00000000-0000-4000-8000-0000000035a1';
 update public.directory_credentials k set end_at = t.end_at from t_ends t
  where k.connection_id = '00000000-0000-4000-8000-0000000035e1' and k.object_type = t.object_type
@@ -594,7 +605,7 @@ update public.organization_members set role = 'security_analyst' where user_id =
 select is(pg_temp.reads(7), 'app_credential_expiry,sync_failed', 'a restricted analyst reads those of their client');
 update public.client_members set client_id = '00000000-0000-4000-8000-0000000035c2'
  where user_id = '00000000-0000-4000-8000-0000000035f7';
-select is(pg_temp.reads(7), 'sync_failed', 'and not after the client is taken away');
+select is(pg_temp.reads(7), 'nothing', 'and none of them after the client is taken away (L-07)');
 set local role authenticated;
 select is(pg_temp.sees(7), '1/0', 'the directory follows at the same moment');
 reset role;
@@ -678,9 +689,9 @@ select j.connection_id, v.cap, j.id, j.claim_generation - v.back
  where j.connection_id = '00000000-0000-4000-8000-0000000035e5'
 on conflict (connection_id, capability) do update set job_id = excluded.job_id, claim_generation = excluded.claim_generation;
 create function pg_temp.lists() returns text language sql as $$
-  select string_agg(cap || '=' || coalesce(c.capabilities -> cap ->> 'status', '-'), ' ' order by cap)
+  select string_agg(cap || '=' || (c.capabilities -> cap ->> 'status'), ' ' order by cap)
     from public.cloud_connections c, unnest(private.directory_capabilities()) cap
-   where c.id = '00000000-0000-4000-8000-0000000035e5';
+   where c.capabilities ? cap and c.id = '00000000-0000-4000-8000-0000000035e5';
 $$;
 select public.recover_stale_sync_jobs(600);
 select is((select status from public.sync_jobs where connection_id = '00000000-0000-4000-8000-0000000035e5'),
