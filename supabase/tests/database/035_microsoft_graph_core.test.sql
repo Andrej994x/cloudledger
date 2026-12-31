@@ -110,18 +110,31 @@ select ok((select bool_and('identity.view' = any (private.role_permissions(r)))
 -- 3. Storing a complete read
 create function pg_temp.lease(p_n text) returns void language sql as $$
   select set_config('request.headers', case when p_n is null then '{}' else
-    json_build_object('x-cloudledger-lease', '00000000-0000-4000-8000-0000000035' || p_n || ':1')::text end, true);
+    json_build_object('x-cloudledger-lease', '00000000-0000-4000-8000-0000000035' || p_n || ':'
+      || (select j.claim_generation from public.sync_jobs j where j.id = ('00000000-0000-4000-8000-0000000035' || p_n)::uuid))::text end, true);
 $$;
 create function pg_temp.obj(p_type text, p_id text, p_name text, p_more jsonb default '{}') returns jsonb
 language sql as $$
   select jsonb_build_object('object_type', p_type, 'object_id', p_id, 'display_name', p_name) || p_more;
 $$;
+create temp table t_attempts (job uuid, list text, generation int, primary key (job, list));
 create function pg_temp.commit_read(p_job text, p_type text, p_rows jsonb, p_at timestamptz) returns jsonb
 language plpgsql as $$
+declare
+  answer jsonb;
 begin
   perform public.sync_stage_rows(('00000000-0000-4000-8000-0000000035' || p_job)::uuid, 'directory_object', p_rows);
-  return public.sync_commit_directory(('00000000-0000-4000-8000-0000000035' || p_job)::uuid, p_type,
-                                      jsonb_array_length(p_rows), p_at);
+  answer := public.sync_commit_directory(('00000000-0000-4000-8000-0000000035' || p_job)::uuid, p_type,
+                                         jsonb_array_length(p_rows), p_at);
+  insert into t_attempts select j.id, 'directory_' || p_type || 's', j.claim_generation from public.sync_jobs j
+   where j.id = ('00000000-0000-4000-8000-0000000035' || p_job)::uuid
+  on conflict (job, list) do update set generation = excluded.generation;
+  -- One attempt of a job stores each list once, so the next read is the next attempt.
+  perform pg_temp.lease(null);
+  update public.sync_jobs set claim_generation = claim_generation + 1
+   where id = ('00000000-0000-4000-8000-0000000035' || p_job)::uuid;
+  perform pg_temp.lease(p_job);
+  return answer;
 end;
 $$;
 select pg_temp.job('b1', 'e1', 'identity');
@@ -724,7 +737,8 @@ select is((select capabilities #>> '{directory_groups,lastCompleteAt}' from publ
   '2026-12-20T10:00:00.000Z', 'with the date of the last complete read');
 
 select is((select string_agg(r.capability, ' ' order by r.capability) from private.directory_reads r
-             join public.sync_jobs j on j.id = r.job_id and j.connection_id = r.connection_id and j.claim_generation = r.claim_generation
+             join t_attempts a on a.job = r.job_id and a.list = r.capability and a.generation = r.claim_generation
+             join public.sync_jobs j on j.id = r.job_id and j.connection_id = r.connection_id
             where r.connection_id = '00000000-0000-4000-8000-0000000035e1'),
   'directory_applications directory_service_principals directory_users',
   'a stored list records the attempt that read it; the groups, whose read was refused above, do not');

@@ -617,7 +617,7 @@ as $$
          'no_owner', count(*) filter (where a.object_type = 'application' and a.owners_state = 'complete' and a.owners = 0),
          'one_owner', count(*) filter (where a.object_type = 'application' and a.owners_state = 'complete' and a.owners = 1),
          'federated_read', count(*) filter (where a.object_type = 'application' and a.fed_state = 'complete'),
-         'federated', count(*) filter (where a.object_type = 'application' and a.fed > 0),
+         'federated', count(*) filter (where a.object_type = 'application' and a.fed_state = 'complete' and a.fed > 0),
          'service_principals', count(*) filter (where a.object_type = 'service_principal'),
          'origin_tenant', count(*) filter (where a.object_type = 'service_principal' and a.origin = 'tenant'),
          'origin_microsoft', count(*) filter (where a.object_type = 'service_principal' and a.origin = 'microsoft'),
@@ -1172,11 +1172,14 @@ create policy reports_select on public.reports for select to authenticated
 -- ---------------------------------------------------------------------------------------------
 -- Demo workspaces: synthetic relations and history
 -- ---------------------------------------------------------------------------------------------
+-- The whole estate is one transaction: about a second, and longer than the 8 seconds of a request on
+-- a busy server.
 create or replace function public.seed_demo_workspace(p_org uuid, p_owner uuid, p_seed jsonb)
 returns void
 language plpgsql
 security definer
 set search_path = ''
+set statement_timeout = '60s'
 as $$
 declare
   t text;

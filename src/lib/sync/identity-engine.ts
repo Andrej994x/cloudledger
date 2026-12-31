@@ -563,9 +563,7 @@ class IdentityRun {
     }
     unread += todo.length;
     return {
-      message: unread
-        ? `The permission names of ${unread} API${unread === 1 ? "" : "s"} could not be read`
-        : null,
+      message: unread ? "The names of some permissions could not be read" : null,
       transient,
     };
   }
@@ -872,14 +870,16 @@ const lastComplete = (s: CapabilityStatus | undefined) =>
 
 const sameTime = (a: string | undefined, b: string) => !!a && Date.parse(a) === Date.parse(b);
 
-/** Why the answer does not cover every object; a documented limit of one object is said there. */
+/**
+ * Why the answer does not cover every object; a documented limit of one object is said there. Without a
+ * number: this text is part of the connection, which can be managed without `identity.view`.
+ */
 function incompleteText(r: RelationResult): string | null {
-  const n = (r.unread.refused ?? 0) + (r.unread.failed ?? 0);
   const parts = [
-    n ? `Microsoft Graph gave no answer for ${n} object${n === 1 ? "" : "s"}` : null,
-    r.unread.limit
-      ? `${r.unread.limit} object${r.unread.limit === 1 ? "" : "s"} wait for a later synchronization (limit per run)`
+    (r.unread.refused ?? 0) + (r.unread.failed ?? 0)
+      ? "Microsoft Graph gave no answer for some objects"
       : null,
+    r.unread.limit ? "Some objects wait for a later synchronization (limit per run)" : null,
   ].filter((p) => p !== null);
   return parts.length ? parts.join(". ") : null;
 }

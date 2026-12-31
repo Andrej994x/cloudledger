@@ -250,6 +250,21 @@ describe("group members", () => {
     expect(of(id(1))).toMatchObject({ state: "partial", reason: "visibility_unknown" });
   });
 
+  it("a group that never had a visibility chosen is not a hidden one", async () => {
+    // Microsoft's own example of the list has "visibility": null.
+    tenant.groups = [member(1, { visibility: null, members: people(2) })];
+    const { of } = await read("group_member");
+    expect(of(id(1))).toMatchObject({ state: "complete" });
+  });
+
+  it("the limit of one relation also counts what combined answers bring", async () => {
+    tenant.groups = [1, 2, 3].map((n) => member(n, { members: people(2, n * 10) }));
+    const { of, result } = await read("group_member", { total: 4 });
+    expect([1, 2, 3].map((n) => of(id(n)).state)).toEqual(["complete", "complete", "not_read"]);
+    expect(of(id(3)).reason).toBe("limit");
+    expect(result).toMatchObject({ links: 4, unread: { limit: 1 } });
+  });
+
   it("a group above the limit says so and stores none of its members as the whole", async () => {
     tenant.groups = [member(1, { members: people(40) }), member(2, { members: people(2) })];
     const { of, result } = await read("group_member", { perObject: 30 });
@@ -384,13 +399,13 @@ describe("failures", () => {
     ]);
   });
 
-  it("an object deleted in the meantime is left to the next list", async () => {
+  it("an object that is not found any more is unread, not without an owner", async () => {
     apps(1);
     tenant.applications[0]!.owners = [];
     mock.objectFaults.set(id(0), { status: 404, code: "Request_ResourceNotFound" });
-    const { rows, result } = await read("application_owner");
-    expect(rows).toEqual([]);
-    expect(result).toMatchObject({ objects: 0, unread: {} });
+    const { of, result } = await read("application_owner");
+    expect(of(id(0))).toMatchObject({ state: "not_read", reason: "failed" });
+    expect(result).toMatchObject({ objects: 0, unread: { failed: 1 } });
   });
 
   it("an entry without its identifiers makes the read incomplete, not shorter", async () => {

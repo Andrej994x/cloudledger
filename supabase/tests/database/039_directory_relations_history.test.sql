@@ -3,7 +3,7 @@
 -- ids are the same in every directory on purpose: nothing may cross from one to another.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(108);
+select plan(113);
 
 -- Organizations O1 (clients A and B) and O2 (client C). e1: directory of A; e2: the same tenant for B;
 -- e3: another tenant of A; e4: directory of C.
@@ -49,17 +49,30 @@ $$;
 select pg_temp.job('b' || n, 'e' || n) from generate_series(1, 4) n;
 create function pg_temp.lease(p_n text) returns void language sql as $$
   select set_config('request.headers', case when p_n is null then '{}' else
-    json_build_object('x-cloudledger-lease', pg_temp.id(p_n) || ':1')::text end, true);
+    json_build_object('x-cloudledger-lease', pg_temp.id(p_n) || ':' || (select j.claim_generation from public.sync_jobs j
+                                                                          where j.id = pg_temp.id(p_n)))::text end, true);
+$$;
+-- The next attempt of a job: one attempt stores each list once.
+create function pg_temp.next(p_n text) returns void language plpgsql as $$
+begin
+  perform pg_temp.lease(null);
+  update public.sync_jobs set claim_generation = claim_generation + 1 where id = pg_temp.id(p_n);
+  perform pg_temp.lease(p_n);
+end;
 $$;
 create temp table t_base as select date_trunc('milliseconds', now()) - interval '9 hours' t0;
 create function pg_temp.at(p_hours numeric) returns timestamptz language sql as $$
   select t0 + make_interval(secs => (p_hours * 3600)::int) from t_base $$;
 create function pg_temp.read(p_job text, p_type text, p_rows jsonb, p_hours numeric) returns jsonb
 language plpgsql as $$
+declare
+  answer jsonb;
 begin
   perform pg_temp.lease(p_job);
   perform public.sync_stage_rows(pg_temp.id(p_job), 'directory_object', p_rows);
-  return public.sync_commit_directory(pg_temp.id(p_job), p_type, jsonb_array_length(p_rows), pg_temp.at(p_hours));
+  answer := public.sync_commit_directory(pg_temp.id(p_job), p_type, jsonb_array_length(p_rows), pg_temp.at(p_hours));
+  perform pg_temp.next(p_job);
+  return answer;
 end;
 $$;
 create function pg_temp.obj(p_type text, p_id text, p_name text, p_more jsonb default '{}') returns jsonb
@@ -86,10 +99,14 @@ create function pg_temp.grants(p_object text, p_roles text[]) returns jsonb lang
         'grantedAt', '2026-11-01T10:00:00Z'))) from unnest(p_roles) r), '[]'::jsonb)) $$;
 create function pg_temp.links(p_job text, p_relation text, p_rows jsonb, p_hours numeric, p_incomplete text default null)
 returns jsonb language plpgsql as $$
+declare
+  answer jsonb;
 begin
   perform pg_temp.lease(p_job);
   perform public.sync_stage_rows(pg_temp.id(p_job), 'directory_link', p_rows);
-  return public.sync_commit_directory_links(pg_temp.id(p_job), p_relation, jsonb_array_length(p_rows), pg_temp.at(p_hours), p_incomplete);
+  answer := public.sync_commit_directory_links(pg_temp.id(p_job), p_relation, jsonb_array_length(p_rows), pg_temp.at(p_hours), p_incomplete);
+  perform pg_temp.next(p_job);
+  return answer;
 end;
 $$;
 create function pg_temp.events(p_conn text) returns text language sql as $$
@@ -227,6 +244,27 @@ select is((select string_agg(target_id, ' ' order by target_id) from public.dire
 select is((select string_agg((details ->> 'added') || '+' || (details ->> 'removed') || '=' || (details ->> 'left') || (details ->> 'addedIds') || (details ->> 'removedIds'), ' ' order by detected_at)
              from public.directory_changes where connection_id = pg_temp.id('e1') and area = 'member'),
   '1+0=3["user:u2"][] 0+1=2[]["user:u1"]', 'a group''s members change as one entry, with identifiers and no names');
+-- What a group may hide proves nothing: neither that a member left nor, afterwards, that one is new.
+select pg_temp.links('b3', 'group_member', '[]'::jsonb, 1);
+select pg_temp.read('b3', 'group', jsonb_build_array(pg_temp.obj('group', 'g9', 'Unclear')), 1);
+select pg_temp.links('b3', 'group_member', jsonb_build_array(pg_temp.rel('group_member', 'g9', array['user:u1'])), 2);
+select pg_temp.links('b3', 'group_member', jsonb_build_array(
+    pg_temp.rel('group_member', 'g9', array[]::text[], 'partial', 'visibility_unknown')), 3);
+select is((select string_agg(target_id, ' ') from public.directory_links where connection_id = pg_temp.id('e3') and object_id = 'g9'), 'u1',
+  'an answer that does not say whether the group hides its members removes nobody');
+select pg_temp.links('b3', 'group_member', jsonb_build_array(pg_temp.rel('group_member', 'g9', array['user:u1', 'user:u7'])), 4);
+select is(pg_temp.events('e3'), 'none', 'and a member that such an answer lacked is not new');
+select pg_temp.links('b3', 'group_member', jsonb_build_array(pg_temp.rel('group_member', 'g9', array['user:u7'])), 5);
+select is((select details -> 'removedIds' from public.directory_changes where connection_id = pg_temp.id('e3') and area = 'member'), '["user:u1"]'::jsonb,
+  'between two whole lists the change is recorded');
+-- One attempt stores a list once: a repeated commit is no second read.
+select pg_temp.read('b3', 'group', jsonb_build_array(pg_temp.obj('group', 'g9', 'Unclear')), 5.1);
+select pg_temp.lease('b3');
+select public.sync_commit_directory(pg_temp.id('b3'), 'group', 0, pg_temp.at(5.2));
+select throws_ok($$ select public.sync_commit_directory(pg_temp.id('b3'), 'group', 0, pg_temp.at(5.3)) $$, '22023', null,
+  'the same attempt cannot store the same list again');
+select is((select (missing_since = pg_temp.at(5.2))::text || ':' || (not_returned_since is null)::text from public.directory_objects
+            where connection_id = pg_temp.id('e3') and object_id = 'g9'), 'true:true', 'so one absence stays one absence');
 select pg_temp.links('b1', 'federated_credential', jsonb_build_array(
   '{"relation":"federated_credential","object_id":"a1","state":"complete","links":[{"key":"f1","details":{"name":"github","issuer":"https://issuer.example","subject":"repo:y","audiences":["api://AzureADTokenExchange"]}}]}'::jsonb), 6);
 select is((select action || ':' || (details ->> 'subject') from public.directory_changes where connection_id = pg_temp.id('e1') and area = 'federated_credential'),
@@ -286,7 +324,7 @@ create function pg_temp.seen() returns text language sql as $$
       || (select count(distinct connection_id) from public.directory_changes) $$;
 grant execute on all functions in schema pg_temp to public;
 select pg_temp.as_user(1);
-select is(pg_temp.seen(), '1 2 1 1', 'the owner reads the relations of the own organization');
+select is(pg_temp.seen(), '2 3 1 2', 'the owner reads the relations of the own organization');
 select pg_temp.as_user(2);
 select is(pg_temp.seen(), '0 0 0 0', 'finance reads none of them');
 select is(public.directory_checks(pg_temp.id('a1')), '{}'::jsonb, 'nor a number derived from them');
@@ -299,7 +337,8 @@ select is(public.directory_relations(pg_temp.id('e1'), 'application_owner', 'a1'
 select is(public.directory_azure_identities(pg_temp.id('c1'), array['/subscriptions/s/resourcegroups/rg/providers/microsoft.compute/virtualmachines/vm1']), '[]'::jsonb,
   'nor the identity of an Azure resource');
 select pg_temp.as_user(3);
-select is(pg_temp.seen(), '1 1 1 1', 'a restricted analyst reads those of the own client');
+-- Both directories of client A, not the one of client B.
+select is(pg_temp.seen(), '2 2 1 2', 'a restricted analyst reads those of the own client');
 select is((select string_agg(r ->> 'connection_id', ',') from jsonb_array_elements(public.directory_application_search(pg_temp.id('a1'), 'a1')) r
             where r ->> 'connection_id' <> pg_temp.id('e1')::text), null, 'and finds only its applications');
 select is((select string_agg(k, ',') from jsonb_object_keys(public.directory_checks(pg_temp.id('a1'))) k where k not in (pg_temp.id('e1')::text, pg_temp.id('e3')::text)), null,

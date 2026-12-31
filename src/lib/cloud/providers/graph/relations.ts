@@ -139,6 +139,7 @@ export async function readRelation(
   try {
     for await (const page of transport.pages(request)) {
       const rows: RelationRow[] = [];
+      const over: string[] = [];
       for (const value of page) {
         const r = value as Raw;
         if (typeof r?.id !== "string" || !GUID.test(r.id))
@@ -160,6 +161,10 @@ export async function readRelation(
           alone.set(object_id, { links: known, ...(reason ? { reason } : {}) });
           continue;
         }
+        if (result.links + known.length > limits.total) {
+          over.push(object_id);
+          continue;
+        }
         result.objects++;
         result.links += known.length;
         rows.push({
@@ -171,6 +176,7 @@ export async function readRelation(
         });
       }
       if (rows.length) await save(rows);
+      await unread(over, "limit");
     }
   } catch (e) {
     // Refused as a whole: the documented single requests may still be allowed.
@@ -214,8 +220,9 @@ export async function readRelation(
       if (!(e instanceof ProviderReadError) && !(e instanceof GraphIncompleteError)) throw e;
       const status = e instanceof GraphApiError ? e.status : null;
       if (status === 401 || (e instanceof ProviderReadError && e.throttled)) throw e;
-      // Deleted since the list was read: the next list says so.
-      if (status === 404 && !pages) return;
+      // Deleted since the list was read, or not shown to the application. Either way nothing is known
+      // about it now: an earlier "no owner" must not stay as if it had been confirmed.
+      if (status === 404 && !pages) return unread([object_id], "failed");
       failures++;
       last = e;
       if (e instanceof ProviderReadError && e.transient)
@@ -253,7 +260,8 @@ export async function readRelation(
 
 /**
  * Members of a group with hidden membership are not returned without another permission, and an
- * answer without `visibility` does not tell whether this is such a group.
+ * answer without `visibility` does not tell whether this is such a group. Null does: Microsoft returns
+ * it for groups that never had one chosen, and hidden membership is always chosen, at creation.
  */
 function membershipReason(r: Raw): LinkReason | undefined {
   if (r.visibility === "HiddenMembership") return "hidden_membership";

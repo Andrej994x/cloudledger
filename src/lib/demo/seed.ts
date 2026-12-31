@@ -213,6 +213,7 @@ export function buildDemoSeedRows(data: DemoDataset, target: DemoSeedTarget): De
         reason: r.reason,
         links: r.links,
         read_at: r.readAt,
+        read_reason: r.state === "partial" ? r.reason : null,
         checked_at: r.checkedAt,
       })),
     ),

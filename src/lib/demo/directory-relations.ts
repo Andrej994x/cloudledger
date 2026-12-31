@@ -340,7 +340,11 @@ export function demoChecks(
           oneOwner: owners.filter((o) => o.reads.application_owner!.links === 1).length,
           federatedRead: apps.filter((o) => o.reads.federated_credential?.state === "complete")
             .length,
-          federated: apps.filter((o) => (o.reads.federated_credential?.links ?? 0) > 0).length,
+          federated: apps.filter(
+            (o) =>
+              o.reads.federated_credential?.state === "complete" &&
+              o.reads.federated_credential.links > 0,
+          ).length,
           servicePrincipals: principals.length,
           originTenant: origin("tenant"),
           originMicrosoft: origin("microsoft"),

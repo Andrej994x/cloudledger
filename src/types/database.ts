@@ -369,14 +369,14 @@ isOneToOne: false
                   ]
                 },"directory_link_reads": {
                   Row: {
-                    "checked_at": string,"client_id": string,"connection_id": string,"links": number,"object_id": string,"object_type": string,"organization_id": string,"read_at": string | null,"reason": string | null,"relation": string,"state": string
+                    "checked_at": string,"client_id": string,"connection_id": string,"links": number,"object_id": string,"object_type": string,"organization_id": string,"read_at": string | null,"read_reason": string | null,"reason": string | null,"relation": string,"state": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "checked_at": string,"client_id": string,"connection_id": string,"links"?: number,"object_id": string,"object_type": string,"organization_id": string,"read_at"?: string | null,"reason"?: string | null,"relation": string,"state": string
+                    "checked_at": string,"client_id": string,"connection_id": string,"links"?: number,"object_id": string,"object_type": string,"organization_id": string,"read_at"?: string | null,"read_reason"?: string | null,"reason"?: string | null,"relation": string,"state": string
                   }
                   Update: {
-                    "checked_at"?: string,"client_id"?: string,"connection_id"?: string,"links"?: number,"object_id"?: string,"object_type"?: string,"organization_id"?: string,"read_at"?: string | null,"reason"?: string | null,"relation"?: string,"state"?: string
+                    "checked_at"?: string,"client_id"?: string,"connection_id"?: string,"links"?: number,"object_id"?: string,"object_type"?: string,"organization_id"?: string,"read_at"?: string | null,"read_reason"?: string | null,"reason"?: string | null,"relation"?: string,"state"?: string
                   }
                   Relationships: [
                     {

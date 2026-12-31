@@ -382,7 +382,8 @@ describe("a source that fails", () => {
     await cancelQueued(one);
     expect(res.outcome.capabilityResults.directory_application_owners).toMatchObject({
       status: "partial",
-      message: "Microsoft Graph gave no answer for 1 object",
+      // Without a number: a member without identity.view can read it (C-16).
+      message: "Microsoft Graph gave no answer for some objects",
     });
     expect((await readsOf(one, "application_owner"))[id(20)]).toEqual(["not_read", "failed", 22]);
     expect(

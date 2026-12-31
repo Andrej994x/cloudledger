@@ -105,6 +105,9 @@ create table public.directory_link_reads (
                                 'visibility_unknown', 'too_many', 'refused', 'failed', 'limit')),
   links integer not null default 0 check (links >= 0),
   read_at timestamptz,
+  -- What the read of `read_at` could leave out; null when it covered everything. The history compares
+  -- only what both reads were able to show.
+  read_reason text,
   checked_at timestamptz not null,
   primary key (connection_id, object_id, relation),
   check (state = 'complete' or reason is not null),
@@ -497,6 +500,24 @@ $$;
 revoke all on function private.directory_object_difference(public.directory_objects, jsonb)
   from public, anon, authenticated, service_role;
 
+-- One attempt of a job reads each list once. A second commit of the same attempt would count as a second
+-- read, and so confirm that something is no longer returned.
+create function private.assert_new_directory_read(j public.sync_jobs, p_capability text)
+returns void
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if exists (select 1 from private.directory_reads r
+              where r.connection_id = j.connection_id and r.capability = p_capability
+                and r.job_id = j.id and r.claim_generation = j.claim_generation) then
+    raise exception 'This list was already stored in this run' using errcode = '22023';
+  end if;
+end;
+$$;
+revoke all on function private.assert_new_directory_read(public.sync_jobs, text)
+  from public, anon, authenticated, service_role;
+
 -- ---------------------------------------------------------------------------------------------
 -- One complete list of objects
 -- ---------------------------------------------------------------------------------------------
@@ -553,6 +574,7 @@ begin
                 and o.last_seen_at = p_now) then
     raise exception 'This observation time was already used' using errcode = '22023';
   end if;
+  perform private.assert_new_directory_read(j, cap);
   -- The application that signed in belongs to this tenant, so a tenant without a single user is
   -- not plausible: it is never stored as a complete read.
   if p_object_type = 'user' and staged = 0 then
@@ -855,14 +877,15 @@ begin
               where r.connection_id = j.connection_id and r.relation = p_relation and r.checked_at = p_now) then
     raise exception 'This observation time was already used' using errcode = '22023';
   end if;
+  perform private.assert_new_directory_read(j, cap);
 
   -- Objects of this read that the directory holds. One that appeared between the two lists waits for
   -- the next synchronization.
   create temporary table if not exists link_objects (object_id text primary key, object_name text, app_id text,
-    state text, reason text, paged boolean, unlisted text, earlier timestamptz) on commit drop;
+    state text, reason text, paged boolean, unlisted text, earlier timestamptz, earlier_reason text) on commit drop;
   truncate pg_temp.link_objects;
   insert into pg_temp.link_objects
-  select s.object_id, o.display_name, o.app_id, s.state, s.reason, s.paged, s.unlisted, k.read_at
+  select s.object_id, o.display_name, o.app_id, s.state, s.reason, s.paged, s.unlisted, k.read_at, k.read_reason
     -- The rows of one object are read page by page; one that says "not read" holds for all of them.
     from (select lower(r.payload ->> 'object_id') object_id,
                  case when bool_or(r.payload ->> 'state' = 'not_read') then 'not_read'
@@ -949,12 +972,12 @@ begin
 
   -- Entries Microsoft no longer returned. From a list of one page at once; from a longer one after the
   -- second complete read in a row. Types the answer can leave out (`unlisted`), and the members of a
-  -- group that hides them, say nothing.
+  -- group that hides them or may hide them, say nothing.
   with gone as (
     delete from public.directory_links l
      using pg_temp.link_objects o
      where l.connection_id = j.connection_id and l.relation = p_relation and l.object_id = o.object_id
-       and o.state <> 'not_read' and coalesce(o.reason, '') <> 'hidden_membership'
+       and o.state <> 'not_read' and coalesce(o.reason, '') not in ('hidden_membership', 'visibility_unknown')
        and l.target_type is distinct from o.unlisted
        and (not o.paged or l.missing_since is not null)
        and not exists (select 1 from pg_temp.links_in i
@@ -968,24 +991,34 @@ begin
     from pg_temp.link_objects o
    where l.connection_id = j.connection_id and l.relation = p_relation and l.object_id = o.object_id
      and o.paged and l.missing_since is null
-     and o.state <> 'not_read' and coalesce(o.reason, '') <> 'hidden_membership'
+     and o.state <> 'not_read' and coalesce(o.reason, '') not in ('hidden_membership', 'visibility_unknown')
      and l.target_type is distinct from o.unlisted
      and not exists (select 1 from pg_temp.links_in i
                       where i.object_id = l.object_id and i.link_key = l.link_key);
 
   insert into public.directory_link_reads as t (organization_id, client_id, connection_id, relation, object_type,
-      object_id, state, reason, links, read_at, checked_at)
+      object_id, state, reason, links, read_at, read_reason, checked_at)
   select j.organization_id, j.client_id, j.connection_id, p_relation, otype, o.object_id, o.state, o.reason,
-         coalesce(n.links, 0), case when o.state = 'not_read' then o.earlier else p_now end, p_now
+         coalesce(n.links, 0), case when o.state = 'not_read' then o.earlier else p_now end,
+         case when o.state = 'not_read' then o.earlier_reason else o.reason end, p_now
     from pg_temp.link_objects o
     left join (select l.object_id, count(*) links from public.directory_links l
                 where l.connection_id = j.connection_id and l.relation = p_relation
                 group by l.object_id) n on n.object_id = o.object_id
   on conflict (connection_id, object_id, relation) do update
      set state = excluded.state, reason = excluded.reason, links = excluded.links,
-         read_at = excluded.read_at, checked_at = excluded.checked_at;
+         read_at = excluded.read_at, read_reason = excluded.read_reason, checked_at = excluded.checked_at;
 
-  -- History, only for objects that had been read before.
+  -- History, only for objects that had been read before, and only for what both reads were able to show: a
+  -- member that an earlier incomplete list lacked is not new.
+  delete from pg_temp.link_events e
+   using pg_temp.link_objects o
+   where o.object_id = e.object_id
+     and (o.earlier is null
+          or exists (select 1 from unnest(array[o.reason, o.earlier_reason]) r(reason)
+                      where r.reason is not null
+                        and not (r.reason = 'service_principals_not_listed'
+                                 and e.target_type is distinct from 'servicePrincipal')));
   if p_relation = 'group_member' then
     select coalesce(jsonb_agg(jsonb_build_object('area', 'member', 'action', 'changed', 'object_type', 'group',
              'object_id', x.object_id, 'object_name', x.object_name,
