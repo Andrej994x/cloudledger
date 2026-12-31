@@ -165,6 +165,41 @@ export function directoryKind(
 export const isCustomerDirectory = (kind: DirectoryKind | null | undefined): boolean =>
   kind === "external_id" || kind === "b2c";
 
+/**
+ * What a directory is, as far as it is certain (H-11, C-15). Azure's word is the only source: the
+ * form of a user name or a domain proves nothing, and the permissions of a Microsoft Graph
+ * connection do not include the type.
+ */
+export type DirectoryClass = "workforce" | "customer" | "unknown";
+export const DIRECTORY_CLASS_LABEL: Record<DirectoryClass, string> = {
+  workforce: "Workforce",
+  customer: "Customer",
+  unknown: "Type not known",
+};
+
+export const directoryClass = (kind: DirectoryKind | null): DirectoryClass =>
+  kind === "azure" ? "workforce" : isCustomerDirectory(kind) ? "customer" : "unknown";
+
+/** Whether Azure's inventory could be looked at for the type of a directory. */
+export type KindSource = "read" | "loading" | "failed" | "no_access";
+
+export function directoryClassText(kind: DirectoryKind | null, source: KindSource): string {
+  switch (kind) {
+    case "azure":
+      return "The tenant of this client's Azure subscriptions.";
+    case "external_id":
+    case "b2c":
+      return `${DIRECTORY_KIND_LABEL[kind]}, as Azure names it.`;
+    case "guest_billing":
+      return "Azure links this directory to a subscription for guest user billing, which does not say what type it is.";
+  }
+  return source === "no_access"
+    ? "The type comes from Azure's inventory and is part of Identity, which your role does not include."
+    : source === "failed"
+      ? "The type could not be looked up in Azure's inventory."
+      : "Azure names no type for this directory, and the Microsoft Graph permissions do not include it. A customer directory whose billing link is in a subscription that is not read looks the same.";
+}
+
 /** Where the directory was found. */
 export const foundSource = (d: Pick<FoundDirectory, "kind">): string =>
   d.kind === "azure"

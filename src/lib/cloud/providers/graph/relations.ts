@@ -1,4 +1,5 @@
 import type { DirectoryRelation } from "@/lib/domain/directory";
+import type { LinkReason } from "@/lib/domain/directory-relations";
 import { ProviderReadError } from "@/lib/cloud/contract";
 import {
   apiDefinitionRequest,
@@ -15,16 +16,6 @@ import { GraphApiError, GraphIncompleteError, type GraphTransport } from "./tran
  * alone, to its last page. Every object says for itself how far it was read, and nothing that was
  * cut off is ever presented as the whole.
  */
-
-/** What may be missing for one object. Stored next to it (public.directory_link_reads). */
-export type LinkReason =
-  | "service_principals_not_listed"
-  | "hidden_membership"
-  | "visibility_unknown"
-  | "too_many"
-  | "refused"
-  | "failed"
-  | "limit";
 
 export interface DirectoryLinkRow {
   key: string;

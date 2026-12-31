@@ -1,6 +1,7 @@
 import {
   Activity,
   Cable,
+  ContactRound,
   KeyRound,
   Lightbulb,
   PiggyBank,
@@ -20,4 +21,5 @@ export const ACTION_KIND: Record<ActionKind, { label: string; icon: LucideIcon }
   connection: { label: "Connection", icon: Cable },
   health: { label: "Health", icon: Activity },
   credential: { label: "Credential", icon: KeyRound },
+  identity: { label: "Identity", icon: ContactRound },
 };

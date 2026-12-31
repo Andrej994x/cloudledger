@@ -1,3 +1,4 @@
+import type { ApplicationOrigin, ObjectReads } from "./directory-relations";
 import type { CapabilityStatus } from "./types";
 
 /**
@@ -305,6 +306,12 @@ export interface DirectoryObject {
   lastSeenAt: string;
   notReturnedSince: string | null;
   credentials: DirectoryCredential[];
+  /** Who registered an application; null for users and groups. */
+  origin: ApplicationOrigin | null;
+  /** How far the object's owners, members, permissions and federated credentials were read. */
+  reads: ObjectReads;
+  /** Granted application permissions with a high impact, by name. */
+  highImpact: string[];
 }
 
 /** Microsoft's values as returned; the database accepts no other keys. */
@@ -334,43 +341,119 @@ export interface DirectoryProperties {
 export const DIRECTORY_FILTERS = [
   "returned",
   "not_returned",
+  "missing",
   "expired",
   "expiring",
+  "not_yet_valid",
+  "no_valid_credential",
   "no_end_date",
   "no_credentials",
   "credentials_not_returned",
+  "federated",
+  "no_owner",
+  "one_owner",
+  "several_owners",
+  "owners_unknown",
+  "high_impact",
+  "other_organizations",
+  "sign_in_disabled",
   "security",
   "microsoft365",
+  "mail_enabled",
+  "dynamic",
+  "no_members",
+  "members_incomplete",
   "managed_identity",
   "registered_here",
+  "origin_microsoft",
+  "origin_external",
+  "origin_unknown",
 ] as const;
 export type DirectoryFilter = (typeof DIRECTORY_FILTERS)[number];
 
 /** The filters that mean something for each list. */
 export const FILTERS_OF_TYPE: Record<DirectoryObjectType, readonly DirectoryFilter[]> = {
-  user: ["returned", "not_returned"],
-  group: ["returned", "security", "microsoft365", "not_returned"],
+  user: ["returned", "missing", "not_returned"],
+  group: [
+    "returned",
+    "security",
+    "microsoft365",
+    "mail_enabled",
+    "dynamic",
+    "no_members",
+    "members_incomplete",
+    "missing",
+    "not_returned",
+  ],
   application: [
     "returned",
+    "no_owner",
+    "one_owner",
+    "several_owners",
+    "owners_unknown",
     "expired",
     "expiring",
+    "not_yet_valid",
+    "no_valid_credential",
     "no_end_date",
     "no_credentials",
     "credentials_not_returned",
+    "federated",
+    "other_organizations",
+    "missing",
     "not_returned",
   ],
   service_principal: [
     "returned",
     "registered_here",
+    "origin_external",
+    "origin_microsoft",
+    "origin_unknown",
+    "managed_identity",
+    "high_impact",
+    "no_owner",
+    "owners_unknown",
+    "sign_in_disabled",
     "expired",
     "expiring",
+    "no_valid_credential",
     "no_end_date",
     "no_credentials",
     "credentials_not_returned",
-    "managed_identity",
+    "missing",
     "not_returned",
   ],
 };
+
+/** The filters of one list by what they are about, for a menu that can be read at a glance. */
+export const FILTER_GROUPS: readonly { label: string; filters: readonly DirectoryFilter[] }[] = [
+  { label: "", filters: ["returned"] },
+  {
+    label: "Registered by",
+    filters: ["registered_here", "origin_external", "origin_microsoft", "origin_unknown"],
+  },
+  {
+    label: "Type",
+    filters: ["security", "microsoft365", "mail_enabled", "dynamic", "managed_identity"],
+  },
+  { label: "Members", filters: ["no_members", "members_incomplete"] },
+  { label: "Owners", filters: ["no_owner", "one_owner", "several_owners", "owners_unknown"] },
+  { label: "Access", filters: ["high_impact", "other_organizations", "sign_in_disabled"] },
+  {
+    label: "Credentials",
+    filters: [
+      "expired",
+      "expiring",
+      "not_yet_valid",
+      "no_valid_credential",
+      "no_end_date",
+      "no_credentials",
+      "credentials_not_returned",
+      "federated",
+    ],
+  },
+  { label: "Returned by Microsoft", filters: ["missing", "not_returned"] },
+];
 
 /** The filter named in an address, when the list has it; otherwise the list's first one. */
 export function listFilter(type: DirectoryObjectType, value: string | null): DirectoryFilter {
@@ -508,12 +591,14 @@ export const DEFAULT_CREDENTIAL_ALERT_DAYS = 30;
  * Where a credential's end date lies compared with now. A comparison of two dates, not an
  * assessment: an expired credential says nothing about whether the application still uses it.
  */
-export type CredentialTiming = "expired" | "week" | "soon" | "later" | "no_end_date" | "managed";
+export type CredentialTiming =
+  "expired" | "week" | "soon" | "later" | "not_yet_valid" | "no_end_date" | "managed";
 
 const DAY_MS = 86_400_000;
 
 export function credentialTiming(
-  c: Pick<DirectoryCredential, "endAt" | "renewedByMicrosoft">,
+  c: Pick<DirectoryCredential, "endAt" | "renewedByMicrosoft"> &
+    Partial<Pick<DirectoryCredential, "startAt">>,
   now: Date,
   alertDays: number,
 ): CredentialTiming {
@@ -522,6 +607,7 @@ export function credentialTiming(
   if (!Number.isFinite(end)) return "no_end_date";
   const left = end - now.getTime();
   if (left <= 0) return "expired";
+  if (c.startAt && Date.parse(c.startAt) > now.getTime()) return "not_yet_valid";
   if (left <= 7 * DAY_MS) return "week";
   return left <= alertDays * DAY_MS ? "soon" : "later";
 }

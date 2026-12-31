@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import type { ColumnDef } from "@tanstack/react-table";
 import { ExternalLink, Lightbulb, PiggyBank } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
   PriorityBadge,
   RECOMMENDATION_STATUS_LABELS,
@@ -22,6 +22,8 @@ import {
 import { PageHeader } from "@/components/shared/page-header";
 import { ErrorState } from "@/components/shared/states";
 import { Label } from "@/components/ui/label";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { IdentityAdvice } from "@/features/identity/identity-advice";
 import { StatTile, TILE_GRID } from "@/components/shared/stat-tile";
 import {
   Select,
@@ -39,7 +41,7 @@ import {
   useSubscriptions,
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
-import { useQueryParam } from "@/lib/data/use-query-param";
+import { useQueryParam, useQueryParams } from "@/lib/data/use-query-param";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { formatDate, formatNumber, relativeTime, titleCase } from "@/lib/domain/format";
 import {
@@ -120,6 +122,39 @@ export function compareSavings(a: Recommendation, b: Recommendation): number {
 }
 
 export function RecommendationsPage() {
+  const identity = useCan()("identity.view");
+  const [params, setParams] = useQueryParams();
+  if (!identity) return <AdvisorRecommendations />;
+  const tab = params.get("tab") === "identity" ? "identity" : "advisor";
+  const tabs = (
+    <TabsList>
+      <TabsTrigger value="advisor">Azure Advisor</TabsTrigger>
+      <TabsTrigger value="identity">Identity</TabsTrigger>
+    </TabsList>
+  );
+  return (
+    <Tabs
+      value={tab}
+      onValueChange={(v) => setParams({ tab: v === "advisor" ? null : v, recommendation: null })}
+    >
+      <TabsContent value="advisor" className="pt-0">
+        <AdvisorRecommendations tabs={tabs} />
+      </TabsContent>
+      <TabsContent value="identity" className="pt-0">
+        <PageHeader
+          title="Recommendations"
+          description="What to do about applications that stand out in Microsoft Entra ID."
+        />
+        {tabs}
+        <div className="mt-4">
+          <IdentityAdvice />
+        </div>
+      </TabsContent>
+    </Tabs>
+  );
+}
+
+function AdvisorRecommendations({ tabs }: { tabs?: ReactNode }) {
   const { clientId } = useScope();
   const href = useHref();
   const clientName = useClientName();
@@ -304,6 +339,7 @@ export function RecommendationsPage() {
           />
         }
       />
+      {tabs && <div className="mb-4">{tabs}</div>}
       <ScopeNotice filter={scope} />
       <CapabilityReadState
         capability="advisor"

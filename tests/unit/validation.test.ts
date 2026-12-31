@@ -166,6 +166,7 @@ describe("settings schemas", () => {
       syncIntervalHours: "24",
       staleAfterHours: "48",
       credentialAlertDays: "30",
+      identityHistoryDays: "90",
       metricsDays: "30",
       changesDays: "180",
       syncEventsDays: "30",
@@ -184,6 +185,29 @@ describe("settings schemas", () => {
     ] as const)
       expect(
         dataSettingsSchema.safeParse({ ...base, credentialAlertDays: days }).success,
+        days,
+      ).toBe(ok);
+  });
+
+  it("keeps the history of directories between 30 and 365 days (F-01)", () => {
+    const base = {
+      syncIntervalHours: "24",
+      staleAfterHours: "48",
+      credentialAlertDays: "30",
+      metricsDays: "30",
+      changesDays: "180",
+      syncEventsDays: "30",
+      notificationsDays: "90",
+    };
+    for (const [days, ok] of [
+      ["29", false],
+      ["30", true],
+      ["90", true],
+      ["365", true],
+      ["366", false],
+    ] as const)
+      expect(
+        dataSettingsSchema.safeParse({ ...base, identityHistoryDays: days }).success,
         days,
       ).toBe(ok);
   });

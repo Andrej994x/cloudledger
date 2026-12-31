@@ -12,7 +12,7 @@ import type { EstateRepository, Workspace } from "@/lib/data/repository";
 import { ScopeProvider } from "@/lib/data/scope-context";
 import { WorkspaceProvider } from "@/lib/data/workspace-context";
 import { generateDemoDataset } from "@/lib/demo";
-import { POSSIBLY_ANOTHER_API } from "@/lib/domain/directory";
+import { POSSIBLY_ANOTHER_API, type DirectoryObjectType } from "@/lib/domain/directory";
 import type { GraphConnection } from "@/lib/domain/types";
 import { ROLE_PERMISSIONS, type Role } from "@/lib/permissions";
 
@@ -102,11 +102,17 @@ describe("Identity overview", () => {
 
   it("a refused list has no number and names the permission", async () => {
     show(<IdentityPage />);
-    const row = (await tenant(refused())).getByTestId("list-group");
+    const t = await tenant(refused());
+    const row = t.getByTestId("list-group");
     expect(row).toHaveTextContent("Unavailable");
-    expect(row).toHaveTextContent("Group.ReadBasic.All");
-    expect(row).toHaveTextContent("None yet");
     expect(within(row).queryByText(/^\d+$/)).toBeNull();
+    expect(t.getByTestId("read-group")).toHaveTextContent(
+      /Group\.ReadBasic\.All.*No groups were read yet/,
+    );
+    // The members of groups nobody could read are not a second problem.
+    expect(t.queryByTestId("read-group_member")).toBeNull();
+    fireEvent.click(t.getByRole("button", { name: /^All reads/ }));
+    expect((await screen.findAllByText("None yet")).length).toBeGreaterThan(0);
   });
 
   it("connected but not read: words, and credentials are unknown", async () => {
@@ -114,6 +120,8 @@ describe("Identity overview", () => {
     const t = await tenant(full());
     expect(t.getAllByText("Not read yet").length).toBeGreaterThanOrEqual(4);
     expect(t.getByText(/^Unknown: .*no complete read/)).toBeInTheDocument();
+    for (const check of ["expired", "expiring", "no_owner", "high_impact"])
+      await waitFor(() => expect(t.getByTestId(`check-${check}`)).toHaveTextContent("Unknown"));
     expect(t.queryByText(/^\d+$/)).toBeNull();
   });
 
@@ -124,9 +132,61 @@ describe("Identity overview", () => {
       <IdentityPage />,
       connections([{ ...c, capabilities: { ...c.capabilities, directory_users: users } }]),
     );
-    const row = (await tenant(c)).getByTestId("list-user");
-    await waitFor(() => expect(within(row).getByTitle(/^As of/)).toBeInTheDocument());
-    expect(row).toHaveTextContent(/The last read failed\. Showing data of/);
+    const t = await tenant(c);
+    await waitFor(() =>
+      expect(within(t.getByTestId("list-user")).getByTitle(/^As of/)).toBeInTheDocument(),
+    );
+    expect(t.getByTestId("read-user")).toHaveTextContent(/The last read failed\. Showing data of/);
+  });
+
+  it("one line when every list and relation is current (H-07)", async () => {
+    show(<IdentityPage />);
+    const t = await tenant(full());
+    expect(t.getAllByText(/^Last complete read/)).toHaveLength(1);
+    expect(t.queryByTestId(/^read-(?!summary)/)).toBeNull();
+  });
+
+  it("a check that failed for some applications gives a number with what is missing", async () => {
+    const own = (await repo.directoryChecks(null)).get(full().id)!;
+    show(<IdentityPage />, {
+      directoryChecks: () =>
+        Promise.resolve(new Map([[full().id, { ...own, ownersRead: own.applications - 2 }]])),
+    });
+    const t = await tenant(full());
+    expect(await t.findByTestId("check-no_owner")).toHaveTextContent(
+      `At least 1Known for ${own.applications - 2} of ${own.applications} app registrations.`,
+    );
+  });
+
+  it("a check leads to the applications behind its number", async () => {
+    show(<IdentityPage />);
+    const link = (await tenant(full())).findByRole("link", {
+      name: "App registrations without an owner",
+    });
+    expect(await link).toHaveAttribute(
+      "href",
+      `/app/security?tab=identity&check=no_owner&connection=${full().id}`,
+    );
+  });
+
+  it("the type of a directory is Azure's word or not known, with the reason (C-15)", async () => {
+    const foreign = { ...full(), externalTenantId: "00000000-0000-4000-8000-0000000000aa" };
+    show(<IdentityPage />, connections([foreign]));
+    const type = (await tenant(foreign)).findByRole("button", { name: /Type of this directory/ });
+    fireEvent.click(await type);
+    expect(await screen.findByText(/^Azure names no type for this directory/)).toBeVisible();
+    cleanup();
+    show(<IdentityPage />, {
+      ...connections([foreign]),
+      listResources: () => Promise.reject(new Error("x")),
+    });
+    const failed = await (
+      await tenant(foreign)
+    ).findAllByRole("button", {
+      name: "Type not known: Type of this directory",
+    });
+    fireEvent.click(failed[0]!);
+    expect(await screen.findByText(/could not be looked up/)).toBeVisible();
   });
 
   describe("application credentials", () => {
@@ -146,6 +206,7 @@ describe("Identity overview", () => {
       t.queryAllByRole("button", { name: /^Application \d+$/ }).map((b) => b.textContent);
 
     it("the rest is listed in place, exactly as many as announced (C-12)", async () => {
+      nav.params = `connection=${full().id}`;
       show(<IdentityPage />, alerts(32));
       const t = await tenant(full());
       fireEvent.click(await t.findByRole("button", { name: "Show 20 more of 27" }));
@@ -161,29 +222,28 @@ describe("Identity overview", () => {
     it("expired ones of any age stay visible when no alert names them (C-05)", async () => {
       show(<IdentityPage />, {
         ...alerts(0),
-        searchDirectory: (q: Parameters<EstateRepository["searchDirectory"]>[0]) =>
-          Promise.resolve({ rows: [], total: q.type === "application" ? 21 : 0 }),
+        directoryChecks: async () => {
+          const checks = await repo.directoryChecks(null);
+          const own = checks.get(full().id)!;
+          return new Map([...checks, [full().id, { ...own, expired: 21 }]]);
+        },
       });
-      const t = await tenant(full());
-      const any = within(await t.findByTestId("expired-any-age"));
-      expect(any.getByText(/still work is not known/)).toBeVisible();
-      expect(any.queryByText(/enterprise application/i)).toBeNull();
-      fireEvent.click(any.getByRole("button", { name: "21 app registrations" }));
-      const to = new URLSearchParams(String(nav.replace.mock.calls[0]![0]).split("?")[1]);
-      expect(Object.fromEntries(to)).toEqual({
-        tab: "applications",
-        connection: full().id,
-        filter: "expired",
-      });
+      const expired = await (await tenant(full())).findByTestId("check-expired");
+      expect(expired).toHaveTextContent(/21$/);
+      expect(within(expired).getByRole("link")).toHaveAttribute(
+        "href",
+        `/app/security?tab=identity&check=expired&connection=${full().id}`,
+      );
     });
 
     it("a number that cannot be loaded is said, never none", async () => {
       show(<IdentityPage />, {
         ...alerts(0),
-        searchDirectory: () => Promise.reject(new Error("refused")),
+        directoryChecks: () => Promise.reject(new Error("refused")),
       });
-      const any = within(await (await tenant(full())).findByTestId("expired-any-age"));
-      expect(any.getAllByText(/could not be loaded/)).toHaveLength(2);
+      expect(
+        await (await tenant(full())).findByText("The checks could not be loaded."),
+      ).toBeVisible();
     });
   });
 
@@ -441,6 +501,131 @@ describe("Identity lists", () => {
     expect(sheet.getByText("Object ID")).toBeInTheDocument();
   });
 
+  describe("an object with everything that was read about it", () => {
+    const find = async (type: DirectoryObjectType, name: string, c = full()) =>
+      (await repo.searchDirectory({ connectionId: c.id, type, search: name }))!.rows[0]!;
+    const openObject = async (type: DirectoryObjectType, name: string, o: Overrides = {}) => {
+      const object = await find(type, name);
+      const tab = { user: "users", group: "groups" }[type as string] ?? "applications";
+      const view = type === "service_principal" ? "&view=enterprise" : "";
+      nav.params = `tab=${tab}${view}&connection=${full().id}&object=${object.objectId}`;
+      show(<IdentityPage />, o);
+      const dialog = await screen.findByRole("dialog");
+      await within(dialog).findByRole("heading", { name });
+      return within(dialog);
+    };
+
+    it("a link opens the application it names, although the list shows others (C-17)", async () => {
+      const d = await openObject("application", "northstar-deploy-pipeline");
+      expect(await d.findByRole("link", { name: "Jonas Brandt" })).toHaveAttribute(
+        "href",
+        expect.stringMatching(/^\/app\/identity\?tab=users&connection=.*&object=/),
+      );
+      expect(d.getByRole("heading", { name: "Federated credentials (1)" })).toBeVisible();
+      expect(
+        await d.findByText("repo:northstar-example/platform:environment:production"),
+      ).toBeVisible();
+      fireEvent.click(d.getByRole("button", { name: /close/i }));
+      const to = new URLSearchParams(String(nav.replace.mock.lastCall![0]).split("?")[1]);
+      expect(to.has("object")).toBe(false);
+      expect(to.get("connection")).toBe(full().id);
+    });
+
+    it("requested and granted permissions are never one list", async () => {
+      const app = await openObject("application", "northstar-deploy-pipeline");
+      expect(app.getByRole("heading", { name: /^API permissions: requested/ })).toBeVisible();
+      expect(app.queryByRole("heading", { name: /granted to the application/ })).toBeNull();
+      expect(app.getByText(/consented to delegated permissions is not read/)).toBeVisible();
+      cleanup();
+      const sp = await openObject("service_principal", "northstar-deploy-pipeline");
+      expect(sp.getByRole("heading", { name: /granted to the application/ })).toBeVisible();
+      expect(await sp.findByText("High impact")).toBeVisible();
+      expect(sp.queryByRole("heading", { name: /requested/ })).toBeNull();
+    });
+
+    it("no owner is said only after a complete answer", async () => {
+      const d = await openObject("application", "Reporting export");
+      expect(d.getByText(/^No owner\. Microsoft returned an empty list/)).toBeVisible();
+      cleanup();
+      const object = await find("application", "Reporting export");
+      const unread = await openObject("application", "Reporting export", {
+        getDirectoryObject: () => Promise.resolve({ ...object, reads: {} }),
+      });
+      expect(unread.queryByText(/^No owner/)).toBeNull();
+      expect(unread.getAllByText(/not read yet/i).length).toBeGreaterThan(0);
+    });
+
+    it("members are searched and paged; hidden ones are not 'no members'", async () => {
+      const d = await openObject("group", "All employees");
+      expect(await d.findByRole("link", { name: "Aylin Demir" })).toBeVisible();
+      fireEvent.change(d.getByRole("searchbox", { name: "Search direct members" }), {
+        target: { value: "tobias" },
+      });
+      await waitFor(() => expect(d.queryByRole("link", { name: "Aylin Demir" })).toBeNull());
+      expect(await d.findByRole("link", { name: "Tobias Vogel" })).toBeVisible();
+      cleanup();
+      const hidden = await openObject("group", "Customer portal");
+      expect(hidden.getByText(/hid/i)).toBeVisible();
+      expect(hidden.queryByText(/No direct members/)).toBeNull();
+    });
+
+    it("an object that is gone says so", async () => {
+      nav.params = `tab=applications&connection=${full().id}&object=00000000-0000-4000-8000-00000000eeee`;
+      show(<IdentityPage />);
+      expect(await screen.findByText(/^This object is not in the stored data/)).toBeVisible();
+    });
+  });
+
+  it("changing the directory keeps filter, search and rows per page, and closes the object (C-17)", async () => {
+    nav.params = `tab=applications&filter=no_owner&connection=${full().id}`;
+    const seen: Parameters<EstateRepository["searchDirectory"]>[0][] = [];
+    const page = () => <IdentityPage />;
+    const searchDirectory = (q: Parameters<EstateRepository["searchDirectory"]>[0]) => {
+      seen.push(q);
+      return repo.searchDirectory(q);
+    };
+    const { changeRole } = show(page(), { searchDirectory });
+    fireEvent.change(await screen.findByRole("searchbox", { name: "Search app registrations" }), {
+      target: { value: "report" },
+    });
+    await waitFor(() => expect(seen.at(-1)?.search).toBe("report"));
+    const other = refused();
+    nav.params = `tab=applications&filter=no_owner&connection=${other.id}`;
+    seen.length = 0;
+    changeRole("owner");
+    await waitFor(() => expect(seen.at(-1)?.connectionId).toBe(other.id));
+    expect(seen.at(-1)).toMatchObject({ filter: "no_owner", search: "report" });
+    expect(screen.getByRole("searchbox", { name: "Search app registrations" })).toHaveValue(
+      "report",
+    );
+  });
+
+  it("a name that is also the address is written once (H-02)", async () => {
+    nav.params = `tab=users&connection=${full().id}`;
+    const [one] = (await repo.searchDirectory({
+      connectionId: full().id,
+      type: "user",
+      pageSize: 1,
+    }))!.rows;
+    const mail = "ana@shop.example";
+    const upn = "3f1849210000400080000000000019e5@shop.example";
+    show(<IdentityPage />, {
+      searchDirectory: () =>
+        Promise.resolve({
+          rows: [
+            { ...one!, id: "1", objectId: "1", displayName: mail, mail, userPrincipalName: upn },
+            { ...one!, id: "2", objectId: "2", displayName: mail, mail, userPrincipalName: mail },
+          ],
+          total: 2,
+        }),
+    });
+    // Once in each row's name; the address is not repeated beside it.
+    expect(await screen.findAllByRole("button", { name: mail })).not.toHaveLength(0);
+    expect(screen.queryAllByText(mail, { selector: "span:not(button *)" })).toHaveLength(0);
+    expect(screen.getAllByText("3f184921…@shop.example")[0]).toHaveAttribute("title", upn);
+    expect(screen.getAllByText("Same as the name").length).toBeGreaterThan(0);
+  });
+
   it("a connection id the reader cannot see is said so; no other directory takes its place", async () => {
     nav.params = "tab=users&connection=00000000-0000-4000-8000-00000000ffff";
     const searchDirectory = vi.fn();
@@ -607,17 +792,14 @@ describe("Several directories", () => {
 
   it("nothing found is not 'there is none', and a failed look is not 'nothing found'", async () => {
     show(<IdentityPage />, { listResources: () => Promise.resolve({ rows: [], total: 0 }) });
-    expect(await screen.findByTestId("found-none")).toHaveTextContent(
-      /No further directory was found in the Azure inventory\./,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /^How detection works/ }));
-    expect(await screen.findByText(/This list can be incomplete/)).toBeVisible();
+    // Nothing to act on: nothing is said (assignment §9). A look that failed is another matter.
+    await tenant(full());
+    expect(screen.queryByText(/directory was found|could not be checked/)).toBeNull();
     cleanup();
     show(<IdentityPage />, { listResources: () => Promise.reject(new Error("x")) });
     expect(
       await screen.findByText(/^Whether Azure names further directories could not be checked/),
     ).toBeVisible();
-    expect(screen.queryByTestId("found-none")).toBeNull();
   });
 
   it.each(["finance", "viewer"] as const)(
@@ -666,8 +848,8 @@ describe("Clients and connections", () => {
       await card.findByRole("button", { name: `Open Identity: ${full().displayName}` }),
     ).toBeInTheDocument();
     expect(
-      (await card.findAllByText(/applications? with a credential that ends/)).length,
-    ).toBeGreaterThan(0);
+      await card.findByRole("link", { name: "Application credentials that end soon" }),
+    ).toHaveAttribute("href", expect.stringContaining(`connection=${full().id}`));
   });
 
   it("client page: a Viewer sees the state but no names, counts or requests", async () => {
@@ -690,26 +872,27 @@ describe("Clients and connections", () => {
     const { directory_service_principals: _unread, ...rest } = c.capabilities;
     show(<ClientIdentityCard clientId={c.clientId} />, {
       ...connections([{ ...c, capabilities: rest }]),
-      listCredentialAlerts: () => Promise.resolve([]),
+      directoryChecks: async () => {
+        const own = (await repo.directoryChecks(null)).get(c.id)!;
+        return new Map([[c.id, { ...own, expired: 0, expiring: 0 }]]);
+      },
     });
-    expect(
-      await screen.findByText(/^0 applications .*in the lists that were read completely\.$/),
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByTestId("check-expired")).toHaveTextContent(/enterprise applications/i),
+    );
+    expect(screen.getByTestId("check-expired")).not.toHaveTextContent(/credentials0$/);
   });
 
   const state = { connectionId: "x", active: [], lastFinished: null, capabilities: {} };
   it("client page: expired credentials of any age, although none is due (C-05)", async () => {
     show(<ClientIdentityCard clientId={full().clientId} />, {
       ...connections([full()]),
-      listCredentialAlerts: () => Promise.resolve([]),
-      searchDirectory: (q: Parameters<EstateRepository["searchDirectory"]>[0]) =>
-        q.type === "application"
-          ? Promise.resolve({ rows: [], total: 3 })
-          : Promise.reject(new Error("refused")),
+      directoryChecks: async () => {
+        const own = (await repo.directoryChecks(null)).get(full().id)!;
+        return new Map([[full().id, { ...own, expired: 3, expiring: 0 }]]);
+      },
     });
-    expect(await screen.findByTestId("expired-any-age")).toHaveTextContent(
-      "With an expired credential of any age: 3 app registrations. Expired credentials of any age could not be loaded for enterprise applications.",
-    );
+    await waitFor(() => expect(screen.getByTestId("check-expired")).toHaveTextContent(/3$/));
   });
 
   it("the card belongs to Microsoft Graph and does not speak about Azure's state", () => {

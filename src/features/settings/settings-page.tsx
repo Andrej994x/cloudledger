@@ -59,6 +59,7 @@ import {
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
 import { DEFAULT_CREDENTIAL_ALERT_DAYS } from "@/lib/domain/directory";
+import { DEFAULT_IDENTITY_HISTORY_DAYS } from "@/lib/domain/directory-changes";
 import { formatDate } from "@/lib/domain/format";
 import type { Member, OrganizationType } from "@/lib/domain/types";
 import { ROLE_DESCRIPTIONS, ROLE_LABELS, ROLES, type Role } from "@/lib/permissions";
@@ -234,6 +235,7 @@ function DataCard() {
       syncIntervalHours: String(s.sync_interval_hours),
       staleAfterHours: String(s.stale_after_hours),
       credentialAlertDays: String(s.credential_alert_days ?? DEFAULT_CREDENTIAL_ALERT_DAYS),
+      identityHistoryDays: String(s.identity_history_days ?? DEFAULT_IDENTITY_HISTORY_DAYS),
       metricsDays: String(s.retention_days.metrics),
       changesDays: String(s.retention_days.changes),
       syncEventsDays: String(s.retention_days.sync_events),
@@ -252,6 +254,10 @@ function DataCard() {
           v.credentialAlertDays !== DEFAULT_CREDENTIAL_ALERT_DAYS
             ? { credential_alert_days: v.credentialAlertDays }
             : {}),
+          ...(s.identity_history_days !== undefined ||
+          v.identityHistoryDays !== DEFAULT_IDENTITY_HISTORY_DAYS
+            ? { identity_history_days: v.identityHistoryDays }
+            : {}),
           retention_days: {
             metrics: v.metricsDays,
             changes: v.changesDays,
@@ -268,6 +274,7 @@ function DataCard() {
           syncIntervalHours: String(v.syncIntervalHours),
           staleAfterHours: String(v.staleAfterHours),
           credentialAlertDays: String(v.credentialAlertDays),
+          identityHistoryDays: String(v.identityHistoryDays),
           metricsDays: String(v.metricsDays),
           changesDays: String(v.changesDays),
           syncEventsDays: String(v.syncEventsDays),
@@ -342,6 +349,11 @@ function DataCard() {
                   "changesDays",
                   "Keep change history (days)",
                   "30–730. Also Azure change history, Backup jobs, and records and closed alerts Microsoft no longer returns",
+                )}
+                {field(
+                  "identityHistoryDays",
+                  "Keep changes in Microsoft Entra ID (days)",
+                  "30–365. Who joined or left a group, new owners, permissions and credentials",
                 )}
                 {field("syncEventsDays", "Keep sync logs (days)", "7–365")}
                 {field("notificationsDays", "Keep notifications (days)", "7–365")}

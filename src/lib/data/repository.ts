@@ -58,8 +58,22 @@ import type {
   DirectoryCounts,
   DirectoryName,
   DirectoryObject,
+  DirectoryObjectType,
   DirectoryQuery,
 } from "@/lib/domain/directory";
+import type { DirectoryChange, DirectoryChangeQuery } from "@/lib/domain/directory-changes";
+import type {
+  DirectoryCheck,
+  DirectoryChecks,
+  DirectoryFinding,
+} from "@/lib/domain/directory-findings";
+import type {
+  ApplicationHit,
+  AzureIdentity,
+  RelationKind,
+  RelationQuery,
+  RelationRows,
+} from "@/lib/domain/directory-relations";
 import type { SubscriptionDecision } from "@/lib/domain/subscription-choice";
 import type { Permission, Role } from "@/lib/permissions";
 
@@ -367,6 +381,14 @@ export class DemoActionUnavailableError extends Error {
   }
 }
 
+export interface DirectoryFindingQuery {
+  check: DirectoryCheck;
+  clientId?: string | null;
+  connectionId?: string | null;
+  page?: number;
+  pageSize?: number;
+}
+
 export interface EstateRepository {
   readonly mode: WorkspaceMode;
 
@@ -391,6 +413,26 @@ export interface EstateRepository {
   searchDirectory(query: DirectoryQuery): Promise<Page<DirectoryObject> | null>;
   /** Directory objects of one client by object id, from every Graph connection it has. */
   directoryNames(clientId: string, objectIds: readonly string[]): Promise<DirectoryName[]>;
+  /** One object, for a link to it; null when it is not stored or not visible to the reader. */
+  getDirectoryObject(
+    connectionId: string,
+    type: DirectoryObjectType,
+    objectId: string,
+  ): Promise<DirectoryObject | null>;
+  /** Applications of every directory the reader can see, by name or exact id (F-09). */
+  searchApplications(search: string, limit?: number): Promise<ApplicationHit[]>;
+  /** Owners, members, permissions or federated credentials; null when not visible. */
+  directoryRelations<K extends RelationKind>(
+    query: RelationQuery<K>,
+  ): Promise<Page<RelationRows[K]> | null>;
+  /** Service principals of managed identities by Azure resource id (F-08). */
+  azureIdentities(clientId: string, resourceIds: readonly string[]): Promise<AzureIdentity[]>;
+  /** Numbers of the identity checks per Graph connection. */
+  directoryChecks(clientId?: string | null): Promise<Map<string, DirectoryChecks>>;
+  /** The applications behind one check, of connected directories. */
+  directoryFindings(query: DirectoryFindingQuery): Promise<Page<DirectoryFinding>>;
+  /** Differences between complete reads, newest first (F-01). */
+  listDirectoryChanges(query: DirectoryChangeQuery): Promise<Page<DirectoryChange>>;
 
   // inventory & topology
   listResources(query: ResourceQuery): Promise<Page<Resource>>;

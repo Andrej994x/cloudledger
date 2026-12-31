@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import { SourceStateBadge } from "@/features/shared/capability-read-state";
 import { DetailsPopover } from "@/features/shared/read-details";
+import { CopyId } from "@/components/shared/copy-id";
 import { Badge } from "@/components/ui/badge";
 import { useNow } from "@/lib/data/use-now";
 import { useWorkspace } from "@/lib/data/workspace-context";
@@ -16,7 +17,14 @@ import {
   type DirectoryObject,
 } from "@/lib/domain/directory";
 import { directoryReadText, type DirectoryRead } from "@/lib/domain/directory-read";
+import {
+  confirmedNone,
+  linkCountText,
+  objectReadText,
+  type ObjectRead,
+} from "@/lib/domain/directory-relations";
 import { formatDate, relativeTime } from "@/lib/domain/format";
+import { cn } from "@/lib/utils";
 
 /** Days before the end date from which a credential is announced (organization setting, GR-06). */
 export function useAlertDays(): number {
@@ -71,6 +79,7 @@ const TIMING_LABEL: Record<CredentialTiming, string> = {
   week: "Within 7 days",
   soon: "Expiring",
   later: "",
+  not_yet_valid: "Not yet valid",
   no_end_date: "No expiry date returned",
   managed: "Renewed by Microsoft",
 };
@@ -155,9 +164,66 @@ export function Returned({
   if (typeof value === "boolean") return <>{value ? "Yes" : "No"}</>;
   if (value)
     return <span className={mono ? "font-mono text-xs break-all" : "wrap-anywhere"}>{value}</span>;
+  return o.properties.notReturned?.includes(name) ? (
+    <span className="text-muted-foreground">Not returned</span>
+  ) : (
+    <EmptyValue />
+  );
+}
+
+/** A value Microsoft returned empty. What was not returned or not read keeps its words. */
+export function EmptyValue() {
   return (
-    <span className="text-muted-foreground">
-      {o.properties.notReturned?.includes(name) ? "Not returned" : "Empty"}
+    <span className="text-muted-foreground" title="Empty">
+      <span aria-hidden>—</span>
+      <span className="sr-only">Empty</span>
+    </span>
+  );
+}
+
+const GENERATED = /^([0-9a-f]{8})(?:-?[0-9a-f]{4}){3}-?[0-9a-f]{12}@(.+)$/i;
+
+/**
+ * A person's sign-in name and address, each text once: many directories repeat the address as
+ * the name and as both. What is left out here stands in full in the details, and the search
+ * compares all three.
+ */
+export function AccountCell({ object: o }: { object: DirectoryObject }) {
+  const same = (a: string | null, b: string | null) =>
+    !!a && !!b && a.toLowerCase() === b.toLowerCase();
+  const upn = o.userPrincipalName;
+  const generated = upn ? GENERATED.exec(upn) : null;
+  const mail = o.mail && !same(o.mail, upn) && !same(o.mail, o.displayName) ? o.mail : null;
+  return (
+    <span className="grid justify-items-start gap-0.5 text-xs">
+      {upn && generated ? (
+        <CopyId id={upn} text={`${generated[1]}…@${generated[2]}`} label="user principal name" />
+      ) : same(upn, o.displayName) ? (
+        <span className="text-muted-foreground">Same as the name</span>
+      ) : (
+        <Returned object={o} name="userPrincipalName" value={upn} />
+      )}
+      {mail ? (
+        <span className="wrap-anywhere text-muted-foreground">{mail}</span>
+      ) : (
+        o.properties.notReturned?.includes("mail") && (
+          <span className="text-muted-foreground">Email not returned</span>
+        )
+      )}
+    </span>
+  );
+}
+
+/** A number only from a complete answer of this very object; otherwise why there is none. */
+export function LinkCountCell({ read, none }: { read: ObjectRead | undefined; none?: string }) {
+  const text = objectReadText(read);
+  if (none && confirmedNone(read)) return <Badge variant="warning">{none}</Badge>;
+  return (
+    <span
+      className={cn("text-xs tabular-nums", (!read?.readAt || text) && "text-muted-foreground")}
+      title={text ?? undefined}
+    >
+      {linkCountText(read)}
     </span>
   );
 }

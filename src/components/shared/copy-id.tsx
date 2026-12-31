@@ -45,7 +45,10 @@ export function CopyId({
   return (
     <span className={cn("inline-flex max-w-full min-w-0 items-center gap-0.5", className)}>
       <span
-        className={cn(text ? "min-w-0 wrap-anywhere" : "font-mono text-xs", full && "break-all")}
+        className={cn(
+          text ? "min-w-0 wrap-anywhere" : "font-mono text-xs",
+          full ? "break-all" : !text && "whitespace-nowrap",
+        )}
         title={id}
       >
         {text ?? (full ? id : shortId(id))}

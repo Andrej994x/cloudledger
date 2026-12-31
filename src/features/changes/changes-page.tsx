@@ -27,14 +27,15 @@ import type { ChangeQuery } from "@/lib/data/repository";
 import { isRefined, useScope } from "@/lib/data/scope-context";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import { ScopeNotice } from "@/features/shared/scope-notice";
-import { useHref, useRepository } from "@/lib/data/workspace-context";
+import { useCan, useHref, useRepository } from "@/lib/data/workspace-context";
 import { RANGE_PRESET_LABELS, rangeFromPreset, type RangePreset } from "@/lib/domain/dates";
 import { formatDate } from "@/lib/domain/format";
 import type { Change, ChangeType } from "@/lib/domain/types";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useQueryParam } from "@/lib/data/use-query-param";
+import { useQueryParams } from "@/lib/data/use-query-param";
 import { ActivityLogView } from "./activity-log";
 import { AzureChangeHistory } from "./azure-change-history";
+import { IdentityChanges } from "./identity-changes";
 import { CHANGE_SOURCE_LABELS, CHANGE_TYPE_LABELS, ChangeDiff, DetectedFacts } from "./change-diff";
 
 const TYPE_VARIANT: Partial<Record<ChangeType, "success" | "danger" | "warning" | "muted">> = {
@@ -44,23 +45,41 @@ const TYPE_VARIANT: Partial<Record<ChangeType, "success" | "danger" | "warning" 
   finding_resolved: "success",
 };
 
-const CHANGE_TABS = ["detected", "azure", "activity"] as const;
+const CHANGE_TABS = ["detected", "azure", "activity", "identity"] as const;
 
 export function ChangesPage() {
   const { clientId } = useScope();
-  const [tabParam, setTab] = useQueryParam("tab");
-  const tab = (CHANGE_TABS as readonly string[]).includes(tabParam ?? "") ? tabParam! : "detected";
+  const identity = useCan()("identity.view");
+  const [params, setParams] = useQueryParams();
+  const asked = params.get("tab") ?? "";
+  const tab =
+    (CHANGE_TABS as readonly string[]).includes(asked) && (asked !== "identity" || identity)
+      ? asked
+      : "detected";
   return (
     <>
       <PageHeader
         title="Changes"
-        description="Three separate Microsoft and CloudLedger records, never merged."
+        description="Separate Microsoft and CloudLedger records, never merged."
       />
-      <Tabs value={tab} onValueChange={(v) => setTab(v === "detected" ? null : v)}>
+      <Tabs
+        value={tab}
+        // The filters in the address belong to the identity tab alone.
+        onValueChange={(v) =>
+          setParams({
+            tab: v === "detected" ? null : v,
+            connection: null,
+            area: null,
+            action: null,
+            object: null,
+          })
+        }
+      >
         <TabsList>
           <TabsTrigger value="detected">Detected by CloudLedger</TabsTrigger>
           <TabsTrigger value="azure">Azure change history</TabsTrigger>
           <TabsTrigger value="activity">Activity Log</TabsTrigger>
+          {identity && <TabsTrigger value="identity">Microsoft Entra ID</TabsTrigger>}
         </TabsList>
         <TabsContent value="detected">
           <DetectedChanges />
@@ -71,6 +90,11 @@ export function ChangesPage() {
         <TabsContent value="activity">
           <ActivityLogView clientId={clientId} />
         </TabsContent>
+        {identity && (
+          <TabsContent value="identity">
+            <IdentityChanges />
+          </TabsContent>
+        )}
       </Tabs>
     </>
   );

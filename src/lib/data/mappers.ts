@@ -8,6 +8,26 @@ import {
   type DirectoryCounts,
   type DirectoryObject,
 } from "@/lib/domain/directory";
+import type { DirectoryChange } from "@/lib/domain/directory-changes";
+import type {
+  DirectoryCheck,
+  DirectoryChecks,
+  DirectoryFinding,
+} from "@/lib/domain/directory-findings";
+import {
+  APPLICATION_ORIGINS,
+  type ApplicationHit,
+  type ApplicationOrigin,
+  type AzureIdentity,
+  type FederatedCredential,
+  type ObjectRead,
+  type ObjectReads,
+  type PermissionEntry,
+  type RelatedObject,
+  type RelationKind,
+  type RelationRows,
+} from "@/lib/domain/directory-relations";
+import type { ImpactReason } from "@/lib/domain/high-impact-permissions";
 import type {
   ActivityLogEntry,
   CapabilityStatus,
@@ -156,8 +176,196 @@ export function toDirectoryObject(r: Record<string, unknown>): DirectoryObject {
       renewedByMicrosoft: c.renewed_by_microsoft === true,
       notReturnedSince: str(c.not_returned_since),
     })),
+    origin: toOrigin(r.origin),
+    reads: toObjectReads(r.reads),
+    highImpact: Array.isArray(r.high_impact) ? r.high_impact.map(String) : [],
   };
 }
+
+const toOrigin = (v: unknown): ApplicationOrigin | null =>
+  APPLICATION_ORIGINS.find((o) => o === v) ?? null;
+
+function toObjectReads(v: unknown): ObjectReads {
+  const out: Record<string, ObjectRead> = {};
+  for (const [relation, raw] of Object.entries(obj(v as Json))) {
+    const r = raw as Record<string, unknown>;
+    out[relation] = {
+      state: r.state as ObjectRead["state"],
+      reason: (r.reason as ObjectRead["reason"]) ?? null,
+      links: typeof r.links === "number" ? r.links : 0,
+      readAt: str(r.read_at),
+      checkedAt: String(r.checked_at),
+    };
+  }
+  return out;
+}
+
+const impact = (v: unknown): ImpactReason | null =>
+  typeof v === "string" ? (v as ImpactReason) : null;
+
+/** One row of `directory_relations`. */
+export function toRelationRow<K extends RelationKind>(
+  relation: K,
+  r: Record<string, unknown>,
+): RelationRows[K] {
+  const type = str(r.object_type) as DirectoryObject["type"] | null;
+  const row: RelatedObject | PermissionEntry | FederatedCredential =
+    relation === "federated_credential"
+      ? {
+          id: String(r.id),
+          name: str(r.name),
+          issuer: str(r.issuer),
+          subject: str(r.subject),
+          audiences: Array.isArray(r.audiences) ? r.audiences.map(String) : null,
+          firstSeenAt: String(r.first_seen_at),
+        }
+      : relation === "granted_permission" || relation === "requested_permission"
+        ? {
+            id: String(r.id),
+            kind: r.kind === "scope" ? "scope" : "role",
+            permissionId: String(r.permission_id),
+            permission: str(r.permission),
+            permissionName: str(r.permission_name),
+            apiId: str(r.api_id),
+            api: str(r.api),
+            apiAppId: str(r.api_app_id),
+            highImpact: impact(r.high_impact),
+            grantedAt: str(r.granted_at),
+            sourceId: String(r.source_id),
+            sourceName: str(r.source_name),
+            granted: typeof r.granted === "boolean" ? r.granted : null,
+          }
+        : {
+            id: String(r.id),
+            targetType: str(r.target_type),
+            targetId: str(r.target_id),
+            sourceType: r.source_type as RelatedObject["sourceType"],
+            sourceId: String(r.source_id),
+            firstSeenAt: String(r.first_seen_at),
+            missingSince: str(r.missing_since),
+            object: type && {
+              type,
+              objectId: String(r.object_id),
+              displayName: str(r.display_name),
+              userPrincipalName: str(r.user_principal_name),
+              mail: str(r.mail),
+              appId: str(r.app_id),
+              subType: str(r.sub_type),
+              notReturnedSince: str(r.not_returned_since),
+            },
+          };
+  return row as RelationRows[K];
+}
+
+/** `directory_application_search` */
+export const toApplicationHits = (v: Json): ApplicationHit[] =>
+  list(v).map((r) => ({
+    id: String(r.id),
+    connectionId: String(r.connection_id),
+    clientId: String(r.client_id),
+    type: r.object_type === "service_principal" ? "service_principal" : "application",
+    objectId: String(r.object_id),
+    appId: str(r.app_id),
+    displayName: str(r.display_name),
+    origin: toOrigin(r.origin) ?? "unknown",
+  }));
+
+/** `directory_azure_identities` */
+export const toAzureIdentities = (v: Json): AzureIdentity[] =>
+  list(v).map((r) => ({
+    resourceId: String(r.resource_id),
+    connectionId: String(r.connection_id),
+    tenantId: String(r.tenant_id),
+    objectId: String(r.object_id),
+    appId: str(r.app_id),
+    displayName: str(r.display_name),
+    lastSeenAt: String(r.last_seen_at),
+    notReturnedSince: str(r.not_returned_since),
+  }));
+
+/** `directory_checks` */
+export function toDirectoryChecks(v: Json): Map<string, DirectoryChecks> {
+  const n = (x: unknown) => (typeof x === "number" ? x : 0);
+  return new Map(
+    Object.entries(obj(v)).map(([id, raw]) => {
+      const c = raw as Record<string, unknown>;
+      return [
+        id,
+        {
+          applications: n(c.applications),
+          ownersRead: n(c.owners_read),
+          noOwner: n(c.no_owner),
+          oneOwner: n(c.one_owner),
+          federatedRead: n(c.federated_read),
+          federated: n(c.federated),
+          servicePrincipals: n(c.service_principals),
+          originTenant: n(c.origin_tenant),
+          originMicrosoft: n(c.origin_microsoft),
+          originExternal: n(c.origin_external),
+          originUnknown: n(c.origin_unknown),
+          managedIdentities: n(c.managed_identities),
+          grantsRead: n(c.grants_read),
+          highImpact: n(c.high_impact),
+          highImpactMicrosoft: n(c.high_impact_microsoft),
+          expired: n(c.expired),
+          expiring: n(c.expiring),
+          groups: n(c.groups),
+          membersRead: n(c.members_read),
+          membersPartial: n(c.members_partial),
+        },
+      ];
+    }),
+  );
+}
+
+/** One row of `directory_findings`. */
+export const toDirectoryFinding = (
+  check: DirectoryCheck,
+  r: Record<string, unknown>,
+): DirectoryFinding => ({
+  id: String(r.id),
+  check,
+  clientId: String(r.client_id),
+  connectionId: String(r.connection_id),
+  type: r.object_type === "service_principal" ? "service_principal" : "application",
+  objectId: String(r.object_id),
+  appId: str(r.app_id),
+  displayName: str(r.display_name),
+  at: str(r.at),
+  observedAt: str(r.observed_at),
+  credentials: list(r.credentials).map((c) => ({
+    kind: c.kind === "certificate" ? "certificate" : "secret",
+    keyId: str(c.key_id),
+    displayName: str(c.display_name),
+    endAt: String(c.end_at),
+  })),
+  permissions: list(r.permissions).map((p) => ({
+    permission: String(p.permission),
+    reason: p.reason as ImpactReason,
+    grantedAt: str(p.granted_at),
+  })),
+  lastOwnerRemovedAt: str(r.last_owner_removed_at),
+});
+
+/** One row of `directory_change_list`. */
+export const toDirectoryChange = (r: Record<string, unknown>): DirectoryChange => ({
+  id: String(r.id),
+  clientId: String(r.client_id),
+  connectionId: String(r.connection_id),
+  area: r.area as DirectoryChange["area"],
+  action: r.action as DirectoryChange["action"],
+  objectType: r.object_type as DirectoryChange["objectType"],
+  objectId: str(r.object_id),
+  objectName: str(r.object_name),
+  targetType: str(r.target_type),
+  targetId: str(r.target_id),
+  targetName: str(r.target_name),
+  details: obj(r.details as Json) as DirectoryChange["details"],
+  highImpact: r.high_impact === true,
+  names: obj(r.names as Json) as DirectoryChange["names"],
+  readFrom: String(r.read_from),
+  detectedAt: String(r.detected_at),
+});
 
 /** `directory_credential_alerts`: one entry per application. */
 export function toCredentialAlerts(v: Json): CredentialAlert[] {

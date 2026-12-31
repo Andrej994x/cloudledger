@@ -156,6 +156,8 @@ export interface OrganizationSettings {
   retention_days: { metrics: number; changes: number; sync_events: number; notifications: number };
   /** Days before its end date a credential is first announced (GR-06); 30 when absent. */
   credential_alert_days?: number;
+  /** Days that changes in Microsoft Entra ID are kept (F-01); 90 when absent. */
+  identity_history_days?: number;
 }
 
 export interface Organization {

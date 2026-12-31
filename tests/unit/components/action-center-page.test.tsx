@@ -74,6 +74,8 @@ const quiet = (): Overrides => ({
   listConnections: () => Promise.resolve([azure]),
   listGraphConnections: () => Promise.resolve([graph]),
   searchDirectory: () => Promise.resolve({ rows: [], total: 0 }),
+  directoryChecks: () => Promise.resolve(new Map()),
+  listDirectoryChanges: () => Promise.resolve({ rows: [], total: 0 }),
 });
 function show(o: Overrides, role: Role = "owner") {
   const reads = { ...quiet(), ...o };
@@ -112,6 +114,9 @@ const app = (n: number, days: number): DirectoryObject => ({
   mail: null,
   appId: `app-${n}`,
   subType: null,
+  origin: null,
+  reads: {},
+  highImpact: [],
   properties: { secretsReturned: true, certificatesReturned: true },
   firstSeenAt: now,
   lastSeenAt: now,

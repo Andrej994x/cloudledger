@@ -56,6 +56,8 @@ import type { DirectoryObject } from "@/lib/domain/directory";
 import { NOTIFICATION_CATEGORIES } from "@/lib/domain/types";
 import type { DemoResourceSpec } from "./builder";
 import { generateDirectory } from "./directory";
+import type { ApiPermission, DirectoryLink } from "./directory-relations";
+import type { DirectoryChange } from "@/lib/domain/directory-changes";
 import { demoEstate } from "./estate";
 import { hash32, Rng, stableUuid } from "./prng";
 import { generateExpansion } from "./expansion";
@@ -93,6 +95,9 @@ export interface DemoDataset {
   /** Synthetic Microsoft Entra directories (see ./directory). */
   graphConnections: GraphConnection[];
   directoryObjects: DirectoryObject[];
+  directoryLinks: DirectoryLink[];
+  directoryApiPermissions: ApiPermission[];
+  directoryChanges: DirectoryChange[];
   subscriptions: Subscription[];
   environments: Environment[];
   projects: Project[];
@@ -1848,10 +1853,11 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
   changes.sort((a, b) => b.detectedAt.localeCompare(a.detectedAt));
 
   // ---------------------------------------------------------------- synchronization jobs
-  const { graphConnections, directoryObjects, directoryJobs } = generateDirectory(now, (key) => ({
-    id: clientId(key),
-    tenantId: tenantByClient.get(clientId(key))!,
-  }));
+  const { directoryJobs, graphConnections, ...directory } = generateDirectory(
+    now,
+    (key) => ({ id: clientId(key), tenantId: tenantByClient.get(clientId(key))! }),
+    (name) => active.find((r) => r.name === name)?.externalId ?? null,
+  );
   const syncJobs: SyncJob[] = [...directoryJobs];
   for (const c of estate) {
     const conn = connections.find((x) => x.id === stableUuid(`connection:${c.key}`))!;
@@ -2439,7 +2445,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
     clients,
     connections,
     graphConnections,
-    directoryObjects,
+    ...directory,
     subscriptions,
     environments,
     projects,

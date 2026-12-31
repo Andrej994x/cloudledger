@@ -4,6 +4,7 @@ import { ChevronRight, Plus } from "lucide-react";
 import Link from "next/link";
 import { useMemo } from "react";
 import { CopyId } from "@/components/shared/copy-id";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useConnections, useGraphConnections, useRepoQuery } from "@/lib/data/hooks";
 import { connectDirectoryPath, connectPath } from "@/features/connections/connect-path";
@@ -11,7 +12,10 @@ import { DetailsPopover } from "@/features/shared/read-details";
 import { readLinkedDirectories } from "@/lib/data/linked-directories";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import {
+  directoryClass,
+  directoryClassText,
   directoryKind,
+  DIRECTORY_CLASS_LABEL,
   DIRECTORY_KIND_LABEL,
   DISCOVERY_LIMIT,
   foundSource,
@@ -19,6 +23,7 @@ import {
   unconnectedDirectories,
   type DirectoryKind,
   type FoundDirectory,
+  type KindSource,
 } from "@/lib/domain/customer-directories";
 import { isBillingLink } from "@/lib/domain/tenant-groups";
 import type { GraphConnection } from "@/lib/domain/types";
@@ -51,6 +56,14 @@ export function useAzureDirectories(clientId: string | null) {
       failed: allowed && (linked.isError || azure.isError),
       /** Azure was looked at; only then "none found" may be said. */
       checked: allowed && !!linked.data && !!azure.data && !!graph.data,
+      /** Whether the inventory could say what type a directory has. */
+      kindSource: (!allowed
+        ? "no_access"
+        : linked.isError || azure.isError
+          ? "failed"
+          : linked.data && azure.data
+            ? "read"
+            : "loading") satisfies KindSource as KindSource,
       kindOf: (c: GraphConnection): DirectoryKind | null =>
         directoryKind(c, azure.data ?? [], linked.data ?? []),
       /** What Azure's inventory names for a tenant of a client, connected or not. */
@@ -86,13 +99,10 @@ export function AddDirectoryButton({ clientId }: { clientId: string | null }) {
 export function FoundDirectories({
   found,
   failed,
-  checked = false,
   clientName,
 }: {
   found: readonly FoundDirectory[];
   failed: boolean;
-  /** Set where "none found" is said as well. */
-  checked?: boolean;
   /** Given where directories of several clients can be listed together. */
   clientName?: (clientId: string) => string;
 }) {
@@ -104,15 +114,7 @@ export function FoundDirectories({
         Whether Azure names further directories could not be checked.
       </p>
     );
-  if (!found.length)
-    return checked ? (
-      <p
-        className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground"
-        data-testid="found-none"
-      >
-        No further directory was found in the Azure inventory. <HowDetectionWorks />
-      </p>
-    ) : null;
+  if (!found.length) return null;
   return (
     <section aria-label="Found in Azure, not connected" className="grid gap-2 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
@@ -198,18 +200,50 @@ export function AboutDirectory({
   );
 }
 
-/** Kind and tenant ID of a connected directory: enough to tell two of them apart. */
+/** Workforce, customer or not known, with the reason (H-11). Nothing while it is looked up. */
+export function DirectoryTypeBadge({
+  kind,
+  source,
+}: {
+  kind: DirectoryKind | null;
+  source: KindSource;
+}) {
+  if (!kind && source === "loading") return null;
+  const type = directoryClass(kind);
+  const text = directoryClassText(kind, source);
+  return (
+    <DetailsPopover
+      label={DIRECTORY_CLASS_LABEL[type]}
+      title="Type of this directory"
+      trigger={
+        <Badge variant={type === "unknown" ? "muted" : "outline"} data-testid="directory-type">
+          {DIRECTORY_CLASS_LABEL[type]}
+        </Badge>
+      }
+    >
+      <p>{text}</p>
+    </DetailsPopover>
+  );
+}
+
+/** Domain or name of the tenant where one is certain, and its ID: tells two directories apart. */
 export function DirectoryIdentity({
   connection: c,
-  kind,
+  name,
 }: {
   connection: GraphConnection;
-  kind: DirectoryKind | null;
+  name?: string | null;
 }) {
+  const tenant = name ?? c.externalTenantName;
   return (
-    <>
-      {kind && `${DIRECTORY_KIND_LABEL[kind]} · `}
-      Tenant <span className="font-mono text-xs break-all">{c.externalTenantId}</span>
-    </>
+    <span className="inline-flex max-w-full flex-wrap items-center gap-x-1.5">
+      {tenant && tenant !== c.displayName && <span className="wrap-anywhere">{tenant} ·</span>}
+      Tenant
+      {c.externalTenantId ? (
+        <CopyId id={c.externalTenantId} label="tenant ID" />
+      ) : (
+        <span>not known</span>
+      )}
+    </span>
   );
 }

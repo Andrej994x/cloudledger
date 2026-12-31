@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { PageHeader } from "@/components/shared/page-header";
+import { shortId } from "@/components/shared/copy-id";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,35 +21,35 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { TableScroll } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { AboutData, SourceStateBadge } from "@/features/shared/capability-read-state";
-import { countExpiredApplications, expiredTotals } from "@/lib/data/expired-applications";
+import { AboutData } from "@/features/shared/capability-read-state";
 import { useClientMap, useClientName, useGraphConnections, useRepoQuery } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useNow } from "@/lib/data/use-now";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import {
   CUSTOMER_EMAIL_NOTE,
+  DIRECTORY_CLASS_LABEL,
+  directoryClass,
   isCustomerDirectory,
   type DirectoryKind,
+  type KindSource,
 } from "@/lib/domain/customer-directories";
 import {
   DIRECTORY_LABEL,
   DIRECTORY_SHORT,
-  EXPIRED_IS_NOT_AN_OUTAGE_MANY,
   joinNames,
   listFilter,
   unconfirmedText,
   type CredentialAlert,
   type DirectoryCounts,
   type DirectoryFilter,
+  type DirectoryObject,
   type DirectoryObjectType,
 } from "@/lib/domain/directory";
 import {
   directoryRead,
   directoryReads,
-  directoryReadText,
   disconnectedText,
   lastReadText,
   type DirectoryRead,
@@ -58,17 +59,21 @@ import type { GraphConnection } from "@/lib/domain/types";
 import {
   AddDirectoryButton,
   DirectoryIdentity,
+  DirectoryTypeBadge,
   FoundDirectories,
   useAzureDirectories,
   useCanConnect,
 } from "./directories";
 import { DirectoryList } from "./directory-list";
 import { endDateText, KIND_LABEL, useAlertDays } from "./directory-view";
+import { ChecksList, useDirectoryChecks } from "./identity-checks";
+import { DirectoryObjectPanel } from "./object-panel";
+import { ReadSummary, useDirectoryReads } from "./read-summary";
 
 const TABS = ["overview", "users", "groups", "applications"] as const;
 type Tab = (typeof TABS)[number];
 
-type PageParam = "tab" | "view" | "connection" | "q" | "filter";
+type PageParam = "tab" | "view" | "connection" | "q" | "filter" | "object";
 
 /** The selector's entry for the overview of every directory in scope. */
 const ALL = "all";
@@ -80,7 +85,8 @@ const TYPE_OF_TAB: Record<Exclude<Tab, "overview" | "applications">, DirectoryOb
 
 const ABOUT_LIST: Record<DirectoryObjectType, string> = {
   user: "The basic profile only. Whether an account is enabled or a guest is not read.",
-  group: "Groups and their type. Members and owners are not read.",
+  group:
+    "Groups, their type and their direct members. Microsoft does not list hidden members and, in larger groups, service principals. Owners of groups are not read.",
   application:
     "The applications defined in this directory. The application (client) ID identifies the application, the object ID this entry.",
   service_principal:
@@ -100,7 +106,7 @@ export function IdentityPage() {
   const href = useHref();
   // Every directory the reader can see, so that a link to one outside the scope can say so.
   const graph = useGraphConnections(null);
-  const { found, failed, checked, kindOf } = useAzureDirectories(clientId);
+  const { found, failed, kindOf, kindSource } = useAzureDirectories(clientId);
   const canConnect = useCanConnect();
   const nameOf = useClientName();
   const params = useSearchParams();
@@ -108,6 +114,10 @@ export function IdentityPage() {
   const pathname = usePathname();
   const allowed = can("identity.view");
   const selector = useRef<HTMLButtonElement>(null);
+  // The object of a link, or the row that was opened. A new address replaces what is open.
+  const linked = params.get("object");
+  const [opened, setOpened] = useState<Opened>({ link: linked, id: linked, row: null });
+  if (opened.link !== linked) setOpened({ link: linked, id: linked, row: null });
 
   const tabParam = params.get("tab");
   const tab: Tab = TABS.find((t) => t === tabParam) ?? "overview";
@@ -136,9 +146,9 @@ export function IdentityPage() {
             href="https://learn.microsoft.com/graph/overview"
             text={
               <p>
-                Basic directory data as Microsoft Graph returns it: no group members, sign-in
-                activity, roles or effective access. A missing entry does not prove that an object
-                was deleted.
+                Directory data as Microsoft Graph returns it: no sign-in activity, directory roles
+                or effective access. A missing entry does not prove that an object was deleted. The
+                checks compare dates and lists of a complete read; they are no verdict.
               </p>
             }
           />
@@ -221,8 +231,18 @@ export function IdentityPage() {
     : connections.length === 1
       ? connections[0]!
       : null;
+  const type =
+    tab === "users"
+      ? "user"
+      : tab === "groups"
+        ? "group"
+        : enterprise
+          ? "service_principal"
+          : "application";
   const elsewhere =
     wanted && !chosen ? (graph.data.find((c) => c.id === wanted) ?? null) : undefined;
+
+  const open = (row: DirectoryObject) => setOpened({ link: linked, id: row.objectId, row });
 
   return (
     <>
@@ -230,7 +250,7 @@ export function IdentityPage() {
       <Tabs
         value={tab}
         onValueChange={(v) =>
-          go({ tab: v === "overview" ? null : v, q: null, view: null, filter: null })
+          go({ tab: v === "overview" ? null : v, q: null, view: null, filter: null, object: null })
         }
       >
         <TabsList>
@@ -268,7 +288,8 @@ export function IdentityPage() {
                 <Select
                   value={chosen?.id ?? (tab === "overview" ? ALL : "")}
                   onValueChange={(v) =>
-                    go({ connection: v === ALL ? null : v, q: null, filter: null })
+                    // Search, filter and rows per page stay: they fit every directory (C-17).
+                    go({ connection: v === ALL ? null : v, q: null, object: null })
                   }
                 >
                   <SelectTrigger
@@ -287,6 +308,7 @@ export function IdentityPage() {
                       <SelectItem key={c.id} value={c.id}>
                         {clientId ? "" : `${clientName(c)} · `}
                         {c.displayName}
+                        {kindOf(c) && ` · ${DIRECTORY_CLASS_LABEL[directoryClass(kindOf(c))]}`}
                         {c.status === "disabled" ? " (disconnected)" : ""}
                       </SelectItem>
                     ))}
@@ -299,8 +321,9 @@ export function IdentityPage() {
               </span>
             )}
             {chosen && tab !== "overview" && (
-              <span className="min-w-0 text-xs text-muted-foreground">
-                <DirectoryIdentity connection={chosen} kind={kindOf(chosen)} />
+              <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                <DirectoryTypeBadge kind={kindOf(chosen)} source={kindSource} />
+                <DirectoryIdentity connection={chosen} />
               </span>
             )}
             {chosen && tab !== "overview" && disconnectedText(chosen) && (
@@ -315,13 +338,13 @@ export function IdentityPage() {
             clientName={clientName}
             clientId={clientId}
             kindOf={kindOf}
+            kindSource={kindSource}
             onOpen={go}
           />
           <div className="mt-4 grid gap-3">
             <FoundDirectories
               found={found}
               failed={failed}
-              checked={checked}
               clientName={clientId ? undefined : (id) => clientName({ clientId: id })}
             />
             <div>
@@ -335,6 +358,7 @@ export function IdentityPage() {
               connections={connections}
               clientName={clientName}
               kindOf={kindOf}
+              kindSource={kindSource}
               onChoose={(id) => {
                 // The buttons disappear with the choice; the selector names what was chosen.
                 selector.current?.focus();
@@ -355,6 +379,7 @@ export function IdentityPage() {
                 about={ABOUT_LIST[TYPE_OF_TAB[t]]}
                 filter={params.get("filter")}
                 onFilter={(filter) => go({ filter })}
+                onOpen={open}
               />
             </TabsContent>
           ))}
@@ -365,7 +390,7 @@ export function IdentityPage() {
               aria-label="Kind of application"
               value={enterprise ? "enterprise" : "registrations"}
               onValueChange={(v) =>
-                go({ view: v === "enterprise" ? "enterprise" : null, filter: null })
+                go({ view: v === "enterprise" ? "enterprise" : null, filter: null, object: null })
               }
             >
               <SegmentedItem value="registrations">App registrations</SegmentedItem>
@@ -378,10 +403,24 @@ export function IdentityPage() {
               search={params.get("q") ?? undefined}
               filter={params.get("filter")}
               onFilter={(filter) => go({ filter })}
+              onOpen={open}
             />
           </TabsContent>
         )}
       </Tabs>
+      {opened.id && chosen && tab !== "overview" && (
+        <DirectoryObjectPanel
+          key={`${chosen.id}|${type}|${opened.id}`}
+          connectionId={chosen.id}
+          type={type}
+          objectId={opened.id}
+          known={opened.row}
+          onClose={() => {
+            setOpened({ link: linked, id: null, row: null });
+            if (linked) go({ object: null });
+          }}
+        />
+      )}
     </>
   );
 }
@@ -391,11 +430,13 @@ function ChooseDirectory({
   connections,
   clientName,
   kindOf,
+  kindSource,
   onChoose,
 }: {
   connections: readonly GraphConnection[];
   clientName: (c: GraphConnection) => string;
   kindOf: (c: GraphConnection) => DirectoryKind | null;
+  kindSource: KindSource;
   onChoose: (connectionId: string) => void;
 }) {
   const { organization } = useWorkspace();
@@ -420,11 +461,21 @@ function ChooseDirectory({
             >
               <span className="flex flex-wrap items-center gap-2 font-medium">
                 <span className="wrap-anywhere">{c.displayName}</span>
+                {(kindOf(c) || kindSource !== "loading") && (
+                  <Badge variant={kindOf(c) ? "outline" : "muted"}>
+                    {DIRECTORY_CLASS_LABEL[directoryClass(kindOf(c))]}
+                  </Badge>
+                )}
                 <MainStateBadge connection={c} />
               </span>
-              <span className="text-xs text-muted-foreground">{clientName(c)}</span>
               <span className="text-xs text-muted-foreground">
-                <DirectoryIdentity connection={c} kind={kindOf(c)} />
+                {clientName(c)}
+                {c.externalTenantId && (
+                  <>
+                    {" "}
+                    · Tenant <span className="font-mono">{shortId(c.externalTenantId)}</span>
+                  </>
+                )}
               </span>
               <span className="text-xs text-muted-foreground">
                 {lastReadText(directoryReads(c, now, organization.settings.stale_after_hours))}
@@ -444,6 +495,7 @@ function ListOf({
   search,
   filter,
   onFilter,
+  onOpen,
 }: {
   connection: GraphConnection;
   type: DirectoryObjectType;
@@ -452,13 +504,14 @@ function ListOf({
   /** From the address, so that a link can open the list it speaks about. */
   filter: string | null;
   onFilter: (filter: DirectoryFilter | null) => void;
+  onOpen: (object: DirectoryObject) => void;
 }) {
   const { organization } = useWorkspace();
   const now = useNow();
   const read = directoryRead(connection, type, now, organization.settings.stale_after_hours);
   return (
     <DirectoryList
-      key={`${connection.id}|${type}|${search ?? ""}`}
+      key={`${type}|${search ?? ""}`}
       type={type}
       read={read}
       disconnected={disconnectedText(connection)}
@@ -466,6 +519,7 @@ function ListOf({
       search={search}
       filter={listFilter(type, filter)}
       onFilter={(f) => onFilter(f === "returned" ? null : f)}
+      onOpen={onOpen}
     />
   );
 }
@@ -474,9 +528,16 @@ type Open = (next: {
   tab?: string;
   view?: string | null;
   connection?: string;
-  q?: string;
+  object?: string;
   filter?: DirectoryFilter;
 }) => void;
+
+interface Opened {
+  /** The `object` of the address this belongs to. */
+  link: string | null;
+  id: string | null;
+  row: DirectoryObject | null;
+}
 
 const TAB_OF_TYPE: Record<DirectoryObjectType, { tab: string; view: string | null }> = {
   user: { tab: "users", view: null },
@@ -491,6 +552,7 @@ function Overview({
   clientName,
   clientId,
   kindOf,
+  kindSource,
   onOpen,
 }: {
   connections: GraphConnection[];
@@ -499,16 +561,20 @@ function Overview({
   clientName: (c: GraphConnection) => string;
   clientId: string | null;
   kindOf: (c: GraphConnection) => DirectoryKind | null;
+  kindSource: KindSource;
   onOpen: Open;
 }) {
-  const { organization } = useWorkspace();
-  const now = useNow();
   const clients = useClientMap();
   const counts = useRepoQuery(["directory", "counts", clientId], (r) =>
     r.directoryCounts(clientId),
   );
-  const alerts = useRepoQuery(["directory", "alerts", clientId], (r) =>
-    r.listCredentialAlerts(clientId),
+  const checks = useDirectoryChecks(clientId);
+  // One directory shows its applications by name; several show numbers that lead to them.
+  const alone = shown.length === 1;
+  const alerts = useRepoQuery(
+    ["directory", "alerts", clientId],
+    (r) => r.listCredentialAlerts(clientId),
+    { enabled: alone },
   );
   const without = clientId
     ? []
@@ -524,9 +590,16 @@ function Overview({
           connection={c}
           client={clientName(c)}
           kind={kindOf(c)}
-          reads={directoryReads(c, now, organization.settings.stale_after_hours)}
+          kindSource={kindSource}
           counts={counts.isError ? "failed" : counts.data?.get(c.id)}
-          alerts={alerts.isError ? "failed" : alerts.data?.filter((a) => a.connectionId === c.id)}
+          checks={checks}
+          alerts={
+            !alone
+              ? "not_shown"
+              : alerts.isError
+                ? "failed"
+                : alerts.data?.filter((a) => a.connectionId === c.id)
+          }
           onOpen={onOpen}
         />
       ))}
@@ -543,19 +616,23 @@ function TenantCard({
   connection: c,
   client,
   kind,
-  reads,
+  kindSource,
   counts,
+  checks,
   alerts,
   onOpen,
 }: {
   connection: GraphConnection;
   client: string;
   kind: DirectoryKind | null;
-  reads: DirectoryRead[];
+  kindSource: KindSource;
   counts: DirectoryCounts | "failed" | undefined;
-  alerts: CredentialAlert[] | "failed" | undefined;
+  checks: ReturnType<typeof useDirectoryChecks>;
+  /** Given for a directory that is shown alone. */
+  alerts: CredentialAlert[] | "failed" | "not_shown" | undefined;
   onOpen: Open;
 }) {
+  const { lists } = useDirectoryReads(c);
   const disconnected = disconnectedText(c);
   return (
     <Card data-testid={`tenant-${c.id}`}>
@@ -563,11 +640,12 @@ function TenantCard({
         <div className="min-w-0">
           <CardTitle className="flex flex-wrap items-center gap-2">
             {client} <span className="font-normal text-muted-foreground">· {c.displayName}</span>
+            <DirectoryTypeBadge kind={kind} source={kindSource} />
             <MainStateBadge connection={c} />
             {c.isSynthetic && <Badge variant="muted">Synthetic</Badge>}
           </CardTitle>
           <CardDescription>
-            <DirectoryIdentity connection={c} kind={kind} /> · {lastReadText(reads)}
+            <DirectoryIdentity connection={c} />
           </CardDescription>
           {disconnected && <p className="mt-1 text-xs text-warning">{disconnected}</p>}
           {c.status === "error" && c.statusMessage && (
@@ -575,56 +653,31 @@ function TenantCard({
           )}
         </div>
       </CardHeader>
-      <CardContent className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <TableScroll>
-          <table className="w-full text-left text-sm">
-            <caption className="sr-only">Microsoft Entra lists of {client}</caption>
-            <thead className="text-xs text-muted-foreground">
-              <tr>
-                <th className="py-1 pr-4 font-medium">List</th>
-                <th className="py-1 pr-4 text-right font-medium">Count</th>
-                <th className="py-1 pr-4 font-medium">State</th>
-                <th className="py-1 pr-4 font-medium">Last complete read (UTC)</th>
-                <th className="py-1 font-medium">Last attempt (UTC)</th>
-              </tr>
-            </thead>
-            {reads.map((r) => (
-              <tbody key={r.type} className="border-t" data-testid={`list-${r.type}`}>
-                <tr className="align-top">
-                  <td className="py-1.5 pr-4">
-                    <button
-                      type="button"
-                      className="text-left font-medium hover:underline"
-                      onClick={() => onOpen({ ...TAB_OF_TYPE[r.type], connection: c.id })}
-                    >
-                      {DIRECTORY_LABEL[r.type]}
-                    </button>
-                  </td>
-                  <td className="py-1.5 pr-4 text-right tabular-nums">
-                    <Count read={r} counts={counts} />
-                  </td>
-                  <td className="py-1.5 pr-4">
-                    <SourceStateBadge state={r.state} />
-                  </td>
-                  <td className="py-1.5 pr-4 text-xs whitespace-nowrap">
-                    {r.lastCompleteAt ? formatDate(r.lastCompleteAt, { time: true }) : "None yet"}
-                  </td>
-                  <td className="py-1.5 text-xs whitespace-nowrap">
-                    {r.lastAttemptAt ? formatDate(r.lastAttemptAt, { time: true }) : "None yet"}
-                  </td>
-                </tr>
-                {r.reason && (
-                  <tr>
-                    <td colSpan={5} className="pb-1.5 text-xs text-muted-foreground">
-                      {directoryReadText(r)}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
+      <CardContent className="grid gap-x-8 gap-y-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div className="grid content-start gap-3">
+          <ul className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4">
+            {lists.map((r) => (
+              <li key={r.type} data-testid={`list-${r.type}`}>
+                <button
+                  type="button"
+                  className="grid h-full w-full content-start gap-0.5 rounded-md border px-3 py-2 text-left outline-none hover:border-primary/40 focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => onOpen({ ...TAB_OF_TYPE[r.type], connection: c.id })}
+                >
+                  <span className="text-xs text-muted-foreground">{DIRECTORY_LABEL[r.type]}</span>
+                  <Count read={r} counts={counts} />
+                </button>
+              </li>
             ))}
-          </table>
-        </TableScroll>
-        <CredentialSection connection={c} reads={reads} alerts={alerts} onOpen={onOpen} />
+          </ul>
+          <ReadSummary connection={c} />
+        </div>
+        <section aria-label={`Checks of ${c.displayName}`}>
+          <h3 className="mb-1.5 text-sm font-medium">Checks</h3>
+          <ChecksList connection={c} checks={checks} />
+        </section>
+        {alerts !== "not_shown" && (
+          <CredentialSection connection={c} reads={lists} alerts={alerts} onOpen={onOpen} />
+        )}
       </CardContent>
     </Card>
   );
@@ -638,13 +691,13 @@ function Count({
   read: DirectoryRead;
   counts: DirectoryCounts | "failed" | undefined;
 }) {
-  const word = (text: string) => <span className="text-xs text-muted-foreground">{text}</span>;
+  const word = (text: string) => <span className="text-sm text-muted-foreground">{text}</span>;
   if (!r.hasCompleteRead) return word(r.state === "not_read" ? "Not read yet" : "Unavailable");
   if (counts === "failed") return word("Not loaded");
   if (!counts) return word("Loading…");
   return (
     <span
-      className="font-medium"
+      className="text-lg leading-6 font-semibold tabular-nums"
       title={`As of ${formatDate(r.lastCompleteAt, { time: true })} UTC`}
     >
       {formatNumber(counts[r.type])}
@@ -657,8 +710,8 @@ const FIRST = 5;
 const MORE = 20;
 
 /**
- * Applications whose credentials ended or end soon, by the dates Microsoft returned, and how many
- * have an expired credential of any age: time alone never makes an expired credential disappear.
+ * Applications whose credentials ended or end soon, by the dates Microsoft returned. Expired ones
+ * of any age are counted by the check beside it, which time alone never empties.
  */
 function CredentialSection({
   connection: c,
@@ -676,17 +729,14 @@ function CredentialSection({
   const lists = reads.filter((r) => r.type === "application" || r.type === "service_principal");
   const unread = lists.filter((r) => !r.hasCompleteRead);
   const old = lists.filter((r) => r.hasCompleteRead && r.state !== "complete");
-  const expired = useRepoQuery(
-    ["directory", "expired", c.id, ...lists.map((r) => r.lastCompleteAt)],
-    (r) => countExpiredApplications(r, c),
-    { enabled: unread.length < lists.length },
-  );
-  const totals = expiredTotals(expired.isError ? "failed" : expired.data, c);
   const [shown, setShown] = useState(FIRST);
   const list = useRef<HTMLUListElement>(null);
   const rest = alerts && alerts !== "failed" ? alerts.length - shown : 0;
   return (
-    <section aria-label={`Application credentials of ${c.displayName}`}>
+    <section
+      aria-label={`Application credentials of ${c.displayName}`}
+      className="border-t pt-4 lg:col-span-2"
+    >
       <h3 className="mb-1 text-sm font-medium">Application credentials</h3>
       <p className="mb-2 text-xs text-muted-foreground">
         Expiring within {alertDays} days, or expired in the last {alertDays} days
@@ -709,14 +759,14 @@ function CredentialSection({
               .
             </p>
           ) : (
-            <ul ref={list} className="grid gap-2 text-sm">
+            <ul ref={list} className="grid gap-x-8 gap-y-2 text-sm lg:grid-cols-2">
               {alerts.slice(0, shown).map((a) => (
                 <li key={a.appKey} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   <button
                     type="button"
                     className="text-left font-medium wrap-anywhere hover:underline"
                     onClick={() =>
-                      onOpen({ ...TAB_OF_TYPE[a.type], connection: c.id, q: a.appKey })
+                      onOpen({ ...TAB_OF_TYPE[a.type], connection: c.id, object: a.objectId })
                     }
                   >
                     {a.displayName ?? a.appKey}
@@ -748,41 +798,6 @@ function CredentialSection({
             >
               {rest > MORE ? `Show ${MORE} more of ${rest}` : `Show ${rest} more`}
             </button>
-          )}
-          {totals.some((t) => t.count !== 0) && (
-            <div className="mt-3 border-t pt-2 text-xs" data-testid="expired-any-age">
-              <p className="text-muted-foreground">With an expired credential of any age:</p>
-              <ul className="my-1 grid gap-0.5">
-                {totals.map((t) =>
-                  t.count === 0 ? null : (
-                    <li key={t.type}>
-                      {t.count === null ? (
-                        <span className="text-muted-foreground">
-                          {DIRECTORY_LABEL[t.type]}: could not be loaded
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="min-h-6 text-left font-medium text-primary hover:underline pointer-coarse:min-h-8"
-                          onClick={() =>
-                            onOpen({
-                              ...TAB_OF_TYPE[t.type],
-                              connection: c.id,
-                              filter: "expired",
-                            })
-                          }
-                        >
-                          {t.text}
-                        </button>
-                      )}
-                    </li>
-                  ),
-                )}
-              </ul>
-              {totals.some((t) => t.count) && (
-                <p className="text-muted-foreground">{EXPIRED_IS_NOT_AN_OUTAGE_MANY}</p>
-              )}
-            </div>
           )}
           {(unread.length > 0 || old.length > 0) && (
             <p className="mt-2 text-xs text-muted-foreground">

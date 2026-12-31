@@ -19,6 +19,8 @@ import {
   withoutReplaced,
   type DirectoryRead,
 } from "./directory-read";
+import type { DirectoryChange } from "./directory-changes";
+import { checkHref, checkResult, objectHref, type DirectoryChecks } from "./directory-findings";
 import { formatDate, pluralize } from "./format";
 import {
   CAPABILITY_SHORT,
@@ -60,7 +62,8 @@ export type ActionKind =
   | "sync"
   | "connection"
   | "health"
-  | "credential";
+  | "credential"
+  | "identity";
 
 export interface ActionItem {
   id: string;
@@ -120,6 +123,8 @@ const ACTIVE = ["open", "acknowledged", "in_progress"];
 /** Applications named in the text of one item, and in its details. */
 const NAMED_APPLICATIONS = 3;
 const DETAILED_APPLICATIONS = 20;
+/** A newly granted permission stays listed this long after it was first seen. */
+export const NEW_GRANT_DAYS = 30;
 
 export interface ActionInputs {
   now: Date;
@@ -141,6 +146,10 @@ export interface ActionInputs {
     type: "application" | "service_principal";
     objects: readonly DirectoryObject[] | null;
   }[];
+  /** Numbers of the identity checks per connection, counted from complete answers. */
+  directoryChecks?: ReadonlyMap<string, DirectoryChecks>;
+  /** High-impact permissions that were newly granted, as the comparison of two reads found them. */
+  newGrants?: readonly DirectoryChange[];
   /** Days before an end date from which it is listed (organization setting). */
   credentialAlertDays?: number;
   /** Per-connection synchronization state (exact per connection, CX-C1-R2-03). */
@@ -428,7 +437,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
       clientId: a.clientId,
       resourceId: null,
       resourceName: null,
-      href: `/identity?tab=applications${a.type === "service_principal" ? "&view=enterprise" : ""}&connection=${a.connectionId}&q=${encodeURIComponent(a.appKey)}`,
+      href: objectHref(a),
       detectedAt: new Date(
         Math.min(now, Date.parse(a.firstEndAt) - alertDays * 86_400_000),
       ).toISOString(),
@@ -498,6 +507,69 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
       detectedAt: latest,
       since: null,
     });
+  }
+
+  // One line per directory for app registrations nobody owns, and one for permissions that were
+  // newly granted: the applications are listed once, in Security and in Changes.
+  for (const c of graphConnections) {
+    if (c.status === "disabled") continue;
+    const n = input.directoryChecks?.get(c.id);
+    const owners = n && checkResult("no_owner", c, n);
+    if (owners?.count && !replaced.has(`${c.id}|application`)) {
+      const readAt = c.capabilities.directory_application_owners?.lastCompleteAt ?? null;
+      items.push({
+        id: `app-owner:${c.id}`,
+        kind: "identity",
+        severity: null,
+        title: `${pluralize(owners.count, "app registration")} without an owner in ${c.displayName}`,
+        why: `Microsoft returned a complete, empty list of owners${owners.count > 1 ? " for each" : ""}.${owners.text ? ` ${owners.text}` : ""}`,
+        microsoft: {
+          state: "active",
+          label: "Returned by Microsoft Entra ID",
+          readAt,
+        },
+        team: null,
+        detail: null,
+        clientId: c.clientId,
+        resourceId: null,
+        resourceName: null,
+        href: checkHref("no_owner", c.id),
+        // A standing state without a date of its own: after everything that happened on a day.
+        detectedAt: new Date(0).toISOString(),
+        since: null,
+      });
+    }
+    const grants = (input.newGrants ?? []).filter((g) => g.connectionId === c.id);
+    if (grants.length) {
+      const newest = grants
+        .map((g) => g.detectedAt)
+        .sort()
+        .at(-1)!;
+      const apps = [...new Set(grants.map((g) => g.objectName ?? "Name not returned"))];
+      items.push({
+        id: `app-grant:${c.id}`,
+        kind: "identity",
+        severity: null,
+        title: `${pluralize(grants.length, "high-impact permission")} newly granted in ${c.displayName}`,
+        why: `To ${joinNames([
+          ...apps.slice(0, NAMED_APPLICATIONS),
+          ...(apps.length > NAMED_APPLICATIONS ? [`${apps.length - NAMED_APPLICATIONS} more`] : []),
+        ])}, in the last ${NEW_GRANT_DAYS} days. It can be exactly what the application needs; who granted it is not read.`,
+        ...NO_STATE,
+        detail: grants
+          .slice(0, DETAILED_APPLICATIONS)
+          .map(
+            (g) =>
+              `${g.objectName ?? "Name not returned"}: ${g.details.permission ?? g.details.permissionId ?? "permission"}, seen ${formatDate(g.detectedAt, { time: true })} UTC`,
+          )
+          .join("\n"),
+        clientId: c.clientId,
+        resourceId: null,
+        href: `/changes?tab=identity&connection=${c.id}&area=granted_permission`,
+        detectedAt: newest,
+        since: newest,
+      });
+    }
   }
 
   for (const h of input.healthEvents) {

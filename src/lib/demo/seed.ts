@@ -23,6 +23,10 @@ export interface DemoSeedRows {
   connections: Insert<"cloud_connections">[];
   directoryObjects: Insert<"directory_objects">[];
   directoryCredentials: Insert<"directory_credentials">[];
+  directoryLinks: Insert<"directory_links">[];
+  directoryLinkReads: Insert<"directory_link_reads">[];
+  directoryApiPermissions: Insert<"directory_api_permissions">[];
+  directoryChanges: Insert<"directory_changes">[];
   subscriptions: Insert<"cloud_subscriptions">[];
   projects: Insert<"projects">[];
   /** Additional environments; the organization's default environments are reused by name. */
@@ -183,6 +187,66 @@ export function buildDemoSeedRows(data: DemoDataset, target: DemoSeedTarget): De
         updated_at: o.lastSeenAt,
       })),
     ),
+    directoryLinks: data.directoryLinks.map((l) => ({
+      id: id(l.id),
+      organization_id: org,
+      client_id: id(l.clientId),
+      connection_id: id(l.connectionId),
+      relation: l.relation,
+      object_type: l.objectType,
+      object_id: l.objectId,
+      link_key: l.key,
+      target_type: l.targetType,
+      target_id: l.targetId,
+      details: json(l.details),
+      first_seen_at: l.firstSeenAt,
+    })),
+    directoryLinkReads: data.directoryObjects.flatMap((o) =>
+      Object.entries(o.reads).map(([relation, r]) => ({
+        organization_id: org,
+        client_id: id(o.clientId),
+        connection_id: id(o.connectionId),
+        relation,
+        object_type: o.type,
+        object_id: o.objectId,
+        state: r.state,
+        reason: r.reason,
+        links: r.links,
+        read_at: r.readAt,
+        checked_at: r.checkedAt,
+      })),
+    ),
+    directoryApiPermissions: data.directoryApiPermissions.map((p) => ({
+      organization_id: org,
+      client_id: id(p.clientId),
+      connection_id: id(p.connectionId),
+      resource_id: p.resourceId,
+      resource_app_id: p.resourceAppId,
+      permission_id: p.permissionId,
+      kind: p.kind,
+      value: p.value,
+      display_name: p.displayName,
+      read_at: p.readAt,
+    })),
+    directoryChanges: data.directoryChanges.map((c) => ({
+      id: id(c.id),
+      organization_id: org,
+      client_id: id(c.clientId),
+      connection_id: id(c.connectionId),
+      tenant_id: data.graphConnections.find((g) => g.id === c.connectionId)!.externalTenantId!,
+      area: c.area,
+      action: c.action,
+      object_type: c.objectType,
+      object_id: c.objectId,
+      object_name: c.objectType === "user" ? null : c.objectName,
+      target_type: c.targetType,
+      target_id: c.targetId,
+      details: json(c.details),
+      high_impact: c.highImpact,
+      read_from: c.readFrom,
+      detected_at: c.detectedAt,
+      announced_at: c.detectedAt,
+    })),
     subscriptions: data.subscriptions.map((s) => ({
       id: id(s.id),
       organization_id: org,
@@ -637,6 +701,10 @@ export function demoSeedPayload(seed: DemoSeedRows) {
     cloud_connections: seed.connections,
     directory_objects: seed.directoryObjects,
     directory_credentials: seed.directoryCredentials,
+    directory_links: seed.directoryLinks,
+    directory_link_reads: seed.directoryLinkReads,
+    directory_api_permissions: seed.directoryApiPermissions,
+    directory_changes: seed.directoryChanges,
     cloud_subscriptions: seed.subscriptions,
     projects: seed.projects,
     classification_rules: seed.classificationRules,

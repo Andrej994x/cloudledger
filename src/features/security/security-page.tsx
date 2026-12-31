@@ -22,6 +22,7 @@ import {
 } from "@/components/shared/filters";
 import { PageHeader } from "@/components/shared/page-header";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { IdentityFindings } from "@/features/identity/identity-findings";
 import { AccessRbac } from "./access-rbac";
 import { DefenderPlans } from "./defender-plans";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
@@ -45,7 +46,7 @@ import {
   useSubscriptions,
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
-import { useQueryParam } from "@/lib/data/use-query-param";
+import { useQueryParam, useQueryParams } from "@/lib/data/use-query-param";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
 import { notReturnedSince } from "@/lib/domain/not-returned";
@@ -134,22 +135,31 @@ function deletedAt(f: Finding): string | null {
   return typeof v === "string" ? v : null;
 }
 
-const SECURITY_TABS = ["findings", "plans", "access"] as const;
+const SECURITY_TABS = ["findings", "plans", "access", "identity"] as const;
 
 export function SecurityPage() {
   const { clientId } = useScope();
-  const [tabParam, setTab] = useQueryParam("tab");
-  const tab = (SECURITY_TABS as readonly string[]).includes(tabParam ?? "")
-    ? tabParam!
-    : "findings";
+  const identity = useCan()("identity.view");
+  const [params, setParams] = useQueryParams();
+  const asked = params.get("tab") ?? "";
+  const tab =
+    (SECURITY_TABS as readonly string[]).includes(asked) && (asked !== "identity" || identity)
+      ? asked
+      : "findings";
   return (
     <>
       <PageHeader title="Microsoft security" />
-      <Tabs value={tab} onValueChange={(v) => setTab(v === "findings" ? null : v)}>
+      <Tabs
+        value={tab}
+        onValueChange={(v) =>
+          setParams({ tab: v === "findings" ? null : v, check: null, connection: null })
+        }
+      >
         <TabsList>
           <TabsTrigger value="findings">Findings &amp; Secure Score</TabsTrigger>
           <TabsTrigger value="plans">Defender plans</TabsTrigger>
           <TabsTrigger value="access">Access (Azure RBAC)</TabsTrigger>
+          {identity && <TabsTrigger value="identity">Identity checks</TabsTrigger>}
         </TabsList>
         <TabsContent value="findings">
           <SecurityFindings />
@@ -160,6 +170,11 @@ export function SecurityPage() {
         <TabsContent value="access">
           <AccessRbac clientId={clientId} />
         </TabsContent>
+        {identity && (
+          <TabsContent value="identity">
+            <IdentityFindings />
+          </TabsContent>
+        )}
       </Tabs>
     </>
   );

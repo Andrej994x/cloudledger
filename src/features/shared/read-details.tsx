@@ -6,8 +6,9 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useNow } from "@/lib/data/use-now";
 import { formatDate, relativeTime } from "@/lib/domain/format";
 import { CAPABILITY_SHORT } from "@/lib/domain/freshness";
-import { DIRECTORY_SHORT } from "@/lib/domain/directory";
+import { DIRECTORY_SHORT, RELATION_SHORT } from "@/lib/domain/directory";
 import type { DirectoryRead } from "@/lib/domain/directory-read";
+import type { RelationRead } from "@/lib/domain/directory-relations";
 import { SOURCE_READ_LABEL, type SourceRead, type SourceReadState } from "@/lib/domain/read-status";
 import { cn } from "@/lib/utils";
 
@@ -21,9 +22,12 @@ export function DetailsPopover({
   label = "View details",
   title,
   className,
+  trigger,
 }: {
   children: ReactNode;
   label?: string;
+  /** Shown instead of the icon and the label, which then only names the control. */
+  trigger?: ReactNode;
   /** Names the control for screen readers when several stand on one page. */
   title: string;
   className?: string;
@@ -37,8 +41,12 @@ export function DetailsPopover({
           className,
         )}
       >
-        <Info aria-hidden className="size-3.5 shrink-0" />
-        {label}
+        {trigger ?? (
+          <>
+            <Info aria-hidden className="size-3.5 shrink-0" />
+            {label}
+          </>
+        )}
       </PopoverTrigger>
       <PopoverContent className="w-96 text-sm" aria-label={title}>
         {children}
@@ -140,6 +148,21 @@ export function DirectoryReadList({
             <ReadName connection={connection} source={DIRECTORY_SHORT[r.type]} />
           )}
           {r.reason && <p className="mb-1 text-xs wrap-anywhere">{r.reason}</p>}
+          <ReadFacts read={r} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The same for what is read about the objects of those lists. */
+export function RelationReadList({ reads }: { reads: readonly RelationRead[] }) {
+  return (
+    <ul className="mt-2.5 divide-y border-t">
+      {reads.map((r) => (
+        <li key={r.relation} className="py-2.5 last:pb-0">
+          <p className="mb-1 font-medium first-letter:uppercase">{RELATION_SHORT[r.relation]}</p>
+          {r.text && <p className="mb-1 text-xs wrap-anywhere">{r.text}</p>}
           <ReadFacts read={r} />
         </li>
       ))}

@@ -7,7 +7,7 @@ import type { Refinement } from "@/lib/data/scope-context";
 import { useNow } from "@/lib/data/use-now";
 import { listExpiredApplications } from "@/lib/data/expired-applications";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
-import { buildActionItems, type ActionItem } from "@/lib/domain/action-center";
+import { buildActionItems, NEW_GRANT_DAYS, type ActionItem } from "@/lib/domain/action-center";
 import { actionCoverage, type ActionCoverage } from "@/lib/domain/action-coverage";
 import { budgetSpend, evaluateBudget, type BudgetStatus } from "@/lib/domain/budgets";
 import {
@@ -202,13 +202,24 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
       r.listGraphConnections(clientId),
     ]);
     // Nothing for a member without `identity.view`; the database decides the same.
-    const [credentialAlerts, expiredApplications] =
+    const [credentialAlerts, expiredApplications, directoryChecks, newGrants] =
       identity && graphConnections.length
         ? await Promise.all([
             r.listCredentialAlerts(clientId),
             listExpiredApplications(r, graphConnections),
+            r.directoryChecks(clientId),
+            r
+              .listDirectoryChanges({
+                clientId,
+                area: "granted_permission",
+                action: "added",
+                highImpact: true,
+                from: addDays(todayISO(), -NEW_GRANT_DAYS),
+                pageSize: 500,
+              })
+              .then((page) => page.rows),
           ])
-        : [[], []];
+        : [[], [], undefined, []];
     // Alert targets are ARM ids: resolve them to inventory resources (scope filter, links).
     const keys = [
       ...new Set(rawAlerts.map((a) => a.targetResourceKey).filter((k): k is string => !!k)),
@@ -240,6 +251,8 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
       graphConnections,
       credentialAlerts,
       expiredApplications,
+      directoryChecks,
+      newGrants,
     };
   });
 
@@ -266,6 +279,8 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
       graphConnections: base.data.graphConnections,
       credentialAlerts: base.data.credentialAlerts,
       expiredApplications: base.data.expiredApplications,
+      directoryChecks: base.data.directoryChecks,
+      newGrants: base.data.newGrants,
       credentialAlertDays: organization.settings.credential_alert_days,
       syncStates: keep
         ? base.data.syncStates.filter(

@@ -13,6 +13,7 @@ import { FormField } from "@/components/shared/form-field";
 import { PageHeader } from "@/components/shared/page-header";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryParam } from "@/lib/data/use-query-param";
+import { IdentityGovernance } from "@/features/identity/identity-advice";
 import { AzureLocks } from "./azure-locks";
 import { AzurePolicy } from "./azure-policy";
 import { StatTile, TILE_GRID } from "@/components/shared/stat-tile";
@@ -55,14 +56,17 @@ import {
 } from "@/lib/validation/estate";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 
-const GOVERNANCE_TABS = ["requirements", "policy", "locks"] as const;
+const GOVERNANCE_TABS = ["requirements", "policy", "locks", "identity"] as const;
 
 export function GovernancePage() {
   const { clientId } = useScope();
   const [tabParam, setTab] = useQueryParam("tab");
-  const tab = (GOVERNANCE_TABS as readonly string[]).includes(tabParam ?? "")
-    ? tabParam!
-    : "requirements";
+  const identity = useCan()("identity.view");
+  const tab =
+    (GOVERNANCE_TABS as readonly string[]).includes(tabParam ?? "") &&
+    (tabParam !== "identity" || identity)
+      ? tabParam!
+      : "requirements";
   return (
     <>
       <PageHeader title="Governance" />
@@ -71,6 +75,7 @@ export function GovernancePage() {
           <TabsTrigger value="requirements">Your requirements</TabsTrigger>
           <TabsTrigger value="policy">Azure Policy</TabsTrigger>
           <TabsTrigger value="locks">Management locks</TabsTrigger>
+          {identity && <TabsTrigger value="identity">Applications</TabsTrigger>}
         </TabsList>
         <TabsContent value="requirements">
           <OwnRequirements />
@@ -81,6 +86,11 @@ export function GovernancePage() {
         <TabsContent value="locks">
           <AzureLocks clientId={clientId} />
         </TabsContent>
+        {identity && (
+          <TabsContent value="identity">
+            <IdentityGovernance />
+          </TabsContent>
+        )}
       </Tabs>
     </>
   );

@@ -11,31 +11,24 @@ import { Badge } from "@/components/ui/badge";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
 import { AboutData } from "@/features/shared/capability-read-state";
 import { NotReturnedBadge } from "@/features/shared/provider-records";
-import {
-  Fact,
-  Facts,
-  RecordNotice,
-  RecordPanel,
-  RecordSection,
-  TechnicalDetails,
-} from "@/features/shared/record-panel";
 import type { CsvColumn } from "@/lib/domain/csv";
 import { fetchAllRows } from "@/lib/data/fetch-all";
 import { usePagedQuery } from "@/lib/data/hooks";
 import type { EstateRepository } from "@/lib/data/repository";
-import { useNow } from "@/lib/data/use-now";
 import { useRepository } from "@/lib/data/workspace-context";
 import {
   CAPABILITY_OF_TYPE,
-  credentialTiming,
   DIRECTORY_LABEL,
   DIRECTORY_SHORT,
+  FILTER_GROUPS,
   FILTERS_OF_TYPE,
   groupKindText,
   specialType,
@@ -49,38 +42,49 @@ import {
   directoryReadText,
   type DirectoryRead,
 } from "@/lib/domain/directory-read";
-import { formatDate } from "@/lib/domain/format";
+import { linkCountText, ORIGIN_LABEL } from "@/lib/domain/directory-relations";
 import {
+  AccountCell,
   CredentialsCell,
   credentialsReturned,
   DirectoryReadLine,
-  endDateText,
   KIND_LABEL,
+  LinkCountCell,
   Returned,
-  TimingBadge,
   useAlertDays,
 } from "./directory-view";
-
-const SINGULAR: Record<DirectoryObjectType, string> = {
-  user: "User",
-  group: "Group",
-  application: "App registration",
-  service_principal: "Enterprise application",
-};
 
 function filterLabel(filter: DirectoryFilter, alertDays: number): string {
   return {
     returned: "All returned by Microsoft",
     not_returned: "No longer returned",
+    missing: "Missing from the last read",
     expired: "Expired credential",
     expiring: `Credential expiring within ${alertDays} days`,
+    not_yet_valid: "Credential not yet valid",
+    no_valid_credential: "No valid secret or certificate",
     no_end_date: "No expiry date returned",
     no_credentials: "No credentials",
     credentials_not_returned: "Credentials not returned",
+    federated: "Federated credentials",
+    no_owner: "No owner",
+    one_owner: "One owner",
+    several_owners: "Several owners",
+    owners_unknown: "Owners not known",
+    high_impact: "High-impact permissions",
+    other_organizations: "Accounts of other organizations",
+    sign_in_disabled: "Sign-in disabled",
     security: "Security groups",
     microsoft365: "Microsoft 365 groups",
+    mail_enabled: "Mail-enabled groups",
+    dynamic: "Dynamic membership",
+    no_members: "No direct members",
+    members_incomplete: "Members not fully known",
     managed_identity: "Managed identities",
     registered_here: "Registered in this directory",
+    origin_microsoft: "Registered by Microsoft",
+    origin_external: "Registered by another organization",
+    origin_unknown: "Origin not known",
   }[filter];
 }
 
@@ -92,6 +96,7 @@ export function DirectoryList({
   search: initialSearch,
   filter,
   onFilter,
+  onOpen,
   about,
 }: {
   type: DirectoryObjectType;
@@ -101,13 +106,13 @@ export function DirectoryList({
   search?: string;
   filter: DirectoryFilter;
   onFilter: (filter: DirectoryFilter) => void;
+  onOpen: (object: DirectoryObject) => void;
   /** What the list contains and what it does not say. */
   about: string;
 }) {
   const repo = useRepository();
   const alertDays = useAlertDays();
   const [search, setSearch] = useState(initialSearch ?? "");
-  const [selected, setSelected] = useState<DirectoryObject | null>(null);
   const query = { connectionId: read.connectionId, type, search, filter };
   const result = usePagedQuery(
     ["directory", read.connectionId, type, search, filter],
@@ -161,11 +166,20 @@ export function DirectoryList({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {FILTERS_OF_TYPE[type].map((f) => (
-              <SelectItem key={f} value={f}>
-                {filterLabel(f, alertDays)}
-              </SelectItem>
-            ))}
+            {FILTER_GROUPS.map((g) => {
+              const filters = g.filters.filter((f) => FILTERS_OF_TYPE[type].includes(f));
+              if (!filters.length) return null;
+              return (
+                <SelectGroup key={g.label}>
+                  {g.label && <SelectLabel>{g.label}</SelectLabel>}
+                  {filters.map((f) => (
+                    <SelectItem key={f} value={f}>
+                      {filterLabel(f, alertDays)}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              );
+            })}
           </SelectContent>
         </Select>
         {/* People are personal data: Core offers no file with them (plan 6.4). */}
@@ -197,7 +211,7 @@ export function DirectoryList({
         <DataTable
           caption={DIRECTORY_LABEL[type]}
           data={result.rows}
-          columns={columnsOf(type, setSelected)}
+          columns={columnsOf(type, onOpen)}
           isLoading={result.isLoading}
           busy={result.busy}
           dense
@@ -206,7 +220,6 @@ export function DirectoryList({
           pagination={result.pagination}
         />
       )}
-      {selected && <DirectoryDetails object={selected} onClose={() => setSelected(null)} />}
     </>
   );
 }
@@ -273,17 +286,10 @@ function columnsOf(
       return [
         name,
         column(
-          "upn",
-          "User principal name",
-          (o) =>
-            small(<Returned object={o} name="userPrincipalName" value={o.userPrincipalName} />),
-          "min-w-48",
-        ),
-        column(
-          "mail",
-          "Email",
-          (o) => small(<Returned object={o} name="mail" value={o.mail} />),
-          "min-w-48",
+          "account",
+          "User principal name and email",
+          (o) => <AccountCell object={o} />,
+          "min-w-56",
         ),
         objectId,
       ];
@@ -291,6 +297,7 @@ function columnsOf(
       return [
         name,
         column("kind", "Type", (o) => small(groupKindText(o.properties)), "min-w-32"),
+        column("members", "Direct members", (o) => <LinkCountCell read={o.reads.group_member} />),
         column(
           "mail",
           "Email",
@@ -300,16 +307,42 @@ function columnsOf(
         objectId,
       ];
     case "application":
-      return [name, credentials, appId, objectId];
+      return [
+        name,
+        column("owners", "Owners", (o) => (
+          <LinkCountCell read={o.reads.application_owner} none="No owner" />
+        )),
+        credentials,
+        appId,
+        objectId,
+      ];
     case "service_principal":
       return [
         name,
         column(
           "subType",
           "Type",
-          (o) => small(<Returned object={o} name="servicePrincipalType" value={o.subType} />),
-          "min-w-32",
+          (o) =>
+            small(
+              o.subType === "ManagedIdentity" ? (
+                "Managed identity"
+              ) : (
+                <Returned object={o} name="servicePrincipalType" value={o.subType} />
+              ),
+            ),
+          "min-w-28",
         ),
+        column("origin", "Registered by", (o) => small(o.origin && ORIGIN_LABEL[o.origin])),
+        column("access", "Granted permissions", (o) => (
+          <span className="grid justify-items-start gap-0.5">
+            <LinkCountCell read={o.reads.granted_permission} />
+            {o.highImpact.length > 0 && (
+              <Badge variant="warning" title={o.highImpact.join(", ")}>
+                {o.highImpact.length} high impact
+              </Badge>
+            )}
+          </span>
+        )),
         credentials,
         appId,
         objectId,
@@ -374,7 +407,40 @@ function csvColumns(
         ]
       : []),
     ...(type === "service_principal"
-      ? [{ header: "Type", value: (o: DirectoryObject) => o.subType ?? "" }]
+      ? [
+          { header: "Type", value: (o: DirectoryObject) => o.subType ?? "" },
+          {
+            header: "Registered by",
+            value: (o: DirectoryObject) => (o.origin ? ORIGIN_LABEL[o.origin] : ""),
+          },
+          {
+            header: "Granted application permissions",
+            value: (o: DirectoryObject) => linkCountText(o.reads.granted_permission),
+          },
+          {
+            header: "High-impact permissions",
+            value: (o: DirectoryObject) => o.highImpact.join("; "),
+          },
+        ]
+      : []),
+    ...(app
+      ? [
+          {
+            header: "Owners",
+            value: (o: DirectoryObject) =>
+              linkCountText(
+                o.reads[o.type === "application" ? "application_owner" : "service_principal_owner"],
+              ),
+          },
+        ]
+      : []),
+    ...(type === "group"
+      ? [
+          {
+            header: "Direct members",
+            value: (o: DirectoryObject) => linkCountText(o.reads.group_member),
+          },
+        ]
       : []),
     ...(app
       ? [
@@ -404,153 +470,4 @@ function csvColumns(
     { header: "Last complete read of the list", value: () => read.lastCompleteAt ?? "" },
     { header: "State of the list", value: () => state ?? "Complete" },
   ];
-}
-
-function DirectoryDetails({
-  object: o,
-  onClose,
-}: {
-  object: DirectoryObject;
-  onClose: () => void;
-}) {
-  const p = o.properties;
-  const app = o.type === "application" || o.type === "service_principal";
-  const value = (name: string, v: string | boolean | null | undefined) => (
-    <Returned object={o} name={name} value={v} />
-  );
-  const facts: [string, ReactNode][] = [];
-  if (o.type === "user")
-    facts.push(
-      ["User principal name", value("userPrincipalName", o.userPrincipalName)],
-      ["Email", value("mail", o.mail)],
-      ["First name", value("givenName", p.givenName)],
-      ["Last name", value("surname", p.surname)],
-    );
-  if (o.type === "group")
-    facts.push(
-      ["Type", groupKindText(p)],
-      ["Email", value("mail", o.mail)],
-      ["Description", value("description", p.description)],
-    );
-  if (app)
-    facts.push([
-      "Application (client) ID",
-      o.appId ? (
-        <CopyId key="app" full id={o.appId} label="application ID" />
-      ) : (
-        value("appId", o.appId)
-      ),
-    ]);
-  if (o.type === "application")
-    facts.push(
-      ["Supported accounts", value("signInAudience", p.signInAudience)],
-      [
-        "Created",
-        p.createdDateTime ? formatDate(p.createdDateTime) : value("createdDateTime", null),
-      ],
-    );
-  if (o.type === "service_principal")
-    facts.push(
-      ["Type", value("servicePrincipalType", o.subType)],
-      ["Enabled for sign-in", value("accountEnabled", p.accountEnabled)],
-    );
-  if (specialType(p)) facts.push(["Microsoft's object type", specialType(p)]);
-  return (
-    <RecordPanel
-      recordId={o.id}
-      onClose={onClose}
-      badges={
-        <>
-          <Badge variant="outline">{SINGULAR[o.type]}</Badge>
-          {o.notReturnedSince && <Badge variant="warning">No longer returned</Badge>}
-        </>
-      }
-      title={o.displayName ?? "Name not returned"}
-      subtitle="Microsoft Entra ID"
-      workflow={null}
-      more={
-        <TechnicalDetails
-          ids={[
-            ["Object ID", o.objectId],
-            ["Tenant ID", o.tenantId],
-            [
-              "Tenant ID of the owner organization",
-              o.type === "service_principal" ? p.appOwnerOrganizationId : null,
-            ],
-          ]}
-        >
-          <Fact label="First seen by CloudLedger">{formatDate(o.firstSeenAt)}</Fact>
-          <Fact label="Last returned by Microsoft">
-            {formatDate(o.lastSeenAt, { time: true })} UTC
-          </Fact>
-        </TechnicalDetails>
-      }
-    >
-      {o.notReturnedSince && (
-        <RecordNotice tone="warning">
-          Microsoft no longer returns this object since {formatDate(o.notReturnedSince)}. It may
-          have been deleted; CloudLedger cannot tell. The entry is removed 30 days after that.
-        </RecordNotice>
-      )}
-      {app && <CredentialList object={o} />}
-      <Facts>
-        {facts.map(([label, node]) => (
-          <Fact key={label} label={label}>
-            {node}
-          </Fact>
-        ))}
-      </Facts>
-      {o.type === "user" && (
-        <p className="text-xs text-muted-foreground">
-          Only the basic profile is read. Whether the account is enabled or a guest, and the address
-          a customer of a customer directory signs in with, are not part of it.
-        </p>
-      )}
-    </RecordPanel>
-  );
-}
-
-function CredentialList({ object: o }: { object: DirectoryObject }) {
-  const now = useNow();
-  const alertDays = useAlertDays();
-  return (
-    <RecordSection title="Credentials">
-      {o.credentials.length === 0 ? (
-        <p className="text-muted-foreground">
-          {credentialsReturned(o)
-            ? "No credentials. Microsoft returned both lists empty."
-            : "Not returned by Microsoft."}
-        </p>
-      ) : (
-        <ul className="divide-y rounded-lg border">
-          {o.credentials.map((c, i) => (
-            <li key={`${c.keyId ?? "none"}-${i}`} className="px-3 py-2.5">
-              <p className="flex flex-wrap items-center gap-2 font-medium">
-                <span className="wrap-anywhere">{c.displayName ?? "No name returned"}</span>
-                <TimingBadge timing={credentialTiming(c, now, alertDays)} />
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {KIND_LABEL[c.kind]} ·{" "}
-                {c.renewedByMicrosoft
-                  ? `Current certificate until ${formatDate(c.endAt)}; Microsoft renews it itself.`
-                  : endDateText(c, now)}
-                {c.usage && ` · Usage: ${c.usage}`}
-              </p>
-              {c.keyId && (
-                <p className="flex items-center gap-1 text-xs text-muted-foreground">
-                  Key ID <CopyId id={c.keyId} label="key ID" />
-                </p>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      <p className="mt-2 text-xs text-muted-foreground">
-        Microsoft returns names and dates of credentials, never their values. CloudLedger cannot
-        change them.
-        {o.type === "application" &&
-          " Credentials of the enterprise application with the same application ID are listed separately."}
-      </p>
-    </RecordSection>
-  );
 }

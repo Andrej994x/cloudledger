@@ -781,7 +781,7 @@ begin
         case kind when 'owner' then many || ' app registrations no longer have an owner'
                   else many || ' applications were granted permissions with a high impact' end,
         left('Directory: ' || conn.display_name || '. Found by comparing two complete reads.', 1000),
-        '/changes?source=identity&connection=' || conn.id
+        '/changes?tab=identity&connection=' || conn.id
           || case kind when 'owner' then '&area=owner' else '&area=granted_permission' end,
         'identity-change:' || conn.id || ':' || kind || ':' || extract(epoch from r.at)::bigint, 'identity.view');
     else

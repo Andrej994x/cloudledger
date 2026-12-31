@@ -12,7 +12,10 @@ import type {
   Resource,
   SavedViewPage,
 } from "@/lib/domain/types";
-import type { DirectoryName, DirectoryQuery } from "@/lib/domain/directory";
+import { addDays } from "@/lib/domain/dates";
+import type { DirectoryName, DirectoryObjectType, DirectoryQuery } from "@/lib/domain/directory";
+import type { DirectoryChangeQuery } from "@/lib/domain/directory-changes";
+import type { AzureIdentity, RelationKind, RelationQuery } from "@/lib/domain/directory-relations";
 import { MFA_REQUIRED_CODE, STEP_UP_CODE } from "@/lib/mfa/step-up";
 import type { Role } from "@/lib/permissions";
 import type { Database, Json } from "@/types/database";
@@ -35,6 +38,7 @@ import {
   type ChangeQuery,
   type ClassificationRuleInput,
   type ClientInput,
+  type DirectoryFindingQuery,
   type EstateRepository,
   type Facet,
   type FacetRefinement,
@@ -110,6 +114,15 @@ function pageOf<Row, T>(
   if (known) return { rows: [], total: Number(known) };
   const rows = check(res);
   return { rows: rows.map(map), total: res.count ?? rows.length };
+}
+
+/** One page as CloudLedger's own database functions answer it; null when nothing is visible. */
+function pageRows(res: {
+  data: Json;
+  error: { message: string; code?: string } | null;
+}): Page<Record<string, unknown>> | null {
+  if (res.error) fail(res.error);
+  return res.data as unknown as Page<Record<string, unknown>> | null;
 }
 
 /** `raise exception` in CloudLedger's own database functions, written for the reader. */
@@ -300,7 +313,6 @@ export class LiveRepository implements EstateRepository {
 
   async searchDirectory(q: DirectoryQuery) {
     const size = Math.min(q.pageSize ?? 50, 1000);
-    if (q.filter === "registered_here") return this.registeredHere(q, size);
     const res = await this.db.rpc("directory_search", {
       p_connection: q.connectionId,
       p_type: q.type,
@@ -312,50 +324,6 @@ export class LiveRepository implements EstateRepository {
     if (res.error) fail(res.error);
     const page = res.data as { total: number; rows: Record<string, unknown>[] } | null;
     return page && { total: page.total, rows: page.rows.map(m.toDirectoryObject) };
-  }
-
-  /**
-   * Applications whose owner is the directory they are listed in: Microsoft's
-   * `appOwnerOrganizationId` equals the connection's own tenant. The same rows and rules as
-   * `directory_search`, which has no such filter; row-level security decides what is visible.
-   */
-  private async registeredHere(q: DirectoryQuery, size: number) {
-    const connection = check(
-      await this.db
-        .from("cloud_connections")
-        .select("external_tenant_id")
-        .eq("organization_id", this.orgId)
-        .eq("provider", "microsoft_graph")
-        .eq("id", q.connectionId)
-        .maybeSingle(),
-    );
-    if (!connection?.external_tenant_id) return null;
-    let rows = this.db
-      .from("directory_objects")
-      .select(
-        "*, credentials:directory_credentials!directory_credentials_connection_id_object_type_object_id_fkey(kind, key_id, display_name, usage, start_at, end_at, renewed_by_microsoft, not_returned_since)",
-        { count: "exact" },
-      )
-      .eq("connection_id", q.connectionId)
-      .eq("object_type", q.type)
-      .is("not_returned_since", null)
-      .is("credentials.not_returned_since", null)
-      .ilike("properties->>appOwnerOrganizationId", connection.external_tenant_id);
-    const search = directorySearchText(q.search);
-    if (search) {
-      // Plain text, as in directory_search: a pattern in which every sign stands for itself.
-      const pattern = search.replace(/[\\^$.|?*+()[\]{}]/g, "\\$&");
-      rows = rows.or(
-        `display_name.imatch.${quoted(pattern)},object_id.eq.${quoted(search.toLowerCase())},app_id.eq.${quoted(search.toLowerCase())}`,
-      );
-    }
-    const from = ((q.page ?? 1) - 1) * size;
-    const res = await rows
-      .order("display_name", { nullsFirst: false })
-      .order("object_id")
-      .order("end_at", { referencedTable: "credentials", nullsFirst: false })
-      .range(from, from + size - 1);
-    return pageOf(res, (r) => m.toDirectoryObject(r as unknown as Record<string, unknown>));
   }
 
   async directoryNames(clientId: string, objectIds: readonly string[]): Promise<DirectoryName[]> {
@@ -389,6 +357,113 @@ export class LiveRepository implements EstateRepository {
       lastSeenAt: r.last_seen_at,
       notReturnedSince: r.not_returned_since,
     }));
+  }
+
+  async getDirectoryObject(connectionId: string, type: DirectoryObjectType, objectId: string) {
+    const row = check(
+      await this.db.rpc("directory_object", {
+        p_connection: connectionId,
+        p_type: type,
+        p_object_id: objectId,
+      }),
+    );
+    return row ? m.toDirectoryObject(row as Record<string, unknown>) : null;
+  }
+
+  async searchApplications(search: string, limit = 8) {
+    const p_query = directorySearchText(search);
+    if (p_query.length < 2) return [];
+    return m.toApplicationHits(
+      check(
+        await this.db.rpc("directory_application_search", {
+          p_org: this.orgId,
+          p_query,
+          p_limit: limit,
+        }),
+      ),
+    );
+  }
+
+  async directoryRelations<K extends RelationKind>(q: RelationQuery<K>) {
+    const size = Math.min(q.pageSize ?? 50, 1000);
+    const page = pageRows(
+      await this.db.rpc("directory_relations", {
+        p_connection: q.connectionId,
+        p_relation: q.relation,
+        ...(q.objectId ? { p_object_id: q.objectId } : {}),
+        ...(q.targetId ? { p_target_id: q.targetId } : {}),
+        p_query: directorySearchText(q.search),
+        p_limit: size,
+        p_offset: ((q.page ?? 1) - 1) * size,
+      }),
+    );
+    return (
+      page && { total: page.total, rows: page.rows.map((r) => m.toRelationRow(q.relation, r)) }
+    );
+  }
+
+  async azureIdentities(clientId: string, resourceIds: readonly string[]) {
+    const ids = [...new Set(resourceIds.map((x) => x.toLowerCase()))];
+    const out: AzureIdentity[] = [];
+    for (let i = 0; i < ids.length; i += 1000)
+      out.push(
+        ...m.toAzureIdentities(
+          check(
+            await this.db.rpc("directory_azure_identities", {
+              p_client: clientId,
+              p_resource_ids: ids.slice(i, i + 1000),
+            }),
+          ),
+        ),
+      );
+    return out;
+  }
+
+  async directoryChecks(clientId?: string | null) {
+    return m.toDirectoryChecks(
+      check(
+        await this.db.rpc("directory_checks", {
+          p_org: this.orgId,
+          ...(clientId ? { p_client: clientId } : {}),
+        }),
+      ),
+    );
+  }
+
+  async directoryFindings(q: DirectoryFindingQuery) {
+    const size = Math.min(q.pageSize ?? 50, 500);
+    const page = pageRows(
+      await this.db.rpc("directory_findings", {
+        p_org: this.orgId,
+        p_check: q.check,
+        ...(q.clientId ? { p_client: q.clientId } : {}),
+        ...(q.connectionId ? { p_connection: q.connectionId } : {}),
+        p_limit: size,
+        p_offset: ((q.page ?? 1) - 1) * size,
+      }),
+    )!;
+    return { total: page.total, rows: page.rows.map((r) => m.toDirectoryFinding(q.check, r)) };
+  }
+
+  async listDirectoryChanges(q: DirectoryChangeQuery) {
+    const size = Math.min(q.pageSize ?? 50, 1000);
+    const page = pageRows(
+      await this.db.rpc("directory_change_list", {
+        p_org: this.orgId,
+        ...(q.clientId ? { p_client: q.clientId } : {}),
+        ...(q.connectionId ? { p_connection: q.connectionId } : {}),
+        ...(q.area ? { p_area: q.area } : {}),
+        ...(q.action ? { p_action: q.action } : {}),
+        ...(q.objectId ? { p_object_id: q.objectId } : {}),
+        ...(q.highImpact ? { p_high_impact: true } : {}),
+        ...(q.from ? { p_from: `${q.from}T00:00:00Z` } : {}),
+        ...(q.to ? { p_to: `${addDays(q.to, 1)}T00:00:00Z` } : {}),
+        p_query: directorySearchText(q.search),
+        p_limit: size,
+        p_offset: ((q.page ?? 1) - 1) * size,
+      }),
+    )!;
+    return { total: page.total, rows: page.rows.map(m.toDirectoryChange) };
   }
 
   async listSubscriptions(clientId?: string | null) {

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { buildActionItems, type ActionInputs } from "@/lib/domain/action-center";
 import type { CredentialAlert, DirectoryObject } from "@/lib/domain/directory";
+import type { DirectoryChange } from "@/lib/domain/directory-changes";
+import type { DirectoryChecks } from "@/lib/domain/directory-findings";
 import type { CapabilityStatus, GraphConnection } from "@/lib/domain/types";
 
 /** Application credentials and the Graph connection in the Action Center (plan 6.3, GR-06). */
@@ -98,7 +100,7 @@ describe("application credentials", () => {
     });
     expect(item!.why).toContain("2 credentials of this application");
     expect(item!.detail!.split("\n")).toHaveLength(2);
-    expect(item!.href).toBe("/identity?tab=applications&connection=g1&q=app-1");
+    expect(item!.href).toBe("/identity?tab=applications&connection=g1&object=o1");
     expect(items({ credentialAlerts: [alert({ type: "service_principal" })] })[0]!.href).toContain(
       "view=enterprise",
     );
@@ -260,6 +262,9 @@ describe("credentials that expired before the period of the alerts", () => {
     mail: null,
     appId: `app-${n}`,
     subType: null,
+    origin: null,
+    reads: {},
+    highImpact: [],
     properties: { secretsReturned: true, certificatesReturned: true },
     firstSeenAt: day(-400),
     lastSeenAt: day(-0.1),
@@ -444,5 +449,72 @@ describe("the Graph connection itself", () => {
     };
     expect(items(own)).toEqual([]);
     expect(items({ ...own, credentialAlertDays: 60 })).toHaveLength(1);
+  });
+});
+
+/** Checks beside the credentials: one line per directory, never one per application. */
+describe("app registrations without an owner and newly granted permissions", () => {
+  const checks = (over: Partial<DirectoryChecks> = {}) =>
+    new Map([
+      ["g1", { applications: 5, ownersRead: 5, noOwner: 2, ...over } as unknown as DirectoryChecks],
+    ]);
+  const grant = (n: number, over: Partial<DirectoryChange> = {}) =>
+    ({
+      id: `c${n}`,
+      clientId: "c1",
+      connectionId: "g1",
+      area: "granted_permission",
+      action: "added",
+      objectType: "service_principal",
+      objectId: `sp-${n}`,
+      objectName: `Tool ${n}`,
+      details: { permission: "Directory.ReadWrite.All" },
+      highImpact: true,
+      names: {},
+      readFrom: day(-3),
+      detectedAt: day(-n),
+      ...over,
+    }) as DirectoryChange;
+  const list = (over: Partial<ActionInputs>) => items({ credentialAlerts: [], ...over });
+
+  it("one line per directory with the way to the list", () => {
+    const [item, ...rest] = list({ directoryChecks: checks() });
+    expect(rest).toEqual([]);
+    expect(item).toMatchObject({
+      id: "app-owner:g1",
+      kind: "identity",
+      severity: null,
+      href: "/security?tab=identity&check=no_owner&connection=g1",
+      since: null,
+    });
+    expect(item!.title).toMatch(/^2 app registrations without an owner in /);
+  });
+
+  it("an incomplete read gives a minimum with what is missing; none read gives no item", () => {
+    expect(list({ directoryChecks: checks({ ownersRead: 3 }) })[0]!.why).toContain(
+      "Known for 3 of 5 app registrations.",
+    );
+    expect(list({ directoryChecks: checks({ ownersRead: 0, noOwner: 0 }) })).toEqual([]);
+    expect(list({ directoryChecks: checks({ noOwner: 0 }) })).toEqual([]);
+  });
+
+  it("nothing about a disconnected directory", () => {
+    expect(
+      list({
+        graphConnections: [graph({ status: "disabled" })],
+        directoryChecks: checks(),
+        newGrants: [grant(1)],
+      }),
+    ).toEqual([]);
+  });
+
+  it("many new permissions are one item that names the first applications", () => {
+    const [item, ...rest] = list({ newGrants: Array.from({ length: 30 }, (_, i) => grant(i + 1)) });
+    expect(rest).toEqual([]);
+    expect(item!.title).toMatch(/^30 high-impact permissions newly granted in /);
+    expect(item!.why).toContain("Tool 1, Tool 2, Tool 3 and 27 more");
+    expect(item!.detail!.split("\n")).toHaveLength(20);
+    expect(item!.detectedAt).toBe(day(-1));
+    expect(item!.href).toContain("area=granted_permission");
   });
 });

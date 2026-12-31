@@ -24,7 +24,17 @@ import {
   demoDirectoryNames,
   demoDirectorySearch,
 } from "@/lib/demo/directory";
-import type { DirectoryQuery } from "@/lib/domain/directory";
+import {
+  demoApplicationSearch,
+  demoAzureIdentities,
+  demoChecks,
+  demoDirectoryChanges,
+  demoFindings,
+  demoRelations,
+} from "@/lib/demo/directory-relations";
+import type { DirectoryObjectType, DirectoryQuery } from "@/lib/domain/directory";
+import type { DirectoryChangeQuery } from "@/lib/domain/directory-changes";
+import type { RelationKind, RelationQuery } from "@/lib/domain/directory-relations";
 import {
   DemoActionUnavailableError,
   UNASSIGNED,
@@ -36,6 +46,7 @@ import {
   type AuditQuery,
   type BudgetInput,
   type ChangeQuery,
+  type DirectoryFindingQuery,
   type EstateRepository,
   type Facet,
   type FacetRefinement,
@@ -315,6 +326,46 @@ export class DemoRepository implements EstateRepository {
   }
   async directoryNames(clientId: string, objectIds: readonly string[]) {
     return demoDirectoryNames(this.data.directoryObjects, clientId, objectIds);
+  }
+  async getDirectoryObject(connectionId: string, type: DirectoryObjectType, objectId: string) {
+    return (
+      this.data.directoryObjects.find(
+        (o) =>
+          o.connectionId === connectionId &&
+          o.type === type &&
+          o.objectId === objectId.toLowerCase(),
+      ) ?? null
+    );
+  }
+  async searchApplications(search: string, limit = 8) {
+    return demoApplicationSearch(this.data, search, limit);
+  }
+  async directoryRelations<K extends RelationKind>(q: RelationQuery<K>) {
+    if (!this.data.graphConnections.some((c) => c.id === q.connectionId)) return null;
+    return paginate(demoRelations(this.data, q), q.page, q.pageSize);
+  }
+  async azureIdentities(clientId: string, resourceIds: readonly string[]) {
+    return demoAzureIdentities(this.data.directoryObjects, clientId, resourceIds);
+  }
+  async directoryChecks(clientId?: string | null) {
+    return demoChecks(
+      this.data,
+      this.inClient(this.data.graphConnections, clientId),
+      Date.now(),
+      this.data.organization.settings.credential_alert_days,
+    );
+  }
+  async directoryFindings(q: DirectoryFindingQuery) {
+    const rows = demoFindings(
+      this.data,
+      q,
+      Date.now(),
+      this.data.organization.settings.credential_alert_days,
+    );
+    return paginate(rows, q.page, q.pageSize);
+  }
+  async listDirectoryChanges(q: DirectoryChangeQuery) {
+    return paginate(demoDirectoryChanges(this.data.directoryChanges, q), q.page, q.pageSize);
   }
   async listSubscriptions(clientId?: string | null) {
     return this.data.subscriptions.filter((s) => !clientId || s.clientId === clientId);
