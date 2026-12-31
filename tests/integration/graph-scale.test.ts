@@ -357,6 +357,34 @@ describe.skipIf(!ENABLED)("identity expansion at scale (synthetic)", () => {
     if (db.rest && original) db.rest.fetch = original;
   }, 900_000);
 
+  it("one small directory beside all the others: only its own rows are read (U-03)", async () => {
+    const other = await createTestUser("scale-other");
+    const small = await createOrg(other, "Graph small");
+    const t = "e2000000-0000-4000-a000-000000000001";
+    tenant(t, { users: 40, groups: 5, large: 0, medium: 0, registrations: 12, enterprise: 20 });
+    await stack.read(await stack.connect(small, await stack.client(small, "Small"), t, APP));
+    const times: Record<string, number> = {};
+    for (const f of [
+      "directory_credential_alerts",
+      "directory_expired_applications",
+      "directory_checks",
+      "directory_summary",
+      "directory_change_list",
+    ] as const) {
+      let slowest = 0;
+      for (let i = 0; i < 3; i++) {
+        const at = performance.now();
+        const { data, error } = await other.client.rpc(f, { p_org: small });
+        expect(error, f).toBeNull();
+        expect(data, f).not.toBeNull();
+        slowest = Math.max(slowest, performance.now() - at);
+      }
+      times[f] = Math.round(slowest);
+    }
+    evidence["one small directory beside the others: reading (ms)"] = times;
+    expect(Math.max(...Object.values(times))).toBeLessThan(1_000);
+  }, 120_000);
+
   it("names for 5,000 role assignments", async () => {
     const [row] = await sql<{ client: string }[]>`
       select client_id client from public.cloud_connections

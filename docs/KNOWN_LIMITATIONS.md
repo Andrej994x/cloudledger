@@ -387,25 +387,25 @@ do yet, so nothing is mistaken for a feature.
   `pnpm test:e2e`) on 21 public pages in both themes and 19 signed-in pages. Automated rules do
   not prove conformance; keyboard-only and screen-reader passes are manual
   ([MANUAL_TESTING.md](./MANUAL_TESTING.md#8-accessibility)).
-- **Reads that end at 1,000 rows (found 2026-12-30, not corrected).** The Data API returns at most 1,000 rows of an
-  answer and does not say that there are more. Lists on the pages, synchronized records, reports, CSV files and the
-  rotation of the encryption key are read to the end. These are not, and matter only above 1,000 rows:
-  - _Synchronization:_ the classification rules and the active budgets that apply to one client (`engine.ts`). Beyond 1,000, a rule is not applied and a budget is not evaluated, without a message.
-  - _Pages:_ classification rules, governance policies, members, invitations, environments and saved views of an
-    organization; the history of one finding, recommendation or alert (the oldest entries are shown); the
-    relationships of one resource; the choices of a filter in Inventory (`inventory_facets`).
-  - _Connecting:_ the notice that a tenant is already used by another connection looks at the first 1,000
-    connections of the organization. The same tenant twice for one client is refused by the database in any case.
-- **A Microsoft tenant with more than about 200 monitored subscriptions in one connection (found 2026-12-30, not
-  corrected).** Some requests name every subscription in their address, and the local Data API refuses an address with
-  210 ids ("URI too long"; 200 are accepted). Then the date of the last sync of each subscription is not updated, and
-  an automatic retry of a part of a synchronization fails, because it cannot load the stored resources
-  (`loadStoredResources`). A Full Sync works with the inventory it has just read and does not send that request. The limit of a hosted database was
-  not measured.
-- **A Microsoft Graph list that changes while its pages are read.** Microsoft does not promise one state for all pages.
-  An object that moves between two pages could be missing from that read; it is then marked "not returned" until the
-  next complete read, never as deleted. Not observed; how Microsoft orders the pages was not verified.
-- No load or performance test suite.
+- **Reads that ended at 1,000 rows (L-04, corrected 2026-12-31).** The Data API returns at most 1,000 rows of an answer and
+  does not say that there are more. Classification rules, budgets, policies, members, invitations, environments, saved views,
+  histories, relationships of a resource, the choices of a filter in Inventory and the notice about a tenant used twice are now
+  read to the end, as the lists, reports and files were before (`tests/integration/complete-reads.test.ts`).
+- **More than about 200 monitored subscriptions in one connection (corrected 2026-12-31).** Requests that name every
+  subscription go in parts of 100. Checked with 250 synthetic subscriptions; no real tenant of that size was read.
+- **A Microsoft Graph list that changes while its pages are read (L-02).** Microsoft does not promise one state for all
+  pages. An object is "no longer returned" only after two complete reads without it. A read in which an object moved between
+  pages therefore changes nothing, but a real removal is shown one synchronization later. CloudLedger never says "deleted".
+- **Microsoft Graph, what the three permissions cannot show** (details in
+  [IDENTITY_V1_EXPANSION](./progress/IDENTITY_V1_EXPANSION.md)): delegated permission grants, owners of groups, hidden members,
+  service principals in groups, nested membership, sign-in activity, directory roles and whether an account is enabled. For
+  these CloudLedger says "not collected" or marks the list as incomplete; it never shows zero.
+- **Which secret CloudLedger uses cannot be known (L-03).** Microsoft returns ids and dates, never the value. For its own
+  application CloudLedger lists all secrets and warns that the connection needs a new one only when all of them end.
+- **After the migrations of 2026-12-31 every Microsoft Graph connection says "Data incomplete." until its next
+  synchronization**, because owners, permissions, federated credentials and members were not read yet.
+- **Load and performance** were measured on one computer with synthetic data only
+  ([results](./progress/IDENTITY_V1_EXPANSION.md#11-measured)); Microsoft's own response times and limits are not part of them.
 - **E2E build check is a pattern scan (CX-VREM-R2-04).** Playwright's global setup refuses a
   non-disposable stack, `E2E_BASE_URL` and reused servers, and requires every
   `supabaseUrl:"…"` inlined in `.next` to be the test stack's. The scan reads only that

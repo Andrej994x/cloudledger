@@ -1,8 +1,11 @@
 import {
   application,
   certificate,
+  federated,
+  grant,
   group,
   MockGraph,
+  ref,
   REQUIRED,
   secret,
   servicePrincipal,
@@ -11,10 +14,14 @@ import {
 import {
   azureOf,
   directoryId as id,
+  graphApi,
   graphApp,
   graphSecret,
+  HIGH_PERMISSION,
+  LOW_PERMISSION,
   marker,
   rbacPrincipal,
+  SAME_PERSON,
   tenantId,
   TENANTS,
   USERS,
@@ -41,12 +48,26 @@ export function buildMockGraph(): MockGraph {
     graph.tenant(tenantId(t), {
       apps: { [graphApp(t)]: { secret: graphSecret(t), permissions: [...REQUIRED] } },
       users: Array.from({ length: USERS }, (_, i) =>
-        user(id(t, 100 + i), `${m} Person${i + 1}`, `${t}.example`),
+        user(i ? id(t, 100 + i) : SAME_PERSON, `${m} Person${i + 1}`, `${t}.example`),
       ),
-      groups: [1, 2, 3].map((n) => group(id(t, 200 + n), `${m} Group ${n}`)),
+      groups: [1, 2, 3].map((n) =>
+        group(id(t, 200 + n), `${m} Group ${n}`, {
+          members: n === 1 ? [ref("user", SAME_PERSON), ref("user", id(t, 101))] : [],
+        }),
+      ),
       applications: [
         application(id(t, 301), id(t, 401), `${m} Portal`, {
           passwordCredentials: [secret(id(t, 501), inDays(5))],
+          owners: [ref("user", SAME_PERSON)],
+          federatedIdentityCredentials: [
+            federated(id(t, 601), `${m} deploy`, `repo:${t}/portal:ref:refs/heads/main`),
+          ],
+          requiredResourceAccess: [
+            {
+              resourceAppId: "00000003-0000-0000-c000-000000000000",
+              resourceAccess: [{ id: LOW_PERMISSION.id, type: "Role" }],
+            },
+          ],
         }),
         application(id(t, 302), id(t, 402), `${m} Quiet`),
       ],
@@ -54,8 +75,18 @@ export function buildMockGraph(): MockGraph {
         ...own.map((p, i) =>
           servicePrincipal(p, id(t, 410 + i), `${m} Deployment`, {
             keyCredentials: [certificate(id(t, 510 + i), inDays(200))],
+            appRoleAssignments: [grant(graphApi(t), "Microsoft Graph", LOW_PERMISSION.id)],
           }),
         ),
+        servicePrincipal(graphApi(t), "00000003-0000-0000-c000-000000000000", `${m} Graph API`, {
+          appRoles: [HIGH_PERMISSION, LOW_PERMISSION].map((p) => ({
+            id: p.id,
+            value: p.name,
+            displayName: p.name,
+            allowedMemberTypes: ["Application"],
+          })),
+          oauth2PermissionScopes: [],
+        }),
         ...others.map((p, i) => servicePrincipal(p, id(t, 430 + i), wrongName(t))),
       ],
     });

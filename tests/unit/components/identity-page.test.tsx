@@ -5,6 +5,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GraphDetail } from "@/features/connections/connection-detail";
 import { GraphRow } from "@/features/connections/graph-row";
 import { ClientIdentityCard, graphStatusWord } from "@/features/identity/client-identity-card";
+import { DirectoryTypeBadge } from "@/features/identity/directories";
 import { IdentityPage } from "@/features/identity/identity-page";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { DemoRepository, memoryOverlayStore } from "@/lib/data/demo-repository";
@@ -187,6 +188,20 @@ describe("Identity overview", () => {
     });
     fireEvent.click(failed[0]!);
     expect(await screen.findByText(/could not be looked up/)).toBeVisible();
+  });
+
+  it.each([
+    ["azure", "read", "Workforce", /^The tenant of this client's Azure subscriptions/],
+    ["external_id", "read", "Customer", /External ID\), as Azure names it/],
+    ["b2c", "read", "Customer", /B2C\), as Azure names it/],
+    ["guest_billing", "read", "Type not known", /which does not say what type it is/],
+    [null, "read", "Type not known", /^Azure names no type for this directory/],
+    [null, "no_access", "Type not known", /which your role does not include/],
+  ] as const)("a directory type of %s (%s) reads %s (C-15)", (kind, source, label, reason) => {
+    show(<DirectoryTypeBadge kind={kind} source={source} />);
+    expect(screen.getByTestId("directory-type")).toHaveTextContent(label);
+    fireEvent.click(screen.getByRole("button", { name: /Type of this directory/ }));
+    expect(screen.getByText(reason)).toBeVisible();
   });
 
   describe("application credentials", () => {

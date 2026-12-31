@@ -44,3 +44,15 @@ export const rbacPrincipal = (subscriptionId: string) =>
   `${subscriptionId.slice(0, 8)}-0000-4000-8000-000000000001`;
 export const wrongName = (t: TenantKey) => `${marker(t)} same id, other tenant`;
 export const USERS = 7;
+/** A person with the same object id in every tenant and another name in each. */
+export const SAME_PERSON = "5a5a5a5a-0000-4000-9000-000000000001";
+/** Microsoft Graph as an enterprise application, and a permission with a high impact. */
+export const graphApi = (t: TenantKey) => directoryId(t, 490);
+export const HIGH_PERMISSION = {
+  id: "1bfefb4e-e0b5-418b-a88f-73c46d2cc8e9",
+  name: "Application.ReadWrite.All",
+};
+export const LOW_PERMISSION = {
+  id: "97235f07-e226-4f63-ace3-39588e11d3a1",
+  name: "User.ReadBasic.All",
+};

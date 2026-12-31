@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { LiveRepository } from "@/lib/data/live-repository";
 import { directoryRead, principalName } from "@/lib/domain/directory-read";
 import { sealCredential } from "@/lib/encryption/vault";
-import type { MockGraph } from "../graph/mock-graph";
+import { grant, ref, type MockGraph } from "../graph/mock-graph";
 import {
   addMember,
   admin,
@@ -16,12 +16,16 @@ import { ALL_CONNECTIONS } from "./azure-fixtures";
 import {
   azureOf,
   buildMockGraph,
+  directoryId,
   GRAPH_CONNECTIONS,
+  graphApi,
   graphApp,
   graphSecret,
+  HIGH_PERMISSION,
   isShared,
   marker,
   rbacPrincipal,
+  SAME_PERSON,
   tenantId,
   TENANTS,
   USERS,
@@ -216,17 +220,57 @@ describe("GR-A: Azure and Microsoft Graph in one queue", () => {
           or o.tenant_id <> c.external_tenant_id`;
     expect(wrong!.n).toBe(0);
   });
+
+  it("relationships belong to their own connection, and a first read is no change", async () => {
+    for (const c of conns) {
+      const [n] = await sql<Record<string, number>[]>`
+        select count(*) filter (where relation = 'group_member')::int as members,
+               count(*) filter (where relation = 'application_owner')::int as owners,
+               count(*) filter (where relation = 'federated_credential')::int as federated,
+               count(*) filter (where relation = 'requested_permission')::int as requested,
+               count(*) filter (where relation = 'granted_permission')::int as granted
+          from public.directory_links where connection_id = ${c.connectionId}`;
+      expect(n).toMatchObject({ members: 2, owners: 1, federated: 1, requested: 1 });
+      expect(n!.granted).toBeGreaterThan(0);
+    }
+    const [wrong] = await sql<{ n: number }[]>`
+      select count(*)::int as n from (
+        select connection_id, organization_id, client_id from public.directory_links
+        union all select connection_id, organization_id, client_id from public.directory_link_reads
+        union all select connection_id, organization_id, client_id from public.directory_api_permissions
+        union all select connection_id, organization_id, client_id from public.directory_read_results
+      ) x join public.cloud_connections c on c.id = x.connection_id
+       where x.organization_id <> c.organization_id or x.client_id <> c.client_id`;
+    expect(wrong!.n).toBe(0);
+    const [changes] = await sql<{ n: number }[]>`
+      select count(*)::int as n from public.directory_changes
+       where connection_id = any(${conns.map((c) => c.connectionId)}::uuid[])`;
+    expect(changes!.n).toBe(0);
+  });
 });
+
+/** Everything new that holds facts about a directory. */
+const TABLES = [
+  "directory_objects",
+  "directory_links",
+  "directory_link_reads",
+  "directory_api_permissions",
+  "directory_read_results",
+] as const;
 
 describe("GR-B: who sees which directory", () => {
   const visible = async (u: TestUser) => {
-    const { data, error } = await u.client
-      .from("directory_objects")
-      .select("connection_id")
-      .limit(5000);
-    // An error must not pass as "sees nothing".
-    expect(error).toBeNull();
-    return [...new Set((data ?? []).map((r) => r.connection_id))].sort();
+    const seen = await Promise.all(
+      TABLES.map(async (table) => {
+        const { data, error } = await u.client.from(table).select("connection_id").limit(1000);
+        // An error must not pass as "sees nothing".
+        expect(error, table).toBeNull();
+        return [...new Set((data ?? []).map((r) => r.connection_id))].sort();
+      }),
+    );
+    // Every table answers the same.
+    for (const s of seen) expect(s).toEqual(seen[0]);
+    return seen[0]!;
   };
   const idsOf = (list: GraphConn[]) => list.map((c) => c.connectionId).sort();
 
@@ -261,10 +305,51 @@ describe("GR-B: who sees which directory", () => {
         p_object_ids: [rbacPrincipal(azureOf("a1").subscriptions[0]!.id)],
       });
       expect(names).toMatchObject({ data: [], error: null });
-      const summary = await u.client.rpc("directory_summary", { p_org: target.orgId });
-      expect(summary.error).toBeNull();
-      expect(JSON.stringify(summary.data)).not.toContain(target.connectionId);
+      const relations = await u.client.rpc("directory_relations", {
+        p_connection: target.connectionId,
+        p_relation: "group_member",
+        p_object_id: directoryId("a1", 201),
+      });
+      expect(relations).toMatchObject({ data: null, error: null });
+      const object = await u.client.rpc("directory_object", {
+        p_connection: target.connectionId,
+        p_type: "user",
+        p_object_id: SAME_PERSON,
+      });
+      expect(object).toMatchObject({ data: null, error: null });
+      for (const f of ["directory_summary", "directory_checks"] as const) {
+        const all = await u.client.rpc(f, { p_org: target.orgId });
+        expect(all.error).toBeNull();
+        expect(JSON.stringify(all.data)).not.toContain(target.connectionId);
+      }
+      for (const [f, more] of [
+        ["directory_expired_applications", {}],
+        ["directory_change_list", {}],
+        ["directory_application_search", { p_query: "Portal" }],
+        ["directory_findings", { p_check: "expiring", p_connection: target.connectionId }],
+      ] as const) {
+        const all = await u.client.rpc(f, { p_org: target.orgId, ...more } as never);
+        expect(all.error, f).toBeNull();
+        expect(JSON.stringify(all.data), f).not.toContain(target.connectionId);
+        expect(JSON.stringify(all.data), f).not.toContain(marker("a1"));
+      }
     }
+  });
+
+  it("a member with the same id in every tenant has the name of the opened directory", async () => {
+    for (const org of seeded.orgs)
+      for (const c of conns.filter((x) => x.orgId === org.id)) {
+        const { data, error } = await org.owner.client.rpc("directory_relations", {
+          p_connection: c.connectionId,
+          p_relation: "group_member",
+          p_object_id: directoryId(c.tenant, 201),
+        });
+        expect(error).toBeNull();
+        const { rows } = data as { rows: { target_id: string; target_name: string | null }[] };
+        expect(rows.find((r) => r.target_id === SAME_PERSON)).toMatchObject({
+          target_name: `${marker(c.tenant)} Person1`,
+        });
+      }
   });
 
   it("Azure principals get the name of their own tenant, never of another with the same id", async () => {
@@ -333,6 +418,12 @@ describe("GR-C: one tenant's failure", () => {
       expect(status.get(`full:${azureConn(c.connection.key).connectionId}`)).toBe("succeeded");
     // Nothing was lost or marked as no longer returned.
     for (const c of conns) expect(await namesOf(c)).toEqual(before.get(c.connectionId));
+    const [refusedLinks] = await sql<{ members: number; changes: number }[]>`
+      select (select count(*) from public.directory_links
+               where relation = 'group_member' and connection_id = ${graphConn("t3c1", "c1").connectionId})::int as members,
+             (select count(*) from public.directory_changes
+               where connection_id = any(${conns.map((c) => c.connectionId)}::uuid[]))::int as changes`;
+    expect(refusedLinks).toEqual({ members: 2, changes: 0 });
     const [missing] = await sql<{ n: number }[]>`
       select count(*)::int as n from public.directory_objects
        where connection_id = any(${conns.map((c) => c.connectionId)}::uuid[])
@@ -366,6 +457,13 @@ describe("GR-C: one tenant's failure", () => {
              from jsonb_each(capabilities) e(k, v))
        where id = ${graphConn("t2c1", "b1").connectionId}`;
     await sql`update public.sync_jobs set status = 'cancelled' where status = 'queued'`;
+    // One tenant changes: an application loses its only owner, another gets a wide permission.
+    const a1 = graph.tenants.get(tenantId("a1"))!;
+    a1.applications[0]!.owners = [];
+    a1.groups[1]!.members = [ref("user", SAME_PERSON)];
+    (a1.servicePrincipals[0]!.appRoleAssignments as unknown[]).push(
+      grant(graphApi("a1"), "Microsoft Graph", HIGH_PERMISSION.id),
+    );
     for (const c of conns) await queueJob(c, "identity", "manual", 0);
     const run = await work(2);
     expect(run.codes).toEqual([0, 0]);
@@ -373,6 +471,46 @@ describe("GR-C: one tenant's failure", () => {
     for (const c of conns.filter((x) => x.tenant !== "c1"))
       expect((await states(c)).status).toBe("active");
   }, 300_000);
+
+  it("a change of one tenant is in the history of its connections only, each for its client", async () => {
+    const rows = await sql<{ connection_id: string; client_id: string; what: string }[]>`
+      select connection_id, client_id, concat_ws(' ', area, action, high_impact) as what
+        from public.directory_changes
+       where connection_id = any(${conns.map((c) => c.connectionId)}::uuid[]) order by 1, 3`;
+    const expected = ["granted_permission added t", "member added f", "owner removed f"];
+    for (const c of conns) {
+      const own = rows.filter((r) => r.connection_id === c.connectionId);
+      expect(
+        own.map((r) => r.what),
+        `${c.client}/${c.tenant}`,
+      ).toEqual(c.tenant === "a1" ? expected : []);
+      expect(own.every((r) => r.client_id === c.clientId)).toBe(true);
+    }
+    const seenBy = async (u: TestUser) => {
+      const { data, error } = await u.client.from("directory_changes").select("connection_id");
+      expect(error).toBeNull();
+      return [...new Set((data ?? []).map((r) => r.connection_id))].sort();
+    };
+    expect(await seenBy(seeded.restricted)).toEqual([graphConn("t1c1", "a1").connectionId]);
+    expect(await seenBy(seeded.orgs[1]!.owner)).toEqual([graphConn("t2c2", "a1").connectionId]);
+    for (const u of [seeded.finance, seeded.viewer, seeded.orgs[2]!.owner])
+      expect(await seenBy(u)).toEqual([]);
+
+    // Notices reach those who may see that client's directory, once each.
+    const notices = async (u: TestUser) => {
+      const { data, error } = await u.client
+        .from("notifications")
+        .select("client_id, title")
+        .in("category", ["identity_alert"]);
+      expect(error).toBeNull();
+      return (data ?? []).map((n) => n.client_id);
+    };
+    const restricted = await notices(seeded.restricted);
+    expect(restricted.length).toBeGreaterThan(0);
+    expect(new Set(restricted)).toEqual(new Set([graphConn("t1c1", "a1").clientId]));
+    for (const u of [seeded.finance, seeded.viewer]) expect(await notices(u)).toEqual([]);
+    EVIDENCE["GR-C history"] = { rows: rows.length, restricted: restricted.length };
+  });
 });
 
 describe("GR-D: one application for Azure and Microsoft Graph (GR-11)", () => {

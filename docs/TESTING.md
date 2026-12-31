@@ -291,6 +291,14 @@ functions of the earlier worker on the new one:
 node scripts/test-stack.mjs upgrade 20261226000100 pnpm exec vitest run --project integration tests/integration/upgrade-graph-audit.test.ts
 ```
 
+`tests/integration/upgrade-graph-expansion.test.ts` runs from `20261230000200`: a connected directory with its history, credentials
+and jobs keeps every row, the earlier worker still works on the new database, and the next synchronization of the new worker
+fills the new lists without a change event:
+
+```powershell
+node scripts/test-stack.mjs upgrade 20261230000200 pnpm exec vitest run --project integration tests/integration/upgrade-graph-expansion.test.ts
+```
+
 ### Isolated multi-tenant acceptance (`scripts/isolated-fixture.mjs`)
 
 Three synthetic organizations, concurrent Worker processes, RLS through signed-in users, every
@@ -298,7 +306,8 @@ module page, direct URLs, exports, per-tenant faults, SubscriptionCostDisabled, 
 revoked secrets; C2–C6 Microsoft records, forecast, alert workflow and a shared-identity
 throttling wait (MT-E); a scale scenario of 10 organizations, 20 connections and 50
 subscriptions with Microsoft's quota scopes, forecast recovery and the controlled Full Sync
-command (SC-1..SC-6); Microsoft Graph beside Azure for five tenants (GR-A..GR-C). Runs on the disposable stack on an internal-only Docker network, against a
+command (SC-1..SC-6); Microsoft Graph beside Azure for five tenants, with
+owners, members, permissions, federated credentials and the history, and a person with the same object id in every tenant (GR-A..GR-D). Runs on the disposable stack on an internal-only Docker network, against a
 loopback mock of Entra ID, ARM and Microsoft Graph. Required for changes to tenant isolation, the shared queue,
 Worker scoping or provider failure handling. Usage and guarantees: `docs/ISOLATED_TESTING.md`.
 
@@ -371,8 +380,8 @@ Every fix added a regression test for its path. Test names carry the finding ID,
 
 ## What is not automated
 
-- **Live Microsoft Graph.** No request has been sent to it. Plan:
-  [7.4](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#74-live-test-plan-later-separate-approval).
+- **Live Microsoft Graph.** Automated tests use a synthetic service only. What was seen of the real service, and what is still
+  open, is in [IDENTITY_V1_EXPANSION, section 12](./progress/IDENTITY_V1_EXPANSION.md#12-acceptance-with-the-real-tenants).
 - **Live Azure.** Automated tests use fixtures and a fake reader only. Manual, owner-authorized live
   results are in [C1_C6_CLOSURE.md](./progress/C1_C6_CLOSURE.md). A live
   tenant test plan is in
@@ -384,9 +393,15 @@ Every fix added a regression test for its path. Test names carry the finding ID,
   (WCAG 2.0–2.2 A/AA, best practices, label-in-name) on 26 public pages in both themes and on
   24 signed-in pages (F-16). Automated rules do not prove conformance: keyboard-only and
   screen-reader passes are manual ([MANUAL_TESTING.md](./MANUAL_TESTING.md#8-accessibility)).
-- **Load and performance.** There are no load tests. One scale test exists: cost summaries
-  over a 166,667-row year must answer every grouping within 5 s
-  (`tests/integration/cost-summary-scale.test.ts`, F-530).
+- **Load and performance.** No test runs many people at the same time. Two scale tests exist: cost summaries over a
+  166,667-row year must answer every grouping within 5 s (`tests/integration/cost-summary-scale.test.ts`, F-530), and
+  directories with 17,000 and 100,000 objects, 100 directories and 5,000 role assignments. The second takes about four
+  minutes and runs only when asked for, on a disposable stack:
+
+  ```powershell
+  $env:GRAPH_SCALE = "1"; node scripts/test-stack.mjs run pnpm exec vitest run --project integration tests/integration/graph-scale.test.ts
+  ```
+
 - **Hosting.** The worker container image and any hosting platform (G-05) are untested.
 - **Property-based and fuzz testing.** None.
 

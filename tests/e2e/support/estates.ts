@@ -42,6 +42,12 @@ function grow<T extends { id: string }>(
 
 const label = (n: number) => String(n).padStart(4, "0");
 
+/** A relation belongs to an object: without the object the database refuses it. */
+function linksOfObjects(d: DemoDataset) {
+  const objects = new Set(d.directoryObjects.map((o) => `${o.connectionId}|${o.objectId}`));
+  d.directoryLinks = d.directoryLinks.filter((l) => objects.has(`${l.connectionId}|${l.objectId}`));
+}
+
 /** The first client alone, with its Azure connection and its first directory. */
 function firstClientOnly(d: DemoDataset) {
   const client = d.clients[0]!;
@@ -53,6 +59,9 @@ function firstClientOnly(d: DemoDataset) {
   d.connections = [connection];
   d.graphConnections = [graph];
   d.directoryObjects = d.directoryObjects.filter((o) => o.connectionId === graph.id);
+  d.directoryApiPermissions = d.directoryApiPermissions.filter((p) => p.connectionId === graph.id);
+  d.directoryChanges = d.directoryChanges.filter((c) => c.connectionId === graph.id);
+  linksOfObjects(d);
   d.subscriptions = d.subscriptions.filter((s) => s.connectionId === connection.id);
   const subs = new Set(d.subscriptions.map((s) => s.id));
   d.projects = mine(d.projects);
@@ -106,6 +115,7 @@ function growDirectory(d: DemoDataset, connectionId: string, people: number, pri
       credentials: [],
     })),
   ];
+  linksOfObjects(d);
 }
 
 /** Old complete reads everywhere, and costs that Microsoft does not provide. */
