@@ -598,6 +598,8 @@ begin
      where b.connection_id = conn.id and b.capability = cap and b.shape = c_shape;
   end if;
 
+  -- PRAGMA:TABLE describes a temporary table to the check of the functions in CI (plpgsql_check). It does nothing here.
+  perform 'PRAGMA:TABLE:pg_temp.staged_objects (object_id text, p jsonb)';
   create temporary table if not exists staged_objects (object_id text, p jsonb) on commit drop;
   truncate pg_temp.staged_objects;
   insert into pg_temp.staged_objects
@@ -757,6 +759,7 @@ begin
 
   if p_object_type = 'application' then
     -- Permissions the registration asks for. They come with the application, in one piece.
+    perform 'PRAGMA:TABLE:pg_temp.staged_requested (object_id text, object_name text, known boolean, link_key text, details jsonb)';
     create temporary table if not exists staged_requested
       (object_id text, object_name text, known boolean, link_key text, details jsonb) on commit drop;
     truncate pg_temp.staged_requested;
@@ -900,6 +903,9 @@ begin
 
   -- Objects of this read that the directory holds. One that appeared between the two lists waits for
   -- the next synchronization.
+  perform 'PRAGMA:TABLE:pg_temp.link_objects (object_id text, object_name text, app_id text, state text, reason text, paged boolean, '
+    'listed boolean, whole boolean, earlier timestamptz, earlier_listed timestamptz, '
+    'earlier_whole timestamptz)';
   create temporary table if not exists link_objects (object_id text primary key, object_name text, app_id text,
     state text, reason text, paged boolean, listed boolean, whole boolean, earlier timestamptz,
     earlier_listed timestamptz, earlier_whole timestamptz) on commit drop;
@@ -923,6 +929,7 @@ begin
      and o.object_id = s.object_id
     left join public.directory_link_reads k on k.connection_id = j.connection_id
      and k.object_id = s.object_id and k.relation = p_relation;
+  perform 'PRAGMA:TABLE:pg_temp.links_in (object_id text, link_key text, target_type text, target_id text, details jsonb)';
   create temporary table if not exists links_in (object_id text, link_key text, target_type text, target_id text,
     details jsonb) on commit drop;
   truncate pg_temp.links_in;
@@ -958,6 +965,8 @@ begin
   end if;
 
   -- New entries. `listed` and `whole` say whether this answer was able to show an entry of its kind.
+  perform 'PRAGMA:TABLE:pg_temp.link_events (object_id text, action text, target_type text, target_id text, details jsonb, '
+    'read_from timestamptz)';
   create temporary table if not exists link_events (object_id text, action text, target_type text, target_id text,
     details jsonb, read_from timestamptz) on commit drop;
   truncate pg_temp.link_events;
