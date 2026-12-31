@@ -4,7 +4,7 @@
 | ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | ----------------------------------------- |
 | Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 1,351 in 102 files                        |
 | Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 382 in 41 files                           |
-| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 915 assertions in 37 files                |
+| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 940 assertions in 38 files                |
 | Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 654 in 61 files                           |
 | End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 575 in 29 files, with the responsive part |
 | Responsive          | `tests/e2e/responsive/*.spec.ts`     | Production build + local Supabase  | `pnpm test:responsive`  | up to 513 per browser (2026-12-22)        |
@@ -203,6 +203,12 @@ resource of two clients). `data/read-all` (a list that changes between two reque
 member, exactly 1,000 events, histories sorted by the database) and `scopes` (each list returns a resource as its own page does).
 Browser `long-lists` (against the database) and `role-routes` (every module for five roles, one of them limited to one client).
 
+**Audit log and maintenance.** `audit-access`: members limited to some clients read the audit log with their own session, by id, filter,
+count and file, and every table with a client is checked for a policy that looks at it. `retention`: faults, slow deletions and locks
+in one organization while another is processed, portions, several workers and a worker that dies, directories that are disconnected
+and connected again. `large-lookups`: up to 1,200 resources through the real API. pgTAP `038_graph_audit_remediation`; unit
+`maintenance-turns`, `worker-maintenance`, `domain/action-coverage`.
+
 **One or two App Registrations (GR-11).** `shared-application` uses the real server actions, sessions and
 database functions with synthetic answers of Microsoft: Graph added to an existing Azure connection,
 separate failures, a secret replaced for both or neither, a replacement and a disconnect at the same
@@ -275,6 +281,14 @@ queued before the upgrade:
 
 ```powershell
 node scripts/test-stack.mjs upgrade 20261224000100 pnpm exec vitest run --project integration tests/integration/upgrade-graph-core.test.ts
+```
+
+`tests/integration/upgrade-graph-audit.test.ts` runs from `20261226000100`: no row, credential or job changes, the limited
+member sees all audit entries before and only their own afterwards, the new worker works on the earlier database and the
+functions of the earlier worker on the new one:
+
+```powershell
+node scripts/test-stack.mjs upgrade 20261226000100 pnpm exec vitest run --project integration tests/integration/upgrade-graph-audit.test.ts
 ```
 
 ### Isolated multi-tenant acceptance (`scripts/isolated-fixture.mjs`)

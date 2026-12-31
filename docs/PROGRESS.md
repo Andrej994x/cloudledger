@@ -14,8 +14,13 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 | M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | Complete                                                                                                                        |
 | M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Complete except automated accessibility (F-16), page-by-page visual review (G-08) and load testing (F-530)                      |
 
-## Current state (2026-12-29)
+## Current state (2026-12-30)
 
+- **Corrections after the audit of Microsoft Graph usage (2026-12-30):** on the same branch and draft pull request. Search by the full
+  user principal name, large numbers of affected resources, honest empty states, expired credentials that stay visible, the audit
+  log limited to the reader's clients, and maintenance in small turns. Synthetic data only. Migrations `20261230000100` and
+  `20261230000200` are **not applied to the development database**; that needs its own approval.
+  [Findings, evidence and limits](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md#20-corrections-after-the-audit-of-microsoft-graph-usage-2026-12-30).
 - **Review of all modules (2026-12-29):** on the same branch and draft pull request. Every module was viewed in the browser
   and simplified: shorter texts, one state for each source, compact rows and one pagination for all lists. Counts, sorting and CSV files
   cover the complete list. Several wrong or missing numbers, names and states were corrected, among them C71-B2, B3, B6 and B7. No

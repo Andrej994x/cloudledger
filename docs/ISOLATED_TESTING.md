@@ -8,7 +8,7 @@ used in C1-B.2 (see `docs/CODEX_HANDOVER.md`).
 
 ## What it guarantees
 
-- **Disposable data only.** It reuses `scripts/test-stack.mjs` (project `cloudledger-test`,
+- **Disposable data only.** It reuses `scripts/test-stack.mjs` (project `cloudledger-test` or `TEST_STACK_PROJECT`,
   database labelled with the run's token). The development database is never involved, and the
   integration and E2E guards stay active.
 - **No way out.** The stack's six containers and the runner move to the internal Docker

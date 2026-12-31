@@ -278,7 +278,8 @@ events of accounts (90 days):
   periods (directory, activity, rows of an interrupted read) do not depend on the settings and still apply.
 - A directory that was disconnected loses the state of its reads with the first portion, so a directory that is
   partly deleted is never shown as read. Connecting it again ends the deletion.
-- A run starts no new turn after 30 seconds; the next one continues.
+- A run starts no new turn after 30 seconds; the next one continues. A call that gets no answer at all is given up after
+  40 seconds, so it cannot hold the worker.
 
 `apply_retention()` and `notify_expiring_credentials()`, which handle everything in one transaction, stay for a worker from before this
 migration.
