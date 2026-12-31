@@ -13,8 +13,8 @@ import { GRAPH_ORIGIN, isAllowedGraphPath, type GraphRequest } from "./requests"
  *
  * Enforced here, before a request is sent, and not by convention at call sites:
  * - method GET only; there is no POST, and no function that sends an arbitrary request;
- * - origin `https://graph.microsoft.com` and exactly the five v1.0 paths of `./requests`;
- * - only `$select` and `$top` as CloudLedger wrote them, and Microsoft's paging token;
+ * - origin `https://graph.microsoft.com` and exactly the v1.0 paths of `./requests`;
+ * - only `$select`, `$expand` and `$top` as CloudLedger wrote them, and Microsoft's paging token;
  * - a paging link only for the same path and the same selection; no redirects.
  * Throttling (429) waits `Retry-After`, or backs off exponentially without it. Errors carry the
  * HTTP status and an allowlisted code only: no token, response body, name or address (F-240).
@@ -22,7 +22,7 @@ import { GRAPH_ORIGIN, isAllowedGraphPath, type GraphRequest } from "./requests"
 
 export class GraphReadOnlyViolationError extends Error {
   constructor(what: string) {
-    super(`Blocked Microsoft Graph request (${what}): CloudLedger only reads five fixed lists`);
+    super(`Blocked Microsoft Graph request (${what}): CloudLedger only reads fixed lists`);
     this.name = "GraphReadOnlyViolationError";
   }
 }
@@ -43,6 +43,10 @@ export function assertGraphRead(method: string, url: URL, request: GraphRequest)
     seen.add(key);
     if (key === "$select") {
       if (value !== request.select) throw new GraphReadOnlyViolationError("selection");
+    } else if (key === "$expand") {
+      // Microsoft may write its own spaces into the next link; nothing else may differ.
+      if (!request.expand || value.replace(/\s+/g, "") !== request.expand)
+        throw new GraphReadOnlyViolationError("expansion");
     } else if (key === "$top") {
       if (!/^\d{1,3}$/.test(value)) throw new GraphReadOnlyViolationError("page size");
     } else if (key !== "$skiptoken") {
@@ -53,6 +57,8 @@ export function assertGraphRead(method: string, url: URL, request: GraphRequest)
   // announce; the paging token carries it on, so only a first page needs it here.
   if (!seen.has("$select") && !seen.has("$skiptoken"))
     throw new GraphReadOnlyViolationError("selection");
+  if (request.expand && !seen.has("$expand") && !seen.has("$skiptoken"))
+    throw new GraphReadOnlyViolationError("expansion");
 }
 
 function decodePath(path: string): string | null {
@@ -162,6 +168,15 @@ export class GraphTransport {
    */
   async readAll(request: GraphRequest): Promise<unknown[]> {
     const rows: unknown[] = [];
+    for await (const page of this.pages(request)) for (const row of page) rows.push(row);
+    return rows;
+  }
+
+  /**
+   * The same, a page at a time, for lists that should not be held in memory as a whole. The list
+   * is complete only when the last page was delivered; until then an error can still follow.
+   */
+  async *pages(request: GraphRequest): AsyncGenerator<unknown[], void, void> {
     const seen = new Set<string>();
     let next: URL | null = firstPage(request, request.top);
     for (let page = 0; next; page++) {
@@ -170,10 +185,15 @@ export class GraphTransport {
       if (seen.has(key)) throw new GraphIncompleteError("repeated_token", request.operation);
       seen.add(key);
       const body = await this.send(next, request);
-      for (const row of body.value) rows.push(row);
+      yield body.value;
       next = body.next;
     }
-    return rows;
+  }
+
+  /** One object. */
+  async readOne(request: GraphRequest): Promise<Record<string, unknown>> {
+    const { value } = await this.send(firstPage(request, null), request);
+    return value[0] as Record<string, unknown>;
   }
 
   /** One row, to learn whether the list may be read. The row itself is discarded. */
@@ -244,6 +264,11 @@ export class GraphTransport {
     } catch {
       throw new GraphIncompleteError("malformed", request.operation);
     }
+    if (request.single) {
+      if (!body || typeof body !== "object" || Array.isArray(body))
+        throw new GraphIncompleteError("malformed", request.operation);
+      return { value: [body], next: null };
+    }
     if (!body || typeof body !== "object" || !Array.isArray(body.value))
       throw new GraphIncompleteError("malformed", request.operation);
     const link = body["@odata.nextLink"];
@@ -268,7 +293,7 @@ export class GraphTransport {
 function firstPage(request: GraphRequest, top: number | null): URL {
   const url = new URL(request.path, GRAPH_ORIGIN);
   // Microsoft's parameter names contain "$"; it is kept readable instead of %24.
-  url.search = `$select=${request.select}${top !== null ? `&$top=${top}` : ""}`;
+  url.search = `$select=${request.select}${request.expand ? `&$expand=${request.expand}` : ""}${top !== null ? `&$top=${top}` : ""}`;
   return url;
 }
 

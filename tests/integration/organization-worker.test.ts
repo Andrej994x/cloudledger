@@ -365,7 +365,9 @@ describe("the development worker of one organization", () => {
         (e: { code: string }) => e.code,
       );
     expect(await ask(WORKER_CONTRACT)).toBe("22004");
-    expect(await ask(WORKER_CONTRACT - 1)).toBe("22023");
+    // The worker of the release before this one may finish its work on the new database.
+    expect(await ask(WORKER_CONTRACT - 1)).toBe("22004");
+    expect(await ask(WORKER_CONTRACT - 2)).toBe("22023");
   });
 
   it("allows one worker per organization, shows it, and tells only that one to stop", async () => {

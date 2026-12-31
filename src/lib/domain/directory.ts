@@ -41,6 +41,81 @@ export function isDirectoryCapability(v: unknown): v is DirectoryCapability {
   return typeof v === "string" && (DIRECTORY_CAPABILITIES as readonly string[]).includes(v);
 }
 
+/**
+ * What is read about the objects of those lists afterwards, with the same three permissions. Each
+ * has its own result and date, so that one that fails says nothing about the lists or the others.
+ */
+export const DIRECTORY_RELATIONS = [
+  "application_owner",
+  "service_principal_owner",
+  "granted_permission",
+  "federated_credential",
+  "group_member",
+] as const;
+export type DirectoryRelation = (typeof DIRECTORY_RELATIONS)[number];
+
+export const RELATION_CAPABILITIES = [
+  "directory_application_owners",
+  "directory_service_principal_owners",
+  "directory_granted_permissions",
+  "directory_federated_credentials",
+  "directory_group_members",
+] as const;
+export type RelationCapability = (typeof RELATION_CAPABILITIES)[number];
+
+export const CAPABILITY_OF_RELATION: Record<DirectoryRelation, RelationCapability> = {
+  application_owner: "directory_application_owners",
+  service_principal_owner: "directory_service_principal_owners",
+  granted_permission: "directory_granted_permissions",
+  federated_credential: "directory_federated_credentials",
+  group_member: "directory_group_members",
+};
+
+export const RELATION_OF_CAPABILITY = Object.fromEntries(
+  DIRECTORY_RELATIONS.map((r) => [CAPABILITY_OF_RELATION[r], r]),
+) as Record<RelationCapability, DirectoryRelation>;
+
+/** The list whose objects a relation belongs to. */
+export const TYPE_OF_RELATION: Record<DirectoryRelation, DirectoryObjectType> = {
+  application_owner: "application",
+  service_principal_owner: "service_principal",
+  granted_permission: "service_principal",
+  federated_credential: "application",
+  group_member: "group",
+};
+
+export const RELATION_LABEL: Record<DirectoryRelation, string> = {
+  application_owner: "Owners of app registrations",
+  service_principal_owner: "Owners of enterprise applications",
+  granted_permission: "Granted API permissions",
+  federated_credential: "Federated credentials",
+  group_member: "Group members",
+};
+
+/** The same names inside a sentence. */
+export const RELATION_SHORT: Record<DirectoryRelation, string> = {
+  application_owner: "owners of app registrations",
+  service_principal_owner: "owners of enterprise applications",
+  granted_permission: "granted API permissions",
+  federated_credential: "federated credentials",
+  group_member: "group members",
+};
+
+export function isRelationCapability(v: unknown): v is RelationCapability {
+  return typeof v === "string" && (RELATION_CAPABILITIES as readonly string[]).includes(v);
+}
+
+export type IdentityCapability = DirectoryCapability | RelationCapability;
+
+/** Every source of a directory connection: the lists first, then what is read about their objects. */
+export const IDENTITY_CAPABILITIES: readonly IdentityCapability[] = [
+  ...DIRECTORY_CAPABILITIES,
+  ...RELATION_CAPABILITIES,
+];
+
+export const isIdentityCapability = (v: unknown): v is IdentityCapability =>
+  isDirectoryCapability(v) || isRelationCapability(v);
+
 /** Microsoft's names of the lists, as the Microsoft Entra admin center shows them. */
 export const DIRECTORY_LABEL: Record<DirectoryObjectType, string> = {
   user: "Users",
@@ -57,6 +132,13 @@ export const DIRECTORY_SHORT: Record<DirectoryObjectType, string> = {
   service_principal: "enterprise applications",
 };
 
+/** What a source of a directory connection is called inside a sentence. */
+export function identityCapabilityText(c: IdentityCapability): string {
+  return isDirectoryCapability(c)
+    ? DIRECTORY_SHORT[TYPE_OF_CAPABILITY[c]]
+    : RELATION_SHORT[RELATION_OF_CAPABILITY[c]];
+}
+
 /** The Microsoft Graph application permission each list needs. */
 export const DIRECTORY_PERMISSION: Record<DirectoryObjectType, string> = {
   user: "User.ReadBasic.All",
@@ -68,7 +150,7 @@ export const DIRECTORY_PERMISSION: Record<DirectoryObjectType, string> = {
 /** The roles Microsoft names for granting tenant-wide consent to Graph application permissions. */
 export const CONSENT_ROLES = "Privileged Role Administrator or Global Administrator";
 
-export type DirectoryCapabilities = Partial<Record<DirectoryCapability, CapabilityStatus>>;
+export type DirectoryCapabilities = Partial<Record<IdentityCapability, CapabilityStatus>>;
 
 /**
  * What the last check of the connected application's own permissions established (GR-10).
@@ -241,6 +323,10 @@ export interface DirectoryProperties {
   odataType?: string | null;
   secretsReturned?: boolean;
   certificatesReturned?: boolean;
+  /** Whether Microsoft returned the permissions an app registration asks for. */
+  requestedReturned?: boolean;
+  /** The Azure resource of a managed identity, lower-cased. */
+  azureResourceId?: string;
   /** Requested properties Microsoft left out of its answer. */
   notReturned?: string[];
 }

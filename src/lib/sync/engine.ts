@@ -36,13 +36,13 @@ import {
   advisorRuleId,
 } from "@/lib/domain/advisor";
 import { advisorIdentity, advisorIdentityKey } from "@/lib/domain/advisor-identity";
-import type { DirectoryCapability } from "@/lib/domain/directory";
 import type {
   Capability,
   CapabilityStatus,
   HealthState,
   Relationship,
   Resource,
+  SourceCapability,
 } from "@/lib/domain/types";
 import type { Database, Json, Tables, TablesInsert, TablesUpdate } from "@/types/database";
 
@@ -93,7 +93,7 @@ export interface SyncOutcome {
    * throttling, and the longest wait Azure asked for. The worker queues a bounded follow-up
    * for them (CB-12).
    */
-  followUp?: { capabilities: (Capability | DirectoryCapability)[]; retryAfterMs: number | null };
+  followUp?: { capabilities: SourceCapability[]; retryAfterMs: number | null };
   /**
    * The failure cannot go away by repeating the job (credentials definitively rejected by the
    * identity provider), so the worker does not retry it (MT-F2).

@@ -7,7 +7,7 @@
  */
 
 import type { Role } from "@/lib/permissions";
-import type { DirectoryCapabilities, DirectoryCapability, PermissionCheck } from "./directory";
+import type { DirectoryCapabilities, IdentityCapability, PermissionCheck } from "./directory";
 
 export const PROVIDERS = ["azure", "aws", "gcp", "digitalocean", "hetzner"] as const;
 export type Provider = (typeof PROVIDERS)[number];
@@ -104,7 +104,7 @@ export const CAPABILITIES = [
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 /** A source of any connection: the Azure capabilities and the Microsoft Entra directory lists. */
-export type SourceCapability = Capability | DirectoryCapability;
+export type SourceCapability = Capability | IdentityCapability;
 /** `partial`: the capability ran but its result is known to be incomplete (B2-W1). */
 export type CapabilityState =
   "available" | "partial" | "missing_permission" | "unsupported" | "error" | "unknown";

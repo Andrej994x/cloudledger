@@ -2,7 +2,7 @@ import { readableConnectionName } from "@/lib/domain/connection-name";
 import { decodeHTMLStrict } from "entities";
 import { serviceEnd } from "@/lib/domain/health-event";
 import {
-  isDirectoryCapability,
+  isIdentityCapability,
   parsePermissionCheck,
   type CredentialAlert,
   type DirectoryCounts,
@@ -107,7 +107,7 @@ export function toClient(r: Row<"clients">): Client {
 export function toGraphConnection(r: Row<"cloud_connections">): GraphConnection {
   const capabilities: GraphConnection["capabilities"] = {};
   for (const [k, v] of Object.entries(obj(r.capabilities)))
-    if (isDirectoryCapability(k) && v) capabilities[k] = v as CapabilityStatus;
+    if (isIdentityCapability(k) && v) capabilities[k] = v as CapabilityStatus;
   const {
     provider: _p,
     authMethod,
@@ -577,7 +577,7 @@ export function toSyncJob(r: Row<"sync_jobs">): SyncJob {
 
 const isCapability = (c: unknown): c is SourceCapability =>
   (typeof c === "string" && (CAPABILITIES as readonly string[]).includes(c)) ||
-  isDirectoryCapability(c);
+  isIdentityCapability(c);
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
 function toCapabilityRun(v: unknown): CapabilityRun | undefined {

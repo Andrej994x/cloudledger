@@ -1,4 +1,4 @@
-import { DIRECTORY_CAPABILITIES } from "@/lib/domain/directory";
+import { IDENTITY_CAPABILITIES } from "@/lib/domain/directory";
 import {
   CAPABILITIES,
   type CapabilityRun,
@@ -38,7 +38,7 @@ export function syncStatesOf(
     const capabilities: ConnectionSyncState["capabilities"] = {};
     // Identity jobs exist only on Microsoft Graph connections, and no other kind does there.
     const sources: readonly SourceCapability[] = mine.some((j) => j.kind === "identity")
-      ? DIRECTORY_CAPABILITIES
+      ? IDENTITY_CAPABILITIES
       : CAPABILITIES;
     for (const k of sources) {
       const read = finished.find(

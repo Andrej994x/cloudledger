@@ -283,6 +283,58 @@ isOneToOne: false
       referencedColumns: ["organization_id","id"]
     }
                   ]
+                },"directory_api_permissions": {
+                  Row: {
+                    "client_id": string,"connection_id": string,"display_name": string | null,"kind": string,"organization_id": string,"permission_id": string,"read_at": string,"resource_app_id": string | null,"resource_id": string,"value": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "client_id": string,"connection_id": string,"display_name"?: string | null,"kind": string,"organization_id": string,"permission_id": string,"read_at": string,"resource_app_id"?: string | null,"resource_id": string,"value"?: string | null
+                  }
+                  Update: {
+                    "client_id"?: string,"connection_id"?: string,"display_name"?: string | null,"kind"?: string,"organization_id"?: string,"permission_id"?: string,"read_at"?: string,"resource_app_id"?: string | null,"resource_id"?: string,"value"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "directory_api_permissions_client_id_connection_id_fkey"
+      columns: ["client_id","connection_id"]
+isOneToOne: false
+      referencedRelation: "cloud_connections"
+      referencedColumns: ["client_id","id"]
+    },{
+      foreignKeyName: "directory_api_permissions_organization_id_client_id_fkey"
+      columns: ["organization_id","client_id"]
+isOneToOne: false
+      referencedRelation: "clients"
+      referencedColumns: ["organization_id","id"]
+    }
+                  ]
+                },"directory_changes": {
+                  Row: {
+                    "action": string,"announced_at": string | null,"area": string,"client_id": string,"connection_id": string,"details": NonNullable<Json>,"detected_at": string,"high_impact": boolean,"id": string,"object_id": string | null,"object_name": string | null,"object_type": string,"organization_id": string,"read_from": string,"target_id": string | null,"target_type": string | null,"tenant_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "action": string,"announced_at"?: string | null,"area": string,"client_id": string,"connection_id": string,"details"?: NonNullable<Json>,"detected_at": string,"high_impact"?: boolean,"id"?: string,"object_id"?: string | null,"object_name"?: string | null,"object_type": string,"organization_id": string,"read_from": string,"target_id"?: string | null,"target_type"?: string | null,"tenant_id": string
+                  }
+                  Update: {
+                    "action"?: string,"announced_at"?: string | null,"area"?: string,"client_id"?: string,"connection_id"?: string,"details"?: NonNullable<Json>,"detected_at"?: string,"high_impact"?: boolean,"id"?: string,"object_id"?: string | null,"object_name"?: string | null,"object_type"?: string,"organization_id"?: string,"read_from"?: string,"target_id"?: string | null,"target_type"?: string | null,"tenant_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "directory_changes_client_id_connection_id_fkey"
+      columns: ["client_id","connection_id"]
+isOneToOne: false
+      referencedRelation: "cloud_connections"
+      referencedColumns: ["client_id","id"]
+    },{
+      foreignKeyName: "directory_changes_organization_id_client_id_fkey"
+      columns: ["organization_id","client_id"]
+isOneToOne: false
+      referencedRelation: "clients"
+      referencedColumns: ["organization_id","id"]
+    }
+                  ]
                 },"directory_credentials": {
                   Row: {
                     "client_id": string,"connection_id": string,"created_at": string,"credential_key": string,"display_name": string | null,"end_at": string | null,"first_seen_at": string,"id": string,"key_id": string | null,"kind": string,"last_seen_at": string,"not_returned_since": string | null,"object_id": string,"object_type": string,"organization_id": string,"renewed_by_microsoft": boolean,"start_at": string | null,"updated_at": string,"usage": string | null
@@ -315,16 +367,80 @@ isOneToOne: false
       referencedColumns: ["organization_id","id"]
     }
                   ]
-                },"directory_objects": {
+                },"directory_link_reads": {
                   Row: {
-                    "app_id": string | null,"client_id": string,"connection_id": string,"created_at": string,"display_name": string | null,"first_seen_at": string,"id": string,"last_seen_at": string,"mail": string | null,"not_returned_since": string | null,"object_id": string,"object_type": string,"organization_id": string,"properties": NonNullable<Json>,"sub_type": string | null,"tenant_id": string,"updated_at": string,"user_principal_name": string | null
+                    "checked_at": string,"client_id": string,"connection_id": string,"links": number,"object_id": string,"object_type": string,"organization_id": string,"read_at": string | null,"reason": string | null,"relation": string,"state": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "app_id"?: string | null,"client_id": string,"connection_id": string,"created_at"?: string,"display_name"?: string | null,"first_seen_at": string,"id"?: string,"last_seen_at": string,"mail"?: string | null,"not_returned_since"?: string | null,"object_id": string,"object_type": string,"organization_id": string,"properties"?: NonNullable<Json>,"sub_type"?: string | null,"tenant_id": string,"updated_at"?: string,"user_principal_name"?: string | null
+                    "checked_at": string,"client_id": string,"connection_id": string,"links"?: number,"object_id": string,"object_type": string,"organization_id": string,"read_at"?: string | null,"reason"?: string | null,"relation": string,"state": string
                   }
                   Update: {
-                    "app_id"?: string | null,"client_id"?: string,"connection_id"?: string,"created_at"?: string,"display_name"?: string | null,"first_seen_at"?: string,"id"?: string,"last_seen_at"?: string,"mail"?: string | null,"not_returned_since"?: string | null,"object_id"?: string,"object_type"?: string,"organization_id"?: string,"properties"?: NonNullable<Json>,"sub_type"?: string | null,"tenant_id"?: string,"updated_at"?: string,"user_principal_name"?: string | null
+                    "checked_at"?: string,"client_id"?: string,"connection_id"?: string,"links"?: number,"object_id"?: string,"object_type"?: string,"organization_id"?: string,"read_at"?: string | null,"reason"?: string | null,"relation"?: string,"state"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "directory_link_reads_client_id_connection_id_fkey"
+      columns: ["client_id","connection_id"]
+isOneToOne: false
+      referencedRelation: "cloud_connections"
+      referencedColumns: ["client_id","id"]
+    },{
+      foreignKeyName: "directory_link_reads_connection_id_object_type_object_id_fkey"
+      columns: ["connection_id","object_type","object_id"]
+isOneToOne: false
+      referencedRelation: "directory_objects"
+      referencedColumns: ["connection_id","object_type","object_id"]
+    },{
+      foreignKeyName: "directory_link_reads_organization_id_client_id_fkey"
+      columns: ["organization_id","client_id"]
+isOneToOne: false
+      referencedRelation: "clients"
+      referencedColumns: ["organization_id","id"]
+    }
+                  ]
+                },"directory_links": {
+                  Row: {
+                    "client_id": string,"connection_id": string,"details": NonNullable<Json>,"first_seen_at": string,"id": string,"link_key": string,"missing_since": string | null,"object_id": string,"object_type": string,"organization_id": string,"relation": string,"target_id": string | null,"target_type": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "client_id": string,"connection_id": string,"details"?: NonNullable<Json>,"first_seen_at": string,"id"?: string,"link_key": string,"missing_since"?: string | null,"object_id": string,"object_type": string,"organization_id": string,"relation": string,"target_id"?: string | null,"target_type"?: string | null
+                  }
+                  Update: {
+                    "client_id"?: string,"connection_id"?: string,"details"?: NonNullable<Json>,"first_seen_at"?: string,"id"?: string,"link_key"?: string,"missing_since"?: string | null,"object_id"?: string,"object_type"?: string,"organization_id"?: string,"relation"?: string,"target_id"?: string | null,"target_type"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "directory_links_client_id_connection_id_fkey"
+      columns: ["client_id","connection_id"]
+isOneToOne: false
+      referencedRelation: "cloud_connections"
+      referencedColumns: ["client_id","id"]
+    },{
+      foreignKeyName: "directory_links_connection_id_object_type_object_id_fkey"
+      columns: ["connection_id","object_type","object_id"]
+isOneToOne: false
+      referencedRelation: "directory_objects"
+      referencedColumns: ["connection_id","object_type","object_id"]
+    },{
+      foreignKeyName: "directory_links_organization_id_client_id_fkey"
+      columns: ["organization_id","client_id"]
+isOneToOne: false
+      referencedRelation: "clients"
+      referencedColumns: ["organization_id","id"]
+    }
+                  ]
+                },"directory_objects": {
+                  Row: {
+                    "app_id": string | null,"client_id": string,"connection_id": string,"created_at": string,"display_name": string | null,"first_seen_at": string,"id": string,"last_seen_at": string,"mail": string | null,"missing_since": string | null,"not_returned_since": string | null,"object_id": string,"object_type": string,"organization_id": string,"properties": NonNullable<Json>,"sub_type": string | null,"tenant_id": string,"updated_at": string,"user_principal_name": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "app_id"?: string | null,"client_id": string,"connection_id": string,"created_at"?: string,"display_name"?: string | null,"first_seen_at": string,"id"?: string,"last_seen_at": string,"mail"?: string | null,"missing_since"?: string | null,"not_returned_since"?: string | null,"object_id": string,"object_type": string,"organization_id": string,"properties"?: NonNullable<Json>,"sub_type"?: string | null,"tenant_id": string,"updated_at"?: string,"user_principal_name"?: string | null
+                  }
+                  Update: {
+                    "app_id"?: string | null,"client_id"?: string,"connection_id"?: string,"created_at"?: string,"display_name"?: string | null,"first_seen_at"?: string,"id"?: string,"last_seen_at"?: string,"mail"?: string | null,"missing_since"?: string | null,"not_returned_since"?: string | null,"object_id"?: string,"object_type"?: string,"organization_id"?: string,"properties"?: NonNullable<Json>,"sub_type"?: string | null,"tenant_id"?: string,"updated_at"?: string,"user_principal_name"?: string | null
                   }
                   Relationships: [
                     {
@@ -335,6 +451,38 @@ isOneToOne: false
       referencedColumns: ["client_id","id"]
     },{
       foreignKeyName: "directory_objects_organization_id_client_id_fkey"
+      columns: ["organization_id","client_id"]
+isOneToOne: false
+      referencedRelation: "clients"
+      referencedColumns: ["organization_id","id"]
+    }
+                  ]
+                },"directory_read_results": {
+                  Row: {
+                    "capability": string,"client_id": string,"connection_id": string,"duration_ms": number | null,"job_id": string,"organization_id": string,"requests": number | null,"returned": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "capability": string,"client_id": string,"connection_id": string,"duration_ms"?: number | null,"job_id": string,"organization_id": string,"requests"?: number | null,"returned"?: number | null
+                  }
+                  Update: {
+                    "capability"?: string,"client_id"?: string,"connection_id"?: string,"duration_ms"?: number | null,"job_id"?: string,"organization_id"?: string,"requests"?: number | null,"returned"?: number | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "directory_read_results_client_id_connection_id_fkey"
+      columns: ["client_id","connection_id"]
+isOneToOne: false
+      referencedRelation: "cloud_connections"
+      referencedColumns: ["client_id","id"]
+    },{
+      foreignKeyName: "directory_read_results_job_id_fkey"
+      columns: ["job_id"]
+isOneToOne: false
+      referencedRelation: "sync_jobs"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "directory_read_results_organization_id_client_id_fkey"
       columns: ["organization_id","client_id"]
 isOneToOne: false
       referencedRelation: "clients"
@@ -519,14 +667,14 @@ isOneToOne: false
                   ]
                 },"notifications": {
                   Row: {
-                    "body": string | null,"category": string,"client_id": string | null,"created_at": string,"dedupe_key": string,"id": string,"link_path": string | null,"organization_id": string,"read_at": string | null,"severity": string,"title": string,"user_id": string
+                    "body": string | null,"category": string,"client_id": string | null,"created_at": string,"dedupe_key": string,"id": string,"link_path": string | null,"organization_id": string,"permission": string | null,"read_at": string | null,"severity": string,"title": string,"user_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "body"?: string | null,"category": string,"client_id"?: string | null,"created_at"?: string,"dedupe_key": string,"id"?: string,"link_path"?: string | null,"organization_id": string,"read_at"?: string | null,"severity": string,"title": string,"user_id": string
+                    "body"?: string | null,"category": string,"client_id"?: string | null,"created_at"?: string,"dedupe_key": string,"id"?: string,"link_path"?: string | null,"organization_id": string,"permission"?: string | null,"read_at"?: string | null,"severity": string,"title": string,"user_id": string
                   }
                   Update: {
-                    "body"?: string | null,"category"?: string,"client_id"?: string | null,"created_at"?: string,"dedupe_key"?: string,"id"?: string,"link_path"?: string | null,"organization_id"?: string,"read_at"?: string | null,"severity"?: string,"title"?: string,"user_id"?: string
+                    "body"?: string | null,"category"?: string,"client_id"?: string | null,"created_at"?: string,"dedupe_key"?: string,"id"?: string,"link_path"?: string | null,"organization_id"?: string,"permission"?: string | null,"read_at"?: string | null,"severity"?: string,"title"?: string,"user_id"?: string
                   }
                   Relationships: [
                     {
@@ -1251,13 +1399,34 @@ isOneToOne: false
 "delete_own_account":
 { Args: { "p_confirm_email": string }; Returns: undefined
                            },
+"directory_application_search":
+{ Args: { "p_limit"?: number,"p_org": string,"p_query": string }; Returns: Json
+                           },
+"directory_azure_identities":
+{ Args: { "p_client": string,"p_resource_ids": (string)[] }; Returns: Json
+                           },
+"directory_change_list":
+{ Args: { "p_action"?: string,"p_area"?: string,"p_client"?: string,"p_connection"?: string,"p_from"?: string,"p_high_impact"?: boolean,"p_limit"?: number,"p_object_id"?: string,"p_offset"?: number,"p_org": string,"p_query"?: string,"p_to"?: string }; Returns: Json
+                           },
+"directory_checks":
+{ Args: { "p_client"?: string,"p_org": string }; Returns: Json
+                           },
 "directory_credential_alerts":
 { Args: { "p_client"?: string,"p_org": string }; Returns: Json
+                           },
+"directory_findings":
+{ Args: { "p_check": string,"p_client"?: string,"p_connection"?: string,"p_limit"?: number,"p_offset"?: number,"p_org": string }; Returns: Json
                            },
 "directory_names":
 { Args: { "p_client": string,"p_object_ids": (string)[] }; Returns: {
               "connection_id": string,"display_name": string,"last_seen_at": string,"not_returned_since": string,"object_id": string,"object_type": string,"sub_type": string,"tenant_id": string,"user_principal_name": string
             }[]
+                           },
+"directory_object":
+{ Args: { "p_connection": string,"p_object_id": string,"p_type": string }; Returns: Json
+                           },
+"directory_relations":
+{ Args: { "p_connection": string,"p_limit"?: number,"p_object_id"?: string,"p_offset"?: number,"p_query"?: string,"p_relation": string,"p_target_id"?: string }; Returns: Json
                            },
 "directory_search":
 { Args: { "p_connection": string,"p_filter"?: string,"p_limit"?: number,"p_offset"?: number,"p_query"?: string,"p_type": string }; Returns: Json
@@ -1386,6 +1555,9 @@ isOneToOne: false
                            },
 "sync_commit_directory":
 { Args: { "p_expected": number,"p_job_id": string,"p_now": string,"p_object_type": string }; Returns: Json
+                           },
+"sync_commit_directory_links":
+{ Args: { "p_expected": number,"p_incomplete"?: string,"p_job_id": string,"p_now": string,"p_relation": string }; Returns: Json
                            },
 "sync_commit_inventory":
 { Args: { "p_deleted": (string)[],"p_job_id": string,"p_missing": (string)[],"p_now": string }; Returns: {

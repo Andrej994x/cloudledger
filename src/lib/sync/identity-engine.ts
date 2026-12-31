@@ -3,22 +3,32 @@ import { IncompleteResultError, ProviderReadError } from "@/lib/cloud/contract";
 import { GraphAuthError } from "@/lib/cloud/providers/graph/auth";
 import { notChecked } from "@/lib/cloud/providers/graph/permissions";
 import type { GraphReader } from "@/lib/cloud/providers/graph/reader";
+import type { RelationResult, RelationRow } from "@/lib/cloud/providers/graph/relations";
 import {
+  CAPABILITY_OF_RELATION,
   CAPABILITY_OF_TYPE,
   DIRECTORY_LABEL,
   DIRECTORY_OBJECT_TYPES,
   DIRECTORY_PERMISSION,
+  DIRECTORY_RELATIONS,
   DIRECTORY_SHORT,
   directorySummary,
+  identityCapabilityText,
   isDirectoryCapability,
+  isIdentityCapability,
+  isRelationCapability,
   joinNames,
   parsePermissionCheck,
+  RELATION_LABEL,
+  RELATION_OF_CAPABILITY,
   TYPE_OF_CAPABILITY,
+  TYPE_OF_RELATION,
   writePermissionMessage,
   writeUnreadMessage,
   type DirectoryCapabilities,
-  type DirectoryCapability,
   type DirectoryObjectType,
+  type DirectoryRelation,
+  type IdentityCapability,
   type PermissionCheck,
 } from "@/lib/domain/directory";
 import type { CapabilityStatus } from "@/lib/domain/types";
@@ -36,6 +46,8 @@ import { fenceErrorFromDb, isFenceError, LeaseLostError, type SyncOutcome } from
  * - The four lists are independent: one that is refused, limited or incomplete does not stop the
  *   others, and its earlier data and date stay as they were.
  * - A list is stored only after it was read to its end, in one transaction.
+ * - Owners, granted permissions, federated credentials and members are read after the lists. Each
+ *   has its own result: one that fails never changes what a list says, nor the connection's state.
  * - Job events and logs carry list names, counts and codes, never a directory name or address.
  */
 
@@ -54,11 +66,22 @@ export interface IdentitySyncDeps {
 const STAGE_ROWS = 500;
 const QUOTA_SCOPE = "microsoft_graph";
 const PROGRESS: Record<DirectoryObjectType, number> = {
-  user: 15,
-  group: 40,
-  application: 60,
-  service_principal: 75,
+  user: 10,
+  group: 25,
+  application: 35,
+  service_principal: 45,
 };
+const RELATION_PROGRESS: Record<DirectoryRelation, number> = {
+  application_owner: 60,
+  service_principal_owner: 68,
+  granted_permission: 76,
+  federated_credential: 84,
+  group_member: 90,
+};
+/** APIs whose permission names are read in one run. */
+const MAX_APIS = 500;
+/** Links handed to the database at once, besides `STAGE_ROWS` objects. */
+const STAGE_LINKS = 2_000;
 
 class StageError extends Error {}
 
@@ -77,7 +100,13 @@ class IdentityRun {
   private readonly results: SyncOutcome["capabilityResults"] = {};
   private readonly capabilities: DirectoryCapabilities = {};
   private readonly stats: Record<string, number> = {};
-  private readonly transient = new Map<DirectoryCapability, number | null>();
+  private readonly transient = new Map<IdentityCapability, number | null>();
+  /** Lists that could not be read in this run, and whether a later one may be able to. */
+  private readonly unread = new Map<DirectoryObjectType, { transient: boolean }>();
+  /** Permissions the app registrations ask for: application id of the API → "role:id". */
+  private readonly requested = new Map<string, Set<string>>();
+  /** Object id → application id of the enterprise applications read in this run. */
+  private readonly appIds = new Map<string, string>();
   private permissionCheck: PermissionCheck | null = null;
   /** Until when Microsoft asked this tenant and application to wait. */
   private waitUntil: string | null = null;
@@ -113,21 +142,34 @@ class IdentityRun {
     const refused = await this.checkPermissions();
     if (refused) return refused;
 
-    for (const type of this.requestedTypes()) {
+    const { types, relations } = this.requestedSources();
+    for (const type of types) {
       this.assertLease();
       await this.progress(PROGRESS[type], CAPABILITY_OF_TYPE[type]);
       await this.source(type);
     }
+    for (const relation of relations) {
+      this.assertLease();
+      await this.progress(RELATION_PROGRESS[relation], CAPABILITY_OF_RELATION[relation]);
+      await this.relation(relation);
+    }
     return this.complete();
   }
 
-  /** Every list, or only those an automatic retry was queued for. */
-  private requestedTypes(): readonly DirectoryObjectType[] {
-    const wanted = this.job.trigger === "retry" ? this.job.retry_capabilities : null;
-    const types = (wanted ?? []).filter(isDirectoryCapability).map((c) => TYPE_OF_CAPABILITY[c]);
-    return types.length
-      ? DIRECTORY_OBJECT_TYPES.filter((t) => types.includes(t))
-      : DIRECTORY_OBJECT_TYPES;
+  /** Everything, or only what an automatic retry was queued for. */
+  private requestedSources(): {
+    types: readonly DirectoryObjectType[];
+    relations: readonly DirectoryRelation[];
+  } {
+    const wanted = this.job.trigger === "retry" ? (this.job.retry_capabilities ?? []) : [];
+    const types = wanted.filter(isDirectoryCapability).map((c) => TYPE_OF_CAPABILITY[c]);
+    const relations = wanted.filter(isRelationCapability).map((c) => RELATION_OF_CAPABILITY[c]);
+    return types.length || relations.length
+      ? {
+          types: DIRECTORY_OBJECT_TYPES.filter((t) => types.includes(t)),
+          relations: DIRECTORY_RELATIONS.filter((r) => relations.includes(r)),
+        }
+      : { types: DIRECTORY_OBJECT_TYPES, relations: DIRECTORY_RELATIONS };
   }
 
   private assertLease() {
@@ -272,13 +314,13 @@ class IdentityRun {
    * stays named: this run learned nothing about it. The same holds for one list that Microsoft
    * asked to wait for.
    */
-  private markUnread(
-    message: string,
-    types: readonly DirectoryObjectType[] = DIRECTORY_OBJECT_TYPES,
-    until?: string,
-  ) {
-    for (const type of types) {
-      const cap = CAPABILITY_OF_TYPE[type];
+  private markUnread(message: string, sources?: readonly IdentityCapability[], until?: string) {
+    const all = [
+      ...DIRECTORY_OBJECT_TYPES.map((t) => CAPABILITY_OF_TYPE[t]),
+      // One that was never read has no state that this run could change.
+      ...DIRECTORY_RELATIONS.map((r) => CAPABILITY_OF_RELATION[r]).filter((c) => this.previous[c]),
+    ];
+    for (const cap of sources ?? all) {
       const previous = this.previous[cap];
       if (previous?.status === "missing_permission") continue;
       const waitUntil = until ?? previous?.waitUntil;
@@ -293,13 +335,254 @@ class IdentityRun {
     }
   }
 
-  // ------------------------------------------------------------------ one list
+  // ------------------------------------------------------------------ one list or relation
   private async source(type: DirectoryObjectType) {
     const cap = CAPABILITY_OF_TYPE[type];
-    const label = DIRECTORY_LABEL[type];
+    await this.read(cap, DIRECTORY_LABEL[type], DIRECTORY_PERMISSION[type], async (commit) => {
+      const rows = await this.deps.reader.read(type);
+      this.assertLease();
+      for (let i = 0; i < rows.length; i += STAGE_ROWS)
+        await this.stage("directory_object", rows.slice(i, i + STAGE_ROWS), DIRECTORY_SHORT[type]);
+      commit(rows.length);
+      must(
+        await this.db.rpc("sync_commit_directory", {
+          p_job_id: this.job.id,
+          p_object_type: type,
+          p_expected: rows.length,
+          p_now: this.now.toISOString(),
+        }),
+        `Saving ${DIRECTORY_SHORT[type]}`,
+      );
+      for (const row of rows) {
+        if (type === "service_principal" && row.app_id) this.appIds.set(row.object_id, row.app_id);
+        for (const p of row.requested ?? [])
+          this.want(p.resourceAppId, `${p.kind}:${p.permissionId}`);
+      }
+      return { count: rows.length, text: `${rows.length} read` };
+    });
+    const result = this.results[cap];
+    if (result?.status !== "succeeded")
+      this.unread.set(type, { transient: this.transient.has(cap) });
+  }
+
+  private want(api: string, permission: string) {
+    const known = this.requested.get(api);
+    if (known) known.add(permission);
+    else this.requested.set(api, new Set([permission]));
+  }
+
+  private async relation(relation: DirectoryRelation) {
+    const cap = CAPABILITY_OF_RELATION[relation];
+    const type = TYPE_OF_RELATION[relation];
+    const unread = this.unread.get(type);
+    if (unread) {
+      // Its objects are not known in this run. With a passing problem both are read again.
+      const message = `Not read in this run, because the ${DIRECTORY_SHORT[type]} could not be read`;
+      this.results[cap] = { status: unread.transient ? "skipped" : "failed", message };
+      if (unread.transient) this.transient.set(cap, null);
+      this.capabilities[cap] = {
+        status: this.capabilities[CAPABILITY_OF_TYPE[type]]?.status ?? "error",
+        message,
+        checkedAt: this.now.toISOString(),
+        ...lastComplete(this.previous[cap]),
+      };
+      await this.log("info", `${RELATION_LABEL[relation]}: ${message}`, `${cap}: skipped, no list`);
+      return;
+    }
+    await this.read(cap, RELATION_LABEL[relation], DIRECTORY_PERMISSION[type], async (commit) => {
+      const saved = this.relationBuffer(cap);
+      const granted = new Map<string, Set<string>>();
+      const result = await this.deps.reader.readRelation(relation, {
+        storedIds: () => this.storedObjects(type),
+        order: (ids) => this.longestUnread(relation, ids),
+        save: async (rows) => {
+          this.assertLease();
+          if (relation === "granted_permission")
+            for (const l of rows.flatMap((r) => r.links)) {
+              if (!l.target_id) continue;
+              const roles = granted.get(l.target_id) ?? new Set();
+              granted.set(l.target_id, roles.add(`role:${String(l.details?.roleId)}`));
+            }
+          await saved.add(rows);
+        },
+      });
+      await saved.flush();
+      const names = relation === "granted_permission" ? await this.permissionNames(granted) : null;
+      const incomplete = [incompleteText(result), names?.message ?? null]
+        .filter((m): m is string => m !== null)
+        .join(". ");
+      const transient = result.transient ?? names?.transient ?? null;
+      if (transient) this.transient.set(cap, transient.retryAfterMs);
+      this.assertLease();
+      commit(result.links);
+      must(
+        await this.db.rpc("sync_commit_directory_links", {
+          p_job_id: this.job.id,
+          p_relation: relation,
+          p_expected: saved.staged,
+          p_now: this.now.toISOString(),
+          ...(incomplete ? { p_incomplete: incomplete.slice(0, 500) } : {}),
+        }),
+        `Saving ${identityCapabilityText(cap)}`,
+      );
+      return {
+        count: result.links,
+        text: `${result.links} read for ${result.objects} ${DIRECTORY_SHORT[type]}`,
+        ...(incomplete ? { incomplete: incomplete.slice(0, 500) } : {}),
+      };
+    });
+  }
+
+  private async stage(
+    kind: "directory_object" | "directory_link" | "directory_api",
+    rows: readonly unknown[],
+    what: string,
+  ) {
+    must(
+      await this.db.rpc("sync_stage_rows", {
+        p_job_id: this.job.id,
+        p_kind: kind,
+        p_rows: rows as unknown as JsonValue,
+      }),
+      `Saving ${what}`,
+    );
+  }
+
+  /** Parts of what was not read to its end. Retention would remove them later. */
+  private async discardParts() {
+    const { error } = await this.db.rpc("sync_stage_reset", { p_job_id: this.job.id });
+    const fence = fenceErrorFromDb(error);
+    if (fence) throw fence;
+  }
+
+  /** Hands the parts of a relation to the database in batches, one after the other. */
+  private relationBuffer(cap: IdentityCapability) {
+    let rows: RelationRow[] = [];
+    let links = 0;
+    let queue: Promise<void> = Promise.resolve();
+    const state = {
+      staged: 0,
+      flush: async () => {
+        const batch = rows;
+        rows = [];
+        links = 0;
+        if (batch.length) {
+          state.staged += batch.length;
+          queue = queue.then(() =>
+            this.stage("directory_link", batch, identityCapabilityText(cap)),
+          );
+        }
+        await queue;
+      },
+      add: async (more: RelationRow[]) => {
+        for (const r of more) {
+          rows.push(r);
+          links += r.links.length;
+        }
+        if (rows.length >= STAGE_ROWS || links >= STAGE_LINKS) await state.flush();
+      },
+    };
+    return state;
+  }
+
+  private async storedObjects(type: DirectoryObjectType): Promise<string[]> {
+    const rows = await byObjectId((after) =>
+      this.db
+        .from("directory_objects")
+        .select("object_id")
+        .eq("connection_id", this.connection.id)
+        .eq("object_type", type)
+        .is("not_returned_since", null)
+        .gt("object_id", after)
+        .order("object_id")
+        .limit(PAGE),
+    );
+    return rows.map((r) => r.object_id);
+  }
+
+  /** More objects than one run reads alone: those that have waited longest come first. */
+  private async longestUnread(relation: DirectoryRelation, ids: string[]): Promise<string[]> {
+    const rows = await byObjectId((after) =>
+      this.db
+        .from("directory_link_reads")
+        .select("object_id, read_at")
+        .eq("connection_id", this.connection.id)
+        .eq("relation", relation)
+        .gt("object_id", after)
+        .order("object_id")
+        .limit(PAGE),
+    );
+    const read = new Map(rows.map((r) => [r.object_id, r.read_at ?? ""]));
+    return [...ids].sort(
+      (a, b) => (read.get(a) ?? "").localeCompare(read.get(b) ?? "") || a.localeCompare(b),
+    );
+  }
+
+  /**
+   * The names of the granted and requested permissions. Without them a permission is shown by its
+   * identifier, so a name that cannot be read does not hold back what was granted.
+   */
+  private async permissionNames(granted: ReadonlyMap<string, Set<string>>): Promise<{
+    message: string | null;
+    transient: { retryAfterMs: number | null } | null;
+  }> {
+    const objectIds = new Map([...this.appIds].map(([object, app]) => [app, object]));
+    const apis = new Map<
+      string,
+      { api: { id: string } | { appId: string }; wanted: Set<string> }
+    >();
+    for (const [id, wanted] of granted) apis.set(id, { api: { id }, wanted: new Set(wanted) });
+    for (const [appId, wanted] of this.requested) {
+      const id = objectIds.get(appId);
+      // An API without an enterprise application in this tenant publishes nothing here.
+      if (!id && this.appIds.size) continue;
+      const known = id ? apis.get(id) : undefined;
+      if (known) for (const w of wanted) known.wanted.add(w);
+      else apis.set(id ?? `app:${appId}`, { api: id ? { id } : { appId }, wanted });
+    }
+    const todo = [...apis.values()];
+    let unread = Math.max(0, todo.length - MAX_APIS);
+    todo.length = Math.min(todo.length, MAX_APIS);
+    let transient: { retryAfterMs: number | null } | null = null;
+    while (todo.length && !transient) {
+      this.assertLease();
+      const batch = todo.splice(0, 4);
+      const read = await Promise.all(
+        batch.map(({ api, wanted }) =>
+          this.deps.reader.readApiPermissions(api, wanted).catch((e: unknown) => {
+            if (isSignInFailure(e) || isFenceError(e)) throw e;
+            unread++;
+            if (e instanceof ProviderReadError && e.transient)
+              transient = { retryAfterMs: e.retryAfterMs };
+            return null;
+          }),
+        ),
+      );
+      const rows = read.filter((r) => r !== null && r.permissions.length);
+      if (rows.length) await this.stage("directory_api", rows, "permission names");
+    }
+    unread += todo.length;
+    return {
+      message: unread
+        ? `The permission names of ${unread} API${unread === 1 ? "" : "s"} could not be read`
+        : null,
+      transient,
+    };
+  }
+
+  /**
+   * Reads and stores one source. `work` calls `commit` right before the database stores the
+   * result, so that an answer lost after that point can be recognized.
+   */
+  private async read(
+    cap: IdentityCapability,
+    label: string,
+    permission: string,
+    work: (
+      commit: (count: number) => void,
+    ) => Promise<{ count: number; text: string; incomplete?: string }>,
+  ) {
     const previous = this.previous[cap];
-    const lastCompleteAt = previous?.lastCompleteAt;
-    const kept = lastCompleteAt ? { lastCompleteAt } : {};
     const ownWait = previous?.waitUntil ? Date.parse(previous.waitUntil) - Date.now() : 0;
     const wait = Math.max(this.remainingWait(), Number.isFinite(ownWait) ? ownWait : 0);
     if (wait > 0) {
@@ -307,7 +590,7 @@ class IdentityRun {
       const message = `Not read in this run: Microsoft Graph asked CloudLedger to wait until ${until}`;
       this.results[cap] = { status: "skipped", message };
       this.transient.set(cap, wait);
-      this.markUnread(message, [type], until);
+      this.markUnread(message, [cap], until);
       await this.log("info", `${label}: ${message}`, `${cap}: skipped, provider wait`);
       return;
     }
@@ -316,50 +599,52 @@ class IdentityRun {
     const started = Date.now();
     let committing: number | null = null;
     try {
-      const rows = await this.deps.reader.read(type);
-      this.assertLease();
-      for (let i = 0; i < rows.length; i += STAGE_ROWS) {
-        must(
-          await this.db.rpc("sync_stage_rows", {
-            p_job_id: this.job.id,
-            p_kind: "directory_object",
-            p_rows: rows.slice(i, i + STAGE_ROWS) as unknown as JsonValue,
-          }),
-          `Saving ${DIRECTORY_SHORT[type]}`,
-        );
+      const { count, text, incomplete } = await work((n) => (committing = n));
+      if (incomplete) {
+        this.results[cap] = { status: "partial", count, message: incomplete };
+        const wait = this.transient.get(cap);
+        this.capabilities[cap] = {
+          status: "partial",
+          message: incomplete,
+          checkedAt,
+          ...lastComplete(previous),
+          ...(wait ? { waitUntil: new Date(Date.now() + wait).toISOString() } : {}),
+        };
+        await this.log("warn", `${label}: ${text}. ${incomplete}`, `${cap}: read in part`);
+        return;
       }
-      committing = rows.length;
-      must(
-        await this.db.rpc("sync_commit_directory", {
-          p_job_id: this.job.id,
-          p_object_type: type,
-          p_expected: rows.length,
-          p_now: checkedAt,
-        }),
-        `Saving ${DIRECTORY_SHORT[type]}`,
-      );
-      this.results[cap] = { status: "succeeded", count: rows.length };
+      this.results[cap] = { status: "succeeded", count };
       this.capabilities[cap] = { status: "available", checkedAt, lastCompleteAt: checkedAt };
-      await this.log("info", `${label}: ${rows.length} read`, `${cap}: read`);
+      await this.log("info", `${label}: ${text}`, `${cap}: read`);
     } catch (e) {
       if (isFenceError(e)) throw e;
       this.assertLease();
       // The answer to the last step can get lost although the database stored the list. The
       // stored state decides, so that a list that was replaced does not keep its earlier date.
-      if (
-        committing !== null &&
-        (await this.storedState())?.capabilities[cap]?.lastCompleteAt === checkedAt
-      ) {
-        this.results[cap] = { status: "succeeded", count: committing };
-        this.capabilities[cap] = { status: "available", checkedAt, lastCompleteAt: checkedAt };
-        await this.log("info", `${label}: ${committing} read`, `${cap}: read, answer was lost`);
-        return;
+      const stored =
+        committing !== null ? (await this.storedState())?.capabilities[cap] : undefined;
+      if (committing !== null && stored && sameTime(stored.checkedAt, checkedAt)) {
+        const partial = stored.status === "partial";
+        if (partial || stored.status === "available") {
+          this.results[cap] = partial
+            ? { status: "partial", count: committing, message: stored.message ?? "" }
+            : { status: "succeeded", count: committing };
+          this.capabilities[cap] = partial
+            ? stored
+            : { status: "available", checkedAt, lastCompleteAt: checkedAt };
+          await this.log(
+            partial ? "warn" : "info",
+            `${label}: ${committing} read${partial ? `. ${stored.message}` : ""}`,
+            `${cap}: read, answer was lost`,
+          );
+          return;
+        }
       }
       const provider = e instanceof ProviderReadError ? e : null;
       const status = provider?.capabilityStatus ?? "error";
       const message =
         status === "missing_permission"
-          ? `${describe(e)}. ${label} need the application permission ${DIRECTORY_PERMISSION[type]} with admin consent.`
+          ? `${describe(e)}. ${label} need the application permission ${permission} with admin consent.`
           : describe(e);
       const retryAfterMs = provider?.retryAfterMs ?? null;
       if (provider?.transient) this.transient.set(cap, retryAfterMs);
@@ -369,7 +654,7 @@ class IdentityRun {
         status,
         message,
         checkedAt,
-        ...kept,
+        ...lastComplete(previous),
         ...(provider?.transient && retryAfterMs !== null
           ? { waitUntil: new Date(Date.now() + retryAfterMs).toISOString() }
           : {}),
@@ -404,40 +689,43 @@ class IdentityRun {
   private async complete(): Promise<SyncOutcome> {
     this.assertLease();
     const entries = Object.entries(this.results) as [
-      DirectoryCapability,
+      IdentityCapability,
       SyncOutcome["capabilityResults"][string],
     ][];
     const names = (status: string) =>
-      entries
-        .filter(([, r]) => r.status === status)
-        .map(([c]) => DIRECTORY_SHORT[TYPE_OF_CAPABILITY[c]]);
+      entries.filter(([, r]) => r.status === status).map(([c]) => identityCapabilityText(c));
     const failed = names("failed");
     const skipped = names("skipped");
-    const read = names("succeeded");
-    const status: SyncOutcome["status"] =
-      read.length === entries.length
-        ? "succeeded"
-        : failed.length === entries.length
-          ? "failed"
-          : "partial";
+    const partial = names("partial");
+    const read = [...names("succeeded"), ...partial];
+    // Without a single list there is nothing its owners or members could make up for.
+    const lists = entries.filter(([c]) => isDirectoryCapability(c));
+    const status: SyncOutcome["status"] = entries.every(([, r]) => r.status === "succeeded")
+      ? "succeeded"
+      : (lists.length ? lists : entries).every(([, r]) => r.status === "failed")
+        ? "failed"
+        : "partial";
     const message =
       [
         failed.length ? `Not read: ${joinNames(failed)}` : null,
+        partial.length ? `Read in part: ${joinNames(partial)}` : null,
         skipped.length ? `Postponed: ${joinNames(skipped)}` : null,
       ]
         .filter(Boolean)
         .join("; ") || null;
     this.stats.api_requests = this.deps.reader.requestCount;
     await this.finishConnection(directorySummary, read.length > 0);
-    // Uses the capability dates just stored, so only dates of a complete read are announced.
-    if (this.results.directory_applications || this.results.directory_service_principals) {
+    if (failed.length) await this.discardParts();
+    // Uses the capability dates just stored, so only dates of a complete read are announced. The
+    // same call announces the last owner of an application that is gone and high-impact grants.
+    if (Object.keys(this.results).some((c) => ANNOUNCED.has(c))) {
       const { error } = await this.db.rpc("sync_notify_credentials", { p_job_id: this.job.id });
       const fence = fenceErrorFromDb(error);
       if (fence) throw fence;
       if (error)
         await this.log(
           "warn",
-          "Announcing credential end dates failed; maintenance repeats it",
+          "Announcing credential end dates and changes failed; maintenance repeats it",
           "credential notices: failed",
         );
     }
@@ -572,23 +860,63 @@ class IdentityRun {
   }
 }
 
+const ANNOUNCED: ReadonlySet<string> = new Set<IdentityCapability>([
+  "directory_applications",
+  "directory_service_principals",
+  "directory_application_owners",
+  "directory_granted_permissions",
+]);
+
+const lastComplete = (s: CapabilityStatus | undefined) =>
+  s?.lastCompleteAt ? { lastCompleteAt: s.lastCompleteAt } : {};
+
+const sameTime = (a: string | undefined, b: string) => !!a && Date.parse(a) === Date.parse(b);
+
+/** Why the answer does not cover every object; a documented limit of one object is said there. */
+function incompleteText(r: RelationResult): string | null {
+  const n = (r.unread.refused ?? 0) + (r.unread.failed ?? 0);
+  const parts = [
+    n ? `Microsoft Graph gave no answer for ${n} object${n === 1 ? "" : "s"}` : null,
+    r.unread.limit
+      ? `${r.unread.limit} object${r.unread.limit === 1 ? "" : "s"} wait for a later synchronization (limit per run)`
+      : null,
+  ].filter((p) => p !== null);
+  return parts.length ? parts.join(". ") : null;
+}
+
 interface StoredState {
   capabilities: DirectoryCapabilities;
   updatedAt: string;
 }
 
-/** A stored complete read that is newer than what this job knows about the list stays. */
+/** A stored complete read that is newer than what this job knows about a source stays. */
 function withStoredDates(
   own: DirectoryCapabilities,
   stored: DirectoryCapabilities | undefined,
 ): DirectoryCapabilities {
   const out = { ...own };
-  for (const type of DIRECTORY_OBJECT_TYPES) {
-    const cap = CAPABILITY_OF_TYPE[type];
+  for (const cap of Object.keys(stored ?? {}).filter(isIdentityCapability)) {
     const at = Date.parse(stored?.[cap]?.lastCompleteAt ?? "");
     if (at > (Date.parse(out[cap]?.lastCompleteAt ?? "") || 0)) out[cap] = stored![cap];
   }
   return out;
+}
+
+/** The Data API returns at most 1,000 rows per request, so a longer list is read in steps. */
+const PAGE = 1000;
+async function byObjectId<T extends { object_id: string }>(
+  page: (after: string) => PromiseLike<{
+    data: T[] | null;
+    error: { message: string; code?: string } | null;
+  }>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (let after = ""; ;) {
+    const part = must(await page(after), "Reading the stored objects");
+    for (const row of part) rows.push(row);
+    if (part.length < PAGE) return rows;
+    after = part.at(-1)!.object_id;
+  }
 }
 
 function must<T>(

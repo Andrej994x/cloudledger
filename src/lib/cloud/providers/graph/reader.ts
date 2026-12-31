@@ -1,6 +1,18 @@
-import type { DirectoryObjectType, PermissionCheck } from "@/lib/domain/directory";
+import type {
+  DirectoryObjectType,
+  DirectoryRelation,
+  PermissionCheck,
+} from "@/lib/domain/directory";
 import { parseDirectoryRow, type DirectoryRow } from "./parse";
 import { checkAssignments, parseAssignments } from "./permissions";
+import {
+  readApiPermissions,
+  readRelation,
+  type ApiPermissionRow,
+  type RelationLimits,
+  type RelationResult,
+  type RelationRow,
+} from "./relations";
 import { ownPermissionsRequest, SOURCE_REQUESTS } from "./requests";
 import { GraphIncompleteError, type GraphTransport } from "./transport";
 
@@ -14,10 +26,30 @@ export interface GraphReader {
   probe(type: DirectoryObjectType): Promise<void>;
   /** A complete list, or an error. Never a part of it. */
   read(type: DirectoryObjectType): Promise<DirectoryRow[]>;
+  /**
+   * Owners, permissions, federated credentials or members of every object of a list, handed over
+   * in parts. Nothing counts before the call returns.
+   */
+  readRelation(relation: DirectoryRelation, io: RelationIo): Promise<RelationResult>;
+  /** Names of permissions, as one API publishes them; null when the tenant does not have it. */
+  readApiPermissions(
+    api: { id: string } | { appId: string },
+    wanted: ReadonlySet<string>,
+  ): Promise<ApiPermissionRow | null>;
+}
+
+export interface RelationIo {
+  /** Ids of the stored objects of the list. */
+  storedIds: () => Promise<string[]>;
+  save: (rows: RelationRow[]) => Promise<void>;
+  order?: (ids: string[]) => Promise<string[]>;
 }
 
 export class GraphReadClient implements GraphReader {
-  constructor(private readonly transport: GraphTransport) {}
+  constructor(
+    private readonly transport: GraphTransport,
+    private readonly limits?: RelationLimits,
+  ) {}
 
   get requestCount() {
     return this.transport.requests;
@@ -56,5 +88,16 @@ export class GraphReadClient implements GraphReader {
         "Microsoft returned no user at all",
       );
     return [...rows.values()];
+  }
+
+  readRelation(relation: DirectoryRelation, io: RelationIo): Promise<RelationResult> {
+    return readRelation(this.transport, relation, io.storedIds, io.save, {
+      ...(this.limits ? { limits: this.limits } : {}),
+      ...(io.order ? { order: io.order } : {}),
+    });
+  }
+
+  readApiPermissions(api: { id: string } | { appId: string }, wanted: ReadonlySet<string>) {
+    return readApiPermissions(this.transport, api, wanted);
   }
 }

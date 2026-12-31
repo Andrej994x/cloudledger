@@ -8,6 +8,7 @@ import {
   linkedDirectories,
   unconnectedDirectories,
 } from "@/lib/domain/customer-directories";
+import { IDENTITY_CAPABILITIES } from "@/lib/domain/directory";
 import { sealCredential } from "@/lib/encryption/vault";
 import { createGraphReaderFactory } from "@/lib/sync/graph-reader";
 import { processNextJob } from "@/lib/sync/worker";
@@ -577,7 +578,8 @@ describe("partial, failed and limited reads keep what is known", () => {
       .select("id, retry_capabilities")
       .eq("follow_up_of", res.jobId)
       .single();
-    expect(retry!.retry_capabilities).toHaveLength(4);
+    // What belongs to the lists follows them.
+    expect([...retry!.retry_capabilities!].sort()).toEqual([...IDENTITY_CAPABILITIES].sort());
     await db
       .from("sync_jobs")
       .update({ run_after: "2000-01-01T00:00:00Z", priority: 0 })
@@ -586,10 +588,13 @@ describe("partial, failed and limited reads keep what is known", () => {
     expect((await row(b2)).status).toBe("active");
   });
 
-  it("an object no longer returned is marked, and unmarked when it comes back", async () => {
+  it("an object left out by two complete reads is marked, and unmarked when it comes back", async () => {
     const t = graph.tenants.get(T1)!;
     const kept = t.users;
     t.users = kept.filter((u) => u.displayName !== "Omar Brown");
+    await read(a1);
+    // Reading to the last page is no snapshot: an object can move between two pages (L-02).
+    expect(await names(a1, "user", false)).toEqual([]);
     await read(a1);
     expect(await names(a1, "user", false)).toEqual(["Omar Brown"]);
     t.users = kept;
@@ -605,12 +610,9 @@ describe("partial, failed and limited reads keep what is known", () => {
     let from = graph.calls.length;
     const same = await read(b1);
     expect(graph.calls.length).toBe(from);
-    expect(Object.values(same.outcome.capabilityResults).map((r) => r?.status)).toEqual([
-      "skipped",
-      "skipped",
-      "skipped",
-      "skipped",
-    ]);
+    expect(Object.values(same.outcome.capabilityResults).map((r) => r?.status)).toEqual(
+      Array(9).fill("skipped"),
+    );
     expect(await names(b1, "user")).toHaveLength(3);
     // Another tenant reads normally.
     from = graph.calls.length;
@@ -1015,7 +1017,7 @@ describe("sign-in and the check, continued", () => {
     expect(res.outcome.status).toBe("succeeded");
     expect((await row(d3)).permission_check).toMatchObject({
       result: "unclear",
-      unclear: ["A permission of Private payroll"],
+      unclear: ["A permission of another API"],
     });
     const [kept] = await sql<{ events: number; audits: number }[]>`
       select (select count(*)::int from public.sync_job_events where message ilike '%payroll%') events,
@@ -1324,7 +1326,7 @@ describe("Azure and Graph are independent", () => {
     // The connection stays on the schedule, and a complete read clears it.
     expect((await row(c1)).status).toBe("active");
     expect((await read(c1)).outcome.status).toBe("succeeded");
-    expect(Object.values(await caps(c1)).map((x) => x.status)).toEqual(Array(4).fill("available"));
+    expect(Object.values(await caps(c1)).map((x) => x.status)).toEqual(Array(9).fill("available"));
   });
 
   it("a worker error outside the engine, at the last attempt, does the same", async () => {
@@ -1344,7 +1346,7 @@ describe("Azure and Graph are independent", () => {
     const [job] = await sql<{ status: string }[]>`
       select status from public.sync_jobs where id = ${jobId}`;
     expect(job!.status).toBe("failed");
-    expect(Object.values(await caps(c1)).map((x) => x.status)).toEqual(Array(4).fill("error"));
+    expect(Object.values(await caps(c1)).map((x) => x.status)).toEqual(Array(9).fill("error"));
     expect((await read(c1)).outcome.status).toBe("succeeded");
   });
 
@@ -1420,7 +1422,7 @@ describe("Azure and Graph are independent", () => {
     await sql`update public.sync_jobs set status = 'cancelled' where status = 'queued'`;
     expect((await read(c1)).outcome.status).toBe("succeeded");
     await db.rpc("enqueue_scheduled_syncs");
-    expect(Object.values(await caps(c1)).map((x) => x.status)).toEqual(Array(4).fill("available"));
+    expect(Object.values(await caps(c1)).map((x) => x.status)).toEqual(Array(9).fill("available"));
     await sql`update public.sync_jobs set status = 'cancelled' where status = 'queued'`;
   });
 

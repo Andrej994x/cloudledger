@@ -1,4 +1,9 @@
-import { DIRECTORY_CAPABILITIES, DIRECTORY_SHORT, TYPE_OF_CAPABILITY } from "./directory";
+import {
+  DIRECTORY_CAPABILITIES,
+  IDENTITY_CAPABILITIES,
+  identityCapabilityText,
+  type IdentityCapability,
+} from "./directory";
 import {
   CAPABILITIES,
   type Capability,
@@ -191,8 +196,8 @@ export const CAPABILITY_SHORT: Record<SourceCapability, string> = {
   impacted_resources: "impacted resources",
   maintenance: "maintenance updates",
   ...(Object.fromEntries(
-    DIRECTORY_CAPABILITIES.map((c) => [c, DIRECTORY_SHORT[TYPE_OF_CAPABILITY[c]]]),
-  ) as Record<(typeof DIRECTORY_CAPABILITIES)[number], string>),
+    IDENTITY_CAPABILITIES.map((c) => [c, identityCapabilityText(c)]),
+  ) as Record<IdentityCapability, string>),
 };
 
 /** "costs, metrics and inventory" */

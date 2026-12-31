@@ -28,6 +28,17 @@ export interface DirectoryRow {
   sub_type: string | null;
   properties: DirectoryProperties;
   credentials: DirectoryCredentialRow[];
+  /** What an app registration asks for; absent when Microsoft left the list out. */
+  requested?: RequestedPermissionRow[];
+}
+
+/** A permission an app registration asks for. It says nothing about consent. */
+export interface RequestedPermissionRow {
+  key: string;
+  resourceAppId: string;
+  permissionId: string;
+  /** role: an application permission; scope: a delegated permission. */
+  kind: "role" | "scope";
 }
 
 type Raw = Record<string, unknown>;
@@ -109,6 +120,11 @@ export function parseDirectoryRow(type: DirectoryObjectType, value: unknown): Di
       const parsed = parseCredentials(r);
       if (!parsed) return null;
       const { credentials, secretsReturned, certificatesReturned } = parsed;
+      const requested = type === "application" ? parseRequested(r.requiredResourceAccess) : null;
+      const azureResourceId =
+        type === "service_principal" && r.servicePrincipalType === "ManagedIdentity"
+          ? azureResource(r.alternativeNames)
+          : null;
       return {
         ...row,
         app_id: text(r.appId)?.toLowerCase() ?? null,
@@ -118,19 +134,55 @@ export function parseDirectoryRow(type: DirectoryObjectType, value: unknown): Di
             ? {
                 createdDateTime: time(r.createdDateTime),
                 signInAudience: text(r.signInAudience),
+                requestedReturned: requested !== null,
               }
             : {
                 accountEnabled: bool(r.accountEnabled),
                 appOwnerOrganizationId: text(r.appOwnerOrganizationId),
+                ...(azureResourceId ? { azureResourceId } : {}),
               }),
           secretsReturned,
           certificatesReturned,
           ...base,
         },
         credentials,
+        ...(requested ? { requested } : {}),
       };
     }
   }
+}
+
+/** Microsoft's `requiredResourceAccess`; null when it was left out or has another shape. */
+function parseRequested(v: unknown): RequestedPermissionRow[] | null {
+  if (!Array.isArray(v)) return null;
+  const rows = new Map<string, RequestedPermissionRow>();
+  for (const api of v as Raw[]) {
+    if (!api || typeof api.resourceAppId !== "string" || !Array.isArray(api.resourceAccess))
+      return null;
+    const resourceAppId = api.resourceAppId.toLowerCase().slice(0, 100);
+    for (const p of api.resourceAccess as Raw[]) {
+      if (!p || typeof p.id !== "string") return null;
+      const kind = p.type === "Role" ? "role" : p.type === "Scope" ? "scope" : null;
+      if (!kind) continue;
+      const permissionId = p.id.toLowerCase().slice(0, 100);
+      const key = `${resourceAppId}:${kind}:${permissionId}`;
+      rows.set(key, { key, resourceAppId, permissionId, kind });
+    }
+  }
+  return [...rows.values()];
+}
+
+/**
+ * The Azure resource a managed identity belongs to. Microsoft documents `alternativeNames` as
+ * holding "resource group and full resource IDs for managed identities".
+ */
+function azureResource(v: unknown): string | null {
+  if (!Array.isArray(v)) return null;
+  const ids = v.filter(
+    (x): x is string =>
+      typeof x === "string" && x.length <= 1000 && /^\/subscriptions\/.+\/providers\/.+/i.test(x),
+  );
+  return ids.sort((a, b) => b.length - a.length)[0]?.toLowerCase() ?? null;
 }
 
 /**

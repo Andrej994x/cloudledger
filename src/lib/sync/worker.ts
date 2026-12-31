@@ -54,7 +54,7 @@ type Job = Tables<"sync_jobs">;
  * reader, so the database refuses it from the Graph migration on. Contract 5 stores the tenant of a
  * subscription and leaves the choice of a new one to the database (20261226000100).
  */
-export const WORKER_CONTRACT = 5;
+export const WORKER_CONTRACT = 6;
 
 export type ReaderFactory = (connection: Tables<"cloud_connections">) => Promise<AzureReader>;
 
