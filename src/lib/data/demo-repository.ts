@@ -32,7 +32,11 @@ import {
   demoFindings,
   demoRelations,
 } from "@/lib/demo/directory-relations";
-import type { DirectoryObjectType, DirectoryQuery } from "@/lib/domain/directory";
+import {
+  APPLICATION_LISTS,
+  type DirectoryObjectType,
+  type DirectoryQuery,
+} from "@/lib/domain/directory";
 import type { DirectoryChangeQuery } from "@/lib/domain/directory-changes";
 import type { RelationKind, RelationQuery } from "@/lib/domain/directory-relations";
 import {
@@ -354,6 +358,18 @@ export class DemoRepository implements EstateRepository {
       Date.now(),
       this.data.organization.settings.credential_alert_days,
     );
+  }
+  async expiredApplications(q: { clientId?: string | null; page: number; pageSize: number }) {
+    const rows = this.inClient(this.data.graphConnections, q.clientId).flatMap((c) =>
+      APPLICATION_LISTS.flatMap((type) =>
+        demoDirectorySearch(
+          this.data.directoryObjects,
+          { connectionId: c.id, type, filter: "expired" },
+          Date.now(),
+        ),
+      ),
+    );
+    return paginate(rows, q.page, q.pageSize);
   }
   async directoryFindings(q: DirectoryFindingQuery) {
     const rows = demoFindings(

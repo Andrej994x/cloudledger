@@ -299,7 +299,7 @@ test("a second client gets an independent tenant, first with a permission missin
   // An administrator of that tenant grants it; the next synchronization completes the list.
   await change("/app", { directory: "other", change: { permissions: [...REQUIRED] } });
   await row.getByRole("button", { name: /^Sync now/ }).click();
-  await expect(row.getByTestId("sync-activity")).toHaveText("Queued");
+  await expect(row.getByTestId("sync-activity")).toHaveText("Waiting to start");
   await work();
   await page.reload();
   await expectDirectory(page, id, other);
@@ -528,7 +528,9 @@ test("a directory that fails leaves the other connections alone, and gets its ow
     await expect(page.getByText("A sync is already queued.")).toHaveCount(waiting);
     await expect(page.getByText("Checking whether a sync is already active.")).toHaveCount(0);
     for (const b of await buttons.all()) if (await b.isEnabled()) await b.click();
-    await expect(page.getByTestId("sync-activity").filter({ hasText: "Queued" })).toHaveCount(5);
+    await expect(
+      page.getByTestId("sync-activity").filter({ hasText: "Waiting to start" }),
+    ).toHaveCount(5);
     await work();
     await page.reload();
   };

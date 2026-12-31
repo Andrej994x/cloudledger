@@ -211,7 +211,9 @@ for (const width of [1440, 390]) {
 
     await expect(page).toHaveURL(/\/app\/connections$/);
     for (const row of [`azure-connection-${ids.azure}`, `graph-connection-${ids.graph}`])
-      await expect(page.getByTestId(row).getByTestId("sync-activity")).toHaveText("Queued");
+      await expect(page.getByTestId(row).getByTestId("sync-activity")).toHaveText(
+        "Waiting to start",
+      );
     await expect(page.locator("main")).not.toContainText("Asking Azure");
     expect(await syncJobs(ids.azure)).toEqual(["full, initial, queued"]);
     expect(await syncJobs(ids.graph)).toEqual(["identity, initial, queued"]);
@@ -340,7 +342,9 @@ for (const width of [1280, 768, 375]) {
     await expect(graph.getByTestId("connection-status")).toHaveText("Connected");
     await expect(graph.getByTestId("data-notice")).toContainText("Data incomplete.");
     await graph.getByRole("button", { name: "See what" }).click();
-    await expect(page.getByTestId("source-directory_groups")).toContainText("No access");
+    await expect(page.getByTestId("source-directory_groups")).toContainText(
+      "Microsoft refused access to groups.",
+    );
     expect(await overflow(page)).toBeLessThanOrEqual(0);
     await page.keyboard.press("Escape");
 

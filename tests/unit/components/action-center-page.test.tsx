@@ -73,7 +73,7 @@ const quiet = (): Overrides => ({
   getSyncStates: () => Promise.resolve({ connections: [], jobs: [] }),
   listConnections: () => Promise.resolve([azure]),
   listGraphConnections: () => Promise.resolve([graph]),
-  searchDirectory: () => Promise.resolve({ rows: [], total: 0 }),
+  expiredApplications: () => Promise.resolve({ rows: [], total: 0 }),
   directoryChecks: () => Promise.resolve(new Map()),
   listDirectoryChanges: () => Promise.resolve({ rows: [], total: 0 }),
 });
@@ -167,14 +167,14 @@ describe("an empty Action Center", () => {
 
   it("a role without Identity asks for no names and is told what is missing", async () => {
     const asked = vi.fn(none);
-    show({ listCredentialAlerts: asked, searchDirectory: asked }, "viewer");
+    show({ listCredentialAlerts: asked, expiredApplications: asked }, "viewer");
     expect(await screen.findByText("No open items your role includes")).toBeVisible();
     expect(screen.getByText(/does not include .*application credentials/)).toBeVisible();
     expect(asked).not.toHaveBeenCalled();
   });
 
   it("expired credentials that cannot be loaded are unknown, and the rest of the list stays", async () => {
-    show({ searchDirectory: () => Promise.reject(new Error("refused")) });
+    show({ expiredApplications: () => Promise.reject(new Error("refused")) });
     expect(await screen.findByTestId("actions-incomplete")).toHaveTextContent(
       "expired credentials could not be loaded for app registrations of",
     );
@@ -185,12 +185,8 @@ describe("an empty Action Center", () => {
 describe("credentials that expired long ago", () => {
   it("stay as one item, found by the name of each application", async () => {
     const apps = Array.from({ length: 12 }, (_, i) => app(i, 90 + i));
-    show({
-      searchDirectory: (q: Parameters<EstateRepository["searchDirectory"]>[0]) =>
-        Promise.resolve(
-          q.type === "application" ? { rows: apps, total: 12 } : { rows: [], total: 0 },
-        ),
-    });
+    const asked = vi.fn(() => Promise.resolve({ rows: apps, total: 12 }));
+    show({ expiredApplications: asked });
     const link = await screen.findByRole("link", {
       name: "12 app registrations with credentials that expired more than 30 days ago",
     });
@@ -203,6 +199,8 @@ describe("credentials that expired long ago", () => {
     await waitFor(() => expect(screen.getByText("1 of 1 items")).toBeInTheDocument());
     fireEvent.change(box, { target: { value: "no such app" } });
     expect(await screen.findByText("No items match these filters")).toBeVisible();
+    // One question for all lists of all directories.
+    expect(asked).toHaveBeenCalledTimes(1);
   });
 });
 

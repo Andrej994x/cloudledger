@@ -52,6 +52,17 @@ const withReads = (o: Overrides) =>
 
 const fails = () => Promise.reject(new Error("The read failed"));
 const never = () => new Promise(() => {});
+/** `n` applications of one list of each connection with an expired credential, as one page. */
+const expiredRows = (
+  connections: readonly { id: string }[],
+  type: "application" | "service_principal",
+  n: number,
+) => {
+  const rows = connections.flatMap((c) =>
+    Array.from({ length: n }, (_, i) => ({ id: `${c.id}-${i}`, connectionId: c.id, type })),
+  );
+  return { rows, total: rows.length };
+};
 /** The demo connections as if no synchronization had read anything. */
 const unread = async () =>
   (await repo.listConnections(null)).map((c): Connection => ({ ...c, capabilities: {} }));
@@ -371,24 +382,21 @@ describe("Microsoft identity report", () => {
 
   it("credentials that expired long ago are counted although no alert names them", async () => {
     const [first] = await repo.listGraphConnections(null);
-    const asked: string[] = [];
+    const asked = vi.fn(() => Promise.resolve(expiredRows([first!], "application", 3)));
     show("identity", {
       listGraphConnections: () => Promise.resolve([first!]),
       listCredentialAlerts: () => Promise.resolve([]),
-      searchDirectory: (q: Parameters<EstateRepository["searchDirectory"]>[0]) => {
-        asked.push(`${q.type}:${q.filter}`);
-        return Promise.resolve({ rows: [], total: q.type === "application" ? 3 : 0 });
-      },
+      expiredApplications: asked,
     });
     const s = await section("Application credentials");
     expect(s.getByText(/^None/)).toBeVisible();
     expect(s.getByText(/expired credential of any age, including earlier ones/)).toBeVisible();
     expect(s.getByText(/: 3 app registrations$/)).toBeVisible();
-    expect(asked.sort()).toEqual(["application:expired", "service_principal:expired"]);
+    expect(asked).toHaveBeenCalledTimes(1);
   });
 
   it("when that count or Azure cannot be read, it is said and the report stays", async () => {
-    show("identity", { searchDirectory: fails, listResources: fails });
+    show("identity", { expiredApplications: fails, listResources: fails });
     const s = await section("Application credentials");
     expect(s.getByText(/^Whether credentials expired earlier than that could not/)).toBeVisible();
     const lists = await section("Lists per directory");
@@ -397,16 +405,14 @@ describe("Microsoft identity report", () => {
     ).toBeVisible();
   });
 
-  it("a refused number for one list is missing for that list, never zero or 'none'", async () => {
-    const report = show("identity", {
-      searchDirectory: (q: Parameters<EstateRepository["searchDirectory"]>[0]) =>
-        Promise.resolve(q.type === "application" ? null : { rows: [], total: 2 }),
-    });
+  it("numbers that could not be read are missing for every list, never zero or 'none'", async () => {
+    const report = show("identity", { expiredApplications: fails });
     const s = await section("Application credentials");
     expect(s.getByText(/^Whether credentials expired earlier than that could not/)).toBeVisible();
-    expect(s.getAllByText(/: 2 enterprise applications$/).length).toBeGreaterThan(0);
-    expect(s.getAllByText(/: app registrations$/).length).toBeGreaterThan(0);
-    expect(s.queryByText(/: \d+ app registration/)).toBeNull();
+    expect(
+      s.getAllByText(/: app registrations and enterprise applications$/).length,
+    ).toBeGreaterThan(0);
+    expect(s.queryByText(/: \d+ (app registration|enterprise application)/)).toBeNull();
     const csv = report.csv()!;
     const value = (header: string, r: unknown) =>
       csv.columns.find((c) => c.header === header)!.value(r);
@@ -414,12 +420,12 @@ describe("Microsoft identity report", () => {
       .filter((r) => value("Record", r) === "Applications with an expired credential")
       .map((r) => `${value("List, count or application", r)}: ${value("Count", r)}`);
     expect(new Set(numbers)).toEqual(
-      new Set(["App registrations: Not available", "Enterprise applications: 2"]),
+      new Set(["App registrations: Not available", "Enterprise applications: Not available"]),
     );
     cleanup();
     show("executive", {
       listCredentialAlerts: () => Promise.resolve([]),
-      searchDirectory: () => Promise.resolve(null),
+      expiredApplications: fails,
     });
     const line = await section("Application credentials (Microsoft Entra ID)");
     expect(
@@ -488,7 +494,7 @@ describe("Microsoft identity report", () => {
       listGraphConnections: () => Promise.resolve([older, newer]),
       listCredentialAlerts: () =>
         Promise.resolve([...alerts, ...alerts.map((a) => ({ ...a, connectionId: "newer" }))]),
-      searchDirectory: () => Promise.resolve({ rows: [], total: 2 }),
+      expiredApplications: () => Promise.resolve(expiredRows([older, newer], "application", 2)),
     };
     const report = show("identity", both);
     const s = await section("Application credentials");

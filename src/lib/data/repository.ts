@@ -429,6 +429,12 @@ export interface EstateRepository {
   azureIdentities(clientId: string, resourceIds: readonly string[]): Promise<AzureIdentity[]>;
   /** Numbers of the identity checks per Graph connection. */
   directoryChecks(clientId?: string | null): Promise<Map<string, DirectoryChecks>>;
+  /** Applications with an expired credential of any age, of every directory of the scope. */
+  expiredApplications(query: {
+    clientId?: string | null;
+    page: number;
+    pageSize: number;
+  }): Promise<Page<DirectoryObject>>;
   /** The applications behind one check, of connected directories. */
   directoryFindings(query: DirectoryFindingQuery): Promise<Page<DirectoryFinding>>;
   /** Differences between complete reads, newest first (F-01). */

@@ -206,7 +206,7 @@ export function useActionItems(clientId: string | null, scope?: ActionScope) {
       identity && graphConnections.length
         ? await Promise.all([
             r.listCredentialAlerts(clientId),
-            listExpiredApplications(r, graphConnections),
+            listExpiredApplications(r, graphConnections, clientId),
             r.directoryChecks(clientId),
             r
               .listDirectoryChanges({

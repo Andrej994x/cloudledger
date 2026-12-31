@@ -24,6 +24,10 @@ export const DIRECTORY_CAPABILITIES = [
 ] as const;
 export type DirectoryCapability = (typeof DIRECTORY_CAPABILITIES)[number];
 
+/** The two lists that hold application credentials. */
+export const APPLICATION_LISTS = ["application", "service_principal"] as const;
+export type ApplicationList = (typeof APPLICATION_LISTS)[number];
+
 export const CAPABILITY_OF_TYPE: Record<DirectoryObjectType, DirectoryCapability> = {
   user: "directory_users",
   group: "directory_groups",

@@ -1414,6 +1414,9 @@ isOneToOne: false
 "directory_credential_alerts":
 { Args: { "p_client"?: string,"p_org": string }; Returns: Json
                            },
+"directory_expired_applications":
+{ Args: { "p_client"?: string,"p_limit"?: number,"p_offset"?: number,"p_org": string }; Returns: Json
+                           },
 "directory_findings":
 { Args: { "p_check": string,"p_client"?: string,"p_connection"?: string,"p_limit"?: number,"p_offset"?: number,"p_org": string }; Returns: Json
                            },

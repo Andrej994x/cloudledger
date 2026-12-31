@@ -3,7 +3,6 @@
 import type { ReactNode } from "react";
 import { endDateText, KIND_LABEL, useAlertDays } from "@/features/identity/directory-view";
 import {
-  APPLICATION_LISTS,
   countExpiredApplications,
   expiredCountText,
   type ExpiredApplications,
@@ -12,6 +11,7 @@ import { useRepoQuery } from "@/lib/data/hooks";
 import { useNow } from "@/lib/data/use-now";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
 import {
+  APPLICATION_LISTS,
   DIRECTORY_LABEL,
   DIRECTORY_SHORT,
   EXPIRED_IS_NOT_AN_OUTAGE_MANY,
@@ -100,9 +100,7 @@ function useIdentityData(p: ReportParams, enabled: boolean) {
               ([linked, azure]) => unconnectedDirectories(linked, azure, connections),
               () => null,
             ),
-        Promise.all(
-          connections.map(async (c) => [c.id, await countExpiredApplications(r, c)] as const),
-        ),
+        countExpiredApplications(r, connections, p.client),
         connections.length
           ? r.directoryChecks(p.client).catch(() => null)
           : new Map<string, DirectoryChecks>(),
@@ -122,7 +120,7 @@ function useIdentityData(p: ReportParams, enabled: boolean) {
         ),
         clients,
         found,
-        expired: new Map(expired),
+        expired,
         replaced,
         checks,
       };

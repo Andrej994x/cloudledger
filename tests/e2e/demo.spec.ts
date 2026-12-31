@@ -178,6 +178,8 @@ test("a subscription scope never narrows the data of a directory", async ({ page
     .click();
   await expect(page).toHaveURL(/\/demo\/inventory/);
   await page.getByTestId("scope-refiner").first().click();
+  await page.getByRole("combobox", { name: "Subscription", exact: true }).click();
+  await page.getByRole("option").nth(1).click();
   await expect(page.getByTestId("scope-tenant")).toContainText(/^Tenant .*is not narrowed/);
   await page.keyboard.press("Escape");
   await page.goto("/demo/actions");

@@ -50,8 +50,8 @@ Ground rules that every change must respect:
 6. **No CloudLedger technical conclusions.** CloudLedger does not generate security verdicts,
    recommendations, scores, forecasts, anomalies or savings estimates; Microsoft is the source
    of technical intelligence, attributed and unchanged, and provider state never overwrites the
-   customer's workflow (`docs/PRODUCT_CONTRACT.md`). Identity checks state facts from complete reads,
-   without severity or advice (PC-16).
+   customer's workflow (`docs/PRODUCT_CONTRACT.md`). The one exception is PC-16: identity checks state
+   facts from complete reads, without severity or score, with a fixed step for each check.
 
 Commands: `pnpm check` (format, lint, types, unit tests), `pnpm test:integration:isolated`
 (integration tests on a separate disposable stack, `pnpm test:stack up` first; plain

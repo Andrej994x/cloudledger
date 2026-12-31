@@ -430,6 +430,18 @@ export class LiveRepository implements EstateRepository {
     );
   }
 
+  async expiredApplications(q: { clientId?: string | null; page: number; pageSize: number }) {
+    const page = pageRows(
+      await this.db.rpc("directory_expired_applications", {
+        p_org: this.orgId,
+        ...(q.clientId ? { p_client: q.clientId } : {}),
+        p_limit: q.pageSize,
+        p_offset: (q.page - 1) * q.pageSize,
+      }),
+    )!;
+    return { total: page.total, rows: page.rows.map(m.toDirectoryObject) };
+  }
+
   async directoryFindings(q: DirectoryFindingQuery) {
     const size = Math.min(q.pageSize ?? 50, 500);
     const page = pageRows(

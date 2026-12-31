@@ -13,9 +13,12 @@ vi.mock("@/lib/data/hooks", () => ({
   useRepoQuery: () => ({ data: [] }),
 }));
 vi.mock("@/lib/data/scope-context", () => ({ useScope: () => ({ clientId: null }) }));
-vi.mock("@/lib/data/use-query-param", () => ({ useQueryParam: () => [null, vi.fn()] }));
+vi.mock("@/lib/data/use-query-param", () => ({
+  useQueryParam: () => [null, vi.fn()],
+  useQueryParams: () => [new URLSearchParams(), vi.fn()],
+}));
 vi.mock("@/lib/data/workspace-context", () => ({
-  useCan: () => false,
+  useCan: () => () => false,
   useHref: () => (s: string) => s,
   useWorkspace: () => ({ organization: { settings: { stale_after_hours: 48 } } }),
 }));

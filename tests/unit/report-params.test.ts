@@ -54,7 +54,12 @@ describe("report scope parameters", () => {
     const one = reportParamsSchema.parse({ ...base, type: "identity", client: C, directory: S });
     expect(one.directory).toBe(S);
     expect(reportQueryString(one)).toContain(`directory=${S}`);
-    const other = reportParamsSchema.parse({ ...base, type: "executive", client: null, directory: S }).directory;
+    const other = reportParamsSchema.parse({
+      ...base,
+      type: "executive",
+      client: null,
+      directory: S,
+    }).directory;
     expect(other).toBeNull();
   });
   it("retains selected dates for period reports", () => {

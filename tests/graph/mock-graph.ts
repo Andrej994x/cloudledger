@@ -107,8 +107,11 @@ export class MockGraph {
   readonly tenants = new Map<string, MockTenant>();
   readonly faults = new Map<string, MockFault>();
   readonly calls: MockCall[] = [];
-  /** Rows per page, whatever `$top` asks for (Microsoft may return fewer than asked). */
-  pageSize = 2;
+  /**
+   * Rows per page, whatever `$top` asks for (Microsoft may return fewer than asked); null answers
+   * with as many as asked.
+   */
+  pageSize: number | null = 2;
   /** Faults of one object's own list, by object id. */
   readonly objectFaults = new Map<string, MockFault>();
   private readonly tokens = new Map<string, { tenant: string; app: string }>();
@@ -251,8 +254,9 @@ export class MockGraph {
       const keys = expand[2]?.split(",");
       return { [expand[1]!]: all.slice(0, EXPANDED).map((x) => (keys ? pick(x, keys) : x)) };
     };
-    const slice = rows.slice(page * this.pageSize, (page + 1) * this.pageSize);
-    const next = (page + 1) * this.pageSize < rows.length;
+    const size = this.pageSize ?? Number(url.searchParams.get("$top") ?? 100);
+    const slice = rows.slice(page * size, (page + 1) * size);
+    const next = (page + 1) * size < rows.length;
     const link = new URL(url);
     link.searchParams.set("$skiptoken", `p${page + 1}`);
     return answer(200, {

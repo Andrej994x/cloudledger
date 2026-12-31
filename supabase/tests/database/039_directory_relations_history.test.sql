@@ -3,7 +3,7 @@
 -- ids are the same in every directory on purpose: nothing may cross from one to another.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(105);
+select plan(108);
 
 -- Organizations O1 (clients A and B) and O2 (client C). e1: directory of A; e2: the same tenant for B;
 -- e3: another tenant of A; e4: directory of C.
@@ -67,7 +67,8 @@ language sql as $$
   select jsonb_build_object('object_type', p_type, 'object_id', p_id, 'display_name', p_name) || p_more $$;
 create function pg_temp.app(p_id text, p_name text, p_more jsonb default '{}') returns jsonb language sql as $$
   select pg_temp.obj('application', p_id, p_name, jsonb_build_object('app_id', 'appid-' || p_id,
-    'properties', '{"secretsReturned":true,"certificatesReturned":true}'::jsonb) || p_more) $$;
+    'properties', '{"secretsReturned":true,"certificatesReturned":true}'::jsonb)
+    || replace(p_more::text, '@soon', to_char(now() at time zone 'UTC' + interval '10 days', 'YYYY-MM-DD"T"00:00:00"Z"'))::jsonb) $$;
 create function pg_temp.sp(p_id text, p_name text, p_owner text, p_more jsonb default '{}') returns jsonb language sql as $$
   select pg_temp.obj('service_principal', p_id, p_name, jsonb_build_object('app_id', 'appid-' || p_id, 'sub_type', 'Application',
     'properties', jsonb_strip_nulls(jsonb_build_object('secretsReturned', true, 'certificatesReturned', true,
@@ -233,8 +234,8 @@ select is((select action || ':' || (details ->> 'subject') from public.directory
 
 -- Objects, credentials and requested permissions.
 select pg_temp.read('b1', 'application', jsonb_build_array(
-  pg_temp.app('a1', 'Billing 2', '{"credentials":[{"kind":"secret","credential_key":"k1","key_id":"k1","end_at":"2027-01-10T00:00:00Z"}],"requested":[{"key":"graph:scope:s1","resourceAppId":"00000003-0000-0000-c000-000000000000","permissionId":"s1","kind":"scope"}]}'),
-  pg_temp.app('a2', 'Portal', '{"requested":[]}'), pg_temp.app('a3', 'Unread'), pg_temp.app('a4', 'New one', '{"requested":[],"credentials":[{"kind":"secret","credential_key":"k9","end_at":"2027-01-10T00:00:00Z"}]}')), 2);
+  pg_temp.app('a1', 'Billing 2', '{"credentials":[{"kind":"secret","credential_key":"k1","key_id":"k1","end_at":"@soon"}],"requested":[{"key":"graph:scope:s1","resourceAppId":"00000003-0000-0000-c000-000000000000","permissionId":"s1","kind":"scope"}]}'),
+  pg_temp.app('a2', 'Portal', '{"requested":[]}'), pg_temp.app('a3', 'Unread'), pg_temp.app('a4', 'New one', '{"requested":[],"credentials":[{"kind":"secret","credential_key":"k9","end_at":"@soon"}]}')), 2);
 select is((select string_agg(area || '/' || action || '/' || object_id, ' ' order by area, action, object_id) from public.directory_changes
             where connection_id = pg_temp.id('e1') and detected_at = pg_temp.at(2) and area <> 'owner'),
   'credential/added/a1 object/added/a4 object/changed/a1 requested_permission/removed/a1',
@@ -292,6 +293,7 @@ select is(public.directory_checks(pg_temp.id('a1')), '{}'::jsonb, 'nor a number 
 select is(public.directory_change_list(pg_temp.id('a1')) ->> 'total', '0', 'nor the history');
 select is(public.directory_application_search(pg_temp.id('a1'), 'Billing'), '[]'::jsonb, 'nor an application in the search');
 select is(public.directory_findings(pg_temp.id('a1'), 'no_owner') ->> 'total', '0', 'nor a check');
+select is(public.directory_expired_applications(pg_temp.id('a1')) ->> 'total', '0', 'nor an expired credential');
 select is(public.directory_object(pg_temp.id('e1'), 'application', 'a1'), null, 'nor an application by its address');
 select is(public.directory_relations(pg_temp.id('e1'), 'application_owner', 'a1'), null, 'nor its owners');
 select is(public.directory_azure_identities(pg_temp.id('c1'), array['/subscriptions/s/resourcegroups/rg/providers/microsoft.compute/virtualmachines/vm1']), '[]'::jsonb,
@@ -372,6 +374,13 @@ select is((select e ->> 'object_name' from jsonb_array_elements(public.directory
 select is((select e -> 'names' ->> 'user:u1' from jsonb_array_elements(public.directory_change_list(pg_temp.id('a1'), p_area => 'member') -> 'rows') e limit 1), 'Third name',
   'also of members that left');
 select is(public.directory_change_list(pg_temp.id('a1'), p_high_impact => true) ->> 'total', '1', 'filtered by impact');
+select is(public.directory_expired_applications(pg_temp.id('a1')), '{"rows": [], "total": 0}'::jsonb, 'nothing has expired yet');
+reset role;
+update public.directory_credentials set end_at = now() - interval '400 days' where connection_id = pg_temp.id('e1') and object_id in ('a1', 'a4');
+select pg_temp.as_user(1);
+select is((select string_agg((e ->> 'object_id') || ':' || jsonb_array_length(e -> 'credentials'), ' ') from jsonb_array_elements(public.directory_expired_applications(pg_temp.id('a1'), p_limit => 1, p_offset => 1) -> 'rows') e)
+            || ' of ' || (public.directory_expired_applications(pg_temp.id('a1'), p_limit => 1) ->> 'total'), 'a4:1 of 2',
+  'applications with an expired credential of any age, in pages');
 reset role;
 
 -- 7. Numbers and names outside the directory tables (C-16)

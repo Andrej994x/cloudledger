@@ -189,7 +189,13 @@ begin
          when 'origin_external' then private.directory_origin(p_type, o.sub_type, o.properties, v_tenant) = 'external'
          when 'origin_unknown' then private.directory_origin(p_type, o.sub_type, o.properties, v_tenant) = 'unknown'
          when 'registered_here' then lower(o.properties ->> 'appOwnerOrganizationId') = v_tenant
-         when 'high_impact' then private.high_impact_of(o.connection_id, o.object_id) is not null
+         -- One question for the whole list, not one for each application.
+         when 'high_impact' then o.object_id in (select l.object_id from public.directory_links l
+                            join private.high_impact_permissions() h on h.permission_id = l.details ->> 'roleId'
+                            join public.directory_objects api on api.connection_id = l.connection_id
+                             and api.object_type = 'service_principal' and api.object_id = l.target_id
+                             and api.app_id = private.graph_application_id()
+                            where l.connection_id = p_connection and l.relation = 'granted_permission')
          when 'federated' then exists (select 1 from public.directory_links l
                             where l.connection_id = o.connection_id and l.object_id = o.object_id
                               and l.relation = 'federated_credential')
@@ -304,6 +310,32 @@ as $$
            lower(h.display_name), h.object_type, h.object_id), '[]'::jsonb) from hit h;
 $$;
 
+-- Applications with an expired credential of any age, of every directory the caller may see, a page at a
+-- time: one question for an organization with many directories instead of two for each of them.
+create function public.directory_expired_applications(
+  p_org uuid, p_client uuid default null, p_limit integer default 500, p_offset integer default 0)
+returns jsonb
+language sql
+stable
+set search_path = ''
+as $$
+  with hit as materialized (
+    select o.id, o.connection_id, o.object_type, o.object_id
+      from (select distinct k.connection_id, k.object_type, k.object_id from public.directory_credentials k
+             where k.organization_id = p_org and (p_client is null or k.client_id = p_client)
+               and k.client_id in (select private.accessible_client_ids('identity.view'))
+               and k.not_returned_since is null and not k.renewed_by_microsoft and k.end_at <= now()) e
+      join public.directory_objects o on o.connection_id = e.connection_id and o.object_type = e.object_type
+       and o.object_id = e.object_id and o.not_returned_since is null
+  ), page as (
+    select h.* from hit h order by h.connection_id, h.object_type, h.object_id
+     limit least(greatest(coalesce(p_limit, 500), 1), 1000) offset greatest(coalesce(p_offset, 0), 0)
+  )
+  select jsonb_build_object('total', (select count(*) from hit),
+    'rows', coalesce((select jsonb_agg(private.directory_row(o) order by p.connection_id, p.object_type, p.object_id)
+                        from page p join public.directory_objects o on o.id = p.id), '[]'::jsonb));
+$$;
+
 -- Credentials near or past their end date, one entry per application, as before, plus the day on which
 -- the last client secret of the app registration ends (F-03): null when one of them has no end date or
 -- was not confirmed by the latest answer. For the application CloudLedger itself signs in with it is the
@@ -362,6 +394,8 @@ $$;
 -- ---------------------------------------------------------------------------------------------
 -- p_object_id: what belongs to this object (its owners, members, permissions, federated credentials).
 -- p_target_id instead: the objects that name this one (the groups it is in, the applications it owns).
+-- `enable_nestloop = off`: right after a first large read the statistics do not know the new rows yet, and a
+-- nested loop over thousands of objects would run into the time limit of a statement.
 create function public.directory_relations(
   p_connection uuid, p_relation text, p_object_id text default null, p_target_id text default null,
   p_query text default null, p_limit integer default 50, p_offset integer default 0)
@@ -369,6 +403,7 @@ returns jsonb
 language plpgsql
 stable
 set search_path = ''
+set enable_nestloop = off
 as $$
 declare
   q text := lower(nullif(btrim(p_query), ''));
@@ -533,6 +568,7 @@ returns jsonb
 language sql
 stable
 set search_path = ''
+set enable_nestloop = off
 as $$
   with conns as materialized (
     select c.id, lower(c.external_tenant_id) tenant, private.credential_alert_days(c.organization_id) days
@@ -617,6 +653,7 @@ returns jsonb
 language plpgsql
 stable
 set search_path = ''
+set enable_nestloop = off
 as $$
 declare
   days integer := private.credential_alert_days(p_org);
@@ -774,6 +811,7 @@ begin
     'public.directory_object(uuid, text, text)',
     'public.directory_application_search(uuid, text, integer)',
     'public.directory_relations(uuid, text, text, text, text, integer, integer)',
+    'public.directory_expired_applications(uuid, uuid, integer, integer)',
     'public.directory_azure_identities(uuid, text[])',
     'public.directory_checks(uuid, uuid)',
     'public.directory_findings(uuid, text, uuid, uuid, integer, integer)',
