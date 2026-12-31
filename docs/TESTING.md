@@ -1,13 +1,13 @@
 # Testing
 
-| Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-26)                        |
-| ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | ----------------------------------------- |
-| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 1,351 in 102 files                        |
-| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 382 in 41 files                           |
-| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 940 assertions in 38 files                |
-| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 654 in 61 files                           |
-| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 575 in 29 files, with the responsive part |
-| Responsive          | `tests/e2e/responsive/*.spec.ts`     | Production build + local Supabase  | `pnpm test:responsive`  | up to 513 per browser (2026-12-22)        |
+| Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-31)                                                         |
+| ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | -------------------------------------------------------------------------- |
+| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 1,601 in 116 files                                                         |
+| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 576 in 51 files                                                            |
+| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 1,071 assertions in 39 files                                               |
+| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 802 in 71 files; 42 need a run of their own (upgrade, scale, mock sign-in) |
+| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 582 in 33 files, with the responsive part                                  |
+| Responsive          | `tests/e2e/responsive/*.spec.ts`     | Production build + local Supabase  | `pnpm test:responsive`  | 583 per browser                                                            |
 
 Counts are what the suites reported on the date shown; `pnpm test` and the CI logs are the
 source of truth.
@@ -17,6 +17,16 @@ three jobs: _lint, types, unit tests, build_; _migrations, RLS, integration and 
 (starts a fresh local Supabase from migrations, lints the schema, runs pgTAP, checks that
 generated types are current, then integration, build and E2E); _secret and dependency
 scanning_ (Gitleaks over the full history, `pnpm audit --prod --audit-level high`).
+
+The schema lint is not part of `pnpm check`. After changing a migration, run it on the disposable stack (57322 is its database port):
+
+```bash
+npx supabase db lint --db-url "postgresql://postgres:postgres@127.0.0.1:57322/postgres" --level warning --fail-on warning
+```
+
+It does not know a table that a function makes for itself. Such a function describes the table with
+`perform 'PRAGMA:TABLE:pg_temp.<name> (<columns>)';`, which does nothing at run time and lets the lint check the queries on it
+(`20261231000200_directory_relations_history.sql`).
 
 ### Responsive suite (C7.1)
 

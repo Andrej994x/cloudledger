@@ -633,8 +633,9 @@ begin
 
   if p_object_type in ('application', 'service_principal') and v_from is not null then
     -- Credentials of applications that were known before. What a new application came with is part of it.
+    -- One that Microsoft lists twice is one credential, as in the table.
     select coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb) into more from (
-      select 'credential' area, 'added' as action, p_object_type object_type, s.object_id,
+      select distinct on (s.object_id, c.e ->> 'kind', c.e ->> 'credential_key') 'credential' area, 'added' as action, p_object_type object_type, s.object_id,
              s.p ->> 'display_name' object_name,
              jsonb_strip_nulls(jsonb_build_object('kind', c.e ->> 'kind', 'keyId', c.e ->> 'key_id',
                'name', c.e ->> 'display_name', 'startAt', c.e ->> 'start_at', 'endAt', c.e ->> 'end_at')) details,
@@ -652,7 +653,8 @@ begin
          and not exists (select 1 from public.directory_credentials k
                           where k.connection_id = j.connection_id and k.object_type = p_object_type
                             and k.object_id = s.object_id and k.kind = c.e ->> 'kind'
-                            and k.credential_key = c.e ->> 'credential_key' and k.not_returned_since is null)) x;
+                            and k.credential_key = c.e ->> 'credential_key' and k.not_returned_since is null)
+       order by s.object_id, c.e ->> 'kind', c.e ->> 'credential_key') x;
     events := events || more;
   end if;
 

@@ -345,9 +345,9 @@ describe("GR-B: who sees which directory", () => {
           p_object_id: directoryId(c.tenant, 201),
         });
         expect(error).toBeNull();
-        const { rows } = data as { rows: { target_id: string; target_name: string | null }[] };
+        const { rows } = data as { rows: { target_id: string; display_name: string | null }[] };
         expect(rows.find((r) => r.target_id === SAME_PERSON)).toMatchObject({
-          target_name: `${marker(c.tenant)} Person1`,
+          display_name: `${marker(c.tenant)} Person1`,
         });
       }
   });
@@ -474,10 +474,11 @@ describe("GR-C: one tenant's failure", () => {
 
   it("a change of one tenant is in the history of its connections only, each for its client", async () => {
     const rows = await sql<{ connection_id: string; client_id: string; what: string }[]>`
-      select connection_id, client_id, concat_ws(' ', area, action, high_impact) as what
+      select connection_id, client_id, concat_ws(' ', area, action, high_impact, details ->> 'added', details ->> 'removed') as what
         from public.directory_changes
        where connection_id = any(${conns.map((c) => c.connectionId)}::uuid[]) order by 1, 3`;
-    const expected = ["granted_permission added t", "member added f", "owner removed f"];
+    // Members of a group are one entry with the numbers, never one per person.
+    const expected = ["granted_permission added t", "member changed f 1 0", "owner removed f"];
     for (const c of conns) {
       const own = rows.filter((r) => r.connection_id === c.connectionId);
       expect(

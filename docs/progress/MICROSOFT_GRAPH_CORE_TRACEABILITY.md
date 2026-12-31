@@ -23,7 +23,8 @@ one or two App Registrations; [section 14](#14-one-or-two-app-registrations-gr-1
 
 No row is "verified with Microsoft". One real directory was read once on 2026-12-25, with the owner's approval: one controlled job, all four
 lists complete, the Azure connection and all other jobs unchanged. The result was not yet compared with the Microsoft Entra admin center,
-so the statuses below stay as they are.
+so the statuses below stay as they are. The same directory was read once more on 2026-12-26 through another connection, and a customer directory
+on 2026-12-30, all lists complete; neither was compared either.
 
 **G6 is not closed.** Its code, tests and documents are done; the legal review, the public website texts, the review by a person and
 the owner's review are open (rows O-06, O-08).
@@ -241,9 +242,9 @@ sign-in service, which asks Cloudflare's public test service for the CAPTCHA. Bo
 
 **Not verified, because it needs Microsoft (live test, G7)**
 
-- Whether `User.ReadBasic.All` returns the complete user list in every tenant (GR-02). In the one tenant read on 2026-12-25 it returned a
-  list; the number was not yet compared with the Entra admin center.
-- Whether the three permissions behave the same in another tenant and in a customer directory.
+- Whether `User.ReadBasic.All` returns the complete user list in every tenant (GR-02). In the two tenants read so far it returned a
+  list; the numbers were not yet compared with the Entra admin center.
+- Whether the three permissions behave the same in every tenant. One workforce and one customer directory returned all four lists.
 - The exact answers for missing consent, a removed permission, an expired secret and a disabled application.
 - How single sign-on certificates and managed identities look in a real tenant.
 - Real page sizes, throttling and duration; large directories.

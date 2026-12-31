@@ -206,9 +206,9 @@ do yet, so nothing is mistaken for a feature.
 
 ### Microsoft Graph (Identity)
 
-- **Hardly verified with Microsoft.** One real directory was read once (2026-12-25): the three permissions
-  returned all four lists there. It was not yet compared with the Microsoft Entra admin center. Another tenant, a
-  customer directory, how fast a new consent takes effect, large lists and throttling are not verified ([plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#73-what-mocks-cannot-prove)).
+- **Hardly verified with Microsoft.** Two real directories were read, a workforce one (2026-12-25 and 2026-12-26) and a customer one
+  (2026-12-30): the three permissions returned all four lists. They were not yet compared with the Microsoft Entra admin center. The lists
+  added on 2026-12-31 (owners, permissions, federated credentials, members) were read in no real directory. Other tenants, how fast a new consent takes effect, large lists and throttling are not verified ([plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#73-what-mocks-cannot-prove)).
 - **The access covers a whole tenant.** CloudLedger cannot limit it to one client or subscription.
 - **The permission check has limits (GR-10).** It sees the application permissions Microsoft returns,
   not Entra directory roles, Azure roles, ownership or delegated permissions. It needs

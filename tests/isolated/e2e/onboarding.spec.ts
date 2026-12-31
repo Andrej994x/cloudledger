@@ -294,7 +294,12 @@ test("a second client gets an independent tenant, first with a permission missin
   const row = page.getByTestId(`graph-connection-${id}`);
   await expect(row.getByTestId("connection-status")).toHaveText("Connected");
   await expect(row.getByTestId("data-notice")).toContainText("Data incomplete.");
-  await expectNumbers(page, id, { ...numbersOf(other), Groups: ".*[Nn]o access" });
+  await expectNumbers(page, id, { ...numbersOf(other), Groups: "Unavailable$" });
+  await page.goto(`/app/identity?connection=${id}`);
+  await expect(page.getByTestId("read-group")).toContainText(
+    /refused access to groups.*Group\.ReadBasic\.All.*No groups were read yet/,
+  );
+  await page.goto("/app/connections");
 
   // An administrator of that tenant grants it; the next synchronization completes the list.
   await change("/app", { directory: "other", change: { permissions: [...REQUIRED] } });
@@ -426,7 +431,8 @@ test("every page shows the same numbers, for all clients and for each one", asyn
     [B.client, ["other"]],
   ] as const) {
     await page.goto(`/app/clients/${await clientId(client)}`);
-    await expect(page.getByTestId(/^directory-/)).toHaveCount(keys.length);
+    // The directories themselves: the badge with their type is called "directory-type".
+    await expect(page.getByTestId(/^directory-[0-9a-f]{8}-/)).toHaveCount(keys.length);
     for (const k of keys)
       for (const [type, key] of NUMBERS)
         await expect(numberIn(page.getByTestId(`directory-${ids[k]}`), LISTS[type])).toHaveText(
@@ -555,10 +561,14 @@ test("a directory that fails leaves the other connections alone, and gets its ow
   const staffRow = page.getByTestId(`graph-connection-${ids.staff}`);
   await expect(staffRow.getByTestId("data-notice")).toContainText("Data incomplete.");
   // Only its first page arrived; the older complete list stays whole and says that it is older.
-  await expectNumbers(page, ids.staff, {
-    "Enterprise applications": `${n(staff.servicePrincipals)}.+`,
-  });
-  // That list alone is tried again by itself. The time until then is skipped here.
+  await expectNumbers(page, ids.staff, numbersOf(staff));
+  await page.goto(`/app/identity?connection=${ids.staff}`);
+  await expect(page.getByTestId("read-service_principal")).toContainText(
+    /Showing data of \d+ \w+ \d{4}/,
+  );
+  await expect(page.getByTestId("read-user")).toHaveCount(0);
+  await page.goto("/app/connections");
+  // That list and the two relations of the same objects are tried again by themselves, nothing else. The time until then is skipped here.
   const { data: retry, error } = await admin()
     .from("sync_jobs")
     .update({ run_after: new Date().toISOString() })
@@ -567,7 +577,14 @@ test("a directory that fails leaves the other connections alone, and gets its ow
     .select("connection_id, retry_capabilities");
   expect(error).toBeNull();
   expect(retry).toEqual([
-    { connection_id: ids.staff, retry_capabilities: [expect.stringMatching(/service_principals/)] },
+    {
+      connection_id: ids.staff,
+      retry_capabilities: [
+        "directory_granted_permissions",
+        "directory_service_principal_owners",
+        "directory_service_principals",
+      ],
+    },
   ]);
 
   // A new secret for that directory only.

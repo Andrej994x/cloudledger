@@ -341,15 +341,16 @@ C-01 to C-14 were corrected on 2026-12-30
 
 ## 14. Independent reviews
 
-Codex CLI, another AI agent, read an export of the code in three rounds and nine parts. It ran nothing, and it reported itself that it did
+Codex CLI, another AI agent, read an export of the code in four rounds and eleven parts. It ran nothing, and it reported itself that it did
 not read everything in full. Each finding was checked in the code before anything was changed, and the confirmed ones were corrected with a
-test. The corrections after the third round were not reviewed again.
+test. The one correction after the fourth round was not reviewed again.
 
 | Round | Parts                                           | Corrected | Rejected or decided |
 | ----- | ----------------------------------------------- | --------- | ------------------- |
 | 1     | Database, collectors, interface, complete lists | 12        | 2                   |
 | 2     | Database, history, interface                    | 8         | 3                   |
 | 3     | Corrections of round 2: history, interface      | 7         | 0                   |
+| 4     | Corrections of round 3: history, interface      | 1         | 1                   |
 
 **Corrected, the ones that mattered most:** an incomplete list of members removed members and wrote a change; "no owner" stayed
 after Microsoft no longer found the application; numbers of unread objects stood in a message that is readable without
@@ -369,6 +370,8 @@ an unavailable directory in the address was replaced by all the others.
 
 - A group above 50,000 members says so itself and does not make the relation of the whole directory incomplete (section 3).
 - The history of a disconnected directory goes after 30 days with its other data (section 4, GR-05).
+- An open page counts new permissions again once a minute. In the first minute of a day (UTC) the Action Center can therefore still count one that
+  Changes no longer shows in its period.
 - A notice about a credential is sent although the latest read failed. It says that the date comes from the last answer, because the owner
   decided that unresolved credentials stay visible (C-05).
 
@@ -376,3 +379,38 @@ The reviewers did not finish a complete list of who may read and run what. It wa
 has a right to any table or function, every table has row-level security, every table with data of a directory asks for
 `identity.view`, every function with the rights of its owner has a fixed search path, and every function a member can run works with
 that member's rights or checks the scope itself.
+
+## 15. Checks
+
+On 2026-12-31, on disposable databases with synthetic data. CI repeats all but the scale test, the upgrades, the complete responsive
+matrix and the isolated acceptance.
+
+| Suite                                                                      | Tests             | Result                                                                                                                                                             |
+| -------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Format, lint, types                                                        |                   | clean                                                                                                                                                              |
+| Unit and component                                                         | 2,177             | passed                                                                                                                                                             |
+| Database (pgTAP)                                                           | 1,071 in 39 files | passed                                                                                                                                                             |
+| Schema lint                                                                |                   | passed, after the correction below                                                                                                                                 |
+| Integration                                                                | 802               | 760 passed; 42 need a run of their own, and those of the upgrade and the scale are below                                                                           |
+| Scale, with 17,000 and 100,000 objects and 100 directories                 | 5                 | passed ([section 11](#11-measured))                                                                                                                                |
+| Upgrade from four earlier versions, with data, credentials and queued jobs | 23                | passed                                                                                                                                                             |
+| Production build                                                           |                   | passed                                                                                                                                                             |
+| Browser (Chromium), complete suite                                         | 582               | passed                                                                                                                                                             |
+| Responsive matrix in Chromium, Firefox and WebKit                          | 1,749             | 1,723 passed, 26 skipped by design: touch and phone profiles, which Firefox does not emulate, and keyboard tests in WebKit, where Safari reaches links differently |
+| Isolated acceptance without a route to the internet                        | 33                | passed                                                                                                                                                             |
+| The same in the browser                                                    | 33                | passed: 29 in the complete run, and the part for connecting clients again after its tests were corrected                                                           |
+
+**Found by these runs and corrected**
+
+- The schema lint of CI refused two functions that make temporary tables for themselves. It is not part of `pnpm check` and had not been
+  run before the push. The tables are now described to it, so it checks the queries on them ([TESTING.md](../TESTING.md)).
+- Six tests of the isolated acceptance expected earlier names, places and numbers: the field with the name of a member, a change of members as
+  one entry with numbers, the reason of a refused list, which now stands below the numbers, a badge counted as a directory, and the relations
+  that are read again together with their list. The application was right in all of them.
+- The width of the dashboard at 568×320, which failed now and then in WebKit: the drawing area of a chart was wider than its box for a
+  moment. The test for it fails on the earlier build and passes in all three browsers.
+
+The correction after the fourth review round, in one database function, came after the complete runs. After it the schema lint, all pgTAP files, the
+Microsoft Graph integration tests and the four upgrades were repeated. CI runs the rest on every push.
+
+**Not checked:** a physical phone or tablet, a screen reader, any answer of the real Microsoft service to the new requests.

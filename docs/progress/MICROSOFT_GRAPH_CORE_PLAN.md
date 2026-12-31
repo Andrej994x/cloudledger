@@ -2,7 +2,7 @@
 
 > **Status: the code of phase 1 (G0 to G6) was implemented on 2026-12-25 from the plan at commit `fb5e996` and reviewed by an
 > independent AI agent. G6 stays open until the legal review, the public texts and the owner's review are done.**
-> One real directory was read once on 2026-12-25 (7.4). The rest of the live test (G7), GR-02 and phase 2 are open. What was built, how it
+> Two real directories were read, a workforce one on 2026-12-25 (7.4) and 2026-12-26 and a customer one on 2026-12-30. The rest of the live test (G7), GR-02 and phase 2 are open. What was built, how it
 > was checked and what is missing: [traceability](./MICROSOFT_GRAPH_CORE_TRACEABILITY.md).
 >
 > **Owner decisions, 2026-12-24:** GR-01, GR-03 to GR-07 and GR-10 are decided ([8.3](#83-owner-decisions)). The rest of this
@@ -893,7 +893,7 @@ operation, AWS and Google Cloud. Group memberships are a possible later addition
 | **GR-10** | The connected application also holds a **write** permission. The integrity contract (I-12) says that roles with write actions are refused; 3.4 only names extra permissions | **Approved by the owner, 2026-12-24:** refuse the connection for a write permission; name extra read permissions without refusing. What cannot be checked is stated, not assumed ([guide](../ENTRA_CONNECTION_GUIDE.md#what-cloudledger-can-and-cannot-check-about-the-application-gr-10))                                          |
 | **GR-11** | One App Registration for Azure and Graph, or two                                                                                                                            | **Decided by the owner, 2026-12-25:** both, chosen by the customer. One application may be one that is already connected for Azure. Sharing an identity is said openly and never shown as isolation ([3.9](#39-one-or-two-app-registrations-gr-11))                                                                                 |
 
-Open: GR-02 (`User.ReadBasic.All` returned the list in the one tenant read so far; the owner decides after the comparison), and GR-08 and GR-09, which phase 1 does not need.
+Open: GR-02 (`User.ReadBasic.All` returned a list in the two tenants read so far; the owner decides after the comparison), and GR-08 and GR-09, which phase 1 does not need.
 
 ---
 

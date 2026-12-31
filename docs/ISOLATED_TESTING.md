@@ -44,8 +44,8 @@ used in C1-B.2 (see `docs/CODEX_HANDOVER.md`).
   amounts are detectable. ARM refuses a token used for another tenant's subscription and
   counts it.
 
-- **Synthetic Microsoft Graph.** `tests/isolated/mock-graph-server.ts` serves the four directory lists and
-  the application's own permissions for five tenants (`tests/isolated/graph-tenants.ts`), paged, with
+- **Synthetic Microsoft Graph.** `tests/isolated/mock-graph-server.ts` serves the directory lists, members of
+  groups, owners, federated credentials, permissions and the application's own permissions for five tenants (`tests/isolated/graph-tenants.ts`), paged, with
   its own tokens per tenant and application. Names carry their tenant, and some object ids repeat in
   another tenant, so a wrong match is visible.
 

@@ -65,7 +65,7 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 - **Microsoft Graph Core phase 1 implemented (2026-12-25):** on `feature/microsoft-graph-core`, reviewed by an
   independent AI agent and corrected, waiting for the owner. A separate, optional, read-only connection with the customer's own application; Identity,
   names in Azure role assignments, Clients, Action Center, notices and a report. Tested with synthetic
-  data; one real directory was read once on 2026-12-25. The rest of the live test (GR-02) and the release conditions are open. Migration `20261225000100` was
+  data; two real directories were read between 2026-12-25 and 2026-12-30. The rest of the live test (GR-02) and the release conditions are open. Migration `20261225000100` was
   applied to the development database on 2026-12-25. [Plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md),
   [requirements and gaps](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md),
   [guide](./ENTRA_CONNECTION_GUIDE.md).

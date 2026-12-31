@@ -3,7 +3,7 @@
 -- ids are the same in every directory on purpose: nothing may cross from one to another.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(123);
+select plan(124);
 
 -- Organizations O1 (clients A and B) and O2 (client C). e1: directory of A; e2: the same tenant for B;
 -- e3: another tenant of A; e4: directory of C.
@@ -346,6 +346,11 @@ select pg_temp.b4('Shop, new name', 4.4, '{"credentials":[{"kind":"secret","cred
 select is((select string_agg(area || '/' || action || '/' || (read_from = pg_temp.at(4.2)), ' ' order by area) from public.directory_changes
             where connection_id = pg_temp.id('e4') and detected_at > pg_temp.at(4.2)),
   'credential/removed/true object/changed/true', 'an application the last read lacked is compared with the one before');
+select pg_temp.b4('Shop, new name', 4.5, '{"credentials":[{"kind":"secret","credential_key":"k2","end_at":"@soon"},{"kind":"secret","credential_key":"k3","end_at":"@soon"},
+  {"kind":"secret","credential_key":"k3","end_at":"@soon"},{"kind":"certificate","credential_key":"k3","end_at":"@soon"}]}');
+select is((select string_agg(area || '/' || action || '/' || (details ->> 'kind'), ' ' order by details ->> 'kind') from public.directory_changes
+            where connection_id = pg_temp.id('e4') and detected_at > pg_temp.at(4.4)),
+  'credential/added/certificate credential/added/secret', 'a credential that is listed twice is recorded once, and one of the other kind apart');
 -- Very many changes of one kind.
 select pg_temp.read('b1', 'group', (select jsonb_agg(pg_temp.obj('group', 'bulk-' || n, 'Bulk ' || n)) from generate_series(1, 1200) n)
   || jsonb_build_array(pg_temp.obj('group', 'g1', 'Operations'), pg_temp.obj('group', 'g2', 'Hidden group')), 2);

@@ -177,9 +177,12 @@ test("role assignments show the name of their own tenant and never the same id o
 test("a refused list is explained, and its older data keeps the date", async ({ page }) => {
   await enter(page, "t3Owner");
   await page.goto("/app/identity");
-  const row = page.getByTestId("list-group");
-  await expect(row).toContainText("Group.ReadBasic.All");
-  await expect(row).toContainText(/data of|as of|Showing/i);
+  // The number of the earlier read stays, and right below it stands why it is not newer.
+  await expect(page.getByTestId("list-group")).toHaveText(/^Groups[1-9]\d*$/);
+  const why = page.getByTestId("read-group");
+  await expect(why).toContainText("Group.ReadBasic.All");
+  await expect(why).toContainText(/Showing data of \d+ \w+ \d{4}/);
+  await expect(page.getByTestId("read-user")).toHaveCount(0);
 });
 
 /** Setup for a client that has nothing connected, up to the form. */
