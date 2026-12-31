@@ -255,12 +255,15 @@ describe.runIf(PHASE === "verify")("identity expansion upgrade: verify", () => {
     tenant.applications.push(application(id(22), id(122), "Added later"));
     await read(c);
     await read(c);
-    // The application that CloudLedger knew before the upgrade is named after two complete reads
-    // without it, as after any other.
     expect(plain(await changes())).toEqual([
       { area: "object", action: "added", object_id: id(22) },
       { area: "object", action: "changed", object_id: id(20) },
-      { area: "object", action: "not_returned", object_id: id(21) },
     ]);
+    // The application that was gone before the history began is marked, and is no change of it.
+    const [gone] =
+      await sql`select not_returned_since is not null marked, last_seen_at < missing_since earlier
+                               from public.directory_objects
+                              where connection_id = ${c.id} and object_id = ${id(21)}`;
+    expect(plain(gone)).toEqual({ marked: true, earlier: true });
   });
 });
