@@ -881,7 +881,9 @@ none of eight with them, so they are not the cause. Responsive matrix in Chromiu
 8 failed. Six of these were one screen of the test, not of the product: it opened a demo directory that has no permission for
 groups and waited for a list of groups. One scrolled before the list was there. Both tests were corrected and passed when
 repeated. One, the dashboard in WebKit at 568 × 320, was 329 pixels too wide once and correct in 14 repetitions; the cause was
-not found.
+not found. The first CI run failed on one browser test, the value of a chart after a tap. Chromium on Linux sends its
+mouse back to 0,0 after a tap, which hides the value after some 15 ms; the earlier version does the same (4 of 6 each). The
+test now rests that mouse on the chart and expects every tap to change the value: 24 of 24 on Linux, before 6 of 12.
 
 **Decisions of the owner that are open.** Whether a limited administrator may see entries without a client (now: no), and
 whether older expired credentials belong in the Action Center as one entry per list (now: yes) or only on Identity.

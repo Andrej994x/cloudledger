@@ -186,9 +186,16 @@ test.describe("on a touch phone", () => {
     const chart = page.locator("main .recharts-surface").first();
     await chart.scrollIntoViewIfNeeded();
     const area = (await chart.boundingBox())!;
+    const tip = page.locator(".recharts-tooltip-wrapper").filter({ visible: true }).first();
+    // A phone has no mouse. Chromium on Linux has one at 0,0 and goes back to it after a tap,
+    // which leaves the chart and hides the value. So it rests on the chart, on another day, and
+    // each tap has to change the value.
+    await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+    await expect(tip).toContainText("€");
     for (const at of [0.25, 0.95]) {
+      const before = await tip.innerText();
       await page.touchscreen.tap(area.x + area.width * at, area.y + area.height / 2);
-      const tip = page.locator(".recharts-tooltip-wrapper").filter({ visible: true }).first();
+      await expect(tip).not.toHaveText(before, { useInnerText: true });
       await expect(tip).toContainText("€");
       const box = (await tip.boundingBox())!;
       expect(box.x).toBeGreaterThanOrEqual(0);
