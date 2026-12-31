@@ -3,7 +3,7 @@
 -- ids are the same in every directory on purpose: nothing may cross from one to another.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(104);
+select plan(105);
 
 -- Organizations O1 (clients A and B) and O2 (client C). e1: directory of A; e2: the same tenant for B;
 -- e3: another tenant of A; e4: directory of C.
@@ -320,6 +320,22 @@ select is(pg_temp.f('service_principal', 'origin_tenant') || '|' || pg_temp.f('s
           || pg_temp.f('service_principal', 'origin_external') || '|' || pg_temp.f('service_principal', 'origin_unknown'),
   'a1,sp-mi|sp-graph|sp-ext|sp-none', 'where an application comes from, by Microsoft''s owner id');
 select is(pg_temp.f('service_principal', 'registered_here'), 'a1', 'registered in this directory');
+-- Every filter sorts the same way, without regard to upper and lower case (C-17).
+reset role;
+insert into public.directory_objects (organization_id, client_id, connection_id, tenant_id, object_type, object_id,
+  display_name, properties, first_seen_at, last_seen_at)
+select organization_id, client_id, id, external_tenant_id, 'service_principal', 'sort-' || n, n,
+       jsonb_build_object('appOwnerOrganizationId', external_tenant_id), now(), now()
+  from public.cloud_connections, unnest(array['zz beta', 'ZZ Alpha', 'zz Gamma']) n where id = pg_temp.id('e1');
+set local role authenticated;
+create function pg_temp.sorted(p_filter text) returns text language sql as $$
+  select string_agg(e ->> 'display_name', ',') from jsonb_array_elements(
+    public.directory_search(pg_temp.id('e1'), 'service_principal', 'zz ', p_filter, 1000) -> 'rows') e $$;
+select is(pg_temp.sorted('registered_here') || '|' || pg_temp.sorted(null) || '|' || pg_temp.sorted('origin_tenant'),
+  'ZZ Alpha,zz beta,zz Gamma|ZZ Alpha,zz beta,zz Gamma|ZZ Alpha,zz beta,zz Gamma', 'every filter has the same order');
+reset role;
+delete from public.directory_objects where object_id like 'sort-%';
+set local role authenticated;
 select is(public.directory_search(pg_temp.id('e1'), 'group', null, 'members_incomplete') ->> 'total', '1202', 'groups whose members are not completely known');
 select is((select (r -> 'reads' -> 'application_owner' ->> 'state') || ':' || (r ->> 'origin') from public.directory_object(pg_temp.id('e1'), 'application', 'A1') r),
   'complete:tenant', 'one application, by its id');

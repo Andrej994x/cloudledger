@@ -5,7 +5,7 @@
 -- Every id, tenant and address is invented.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(167);
+select plan(172);
 
 -- Fixture: organizations O1 (clients A and B) and O2 (client C). Tenant T1 is connected to A and
 -- B of O1 and to C of O2; tenant T2 to A only.
@@ -334,6 +334,28 @@ select is((select count(*)::int from jsonb_array_elements(
              public.directory_credential_alerts('00000000-0000-4000-8000-0000000035a1')) a,
              jsonb_array_elements(a -> 'credentials') c where a ->> 'app_key' = 'appid-1'), 2,
   'the entry names the credentials of both');
+-- The end of the last client secret (F-03): only from confirmed dates of the app registration.
+create function pg_temp.last_secret() returns text language sql as $$
+  select coalesce(to_char((a ->> 'last_secret_end_at')::timestamptz - now(), 'DD'), 'unknown')
+    from jsonb_array_elements(public.directory_credential_alerts('00000000-0000-4000-8000-0000000035a1')) a
+   where a ->> 'app_key' = 'appid-1';
+$$;
+select is(pg_temp.last_secret(), '20', 'the only secret of the registration is the last one; a certificate is not a secret');
+reset role;
+insert into public.directory_credentials (organization_id, client_id, connection_id, object_type, object_id,
+  credential_key, kind, end_at, first_seen_at, last_seen_at)
+select organization_id, client_id, connection_id, object_type, object_id, 'later', 'secret',
+       now() + interval '90 days', first_seen_at, last_seen_at
+  from public.directory_credentials where credential_key = 'k1';
+select is(pg_temp.last_secret(), '90', 'a later secret moves the end, also when it is not near its own');
+update public.directory_credentials set last_seen_at = last_seen_at - interval '1 day' where credential_key = 'later';
+select is(pg_temp.last_secret(), 'unknown', 'a secret the latest answer did not confirm leaves it open');
+update public.directory_credentials set last_seen_at = last_seen_at + interval '1 day', end_at = null where credential_key = 'later';
+select is(pg_temp.last_secret(), 'unknown', 'so does one without an end date');
+update public.directory_credentials set end_at = now() + interval '90 days', not_returned_since = now() where credential_key = 'later';
+select is(pg_temp.last_secret(), '20', 'a secret Microsoft no longer returns does not count');
+delete from public.directory_credentials where credential_key = 'later';
+set local role authenticated;
 
 -- 6. Reports of the directory
 select throws_ok($$ select pg_temp.as_user(5); insert into public.reports (organization_id, client_id, report_type, format, date_from, date_to, generated_by)
