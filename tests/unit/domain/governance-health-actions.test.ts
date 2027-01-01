@@ -304,7 +304,7 @@ describe("action center", () => {
       ).connections,
     });
     expect(partial.filter((i) => i.kind === "sync").map((i) => [i.title, i.severity])).toEqual([
-      ["Partial synchronization for Client One Azure", null],
+      ["Partial synchronization for Client One Azure (Azure)", null],
     ]);
   });
 });

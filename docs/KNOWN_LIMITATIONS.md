@@ -405,8 +405,15 @@ do yet, so nothing is mistaken for a feature.
   these CloudLedger says "not collected" or marks the list as incomplete; it never shows zero.
 - **Which secret CloudLedger uses cannot be known (L-03).** Microsoft returns ids and dates, never the value. For its own
   application CloudLedger lists all secrets and warns that the connection needs a new one only when all of them end.
-- **After the migrations of 2026-12-31 every Microsoft Graph connection says "Data incomplete." until its next
-  synchronization**, because owners, permissions, federated credentials and members were not read yet.
+- **After the migrations of 2026-12-31 owners, permissions, federated credentials and members say "Not read yet" until the next
+  synchronization of the directory.** Identity and the details in Connections say so for each of them, and the row says "Data incomplete."
+- **Members of groups are practically never "Read completely" with the three permissions.** Microsoft's list of the members of one group
+  leaves out service principals, and a Microsoft 365 group does not say whether it hides its members. CloudLedger says "Read with limits"
+  and what these limits are; it cannot say which group has a member that is missing.
+- **Applications of Microsoft are recognized by two documented tenants and 283 published application IDs** (read on 2027-01-01). One that
+  Microsoft does not publish keeps "another tenant" or "unknown". The list has to be read again from time to time.
+- **Notifications sent before 2027-01-01 keep their text**, without the service of the connection.
+- **A tab of `pnpm dev` that loads again and again** was seen three times and not reproduced. Its cause is not known.
 - **Load and performance** were measured on one computer with synthetic data only
   ([results](./progress/IDENTITY_V1_EXPANSION.md#11-measured)); Microsoft's own response times and limits are not part of them.
 - **E2E build check is a pattern scan (CX-VREM-R2-04).** Playwright's global setup refuses a

@@ -15,7 +15,7 @@ import {
   type AccessState,
 } from "@/lib/domain/access-health";
 import { connectionStatusMessage } from "@/lib/domain/connection-state";
-import { directoryReads, disconnectedText } from "@/lib/domain/directory-read";
+import { disconnectedText } from "@/lib/domain/directory-read";
 import { formatDate } from "@/lib/domain/format";
 import { serviceFacts } from "@/lib/domain/service-state";
 import { accessConfirmedAt } from "@/lib/domain/service-status";
@@ -153,7 +153,7 @@ function Overview({
   message: string | null;
 }) {
   const { connection, activity, last, reads } = service;
-  const noun = c.provider === "microsoft_graph" ? "lists" : "sources";
+  const noun = c.provider === "microsoft_graph" ? "sets" : "sources";
   const confirmed = accessConfirmedAt(c);
   const reading = c.status === "active" || c.status === "degraded";
   return (
@@ -172,7 +172,7 @@ function Overview({
       <dl className="grid grid-cols-2 gap-3">
         <Detail label="Last sync" value={<LastSyncText last={last} exact />} />
         <Detail
-          label={noun === "lists" ? "Lists" : "Data sources"}
+          label={noun === "sets" ? "Data sets" : "Data sources"}
           value={<DataState {...{ reads, noun }} of={c.displayName} />}
         />
         {(last === "not_loaded" || (last && last.status !== "succeeded")) && (
@@ -335,7 +335,6 @@ export function GraphDetail({
   const now = useNow();
   const { organization } = useWorkspace();
   const staleAfterHours = organization.settings.stale_after_hours;
-  const reads = directoryReads(c, now, staleAfterHours);
   const health = graphHealth(c);
   const service = useServiceStatus(c, sync);
   return (
@@ -361,11 +360,11 @@ export function GraphDetail({
         },
         {
           id: "sources",
-          label: "Lists",
+          label: "Data sets",
           content: (
             <SourcesTable
-              noun="list"
-              lines={graphLines(c, sync, reads)}
+              noun="data set"
+              lines={graphLines(c, sync, now, staleAfterHours)}
               staleAfterHours={staleAfterHours}
             />
           ),

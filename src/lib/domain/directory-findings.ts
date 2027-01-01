@@ -5,6 +5,7 @@ import {
   type DirectoryRelation,
 } from "./directory";
 import type { ReadableConnection } from "./directory-read";
+import { readWithLimits } from "./directory-relations";
 import { formatDate, formatNumber, pluralize } from "./format";
 import type { ImpactReason } from "./high-impact-permissions";
 import { connectionRead } from "./read-coverage";
@@ -32,7 +33,13 @@ export interface DirectoryChecks {
   originExternal: number;
   originUnknown: number;
   managedIdentities: number;
-  /** Enterprise applications whose granted permissions were read; Microsoft's own not counted. */
+  /**
+   * Enterprise applications whose permissions are checked: all except those registered in a
+   * directory of Microsoft. One that is Microsoft's by its published ID only is checked as well,
+   * because what it was granted here was the customer's decision.
+   */
+  grantsOf: number;
+  /** Those of them whose granted permissions were read. */
   grantsRead: number;
   highImpact: number;
   highImpactMicrosoft: number;
@@ -106,9 +113,9 @@ export const CHECK_TEXT: Record<DirectoryCheck, CheckText> = {
     short: "No owner",
     count: (n) => `${pluralize(n, "app registration")} without an owner`,
     about:
-      "Microsoft returned a complete, empty list of owners. Administrators can manage such an app registration all the same.",
+      "Microsoft returned a complete, empty list of owners. Administrators can manage such an app registration all the same. Microsoft creates some registrations itself, such as b2c-extensions-app in a customer directory; nothing it returns tells them apart, so they are listed as well.",
     advice:
-      "Name at least two people who are responsible for the application as owners, or remove the app registration when nobody needs it.",
+      "Name at least two people who are responsible for the application as owners, or remove the app registration when nobody needs it. Leave one that Microsoft created as it is: b2c-extensions-app holds data of the user accounts.",
     docs: "https://learn.microsoft.com/entra/identity/enterprise-apps/assign-app-owners",
   },
   high_impact: {
@@ -116,7 +123,7 @@ export const CHECK_TEXT: Record<DirectoryCheck, CheckText> = {
     short: "High-impact permissions",
     count: (n) => `${pluralize(n, "application")} with high-impact permissions`,
     about:
-      "The application holds a Microsoft Graph application permission that, by Microsoft's description, reaches the whole organization. Applications of Microsoft are not counted. It can be exactly what the application needs.",
+      "The application holds a Microsoft Graph application permission that, by Microsoft's description, reaches the whole organization. Applications registered in Microsoft's own directories are not counted. It can be exactly what the application needs.",
     advice:
       "Check whether the application needs the permission. Where Microsoft offers a narrower one, grant that and remove the wide one.",
     docs: "https://learn.microsoft.com/entra/identity-platform/secure-least-privileged-access",
@@ -172,7 +179,7 @@ export function checkResult(
   const list = check === "no_owner" ? "application" : "service_principal";
   const status = c.capabilities[CAPABILITY_OF_RELATION[RELATION_OF_CHECK[check]]];
   const read = check === "no_owner" ? n.ownersRead : n.grantsRead;
-  const of = check === "no_owner" ? n.applications : n.servicePrincipals - n.originMicrosoft;
+  const of = check === "no_owner" ? n.applications : n.grantsOf;
   const count = check === "no_owner" ? n.noOwner : n.highImpact;
   const what = check === "no_owner" ? "owners" : "granted permissions";
   if (!c.capabilities[CAPABILITY_OF_TYPE[list]]?.lastCompleteAt || (!read && of > 0))
@@ -229,7 +236,9 @@ export function factsAge(
   now: Date,
   staleAfterHours: number,
 ): string | null {
-  const related = relation ? c.capabilities[CAPABILITY_OF_RELATION[relation]] : undefined;
+  const related = relation
+    ? readWithLimits(c.capabilities[CAPABILITY_OF_RELATION[relation]])
+    : undefined;
   const used = [
     ...lists.map((t) => c.capabilities[CAPABILITY_OF_TYPE[t]]),
     ...(related?.status === "partial" ? [] : [related]),

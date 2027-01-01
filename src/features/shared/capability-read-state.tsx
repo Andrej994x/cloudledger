@@ -8,6 +8,7 @@ import {
   CircleHelp,
   Clock,
   ExternalLink,
+  Info,
   type LucideIcon,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -35,6 +36,7 @@ const STATE_STYLE: Record<
   { variant: "success" | "warning" | "danger" | "muted"; icon: LucideIcon }
 > = {
   complete: { variant: "success", icon: CheckCircle2 },
+  limited: { variant: "muted", icon: Info },
   outdated: { variant: "warning", icon: AlertTriangle },
   stale: { variant: "warning", icon: Clock },
   partial: { variant: "warning", icon: CircleDashed },

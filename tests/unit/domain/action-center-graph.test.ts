@@ -73,6 +73,58 @@ const items = (over: Partial<ActionInputs> = {}) =>
     ...over,
   });
 
+it("an Azure and a Graph connection with one name can be told apart in every title (D2)", () => {
+  const displayName = "Contoso Production";
+  const failed = (connectionId: string, kind: string) => ({
+    connectionId,
+    active: [],
+    capabilities: {},
+    lastFinished: {
+      id: `job-${connectionId}`,
+      kind,
+      status: "failed",
+      trigger: "manual",
+      createdAt: day(-0.2),
+      finishedAt: day(-0.1),
+      errorSummary: "HTTP 503",
+      capabilityResults: {},
+    },
+  });
+  const old = { lastSyncAt: day(-9), lastSuccessfulSyncAt: day(-9) };
+  const list = items({
+    credentialAlerts: [],
+    connections: [
+      connection({
+        id: "a1",
+        clientId: "c1",
+        displayName,
+        status: "active",
+        credentialExpiresAt: day(6),
+        capabilities: { inventory: complete(day(-9)) },
+        ...old,
+      }),
+    ],
+    graphConnections: [
+      graph({
+        displayName,
+        credentialExpiresAt: day(7),
+        capabilities: { directory_applications: complete(day(-9)) },
+        ...old,
+      }),
+    ],
+    syncStates: [failed("a1", "full"), failed("g1", "identity")] as never,
+  });
+  const titles = list.map((i) => i.title).filter((t) => t.includes(displayName));
+  for (const service of ["Azure", "Microsoft Graph"])
+    expect(titles.filter((t) => t.includes(`${displayName} (${service})`))).not.toEqual([]);
+  expect(titles.filter((t) => !/Contoso Production \((Azure|Microsoft Graph)\)/.test(t))).toEqual(
+    [],
+  );
+  expect(new Set(titles).size).toBe(titles.length);
+  // Failures, old data and credentials of each of them.
+  expect(titles.length).toBeGreaterThanOrEqual(4);
+});
+
 describe("CloudLedger's own application (F-03, L-08)", () => {
   const own = { applicationId: "APP-1", credentialExpiresAt: null } as const;
   const azure = (over: Partial<Connection> = {}) =>
@@ -140,7 +192,8 @@ describe("CloudLedger's own application (F-03, L-08)", () => {
     expect(same).toHaveLength(1);
     expect(same[0]).toMatchObject({
       id: "credential:a1",
-      title: "Credentials for Contoso Azure and Contoso Entra ID expire in 5 days",
+      title:
+        "Credentials for Contoso Azure (Azure) and Contoso Entra ID (Microsoft Graph) expire in 5 days",
     });
     // Two dates can be two secrets: both stay.
     expect(both(day(5), day(6))).toHaveLength(2);

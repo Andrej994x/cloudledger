@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  connectionLabel,
   nameForService,
   nameWithoutService,
   readableConnectionName,
@@ -24,6 +25,18 @@ describe("connection names", () => {
       "Contoso (Azure) (Microsoft Graph)",
     );
     expect(readableConnectionName("Contoso (test) (test)")).toBe("Contoso (test) (test)");
+  });
+
+  it("says the service of a connection once, whatever its name already says (D2)", () => {
+    const label = (displayName: string, provider: "azure" | "microsoft_graph") =>
+      connectionLabel({ displayName, provider });
+    expect(label("Contoso Production", "azure")).toBe("Contoso Production (Azure)");
+    expect(label("Contoso Production", "microsoft_graph")).toBe(
+      "Contoso Production (Microsoft Graph)",
+    );
+    expect(label("Contoso (Microsoft Graph)", "microsoft_graph")).toBe("Contoso (Microsoft Graph)");
+    expect(label("Contoso (Microsoft Graph)", "azure")).toBe("Contoso (Azure)");
+    expect(label("(Azure)", "azure")).toBe("(Azure) (Azure)");
   });
 
   it("drops the service where the row already names it, never the whole name", () => {

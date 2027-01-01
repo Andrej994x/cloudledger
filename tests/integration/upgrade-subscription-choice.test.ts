@@ -148,7 +148,8 @@ describe.runIf(PHASE === "verify")("subscription choice upgrade: verify", () => 
   });
 
   it("the earlier worker gets no job and changes none", async () => {
-    for (const p_contract of [4, 6]) {
+    // 4 is from before this migration, 6 was replaced by 7, and 8 is a version the database does not know.
+    for (const p_contract of [4, 6, 8]) {
       const { error } = await db.rpc("claim_sync_job", { p_worker: "old", p_contract });
       expect(error?.code).toBe("22023");
     }

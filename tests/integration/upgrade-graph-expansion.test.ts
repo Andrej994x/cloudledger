@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { IDENTITY_CAPABILITIES } from "@/lib/domain/directory";
+import { WORKER_CONTRACT } from "@/lib/sync/worker";
 import { application, group, MockGraph, ref, REQUIRED, user } from "../graph/mock-graph";
 import { graphStack, type GraphConn } from "./graph-stack";
 import {
@@ -141,7 +142,7 @@ describe.runIf(PHASE === "seed")("identity expansion upgrade: seed", () => {
   }, 60_000);
 
   it("the new worker does not start on the earlier database", async () => {
-    await expect(sql`select public.claim_sync_job('upgrade', 6)`).rejects.toThrow(
+    await expect(sql`select public.claim_sync_job('upgrade', ${WORKER_CONTRACT})`).rejects.toThrow(
       /version|contract/i,
     );
   });

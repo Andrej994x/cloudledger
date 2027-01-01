@@ -11,12 +11,11 @@ import { useWorkspace } from "@/lib/data/workspace-context";
 import {
   CAPABILITY_OF_TYPE,
   DIRECTORY_LABEL,
-  DIRECTORY_RELATIONS,
   RELATION_LABEL,
   TYPE_OF_RELATION,
 } from "@/lib/domain/directory";
 import { directoryReads, directoryReadText, lastReadText } from "@/lib/domain/directory-read";
-import { relationRead } from "@/lib/domain/directory-relations";
+import { relationReads } from "@/lib/domain/directory-relations";
 import type { GraphConnection } from "@/lib/domain/types";
 
 /** The state of every list and relation of one directory. */
@@ -26,7 +25,7 @@ export function useDirectoryReads(c: GraphConnection) {
   const hours = organization.settings.stale_after_hours;
   return {
     lists: directoryReads(c, now, hours),
-    relations: DIRECTORY_RELATIONS.map((r) => relationRead(c, r, now, hours)),
+    relations: relationReads(c, now, hours),
   };
 }
 

@@ -211,7 +211,15 @@ describe("GR-A: Azure and Microsoft Graph in one queue", () => {
       expect(new Set(rows.map((r) => r.tenant_id))).toEqual(new Set([tenantId(c.tenant)]));
       const s = await states(c);
       expect(s.status).toBe("active");
-      expect(Object.values(s.caps).every((x) => x.status === "available")).toBe(true);
+      const { directory_group_members: members, ...others } = s.caps;
+      expect(Object.values(others).map((x) => x.status)).toEqual(Array(8).fill("available"));
+      // Microsoft's list of the members of one group leaves out service principals, so this is never
+      // recorded as a complete read, and it is no failure either.
+      expect(members).toEqual({
+        status: "partial",
+        checkedAt: expect.any(String) as string,
+        limitedAt: expect.any(String) as string,
+      });
     }
     const [wrong] = await sql<{ n: number }[]>`
       select count(*)::int as n from public.directory_objects o

@@ -1,6 +1,6 @@
 import { POSSIBLY_ANOTHER_API, type PermissionCheck } from "@/lib/domain/directory";
 import reference from "./app-permissions.json";
-import { REQUIRED_PERMISSIONS } from "./requests";
+import { GROUP_MEMBERS_TOGETHER, REQUIRED_PERMISSIONS } from "./requests";
 
 /**
  * What the connected application's own Microsoft API permissions allow (GR-10).
@@ -134,3 +134,7 @@ export function checkAssignments(
 export function notChecked(checkedAt: string): PermissionCheck {
   return { result: "not_checked", checkedAt, write: [], extraRead: [], unclear: [], missing: [] };
 }
+
+/** Whether groups may be asked for together with their members (`GROUP_MEMBERS_TOGETHER`). */
+export const readsMembersTogether = (check: PermissionCheck): boolean =>
+  check.extraRead.some((p) => GROUP_MEMBERS_TOGETHER.includes(p));

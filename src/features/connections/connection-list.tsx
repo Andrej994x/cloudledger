@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { useCanConnect } from "@/features/identity/directories";
+import { connectionLabel } from "@/lib/domain/connection-name";
 import {
   useConnections,
   useGraphConnections,
@@ -92,7 +93,7 @@ function Line({
           href={href(`/connections?connection=${c.id}`)}
           className="font-medium wrap-anywhere hover:underline"
         >
-          {c.displayName}
+          {connectionLabel(c)}
         </Link>
       </span>
       <ServiceStatusBadge status={status} />

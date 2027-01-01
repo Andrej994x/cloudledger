@@ -1,6 +1,7 @@
 import {
   credentialTiming,
   DIRECTORY_PERMISSION,
+  DIRECTORY_RELATIONS,
   RELATION_SHORT,
   CAPABILITY_OF_RELATION,
   TYPE_OF_RELATION,
@@ -14,6 +15,7 @@ import { formatDate, formatNumber } from "./format";
 import type { ImpactReason } from "./high-impact-permissions";
 import { connectionRead } from "./read-coverage";
 import type { SourceReadState } from "./read-status";
+import type { CapabilityStatus } from "./types";
 
 /**
  * Owners, members, permissions and federated credentials of a directory's objects. Every object
@@ -22,8 +24,9 @@ import type { SourceReadState } from "./read-status";
 
 // ------------------------------------------------------------------ origin (F-05)
 /**
- * Where an enterprise application was registered, by Microsoft's `appOwnerOrganizationId` only.
- * `external` is another organization than this directory, which says nothing about its safety.
+ * Where an enterprise application comes from: by Microsoft's `appOwnerOrganizationId`, or by an
+ * application ID Microsoft publishes as its own (`application-origin.ts`). `external` is another
+ * organization than this directory, which says nothing about its safety.
  */
 export const APPLICATION_ORIGINS = ["tenant", "microsoft", "external", "unknown"] as const;
 export type ApplicationOrigin = (typeof APPLICATION_ORIGINS)[number];
@@ -35,7 +38,7 @@ export const ORIGIN_LABEL: Record<ApplicationOrigin, string> = {
   unknown: "Not known",
 };
 
-export const ORIGIN_TEXT: Record<ApplicationOrigin, string> = {
+const ORIGIN_TEXT: Record<ApplicationOrigin, string> = {
   tenant: "Registered in this directory.",
   microsoft: "Registered in one of Microsoft's own directories. Only Microsoft can change it.",
   external:
@@ -49,20 +52,21 @@ export const MICROSOFT_TENANTS: readonly string[] = [
   "72f988bf-86f1-41af-91ab-2d7cd011db47",
 ];
 
-/** The rules of the database function `private.directory_origin`. */
-export function applicationOrigin(
-  o: Pick<DirectoryObject, "type" | "subType" | "properties" | "tenantId">,
-): ApplicationOrigin | null {
-  if (
-    o.type === "application" ||
-    (o.type === "service_principal" && o.subType === "ManagedIdentity")
-  )
-    return "tenant";
-  if (o.type !== "service_principal") return null;
+/**
+ * What the origin of an application means. Where it is Microsoft's by its application ID only, the
+ * organization Microsoft returned is not one of the two above, and that is said.
+ */
+export function originText(
+  o: Pick<DirectoryObject, "properties"> & { origin: ApplicationOrigin },
+): string {
   const owner = o.properties.appOwnerOrganizationId?.toLowerCase();
-  if (!owner) return "unknown";
-  if (owner === o.tenantId.toLowerCase()) return "tenant";
-  return MICROSOFT_TENANTS.includes(owner) ? "microsoft" : "external";
+  if (o.origin !== "microsoft" || (owner && MICROSOFT_TENANTS.includes(owner)))
+    return ORIGIN_TEXT[o.origin];
+  return `Microsoft publishes this application ID as one of its own applications. ${
+    owner
+      ? "The organization it returned as the owner is not one of the two it documents as its own."
+      : "It did not return the organization that registered it."
+  }`;
 }
 
 // ------------------------------------------------------------------ what was read of one object
@@ -127,6 +131,21 @@ export const confirmedNone = (r: ObjectRead | undefined): boolean =>
   r?.state === "complete" && r.links === 0;
 
 // ------------------------------------------------------------------ a relation of a whole directory
+/**
+ * Why entries of a whole directory can be missing although Microsoft answered for every object. All
+ * documented reasons together: which of them applies says something about single groups (that one
+ * hides its members, or is very large), and a connection is also seen without access to identity
+ * data. Identity names the reason of each group.
+ */
+export const relationLimitText = (relation: DirectoryRelation): string =>
+  relation === "group_member"
+    ? "Members can be missing: Microsoft leaves service principals out of the list of one group and does not return hidden members, and a list of more than 50,000 is not collected."
+    : "Entries can be missing: a list of more than 50,000 is not collected.";
+
+/** The last read that covered every object had such a limit, and no complete one is newer. */
+export const hasLimits = (s: CapabilityStatus | undefined): boolean =>
+  !!s?.limitedAt && Date.parse(s.limitedAt) >= (Date.parse(s.lastCompleteAt ?? "") || 0);
+
 export interface RelationRead {
   relation: DirectoryRelation;
   state: SourceReadState;
@@ -135,6 +154,23 @@ export interface RelationRead {
   message: string | null;
   lastCompleteAt: string | null;
   lastAttemptAt: string | null;
+  /** The last read that covered every object, complete or with limits. */
+  lastReadAt: string | null;
+  /** The same where it had limits; null where the last one was complete. */
+  limitedAt: string | null;
+}
+
+/**
+ * A relation that was read as far as it can be, for questions about its age: the read counts like a
+ * complete one, and what it lacks is said by its limits. Everything else is returned unchanged.
+ */
+export function readWithLimits(status: CapabilityStatus | undefined): CapabilityStatus | undefined {
+  if (!status || !hasLimits(status)) return status;
+  return {
+    ...status,
+    lastCompleteAt: status.limitedAt,
+    status: status.status === "partial" && !status.message ? "available" : status.status,
+  };
 }
 
 /** State of owners, permissions, federated credentials or members, independent of the lists. */
@@ -145,42 +181,60 @@ export function relationRead(
   staleAfterHours: number,
 ): RelationRead {
   const status = c.capabilities[CAPABILITY_OF_RELATION[relation]];
-  const read = connectionRead(status, now, staleAfterHours);
-  const failed = !!status && status.status !== "available" && status.status !== "unknown";
-  const state: SourceReadState =
-    read.outcome === "complete"
+  const asRead = readWithLimits(status);
+  const limits = hasLimits(status) ? relationLimitText(relation) : null;
+  const read = connectionRead(asRead, now, staleAfterHours);
+  const failed = !!asRead && asRead.status !== "available" && asRead.status !== "unknown";
+  // A partial answer replaced what was stored, so an earlier complete read says nothing about it.
+  const partial = asRead?.status === "partial";
+  const state: SourceReadState = partial
+    ? "partial"
+    : read.outcome === "complete"
       ? read.stale
         ? "stale"
         : read.latestIncomplete
           ? "outdated"
-          : "complete"
-      : status?.status === "partial"
-        ? "outdated"
-        : failed
-          ? "unavailable"
-          : "not_read";
+          : limits
+            ? "limited"
+            : "complete"
+      : failed
+        ? "unavailable"
+        : "not_read";
   const when = read.completeAt ? `${formatDate(read.completeAt, { time: true })} UTC` : null;
-  const text =
-    state === "complete"
+  const said =
+    state === "complete" || state === "limited"
       ? null
       : !status
         ? `Read with the next synchronization. No new permission is needed.`
         : status.status === "missing_permission"
           ? `Microsoft refused access. Needed: ${DIRECTORY_PERMISSION[TYPE_OF_RELATION[relation]]}.`
-          : status.status === "partial"
-            ? `${status.message ?? "The last read was incomplete"}.`
+          : partial
+            ? `${
+                now.getTime() - Date.parse(status.checkedAt ?? "") > staleAfterHours * 3_600_000
+                  ? `Last read ${formatDate(status.checkedAt!, { time: true })} UTC. `
+                  : ""
+              }${status.message ?? "The last read was incomplete"}.`
             : state === "stale"
-              ? `Last complete read ${when}.`
+              ? `Last ${limits ? "" : "complete "}read ${when}.`
               : `The last read of ${RELATION_SHORT[relation]} failed.${when ? ` Showing data of ${when}.` : ""}`;
   return {
     relation,
     state,
-    text,
+    text: [said, limits].filter(Boolean).join(" ") || null,
     message: failed ? (status?.message ?? null) : null,
-    lastCompleteAt: read.completeAt,
+    lastCompleteAt: limits ? (status?.lastCompleteAt ?? null) : read.completeAt,
     lastAttemptAt: status?.checkedAt ?? null,
+    lastReadAt: read.completeAt,
+    limitedAt: limits ? read.completeAt : null,
   };
 }
+
+/** The same for all of them. */
+export const relationReads = (
+  c: ReadableConnection,
+  now: Date,
+  staleAfterHours: number,
+): RelationRead[] => DIRECTORY_RELATIONS.map((r) => relationRead(c, r, now, staleAfterHours));
 
 // ------------------------------------------------------------------ rows
 /** An owner, a member, or (asked the other way round) what an object owns or belongs to. */

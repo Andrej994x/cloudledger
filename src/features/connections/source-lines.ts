@@ -1,5 +1,14 @@
-import { CAPABILITY_OF_TYPE, DIRECTORY_LABEL, DIRECTORY_SHORT } from "@/lib/domain/directory";
-import type { DirectoryRead } from "@/lib/domain/directory-read";
+import {
+  CAPABILITY_OF_RELATION,
+  CAPABILITY_OF_TYPE,
+  DIRECTORY_LABEL,
+  DIRECTORY_SHORT,
+  RELATION_LABEL,
+  RELATION_SHORT,
+  type IdentityCapability,
+} from "@/lib/domain/directory";
+import { directoryReads } from "@/lib/domain/directory-read";
+import { relationReads } from "@/lib/domain/directory-relations";
 import { sourceRead } from "@/lib/domain/read-status";
 import {
   CAPABILITIES,
@@ -67,29 +76,56 @@ export function azureLines(
   });
 }
 
-/** The lists of a Microsoft Graph connection. */
+/** The lists of a Microsoft Graph connection, and what is read about their objects. */
 export function graphLines(
   c: GraphConnection,
   sync: ConnectionSyncState | undefined | null,
-  reads: readonly DirectoryRead[],
+  now: Date,
+  staleAfterHours: number,
 ): SourceLine[] {
-  return reads.map((r) => {
-    const k = CAPABILITY_OF_TYPE[r.type];
+  const line = (
+    k: IdentityCapability,
+    label: string,
+    unit: string,
+    read: Pick<
+      SourceLine,
+      "state" | "reason" | "lastCompleteAt" | "lastAttemptAt" | "limitedAt"
+    > & {
+      message: string | null;
+    },
+  ): SourceLine => {
     const cap = c.capabilities[k];
     const own = sync?.capabilities[k];
     return {
       id: k,
-      label: DIRECTORY_LABEL[r.type],
-      state: r.state,
-      reason: r.reason,
+      label,
+      state: read.state,
+      reason: read.reason,
       count: countOf(sync, k),
-      unit: DIRECTORY_SHORT[r.type],
-      lastCompleteAt: r.lastCompleteAt,
-      lastAttemptAt: r.lastAttemptAt,
+      unit,
+      lastCompleteAt: read.lastCompleteAt,
+      limitedAt: read.limitedAt,
+      lastAttemptAt: read.lastAttemptAt,
       skipped: !!own?.skipped,
       retryAt: own?.retry?.runAfter ?? null,
       note: cap?.source === "connection_check" ? CONNECTION_CHECK_NOTE : null,
-      messages: messagesOf(r.message, cap?.message),
+      messages: messagesOf(read.message, cap?.message),
     };
-  });
+  };
+  return [
+    ...directoryReads(c, now, staleAfterHours).map((r) =>
+      line(CAPABILITY_OF_TYPE[r.type], DIRECTORY_LABEL[r.type], DIRECTORY_SHORT[r.type], r),
+    ),
+    ...relationReads(c, now, staleAfterHours).map((r) =>
+      line(
+        CAPABILITY_OF_RELATION[r.relation],
+        RELATION_LABEL[r.relation],
+        RELATION_SHORT[r.relation],
+        {
+          ...r,
+          reason: r.text,
+        },
+      ),
+    ),
+  ];
 }

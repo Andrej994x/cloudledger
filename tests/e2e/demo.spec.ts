@@ -55,6 +55,31 @@ test("the demo never calls Supabase or authenticated APIs", async ({ page }) => 
   expect(errors).toEqual([]);
 });
 
+/**
+ * Seen three times in a development tab and not reproduced: a page that loads again and again. What a
+ * built application does by itself is fixed here; a tab of `next dev` is described in
+ * docs/LOCAL_DEVELOPMENT.md.
+ */
+test("a page that is left open does not load again by itself", async ({ page }) => {
+  test.setTimeout(120_000);
+  // Loads of the page itself and its data. The CAPTCHA at sign-in has a frame of its own.
+  let loads = 0;
+  page.on("request", (r) => {
+    if (r.frame() !== page.mainFrame()) return;
+    if (r.isNavigationRequest() || r.headers()["rsc"]) loads++;
+  });
+  for (const path of ["/login", "/demo", "/demo/actions", "/demo/connections", "/demo/identity"]) {
+    await page.goto(path, { waitUntil: "load" });
+    await page.evaluate(() => Object.assign(window, { stillThisPage: true }));
+    // Links in view are prefetched first. "networkidle" never comes with the CAPTCHA.
+    await page.waitForTimeout(4_000);
+    loads = 0;
+    await page.waitForTimeout(8_000);
+    expect(await page.evaluate(() => "stillThisPage" in window), path).toBe(true);
+    expect(loads, path).toBe(0);
+  }
+});
+
 test("the client switcher scopes the workspace", async ({ page }) => {
   await page.goto("/demo/inventory");
   await expect(page.getByRole("heading", { level: 1, name: "Inventory" })).toBeVisible();

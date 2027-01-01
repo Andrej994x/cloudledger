@@ -139,7 +139,13 @@ export function graphStack(sql: ReturnType<typeof rawDb>, graph: MockGraph) {
       .single();
     return data!.capabilities as Record<
       string,
-      { status?: string; message?: string; checkedAt?: string; lastCompleteAt?: string }
+      {
+        status?: string;
+        message?: string;
+        checkedAt?: string;
+        lastCompleteAt?: string;
+        limitedAt?: string;
+      }
     >;
   };
 

@@ -1,4 +1,5 @@
 "use client";
+import { connectionLabel } from "@/lib/domain/connection-name";
 import { eventClosed, overlapsPeriod, serviceEventState } from "@/lib/domain/health-event";
 
 import type { ReactNode } from "react";
@@ -558,7 +559,7 @@ function useExecutiveBase(p: ReportParams): Built | null {
           <SimpleTable
             rows={d.connections}
             columns={[
-              { header: "Connection", cell: (c) => c.displayName },
+              { header: "Connection", cell: (c) => connectionLabel(c) },
               { header: "Status", cell: (c) => titleCase(c.status) },
               {
                 // It also moves after a sync that read only a part.

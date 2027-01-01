@@ -30,6 +30,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { connectionLabel } from "@/lib/domain/connection-name";
 import { useWorkspaceKey } from "@/lib/data/hooks";
 import { useHref } from "@/lib/data/workspace-context";
 import type { AccessHealth } from "@/lib/domain/access-health";
@@ -358,7 +359,7 @@ export function ConnectionManagement({
       <AlertDialog open={dialog === "delete"} onOpenChange={(o) => !o && setDialog(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove {c.displayName}?</AlertDialogTitle>
+            <AlertDialogTitle>Remove {connectionLabel(c)}?</AlertDialogTitle>
             {shared ? (
               <SharedConsequences here={shared.remove} there={shared.there} keep={shared.keep} />
             ) : (

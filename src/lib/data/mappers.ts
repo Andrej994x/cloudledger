@@ -304,6 +304,7 @@ export function toDirectoryChecks(v: Json): Map<string, DirectoryChecks> {
           originExternal: n(c.origin_external),
           originUnknown: n(c.origin_unknown),
           managedIdentities: n(c.managed_identities),
+          grantsOf: n(c.grants_of),
           grantsRead: n(c.grants_read),
           highImpact: n(c.high_impact),
           highImpactMicrosoft: n(c.high_impact_microsoft),

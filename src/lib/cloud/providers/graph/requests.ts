@@ -88,6 +88,20 @@ export function ownPermissionsRequest(applicationId: string): GraphRequest {
  */
 export const EXPAND_LIMIT = 20;
 
+/**
+ * Read permissions with which groups and their members are asked for in one request. Microsoft
+ * documents them, like `Group.ReadBasic.All`, for the list of groups and for the members of one
+ * group, and says nothing about the two together. With `Group.ReadBasic.All` alone the combined
+ * request was refused (HTTP 403) in every directory read so far, also in one without a single
+ * group, so it is not sent. CloudLedger asks for none of these three; an application that holds
+ * one anyway tries the combined request, which needs fewer calls, and falls back when refused.
+ */
+export const GROUP_MEMBERS_TOGETHER: readonly string[] = [
+  "Directory.Read.All",
+  "Group.Read.All",
+  "GroupMember.Read.All",
+];
+
 export const RELATION_REQUESTS: Record<DirectoryRelation, GraphRequest> = {
   application_owner: {
     path: "/v1.0/applications",

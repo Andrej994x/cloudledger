@@ -432,14 +432,14 @@ describe("Setup", () => {
     show();
     await pick(/^Azure \+ Entra ID/);
     const has = screen.getByTestId("client-has");
-    expect(within(has).getByRole("link", { name: "Contoso Azure" })).toHaveAttribute(
+    expect(within(has).getByRole("link", { name: "Contoso Azure (Azure)" })).toHaveAttribute(
       "href",
       `/app/connections?connection=${AZ}`,
     );
     expect(screen.getByText(/Only Microsoft Entra ID is added/)).toBeVisible();
     // The tenant of Azure is offered without a request to Microsoft.
     await pick(/Tenant of the Azure connection/);
-    await pick(/^Use the one of Contoso Azure/);
+    await pick(/^Use the one of Contoso Azure \(Azure\)/);
     click("Continue");
     expect(await screen.findByRole("heading", { name: "Add Microsoft Graph" })).toBeVisible();
     click("Back");

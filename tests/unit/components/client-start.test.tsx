@@ -62,6 +62,7 @@ function show(page: ReactNode, role: Role = "owner") {
     listGraphConnections: () => graph(),
     getSyncStates: async () => ({ connections: [] }),
     saveClient,
+    listChanges: async () => ({ rows: [], total: 0 }),
   };
   // Every other list is empty, as it is for a new client.
   const repository = new Proxy(known, {
@@ -95,6 +96,23 @@ it("a number of the client opens the whole client, not a subscription chosen bef
     projectId: null,
     environmentId: null,
   });
+});
+
+it("the dashboard names the service of connections with one name (D2)", async () => {
+  const both = { clientId: ID, displayName: "Contoso Production", status: "active" } as const;
+  azure = async () => [connection({ ...both, id: "a" })];
+  graph = async () => [
+    {
+      ...connection({ ...both, id: "g" }),
+      provider: "microsoft_graph",
+    } as unknown as GraphConnection,
+  ];
+  show(<DashboardPage />);
+  await waitFor(() => {
+    expect(screen.getByText("Contoso Production (Azure)")).toBeVisible();
+    expect(screen.getByText("Contoso Production (Microsoft Graph)")).toBeVisible();
+  });
+  expect(screen.queryByText("Contoso Production")).toBeNull();
 });
 
 describe("nothing connected", () => {

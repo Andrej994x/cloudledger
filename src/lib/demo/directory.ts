@@ -1,3 +1,4 @@
+import { applicationOrigin } from "@/lib/domain/application-origin";
 import {
   DEFAULT_CREDENTIAL_ALERT_DAYS,
   type CredentialAlert,
@@ -10,7 +11,6 @@ import {
 } from "@/lib/domain/directory";
 import type { DirectoryChange } from "@/lib/domain/directory-changes";
 import {
-  applicationOrigin,
   MICROSOFT_TENANTS,
   type ObjectRead,
   type ObjectReads,
@@ -623,7 +623,13 @@ export function generateDirectory(
               checkedAt: readAt,
               message: "Not read: the list of groups has no complete read",
             }
-          : ok,
+          : s.groups.some((g) => g.hidden)
+            ? {
+                status: "partial",
+                checkedAt: readAt,
+                limitedAt: readAt,
+              }
+            : ok,
       },
       isSynthetic: true,
       credentialExpiresAt: null,

@@ -1,5 +1,6 @@
 "use client";
 
+import { connectionLabel } from "@/lib/domain/connection-name";
 import type { SyncJobSortField } from "@/lib/data/repository";
 import { Plus } from "lucide-react";
 import Link from "next/link";
@@ -313,7 +314,7 @@ export function ConnectionsPage() {
 }
 
 /** The newest jobs, only to look at; nothing on the page is derived from them. */
-function History({ connections }: { connections: Pick<Connection, "id" | "displayName">[] }) {
+function History({ connections }: { connections: (Connection | GraphConnection)[] }) {
   const { clientId } = useScope();
   const { sort, serverSorting } = useServerSorting<SyncJobSortField>({
     field: "createdAt",
@@ -339,9 +340,9 @@ function JobsTable({
 }: {
   serverSorting: ServerSorting;
   jobs: ReturnType<typeof usePagedQuery<SyncJob>>;
-  connections: Pick<Connection, "id" | "displayName">[];
+  connections: (Connection | GraphConnection)[];
 }) {
-  const name = new Map(connections.map((c) => [c.id, c.displayName]));
+  const name = new Map(connections.map((c) => [c.id, connectionLabel(c)]));
   return (
     <DataTable<SyncJob>
       data={jobs.rows}

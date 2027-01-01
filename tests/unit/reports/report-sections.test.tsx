@@ -480,9 +480,14 @@ describe("Microsoft identity report", () => {
     const rows = values(report.csv()!);
     const of = (record: string) => rows.filter((v) => v("Record") === record);
     for (const v of of("Applications and groups")) {
+      // A group that hides its members: read with limits, which is never given as a complete read.
+      if (v("List, count or application").startsWith("Groups whose members")) {
+        expect(v("Last complete read")).toBe("");
+        expect(v("State")).toMatch(/Members can be missing: .*\. Read with limits .* UTC\./);
+        continue;
+      }
       expect(v("Last complete read")).not.toBe("");
-      if (v("List, count or application") !== "Groups whose members were read")
-        expect(v("State")).toMatch(/Data of .*: the latest synchronization did not read it again/);
+      expect(v("State")).toMatch(/Data of .*: the latest synchronization did not read it again/);
     }
     // Owners have a read of their own, which can be older than the one of the list.
     const owners = of("Applications and groups").find((v) =>

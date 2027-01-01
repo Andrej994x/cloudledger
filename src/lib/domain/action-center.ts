@@ -1,3 +1,4 @@
+import { connectionLabel } from "./connection-name";
 import type { BudgetStatus } from "./budgets";
 import { readableSummary } from "./connection-state";
 import {
@@ -303,7 +304,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         id: `freshness:${c.id}`,
         kind: "connection",
         severity: null,
-        title: `Data from ${c.displayName} is stale`,
+        title: `Data from ${connectionLabel(c)} is stale`,
         why: `${
           stale.length <= 4
             ? `The last complete ${listCapabilities(stale)} data is older`
@@ -329,7 +330,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         id: `sync:${job.id}`,
         kind: "sync",
         severity: null,
-        title: `${job.status === "failed" ? "Synchronization failed" : "Partial synchronization"} for ${c.displayName}`,
+        title: `${job.status === "failed" ? "Synchronization failed" : "Partial synchronization"} for ${connectionLabel(c)}`,
         why:
           (job.errorSummary && readableSummary(job.errorSummary)) ??
           "One or more capabilities could not be synchronized; their data is shown as of the last complete read.",
@@ -347,7 +348,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
     const partner = applicationPartner(c, all);
     const shared = sameStoredSecret(c, partner);
     if (c.credentialExpiresAt && !(shared && isGraph(c))) {
-      const names = shared ? `${c.displayName} and ${partner!.displayName}` : c.displayName;
+      const names = [c, ...(shared ? [partner!] : [])].map(connectionLabel).join(" and ");
       const days = (new Date(c.credentialExpiresAt).getTime() - now) / 86_400_000;
       if (days < alertDays) {
         items.push({
@@ -561,7 +562,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         id: `app-owner:${c.id}`,
         kind: "identity",
         severity: null,
-        title: `${pluralize(owners.count, "app registration")} without an owner in ${c.displayName}`,
+        title: `${pluralize(owners.count, "app registration")} without an owner in ${connectionLabel(c)}`,
         why: `Microsoft returned a complete, empty list of owners${owners.count > 1 ? " for each" : ""}.${[owners.text, old].flatMap((t) => (t ? [` ${t}`] : [])).join("")}`,
         microsoft: {
           state: old ? "not_reported" : "active",
@@ -590,7 +591,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         id: `app-grant:${c.id}`,
         kind: "identity",
         severity: null,
-        title: `${pluralize(grants.length, "high-impact permission")} newly granted in ${c.displayName}`,
+        title: `${pluralize(grants.length, "high-impact permission")} newly granted in ${connectionLabel(c)}`,
         why: `To ${joinNames([
           ...apps.slice(0, NAMED_APPLICATIONS),
           ...(apps.length > NAMED_APPLICATIONS ? [`${apps.length - NAMED_APPLICATIONS} more`] : []),

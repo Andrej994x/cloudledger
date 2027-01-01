@@ -118,7 +118,7 @@ create function pg_temp.events(p_conn text) returns text language sql as $$
 -- 1. The worker's version
 select throws_ok($$ select * from public.claim_sync_job('old', 4) $$, '22023', null, 'an older worker gets no job');
 select lives_ok($$ select * from public.claim_sync_job('current', 5) $$, 'the worker from before the relations goes on working');
-select lives_ok($$ select * from public.claim_sync_job('new', 6) $$, 'and so does the one that reads them');
+select lives_ok($$ select * from public.claim_sync_job('new', 7) $$, 'and so does the one that reads them');
 update public.sync_jobs set status = 'running', claim_generation = 1, locked_by = 'w' where connection_id in (select pg_temp.id('e' || n) from generate_series(1, 4) n);
 
 -- 2. The first read is the starting point: nothing is reported as a change

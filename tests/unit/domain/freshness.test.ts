@@ -216,7 +216,7 @@ describe("Action Center connection freshness (C1-13)", () => {
     expect(fresh[0]).toMatchObject({
       kind: "connection",
       severity: null,
-      title: "Data from Stale is stale",
+      title: "Data from Stale (Azure) is stale",
       href: "/connections?connection=s",
       detectedAt: hoursAgo(52),
     });

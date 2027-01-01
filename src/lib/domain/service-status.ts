@@ -1,6 +1,7 @@
 import type { AccessHealth } from "./access-health";
-import { DIRECTORY_SHORT } from "./directory";
+import { DIRECTORY_SHORT, RELATION_SHORT } from "./directory";
 import { directoryReads } from "./directory-read";
+import { relationReads } from "./directory-relations";
 import { formatAge, listCapabilitiesShort } from "./freshness";
 import { formatDate, relativeTime } from "./format";
 import { sourceRead, type SourceReadState } from "./read-status";
@@ -56,6 +57,8 @@ export interface ReadSummary {
   total: number;
   /** Read completely and current. */
   complete: number;
+  /** Current, and with documented limits: nobody can do anything about those, so nothing is open. */
+  limited: number;
   /** At least one was read by a synchronization, completely or not. */
   read: boolean;
   /** The newest complete read is older than the organization's threshold. */
@@ -96,7 +99,7 @@ const OPEN: readonly (readonly [SourceReadState, string])[] = [
 function summarize(reads: readonly Read[], noun: string): ReadSummary {
   const complete = reads.filter((r) => r.state === "complete");
   const dates = reads.flatMap((r) => (r.at ? [r.at] : [])).sort();
-  const current = reads.some((r) => r.state === "complete" || r.state === "outdated");
+  const current = reads.some((r) => ["complete", "limited", "outdated"].includes(r.state));
   const open = OPEN.flatMap(([state, label]) => {
     const names = reads.filter((r) => r.state === state).map((r) => r.name);
     if (!names.length) return [];
@@ -105,6 +108,7 @@ function summarize(reads: readonly Read[], noun: string): ReadSummary {
   return {
     total: reads.length,
     complete: complete.length,
+    limited: reads.filter((r) => r.state === "limited").length,
     read: reads.some((r) => r.state !== "not_read"),
     allStale: !current && reads.some((r) => r.state === "stale"),
     newestAt: dates.at(-1) ?? null,
@@ -127,15 +131,24 @@ export const azureReads = (c: Connection, now: Date, staleAfterHours: number): R
     "sources",
   );
 
+/** The lists of a directory and what is read about their objects: owners, members and the like. */
 export const graphReads = (c: GraphConnection, now: Date, staleAfterHours: number): ReadSummary =>
   summarize(
-    directoryReads(c, now, staleAfterHours).map((r) => ({
-      name: DIRECTORY_SHORT[r.type],
-      state: r.state,
-      at: r.lastCompleteAt,
-      reason: r.reason,
-    })),
-    "lists",
+    [
+      ...directoryReads(c, now, staleAfterHours).map((r) => ({
+        name: DIRECTORY_SHORT[r.type],
+        state: r.state,
+        at: r.lastCompleteAt,
+        reason: r.reason,
+      })),
+      ...relationReads(c, now, staleAfterHours).map((r) => ({
+        name: RELATION_SHORT[r.relation],
+        state: r.state,
+        at: r.lastReadAt,
+        reason: r.text,
+      })),
+    ],
+    "data sets",
   );
 
 /** The jobs that read everything a connection has; the others read a part or only check. */
@@ -163,7 +176,7 @@ export function serviceStatus(
         ? [detail, "Current syncs could not be loaded."].filter(Boolean).join(" ")
         : detail,
   });
-  const noun = c.provider === "microsoft_graph" ? "lists" : "sources";
+  const noun = c.provider === "microsoft_graph" ? "data sets" : "sources";
   if (c.status === "disabled") return status("disconnected", "No secret stored. Nothing is read.");
 
   const running = sync?.active.find((j) => j.status === "running");
@@ -221,7 +234,7 @@ export function serviceStatus(
     const age = (now.getTime() - Date.parse(reads.newestAt!)) / 3_600_000;
     return status("stale", `Last complete read ${formatAge(age)} ago.`);
   }
-  if (reads.complete < reads.total)
+  if (reads.complete + reads.limited < reads.total)
     return status(
       "partial",
       `${reads.complete} of ${reads.total} ${noun} up to date. ${reads.open ?? ""}`.trim(),
@@ -299,6 +312,7 @@ export function lastSync(
 /** The states of the data in the order they are listed, with the words used for their numbers. */
 export const DATA_STATE_WORD: readonly (readonly [SourceReadState, string])[] = [
   ["complete", "up to date"],
+  ["limited", "with limits"],
   ["stale", "stale"],
   ["outdated", "not refreshed"],
   ["partial", "partly read"],

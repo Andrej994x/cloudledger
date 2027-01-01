@@ -94,14 +94,17 @@ beforeAll(async () => {
         { id: id(991), value: "User.Read", adminConsentDisplayName: "Sign in and read profile" },
       ],
     });
-  const apps = { [APP]: { secret: "TEST_ONLY", permissions: [...REQUIRED] } };
   t1 = graph.tenant(T1, {
-    apps,
+    apps: { [APP]: { secret: "TEST_ONLY", permissions: [...REQUIRED] } },
     users: [user(id(100), "Mila Adams", "one.example"), user(id(101), "Omar Brown", "one.example")],
     groups: [
       group(id(10), "Operators", { members: [...people(2), ref("servicePrincipal", id(31))] }),
       group(id(11), "Large", { members: people(30) }),
-      group(id(12), "Secret society", { visibility: "HiddenMembership", members: people(3) }),
+      group(id(12), "Secret society", {
+        groupTypes: ["Unified"],
+        visibility: "HiddenMembership",
+        members: people(3),
+      }),
       group(id(13), "Nobody"),
     ],
     applications: [
@@ -135,9 +138,10 @@ beforeAll(async () => {
       api(39),
     ],
   });
-  // The same object ids in another tenant, with other owners and members.
+  // The same object ids in another tenant, with other owners and members. Here the customer granted a
+  // wider permission anyway, with which Microsoft answers for groups together with their members.
   graph.tenant(T2, {
-    apps,
+    apps: { [APP]: { secret: "TEST_ONLY", permissions: [...REQUIRED, "GroupMember.Read.All"] } },
     users: [user(id(100), "Another Person", "two.example")],
     groups: [group(id(10), "Two group", { members: people(1, 500) })],
     applications: [application(id(20), id(220), "Two app", { owners: people(1, 500) })],
@@ -169,9 +173,52 @@ describe("the first synchronization", () => {
     expect(calls.map((c) => c.status).every((s) => s === 200)).toBe(true);
     expect(calls.some((c) => /beta|oauth2PermissionGrants|transitive/.test(c.url))).toBe(false);
     const state = await caps(one);
-    for (const cap of IDENTITY_CAPABILITIES)
+    for (const cap of IDENTITY_CAPABILITIES.filter((c) => c !== "directory_group_members"))
       expect(state[cap]).toMatchObject({ status: "available" });
     expect((await read(two)).outcome.status).toBe("succeeded");
+  });
+
+  it("no request is sent that Microsoft refuses with the permissions of the application", async () => {
+    const of = (c: GraphConn) =>
+      graph.calls.filter((x) => x.tenant === c.tenant && /members/.test(x.source));
+    // One request per group, and none for all of them together: that one is refused every time.
+    expect(new Set(of(one).map((x) => `${x.source} ${x.status}`))).toEqual(
+      new Set(["group.members 200"]),
+    );
+    expect(new Set(of(two).map((x) => `${x.source} ${x.status}`))).toEqual(
+      new Set(["groups.members 200"]),
+    );
+    expect(graph.calls.filter((x) => x.status === 403)).toEqual([]);
+  });
+
+  it("group members with a limit are not a complete read, and the job succeeds all the same (D1)", async () => {
+    const { directory_group_members: limited } = await caps(one);
+    expect(limited).toEqual({
+      status: "partial",
+      checkedAt: expect.any(String) as string,
+      limitedAt: limited!.checkedAt,
+    });
+    const { data: job } = await db
+      .from("sync_jobs")
+      .select("status, error_summary, capability_results")
+      .eq("connection_id", one.id)
+      .single();
+    expect(job).toMatchObject({ status: "succeeded", error_summary: null });
+    const said = JSON.stringify(
+      (job!.capability_results as Record<string, unknown>).directory_group_members,
+    );
+    expect(said).toContain("Members can be missing");
+    // Everybody who sees the connection can read it: no number of groups, and not whether one is hidden.
+    expect(said.replace("50,000", "")).not.toMatch(/\d/);
+    const { data: follow } = await db.from("sync_jobs").select("id").eq("connection_id", one.id);
+    expect(follow).toHaveLength(1);
+
+    const { directory_group_members: whole } = await caps(two);
+    expect(whole).toEqual({
+      status: "available",
+      checkedAt: expect.any(String) as string,
+      lastCompleteAt: whole!.checkedAt,
+    });
   });
 
   it("creates a baseline: no change and no notice", async () => {
@@ -189,11 +236,14 @@ describe("the first synchronization", () => {
 
   it("members keep what Microsoft cannot guarantee", async () => {
     expect(await readsOf(one, "group_member")).toEqual({
-      [id(10)]: ["complete", null, 3],
+      // One of its three members is a service principal, which this list leaves out.
+      [id(10)]: ["partial", "service_principals_not_listed", 2],
       [id(11)]: ["partial", "service_principals_not_listed", 30],
-      [id(12)]: ["partial", "hidden_membership", 0],
-      [id(13)]: ["complete", null, 0],
+      // A Microsoft 365 group: only such a group can hide its members, and nothing said whether it does.
+      [id(12)]: ["partial", "visibility_unknown", 0],
+      [id(13)]: ["partial", "service_principals_not_listed", 0],
     });
+    expect(await readsOf(two, "group_member")).toEqual({ [id(10)]: ["complete", null, 1] });
   });
 
   it("requested and granted permissions stay apart, with their published names", async () => {
@@ -277,7 +327,7 @@ describe("later synchronizations", () => {
       permission: "RoleManagement.ReadWrite.Directory",
       api: "Microsoft Graph",
     });
-    expect(seen[2]!.details).toMatchObject({ added: 1, removed: 2, left: 2 });
+    expect(seen[2]!.details).toMatchObject({ added: 1, removed: 1, left: 2 });
     // No name or address of a person is kept in the history.
     expect(JSON.stringify(seen)).not.toMatch(/Mila|Omar|example/);
     const told = await notices();
@@ -316,16 +366,17 @@ describe("later synchronizations", () => {
 describe("a source that fails", () => {
   it("leaves the lists, the connection and the other sources as read", async () => {
     const before = await caps(one);
-    graph.fault(T1, "groups.members", { status: 503, code: "serviceNotAvailable" });
+    graph.fault(T1, "group.members", { status: 503, code: "serviceNotAvailable" });
     const res = await read(one);
-    graph.fault(T1, "groups.members", null);
+    graph.fault(T1, "group.members", null);
     expect(res.outcome.status).toBe("partial");
     expect(res.outcome.errorSummary).toBe("Not read: group members");
     const state = await caps(one);
     expect(state.directory_group_members).toMatchObject({
       status: "error",
-      lastCompleteAt: before.directory_group_members!.lastCompleteAt,
+      limitedAt: before.directory_group_members!.limitedAt,
     });
+    expect(state.directory_group_members!.lastCompleteAt).toBeUndefined();
     expect(state.directory_groups!.status).toBe("available");
     expect(state.directory_application_owners!.lastCompleteAt).not.toBe(
       before.directory_application_owners!.lastCompleteAt,
@@ -351,17 +402,14 @@ describe("a source that fails", () => {
     expect((await work(retry!.id)).outcome.status).toBe("succeeded");
     expect([...new Set(graph.calls.slice(from).map((x) => x.source))].sort()).toEqual([
       "group.members",
-      "groups.members",
       "permissions",
     ]);
   });
 
   it("refused for good: named as a missing permission, without a retry", async () => {
     const denied = { status: 403, code: "Authorization_RequestDenied" };
-    graph.fault(T1, "groups.members", denied);
     graph.fault(T1, "group.members", denied);
     const res = await read(one);
-    graph.fault(T1, "groups.members", null);
     graph.fault(T1, "group.members", null);
     expect(res.outcome.status).toBe("partial");
     expect((await caps(one)).directory_group_members).toMatchObject({
@@ -413,8 +461,11 @@ describe("a source that fails", () => {
     expect(lost).toBe(1);
     expect(res.outcome.status).toBe("succeeded");
     const { directory_group_members: state } = await caps(one);
-    expect(state).toMatchObject({ status: "available" });
-    expect(state!.lastCompleteAt).toBe(state!.checkedAt);
+    // Also then it is not called a complete read.
+    expect(state).toMatchObject({ status: "partial" });
+    expect(state!.message).toBeUndefined();
+    expect(state!.limitedAt).toBe(state!.checkedAt);
+    expect(state!.lastCompleteAt).toBeUndefined();
   });
 
   it("a job another worker took over in between stores none of what follows", async () => {
@@ -440,12 +491,50 @@ describe("a source that fails", () => {
     expect(taken).toBe(true);
     const after = await caps(one);
     expect(after.directory_group_members).toEqual(before.directory_group_members);
-    expect((await readsOf(one, "group_member"))[id(13)]).toEqual(["complete", null, 0]);
+    expect((await readsOf(one, "group_member"))[id(13)]).toEqual([
+      "partial",
+      "service_principals_not_listed",
+      0,
+    ]);
     await sql`update public.sync_jobs set status = 'cancelled' where id = ${jobId}`;
   });
 });
 
 describe("limits of one run", () => {
+  it("a group that was deleted is not asked for, and the read stays whole", async () => {
+    const [deleted] = t1.groups.splice(3, 1);
+    const from = graph.calls.length;
+    expect((await read(one)).outcome.status).toBe("succeeded");
+    expect(graph.calls.slice(from).filter((x) => x.status !== 200)).toEqual([]);
+    expect((await caps(one)).directory_group_members!.message).toBeUndefined();
+    t1.groups.push(deleted!);
+    await read(one);
+  });
+
+  it("a group above the largest list that is collected makes the whole incomplete", async () => {
+    // 25 stands for the 50,000 of the product; the directory that is otherwise complete is used.
+    const t2 = graph.tenants.get(T2)!;
+    t2.groups.push(group(id(14), "Everybody", { members: people(30, 600) }));
+    const res = await read(
+      two,
+      limitedFactory({ single: 100, perObject: 25, total: 1_000, parallel: 2 }),
+    );
+    expect(res.outcome.status).toBe("succeeded");
+    expect((await readsOf(two, "group_member"))[id(14)]).toEqual(["not_read", "too_many", 0]);
+    const { directory_group_members: state } = await caps(two);
+    expect(state).toMatchObject({ status: "partial" });
+    expect(state!.limitedAt).toBe(state!.checkedAt);
+    // The earlier read, without that group, was complete and keeps its own date.
+    expect(Date.parse(state!.lastCompleteAt!)).toBeLessThan(Date.parse(state!.checkedAt!));
+    // With the group gone for two reads, nothing holds the directory back any more.
+    t2.groups.pop();
+    await read(two);
+    await read(two);
+    const { directory_group_members: after } = await caps(two);
+    expect(after).toMatchObject({ status: "available" });
+    expect(after!.limitedAt).toBeUndefined();
+  });
+
   it("objects that wait are read by the next runs, the longest waiting first", async () => {
     t1.applications.push(
       ...Array.from({ length: 5 }, (_, i) => application(id(700 + i), id(800 + i), `Many ${i}`)),

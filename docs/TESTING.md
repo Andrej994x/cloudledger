@@ -1,12 +1,12 @@
 # Testing
 
-| Suite               | Location                             | Runs against                       | Command                 | Count (2026-12-31)                                                         |
+| Suite               | Location                             | Runs against                       | Command                 | Count (2027-01-01)                                                         |
 | ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | -------------------------------------------------------------------------- |
-| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 1,601 in 116 files                                                         |
-| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 576 in 51 files                                                            |
-| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 1,071 assertions in 39 files                                               |
-| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 802 in 71 files; 42 need a run of their own (upgrade, scale, mock sign-in) |
-| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 582 in 33 files, with the responsive part                                  |
+| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 1,635 in 118 files                                                         |
+| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 585 in 51 files                                                            |
+| Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 1,138 assertions in 40 files                                               |
+| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 812 in 72 files; 48 need a run of their own (upgrade, scale, mock sign-in) |
+| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 583 in 33 files, with the responsive part                                  |
 | Responsive          | `tests/e2e/responsive/*.spec.ts`     | Production build + local Supabase  | `pnpm test:responsive`  | 583 per browser                                                            |
 
 Counts are what the suites reported on the date shown; `pnpm test` and the CI logs are the
@@ -307,6 +307,13 @@ fills the new lists without a change event:
 
 ```powershell
 node scripts/test-stack.mjs upgrade 20261230000200 pnpm exec vitest run --project integration tests/integration/upgrade-graph-expansion.test.ts
+```
+
+`tests/integration/upgrade-graph-corrections.test.ts` runs from `20261231000300`: directories whose reads with limits were recorded as complete
+ones. Only their state changes; no object, job, notice or credential does, and the earlier worker gets no job:
+
+```powershell
+node scripts/test-stack.mjs upgrade 20261231000300 pnpm exec vitest run --project integration tests/integration/upgrade-graph-corrections.test.ts
 ```
 
 ### Isolated multi-tenant acceptance (`scripts/isolated-fixture.mjs`)

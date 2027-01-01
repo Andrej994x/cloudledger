@@ -7,12 +7,12 @@ import {
   READS_STATE_LABEL,
   readsState,
   type SourceRead,
-  type SourceReadState,
+  type AzureReadState,
 } from "@/lib/domain/read-status";
 import { cn } from "@/lib/utils";
 import { SourceReadList } from "./read-details";
 
-type OpenState = Exclude<SourceReadState, "complete">;
+type OpenState = Exclude<AzureReadState, "complete">;
 
 const STYLE: Record<OpenState, { icon: LucideIcon; className: string }> = {
   stale: { icon: Clock, className: "bg-warning-soft text-warning" },

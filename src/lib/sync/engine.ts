@@ -19,6 +19,7 @@ import {
   type RecordCapability,
   type RecordRead,
 } from "@/lib/cloud/contract";
+import { connectionLabel } from "@/lib/domain/connection-name";
 import { safeDbCode } from "@/lib/errors/safe";
 import * as m from "@/lib/data/mappers";
 import { readAll } from "@/lib/data/read-all";
@@ -964,7 +965,7 @@ class SyncRun {
       await this.notify(
         "sync_failed",
         "high",
-        `Sync failed for ${this.connection.display_name}`,
+        `Sync failed for ${this.label()}`,
         message,
         `sync-failed:${this.job.id}`,
         "connections.view",
@@ -1010,7 +1011,7 @@ class SyncRun {
       await this.notify(
         "sync_failed",
         "high",
-        `Sync failed for ${this.connection.display_name}`,
+        `Sync failed for ${this.label()}`,
         message,
         `sync-failed:${this.job.id}`,
         "connections.view",
@@ -1162,6 +1163,11 @@ class SyncRun {
     );
   }
 
+  /** The connection in a notice, which can stand beside one of Microsoft Graph with its name. */
+  private label(): string {
+    return connectionLabel({ displayName: this.connection.display_name, provider: "azure" });
+  }
+
   /**
    * Tells those who manage the connection about subscriptions that wait for a choice, and about
    * new ones it monitors without asking. The first is keyed by what waits, so it is said once and
@@ -1177,7 +1183,7 @@ class SyncRun {
         "infrastructure_change",
         "medium",
         title,
-        `${this.connection.display_name}: ${nameList(list.map((s) => s.display_name))}. ${body}`,
+        `${this.label()}: ${nameList(list.map((s) => s.display_name))}. ${body}`,
         `${key}:${this.connection.id}:${sha(list.map((s) => s.id).join())}`,
         "connections.manage",
         `/connections?connection=${this.connection.id}`,

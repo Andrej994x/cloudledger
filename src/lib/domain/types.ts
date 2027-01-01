@@ -127,6 +127,13 @@ export interface CapabilityStatus {
    */
   throttled?: boolean;
   /**
+   * Microsoft Graph, relations of a directory: the last read that lacked nothing else than what the
+   * documented limits leave out (`relationLimitText`). It is never called a complete one, and it is
+   * no failure: a later synchronization reads the same. With the status `partial` and no message it
+   * is the latest read.
+   */
+  limitedAt?: string;
+  /**
    * `connection_check`: recorded by the read-only check when the connection was made (G-02),
    * before any synchronization; a synchronization replaces it. Absent for sync results.
    */

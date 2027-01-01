@@ -14,13 +14,19 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 | M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | Complete                                                                                                                        |
 | M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Complete except automated accessibility (F-16), page-by-page visual review (G-08) and load testing (F-530)                      |
 
-## Current state (2026-12-31)
+## Current state (2027-01-01)
+
+- **Corrections after the first real reads of two directories (2027-01-01):** on the same branch and draft pull request. Group members are
+  complete only when no group has a limit; a request Microsoft always refused is not sent any more; Azure and Microsoft Graph connections
+  with one name can be told apart; Microsoft's applications are recognized by published IDs; Connections says when a data set is incomplete.
+  Tested with synthetic data. Migration `20270101000100` is **not applied to the development database**; that needs its own approval.
+  [Defects, corrections and limits](./progress/IDENTITY_V1_EXPANSION.md#16-corrections-after-the-first-real-reads-2027-01-01).
 
 - **Identity expansion of V1 (2026-12-31):** the last planned functional expansion of V1, on the branch of the draft pull
   request. With the three existing permissions: owners, granted and requested permissions, federated credentials and direct
   group members; a history of changes; checks in Security; one simple row per service on Connections; identity information only
-  with `identity.view` on every path. Synthetic data only. Migrations `20261231000100` to `20261231000300` are **not
-  applied to the development database**; that needs its own approval.
+  with `identity.view` on every path. Migrations `20261231000100` to `20261231000300` were
+  applied to the development database on 2027-01-01 with their own approval, and two directories were read once each.
   [Design, limits, evidence and acceptance](./progress/IDENTITY_V1_EXPANSION.md).
 
 - **Corrections after the audit of Microsoft Graph usage (2026-12-30):** on the same branch and draft pull request. Search by the full

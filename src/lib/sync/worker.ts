@@ -52,9 +52,11 @@ type Job = Tables<"sync_jobs">;
  * one built before the C2–C6 migration (contract 2) cannot claim jobs whose kinds it does not know.
  * Contract 4 knows Microsoft Graph connections; a contract 3 worker would hand them to the Azure
  * reader, so the database refuses it from the Graph migration on. Contract 5 stores the tenant of a
- * subscription and leaves the choice of a new one to the database (20261226000100).
+ * subscription and leaves the choice of a new one to the database (20261226000100). Contract 6 reads
+ * the relations of a directory (20261231000200). Contract 7 takes from the database whether such a read
+ * had limits; contract 6 called it complete and gets no job any more (20270101000100).
  */
-export const WORKER_CONTRACT = 6;
+export const WORKER_CONTRACT = 7;
 
 export type ReaderFactory = (connection: Tables<"cloud_connections">) => Promise<AzureReader>;
 

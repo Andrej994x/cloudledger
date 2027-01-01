@@ -15,6 +15,7 @@ import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Button } from "@/components/ui/button";
 import { shortId } from "@/components/shared/copy-id";
 import { HowDetectionWorks, useAzureDirectories } from "@/features/identity/directories";
+import { connectionLabel } from "@/lib/domain/connection-name";
 import { useConnections, useGraphConnections } from "@/lib/data/hooks";
 import { useCan } from "@/lib/data/workspace-context";
 import { DIRECTORY_KIND_LABEL } from "@/lib/domain/customer-directories";
@@ -270,7 +271,7 @@ export function ConnectSetup({
                 checked={application === c.id}
                 onSelect={() => set({ apps: c.id })}
                 icon={KeyRound}
-                title={`Use the one of ${c.displayName}`}
+                title={`Use the one of ${connectionLabel(c)}`}
                 description="No secret to enter. If it is exposed or expires, both services are affected."
               />
             ))
@@ -340,10 +341,9 @@ function Existing({ connections }: { connections: readonly (Connection | GraphCo
             href={`/app/connections?connection=${c.id}`}
             className="font-medium text-primary hover:underline"
           >
-            {c.displayName}
-          </Link>{" "}
-          ({c.provider === "microsoft_graph" ? "Microsoft Graph" : "Azure"}
-          {c.status === "disabled" && ", disconnected"})
+            {connectionLabel(c)}
+          </Link>
+          {c.status === "disabled" && ", disconnected"}
         </span>
       ))}
     </p>

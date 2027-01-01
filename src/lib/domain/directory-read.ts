@@ -240,7 +240,10 @@ export type PrincipalLookup =
       /** The object the name comes from. */
       object: { connectionId: string; type: DirectoryObjectType; objectId: string };
     }
-  /** The id stays, with the reason; null while names are loading or the role has no access. */
+  /**
+   * The id stays, with the reason; null while names are loading or the role has no access. The
+   * reason is one sentence without a full stop, which the page adds where it needs one.
+   */
   | { kind: "id"; reason: string | null; cause: NameCause | null };
 
 /**
@@ -268,7 +271,7 @@ export function principalName(
     return without(
       "unsupported",
       principal.type
-        ? `Name not available: Microsoft lists the type as ${principal.type}. CloudLedger reads names only for users, groups and service principals.`
+        ? `Name not available: Microsoft lists the type as ${principal.type}, and CloudLedger reads names only for users, groups and service principals`
         : "Name not available: Microsoft did not report the principal type",
     );
   const tenant = azure?.externalTenantId?.toLowerCase();

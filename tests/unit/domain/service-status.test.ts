@@ -56,6 +56,11 @@ const LISTS = [
   "directory_groups",
   "directory_applications",
   "directory_service_principals",
+  "directory_application_owners",
+  "directory_service_principal_owners",
+  "directory_granted_permissions",
+  "directory_federated_credentials",
+  "directory_group_members",
 ] as const;
 const graph = (o: Partial<GraphConnection> = {}) =>
   ({

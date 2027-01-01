@@ -140,11 +140,34 @@ describe("Identity overview", () => {
     expect(t.getByTestId("read-user")).toHaveTextContent(/The last read failed\. Showing data of/);
   });
 
-  it("one line when every list and relation is current (H-07)", async () => {
-    show(<IdentityPage />);
-    const t = await tenant(full());
+  it("one line when every list and relation is current and complete (H-07)", async () => {
+    const c = full();
+    const capabilities = {
+      ...c.capabilities,
+      directory_group_members: c.capabilities.directory_groups,
+    };
+    show(<IdentityPage />, {
+      listGraphConnections: () => Promise.resolve([{ ...c, capabilities }]),
+    });
+    const t = await tenant(c);
     expect(t.getAllByText(/^Last complete read/)).toHaveLength(1);
     expect(t.queryByTestId(/^read-(?!summary)/)).toBeNull();
+  });
+
+  it("group members with a limit are never called complete, on the page or in the details (D1)", async () => {
+    show(<IdentityPage />);
+    const t = await tenant(full());
+    const line = t.getByTestId("read-group_member");
+    expect(line).toHaveTextContent("Read with limits");
+    expect(line).toHaveTextContent(
+      /Members can be missing: Microsoft leaves service principals out .* does not return hidden members/,
+    );
+    expect(t.queryAllByTestId(/^read-(?!summary)/)).toHaveLength(1);
+    fireEvent.click(t.getByRole("button", { name: /^All reads/ }));
+    const all = within(await screen.findByRole("dialog"));
+    const row = all.getByText("group members").closest("li")!;
+    expect(row).toHaveTextContent("StateRead with limits");
+    expect(row).not.toHaveTextContent("Read completely");
   });
 
   it("a check that failed for some applications gives a number with what is missing", async () => {

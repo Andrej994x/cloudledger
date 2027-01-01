@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { notChecked, readsMembersTogether } from "@/lib/cloud/providers/graph/permissions";
 import {
   readApiPermissions,
   readRelation,
@@ -7,9 +8,11 @@ import {
 } from "@/lib/cloud/providers/graph/relations";
 import {
   apiDefinitionRequest,
+  GROUP_MEMBERS_TOGETHER,
   isAllowedGraphPath,
   RELATION_REQUESTS,
   relationRequest,
+  REQUIRED_PERMISSIONS,
   SOURCE_REQUESTS,
 } from "@/lib/cloud/providers/graph/requests";
 import {
@@ -60,7 +63,11 @@ function transport(opts: GraphTransportOptions = {}) {
   );
 }
 
-async function read(relation: DirectoryRelation, limits: Partial<RelationLimits> = {}) {
+async function read(
+  relation: DirectoryRelation,
+  limits: Partial<RelationLimits> = {},
+  opts: { together?: boolean } = {},
+) {
   const rows: RelationRow[] = [];
   const result = await readRelation(
     transport(),
@@ -71,9 +78,14 @@ async function read(relation: DirectoryRelation, limits: Partial<RelationLimits>
         : relation === "granted_permission" || relation === "service_principal_owner"
           ? tenant.servicePrincipals
           : tenant.applications
-      ).map((r) => String(r.id)),
+      ).map((r) => ({
+        id: String(r.id),
+        ...(Array.isArray(r.groupTypes)
+          ? { microsoft365: (r.groupTypes as string[]).includes("Unified") }
+          : {}),
+      })),
     async (more) => void rows.push(...more),
-    { limits: { ...LIMITS, ...limits } },
+    { limits: { ...LIMITS, ...limits }, ...opts },
   );
   /** What the database makes of the parts of one object. */
   const of = (object: string) => {
@@ -209,8 +221,86 @@ describe("owners", () => {
   });
 });
 
-describe("group members", () => {
+describe("group members with only the permissions CloudLedger asks for", () => {
+  const asked = () => mock.calls.map((c) => [c.source, c.status]);
+
+  it("each group alone, without the combined request that is always refused", async () => {
+    tenant.groups = [
+      group(id(1), "security", { members: [...people(4), ref("servicePrincipal", id(2, 5))] }),
+      group(id(2), "nobody"),
+      group(id(3), "team", { groupTypes: ["Unified"], members: people(2) }),
+      group(id(4), "secret", {
+        groupTypes: ["Unified"],
+        visibility: "HiddenMembership",
+        members: people(3),
+      }),
+    ];
+    const { of, result } = await read("group_member", {}, { together: false });
+    expect(asked().every(([source, status]) => source === "group.members" && status === 200)).toBe(
+      true,
+    );
+    // Only a Microsoft 365 group can hide its members, and nothing tells whether this one does.
+    // Every other group can hold service principals, which the list leaves out.
+    for (const n of [1, 2])
+      expect(of(id(n))).toMatchObject({
+        state: "partial",
+        reason: "service_principals_not_listed",
+      });
+    for (const n of [3, 4])
+      expect(of(id(n))).toMatchObject({ state: "partial", reason: "visibility_unknown" });
+    expect(of(id(1)).keys).toHaveLength(4);
+    expect(of(id(4)).keys).toHaveLength(0);
+    expect(result).toMatchObject({ objects: 4, links: 6, unread: {} });
+  });
+
+  it("a directory without groups needs no request at all", async () => {
+    const { rows, result } = await read("group_member", {}, { together: false });
+    expect(mock.calls).toEqual([]);
+    expect(rows).toEqual([]);
+    expect(result).toEqual({ objects: 0, links: 0, unread: {}, transient: null });
+  });
+
+  it("the combined request, where it is tried and refused, still falls back", async () => {
+    tenant.groups = [group(id(1), "security", { members: people(2) })];
+    const { of } = await read("group_member");
+    expect(asked()).toEqual([
+      ["groups.members", 403],
+      ["group.members", 200],
+    ]);
+    expect(of(id(1))).toMatchObject({ state: "partial", reason: "service_principals_not_listed" });
+  });
+
+  it("a stored group whose type is not known may hide its members", async () => {
+    const row = group(id(1), "no type", { members: people(2) });
+    delete row.groupTypes;
+    tenant.groups = [row];
+    const { of } = await read("group_member", {}, { together: false });
+    expect(of(id(1))).toMatchObject({ state: "partial", reason: "visibility_unknown" });
+  });
+});
+
+describe("which permissions allow the combined request", () => {
+  it.each([
+    [[], false],
+    [["AuditLog.Read.All"], false],
+    [["User.Read.All"], false],
+    [["GroupMember.Read.All"], true],
+    [["Group.Read.All"], true],
+    [["AuditLog.Read.All", "Directory.Read.All"], true],
+  ])("%j: %s", (extraRead, together) => {
+    expect(readsMembersTogether({ ...notChecked(new Date().toISOString()), extraRead })).toBe(
+      together,
+    );
+  });
+
+  it("none of them is asked for", () => {
+    for (const p of GROUP_MEMBERS_TOGETHER) expect(REQUIRED_PERMISSIONS).not.toContain(p);
+  });
+});
+
+describe("group members with a wider permission the customer granted anyway", () => {
   const member = (n: number, more: Row = {}) => group(id(n), `group ${n}`, more);
+  beforeEach(() => void tenant.apps[APP]!.permissions.push("GroupMember.Read.All"));
 
   it("a group with few members is complete, service principals and nested groups included", async () => {
     tenant.groups = [

@@ -1,4 +1,4 @@
-import type { GraphConnection } from "./types";
+import type { Connection, GraphConnection } from "./types";
 
 /**
  * Names of the two connections of one application. The service stands once at the end, whatever
@@ -13,6 +13,18 @@ export function nameWithoutService(name: string): string {
 
 export function nameForService(name: string, service: "Azure" | "Microsoft Graph"): string {
   return `${nameWithoutService(name).slice(0, 82)} (${service})`;
+}
+
+/**
+ * A connection wherever Azure and Microsoft Graph can stand side by side: in the Action Center, on
+ * the dashboard, in notices and in the sync history. Both can have the same name, so the service
+ * is always said, once. Notices made by the database use `private.connection_label`, which does
+ * the same.
+ */
+export function connectionLabel(
+  c: Pick<Connection | GraphConnection, "displayName" | "provider">,
+): string {
+  return `${nameWithoutService(c.displayName)} (${c.provider === "microsoft_graph" ? "Microsoft Graph" : "Azure"})`;
 }
 
 /** A stored name whose service was added more than once, shown with it once. */

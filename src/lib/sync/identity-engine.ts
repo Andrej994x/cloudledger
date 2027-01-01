@@ -1,9 +1,14 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { IncompleteResultError, ProviderReadError } from "@/lib/cloud/contract";
 import { GraphAuthError } from "@/lib/cloud/providers/graph/auth";
-import { notChecked } from "@/lib/cloud/providers/graph/permissions";
+import { notChecked, readsMembersTogether } from "@/lib/cloud/providers/graph/permissions";
 import type { GraphReader } from "@/lib/cloud/providers/graph/reader";
-import type { RelationResult, RelationRow } from "@/lib/cloud/providers/graph/relations";
+import type {
+  RelationResult,
+  RelationRow,
+  StoredObject,
+} from "@/lib/cloud/providers/graph/relations";
+import { connectionLabel } from "@/lib/domain/connection-name";
 import {
   CAPABILITY_OF_RELATION,
   CAPABILITY_OF_TYPE,
@@ -31,6 +36,7 @@ import {
   type IdentityCapability,
   type PermissionCheck,
 } from "@/lib/domain/directory";
+import { hasLimits, relationLimitText } from "@/lib/domain/directory-relations";
 import type { CapabilityStatus } from "@/lib/domain/types";
 import { safeDbCode } from "@/lib/errors/safe";
 import type { Database, Json, Tables } from "@/types/database";
@@ -328,7 +334,7 @@ class IdentityRun {
         status: "error",
         message,
         checkedAt: this.now.toISOString(),
-        ...(previous?.lastCompleteAt ? { lastCompleteAt: previous.lastCompleteAt } : {}),
+        ...lastRead(previous),
         ...(waitUntil ? { waitUntil } : {}),
         ...(previous?.throttled ? { throttled: true } : {}),
       };
@@ -384,7 +390,7 @@ class IdentityRun {
         status: this.capabilities[CAPABILITY_OF_TYPE[type]]?.status ?? "error",
         message,
         checkedAt: this.now.toISOString(),
-        ...lastComplete(this.previous[cap]),
+        ...lastRead(this.previous[cap]),
       };
       await this.log("info", `${RELATION_LABEL[relation]}: ${message}`, `${cap}: skipped, no list`);
       return;
@@ -393,7 +399,9 @@ class IdentityRun {
       const saved = this.relationBuffer(cap);
       const granted = new Map<string, Set<string>>();
       const result = await this.deps.reader.readRelation(relation, {
-        storedIds: () => this.storedObjects(type),
+        stored: () => this.storedObjects(type),
+        // Without one of these permissions Microsoft refuses the combined request every time.
+        ...(relation === "group_member" && !this.membersTogether() ? { together: false } : {}),
         order: (ids) => this.longestUnread(relation, ids),
         save: async (rows) => {
           this.assertLease();
@@ -415,7 +423,7 @@ class IdentityRun {
       if (transient) this.transient.set(cap, transient.retryAfterMs);
       this.assertLease();
       commit(result.links);
-      must(
+      const stored = must(
         await this.db.rpc("sync_commit_directory_links", {
           p_job_id: this.job.id,
           p_relation: relation,
@@ -428,6 +436,8 @@ class IdentityRun {
       return {
         count: result.links,
         text: `${result.links} read for ${result.objects} ${DIRECTORY_SHORT[type]}`,
+        // The database decides it from the reads of the single objects, this run's and earlier ones.
+        capability: (stored as { capability?: CapabilityStatus }).capability,
         ...(incomplete ? { incomplete: incomplete.slice(0, 500) } : {}),
       };
     });
@@ -485,19 +495,31 @@ class IdentityRun {
     return state;
   }
 
-  private async storedObjects(type: DirectoryObjectType): Promise<string[]> {
+  /** Whether the application may ask for groups together with their members. */
+  private membersTogether(): boolean {
+    const check = this.permissionCheck ?? parsePermissionCheck(this.connection.permission_check);
+    return !!check && readsMembersTogether(check);
+  }
+
+  private async storedObjects(type: DirectoryObjectType): Promise<StoredObject[]> {
     const rows = await byObjectId((after) =>
       this.db
         .from("directory_objects")
-        .select("object_id")
+        .select("object_id, group_types:properties->groupTypes")
         .eq("connection_id", this.connection.id)
         .eq("object_type", type)
         .is("not_returned_since", null)
+        // The list this relation belongs to was just read. One it did not return is probably deleted:
+        // asking for it would only be refused, and the next list decides.
+        .is("missing_since", null)
         .gt("object_id", after)
         .order("object_id")
         .limit(PAGE),
     );
-    return rows.map((r) => r.object_id);
+    return rows.map(({ object_id: id, group_types: types }) => ({
+      id,
+      ...(Array.isArray(types) ? { microsoft365: types.includes("Unified") } : {}),
+    }));
   }
 
   /** More objects than one run reads alone: those that have waited longest come first. */
@@ -576,9 +598,13 @@ class IdentityRun {
     cap: IdentityCapability,
     label: string,
     permission: string,
-    work: (
-      commit: (count: number) => void,
-    ) => Promise<{ count: number; text: string; incomplete?: string }>,
+    work: (commit: (count: number) => void) => Promise<{
+      count: number;
+      text: string;
+      incomplete?: string;
+      /** As the database stored it, where it knows more than that the read succeeded. */
+      capability?: CapabilityStatus;
+    }>,
   ) {
     const previous = this.previous[cap];
     const ownWait = previous?.waitUntil ? Date.parse(previous.waitUntil) - Date.now() : 0;
@@ -597,23 +623,38 @@ class IdentityRun {
     const started = Date.now();
     let committing: number | null = null;
     try {
-      const { count, text, incomplete } = await work((n) => (committing = n));
+      const { count, text, capability, ...read } = await work((n) => (committing = n));
+      // The database can also find an object of the list that this read did not cover.
+      const incomplete = read.incomplete ?? capability?.message;
+      const relation = isRelationCapability(cap) ? RELATION_OF_CAPABILITY[cap] : null;
+      const limits = relation && hasLimits(capability) ? relationLimitText(relation) : null;
       if (incomplete) {
         this.results[cap] = { status: "partial", count, message: incomplete };
         const wait = this.transient.get(cap);
         this.capabilities[cap] = {
-          status: "partial",
-          message: incomplete,
-          checkedAt,
-          ...lastComplete(previous),
+          ...(capability ?? {
+            status: "partial",
+            message: incomplete,
+            checkedAt,
+            ...lastRead(previous),
+          }),
           ...(wait ? { waitUntil: new Date(Date.now() + wait).toISOString() } : {}),
         };
         await this.log("warn", `${label}: ${text}. ${incomplete}`, `${cap}: read in part`);
         return;
       }
-      this.results[cap] = { status: "succeeded", count };
-      this.capabilities[cap] = { status: "available", checkedAt, lastCompleteAt: checkedAt };
-      await this.log("info", `${label}: ${text}`, `${cap}: read`);
+      // A documented limit is no failure of this run: another one would read the same.
+      this.results[cap] = { status: "succeeded", count, ...(limits ? { message: limits } : {}) };
+      this.capabilities[cap] = capability ?? {
+        status: "available",
+        checkedAt,
+        lastCompleteAt: checkedAt,
+      };
+      await this.log(
+        "info",
+        `${label}: ${text}${limits ? `. ${limits}` : ""}`,
+        `${cap}: read${limits ? " with limits" : ""}`,
+      );
     } catch (e) {
       if (isFenceError(e)) throw e;
       this.assertLease();
@@ -622,14 +663,16 @@ class IdentityRun {
       const stored =
         committing !== null ? (await this.storedState())?.capabilities[cap] : undefined;
       if (committing !== null && stored && sameTime(stored.checkedAt, checkedAt)) {
-        const partial = stored.status === "partial";
-        if (partial || stored.status === "available") {
+        // Without a message only the documented limits are missing.
+        const partial = stored.status === "partial" && !!stored.message;
+        if (stored.status === "partial" || stored.status === "available") {
           this.results[cap] = partial
             ? { status: "partial", count: committing, message: stored.message ?? "" }
             : { status: "succeeded", count: committing };
-          this.capabilities[cap] = partial
-            ? stored
-            : { status: "available", checkedAt, lastCompleteAt: checkedAt };
+          this.capabilities[cap] =
+            stored.status === "partial"
+              ? stored
+              : { status: "available", checkedAt, lastCompleteAt: checkedAt };
           await this.log(
             partial ? "warn" : "info",
             `${label}: ${committing} read${partial ? `. ${stored.message}` : ""}`,
@@ -652,7 +695,7 @@ class IdentityRun {
         status,
         message,
         checkedAt,
-        ...lastComplete(previous),
+        ...lastRead(previous),
         ...(provider?.transient && retryAfterMs !== null
           ? { waitUntil: new Date(Date.now() + retryAfterMs).toISOString() }
           : {}),
@@ -849,7 +892,10 @@ class IdentityRun {
       p_client: this.job.client_id,
       p_category: "sync_failed",
       p_severity: "high",
-      p_title: `Sync failed for ${this.connection.display_name}`.slice(0, 200),
+      p_title: `Sync failed for ${connectionLabel({
+        displayName: this.connection.display_name,
+        provider: "microsoft_graph",
+      })}`.slice(0, 200),
       p_body: (message ?? "").slice(0, 1000),
       p_link: "/connections",
       p_dedupe_key: `sync-failed:${this.job.id}`,
@@ -865,14 +911,18 @@ const ANNOUNCED: ReadonlySet<string> = new Set<IdentityCapability>([
   "directory_granted_permissions",
 ]);
 
-const lastComplete = (s: CapabilityStatus | undefined) =>
-  s?.lastCompleteAt ? { lastCompleteAt: s.lastCompleteAt } : {};
+/** What an attempt that read nothing leaves as it was: the stored data is still of these reads. */
+const lastRead = (s: CapabilityStatus | undefined) => ({
+  ...(s?.lastCompleteAt ? { lastCompleteAt: s.lastCompleteAt } : {}),
+  ...(s?.limitedAt ? { limitedAt: s.limitedAt } : {}),
+});
 
 const sameTime = (a: string | undefined, b: string) => !!a && Date.parse(a) === Date.parse(b);
 
 /**
- * Why the answer does not cover every object; a documented limit of one object is said there. Without a
- * number: this text is part of the connection, which can be managed without `identity.view`.
+ * Why the answer does not cover every object. A documented limit of one object is not among the
+ * reasons: the database finds those (`limitedAt`), and they are no failure. Without a number: this
+ * text is part of the connection, which can be managed without `identity.view`.
  */
 function incompleteText(r: RelationResult): string | null {
   const parts = [
@@ -889,15 +939,24 @@ interface StoredState {
   updatedAt: string;
 }
 
-/** A stored complete read that is newer than what this job knows about a source stays. */
+const readAt = (s: CapabilityStatus | undefined) =>
+  Math.max(Date.parse(s?.lastCompleteAt ?? "") || 0, Date.parse(s?.limitedAt ?? "") || 0);
+
+/**
+ * What is stored about a source stays when it is of a newer read than what this job knows, or of the
+ * same read and a later attempt: a source this job did not ask for keeps a failure recorded meanwhile.
+ */
 function withStoredDates(
   own: DirectoryCapabilities,
   stored: DirectoryCapabilities | undefined,
 ): DirectoryCapabilities {
   const out = { ...own };
   for (const cap of Object.keys(stored ?? {}).filter(isIdentityCapability)) {
-    const at = Date.parse(stored?.[cap]?.lastCompleteAt ?? "");
-    if (at > (Date.parse(out[cap]?.lastCompleteAt ?? "") || 0)) out[cap] = stored![cap];
+    const [theirs, mine] = [stored![cap], out[cap]];
+    const newer =
+      readAt(theirs) - readAt(mine) ||
+      (Date.parse(theirs?.checkedAt ?? "") || 0) - (Date.parse(mine?.checkedAt ?? "") || 0);
+    if (newer > 0) out[cap] = theirs;
   }
   return out;
 }

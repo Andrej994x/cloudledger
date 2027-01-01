@@ -162,7 +162,7 @@ export function ServiceRow({
                 size="sm"
                 variant="outline"
                 disabled={!!sync.blocked}
-                aria-label={`Sync now: ${name}`}
+                aria-label={`Sync now: ${name}, ${title}`}
                 aria-describedby={sync.blocked ? id : undefined}
                 onClick={sync.onSync}
                 className="min-w-26"
@@ -179,7 +179,12 @@ export function ServiceRow({
               </Button>
             )}
             {onOpen && (
-              <Button size="sm" variant="ghost" aria-label={`Details: ${name}`} onClick={onOpen}>
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label={`Details: ${name}, ${title}`}
+                onClick={onOpen}
+              >
                 Details
               </Button>
             )}

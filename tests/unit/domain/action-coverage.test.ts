@@ -20,6 +20,7 @@ const AZURE = ["defender", "advisor", "monitor_alerts", "resource_health", "serv
 const azure = (over: Partial<Connection> = {}) =>
   ({
     id: "a1",
+    provider: "azure",
     displayName: "Azure production",
     status: "active",
     capabilities: Object.fromEntries(AZURE.map((k) => [k, read])),
@@ -28,6 +29,7 @@ const azure = (over: Partial<Connection> = {}) =>
 const graph = (over: Partial<GraphConnection> = {}) =>
   ({
     id: "g1",
+    provider: "microsoft_graph",
     clientId: "c1",
     displayName: "Contoso Entra ID",
     status: "active",
@@ -71,8 +73,8 @@ describe("what an empty Action Center may say", () => {
   ])("application lists %s: unknown, never none", (_what, capabilities, state) => {
     const c = coverage({ graphConnections: [graph({ capabilities })] });
     expect(c.directories.map((d) => [d.connection, d.read.type, d.read.state])).toEqual([
-      ["Contoso Entra ID", "application", state],
-      ["Contoso Entra ID", "service_principal", state],
+      ["Contoso Entra ID (Microsoft Graph)", "application", state],
+      ["Contoso Entra ID (Microsoft Graph)", "service_principal", state],
     ]);
     expect(noActionsText(c).title).toBe("No open items in the data read so far");
     expect(noActionsText(c).description).toContain("no complete read yet");
@@ -82,7 +84,9 @@ describe("what an empty Action Center may say", () => {
     const c = coverage({
       graphConnections: [graph(), graph({ id: "g2", displayName: "Second", capabilities: {} })],
     });
-    expect(new Set(c.directories.map((d) => d.connection))).toEqual(new Set(["Second"]));
+    expect(new Set(c.directories.map((d) => d.connection))).toEqual(
+      new Set(["Second (Microsoft Graph)"]),
+    );
   });
 
   it("an Azure source without a complete read", () => {
@@ -96,7 +100,7 @@ describe("what an empty Action Center may say", () => {
     const c = coverage({ failedLists: [{ connectionId: "g1", type: "application" }] });
     expect(hasUnreadSources(c)).toBe(true);
     expect(noActionsText(c).description).toBe(
-      "Expired credentials could not be loaded for app registrations of Contoso Entra ID.",
+      "Expired credentials could not be loaded for app registrations of Contoso Entra ID (Microsoft Graph).",
     );
   });
 

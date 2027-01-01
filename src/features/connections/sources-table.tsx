@@ -20,7 +20,7 @@ import type { SourceReadState } from "@/lib/domain/read-status";
 import { DATA_STATE_WORD } from "@/lib/domain/service-status";
 import type { SourceCapability } from "@/lib/domain/types";
 
-/** One data source (Azure) or list (Microsoft Graph) of a connection, as it was last read. */
+/** One data source (Azure) or data set (Microsoft Graph) of a connection, as it was last read. */
 export interface SourceLine {
   id: SourceCapability;
   label: string;
@@ -34,6 +34,8 @@ export interface SourceLine {
   /** Said with the count where another page shows a different number. */
   countNote?: string;
   lastCompleteAt: string | null;
+  /** A later read with limits, which is not a complete one. */
+  limitedAt?: string | null;
   lastAttemptAt: string | null;
   /** The latest sync left it out. */
   skipped: boolean;
@@ -51,6 +53,7 @@ const ORDER: readonly SourceReadState[] = [
   "partial",
   "outdated",
   "stale",
+  "limited",
   "complete",
   "not_read",
 ];
@@ -64,7 +67,7 @@ export function SourcesTable({
   staleAfterHours,
 }: {
   lines: readonly SourceLine[];
-  noun: "source" | "list";
+  noun: "source" | "data set";
   staleAfterHours: number;
 }) {
   const [chosen, setChosen] = useState<SourceReadState | "all">("all");
@@ -96,7 +99,9 @@ export function SourcesTable({
         {/* On a narrow panel every row names its own values. */}
         <TableHeader className="hidden @lg:table-header-group">
           <TableRow>
-            <TableHead className="first:pl-0">{noun === "list" ? "List" : "Data source"}</TableHead>
+            <TableHead className="first:pl-0">
+              {noun === "data set" ? "Data set" : "Data source"}
+            </TableHead>
             <TableHead>Status</TableHead>
             <TableHead className="text-right">Records</TableHead>
             <TableHead>Last complete read</TableHead>
@@ -128,7 +133,11 @@ function Records({ line: l }: { line: SourceLine }) {
 
 function Row({ line: l }: { line: SourceLine }) {
   const now = useNow();
-  const read: ReactNode = l.lastCompleteAt ? (
+  const read: ReactNode = l.limitedAt ? (
+    <span title={`${formatDate(l.limitedAt, { time: true })} UTC`}>
+      {relativeTime(l.limitedAt, now)}, with limits
+    </span>
+  ) : l.lastCompleteAt ? (
     <span title={`${formatDate(l.lastCompleteAt, { time: true })} UTC`}>
       {relativeTime(l.lastCompleteAt, now)}
     </span>
@@ -153,7 +162,7 @@ function Row({ line: l }: { line: SourceLine }) {
                 <Records line={l} /> {l.count === 1 ? "record" : "records"} ·{" "}
               </>
             )}
-            Last complete read: {read}
+            {l.limitedAt ? "Last read" : "Last complete read"}: {read}
           </span>
         </p>
         {why && <p className="text-xs wrap-anywhere text-muted-foreground">{why}</p>}
@@ -192,6 +201,7 @@ function LineDetails({ line: l }: { line: SourceLine }) {
       <PopoverContent align="end" className="w-96 text-sm" aria-label={l.label}>
         <p className="mb-2 font-medium">{l.label}</p>
         <dl className="grid gap-1.5 text-xs">
+          {l.limitedAt && <DetailLine label="Read with limits">{time(l.limitedAt, "")}</DetailLine>}
           <DetailLine label="Last complete read">
             {time(l.lastCompleteAt, l.state === "not_read" ? "None yet" : "None recorded")}
           </DetailLine>

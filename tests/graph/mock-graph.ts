@@ -79,7 +79,7 @@ export interface MockCall {
 
 const NEEDS: Record<MockSource, readonly string[]> = {
   users: ["User.ReadBasic.All", "User.Read.All", "Directory.Read.All"],
-  groups: ["Group.ReadBasic.All", "Group.Read.All", "Directory.Read.All"],
+  groups: ["Group.ReadBasic.All", "GroupMember.Read.All", "Group.Read.All", "Directory.Read.All"],
   applications: ["Application.Read.All", "Directory.Read.All"],
   servicePrincipals: ["Application.Read.All", "Directory.Read.All"],
   permissions: ["Application.Read.All", "Directory.Read.All"],
@@ -87,12 +87,19 @@ const NEEDS: Record<MockSource, readonly string[]> = {
   "applications.federatedIdentityCredentials": ["Application.Read.All"],
   "servicePrincipals.owners": ["Application.Read.All", "Directory.Read.All"],
   "servicePrincipals.appRoleAssignments": ["Application.Read.All", "Directory.Read.All"],
-  "groups.members": ["Group.ReadBasic.All", "GroupMember.Read.All", "Directory.Read.All"],
+  // Seen in two real directories (2027-01-01): `Group.ReadBasic.All` is enough for each of the two
+  // requests alone, and the combined one is refused, also where there is no group at all.
+  "groups.members": ["GroupMember.Read.All", "Group.Read.All", "Directory.Read.All"],
   "application.owners": ["Application.Read.All", "Directory.Read.All"],
   "application.federatedIdentityCredentials": ["Application.Read.All"],
   "servicePrincipal.owners": ["Application.Read.All", "Directory.Read.All"],
   "servicePrincipal.appRoleAssignments": ["Application.Read.All", "Directory.Read.All"],
-  "group.members": ["Group.ReadBasic.All", "GroupMember.Read.All", "Directory.Read.All"],
+  "group.members": [
+    "Group.ReadBasic.All",
+    "GroupMember.Read.All",
+    "Group.Read.All",
+    "Directory.Read.All",
+  ],
   servicePrincipal: ["Application.Read.All", "Directory.Read.All"],
 };
 /** "`$expand` typically returns a maximum of 20 items", without a next link. */

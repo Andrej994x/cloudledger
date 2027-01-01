@@ -166,9 +166,22 @@ describe("directory names in Azure role assignments", () => {
     const cell = screen.getByRole("button", { name: `Copy principal ID ${id}` }).closest("td")!;
     expect(within(cell).getByText("Foreign group")).toBeInTheDocument();
     expect(cell).toHaveTextContent(
-      "Name not available: Microsoft lists the type as ForeignGroup. CloudLedger reads names only for users, groups and service principals.",
+      "Name not available: Microsoft lists the type as ForeignGroup, and CloudLedger reads names only for users, groups and service principals",
     );
     expect(cell).not.toHaveTextContent(/tenant|external|partner|deleted/i);
+  });
+
+  it("the reason of all of them is one sentence with one full stop (D3)", async () => {
+    show(full().clientId, {
+      listProviderRecords: (async (...args: Parameters<EstateRepository["listProviderRecords"]>) =>
+        (await repo.listProviderRecords(...args)).map((r) =>
+          r.source === "role_assignment" ? { ...r, state: "ForeignGroup" } : r,
+        )) as never,
+    });
+    const said = await screen.findByTestId("principal-ids-only");
+    expect(said.textContent).toBe(
+      "Principals without a name are shown by ID. Name not available: Microsoft lists the type as ForeignGroup, and CloudLedger reads names only for users, groups and service principals.",
+    );
   });
 
   it("a failed lookup leaves the ids and says so", async () => {

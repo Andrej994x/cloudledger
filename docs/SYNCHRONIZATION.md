@@ -190,7 +190,7 @@ stateDiagram-v2
 The narrow kinds `changes`, `governance` and `monitoring` exist for bounded retries; users and
 the scheduler start `full` jobs. Existing connections get the C2–C6 capabilities on their next
 Full Sync without any user action (worker contract 3; Microsoft Graph Core raised it to 4, the choice of subscriptions
-to 5, the relations of a directory to 6).
+to 5, the relations of a directory to 6, and their limits to 7).
 
 A `full` job runs these stages in order. **Each stage fails in isolation**: an error is
 recorded against its capability and the next stage still runs.

@@ -24,6 +24,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Segmented, SegmentedItem } from "@/components/ui/segmented";
+import { connectionLabel } from "@/lib/domain/connection-name";
 import {
   useClientMap,
   useConnections,
@@ -50,7 +51,6 @@ import {
   relativeTime,
 } from "@/lib/domain/format";
 import { readsShortText } from "@/lib/domain/read-status";
-import { isGraph } from "@/lib/domain/shared-application";
 import type {
   Connection,
   ConnectionSyncState,
@@ -887,12 +887,11 @@ function ConnectionLine({
           href={href(`/connections?connection=${c.id}`)}
           className="font-medium wrap-anywhere hover:underline"
         >
-          {c.displayName}
+          {connectionLabel(c)}
         </Link>
         <span className="block text-xs wrap-anywhere text-muted-foreground">
           {[
             client,
-            isGraph(c) ? "Microsoft Graph" : null,
             last && last !== "not_loaded"
               ? `last sync ${last.status ? `${syncStatusLabel(last.status).toLowerCase()} ` : ""}${relativeTime(last.at)}`
               : last === null

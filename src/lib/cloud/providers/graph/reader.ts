@@ -12,6 +12,7 @@ import {
   type RelationLimits,
   type RelationResult,
   type RelationRow,
+  type StoredObject,
 } from "./relations";
 import { ownPermissionsRequest, SOURCE_REQUESTS } from "./requests";
 import { GraphIncompleteError, type GraphTransport } from "./transport";
@@ -39,8 +40,13 @@ export interface GraphReader {
 }
 
 export interface RelationIo {
-  /** Ids of the stored objects of the list. */
-  storedIds: () => Promise<string[]>;
+  /** The stored objects of the list. */
+  stored: () => Promise<StoredObject[]>;
+  /**
+   * False: each object is asked for alone from the start, because the combined request is known
+   * to be refused with the application's permissions.
+   */
+  together?: boolean;
   save: (rows: RelationRow[]) => Promise<void>;
   order?: (ids: string[]) => Promise<string[]>;
 }
@@ -91,7 +97,8 @@ export class GraphReadClient implements GraphReader {
   }
 
   readRelation(relation: DirectoryRelation, io: RelationIo): Promise<RelationResult> {
-    return readRelation(this.transport, relation, io.storedIds, io.save, {
+    return readRelation(this.transport, relation, io.stored, io.save, {
+      ...(io.together === false ? { together: false } : {}),
       ...(this.limits ? { limits: this.limits } : {}),
       ...(io.order ? { order: io.order } : {}),
     });

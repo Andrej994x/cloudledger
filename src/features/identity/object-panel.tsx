@@ -15,6 +15,7 @@ import {
   RecordSection,
   TechnicalDetails,
 } from "@/features/shared/record-panel";
+import { connectionLabel } from "@/lib/domain/connection-name";
 import { fetchResourcesByKey, clientResourceKey } from "@/lib/data/fetch-all";
 import { useConnections, useGraphConnections, usePagedQuery, useRepoQuery } from "@/lib/data/hooks";
 import { useNow } from "@/lib/data/use-now";
@@ -36,7 +37,7 @@ import {
   managedIdentityKind,
   objectReadText,
   ORIGIN_LABEL,
-  ORIGIN_TEXT,
+  originText,
   relatedKind,
   type ObjectRead,
   type PermissionEntry,
@@ -315,7 +316,9 @@ function Overview({ object: o }: { object: DirectoryObject }) {
       </Facts>
       {(o.type === "application" || o.type === "service_principal") && <UsedHere object={o} />}
       {o.type === "service_principal" && o.origin && o.origin !== "tenant" && (
-        <p className="text-xs text-muted-foreground">{ORIGIN_TEXT[o.origin]}</p>
+        <p className="text-xs text-muted-foreground">
+          {originText({ properties: o.properties, origin: o.origin })}
+        </p>
       )}
       {o.type === "user" && (
         <p className="text-xs text-muted-foreground">
@@ -348,7 +351,7 @@ function UsedHere({ object: o }: { object: DirectoryObject }) {
             href={href(`/connections?connection=${c.id}`)}
             className="font-medium text-primary hover:underline"
           >
-            {c.displayName}
+            {connectionLabel(c)}
           </Link>
         </span>
       ))}

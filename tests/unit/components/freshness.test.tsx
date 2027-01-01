@@ -49,7 +49,9 @@ describe("the dashboard names old and missing reads once, for each connection", 
         inventory: { status: "available", lastCompleteAt: hoursAgo(1) },
       },
     });
-    expect(notice()).toHaveTextContent("Tenant 0: stale, last complete read 4 days ago (costs)");
+    expect(notice()).toHaveTextContent(
+      "Tenant 0 (Azure): stale, last complete read 4 days ago (costs)",
+    );
   });
 
   it.each<[string, Partial<Connection>]>([
@@ -73,7 +75,7 @@ describe("the dashboard names old and missing reads once, for each connection", 
 
   it("a read that failed without an earlier complete one is not available, not stale (F-02)", () => {
     show({ capabilities: { costs: { status: "error" } } });
-    expect(notice()).toHaveTextContent("Tenant 0: not available: costs");
+    expect(notice()).toHaveTextContent("Tenant 0 (Azure): not available: costs");
     expect(notice()).not.toHaveTextContent(/stale/);
   });
 
@@ -110,9 +112,17 @@ describe("Microsoft Graph has its own line in the same place (C-14)", () => {
     ];
     show();
     expect(notice()).toHaveTextContent(
-      "Entra ID: stale, last complete read 4 days ago (users); not available: groups",
+      "Entra ID (Microsoft Graph): stale, last complete read 4 days ago (users); not available: groups",
     );
     expect(notice()).not.toHaveTextContent("app registrations");
+  });
+
+  it("an Azure and a Graph connection with one name can be told apart (D2)", () => {
+    const capabilities = { directory_users: read(100), costs: read(100) };
+    directories = [directory({ displayName: "Contoso Production", capabilities })];
+    show({ displayName: "Contoso Production", capabilities });
+    expect(notice()).toHaveTextContent(/Contoso Production \(Azure\): stale, .* \(costs\)/);
+    expect(notice()).toHaveTextContent(/Contoso Production \(Microsoft Graph\): .* \(users\)/);
   });
 
   it("stays in a subscription scope, which narrows Azure only", () => {
@@ -125,7 +135,7 @@ describe("Microsoft Graph has its own line in the same place (C-14)", () => {
       }),
     ];
     render(<DashboardDataNotice scope={{ ...everywhere, reads: () => false } as ScopeFilter} />);
-    expect(notice()).toHaveTextContent("Entra ID: stale");
+    expect(notice()).toHaveTextContent("Entra ID (Microsoft Graph): stale");
     expect(notice()).not.toHaveTextContent("Other subscription");
   });
 

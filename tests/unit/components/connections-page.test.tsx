@@ -3,7 +3,12 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EstateRepository, Workspace } from "@/lib/data/repository";
 import { WorkspaceProvider } from "@/lib/data/workspace-context";
-import type { Connection, GraphConnection, Subscription } from "@/lib/domain/types";
+import type {
+  CapabilityStatus,
+  Connection,
+  GraphConnection,
+  Subscription,
+} from "@/lib/domain/types";
 import { ROLE_PERMISSIONS, type Role } from "@/lib/permissions";
 import { client, connection } from "../factories";
 
@@ -62,6 +67,11 @@ const lists = {
   directory_groups: read,
   directory_applications: read,
   directory_service_principals: read,
+  directory_application_owners: read,
+  directory_service_principal_owners: read,
+  directory_granted_permissions: read,
+  directory_federated_credentials: read,
+  directory_group_members: read,
 };
 const azure = (o: Partial<Connection> = {}) =>
   connection({
@@ -263,7 +273,10 @@ describe("one client, two directories, one subscription that pays for the second
     for (const n of ["52", "7", "31", "0"]) expect(card.queryByText(n)).toBeNull();
     fireEvent.click(card.getByRole("button", { name: "See what" }));
     const details = within(await screen.findByRole("dialog"));
-    expect(details.getByRole("tab", { name: "Lists" })).toHaveAttribute("aria-selected", "true");
+    expect(details.getByRole("tab", { name: "Data sets" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
     expect(details.getByTestId("source-directory_groups")).toHaveTextContent("Unavailable");
     expect(details.getByTestId("source-directory_service_principals")).toHaveTextContent(
       "Not read yet",
@@ -281,10 +294,66 @@ describe("one client, two directories, one subscription that pays for the second
     expect(card.getByTestId("data-notice")).toHaveTextContent("Data older than 48 hours.");
   });
 
+  it.each<[string, CapabilityStatus | undefined, string]>([
+    [
+      "refused",
+      { status: "missing_permission", checkedAt: at },
+      "Microsoft refused access. Needed: Group.ReadBasic.All.",
+    ],
+    ["read in part", { status: "partial", checkedAt: at, message: "No answer" }, "Partly read"],
+    ["never read", undefined, "Not read yet"],
+  ])("group members %s: incomplete, although every list was read", async (_what, state, said) => {
+    data.graph = async () => [
+      graph({ capabilities: { ...lists, directory_group_members: state } }),
+    ];
+    show();
+    const card = within(await screen.findByTestId("graph-connection-g1"));
+    expect(card.getByTestId("data-notice")).toHaveTextContent("Data incomplete.");
+    expect(card.queryByTestId("limits-notice")).toBeNull();
+    fireEvent.click(card.getByRole("button", { name: "See what" }));
+    const details = within(await screen.findByRole("dialog"));
+    const line = details.getByTestId("source-directory_group_members");
+    expect(line.textContent!.replace(/\s+/g, " ")).toContain(said);
+    expect(line).not.toHaveTextContent("Read completely");
+  });
+
+  it("a documented limit is said quietly, without a number, and never as a complete read (D1)", async () => {
+    data.graph = async () => [
+      graph({
+        capabilities: {
+          ...lists,
+          directory_group_members: {
+            status: "partial",
+            checkedAt: at,
+            limitedAt: at,
+          },
+        },
+      }),
+    ];
+    show();
+    const card = within(await screen.findByTestId("graph-connection-g1"));
+    expect(card.getByTestId("limits-notice")).toHaveTextContent(
+      "group members can be incomplete. See why",
+    );
+    expect(card.getByTestId("limits-notice").textContent).not.toMatch(/\d/);
+    expect(card.queryByTestId("data-notice")).toBeNull();
+    fireEvent.click(card.getByRole("button", { name: "See why" }));
+    const details = within(await screen.findByRole("dialog"));
+    const line = details.getByTestId("source-directory_group_members");
+    expect(line).toHaveTextContent("Read with limits");
+    expect(line).toHaveTextContent(
+      "Members can be missing: Microsoft leaves service principals out of the list of one group and does not return hidden members, and a list of more than 50,000 is not collected.",
+    );
+    expect(line).toHaveTextContent(", with limits");
+    expect(line).not.toHaveTextContent("Last complete read");
+    expect(line).not.toHaveTextContent("Read completely");
+  });
+
   it("all is well: no notice at all", async () => {
     show();
     const card = within(await screen.findByTestId("graph-connection-g1"));
     expect(card.queryByTestId("data-notice")).toBeNull();
+    expect(card.queryByTestId("limits-notice")).toBeNull();
     expect(card.getByRole("link", { name: /^Identity of / })).toHaveAttribute(
       "href",
       "/app/identity?connection=g1",
@@ -387,7 +456,9 @@ describe("synchronizing", () => {
     const a = await row();
     await waitFor(() => expect(a.getByTestId("sync-activity")).toBeVisible());
     expect(a.getByTestId("connection-status")).toHaveTextContent("Connected");
-    const button = a.getByRole("button", { name: "Sync now: Production estate" });
+    const button = a.getByRole("button", {
+      name: "Sync now: Production estate, Azure Infrastructure",
+    });
     expect(button).toBeDisabled();
     expect(button).toHaveAccessibleDescription("A sync is already queued.");
     expect(button).toHaveTextContent("Queued");
@@ -428,6 +499,49 @@ describe("synchronizing", () => {
     await row();
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.getByRole("tab", { name: "Sync history" })).toBeVisible();
+  });
+
+  it("the history and the buttons name the service of connections with one name (D2)", async () => {
+    data.azure = async () => [azure({ displayName: "Contoso Production" })];
+    data.graph = async () => [graph({ displayName: "Contoso Production" })];
+    const run = (id: string, connectionId: string, kind: string) => ({
+      id,
+      clientId: CLIENT,
+      connectionId,
+      kind,
+      trigger: "manual",
+      status: "succeeded",
+      attempts: 1,
+      progress: 100,
+      stage: null,
+      capabilityResults: {},
+      stats: {},
+      errorSummary: null,
+      createdAt: at,
+      runAfter: at,
+      retryCapabilities: null,
+      startedAt: at,
+      finishedAt: at,
+    });
+    const history = {
+      listSyncJobs: async () => ({
+        rows: [run("j1", "a1", "full"), run("j2", "g1", "identity")],
+        total: 2,
+      }),
+    } as unknown as Partial<EstateRepository>;
+    const first = show("owner", history);
+    await row();
+    for (const service of ["Azure Infrastructure", "Microsoft Graph"])
+      expect(
+        screen.getByRole("button", { name: `Sync now: Contoso Production, ${service}` }),
+      ).toBeVisible();
+    first.unmount();
+    query = "view=history";
+    show("owner", history);
+    const entry = async (name: string) => (await screen.findByText(name)).closest("tr");
+    expect(await entry("Contoso Production (Azure)")).not.toBeNull();
+    expect(await entry("Contoso Production (Microsoft Graph)")).not.toBeNull();
+    expect(screen.queryByText("Contoso Production")).toBeNull();
   });
 
   it("without a job the history is a sentence, not an empty table", async () => {

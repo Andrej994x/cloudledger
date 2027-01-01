@@ -4,6 +4,7 @@ import { AlertTriangle, Clock } from "lucide-react";
 import Link from "next/link";
 import { DetailsPopover, DirectoryReadList, SourceReadList } from "@/features/shared/read-details";
 import type { ScopeFilter } from "@/features/shared/scope-filter";
+import { connectionLabel } from "@/lib/domain/connection-name";
 import { useConnections, useGraphConnections } from "@/lib/data/hooks";
 import { useNow } from "@/lib/data/use-now";
 import { useHref, useWorkspace } from "@/lib/data/workspace-context";
@@ -94,11 +95,13 @@ export function DashboardDataNotice({ scope }: { scope: ScopeFilter }) {
                 href={href(`/connections?connection=${c.id}`)}
                 className="font-medium hover:underline"
               >
-                {c.displayName}
+                {connectionLabel(c)}
               </Link>
               : {text}
             </span>
-            <DetailsPopover title={`${c.displayName}, state of the data`}>{details}</DetailsPopover>
+            <DetailsPopover title={`${connectionLabel(c)}, state of the data`}>
+              {details}
+            </DetailsPopover>
           </li>
         ))}
         {rows.length > shown.length && (

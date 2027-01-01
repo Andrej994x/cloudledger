@@ -276,7 +276,7 @@ describe("names of Azure RBAC principals (plan 5.4)", () => {
   it.each(["ForeignGroup", "Device", "AgentUser"])(
     "%s: a type Core does not read keeps the id and names the type, whatever the connection",
     (type) => {
-      const reason = `Name not available: Microsoft lists the type as ${type}. CloudLedger reads names only for users, groups and service principals.`;
+      const reason = `Name not available: Microsoft lists the type as ${type}, and CloudLedger reads names only for users, groups and service principals`;
       // An object with the same id under another type is no match, and connecting changes nothing.
       expect(look({ type, names: [name({ type: "group" })] })).toEqual({
         kind: "id",

@@ -96,7 +96,7 @@ export function DataState({
   of,
 }: {
   reads: ReadSummary;
-  noun: "sources" | "lists";
+  noun: "sources" | "sets";
   /** The connection, for the name of the details. */
   of: string;
 }) {
@@ -125,6 +125,8 @@ function DataExplained({ reads }: { reads: ReadSummary }) {
     switch (state) {
       case "complete":
         return `Read completely in the last ${hours} hours.`;
+      case "limited":
+        return "Read as far as possible. Entries can be missing, and another sync does not change that.";
       case "stale":
         return `Last complete read ${oldest ? relativeTime(oldest, now) : "at a time not recorded"}, longer than ${hours} hours. The stored data stays visible.`;
       case "outdated":

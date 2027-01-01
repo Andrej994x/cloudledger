@@ -9,14 +9,14 @@ import type {
   DirectoryChecks,
   DirectoryFinding,
 } from "@/lib/domain/directory-findings";
-import {
-  applicationOrigin,
-  type ApplicationHit,
-  type AzureIdentity,
-  type RelatedObject,
-  type RelationKind,
-  type RelationQuery,
-  type RelationRows,
+import { applicationOrigin, registrationOrigin } from "@/lib/domain/application-origin";
+import type {
+  ApplicationHit,
+  AzureIdentity,
+  RelatedObject,
+  RelationKind,
+  RelationQuery,
+  RelationRows,
 } from "@/lib/domain/directory-relations";
 import { GRAPH_APPLICATION_ID, impactOf } from "@/lib/domain/high-impact-permissions";
 import type { GraphConnection } from "@/lib/domain/types";
@@ -287,7 +287,7 @@ function impacts(d: DirectoryRelationsData, o: DirectoryObject) {
   }).filter((p) => p.highImpact);
 }
 
-/** Credentials of applications Microsoft does not own, by application. */
+/** Credentials of applications not registered in a directory of Microsoft, by application. */
 function dueCredentials(
   objects: readonly DirectoryObject[],
   test: (end: number) => boolean,
@@ -297,7 +297,7 @@ function dueCredentials(
     { object: DirectoryObject; credentials: DirectoryObject["credentials"] }
   >();
   for (const o of [...objects].sort((a, b) => a.type.localeCompare(b.type))) {
-    if (o.notReturnedSince || !isApplication(o) || applicationOrigin(o) === "microsoft") continue;
+    if (o.notReturnedSince || !isApplication(o) || registrationOrigin(o) === "microsoft") continue;
     const due = o.credentials.filter(
       (c) => !c.renewedByMicrosoft && !!c.endAt && test(Date.parse(c.endAt)),
     );
@@ -330,7 +330,8 @@ export function demoChecks(
       const origin = (x: string) => principals.filter((o) => applicationOrigin(o) === x).length;
       const owners = apps.filter((o) => o.reads.application_owner?.state === "complete");
       const high = principals.filter((o) => impacts(d, o).length);
-      const microsoft = high.filter((o) => applicationOrigin(o) === "microsoft").length;
+      const own = principals.filter((o) => registrationOrigin(o) !== "microsoft");
+      const microsoft = high.filter((o) => registrationOrigin(o) === "microsoft").length;
       return [
         c.id,
         {
@@ -351,11 +352,8 @@ export function demoChecks(
           originExternal: origin("external"),
           originUnknown: origin("unknown"),
           managedIdentities: principals.filter((o) => o.subType === "ManagedIdentity").length,
-          grantsRead: principals.filter(
-            (o) =>
-              applicationOrigin(o) !== "microsoft" &&
-              o.reads.granted_permission?.state === "complete",
-          ).length,
+          grantsOf: own.length,
+          grantsRead: own.filter((o) => o.reads.granted_permission?.state === "complete").length,
           highImpact: high.length - microsoft,
           highImpactMicrosoft: microsoft,
           expired: dueCredentials(mine, dueTest("expired", now, alertDays)).size,
@@ -444,7 +442,7 @@ export function demoFindings(
       )
       .sort(byName);
   return mine
-    .filter((o) => o.type === "service_principal" && applicationOrigin(o) !== "microsoft")
+    .filter((o) => o.type === "service_principal" && registrationOrigin(o) !== "microsoft")
     .flatMap((o) => {
       const high = impacts(d, o);
       return high.length

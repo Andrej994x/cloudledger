@@ -176,10 +176,27 @@ async function row(c: Conn) {
   const { data } = await db.from("cloud_connections").select("*").eq("id", c.id).single();
   return data!;
 }
+/** The states of everything but group members, which have a documented limit and no message. */
+const unlimited = async (c: Conn) => {
+  const { directory_group_members: members, ...rest } = await caps(c);
+  expect(members).toMatchObject({
+    status: "partial",
+    limitedAt: members!.checkedAt,
+  });
+  expect(members!.message).toBeUndefined();
+  return Object.values(rest).map((x) => x.status);
+};
 const caps = async (c: Conn) =>
   (await row(c)).capabilities as Record<
     string,
-    { status?: string; message?: string; lastCompleteAt?: string; waitUntil?: string }
+    {
+      status?: string;
+      message?: string;
+      checkedAt?: string;
+      lastCompleteAt?: string;
+      limitedAt?: string;
+      waitUntil?: string;
+    }
   >;
 
 /** As if the time Microsoft asked for had passed. */
@@ -1326,7 +1343,7 @@ describe("Azure and Graph are independent", () => {
     // The connection stays on the schedule, and a complete read clears it.
     expect((await row(c1)).status).toBe("active");
     expect((await read(c1)).outcome.status).toBe("succeeded");
-    expect(Object.values(await caps(c1)).map((x) => x.status)).toEqual(Array(9).fill("available"));
+    expect(await unlimited(c1)).toEqual(Array(8).fill("available"));
   });
 
   it("a worker error outside the engine, at the last attempt, does the same", async () => {
@@ -1422,7 +1439,7 @@ describe("Azure and Graph are independent", () => {
     await sql`update public.sync_jobs set status = 'cancelled' where status = 'queued'`;
     expect((await read(c1)).outcome.status).toBe("succeeded");
     await db.rpc("enqueue_scheduled_syncs");
-    expect(Object.values(await caps(c1)).map((x) => x.status)).toEqual(Array(9).fill("available"));
+    expect(await unlimited(c1)).toEqual(Array(8).fill("available"));
     await sql`update public.sync_jobs set status = 'cancelled' where status = 'queued'`;
   });
 

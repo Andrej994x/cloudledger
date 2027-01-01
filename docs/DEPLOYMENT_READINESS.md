@@ -114,6 +114,8 @@ Implemented on 2026-12-25, not released. Before it is offered to customers:
 - ☐ Migrations `20261231000100` to `20261231000300` before the matching application and worker (contract 6). They stop
   while a synchronization runs, so the worker is stopped first. A worker of contract 5 may run on the upgraded database; the
   new one refuses a database without them.
+- ☐ Migration `20270101000100` before the matching application and worker (contract 7), in the same order. A worker of contract 6 gets no
+  job afterwards, because it recorded a read with limits as a complete one.
 - ☐ A general worker (or a schedule of its maintenance) runs in production: it alone deletes old history, directory rows,
   metrics and notifications. `pnpm worker:dev` never deletes. Check after the first day that
   `private.maintenance_turns` has no turn that is due for more than a few hours.

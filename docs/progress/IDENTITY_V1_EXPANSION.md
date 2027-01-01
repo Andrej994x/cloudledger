@@ -2,7 +2,8 @@
 
 The last planned functional expansion of CloudLedger V1. It follows the read-only audit of Microsoft Graph usage of
 2026-12-30 (findings C-, L-, F-, H- and U-) and the owner's approval of 2026-12-31. Implemented and tested with synthetic
-data only: no request was sent to Microsoft, no real tenant was synchronized, and the development database was not changed.
+data only. On 2027-01-01 two real directories were read once each, with the owner's approval; what that showed is in
+[section 16](#16-corrections-after-the-first-real-reads-2027-01-01).
 
 **Permissions did not change.** Everything below uses the three application permissions a Microsoft Graph connection already
 has: `User.ReadBasic.All`, `Group.ReadBasic.All` and `Application.Read.All`. A connected directory is not connected again;
@@ -13,19 +14,19 @@ its next synchronization fills the new lists.
 All of them are `GET` on v1.0. The transport allows only these paths, `$select`, `$expand` and `$top` as written in
 [`requests.ts`](../../src/lib/cloud/providers/graph/requests.ts), and Microsoft's own paging link for the same path.
 
-| Data                                                           | Request                                                                                                                                                                   | Permission             | Since    |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | -------- |
-| Users                                                          | `/users?$select=id,displayName,givenName,surname,userPrincipalName,mail&$top=999`                                                                                         | `User.ReadBasic.All`   | Phase 1  |
-| Groups                                                         | `/groups?$select=id,displayName,description,mail,groupTypes,securityEnabled,mailEnabled&$top=999`                                                                         | `Group.ReadBasic.All`  | Phase 1  |
-| App registrations, their credentials, permissions they ask for | `/applications?$select=id,appId,displayName,createdDateTime,signInAudience,keyCredentials,passwordCredentials,requiredResourceAccess&$top=999`                            | `Application.Read.All` | Extended |
-| Enterprise applications, managed identities                    | `/servicePrincipals?$select=id,appId,displayName,servicePrincipalType,accountEnabled,appOwnerOrganizationId,alternativeNames,keyCredentials,passwordCredentials&$top=100` | `Application.Read.All` | Extended |
-| Owners of app registrations                                    | `/applications?$select=id&$expand=owners($select=id)&$top=100`, then `/applications/{id}/owners` where the answer can be cut                                              | `Application.Read.All` | New      |
-| Owners of enterprise applications                              | `/servicePrincipals?$select=id&$expand=owners($select=id)&$top=100`, then `/servicePrincipals/{id}/owners`                                                                | `Application.Read.All` | New      |
-| Permissions granted to applications                            | `/servicePrincipals?$select=id&$expand=appRoleAssignments&$top=100`, then `/servicePrincipals/{id}/appRoleAssignments`                                                    | `Application.Read.All` | New      |
-| Federated credentials                                          | `/applications?$select=id&$expand=federatedIdentityCredentials&$top=100`, then `/applications/{id}/federatedIdentityCredentials`                                          | `Application.Read.All` | New      |
-| Direct members of groups                                       | `/groups?$select=id,visibility&$expand=members($select=id)&$top=100`, then `/groups/{id}/members`                                                                         | `Group.ReadBasic.All`  | New      |
-| Names of the permissions that occur                            | `/servicePrincipals/{id}` or `/servicePrincipals(appId='…')` with `$select=id,appId,appRoles,oauth2PermissionScopes`                                                      | `Application.Read.All` | New      |
-| The connection's own permissions (GR-10)                       | `/servicePrincipals(appId='…')/appRoleAssignments`                                                                                                                        | `Application.Read.All` | Phase 1  |
+| Data                                                           | Request                                                                                                                                                                                                                            | Permission             | Since    |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | -------- |
+| Users                                                          | `/users?$select=id,displayName,givenName,surname,userPrincipalName,mail&$top=999`                                                                                                                                                  | `User.ReadBasic.All`   | Phase 1  |
+| Groups                                                         | `/groups?$select=id,displayName,description,mail,groupTypes,securityEnabled,mailEnabled&$top=999`                                                                                                                                  | `Group.ReadBasic.All`  | Phase 1  |
+| App registrations, their credentials, permissions they ask for | `/applications?$select=id,appId,displayName,createdDateTime,signInAudience,keyCredentials,passwordCredentials,requiredResourceAccess&$top=999`                                                                                     | `Application.Read.All` | Extended |
+| Enterprise applications, managed identities                    | `/servicePrincipals?$select=id,appId,displayName,servicePrincipalType,accountEnabled,appOwnerOrganizationId,alternativeNames,keyCredentials,passwordCredentials&$top=100`                                                          | `Application.Read.All` | Extended |
+| Owners of app registrations                                    | `/applications?$select=id&$expand=owners($select=id)&$top=100`, then `/applications/{id}/owners` where the answer can be cut                                                                                                       | `Application.Read.All` | New      |
+| Owners of enterprise applications                              | `/servicePrincipals?$select=id&$expand=owners($select=id)&$top=100`, then `/servicePrincipals/{id}/owners`                                                                                                                         | `Application.Read.All` | New      |
+| Permissions granted to applications                            | `/servicePrincipals?$select=id&$expand=appRoleAssignments&$top=100`, then `/servicePrincipals/{id}/appRoleAssignments`                                                                                                             | `Application.Read.All` | New      |
+| Federated credentials                                          | `/applications?$select=id&$expand=federatedIdentityCredentials&$top=100`, then `/applications/{id}/federatedIdentityCredentials`                                                                                                   | `Application.Read.All` | New      |
+| Direct members of groups                                       | `/groups/{id}/members`. With a wider read permission the customer granted anyway: `/groups?$select=id,visibility&$expand=members($select=id)&$top=100` first ([section 16](#16-corrections-after-the-first-real-reads-2027-01-01)) | `Group.ReadBasic.All`  | New      |
+| Names of the permissions that occur                            | `/servicePrincipals/{id}` or `/servicePrincipals(appId='…')` with `$select=id,appId,appRoles,oauth2PermissionScopes`                                                                                                               | `Application.Read.All` | New      |
+| The connection's own permissions (GR-10)                       | `/servicePrincipals(appId='…')/appRoleAssignments`                                                                                                                                                                                 | `Application.Read.All` | Phase 1  |
 
 An owner or a member comes with its id and type only. Its name is shown when the directory's own list holds that object,
 otherwise the id stays. No further property of a person is asked for.
@@ -61,8 +62,10 @@ Direct members are collected with the existing permission. CloudLedger does not 
 - Microsoft's v1.0 answer leaves out service principals, so a group never proves that an application is not a member;
 - a group with hidden membership is marked "hidden", never "no members";
 - a list that came on several pages can have changed in between; a missing member counts as gone only after two reads;
-- a group with more than 50,000 members is not collected. It says so itself, and the report counts it as not read. The other
-  groups stay complete, as with hidden membership: another synchronization would not change it.
+- a group with more than 50,000 members is not collected. It says so itself, and the report counts it as not read;
+- group members of a directory are "Read completely" only when every group was read and none of these limits applies to any of them.
+  Otherwise the directory says "Read with limits" and what these are. The synchronization itself succeeds, because another one
+  would not change it. A group without an answer is no limit: then the read is incomplete.
 
 A change of members is one entry per group and read with numbers, and up to 50 ids.
 
@@ -213,8 +216,8 @@ configuration do not change.
 
 5. Start the application and the worker of the one organization as before (`pnpm worker:dev start --organization <id>`). Never start the
    general worker.
-6. Sign in. Every Microsoft Graph connection says "Data incomplete.", all earlier data is there, and Changes has no entry of a
-   directory. Nothing was read from Microsoft yet. Section 12 is next, with its own approval.
+6. Sign in. All earlier data is there, Identity says "Not read yet" for owners, permissions, federated credentials and members of every
+   directory, and Changes has no entry of a directory. Connections shows only the state of the four lists. Nothing was read from Microsoft yet. Section 12 is next, with its own approval.
 
 If step 4 fails, nothing of that migration was applied: each is one transaction. Going back to the earlier code should need no
 restore: the earlier worker was tested on the upgraded database, and every function the earlier application calls kept its form (compared, not
@@ -228,42 +231,52 @@ Graph that answers at once. The times therefore show CloudLedger and its databas
 
 | Directory                                                                                                  | Read         | Requests to Graph | Calls to the database | Time    | Added memory |
 | ---------------------------------------------------------------------------------------------------------- | ------------ | ----------------- | --------------------- | ------- | ------------ |
-| 17,000 objects: 10,000 users, 1,000 groups, 1,000 app registrations, 5,000 enterprise applications         | first        | 557               | 125                   | 12–15 s | 26–39 MB     |
-|                                                                                                            | unchanged    | 557               | 125                   | 7–11 s  | 7 MB         |
-|                                                                                                            | with changes | 597               | 125                   | 7 s     | 10–21 MB     |
-| 100,000 objects: 90,000 users, 5,000 groups, 1,000 app registrations, 4,000 enterprise applications (U-02) | first        | 721               | 301                   | 23–28 s | 133–148 MB   |
-|                                                                                                            | unchanged    | 721               | 301                   | 25–27 s | 47–64 MB     |
-| 100 directories of one organization with about 80 objects each, one after the other (U-07)                 | first        | –                 | –                     | 38–49 s | –            |
+| 17,000 objects: 10,000 users, 1,000 groups, 1,000 app registrations, 5,000 enterprise applications         | first        | 1,437             | 127                   | 17–19 s | 33–38 MB     |
+|                                                                                                            | unchanged    | 1,437             | 127                   | 7–18 s  | 4–16 MB      |
+|                                                                                                            | with changes | 1,477             | 127                   | 7–22 s  | 11–42 MB     |
+| 100,000 objects: 90,000 users, 5,000 groups, 1,000 app registrations, 4,000 enterprise applications (U-02) | first        | 5,466             | 308                   | 29–34 s | 122–133 MB   |
+|                                                                                                            | unchanged    | 5,466             | 308                   | 30–32 s | 122–151 MB   |
+| 100 directories of one organization with about 80 objects each, one after the other (U-07)                 | first        | –                 | –                     | 36–44 s | –            |
 
-- **Pages.** At 100,000 objects every list, filter, check and search answers in under 0.5 s; the list of all expired credentials
-  of any age takes about 1 s, and about 2 s in four questions for 100 directories. With 100 directories the Connections page asks three questions, checks, changes, search and
+Measured three times on 2027-01-01, after the corrections of section 16. Every group is read alone since then, so there are more requests than on
+2026-12-31 (557 and 721), as many as the two real directories had needed after the refusal anyway.
+
+- **Pages.** At 100,000 objects every list, filter, check and search of a directory answers in under 0.5 s; the list of all expired credentials
+  of any age takes 0.6 to 0.7 s, and about 2 s in four questions for 100 directories. With 100 directories the Connections page asks three questions, checks, changes, search and
   the Action Center one each. Names for 5,000 role assignments take 0.2–0.3 s (U-05).
 - **Right after a first large read** the database does not know the size of the new tables yet and can choose a slow plan. The
   same questions were measured with deliberately empty statistics: the slowest takes 2.3 s. Before the correction three of them ran into the
   limit of 8 s.
+- **One very large directory beside many small ones.** The numbers of 100 small directories took 0.1 s or 2.5 to 2.6 s, and a search in the changes of the
+  large one 0.4 s or up to 1.7 s. PostgreSQL judges the size of a directory from a random sample and then sometimes reads the whole table. It is below
+  the limit of 8 s, was not caused by the corrections, and is left as it is.
 - **What a real directory costs.** Requests depend on the number of objects, not on their properties: 1 per 999 users or
   groups, 1 per 100 enterprise applications for the list and for each of two relations, 1 per 100 app registrations for each of two
-  relations, 1 per 100 groups, and one or more for every application or group with 20 or more owners, permissions or members. About 50
-  users, 12 groups, 7 app registrations and 640 enterprise applications make about 30 requests; about 3,500 users and 50
-  applications about 15. Both are calculated, not observed.
+  relations, one or more for every application with 20 or more owners or permissions, one for every app registration without an owner in
+  the joint answer, and one or more for every group. With a wider read permission that the customer granted anyway it is 1 per 100 groups, and
+  one or more for every group of 20 or more members. **Observed on 2027-01-01:** about 50 users, 12 groups, 7 app registrations and 640 enterprise
+  applications made 49 requests; about 3,500 users, no group and 50 applications made 23. One of each was the
+  refused request that is no longer sent.
 - **Microsoft's limits.** Microsoft counts resource units, 3,500 to 8,000 per 10 seconds for one application in one tenant,
   by the size of the tenant. CloudLedger sends the requests of one directory one after another, or a few at a time, and waits as long as `Retry-After` asks.
-- **Largest risk.** A tenant with thousands of groups of 20 or more members needs one request for each of them; at most 5,000 objects are read alone
+- **Largest risk.** A tenant with thousands of groups needs one request for each of them; at most 5,000 objects are read alone
   in one run, the rest at the next ones, and until then those groups say that they were not read.
 
 ## 12. Acceptance with the real tenants
 
-Not done. It needs the owner's approval for the upgrade of the development database and, separately, for the first
-synchronization of each directory (U-01). Nothing in this document proves the behaviour of the real service.
+**Partly done.** On 2027-01-01 the development database was upgraded and each of the two directories was read once, each step with the
+owner's approval. All four lists and five relations were answered, nothing was written to Microsoft, and the defects found are in section 16.
+Still open: the comparison with the Entra admin center (points 2 and 5 to 7 below), a second synchronization (U-01), and a read after the
+corrections. Nothing here proves more about the real service than these two reads.
 
 Before: the worker is stopped, a new backup exists, the three migrations are applied, the new application and the restricted worker
-run. Every Microsoft Graph connection says "Data incomplete." because the new lists were not read yet. That is expected.
+run. Identity says "Not read yet" for owners, permissions, federated credentials and members. That is expected.
 
 **Both directories**
 
 1. Start "Sync now" once. No reconnecting, no consent and no new permission is asked for.
 2. Users, groups, app registrations and enterprise applications have the numbers Microsoft Entra shows at that moment.
-3. Details → each list and relation has a state. A refused relation names the permission and leaves the four lists current.
+3. Identity → "All reads": each list and relation has a state. A refused relation names the permission and leaves the four lists current.
 4. Changes → Identity shows no change of the new lists after this first read.
 5. Compare in the Entra admin center, for three app registrations: owners, requested API permissions, federated credentials, the
    dates of all secrets and certificates.
@@ -368,7 +381,8 @@ an unavailable directory in the address was replaced by all the others.
 
 **Decided, not changed**
 
-- A group above 50,000 members says so itself and does not make the relation of the whole directory incomplete (section 3).
+- A group above 50,000 members says so itself and does not make the relation of the whole directory incomplete. **Changed by the owner on
+  2027-01-01:** the whole is incomplete then (sections 3 and 16).
 - The history of a disconnected directory goes after 30 days with its other data (section 4, GR-05).
 - An open page counts new permissions again once a minute. In the first minute of a day (UTC) the Action Center can therefore still count one that
   Changes no longer shows in its period.
@@ -380,25 +394,33 @@ has a right to any table or function, every table has row-level security, every 
 `identity.view`, every function with the rights of its owner has a fixed search path, and every function a member can run works with
 that member's rights or checks the scope itself.
 
+The corrections of section 16 were read in two rounds on 2027-01-01. The first had five findings. All are corrected: a newer failure could be
+replaced by an older state when a job stored the connection, an object the read did not cover counted as a limit, the kind of limit could
+tell someone without `identity.view` that a group hides its members, a limit without a reason could be shown as complete, and the correction
+of stored states now leaves out objects that came later. The second round confirmed them and had one new finding, which is decided and not changed: a
+group that the latest list did not return once may still be there, so its limit counts until the next read. Calling that read complete would
+claim more than is known. A third, small round read the two functions changed last. It had no defect: one remark came from a list that the export had left out, and
+two describe cases that cannot occur.
+
 ## 15. Checks
 
 On 2026-12-31, on disposable databases with synthetic data. CI repeats all but the scale test, the upgrades, the complete responsive
 matrix and the isolated acceptance.
 
-| Suite                                                                      | Tests             | Result                                                                                                                                                             |
-| -------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Format, lint, types                                                        |                   | clean                                                                                                                                                              |
-| Unit and component                                                         | 2,177             | passed                                                                                                                                                             |
-| Database (pgTAP)                                                           | 1,071 in 39 files | passed                                                                                                                                                             |
-| Schema lint                                                                |                   | passed, after the correction below                                                                                                                                 |
-| Integration                                                                | 802               | 760 passed; 42 need a run of their own, and those of the upgrade and the scale are below                                                                           |
-| Scale, with 17,000 and 100,000 objects and 100 directories                 | 5                 | passed ([section 11](#11-measured))                                                                                                                                |
-| Upgrade from four earlier versions, with data, credentials and queued jobs | 23                | passed                                                                                                                                                             |
-| Production build                                                           |                   | passed                                                                                                                                                             |
-| Browser (Chromium), complete suite                                         | 582               | passed                                                                                                                                                             |
-| Responsive matrix in Chromium, Firefox and WebKit                          | 1,749             | 1,723 passed, 26 skipped by design: touch and phone profiles, which Firefox does not emulate, and keyboard tests in WebKit, where Safari reaches links differently |
-| Isolated acceptance without a route to the internet                        | 33                | passed                                                                                                                                                             |
-| The same in the browser                                                    | 33                | passed: 29 in the complete run, and the part for connecting clients again after its tests were corrected                                                           |
+| Suite                                                                    | Tests             | Result                                                                                                                                                             |
+| ------------------------------------------------------------------------ | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Format, lint, types                                                      |                   | clean                                                                                                                                                              |
+| Unit and component                                                       | 2,177             | passed                                                                                                                                                             |
+| Database (pgTAP)                                                         | 1,071 in 39 files | passed                                                                                                                                                             |
+| Schema lint                                                              |                   | passed, after the correction below                                                                                                                                 |
+| Integration                                                              | 802               | 760 passed; 42 need a run of their own and passed in it: 36 upgrade, 5 scale, 1 mock sign-in                                                                       |
+| Scale, with 17,000 and 100,000 objects and 100 directories               | 5                 | passed ([section 11](#11-measured))                                                                                                                                |
+| Upgrade from seven earlier versions, with data, credentials, queued jobs | 36                | passed                                                                                                                                                             |
+| Production build                                                         |                   | passed                                                                                                                                                             |
+| Browser (Chromium), complete suite                                       | 582               | passed                                                                                                                                                             |
+| Responsive matrix in Chromium, Firefox and WebKit                        | 1,749             | 1,723 passed, 26 skipped by design: touch and phone profiles, which Firefox does not emulate, and keyboard tests in WebKit, where Safari reaches links differently |
+| Isolated acceptance without a route to the internet                      | 33                | passed                                                                                                                                                             |
+| The same in the browser                                                  | 33                | passed: 29 in the complete run, and the part for connecting clients again after its tests were corrected                                                           |
 
 **Found by these runs and corrected**
 
@@ -407,6 +429,8 @@ matrix and the isolated acceptance.
 - Six tests of the isolated acceptance expected earlier names, places and numbers: the field with the name of a member, a change of members as
   one entry with numbers, the reason of a refused list, which now stands below the numbers, a badge counted as a directory, and the relations
   that are read again together with their list. The application was right in all of them.
+- The upgrade test of the subscription choice, first run again after the upgrade of the development database, took 6 for a worker version
+  the database does not know. Since the second migration 6 is the current one. The test now asks with 7; the application was right.
 - The width of the dashboard at 568×320, which failed now and then in WebKit: the drawing area of a chart was wider than its box for a
   moment. The test for it fails on the earlier build and passes in all three browsers.
 
@@ -414,3 +438,73 @@ The correction after the fourth review round, in one database function, came aft
 Microsoft Graph integration tests and the four upgrades were repeated. CI runs the rest on every push.
 
 **Not checked:** a physical phone or tablet, a screen reader, any answer of the real Microsoft service to the new requests.
+
+## 16. Corrections after the first real reads (2027-01-01)
+
+The owner approved one read of each of two real directories. They showed defects that synthetic data had hidden. All of them are
+corrected and tested with synthetic data only; no further request was sent to Microsoft. Nothing below needs another permission.
+
+### What was wrong and what it is now
+
+| Defect                                                                                                                                                                                       | Now                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **D1** "Read completely" for group members although every group had a limit. The state of the whole directory followed from the answers, not from the limits of the single groups            | The database decides it from the reads of all groups of the current list: a group with a documented limit or above 50,000 members makes the whole "Read with limits", with its own date, and a group the read did not cover makes it incomplete. The connection says which limits exist and not which one applied, because it is also seen without access to identity data; Identity names the reason of each group. "Last complete read" keeps the date of a read without any limit, or stays empty. The same rule holds for owners, permissions and federated credentials. States stored earlier are corrected without a new read |
+| **403** The request for all groups together with their members was refused in both directories, also in one without a group. `Group.ReadBasic.All` is enough for each of its two parts alone | It is sent only when the checked permissions of the application contain `GroupMember.Read.All`, `Group.Read.All` or `Directory.Read.All`. CloudLedger does not ask for any of them. Otherwise every group is read alone from the start, and a directory without groups needs no request. The fallback after a refusal stays. Members of a group the latest list did not return are not asked for either                                                                                                                                                                                                                             |
+| A consequence of the 403: no group said whether it hides its members, so a change of members would never have been recorded                                                                  | Only a Microsoft 365 group can hide its members, and the list of groups says which ones are of that kind. Every other group can be compared with its next read                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| **D2** An Azure and a Microsoft Graph connection with one name could not be told apart                                                                                                       | In the Action Center, on the dashboard, in new notifications, in the sync history and where both stand side by side the service follows the name, once: "Name (Azure)", "Name (Microsoft Graph)". Notifications sent earlier keep their text                                                                                                                                                                                                                                                                                                                                                                                        |
+| **D3** Two full stops in Security → Access                                                                                                                                                   | The reason is one sentence without a full stop, and the page adds it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| **D4** Microsoft Graph Command Line Tools was shown as an application of another organization                                                                                                | See below                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Connections spoke about the four lists only, so a refused or incomplete relation was not visible there                                                                                       | The row counts all nine data sets. Something refused, failed or not read yet: "Data incomplete. See what". Only documented limits: a quiet "group members can be incomplete. See why". No number in the row                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `pnpm dev` opened at `127.0.0.1` refused the page its updates, and the sign-in form did not react                                                                                            | That address is allowed in development. A tab that loads again and again was seen three times with `pnpm dev` and was **not reproduced** in seven attempts, so its cause is not known and nothing is claimed to be fixed. A browser test holds that a page of the built application does not load again by itself                                                                                                                                                                                                                                                                                                                   |
+
+**Found while testing the corrections:** the notice about a credential that an earlier worker asks for still had the bare name of the connection; and the
+comparison with the published application IDs took 2.8 s for 19,000 applications, because the list was prepared again for every row. It takes 0.15 s now.
+
+### Where an application comes from
+
+Microsoft returns the tenant an application is registered in. Its documentation names two tenants as its own, and applications it owns
+are registered in others too. So an application is "Microsoft" when its tenant is one of the two, or when its **application ID** is one
+that Microsoft publishes. [`microsoft-applications.json`](../../src/lib/domain/microsoft-applications.json) holds 283 of them with the
+three pages they come from and the day they were read. An application ID belongs to one application in every tenant. A name proves
+nothing and is never used. The list does not grow by itself, and an application that is not on it keeps "another tenant" or "unknown".
+
+The checks do not use the list. They leave out only applications registered in Microsoft's two tenants, as before, so that a high-impact
+permission of an application such as Microsoft Graph Command Line Tools stays a finding: the customer granted it. The page says this rule.
+
+`b2c-extensions-app` is a registration Azure AD B2C makes in the customer's own directory, with an ID that differs in every directory.
+Without an owner it stays a finding, because nothing in Microsoft's answer separates it from another registration with that name. The
+text of the check says that Microsoft makes such registrations and that this one must not be deleted
+([Microsoft](https://learn.microsoft.com/azure/active-directory-b2c/extensions-app)).
+
+### Migration
+
+`20270101000100_graph_sync_corrections.sql`: functions, and the stored state of reads with limits. No object, link, credential, job or
+notification changes, and it refuses to run while a synchronization runs. The worker that called such a read complete (contract 6) gets no job
+afterwards; the new one (contract 7) refuses a database without the migration. Order: stop the worker, back up, migrate, start the new
+application and worker. It is **not applied to the development database**; that needs its own approval.
+
+### Checks
+
+On 2027-01-01, on disposable databases with synthetic data.
+
+| Suite                                                                    | Tests             | Result                                                                                                                |
+| ------------------------------------------------------------------------ | ----------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Format, lint, types                                                      |                   | clean                                                                                                                 |
+| Unit and component                                                       | 2,220             | passed                                                                                                                |
+| Database (pgTAP)                                                         | 1,138 in 40 files | passed                                                                                                                |
+| Schema lint, generated types                                             |                   | clean, current                                                                                                        |
+| Integration                                                              | 812               | 764 passed; 48 need a run of their own: 42 upgrade and 5 scale, passed in it, and 1 with a mock sign-in, not repeated |
+| Scale, with 17,000 and 100,000 objects and 100 directories               | 5                 | passed, three times ([section 11](#11-measured))                                                                      |
+| Upgrade from eight earlier versions, with data, credentials, queued jobs | 42                | passed                                                                                                                |
+| Production build                                                         |                   | passed                                                                                                                |
+| Browser (Chromium), complete suite                                       | 583               | passed: 581 in the complete run, and two whose tests were wrong after their correction                                |
+| Responsive, the pages that changed, in Chromium, Firefox and WebKit      | 729               | 703 passed, 26 skipped by design, as before                                                                           |
+| Isolated acceptance without a route to the internet                      | 33                | passed                                                                                                                |
+| The same in the browser                                                  | 33                | passed                                                                                                                |
+
+The complete integration run showed one defect, the notice above; its file passes after the correction. The two browser tests that were wrong: one
+expected the earlier text of the dashboard, and the new one about repeated loading waited for a silence of the network that the CAPTCHA of the
+sign-in page never gives. The last two changes of the migration came after the integration, browser and isolated runs. After them the database tests, the schema lint, the
+directory, worker and retention tests, two upgrades and the scale test were repeated; CI runs the complete integration and browser suites.
+
+**Not checked:** a physical phone or tablet, a screen reader, and the answer of the real Microsoft service after the corrections.

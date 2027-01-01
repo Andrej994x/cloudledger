@@ -98,15 +98,20 @@ export function readReason(status: CapabilityStatus | undefined): string | null 
  * stale: the last complete read is older than the threshold;
  * partial: only part was ever read; unavailable: nothing could be read; not_read: no
  * synchronization read it yet.
+ * limited (only owners, members and the like of a directory): everything that can be read was
+ * read, and the answer is known not to be the whole, so it is never called complete.
  */
 export type SourceReadState =
-  "complete" | "outdated" | "stale" | "partial" | "unavailable" | "not_read";
+  "complete" | "limited" | "outdated" | "stale" | "partial" | "unavailable" | "not_read";
+
+/** The states of one Azure source; "limited" is only said about a directory. */
+export type AzureReadState = Exclude<SourceReadState, "limited">;
 
 export interface SourceRead {
   connectionId: string;
   connection: string;
   capability: Capability;
-  state: SourceReadState;
+  state: AzureReadState;
   /** Short reason the latest attempt did not complete; null when it did or none was made. */
   reason: string | null;
   /** The stored message of the latest attempt, unchanged. */
@@ -130,7 +135,7 @@ export function sourceRead(
   const read = connectionRead(status, now, staleAfterHours);
   const bySync = !!status && status.source !== "connection_check" && status.status !== "unknown";
   const age = read.completeAt ? (now.getTime() - Date.parse(read.completeAt)) / 3_600_000 : null;
-  const state: SourceReadState =
+  const state: AzureReadState =
     read.outcome === "complete"
       ? read.stale
         ? "stale"
@@ -158,6 +163,7 @@ export function sourceRead(
 
 export const SOURCE_READ_LABEL: Record<SourceReadState, string> = {
   complete: "Read completely",
+  limited: "Read with limits",
   outdated: "Latest attempt not complete",
   stale: "Stale",
   partial: "Partly read",
@@ -227,7 +233,7 @@ export function sourceReadsText(reads: readonly SourceRead[]): string | null {
     if (r.state === "unavailable" || r.state === "partial")
       return `${sourceReadText(r)} This applies to all ${reads.length} connections.`;
   }
-  const count = (s: SourceReadState) => open.filter((r) => r.state === s).length;
+  const count = (s: AzureReadState) => open.filter((r) => r.state === s).length;
   const parts = [
     count("unavailable") ? `${count("unavailable")} unavailable` : null,
     count("partial") ? `${count("partial")} partly read` : null,
@@ -259,19 +265,19 @@ export function sourceReads(
  */
 export function readsState(
   reads: readonly SourceRead[],
-): Exclude<SourceReadState, "complete"> | null {
+): Exclude<AzureReadState, "complete"> | null {
   const open = reads.filter((r) => r.state !== "complete");
   if (!open.length) return null;
   const lacking = reads.filter((r) => !r.hasCompleteRead);
   if (!lacking.length) return open.some((r) => r.state === "stale") ? "stale" : "outdated";
   const states = new Set(lacking.map((r) => r.state));
   return lacking.length === reads.length && states.size === 1
-    ? (lacking[0]!.state as Exclude<SourceReadState, "complete">)
+    ? (lacking[0]!.state as Exclude<AzureReadState, "complete">)
     : "partial";
 }
 
 /** The label of {@link readsState} on a tile or a line, where there is room for one word. */
-export const READS_STATE_LABEL: Record<Exclude<SourceReadState, "complete">, string> = {
+export const READS_STATE_LABEL: Record<Exclude<AzureReadState, "complete">, string> = {
   outdated: "Not current",
   stale: "Stale",
   partial: "Partial",

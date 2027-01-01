@@ -442,7 +442,8 @@ test("the dashboard lists Microsoft Graph connections too, each under its client
     .filter({ has: page.getByText("State and last sync", { exact: true }) });
   await expect(card.getByRole("listitem")).toHaveCount(2);
   const directory = card.getByRole("listitem").filter({ hasText: "Beta directory" });
-  await expect(directory).toContainText("Beta Logistics · Microsoft Graph");
+  await expect(directory).toContainText("Beta directory (Microsoft Graph)");
+  await expect(directory).toContainText("Beta Logistics · never synced");
   // A directory that needs attention is visible here, not only on its own page.
   await expect(directory.getByTestId("service-status")).toHaveAttribute("data-state", "failed");
 

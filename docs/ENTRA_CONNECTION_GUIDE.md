@@ -61,7 +61,7 @@ may see ([Microsoft: permission types](https://learn.microsoft.com/en-us/entra/i
 | Application permission | What it opens                                                              | Status                                                                      |
 | ---------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
 | `User.ReadBasic.All`   | Basic profile of every user                                                | Microsoft's pages disagree about it; the live test decides (GR-02)          |
-| `Group.ReadBasic.All`  | Name, description and type of every group, without members                 | Documented                                                                  |
+| `Group.ReadBasic.All`  | Name, description, type and direct members of every group                  | Documented                                                                  |
 | `Application.Read.All` | App registrations, enterprise applications and their credentials' metadata | Documented; also needed to read the connected application's own permissions |
 
 Do not add others: CloudLedger refuses to read the directory with an application that can change
@@ -167,14 +167,15 @@ While a synchronization waits or runs, **Queued** or **Syncing** stands beside t
 **3. Data.** How many sources, or lists, are in each state. Their names and reasons are one click away, and **Details**
 lists every source with its last complete read.
 
-| State         | Meaning                                                                               |
-| ------------- | ------------------------------------------------------------------------------------- |
-| Up to date    | Read completely, within the organization's threshold                                  |
-| Stale         | Read completely, longer ago than the threshold. The stored data stays visible         |
-| Not refreshed | The latest attempt did not complete. The data of the last complete read stays visible |
-| Partly read   | Only a part was read, and there is no complete read                                   |
-| Unavailable   | The latest attempt returned no data                                                   |
-| Not read yet  | No synchronization has read it                                                        |
+| State            | Meaning                                                                                                                              |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Up to date       | Read completely, within the organization's threshold                                                                                 |
+| Stale            | Read completely, longer ago than the threshold. The stored data stays visible                                                        |
+| Not refreshed    | The latest attempt did not complete. The data of the last complete read stays visible                                                |
+| Read with limits | Microsoft answered for everything, and its documented limits mean entries can be missing. Another synchronization does not change it |
+| Partly read      | Only a part was read, and there is no complete read                                                                                  |
+| Unavailable      | The latest attempt returned no data                                                                                                  |
+| Not read yet     | No synchronization has read it                                                                                                       |
 
 The counts come from synchronizations only, never from the access check, and are the same on the page and in Details. When
 **Sync now** cannot be used, the reason is next to it.

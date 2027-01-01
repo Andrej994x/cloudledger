@@ -35,6 +35,17 @@ export interface RelationRow {
   links: DirectoryLinkRow[];
 }
 
+/** An object of a list as it is stored. */
+export interface StoredObject {
+  id: string;
+  /**
+   * A group with `Unified` among its types. Only such a group can hide its members: Microsoft
+   * documents that `HiddenMembership` "can be set only for Microsoft 365 groups when the groups are
+   * created". Undefined when Microsoft did not return the types.
+   */
+  microsoft365?: boolean;
+}
+
 export interface RelationResult {
   /** Objects Microsoft answered for, completely or with a documented limit. */
   objects: number;
@@ -111,11 +122,13 @@ export function parseLink(relation: DirectoryRelation, value: unknown): Director
 export async function readRelation(
   transport: GraphTransport,
   relation: DirectoryRelation,
-  /** Ids of the stored objects; asked for only when Microsoft refuses the combined request. */
-  storedIds: () => Promise<string[]>,
+  /** The stored objects; asked for only when they are read one by one. */
+  stored: () => Promise<StoredObject[]>,
   save: (rows: RelationRow[]) => Promise<void>,
   opts: {
     limits?: RelationLimits;
+    /** False when the combined request would only be refused. */
+    together?: boolean;
     /** Which of too many objects to read alone in this run: those read the longest ago first. */
     order?: (ids: string[]) => Promise<string[]>;
   } = {},
@@ -134,60 +147,69 @@ export async function readRelation(
     );
   };
 
-  try {
-    for await (const page of transport.pages(request)) {
-      const rows: RelationRow[] = [];
-      const over: string[] = [];
-      for (const value of page) {
-        const r = value as Raw;
-        if (typeof r?.id !== "string" || !GUID.test(r.id))
-          throw new GraphIncompleteError("malformed", request.operation);
-        const object_id = r.id.toLowerCase();
-        // Microsoft leaves out an empty relationship as well as one it cannot expand.
-        const items = r[property];
-        const reason = relation === "group_member" ? membershipReason(r) : undefined;
-        const links = Array.isArray(items) ? items.map((x) => parseLink(relation, x)) : [];
-        if (links.some((l) => !l)) throw new GraphIncompleteError("malformed", request.operation);
-        const known = links as DirectoryLinkRow[];
-        if (
-          !Array.isArray(items) ||
-          known.length >= EXPAND_LIMIT ||
-          r[`${property}@odata.nextLink`] !== undefined ||
-          // "No owner" is said about a registration, so its own list has to confirm it.
-          (relation === "application_owner" && !known.length)
-        ) {
-          alone.set(object_id, { links: known, ...(reason ? { reason } : {}) });
-          continue;
-        }
-        if (result.links + known.length > limits.total) {
-          over.push(object_id);
-          continue;
-        }
-        result.objects++;
-        result.links += known.length;
-        rows.push({
-          relation,
-          object_id,
-          state: reason ? "partial" : "complete",
-          ...(reason ? { reason } : {}),
-          links: known,
-        });
-      }
-      if (rows.length) await save(rows);
-      await unread(over, "limit");
-    }
-  } catch (e) {
-    // Refused as a whole: the documented single requests may still be allowed.
-    if (!(e instanceof GraphApiError) || (e.status !== 400 && e.status !== 403) || result.objects)
-      throw e;
-    alone.clear();
-    for (const id of await storedIds())
-      if (GUID.test(id))
-        alone.set(id, {
+  const oneByOne = async () => {
+    for (const o of await stored())
+      if (GUID.test(o.id))
+        alone.set(o.id, {
           links: [],
-          ...(relation === "group_member" ? { reason: "visibility_unknown" as const } : {}),
+          // Nothing said whether this group hides its members, and it is of the kind that can.
+          ...(relation === "group_member" && o.microsoft365 !== false
+            ? { reason: "visibility_unknown" as const }
+            : {}),
         });
-  }
+  };
+
+  if (opts.together === false) await oneByOne();
+  else
+    try {
+      for await (const page of transport.pages(request)) {
+        const rows: RelationRow[] = [];
+        const over: string[] = [];
+        for (const value of page) {
+          const r = value as Raw;
+          if (typeof r?.id !== "string" || !GUID.test(r.id))
+            throw new GraphIncompleteError("malformed", request.operation);
+          const object_id = r.id.toLowerCase();
+          // Microsoft leaves out an empty relationship as well as one it cannot expand.
+          const items = r[property];
+          const reason = relation === "group_member" ? membershipReason(r) : undefined;
+          const links = Array.isArray(items) ? items.map((x) => parseLink(relation, x)) : [];
+          if (links.some((l) => !l)) throw new GraphIncompleteError("malformed", request.operation);
+          const known = links as DirectoryLinkRow[];
+          if (
+            !Array.isArray(items) ||
+            known.length >= EXPAND_LIMIT ||
+            r[`${property}@odata.nextLink`] !== undefined ||
+            // "No owner" is said about a registration, so its own list has to confirm it.
+            (relation === "application_owner" && !known.length)
+          ) {
+            alone.set(object_id, { links: known, ...(reason ? { reason } : {}) });
+            continue;
+          }
+          if (result.links + known.length > limits.total) {
+            over.push(object_id);
+            continue;
+          }
+          result.objects++;
+          result.links += known.length;
+          rows.push({
+            relation,
+            object_id,
+            state: reason ? "partial" : "complete",
+            ...(reason ? { reason } : {}),
+            links: known,
+          });
+        }
+        if (rows.length) await save(rows);
+        await unread(over, "limit");
+      }
+    } catch (e) {
+      // Refused as a whole: the documented single requests may still be allowed.
+      if (!(e instanceof GraphApiError) || (e.status !== 400 && e.status !== 403) || result.objects)
+        throw e;
+      alone.clear();
+      await oneByOne();
+    }
 
   let ordered = [...alone.keys()];
   if (ordered.length > limits.single && opts.order) ordered = await opts.order(ordered);

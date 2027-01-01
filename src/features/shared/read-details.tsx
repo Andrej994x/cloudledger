@@ -163,7 +163,7 @@ export function RelationReadList({ reads }: { reads: readonly RelationRead[] }) 
         <li key={r.relation} className="py-2.5 last:pb-0">
           <p className="mb-1 font-medium first-letter:uppercase">{RELATION_SHORT[r.relation]}</p>
           {r.text && <p className="mb-1 text-xs wrap-anywhere">{r.text}</p>}
-          <ReadFacts read={r} />
+          <ReadFacts read={r} limitedAt={r.limitedAt} />
         </li>
       ))}
     </ul>
@@ -181,7 +181,10 @@ function ReadName({ connection, source }: { connection: string; source: string }
 
 function ReadFacts({
   read: r,
+  limitedAt = null,
 }: {
+  /** A later read that left out only what its limits say. */
+  limitedAt?: string | null;
   read: {
     state: SourceReadState;
     lastAttemptAt: string | null;
@@ -195,6 +198,11 @@ function ReadFacts({
       <DetailLine label="Last attempt">
         <When iso={r.lastAttemptAt} none={r.state === "not_read" ? "None" : "Not recorded"} />
       </DetailLine>
+      {limitedAt && (
+        <DetailLine label="Read with limits">
+          <When iso={limitedAt} none="None yet" />
+        </DetailLine>
+      )}
       <DetailLine label="Last complete read">
         <When iso={r.lastCompleteAt} none="None yet" />
       </DetailLine>

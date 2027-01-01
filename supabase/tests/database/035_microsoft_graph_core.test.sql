@@ -451,7 +451,7 @@ select is(pg_temp.notices(1), 1, 'the first complete read makes one summary, not
 select is((select title from public.notifications where category = 'app_credential_expiry'
             and user_id = '00000000-0000-4000-8000-0000000035f1'),
   '2 applications have credentials that expired or expire soon', 'it counts applications');
-select ok((select bool_and(body like 'First read of ' || c.display_name || '.%'
+select ok((select bool_and(body like 'First read of ' || c.display_name || ' (Microsoft Graph).%'
                   and link_path = '/identity?connection=' || c.id)
             from public.notifications n, public.cloud_connections c
            where n.category = 'app_credential_expiry' and n.organization_id = c.organization_id
@@ -466,7 +466,7 @@ select public.notify_expiring_credentials();
 select is((select title from public.notifications where category = 'app_credential_expiry'
             and user_id = '00000000-0000-4000-8000-0000000035f1'), 'Billing sync: a credential expires within 7 days',
   'a later stage is announced once per application');
-select ok((select bool_and(body like 'Directory: ' || c.display_name || '. Microsoft returned %'
+select ok((select bool_and(body like 'Directory: ' || c.display_name || ' (Microsoft Graph). Microsoft returned %'
                   and link_path = '/identity?tab=applications&connection=' || c.id || '&object=app-1')
             from public.notifications n, public.cloud_connections c
            where n.category = 'app_credential_expiry' and n.organization_id = c.organization_id
@@ -500,7 +500,7 @@ update public.directory_credentials k set end_at = t.end_at from t_ends t
  where k.connection_id = '00000000-0000-4000-8000-0000000035e1' and k.object_type = t.object_type
    and k.object_id = t.object_id and k.credential_key = t.credential_key;
 select is((select count(*)::int from public.notifications where category = 'credential_expiring'
-            and title = 'Credential of Third tenant expires within 7 days'
+            and title = 'Credential of Third tenant (Microsoft Graph) expires within 7 days'
             and user_id = '00000000-0000-4000-8000-0000000035f1'), 1, 'the connection''s own credential is announced too');
 update public.organizations set settings = settings || '{"credential_alert_days": 60}' where id = '00000000-0000-4000-8000-0000000035a1';
 select is(private.credential_alert_days('00000000-0000-4000-8000-0000000035a1'), 60, 'the first threshold is an organization setting');

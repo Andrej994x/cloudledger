@@ -156,7 +156,7 @@ describe("an empty Action Center", () => {
       screen.getByRole("button", { name: /Sources without a current complete read/ }),
     );
     const details = await screen.findByRole("dialog");
-    expect(details).toHaveTextContent(`${graph.displayName} · app registrations`);
+    expect(details).toHaveTextContent(`${graph.displayName} (Microsoft Graph) · app registrations`);
   });
 
   it("nothing connected: nothing is claimed", async () => {

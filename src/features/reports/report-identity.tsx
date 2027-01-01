@@ -34,6 +34,7 @@ import {
 } from "@/lib/domain/directory-read";
 import { directoryTitles } from "@/lib/domain/connection-name";
 import { CHECK_TEXT, factsAge, type DirectoryChecks } from "@/lib/domain/directory-findings";
+import { hasLimits, relationLimitText } from "@/lib/domain/directory-relations";
 import type { CsvColumn } from "@/lib/domain/csv";
 import {
   DIRECTORY_KIND_LABEL,
@@ -351,7 +352,12 @@ export function useIdentityReport(p: ReportParams): Built | null {
                 { header: "Count", cell: (r) => r.count, className: "text-right tabular-nums" },
                 {
                   header: "Last complete read (UTC)",
-                  cell: (r) => (r.readAt ? formatDate(r.readAt, { time: true }) : "None yet"),
+                  cell: (r) =>
+                    r.limitedAt
+                      ? `${r.readAt ? formatDate(r.readAt, { time: true }) : "None yet"} (with limits ${formatDate(r.limitedAt, { time: true })})`
+                      : r.readAt
+                        ? formatDate(r.readAt, { time: true })
+                        : "None yet",
                 },
                 {
                   header: "Covers",
@@ -524,6 +530,8 @@ interface Fact {
   age: string | null;
   /** The last complete read it rests on: of the relation, or of the list when it only counts that. */
   readAt: string | null;
+  /** A later read with limits; it is never given as a complete one. */
+  limitedAt: string | null;
 }
 
 /** Owners, permissions, origin and members of one directory; an unread one is never a zero. */
@@ -549,11 +557,16 @@ function directoryFacts(
     const readAt = completeAt(
       relation ? CAPABILITY_OF_RELATION[relation] : CAPABILITY_OF_TYPE[list],
     );
+    const related = relation
+      ? connection.capabilities[CAPABILITY_OF_RELATION[relation]]
+      : undefined;
+    const limits = relation && hasLimits(related) ? relationLimitText(relation) : null;
     return {
       connection,
       client,
       label,
       readAt,
+      limitedAt: (hasLimits(related) && related?.limitedAt) || null,
       age: factsAge([list], relation, connection, now, staleAfterHours),
       count:
         !listed || (!read && of > 0)
@@ -566,13 +579,25 @@ function directoryFacts(
       note: !listed
         ? "The list has no complete read"
         : read < of
-          ? `Known for ${formatNumber(read)} of ${formatNumber(of)}`
+          ? [`Known for ${formatNumber(read)} of ${formatNumber(of)}`, limits?.slice(0, -1)]
+              .filter(Boolean)
+              .join(". ")
           : null,
     };
   };
-  const own = n.servicePrincipals - n.originMicrosoft;
   const listed = (label: string, count: number) =>
     fact(label, count, n.servicePrincipals, n.servicePrincipals, "service_principal", null);
+  const members = fact(
+    "Groups whose members were read completely",
+    n.membersRead,
+    n.groups,
+    n.groups,
+    "group",
+    "group_member",
+  );
+  const memberLimits = hasLimits(connection.capabilities.directory_group_members)
+    ? relationLimitText("group_member")
+    : null;
   return [
     fact(
       CHECK_TEXT.no_owner.label,
@@ -602,7 +627,7 @@ function directoryFacts(
       CHECK_TEXT.high_impact.label,
       n.highImpact,
       n.grantsRead,
-      own,
+      n.grantsOf,
       "service_principal",
       "granted_permission",
     ),
@@ -611,14 +636,17 @@ function directoryFacts(
     listed("Enterprise applications of other organizations", n.originExternal),
     listed("Enterprise applications of unknown origin", n.originUnknown),
     listed("Managed identities", n.managedIdentities),
-    fact(
-      "Groups whose members were read",
-      n.membersRead,
-      n.groups,
-      n.groups,
-      "group",
-      "group_member",
-    ),
+    n.membersRead < n.groups && !members.note
+      ? {
+          ...members,
+          note: [
+            `${formatNumber(n.membersRead)} of ${formatNumber(n.groups)}`,
+            memberLimits?.slice(0, -1),
+          ]
+            .filter(Boolean)
+            .join(". "),
+        }
+      : members,
   ];
 }
 
@@ -696,7 +724,16 @@ function csvRows({
       name: r.label,
       count: r.count,
       readAt: r.readAt ?? "",
-      note: noteOf(r.connection, [r.note && `${r.note}.`, r.age].filter(Boolean).join(" ")),
+      note: noteOf(
+        r.connection,
+        [
+          r.note && `${r.note}.`,
+          r.limitedAt && `Read with limits ${formatDate(r.limitedAt, { time: true })} UTC.`,
+          r.age,
+        ]
+          .filter(Boolean)
+          .join(" "),
+      ),
     })),
     ...alerts.flatMap((a) =>
       a.credentials.map((c): CsvRow => ({

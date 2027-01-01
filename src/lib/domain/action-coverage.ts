@@ -1,3 +1,4 @@
+import { connectionLabel } from "./connection-name";
 import type { Permission } from "@/lib/permissions";
 import { DIRECTORY_SHORT, joinNames } from "./directory";
 import { directoryRead, type DirectoryRead } from "./directory-read";
@@ -56,11 +57,14 @@ export function actionCoverage(input: {
   const graph = input.graphConnections.filter((c) => c.status !== "disabled");
   const identity = can("identity.view");
   const sources = azure.flatMap((c) =>
-    AZURE_SOURCES.filter(([, p]) => can(p)).map(([k]) => sourceRead(c, k, now, staleAfterHours)),
+    AZURE_SOURCES.filter(([, p]) => can(p)).map(([k]) => ({
+      ...sourceRead(c, k, now, staleAfterHours),
+      connection: connectionLabel(c),
+    })),
   );
   const lists = (identity ? graph : []).flatMap((c) =>
     (["application", "service_principal"] as const).map((t) => ({
-      connection: c.displayName,
+      connection: connectionLabel(c),
       read: directoryRead(c, t, now, staleAfterHours),
     })),
   );
@@ -71,7 +75,7 @@ export function actionCoverage(input: {
     older: { azure: sources.filter(old), directories: lists.filter((r) => old(r.read)) },
     notLoaded: input.failedLists.flatMap((l) => {
       const c = input.graphConnections.find((g) => g.id === l.connectionId);
-      return c ? [`${DIRECTORY_SHORT[l.type]} of ${c.displayName}`] : [];
+      return c ? [`${DIRECTORY_SHORT[l.type]} of ${connectionLabel(c)}`] : [];
     }),
     notInRole: [
       ...ITEMS_OF_PERMISSION.filter(([p]) => !can(p)).map(([, text]) => text),
