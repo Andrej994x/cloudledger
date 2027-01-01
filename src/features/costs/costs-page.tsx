@@ -45,6 +45,7 @@ import {
   formatPercent,
   formatShortDate,
   formatSignedPercent,
+  pluralize,
 } from "@/lib/domain/format";
 import { CATEGORY_LABELS } from "@/lib/domain/resource-types";
 import type { CostGroupBy, CostRow, ResourceCategory, ForecastPoint } from "@/lib/domain/types";
@@ -60,7 +61,12 @@ import {
   forecastTileHint,
   useForecast,
 } from "@/features/shared/forecast";
-import { CostEmpty, CostUnavailable, useCostRead } from "@/features/shared/cost-read";
+import {
+  CostEmpty,
+  CostNotReportedYet,
+  CostUnavailable,
+  useCostRead,
+} from "@/features/shared/cost-read";
 import { CountNotLoaded } from "@/features/shared/read-coverage";
 import { asSentence, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
 
@@ -435,8 +441,10 @@ export function CostsPage() {
             <StatTile
               label="Month to date"
               value={
-                primary ? (
+                primary?.monthToDate != null ? (
                   formatCurrency(primary.monthToDate, primary.currency, { compact: true })
+                ) : primary ? (
+                  <CostNotReportedYet />
                 ) : overview.error ? (
                   <CountNotLoaded />
                 ) : costRead ? (
@@ -446,27 +454,39 @@ export function CostsPage() {
                 )
               }
               hint={
-                primary?.dataThrough ? `Through ${formatShortDate(primary.dataThrough)}` : undefined
+                primary?.dataThrough
+                  ? `${primary.monthToDate == null ? "Costs are known through" : "Through"} ${formatShortDate(primary.dataThrough)}`
+                  : undefined
               }
             />
             <StatTile
               label="Last month"
               value={
-                primary?.mom ? (
-                  formatCurrency(primary.mom.previousFullMonth, primary.currency, { compact: true })
+                primary?.lastMonth != null ? (
+                  formatCurrency(primary.lastMonth, primary.currency, { compact: true })
                 ) : overview.error ? (
                   <CountNotLoaded />
                 ) : costRead && !primary ? (
                   // F-01: no amount without a complete read is never a dash that reads as zero.
                   <CostEmpty read={costRead} compact />
+                ) : primary ? (
+                  // Costs of this month only: what last month cost was not read.
+                  <span className="text-base text-muted-foreground">Unknown</span>
                 ) : (
                   "—"
                 )
               }
               hint={
-                primary?.mom?.change != null
-                  ? `This month ${formatSignedPercent(primary.mom.change)} vs. same days${primary.mom.incomplete ? " (some days not reported yet)" : ""}`
-                  : undefined
+                [
+                  // Of the amount above, so it stands first and never gives way.
+                  primary?.lastMonth != null &&
+                    primary.lastMonthUnknownDays > 0 &&
+                    `${pluralize(primary.lastMonthUnknownDays, "day")} not known and not counted as zero.`,
+                  primary?.mom?.change != null &&
+                    `This month ${formatSignedPercent(primary.mom.change)} vs. same days${primary.mom.incomplete ? " (some days not reported yet)" : ""}`,
+                ]
+                  .filter(Boolean)
+                  .join(" ") || undefined
               }
             />
             <StatTile
@@ -515,7 +535,7 @@ export function CostsPage() {
                     series={[{ key: "amount", label: `Daily cost (${cur})` }]}
                     format={(v) => formatCurrency(v, cur)}
                     height={240}
-                    summary={`Daily cost in ${cur} from ${range.from} to ${range.to}. Total ${formatCurrency(totals[cur] ?? 0, cur)}.${unknown ? ` The cost of ${unknown} day(s) is not known yet.` : ""}`}
+                    summary={`Daily cost in ${cur} from ${range.from} to ${range.to}. Total ${formatCurrency(totals[cur] ?? 0, cur)}.${unknown ? ` The cost of ${pluralize(unknown, "day")} is not known yet.` : ""}`}
                   />
                 )}
               </CardContent>

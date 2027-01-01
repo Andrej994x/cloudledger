@@ -9,6 +9,7 @@ describe("extensions of a Defender plan", () => {
     [[null], "1, state unknown"],
     [["False"], "0 of 1 enabled"],
     [["Unknown", "true"], "1 of 2 enabled, 1 unknown"],
+    [[true, false, null], "1 of 3 enabled, 1 unknown"],
   ])("%j: %s", (states, text) => {
     expect(extensionsText(states.map((isEnabled) => ({ isEnabled })))).toBe(text);
   });

@@ -42,6 +42,9 @@ export const servicePrincipalSchema = connectionDetailsSchema.extend({
 });
 export type ServicePrincipalInput = z.input<typeof servicePrincipalSchema>;
 
+/** Said where a confirmation is missing, in the form and by the server. */
+export const CONFIRM_DIRECTORY = "Confirm that CloudLedger may read this directory";
+
 /** Facts the person has to confirm before a tenant is read (plan 3.7, GR-04). */
 export const GRAPH_WARNINGS = [
   "other_tenant",
@@ -55,16 +58,14 @@ export const graphConnectionSchema = connectionDetailsSchema.extend({
   applicationId: guid,
   clientSecret: clientSecretSchema,
   secretExpiresOn: expiry,
-  wholeTenant: z.literal(true, {
-    message: "Confirm that the whole tenant may be read and shown for this client",
-  }),
+  wholeTenant: z.literal(true, { message: CONFIRM_DIRECTORY }),
   confirmed: z.array(z.enum(GRAPH_WARNINGS)).max(GRAPH_WARNINGS.length).default([]),
   startSync,
 });
 export type GraphConnectionInput = z.input<typeof graphConnectionSchema>;
 
 const sharedIdentity = z.literal(true, {
-  message: "Confirm that one secret will open both Azure and Microsoft Graph",
+  message: "Confirm that one secret is used for both services",
 });
 
 /** One new application for Azure and Microsoft Graph of one client (GR-11). */

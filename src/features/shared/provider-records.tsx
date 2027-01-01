@@ -2,7 +2,7 @@
 
 import type { ColumnDef } from "@tanstack/react-table";
 import Link from "next/link";
-import { useMemo } from "react";
+import { Fragment, useMemo } from "react";
 import { DataUnavailable, EmptyState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
@@ -19,6 +19,7 @@ import { isRefined, useScope } from "@/lib/data/scope-context";
 import { useHref } from "@/lib/data/workspace-context";
 import { ARM_SCOPE_LABEL, armScopeLevel } from "@/lib/domain/arm-scope";
 import { formatDate } from "@/lib/domain/format";
+import { microsoftOriginal, microsoftWords, originalValues } from "@/lib/domain/microsoft-values";
 import type {
   Capability,
   ProviderRecord,
@@ -119,6 +120,68 @@ export function MsValue({ value, mono }: { value: unknown; mono?: boolean }) {
     return <span className="text-muted-foreground">Not reported</span>;
   const text = typeof value === "string" ? value : JSON.stringify(value);
   return <span className={mono ? "font-mono text-xs break-all" : undefined}>{text}</span>;
+}
+
+/** A state or kind Microsoft returns as one token, in words; its own value is the tooltip. */
+export function MsWords({ value }: { value: unknown }) {
+  if (typeof value !== "string" || !value) return <MsValue value={value} />;
+  return <span title={microsoftOriginal(value)}>{microsoftWords(value)}</span>;
+}
+
+/** The same in a badge. */
+export function MsBadge({
+  value,
+  none = "Not reported",
+  after,
+  ...badge
+}: {
+  value: string | null | undefined;
+  none?: string;
+  after?: React.ReactNode;
+} & Pick<React.ComponentProps<typeof Badge>, "variant">) {
+  return (
+    <Badge title={microsoftOriginal(value)} {...badge}>
+      {value ? microsoftWords(value) : none}
+      {after}
+    </Badge>
+  );
+}
+
+interface OriginalValuesProps {
+  values: readonly unknown[];
+  /** Words that only this section uses for a value. */
+  own?: Readonly<Record<string, string>>;
+}
+
+/** Microsoft's own values behind the words, for whoever has no mouse for the tooltips. */
+export function OriginalValues({ values, own }: OriginalValuesProps) {
+  const shown = originalValues(values, own);
+  if (!shown.length) return null;
+  return (
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
+      <dt className="font-medium">Shown</dt>
+      <dd className="font-medium">Microsoft&apos;s value</dd>
+      {shown.map((v) => (
+        <Fragment key={v.original}>
+          <dt>{v.words}</dt>
+          <dd className="font-mono wrap-anywhere">{v.original}</dd>
+        </Fragment>
+      ))}
+    </dl>
+  );
+}
+
+/** What a section says about it, where at least one value is written in other words. */
+export function WordsNote(props: OriginalValuesProps) {
+  if (!originalValues(props.values, props.own).length) return null;
+  return (
+    <>
+      <p>
+        States and kinds are written in words. The CSV export keeps Microsoft&apos;s own values.
+      </p>
+      <OriginalValues {...props} />
+    </>
+  );
 }
 
 /** Last ARM segment of an id, for display (the full id stays available on hover). */

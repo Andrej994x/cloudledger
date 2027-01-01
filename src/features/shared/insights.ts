@@ -18,10 +18,7 @@ import { budgetSpend, evaluateBudget, type BudgetStatus } from "@/lib/domain/bud
 import {
   costCoverage,
   denseDailySeries,
-  knownSum,
-  lastDataDate,
-  monthOverMonth,
-  unknownDays,
+  monthTotals,
   type DailyPoint,
   type PeriodComparison,
 } from "@/lib/domain/costs";
@@ -36,8 +33,11 @@ export const ACTIVE_RECOMMENDATION_STATUSES = ["open", "acknowledged", "in_progr
 export interface CurrencyOverview {
   currency: string;
   series: DailyPoint[];
-  monthToDate: number;
-  mom: (PeriodComparison & { previousFullMonth: number; incomplete: boolean }) | null;
+  /** Null while no day of this month is known: unknown, not zero. */
+  monthToDate: number | null;
+  lastMonth: number | null;
+  lastMonthUnknownDays: number;
+  mom: (PeriodComparison & { incomplete: boolean }) | null;
   dataThrough: string | null;
   /** Days of this month whose cost is unknown (shown as gaps, never as zero). */
   unknownDays: number;
@@ -87,18 +87,12 @@ export function useCostOverview(clientId: string | null, refine: Partial<Refinem
     return currencies
       .map((currency) => {
         const series = denseDailySeries(rows, currency, from, today, coverage);
-        const dataThrough = lastDataDate(series);
-        const month = series.filter((p) => p.date >= startOfMonth(today));
-        return {
-          currency,
-          series,
-          monthToDate: knownSum(month),
-          mom: dataThrough ? monthOverMonth(series, dataThrough) : null,
-          dataThrough,
-          unknownDays: unknownDays(month.filter((p) => !dataThrough || p.date <= dataThrough)),
-        };
+        return { currency, series, ...monthTotals(series, today) };
       })
-      .sort((a, b) => b.monthToDate - a.monthToDate);
+      .sort(
+        (a, b) =>
+          (b.monthToDate ?? 0) - (a.monthToDate ?? 0) || (b.lastMonth ?? 0) - (a.lastMonth ?? 0),
+      );
   }, [query.data, from, today]);
   return { ...query, overview, from, today, coverage: query.data?.coverage ?? null };
 }

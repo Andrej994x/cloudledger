@@ -147,6 +147,15 @@ const OVERLAYS: Overlay[] = [
     // The numbers are loaded: words of the loading state say nothing about the width.
     await expect(page.getByTestId("source-directory_users")).toContainText(/\d/);
   }),
+  live("data-set-details", "/connections", async (page) => {
+    const row = page.getByTestId(/^graph-connection-/).first();
+    await row.getByRole("button", { name: /^Details/ }).click();
+    await page.getByRole("dialog").getByRole("tab", { name: "Data sets" }).click();
+    await page
+      .getByTestId("source-directory_groups")
+      .getByRole("button", { name: /^View details/ })
+      .click();
+  }),
   live("connection", "/connections", connection),
   {
     ...live("connection-managed", "/connections", async (page) => {

@@ -82,8 +82,19 @@ for (const width of [1280, 375]) {
     await open("Northstar Entra ID");
     await expect(line("directory_users")).toContainText(/\d/);
     await expect(line("directory_users")).not.toContainText("—");
-    await expect(line("directory_group_members")).toContainText(/Read with limits/);
+    await expect(line("directory_group_members")).toContainText(/With limits/);
     await expect(line("directory_group_members")).toContainText(/At least \d+/);
+    // One line of text on a wide screen; what the limit means is in the details.
+    await expect(line("directory_group_members")).not.toContainText("can be missing");
+    if (width > 1000)
+      expect((await line("directory_group_members").boundingBox())!.height).toBeLessThan(60);
+    await line("directory_group_members")
+      .getByRole("button", { name: /^View details/ })
+      .click();
+    const more = page.getByRole("dialog", { name: "Group members" });
+    await expect(more).toContainText("Members can be missing");
+    await expect(more).toContainText("Last complete read");
+    await page.keyboard.press("Escape");
     expect(await overflow(page)).toBeLessThanOrEqual(0);
     await page.keyboard.press("Escape");
 

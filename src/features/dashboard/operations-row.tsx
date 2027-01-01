@@ -109,7 +109,7 @@ export function OperationsRow({ clientId }: { clientId: string | null }) {
       )}
       {can("governance.view") && (
         <StatTile
-          label="NonCompliant policy records"
+          label="Non-compliant policy records"
           icon={<ClipboardCheck />}
           href={href("/governance?tab=policy")}
           {...policyTile(nonCompliant, "Azure Policy state records")}

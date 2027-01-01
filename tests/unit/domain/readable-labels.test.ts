@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { AUDIT_ACTIONS, auditActionLabel } from "@/lib/domain/audit-labels";
 import { alertMicrosoftState, teamStatusLabel } from "@/lib/domain/record-state";
+import {
+  groupTypeText,
+  servicePrincipalTypeText,
+  signInAudienceText,
+} from "@/lib/domain/directory";
+import { fieldValue, originalValue } from "@/lib/domain/directory-changes";
+import { microsoftOriginal, microsoftWords } from "@/lib/domain/microsoft-values";
 import { categorize, typeLabel } from "@/lib/domain/resource-types";
 
 /** C7.3: readable names only where they are certain; everything else stays as stored. */
@@ -34,6 +41,52 @@ describe("resource types", () => {
       "monitoring",
     );
     expect(categorize("azure", "microsoft.visualstudio/account")).toBe("other");
+  });
+});
+
+describe("Microsoft's values in words", () => {
+  it.each([
+    ["NonCompliant", "Non-compliant"],
+    ["CanNotDelete", "Cannot delete"],
+    ["ReadOnly", "Read-only"],
+    ["PlannedMaintenance", "Planned maintenance"],
+    ["CompletedWithWarnings", "Completed with warnings"],
+    ["updateRollup", "Update rollup"],
+    ["VirtualMachines", "Virtual machines"],
+    ["SqlServerVirtualMachines", "SQL server virtual machines"],
+    ["annualSavingsAmount", "Annual savings amount"],
+  ])("%s is %s, and the original stays in the tooltip", (value, words) => {
+    expect(microsoftWords(value)).toBe(words);
+    expect(microsoftOriginal(value)).toBe(`Microsoft's value: ${value}`);
+  });
+
+  it("anything else stays exactly as returned, without a tooltip that repeats it", () => {
+    for (const value of ["Compliant", "critical", "DefenderForStorageV2", "P2", "In progress", ""])
+      expect([microsoftWords(value), microsoftOriginal(value)]).toEqual([value, undefined]);
+    expect(microsoftWords("constructor")).toBe("constructor");
+    expect(microsoftOriginal(null)).toBeUndefined();
+  });
+
+  it("values of Microsoft Graph: known ones in words, unknown ones unchanged", () => {
+    expect(signInAudienceText("AzureADMyOrg")).toBe(
+      "Accounts of this directory only (single tenant)",
+    );
+    expect(servicePrincipalTypeText("ManagedIdentity")).toBe("Managed identity");
+    expect(groupTypeText("DynamicMembership")).toMatch(/dynamic/i);
+    for (const text of [signInAudienceText, servicePrincipalTypeText, groupTypeText])
+      expect(text("FutureValue")).toBe("FutureValue");
+  });
+
+  it("a change shows the words, and Microsoft's own value only where they differ", () => {
+    expect(fieldValue("signInAudience", "AzureADMultipleOrgs")).toMatch(/any organization/);
+    expect(originalValue("signInAudience", "AzureADMultipleOrgs")).toBe("AzureADMultipleOrgs");
+    expect(originalValue("groupTypes", ["Unified"])).toBe("Unified");
+    expect(originalValue("signInAudience", "FutureValue")).toBeNull();
+    expect(originalValue("displayName", "AzureADMyOrg")).toBeNull();
+    expect(originalValue("signInAudience", null)).toBeNull();
+    // An empty list says what the group is not. Whether it is a security group is another field.
+    expect(fieldValue("groupTypes", [])).toBe("Neither Microsoft 365 nor dynamic");
+    expect(originalValue("groupTypes", [])).toBe("[]");
   });
 });
 

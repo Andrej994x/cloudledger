@@ -770,25 +770,25 @@ describe("Identity lists", () => {
 
     it("requested and granted permissions are never one list", async () => {
       const app = await openObject("application", "northstar-deploy-pipeline");
-      expect(app.getByRole("heading", { name: /^API permissions: requested/ })).toBeVisible();
-      expect(app.queryByRole("heading", { name: /granted to the application/ })).toBeNull();
-      expect(app.getByText(/consented to delegated permissions is not read/)).toBeVisible();
+      expect(app.getByRole("heading", { name: /^Requested API permissions/ })).toBeVisible();
+      expect(app.queryByRole("heading", { name: /^Granted/ })).toBeNull();
+      expect(app.getByText(/Consent to delegated permissions is not read/)).toBeVisible();
       cleanup();
       const sp = await openObject("service_principal", "northstar-deploy-pipeline");
-      expect(sp.getByRole("heading", { name: /granted to the application/ })).toBeVisible();
+      expect(sp.getByRole("heading", { name: /^Granted application permissions/ })).toBeVisible();
       expect(await sp.findByText("High impact")).toBeVisible();
       expect(sp.queryByRole("heading", { name: /requested/ })).toBeNull();
     });
 
     it("no owner is said only after a complete answer", async () => {
       const d = await openObject("application", "Reporting export");
-      expect(d.getByText(/^No owner\. Microsoft returned an empty list/)).toBeVisible();
+      expect(d.getByText("Microsoft returned no owners.")).toBeVisible();
       cleanup();
       const object = await find("application", "Reporting export");
       const unread = await openObject("application", "Reporting export", {
         getDirectoryObject: () => Promise.resolve({ ...object, reads: {} }),
       });
-      expect(unread.queryByText(/^No owner/)).toBeNull();
+      expect(unread.queryByText(/returned no owners/)).toBeNull();
       expect(unread.getAllByText(/not read yet/i).length).toBeGreaterThan(0);
     });
 

@@ -1,10 +1,11 @@
 import { formatExactCurrency } from "@/lib/domain/decimal";
 import { SAVINGS_PERIOD_LABEL } from "@/lib/domain/advisor";
+import { microsoftWords } from "@/lib/domain/microsoft-values";
 import type { Recommendation } from "@/lib/domain/types";
 
 /**
  * Azure Advisor savings estimates of one record, individually (CBD-28a): each value with its
- * currency and the Microsoft field name. The column says that Microsoft states no period. Rounded to two
+ * currency and the name of Microsoft's field in words. The column says that Microsoft states no period. Rounded to two
  * decimals for display; the exact value is in the title and the detail view. Never summed.
  */
 export function advisorSavingsValues(
@@ -36,7 +37,7 @@ export function AdvisorSavingsCell({ rec }: { rec: Recommendation }) {
           title={`${v.field}: ${v.exact} ${rec.savingsCurrency} (${SAVINGS_PERIOD_LABEL})`}
         >
           {v.shown}
-          <span className="text-xs text-muted-foreground">{v.field}</span>
+          <span className="text-xs text-muted-foreground">{microsoftWords(v.field)}</span>
         </span>
       ))}
     </span>

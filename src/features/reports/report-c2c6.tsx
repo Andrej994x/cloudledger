@@ -318,7 +318,7 @@ export const GOVERNANCE_COUNTS: Count[] = [
     hint: "Azure Policy, per subscription",
   },
   {
-    label: "NonCompliant records",
+    label: "Non-compliant records",
     source: "policy_state",
     cap: "policy",
     count: (r) => r.filter((x) => x.source === "policy_state" && x.state === "NonCompliant").length,

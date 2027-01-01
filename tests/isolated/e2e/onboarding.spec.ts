@@ -188,8 +188,8 @@ test("a client gets Azure and Microsoft Graph with one App Registration", async 
   await page.getByRole("radio", { name: /^One App Registration/ }).check();
   await page.getByRole("button", { name: "Continue" }).click();
   await fill(page, staff);
-  await page.getByRole("checkbox", { name: /whole tenant/ }).check();
-  await page.getByRole("checkbox", { name: /One secret/ }).check();
+  await page.getByRole("checkbox", { name: /may read this directory/ }).check();
+  await page.getByRole("checkbox", { name: /share one secret/ }).check();
   await verify(page);
   await step3(page);
   for (const s of A.subscriptions)
@@ -222,7 +222,7 @@ test("a second directory of the same client gets its own App Registration", asyn
   await page.getByRole("link", { name: `Connect Microsoft Graph for ${linked.name}` }).click();
   await expect(page.getByTestId("chosen-client")).toContainText(A.client);
   await expect(page.getByLabel("Tenant ID")).toHaveValue(shoppers.tenantId);
-  await page.getByRole("checkbox", { name: /whole tenant/ }).check();
+  await page.getByRole("checkbox", { name: /may read this directory/ }).check();
 
   // The application of the first directory does not exist in this one: nothing is stored.
   await fill(page, { ...shoppers, appId: staff.appId, secret: staff.secret });
@@ -276,7 +276,7 @@ test("a second client gets an independent tenant, first with a permission missin
   await verify(azure);
   await expect(azure.getByRole("status")).toContainText("Azure connected", { timeout: 30_000 });
   await fill(graph, other);
-  await graph.getByRole("checkbox", { name: /whole tenant/ }).check();
+  await graph.getByRole("checkbox", { name: /may read this directory/ }).check();
   await verify(graph);
   await step3(page);
   // What Microsoft did not allow is said before anything is read.

@@ -203,7 +203,7 @@ async function fill(page: Page) {
   await page.getByLabel("Tenant ID").fill("d1d1d1d1-0000-4000-8000-d1d1d1d1d1d1");
   await page.getByLabel("Client ID").fill("d1d1d1d1-0000-4000-8000-d1ffffffffff");
   await page.getByLabel("Client secret").fill("TEST_ONLY_unreachable");
-  await page.getByRole("checkbox", { name: /whole tenant may be read/ }).check();
+  await page.getByRole("checkbox", { name: /may read this directory/ }).check();
 }
 
 test("connecting without a way to Microsoft stores nothing", async ({ page }) => {
@@ -239,7 +239,7 @@ test("one new application: without a way to Microsoft nothing is stored for eith
   await enter(page, "t3Owner");
   await openForm(page, /^Azure \+ Entra ID/, /^One App Registration/);
   await fill(page);
-  await page.getByRole("checkbox", { name: /One secret will open both/ }).check();
+  await page.getByRole("checkbox", { name: /share one secret/ }).check();
   await page.getByRole("button", { name: "Verify & connect" }).click();
   await page.getByRole("button", { name: "Confirm & connect" }).click();
   // Each service answers for itself: a temporary problem, not a missing permission.

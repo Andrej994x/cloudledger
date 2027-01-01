@@ -23,6 +23,8 @@ import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import {
   credentialTiming,
   groupKindText,
+  servicePrincipalTypeText,
+  signInAudienceText,
   specialType,
   type DirectoryObject,
   type DirectoryObjectType,
@@ -47,7 +49,7 @@ import {
   type RelationRows,
 } from "@/lib/domain/directory-relations";
 import { formatDate, pluralize } from "@/lib/domain/format";
-import { IMPACT_TEXT } from "@/lib/domain/high-impact-permissions";
+import { permissionAllows } from "@/lib/domain/high-impact-permissions";
 import { connectionsWith } from "@/lib/domain/shared-application";
 import {
   credentialsReturned,
@@ -147,6 +149,20 @@ function More({ object: o }: { object: DirectoryObject }) {
           ["Azure resource of the managed identity", p.azureResourceId],
         ]}
       >
+        {(
+          [
+            ["signInAudience (Microsoft)", p.signInAudience],
+            ["servicePrincipalType (Microsoft)", o.type === "service_principal" ? o.subType : null],
+            ["groupTypes (Microsoft)", p.groupTypes?.join(", ")],
+          ] as const
+        ).map(
+          ([label, original]) =>
+            original && (
+              <Fact key={label} label={label}>
+                <span className="font-mono text-xs break-all">{original}</span>
+              </Fact>
+            ),
+        )}
         <Fact label="First seen by CloudLedger">{formatDate(o.firstSeenAt)}</Fact>
         <Fact label="Last returned by Microsoft">
           {formatDate(o.lastSeenAt, { time: true })} UTC
@@ -172,7 +188,7 @@ function Body({ object: o }: { object: DirectoryObject }) {
           object={o}
           relation="group_member"
           title="Direct members"
-          none="No direct members. Microsoft returned an empty list."
+          none="Microsoft returned no direct members."
           about="Members of a nested group are listed in that group."
           render={(r) => <Related key={r.id} row={r} connectionId={o.connectionId} />}
         />
@@ -181,12 +197,8 @@ function Body({ object: o }: { object: DirectoryObject }) {
         <Relation
           object={o}
           relation={o.type === "application" ? "application_owner" : "service_principal_owner"}
-          title="Owners"
-          none={
-            o.type === "application"
-              ? "No owner. Microsoft returned an empty list; administrators can still manage the app registration."
-              : "No owner. Microsoft returned an empty list, which is common for enterprise applications."
-          }
+          title={`Owners of the ${SINGULAR[o.type].toLowerCase()}`}
+          none="Microsoft returned no owners."
           render={(r) => <Related key={r.id} row={r} connectionId={o.connectionId} />}
         />
       )}
@@ -194,9 +206,9 @@ function Body({ object: o }: { object: DirectoryObject }) {
         <Relation
           object={o}
           relation="requested_permission"
-          title="API permissions: requested"
-          none="None requested."
-          about="What the app registration asks for. Whether an administrator or a user consented to delegated permissions is not read."
+          title="Requested API permissions"
+          none="Microsoft returned no requested permissions."
+          about={`Requested by the app registration. “Granted” means granted to its enterprise application in this directory. Consent to delegated permissions is not read. ${DESCRIBED_BY}`}
           render={(r) => <Permission key={r.id} entry={r} requested />}
         />
       )}
@@ -204,9 +216,9 @@ function Body({ object: o }: { object: DirectoryObject }) {
         <Relation
           object={o}
           relation="granted_permission"
-          title="API permissions: granted to the application"
-          none="No application permission is granted."
-          about="Application permissions only. Delegated permissions that act for a signed-in user are not read."
+          title="Granted application permissions"
+          none="Microsoft returned no granted application permissions."
+          about={`Granted to this enterprise application. Delegated permissions, which act for a signed-in user, are not read. ${DESCRIBED_BY}`}
           render={(r) => <Permission key={r.id} entry={r} />}
         />
       )}
@@ -216,7 +228,7 @@ function Body({ object: o }: { object: DirectoryObject }) {
           object={o}
           relation="federated_credential"
           title="Federated credentials"
-          none="None. The application trusts no external identity provider."
+          none="Microsoft returned no federated credentials."
           about="Tokens of another identity provider that the application accepts instead of a secret or certificate."
           render={(f) => (
             <li key={f.id} className="grid gap-1.5 px-3 py-2.5">
@@ -278,7 +290,10 @@ function Overview({ object: o }: { object: DirectoryObject }) {
     ]);
   if (o.type === "application")
     facts.push(
-      ["Supported accounts", value("signInAudience", p.signInAudience)],
+      [
+        "Supported accounts",
+        value("signInAudience", p.signInAudience && signInAudienceText(p.signInAudience)),
+      ],
       [
         "Created",
         p.createdDateTime ? formatDate(p.createdDateTime) : value("createdDateTime", null),
@@ -290,7 +305,7 @@ function Overview({ object: o }: { object: DirectoryObject }) {
         "Type",
         identityKind
           ? `Managed identity, ${identityKind}`
-          : value("servicePrincipalType", o.subType),
+          : value("servicePrincipalType", o.subType && servicePrincipalTypeText(o.subType)),
       ],
       ["Registered by", o.origin ? ORIGIN_LABEL[o.origin] : "Not known"],
       ["Enabled for sign-in", value("accountEnabled", p.accountEnabled)],
@@ -306,7 +321,9 @@ function Overview({ object: o }: { object: DirectoryObject }) {
           </Fact>
         ))}
         {(o.type === "application" || o.type === "service_principal") && (
-          <Fact label="Credentials">{HEALTH_LABEL[health]}</Fact>
+          <Fact label={`Credentials of the ${SINGULAR[o.type].toLowerCase()}`}>
+            {HEALTH_LABEL[health]}
+          </Fact>
         )}
         {o.type === "service_principal" && o.subType === "ManagedIdentity" && (
           <AzureResource object={o} />
@@ -316,6 +333,18 @@ function Overview({ object: o }: { object: DirectoryObject }) {
         )}
       </Facts>
       {(o.type === "application" || o.type === "service_principal") && <UsedHere object={o} />}
+      {o.type === "application" && (
+        <p className="text-xs text-muted-foreground">
+          The app registration defines the application. An enterprise application of it in this
+          directory is a separate entry, with its own owners, credentials and granted permissions.
+        </p>
+      )}
+      {o.type === "service_principal" && o.subType !== "ManagedIdentity" && (
+        <p className="text-xs text-muted-foreground">
+          The enterprise application represents the application in this directory. If it has an app
+          registration, the owners and credentials of that are separate and not shown here.
+        </p>
+      )}
       {o.type === "service_principal" && o.origin && o.origin !== "tenant" && (
         <p className="text-xs text-muted-foreground">
           {originText({ properties: o.properties, origin: o.origin })}
@@ -599,13 +628,21 @@ function Related({ row: r, connectionId }: { row: RelatedObject; connectionId: s
   );
 }
 
+const DESCRIBED_BY =
+  "“High impact” permissions are described after Microsoft's documentation, the others by the name their API gives them.";
+
 function Permission({ entry: p, requested }: { entry: PermissionEntry; requested?: boolean }) {
+  // By the id: a delegated permission of the same name allows something else.
+  const allows = (p.highImpact && permissionAllows(p.permissionId)) ?? p.permissionName;
   return (
     <li className="grid gap-0.5 px-3 py-2">
       <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
         <span className="font-medium wrap-anywhere">{p.permission ?? p.permissionId}</span>
         {p.highImpact && (
-          <Badge variant="warning" title={`${IMPACT_TEXT[p.highImpact]}.`}>
+          <Badge
+            variant="warning"
+            title="By Microsoft's description it reaches the whole organization"
+          >
             High impact
           </Badge>
         )}
@@ -613,11 +650,11 @@ function Permission({ entry: p, requested }: { entry: PermissionEntry; requested
           <Badge variant="muted">{p.granted ? "Granted" : "Not granted"}</Badge>
         )}
       </p>
+      {allows && <p className="text-xs wrap-anywhere">{allows}</p>}
       <p className="text-xs wrap-anywhere text-muted-foreground">
         {p.api ?? (p.apiAppId ? `API ${p.apiAppId}` : "API not returned")}
         {" · "}
         {p.kind === "scope" ? "Delegated" : "Application"}
-        {p.permissionName && ` · ${p.permissionName}`}
         {!p.permission && " · Name not known"}
         {p.grantedAt && ` · Granted ${formatDate(p.grantedAt)}`}
       </p>
@@ -630,7 +667,7 @@ function CredentialList({ object: o }: { object: DirectoryObject }) {
   const alertDays = useAlertDays();
   const health = credentialHealth(o, now, alertDays);
   return (
-    <RecordSection title="Secrets and certificates">
+    <RecordSection title={`Secrets and certificates of the ${SINGULAR[o.type].toLowerCase()}`}>
       {o.credentials.length === 0 ? (
         <p className="text-muted-foreground">
           {credentialsReturned(o) ? HEALTH_TEXT.none : HEALTH_TEXT.unknown}

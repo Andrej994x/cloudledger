@@ -37,7 +37,7 @@ import {
   type DirectoryFinding,
 } from "@/lib/domain/directory-findings";
 import { formatDate } from "@/lib/domain/format";
-import { IMPACT_TEXT } from "@/lib/domain/high-impact-permissions";
+import { permissionAllows } from "@/lib/domain/high-impact-permissions";
 import type { GraphConnection } from "@/lib/domain/types";
 import { useAlertDays } from "./directory-view";
 import { useDirectoryChecks } from "./identity-checks";
@@ -230,7 +230,7 @@ const emptyText = (results: readonly CheckResult[], old: boolean): string =>
       ? "None among the applications that were read."
       : old
         ? "None in the last complete read, which is not current."
-        : "None. Every application of the connected directories was read.";
+        : "None in the last complete read.";
 
 export function DocsLink({ href }: { href: string }) {
   return (
@@ -261,8 +261,8 @@ function useColumns(
     const evidence: Record<DirectoryCheck, string> = {
       expired: "Credentials",
       expiring: "Credentials",
-      no_owner: "Owners",
-      high_impact: "Granted permissions",
+      no_owner: "Owners of the app registration",
+      high_impact: "Granted to the enterprise application",
     };
     return [
       {
@@ -325,7 +325,7 @@ function Evidence({ finding: f }: { finding: DirectoryFinding }) {
         None returned
         {f.lastOwnerRemovedAt && (
           <span className="block text-xs text-muted-foreground">
-            The last owner was gone on {formatDate(f.lastOwnerRemovedAt)}
+            An earlier read had an owner; the one of {formatDate(f.lastOwnerRemovedAt)} had none
           </span>
         )}
       </span>
@@ -337,8 +337,9 @@ function Evidence({ finding: f }: { finding: DirectoryFinding }) {
           <li key={p.permission} className="text-sm wrap-anywhere">
             <span className="font-medium">{p.permission}</span>
             <span className="block text-xs text-muted-foreground">
-              {IMPACT_TEXT[p.reason]}
-              {p.grantedAt && ` · Granted ${formatDate(p.grantedAt)}`}
+              {[permissionAllows(p.permission), p.grantedAt && `Granted ${formatDate(p.grantedAt)}`]
+                .filter(Boolean)
+                .join(" · ")}
             </span>
           </li>
         ))}

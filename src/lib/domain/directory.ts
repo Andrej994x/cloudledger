@@ -645,6 +645,31 @@ export function groupKindText(p: DirectoryProperties): string {
   return complete ? kinds.join(", ") : `${kinds.join(", ")} (not every property returned)`;
 }
 
+/**
+ * Words for values Microsoft returns as names of its own. A value that is not listed here is shown
+ * as it came; the original of every one stands in the technical details.
+ */
+const SIGN_IN_AUDIENCE: Record<string, string> = {
+  AzureADMyOrg: "Accounts of this directory only (single tenant)",
+  AzureADMultipleOrgs: "Accounts of any organization (multitenant)",
+  AzureADandPersonalMicrosoftAccount:
+    "Accounts of any organization and personal Microsoft accounts",
+  PersonalMicrosoftAccount: "Personal Microsoft accounts only",
+};
+export const signInAudienceText = (v: string): string => SIGN_IN_AUDIENCE[v] ?? v;
+
+const SERVICE_PRINCIPAL_TYPE: Record<string, string> = {
+  ManagedIdentity: "Managed identity",
+  Legacy: "Legacy application",
+};
+export const servicePrincipalTypeText = (v: string): string => SERVICE_PRINCIPAL_TYPE[v] ?? v;
+
+const GROUP_TYPE: Record<string, string> = {
+  Unified: "Microsoft 365",
+  DynamicMembership: "Dynamic membership",
+};
+export const groupTypeText = (v: string): string => GROUP_TYPE[v] ?? v;
+
 /** "#microsoft.graph.agentIdentity" → "agentIdentity"; Microsoft's own word, unchanged. */
 export function specialType(p: DirectoryProperties): string | null {
   return p.odataType ? p.odataType.replace(/^#?microsoft\.graph\./, "") : null;

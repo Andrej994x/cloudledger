@@ -17,7 +17,7 @@ import { toast } from "sonner";
 import type { z } from "zod";
 import { CopyId } from "@/components/shared/copy-id";
 import { CredentialForm } from "@/components/shared/credential-form";
-import { FormField } from "@/components/shared/form-field";
+import { describedBy, FormField } from "@/components/shared/form-field";
 import { LoadingBlock } from "@/components/shared/states";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,9 +25,11 @@ import { useAzureDirectories } from "@/features/identity/directories";
 import { useConnections, useGraphConnections, useWorkspaceKey } from "@/lib/data/hooks";
 import { DIRECTORY_KIND_LABEL, tenantIdOf } from "@/lib/domain/customer-directories";
 import { applicationPartner, isGraph } from "@/lib/domain/shared-application";
+import { tenantName } from "@/lib/domain/tenant-groups";
 import type { Client, Connection, GraphConnection } from "@/lib/domain/types";
 import { withStepUp } from "@/lib/mfa/step-up";
 import {
+  CONFIRM_DIRECTORY,
   graphConnectionSchema,
   servicePrincipalSchema,
   sharedApplicationSchema,
@@ -81,9 +83,20 @@ const CHECK: Record<Kind, string> = {
   graph: GRAPH_CHECK_TEXT,
   both: `${AZURE_CHECK_TEXT}, ${GRAPH_CHECK_TEXT}`,
 };
-const WHOLE_TENANT = "The whole tenant may be read, and shown to members who can see this client";
-const ONE_SECRET =
-  "One secret will open both Azure and Microsoft Graph. If it is exposed, both are affected";
+const READ_DIRECTORY = {
+  children: "I agree that CloudLedger may read this directory",
+  note: (
+    <>
+      CloudLedger may read all its users, groups and applications, and never changes them. Owners,
+      Administrators, Cloud Engineers and Security Analysts with access to this client can see what
+      was read. Other members see only the connection and its status.
+    </>
+  ),
+};
+const ONE_SECRET = {
+  children: "I understand that Azure and Microsoft Entra ID share one secret",
+  note: "If it is exposed or expires, both connections are affected.",
+};
 
 /**
  * Step 2: the application CloudLedger signs in with. "Verify & connect" is the moment something
@@ -249,8 +262,31 @@ function announce({ azure, graph }: Outcome, client: string) {
 }
 
 /**
- * A name nobody has to think about; it can be changed and is not used twice. A directory that
- * Azure names has that name (usually its domain), so that two of one client differ at once (H-01).
+ * What a tenant is called, where Microsoft said it: the resource Azure keeps for a customer
+ * directory is named after its domain, and a connection can hold the tenant's name. The name of a
+ * billing link is not one. Null where nothing stored names the tenant; nothing is asked for it.
+ */
+function useTenantName(
+  clientId: string,
+  tenantId: string | null,
+  connections: readonly (Connection | GraphConnection)[],
+): string | null {
+  const { linkOf } = useAzureDirectories(clientId);
+  if (!tenantId) return null;
+  const same = connections.filter((c) => tenantIdOf(c.externalTenantId) === tenantId);
+  return tenantName(
+    { azure: same.filter((c) => !isGraph(c)), graph: same.filter(isGraph) },
+    linkOf(clientId, tenantId),
+  );
+}
+
+/** Shown where the name of the directory is not known, so that the client's name is suggested. */
+const NAME_HINT = "For example its domain, such as contoso.onmicrosoft.com";
+
+/**
+ * A name nobody has to think about; it can be changed and is not used twice. A directory whose
+ * name is known has that name (usually its domain), so that two of one client differ at once
+ * (H-01).
  */
 export function suggestName(
   client: string,
@@ -258,9 +294,9 @@ export function suggestName(
   taken: readonly string[],
   directory: string | null = null,
 ): string {
-  const base =
-    directory?.slice(0, 90) ??
-    `${client.slice(0, 80)}${kind === "both" ? "" : ` ${kind === "azure" ? "Azure" : "Entra ID"}`}`;
+  const base = directory
+    ? `${directory.slice(0, 80)}${kind === "azure" ? " Azure" : ""}`
+    : `${client.slice(0, 80)}${kind === "both" ? "" : ` ${kind === "azure" ? "Azure" : "Entra ID"}`}`;
   const used = new Set(taken.map((n) => n.toLowerCase()));
   for (let n = 1; ; n++) {
     const name = n === 1 ? base : `${base} ${n}`;
@@ -375,12 +411,12 @@ function ApplicationForm({
   const id = (name: string) => `${kind}-${name}`;
   const typed = tenantIdOf(useWatch({ control: form.control, name: "tenantId" }));
   const known = kind === "azure" ? undefined : found.find((d) => d.tenantId === typed);
+  const directory = useTenantName(client.id, typed, existing);
   const suggested = suggestName(
     client.name,
     kind,
     existing.map((c) => c.displayName),
-    // The tenant of Azure has the name of its connection here, which is not the directory's.
-    known?.resourceId ? known.name : null,
+    directory,
   );
   const named = !!form.formState.dirtyFields.displayName;
   const { resetField } = form;
@@ -460,7 +496,7 @@ function ApplicationForm({
         spellCheck={false}
         {...props}
         {...form.register(name)}
-        aria-invalid={!!err[name]}
+        {...describedBy(id(name), err[name]?.message, !err[name] && !!hint && `${id(name)}-hint`)}
       />
     </FormField>
   );
@@ -521,7 +557,12 @@ function ApplicationForm({
         }}
       >
         <fieldset disabled={pending || confirming} className="grid gap-4 @min-[37rem]:grid-cols-2">
-          {input("displayName", "Connection name")}
+          {input(
+            "displayName",
+            "Connection name",
+            {},
+            kind !== "azure" && !directory ? NAME_HINT : undefined,
+          )}
           {!consent && (
             <>
               {input(
@@ -554,15 +595,21 @@ function ApplicationForm({
           </ol>
         )}
         {kind !== "azure" && (
-          <fieldset disabled={pending || confirming} className="grid gap-2">
+          <fieldset disabled={pending || confirming} className="grid gap-3">
             <legend className="sr-only">Confirmations</legend>
-            <Confirm control={form.control} name="wholeTenant" id={id("whole")}>
-              {WHOLE_TENANT}
-            </Confirm>
+            <Confirm
+              control={form.control}
+              name="wholeTenant"
+              id={id("whole")}
+              {...READ_DIRECTORY}
+            />
             {kind === "both" && (
-              <Confirm control={form.control} name="sharedIdentity" id={id("shared")}>
-                {ONE_SECRET}
-              </Confirm>
+              <Confirm
+                control={form.control}
+                name="sharedIdentity"
+                id={id("shared")}
+                {...ONE_SECRET}
+              />
             )}
           </fieldset>
         )}
@@ -615,12 +662,13 @@ function Confirm({
   control,
   name,
   id,
-  children,
+  ...text
 }: {
   control: ReturnType<typeof useForm<SharedApplicationInput, unknown, Values>>["control"];
   name: "wholeTenant" | "sharedIdentity";
   id: string;
   children: ReactNode;
+  note: ReactNode;
 }) {
   return (
     <Controller
@@ -632,9 +680,8 @@ function Confirm({
           checked={field.value === true}
           onChange={(v) => field.onChange(v ? true : undefined)}
           error={fieldState.error?.message}
-        >
-          {children}
-        </ConfirmCheckbox>
+          {...text}
+        />
       )}
     />
   );
@@ -698,14 +745,20 @@ function StoredForm({
       confirmed: [],
     },
   });
+  const directory = useTenantName(client.id, tenantIdOf(source.externalTenantId), all);
+  const suggested = nameForService(directory ?? source.displayName, to);
+  const named = !!form.formState.dirtyFields.displayName;
+  const { resetField } = form;
+  // What names the directory can arrive after the form.
+  useEffect(() => {
+    if (!named && !partner) resetField("displayName", { defaultValue: suggested });
+  }, [named, partner, suggested, resetField]);
   const err = form.formState.errors;
   const confirming = warnings.length > 0;
   const send = form.handleSubmit((values) => {
     setFailure(null);
     if (target === "graph" && !values.wholeTenant) {
-      form.setError("wholeTenant", {
-        message: "Confirm that the whole tenant may be read and shown for this client",
-      });
+      form.setError("wholeTenant", { message: CONFIRM_DIRECTORY });
       return;
     }
     startTransition(async () => {
@@ -783,7 +836,7 @@ function StoredForm({
               </FormField>
             </div>
           )}
-          <div className="grid gap-2">
+          <div className="grid gap-3">
             {target === "graph" && (
               <Controller
                 control={form.control}
@@ -794,9 +847,8 @@ function StoredForm({
                     checked={field.value === true}
                     onChange={field.onChange}
                     error={err.wholeTenant?.message}
-                  >
-                    {WHOLE_TENANT}
-                  </ConfirmCheckbox>
+                    {...READ_DIRECTORY}
+                  />
                 )}
               />
             )}
@@ -809,9 +861,8 @@ function StoredForm({
                   checked={field.value === true}
                   onChange={(v) => field.onChange(v ? true : undefined)}
                   error={err.sharedIdentity?.message}
-                >
-                  {ONE_SECRET}
-                </ConfirmCheckbox>
+                  {...ONE_SECRET}
+                />
               )}
             />
           </div>

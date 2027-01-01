@@ -92,7 +92,7 @@ const PERMISSIONS = {
   ],
 } as const;
 type PermissionName = keyof typeof PERMISSIONS;
-const HIGH_IMPACT = new Set(HIGH_IMPACT_PERMISSIONS.map(([id]) => id));
+const HIGH_IMPACT = new Set(HIGH_IMPACT_PERMISSIONS.map((p) => p.id));
 
 /** The second directory of the first client: a customer directory (External ID). */
 function northstarCustomers(clientId: string): TenantSpec {

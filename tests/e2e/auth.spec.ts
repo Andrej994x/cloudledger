@@ -79,7 +79,7 @@ test.describe("first run", () => {
     await page.getByLabel("Tenant ID").fill("not-a-guid");
     await page.getByRole("button", { name: "Verify & connect" }).click();
     await expect(page.getByText("Enter a GUID").first()).toBeVisible();
-    await expect(page.getByText(/^Confirm that the whole tenant may be read/)).toBeVisible();
+    await expect(page.getByText(/^Confirm that CloudLedger may read this directory/)).toBeVisible();
 
     await page.goto("/app/clients");
     await expect(page.getByRole("main").getByText("Contoso E2E").first()).toBeVisible();

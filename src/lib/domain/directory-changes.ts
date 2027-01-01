@@ -1,4 +1,9 @@
-import { groupKindText, type DirectoryObjectType } from "./directory";
+import {
+  groupTypeText,
+  servicePrincipalTypeText,
+  signInAudienceText,
+  type DirectoryObjectType,
+} from "./directory";
 import { formatDate, formatNumber, pluralize } from "./format";
 
 /**
@@ -132,11 +137,23 @@ const FIELD_LABEL: Record<string, string> = {
 };
 export const fieldLabel = (name: string): string => FIELD_LABEL[name] ?? name;
 
+/** Microsoft's own value, where `fieldValue` says it in other words; null where it does not. */
+export function originalValue(name: string, v: unknown): string | null {
+  // An empty list of group types is an answer of Microsoft too.
+  if (name === "groupTypes" && Array.isArray(v) && !v.length) return "[]";
+  const original = Array.isArray(v) ? v.join(", ") : typeof v === "string" ? v : "";
+  return original && original !== fieldValue(name, v) ? original : null;
+}
+
 export function fieldValue(name: string, v: unknown): string {
   if (v === null || v === undefined || v === "") return "Empty";
   if (typeof v === "boolean") return v ? "Yes" : "No";
   if (name === "groupTypes" && Array.isArray(v))
-    return v.length ? v.join(", ") : groupKindText({ groupTypes: [], securityEnabled: true });
+    return v.length
+      ? v.map((x) => groupTypeText(String(x))).join(", ")
+      : "Neither Microsoft 365 nor dynamic";
+  if (name === "signInAudience") return signInAudienceText(String(v));
+  if (name === "servicePrincipalType") return servicePrincipalTypeText(String(v));
   return Array.isArray(v) ? v.join(", ") : String(v);
 }
 

@@ -287,7 +287,7 @@ function Numbers({
         {graph && (
           <div className="flex items-center gap-1.5">
             <ContactRound aria-hidden className="size-3.5 text-muted-foreground" />
-            <dt className="sr-only">Microsoft Graph</dt>
+            <dt className="sr-only">Microsoft Entra ID</dt>
             <dd>Microsoft Graph {graphStatusWord(graph)}</dd>
           </div>
         )}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Info } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Segmented, SegmentedItem } from "@/components/ui/segmented";
@@ -12,11 +12,11 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { SourceStateBadge } from "@/features/shared/capability-read-state";
+import { AboutData, SourceStateBadge } from "@/features/shared/capability-read-state";
 import { DetailLine } from "@/features/shared/read-details";
 import { useNow } from "@/lib/data/use-now";
 import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
-import type { SourceReadState } from "@/lib/domain/read-status";
+import { SOURCE_READ_LABEL, type SourceReadState } from "@/lib/domain/read-status";
 import { DATA_STATE_WORD } from "@/lib/domain/service-status";
 import type { SourceCapability } from "@/lib/domain/types";
 
@@ -71,6 +71,14 @@ const ORDER: readonly SourceReadState[] = [
 /** A filter only helps where the list is longer than a screen shows. */
 const FILTER_FROM = 8;
 
+const WORD = Object.fromEntries(
+  DATA_STATE_WORD.map(([s, word]) => [s, word[0]!.toUpperCase() + word.slice(1)]),
+) as Record<SourceReadState, string>;
+
+/**
+ * One line for each source: what it is, its state, how many records and when it was read. Why a
+ * state is what it is, and every other date, stand in the details of the line.
+ */
 export function SourcesTable({
   lines,
   noun,
@@ -90,21 +98,47 @@ export function SourcesTable({
   );
   return (
     <div className="grid gap-3">
-      {lines.length >= FILTER_FROM && states.length > 1 && (
-        <Segmented
-          aria-label={`Filter ${noun}s by status`}
-          value={state}
-          onValueChange={(v) => setChosen(v as SourceReadState | "all")}
-          className="justify-self-start"
-        >
-          <SegmentedItem value="all">All ({lines.length})</SegmentedItem>
-          {states.map(([s, word]) => (
-            <SegmentedItem key={s} value={s}>
-              <span className="first-letter:uppercase">{word}</span>&nbsp;({count(s)})
-            </SegmentedItem>
-          ))}
-        </Segmented>
-      )}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        {lines.length >= FILTER_FROM && states.length > 1 ? (
+          <Segmented
+            aria-label={`Filter ${noun}s by status`}
+            value={state}
+            onValueChange={(v) => setChosen(v as SourceReadState | "all")}
+          >
+            <SegmentedItem value="all">All ({lines.length})</SegmentedItem>
+            {states.map(([s]) => (
+              <SegmentedItem key={s} value={s}>
+                {WORD[s]} ({count(s)})
+              </SegmentedItem>
+            ))}
+          </Segmented>
+        ) : (
+          <span className="text-xs text-muted-foreground">
+            {lines.length} {noun}s
+          </span>
+        )}
+        <AboutData
+          title={noun === "data set" ? "Data sets" : "Data sources"}
+          text={
+            <>
+              <p>
+                <b>Records</b>: what the latest read returned. “At least”: records can be missing
+                from that answer.
+                {lines.some((l) => l.records.value === null && l.records.text === "No access") &&
+                  " Your role does not include their number."}
+              </p>
+              <p>
+                <b>Last read</b>: when the stored data was read.
+              </p>
+              <p>
+                <b>{WORD.stale}</b>: no complete read in the last {staleAfterHours} hours
+                (organization setting). <b>{WORD.outdated}</b>: a later attempt did not complete.
+                The stored data stays visible in both cases.
+              </p>
+            </>
+          }
+        />
+      </div>
       <Table>
         {/* On a narrow panel every row names its own values. */}
         <TableHeader className="hidden @lg:table-header-group">
@@ -114,7 +148,7 @@ export function SourcesTable({
             </TableHead>
             <TableHead>Status</TableHead>
             <TableHead className="text-right">Records</TableHead>
-            <TableHead>Last complete read</TableHead>
+            <TableHead>Last read</TableHead>
             <TableHead className="w-8 last:pr-0">
               <span className="sr-only">Details</span>
             </TableHead>
@@ -126,15 +160,6 @@ export function SourcesTable({
           ))}
         </TableBody>
       </Table>
-      <p className="text-xs text-muted-foreground">
-        Records: what the latest read returned.
-        {lines.some((l) => l.records.value !== null && l.records.minimum) &&
-          " “At least”: records can be missing from that answer."}
-        {lines.some((l) => l.records.value === null && l.records.text === "No access") &&
-          " Your role does not include their number."}{" "}
-        Stale: no complete read in the last {staleAfterHours} hours (organization setting); the
-        stored data stays visible.
-      </p>
     </div>
   );
 }
@@ -152,7 +177,7 @@ function Records({ line: { records: r } }: { line: SourceLine }) {
   return (
     <>
       {numberText(r)}
-      {r.earlier && <span className="block text-xs text-muted-foreground">earlier read</span>}
+      {r.earlier && <span className="text-xs text-muted-foreground"> (earlier read)</span>}
     </>
   );
 }
@@ -177,57 +202,45 @@ function recordsDetail({ records: r, unit }: SourceLine): string {
   return r.earlier ? `Did not complete. Read of ${r.earlier}: ${text}` : text;
 }
 
-function Row({ line: l }: { line: SourceLine }) {
+/**
+ * When the stored data was read. A read in part or with limits counts here as well: the state
+ * beside it says so, and the last complete one stands in the details.
+ */
+function LastRead({ line: l }: { line: SourceLine }) {
   const now = useNow();
-  const limited: ReactNode = l.limitedAt && (
-    <span title={`${formatDate(l.limitedAt, { time: true })} UTC`}>
-      {relativeTime(l.limitedAt, now)}, with limits
-    </span>
-  );
-  const complete: ReactNode = l.lastCompleteAt ? (
-    <span title={`${formatDate(l.lastCompleteAt, { time: true })} UTC`}>
-      {relativeTime(l.lastCompleteAt, now)}
-    </span>
-  ) : (
+  const at = l.limitedAt ?? (l.state === "partial" ? l.lastAttemptAt : l.lastCompleteAt);
+  if (at)
+    return <span title={`${formatDate(at, { time: true })} UTC`}>{relativeTime(at, now)}</span>;
+  return (
     <span className="text-muted-foreground">
-      {l.state === "complete" || l.state === "stale" || l.state === "outdated"
-        ? "Time not recorded"
-        : "None yet"}
+      {l.state === "not_read" || l.state === "unavailable" ? "None yet" : "Time not recorded"}
     </span>
   );
-  // The badge says "stale" and "not read yet" by itself.
-  const why = l.state === "complete" || l.state === "not_read" ? null : l.reason;
+}
+
+function Row({ line: l }: { line: SourceLine }) {
+  const badge = <SourceStateBadge state={l.state} word={WORD[l.state]} why={l.reason} />;
+  const records = recordsLine(l);
   return (
     <TableRow data-testid={`source-${l.id}`}>
-      <TableCell className="min-w-0 py-2 align-top whitespace-normal first:pl-0">
+      <TableCell className="min-w-0 py-1.5 whitespace-normal first:pl-0">
         <p className="wrap-anywhere">{l.label}</p>
-        <p className="my-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground @lg:hidden">
-          <SourceStateBadge state={l.state} />
+        <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground @lg:hidden">
+          {badge}
           <span>
-            {recordsLine(l) && `${recordsLine(l)} · `}
-            {limited ? "Last read" : "Last complete read"}: {limited || complete}
+            {records && `${records} · `}
+            {l.state === "not_read" || l.state === "unavailable" ? null : <LastRead line={l} />}
           </span>
         </p>
-        {why && <p className="text-xs wrap-anywhere text-muted-foreground">{why}</p>}
-        {l.skipped && <p className="text-xs text-muted-foreground">Not part of the latest sync</p>}
-        {l.retryAt && (
-          <p className="text-xs text-muted-foreground">
-            Retried automatically, not before {formatDate(l.retryAt, { time: true })} UTC
-          </p>
-        )}
       </TableCell>
-      <TableCell className="hidden py-2 align-top @lg:table-cell">
-        <SourceStateBadge state={l.state} />
-      </TableCell>
-      <TableCell className="hidden py-2 text-right align-top tabular-nums @lg:table-cell">
+      <TableCell className="hidden py-1.5 @lg:table-cell">{badge}</TableCell>
+      <TableCell className="hidden py-1.5 text-right tabular-nums @lg:table-cell">
         <Records line={l} />
       </TableCell>
-      <TableCell className="hidden py-2 align-top whitespace-normal @lg:table-cell">
-        {complete}
-        {/* Under the name of the column it would pass as a complete one. */}
-        {limited && <span className="block text-xs text-muted-foreground">Read {limited}</span>}
+      <TableCell className="hidden py-1.5 @lg:table-cell">
+        <LastRead line={l} />
       </TableCell>
-      <TableCell className="py-1 text-right align-top last:pr-0">
+      <TableCell className="py-1 text-right last:pr-0">
         <LineDetails line={l} />
       </TableCell>
     </TableRow>
@@ -246,14 +259,25 @@ function LineDetails({ line: l }: { line: SourceLine }) {
         <Info aria-hidden className="size-4" />
       </PopoverTrigger>
       <PopoverContent align="end" className="w-96 text-sm" aria-label={l.label}>
-        <p className="mb-2 font-medium">{l.label}</p>
-        <dl className="grid gap-1.5 text-xs">
+        <p className="font-medium">{l.label}</p>
+        {l.reason && <p className="mt-1 text-xs wrap-anywhere">{l.reason}</p>}
+        <dl className="mt-2 grid gap-1.5 text-xs">
+          <DetailLine label="Status">{SOURCE_READ_LABEL[l.state]}</DetailLine>
+          <DetailLine label="Records">{recordsDetail(l)}</DetailLine>
           {l.limitedAt && <DetailLine label="Read with limits">{time(l.limitedAt, "")}</DetailLine>}
           <DetailLine label="Last complete read">
-            {time(l.lastCompleteAt, l.state === "not_read" ? "None yet" : "None recorded")}
+            {time(
+              l.lastCompleteAt,
+              l.state === "complete" || l.state === "stale" || l.state === "outdated"
+                ? "Time not recorded"
+                : "None yet",
+            )}
           </DetailLine>
           <DetailLine label="Last attempt">{time(l.lastAttemptAt, "None recorded")}</DetailLine>
-          <DetailLine label="Latest read">{recordsDetail(l)}</DetailLine>
+          {l.skipped && <DetailLine label="Latest sync">Did not include it</DetailLine>}
+          {l.retryAt && (
+            <DetailLine label="Automatic retry">Not before {time(l.retryAt, "")}</DetailLine>
+          )}
           {l.messages.length > 0 && (
             <DetailLine label="Technical message">
               {l.messages.map((m) => (

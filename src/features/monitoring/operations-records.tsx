@@ -11,7 +11,9 @@ import { Badge } from "@/components/ui/badge";
 import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
+  MsBadge,
   MsValue,
+  MsWords,
   NotReturnedBadge,
   RecordViewSelect,
   RecordsEmpty,
@@ -21,6 +23,7 @@ import {
   useProviderRecords,
   useResourcesByKey,
   armName,
+  WordsNote,
 } from "@/features/shared/provider-records";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useClientName, useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
@@ -29,6 +32,7 @@ import { clientResourceKey } from "@/lib/data/fetch-all";
 import { useScope } from "@/lib/data/scope-context";
 import { formatDate } from "@/lib/domain/format";
 import { impactWindowEnd } from "@/lib/domain/health-event";
+import { microsoftWords } from "@/lib/domain/microsoft-values";
 import type { HealthEvent, ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
 
 const str = (v: unknown) => (typeof v === "string" ? v : null);
@@ -45,7 +49,21 @@ function useSubName(clientId: string | null) {
 }
 
 const distinct = (values: (string | null)[]) =>
-  [...new Set(values.filter((v): v is string => !!v))].sort().map((v) => ({ value: v, label: v }));
+  [...new Set(values.filter((v): v is string => !!v))]
+    .sort()
+    .map((v) => ({ value: v, label: microsoftWords(v) }));
+
+/** Every value of a record that this page writes in words. */
+const ownWords = ({ state, data: d }: ProviderRecord): unknown[] => [
+  state,
+  d.healthStatus,
+  d.protectionStatus,
+  d.lastBackupStatus,
+  d.operation,
+  d.maintenanceScope,
+  d.impactType,
+  ...Object.keys(d.availablePatchCountByClassification ?? {}),
+];
 
 const VAULT_LABEL: Record<string, string> = {
   recovery_services: "Recovery Services vault",
@@ -95,15 +113,13 @@ export function BackupView({ clientId }: { clientId: string | null }) {
       id: "state",
       header: "Protection state",
       accessorFn: (r) => r.state ?? "",
-      cell: ({ row: { original: r } }) => (
-        <Badge variant="outline">{r.state ?? "Not reported"}</Badge>
-      ),
+      cell: ({ row: { original: r } }) => <MsBadge value={r.state} variant="outline" />,
     },
     {
       id: "health",
       header: "Health",
       cell: ({ row: { original: r } }) => (
-        <MsValue value={r.data.healthStatus ?? r.data.protectionStatus} />
+        <MsWords value={r.data.healthStatus ?? r.data.protectionStatus} />
       ),
     },
     {
@@ -112,7 +128,7 @@ export function BackupView({ clientId }: { clientId: string | null }) {
       accessorFn: (r) => str(r.data.lastBackupTime) ?? "",
       cell: ({ row: { original: r } }) => (
         <div className="text-xs">
-          <MsValue value={r.data.lastBackupStatus} />
+          <MsWords value={r.data.lastBackupStatus} />
           <p className="text-muted-foreground">
             {str(r.data.lastBackupTime)
               ? formatDate(str(r.data.lastBackupTime), { time: true })
@@ -148,20 +164,19 @@ export function BackupView({ clientId }: { clientId: string | null }) {
       id: "op",
       header: "Operation",
       accessorFn: (r) => str(r.data.operation) ?? "",
-      cell: ({ row: { original: r } }) => <MsValue value={r.data.operation} />,
+      cell: ({ row: { original: r } }) => <MsWords value={r.data.operation} />,
     },
     {
       id: "status",
       header: "Status",
       accessorFn: (r) => r.state ?? "",
       cell: ({ row: { original: r } }) => (
-        <Badge
+        <MsBadge
+          value={r.state}
           variant={
             r.state === "Failed" ? "danger" : r.state === "Completed" ? "success" : "outline"
           }
-        >
-          {r.state ?? "Not reported"}
-        </Badge>
+        />
       ),
     },
     {
@@ -182,12 +197,15 @@ export function BackupView({ clientId }: { clientId: string | null }) {
         connections={connections}
         aboutHref="https://learn.microsoft.com/azure/backup/query-backups-using-azure-resource-graph"
         about={
-          <p>
-            Protected items and backup jobs (last 14 days) of Recovery Services vaults and Backup
-            vaults, as Microsoft reports them. A resource with no backup record returned is not
-            thereby unprotected: it may be backed up elsewhere, or the vault may be outside the
-            subscriptions read.
-          </p>
+          <>
+            <p>
+              Protected items and backup jobs (last 14 days) of Recovery Services vaults and Backup
+              vaults, as Microsoft reports them. A resource with no backup record returned is not
+              thereby unprotected: it may be backed up elsewhere, or the vault may be outside the
+              subscriptions read.
+            </p>
+            <WordsNote values={[...items.rows, ...jobs.rows].flatMap(ownWords)} />
+          </>
         }
       />
       <ScopeNotice filter={items.scopeFilter} />
@@ -316,9 +334,7 @@ export function PatchView({ clientId }: { clientId: string | null }) {
       id: "status",
       header: "Assessment status",
       accessorFn: (r) => r.state ?? "",
-      cell: ({ row: { original: r } }) => (
-        <Badge variant="outline">{r.state ?? "Not reported"}</Badge>
-      ),
+      cell: ({ row: { original: r } }) => <MsBadge value={r.state} variant="outline" />,
     },
     {
       id: "available",
@@ -333,7 +349,7 @@ export function PatchView({ clientId }: { clientId: string | null }) {
                 key={k}
                 variant={n > 0 && (k === "critical" || k === "security") ? "warning" : "outline"}
               >
-                {k} {n}
+                {microsoftWords(k)} {n}
               </Badge>
             ))}
           </div>
@@ -367,11 +383,14 @@ export function PatchView({ clientId }: { clientId: string | null }) {
         connections={connections}
         aboutHref="https://learn.microsoft.com/azure/update-manager/query-logs"
         about={
-          <p>
-            The latest patch assessment Azure Update Manager recorded for each machine. CloudLedger
-            reads it only; it never starts an assessment or installs updates. A machine without an
-            assessment returned is not thereby up to date.
-          </p>
+          <>
+            <p>
+              The latest patch assessment Azure Update Manager recorded for each machine.
+              CloudLedger reads it only; it never starts an assessment or installs updates. A
+              machine without an assessment returned is not thereby up to date.
+            </p>
+            <WordsNote values={records.rows.flatMap(ownWords)} />
+          </>
         }
       />
       <ScopeNotice filter={records.scopeFilter} />
@@ -490,22 +509,20 @@ export function MaintenanceView({ clientId }: { clientId: string | null }) {
       id: "scope",
       header: "Maintenance scope",
       accessorFn: (r) => str(r.data.maintenanceScope) ?? "",
-      cell: ({ row: { original: r } }) => <MsValue value={r.data.maintenanceScope} />,
+      cell: ({ row: { original: r } }) => <MsWords value={r.data.maintenanceScope} />,
     },
     {
       id: "status",
       header: "Status",
       accessorFn: (r) => r.state ?? "",
-      cell: ({ row: { original: r } }) => (
-        <Badge variant="outline">{r.state ?? "Not reported"}</Badge>
-      ),
+      cell: ({ row: { original: r } }) => <MsBadge value={r.state} variant="outline" />,
     },
     {
       id: "impact",
       header: "Impact",
       cell: ({ row: { original: r } }) => (
         <span className="text-xs">
-          <MsValue value={r.data.impactType} />
+          <MsWords value={r.data.impactType} />
           {typeof r.data.impactDurationInSec === "number"
             ? ` · ${r.data.impactDurationInSec} s`
             : ""}
@@ -533,12 +550,20 @@ export function MaintenanceView({ clientId }: { clientId: string | null }) {
         connections={connections}
         aboutHref="https://learn.microsoft.com/azure/service-health/resource-graph-impacted-samples"
         about={
-          <p>
-            Service Health events with Microsoft&apos;s event type, status and window; the resources
-            Microsoft lists as impacted by each event; and scheduled maintenance updates per
-            resource. CloudLedger does not infer impact: a resource not listed is not thereby
-            unaffected.
-          </p>
+          <>
+            <p>
+              Service Health events with Microsoft&apos;s event type, status and window; the
+              resources Microsoft lists as impacted by each event; and scheduled maintenance updates
+              per resource. CloudLedger does not infer impact: a resource not listed is not thereby
+              unaffected.
+            </p>
+            <WordsNote
+              values={[
+                ...updates.flatMap(ownWords),
+                ...serviceEvents.flatMap((e) => [e.eventType, e.providerStatus]),
+              ]}
+            />
+          </>
         }
       />
       <ScopeNotice filter={records.scopeFilter} />
@@ -569,8 +594,8 @@ export function MaintenanceView({ clientId }: { clientId: string | null }) {
                 <li key={e.id} className="space-y-0.5 px-3 py-2 text-sm">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium wrap-anywhere">{e.title}</span>
-                    {e.eventType && <Badge variant="outline">{e.eventType}</Badge>}
-                    <Badge variant="muted">{e.providerStatus ?? "Status not reported"}</Badge>
+                    {e.eventType && <MsBadge value={e.eventType} variant="outline" />}
+                    <MsBadge value={e.providerStatus} none="Status not reported" variant="muted" />
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {!clientId && `${clientName(e.clientId)} · `}

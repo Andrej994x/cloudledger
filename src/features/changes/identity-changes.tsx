@@ -37,6 +37,7 @@ import {
   fieldLabel,
   fieldValue,
   objectTypeLabel,
+  originalValue,
   type DirectoryChange,
   type DirectoryChangeAction,
   type DirectoryChangeArea,
@@ -357,6 +358,12 @@ function ChangeDetails({ change: c }: { change: DirectoryChange }) {
               {pair
                 ? `${fieldValue(name, pair[0])} → ${fieldValue(name, pair[1])}`
                 : "Changed. The values of people are not kept."}
+              {pair && pair.some((v) => originalValue(name, v)) && (
+                <span className="block text-xs text-muted-foreground">
+                  Microsoft&apos;s values:{" "}
+                  {pair.map((v) => originalValue(name, v) ?? fieldValue(name, v)).join(" → ")}
+                </span>
+              )}
             </dd>
           </div>
         ))}

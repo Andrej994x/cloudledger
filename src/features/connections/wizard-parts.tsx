@@ -18,7 +18,7 @@ export const GRAPH_PERMISSIONS = [
   {
     permission: "User.ReadBasic.All",
     shows: "Name, user principal name and email address of every user",
-    opens: "The basic profile of every user in the tenant, with email address and photo",
+    opens: "The basic profile of every user: names, email address, photo and open extensions",
   },
   {
     permission: "Group.ReadBasic.All",
@@ -244,19 +244,21 @@ export function OptionCard({
   );
 }
 
-/** A fact the person has to confirm. */
+/** A fact the person has to confirm, and under it what that means. */
 export function ConfirmCheckbox({
   id,
   checked,
   onChange,
   error,
   children,
+  note,
 }: {
   id: string;
   checked: boolean;
   onChange: (checked: boolean) => void;
   error?: string;
   children: ReactNode;
+  note: ReactNode;
 }) {
   return (
     <div className="grid gap-1">
@@ -267,14 +269,19 @@ export function ConfirmCheckbox({
           checked={checked}
           onCheckedChange={(v) => onChange(v === true)}
           aria-invalid={!!error}
-          aria-describedby={error ? `${id}-error` : undefined}
+          aria-describedby={error ? `${id}-error ${id}-note` : `${id}-note`}
         />
-        <label htmlFor={id} className="text-sm">
-          {children}
-        </label>
+        <div className="grid gap-0.5">
+          <label htmlFor={id} className="text-sm font-medium">
+            {children}
+          </label>
+          <p id={`${id}-note`} className="text-xs text-muted-foreground">
+            {note}
+          </p>
+        </div>
       </div>
       {error && (
-        <p id={`${id}-error`} role="alert" className="text-xs text-danger">
+        <p id={`${id}-error`} role="alert" className="pl-6 text-xs text-danger">
           {error}
         </p>
       )}

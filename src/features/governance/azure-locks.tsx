@@ -6,10 +6,10 @@ import { useMemo, useState } from "react";
 import { DataTable } from "@/components/shared/data-table";
 import { ExportCsvButton, FilterBar, MultiFilter } from "@/components/shared/filters";
 import { ErrorState } from "@/components/shared/states";
-import { Badge } from "@/components/ui/badge";
 import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
+  MsBadge,
   MsValue,
   NotReturnedBadge,
   RecordViewSelect,
@@ -20,9 +20,11 @@ import {
   useClientColumn,
   useProviderRecords,
   useResourcesByKey,
+  WordsNote,
 } from "@/features/shared/provider-records";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useSubscriptions } from "@/lib/data/hooks";
+import { microsoftWords } from "@/lib/domain/microsoft-values";
 import type { ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
 
 const str = (v: unknown) => (typeof v === "string" ? v : null);
@@ -71,9 +73,7 @@ export function AzureLocks({ clientId }: { clientId: string | null }) {
       header: "Level",
       accessorFn: (r) => r.state ?? "",
       cell: ({ row: { original: r } }) => (
-        <Badge variant={r.state === "ReadOnly" ? "warning" : "outline"}>
-          {r.state ?? "Not reported"}
-        </Badge>
+        <MsBadge value={r.state} variant={r.state === "ReadOnly" ? "warning" : "outline"} />
       ),
     },
     {
@@ -122,10 +122,14 @@ export function AzureLocks({ clientId }: { clientId: string | null }) {
         connections={connections}
         aboutHref="https://learn.microsoft.com/azure/azure-resource-manager/management/lock-resources"
         about={
-          <p>
-            Management locks as Microsoft lists them for each subscription, by the scope they are
-            defined on. A missing lock list means it could not be read, not that nothing is locked.
-          </p>
+          <>
+            <p>
+              Management locks as Microsoft lists them for each subscription, by the scope they are
+              defined on. A missing lock list means it could not be read, not that nothing is
+              locked.
+            </p>
+            <WordsNote values={records.rows.map((r) => r.state)} />
+          </>
         }
       />
       <ScopeNotice filter={records.scopeFilter} />
@@ -136,7 +140,7 @@ export function AzureLocks({ clientId }: { clientId: string | null }) {
           options={[...new Set(records.rows.map((r) => r.state ?? ""))]
             .filter(Boolean)
             .sort()
-            .map((v) => ({ value: v, label: v }))}
+            .map((v) => ({ value: v, label: microsoftWords(v) }))}
           selected={levels}
           onChange={setLevels}
         />

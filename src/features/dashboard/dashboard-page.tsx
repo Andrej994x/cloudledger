@@ -89,6 +89,7 @@ import { DataState, dataState } from "@/features/shared/data-state";
 import { StatePair } from "@/features/shared/state-pair";
 import {
   CostEmpty,
+  CostNotReportedYet,
   CostIncompleteNote,
   CostUnavailable,
   useCostRead,
@@ -197,7 +198,11 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
       })
       .then((p) => p.total),
   );
-  const mtd = Object.fromEntries(costs.overview.map((o) => [o.currency, o.monthToDate]));
+  const mtd = Object.fromEntries(
+    costs.overview.flatMap((o) => (o.monthToDate == null ? [] : [[o.currency, o.monthToDate]])),
+  );
+  // Left out of the amounts, but not without a word.
+  const unreported = costs.overview.filter((o) => o.monthToDate == null).map((o) => o.currency);
   // Current Azure Advisor records: a count, never a savings total (PC-10, CBD-28a).
   const advisor = useRepoQuery(["recommendations", "current", clientId], (r) =>
     r.listRecommendations({ clientId, view: "current" }),
@@ -232,10 +237,19 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
               <CountNotLoaded />
             ) : !costRead ? (
               <ConnectionsPending clientId={clientId}>{loading}</ConnectionsPending>
-            ) : Object.keys(mtd).length === 0 ? (
+            ) : costs.overview.length === 0 ? (
               <CostEmpty read={costRead} compact />
+            ) : Object.keys(mtd).length === 0 ? (
+              <CostNotReportedYet />
             ) : (
-              <CurrencyAmounts totals={mtd} compact />
+              <>
+                <CurrencyAmounts totals={mtd} compact />
+                {unreported.length > 0 && (
+                  <span className="block text-xs font-normal text-muted-foreground">
+                    {unreported.join(", ")}: not reported yet
+                  </span>
+                )}
+              </>
             )
           }
           state={dataState(
@@ -245,7 +259,7 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
           hint={
             costs.error ? (
               "Could not be loaded. Reload to try again; this does not mean that there was no spend."
-            ) : costRead && Object.keys(mtd).length === 0 && !costs.isLoading ? (
+            ) : costRead && costs.overview.length === 0 && !costs.isLoading ? (
               // The reason stands once, here; the charts are left out.
               <span data-testid="cost-read-note">{asSentence(costEmptyText(costRead))}</span>
             ) : costNote && costRead && !costRead.complete ? (
@@ -263,7 +277,7 @@ function KpiRow({ scope }: { scope: ScopeFilter }) {
                 {primary.mom.incomplete && " (some days not reported yet)"}
               </span>
             ) : primary?.dataThrough ? (
-              `Through ${formatShortDate(primary.dataThrough)}`
+              `${primary.monthToDate == null ? "Costs are known through" : "Through"} ${formatShortDate(primary.dataThrough)}`
             ) : !costRead ? null : (
               "This month is not settled yet"
             )
@@ -474,10 +488,11 @@ function CostTrendCard({ scope }: { scope: ScopeFilter }) {
             format={(v) => formatCurrency(v, current.currency)}
             kind="bar"
             height={220}
-            summary={`Daily spend in ${current.currency} for the last 60 days. Month to date ${formatCurrency(
-              current.monthToDate,
-              current.currency,
-            )}.`}
+            summary={`Daily spend in ${current.currency} for the last 60 days. Month to date ${
+              current.monthToDate == null
+                ? "not reported yet"
+                : formatCurrency(current.monthToDate, current.currency)
+            }.`}
           />
         )}
         {current && (

@@ -97,6 +97,11 @@ export function CostEmpty({ read, compact }: { read: CostReadSummary; compact?: 
   );
 }
 
+/** In the place of an amount of this month, while Azure returned only costs of earlier days. */
+export function CostNotReportedYet() {
+  return <span className="text-base text-muted-foreground">Not reported yet</span>;
+}
+
 /** Note beside stored amounts when the scope's cost read is incomplete or stale. */
 export function CostIncompleteNote({
   read,

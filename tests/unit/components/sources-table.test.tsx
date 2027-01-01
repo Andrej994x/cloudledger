@@ -37,7 +37,10 @@ describe("data sources of a connection", () => {
     expect(said.map((x) => !!x.closest(".\\@lg\\:hidden"))).toEqual([true, false]);
     expect(said[1]!.closest("td")).toHaveClass("hidden", "@lg:table-cell");
     expect(row("costs")).toHaveTextContent("3 days ago");
-    expect(row("costs")).toHaveTextContent("Only part of the data could be read.");
+    // One short line: the reason is the tooltip of the state and the first line of the details.
+    expect(row("costs")).not.toHaveTextContent("Only part of the data could be read.");
+    expect(said[1]).toHaveAttribute("title", "Stale. Only part of the data could be read.");
+    expect(details("costs")).toHaveTextContent("Only part of the data could be read.");
   });
 
   it("keeps never read, partly read, failed and refused reads apart", () => {
@@ -49,12 +52,36 @@ describe("data sources of a connection", () => {
     });
     expect(row("rbac")).toHaveTextContent("Not read yet");
     expect(row("metrics")).toHaveTextContent("Partly read");
-    expect(row("costs")).toHaveTextContent("The latest read failed.");
-    expect(row("defender")).toHaveTextContent("does not have permission");
+    for (const k of ["costs", "defender"] as const) expect(row(k)).toHaveTextContent("Unavailable");
     // The check made while connecting is not a read.
     expect(row("locks")).toHaveTextContent("Not read yet");
-    for (const k of ["metrics", "costs", "defender", "locks", "rbac"] as const)
+    for (const k of ["costs", "defender", "locks", "rbac"] as const)
       expect(row(k)).toHaveTextContent("None yet");
+    for (const [k, why] of [
+      ["metrics", "Only part of the data could be read."],
+      ["costs", "The latest read failed."],
+      ["defender", "The connection does not have permission to read it."],
+    ] as const) {
+      const d = details(k);
+      expect(d).toHaveTextContent(why);
+      expect(d).toHaveTextContent("Last complete readNone yet");
+      fireEvent.keyDown(d, { key: "Escape" });
+    }
+  });
+
+  it("what a sync left out and what is retried stands in the details, not in the line", () => {
+    show({ costs: { status: "error" } }, {
+      connectionId: "c",
+      active: [],
+      lastFinished: null,
+      capabilities: {
+        costs: { skipped: { result: {} }, retry: { runAfter: "2026-12-15T09:15:00Z" } },
+      },
+    } as unknown as ConnectionSyncState);
+    expect(row("costs")).not.toHaveTextContent(/sync|retr/i);
+    const d = details("costs");
+    expect(d).toHaveTextContent("Latest syncDid not include it");
+    expect(d).toHaveTextContent("Automatic retryNot before 15 Dec 2026, 09:15 UTC");
   });
 
   it("invents no time and no number", () => {
@@ -69,7 +96,7 @@ describe("data sources of a connection", () => {
     expect(row("metrics")).toHaveTextContent("Not loaded");
     const d = details("metrics");
     expect(d).toHaveTextContent("Last attemptNone recorded");
-    expect(d).toHaveTextContent("Latest readNot loaded");
+    expect(d).toHaveTextContent("RecordsNot loaded");
   });
 
   it("shows what the read returned, and why Recommendations shows another number", () => {

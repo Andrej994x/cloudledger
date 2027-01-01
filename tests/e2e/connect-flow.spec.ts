@@ -187,8 +187,8 @@ for (const width of [1440, 390]) {
     await verify.click();
     await expect(page.locator("[aria-invalid=true]").first()).toBeVisible();
     expect(sent).toHaveLength(0);
-    await page.getByRole("checkbox", { name: /whole tenant/ }).check();
-    await page.getByRole("checkbox", { name: /One secret/ }).check();
+    await page.getByRole("checkbox", { name: /may read this directory/ }).check();
+    await page.getByRole("checkbox", { name: /share one secret/ }).check();
     await verify.click();
 
     // Access is confirmed and stored; nothing is queued before the last action.
@@ -342,9 +342,15 @@ for (const width of [1280, 768, 375]) {
     await expect(graph.getByTestId("connection-status")).toHaveText("Connected");
     await expect(graph.getByTestId("data-notice")).toContainText("Data incomplete.");
     await graph.getByRole("button", { name: "See what" }).click();
-    await expect(page.getByTestId("source-directory_groups")).toContainText(
+    // The line has the state in one word; the reason is in its details.
+    const groups = page.getByTestId("source-directory_groups");
+    await expect(groups).toContainText("Unavailable");
+    await expect(groups).not.toContainText("Microsoft refused");
+    await groups.getByRole("button", { name: /^View details/ }).click();
+    await expect(page.getByRole("dialog", { name: "Groups" })).toContainText(
       "Microsoft refused access to groups.",
     );
+    await page.keyboard.press("Escape");
     expect(await overflow(page)).toBeLessThanOrEqual(0);
     await page.keyboard.press("Escape");
 
@@ -368,8 +374,8 @@ for (const width of [1280, 768, 375]) {
     await page.getByLabel("Client ID").fill(APP);
     await page.getByLabel("Client secret").fill(SECRET);
     await page.getByRole("button", { name: "Verify & connect" }).click();
-    await expect(page.getByText(/^Confirm that the whole tenant may be read/)).toBeVisible();
-    await page.getByRole("checkbox", { name: /whole tenant/ }).check();
+    await expect(page.getByText(/^Confirm that CloudLedger may read this directory/)).toBeVisible();
+    await page.getByRole("checkbox", { name: /may read this directory/ }).check();
     await page.getByRole("button", { name: "Verify & connect" }).click();
     await expect(page.getByRole("heading", { name: "Confirm this tenant" })).toBeVisible();
     await expect(page.locator("main")).toContainText("Nothing was sent to Microsoft or saved yet");

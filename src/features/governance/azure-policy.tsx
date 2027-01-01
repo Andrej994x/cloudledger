@@ -7,11 +7,12 @@ import { DataTable } from "@/components/shared/data-table";
 import { DETAILED_PAGE_SIZE, useListKey } from "@/lib/use-page";
 import { ExportCsvButton, FilterBar, SearchInput } from "@/components/shared/filters";
 import { ErrorState } from "@/components/shared/states";
-import { Badge } from "@/components/ui/badge";
 import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
+  MsBadge,
   MsValue,
+  MsWords,
   NotReturnedBadge,
   RecordViewSelect,
   RecordsEmpty,
@@ -21,11 +22,13 @@ import {
   useProviderRecords,
   useResourcesByKey,
   armName,
+  WordsNote,
 } from "@/features/shared/provider-records";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useSubscriptions } from "@/lib/data/hooks";
-import { formatDate } from "@/lib/domain/format";
+import { formatDate, formatNumber } from "@/lib/domain/format";
 import { Fact, RecordPanel, RecordSection, TechnicalDetails } from "@/features/shared/record-panel";
+import { ARM_SCOPE_LABEL, type ArmScopeLevel } from "@/lib/domain/arm-scope";
 import { typeLabel } from "@/lib/domain/resource-types";
 import type { ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
 import { CopyId } from "@/components/shared/copy-id";
@@ -38,7 +41,10 @@ const STATE_VARIANT: Record<string, "danger" | "warning" | "success" | "outline"
   Compliant: "success",
 };
 
-/** Microsoft's state counts as returned, e.g. "NonCompliant 3 · Compliant 7"; never a percentage. */
+/** "Default" alone would not say that the effect is applied. */
+const ENFORCEMENT = { Default: "Enforced" };
+
+/** Microsoft's state counts as returned, e.g. "Non-compliant 3 · Compliant 7"; never a percentage. */
 function StateCounts({ counts }: { counts: unknown }) {
   if (!counts || typeof counts !== "object")
     return <span className="text-muted-foreground">No state records returned</span>;
@@ -46,9 +52,12 @@ function StateCounts({ counts }: { counts: unknown }) {
   return (
     <div className="flex flex-wrap gap-1">
       {entries.map(([state, n]) => (
-        <Badge key={state} variant={STATE_VARIANT[state] ?? "outline"}>
-          {state} {n}
-        </Badge>
+        <MsBadge
+          key={state}
+          value={state}
+          variant={STATE_VARIANT[state] ?? "outline"}
+          after={` ${formatNumber(n)}`}
+        />
       ))}
     </div>
   );
@@ -153,9 +162,7 @@ export function PolicyStateDetails({
           title={title ?? `Azure Policy result for ${armName(r.resourceKey) || "a resource"}`}
           badges={
             <>
-              <Badge variant={STATE_VARIANT[r.state ?? ""] ?? "outline"}>
-                {r.state ?? "Not reported"}
-              </Badge>
+              <MsBadge value={r.state} variant={STATE_VARIANT[r.state ?? ""] ?? "outline"} />
               <NotReturnedBadge since={r.notReturnedSince} />
             </>
           }
@@ -169,7 +176,10 @@ export function PolicyStateDetails({
           more={
             <TechnicalDetails
               ids={[
+                ["Compliance state (Microsoft)", r.state],
+                ["Enforcement mode (Microsoft)", enforcement],
                 ["Policy definition ID", str(r.data.definitionId) ?? str(r.data.definitionName)],
+                ["Effect (Microsoft)", effect],
                 ["Policy reference in the initiative", reference],
                 ["Initiative (policy set) ID", str(r.data.setDefinitionId)],
                 ["Assignment ID", str(r.data.assignmentId)],
@@ -204,13 +214,13 @@ export function PolicyStateDetails({
             <Fact label="Assignment">{assignment}</Fact>
             <Fact label="Enforcement of the assignment">
               {enforcement === "DoNotEnforce"
-                ? "Not enforced (DoNotEnforce): evaluated, its effect is not applied"
+                ? "Not enforced: evaluated, its effect is not applied"
                 : enforcement === "Default"
-                  ? "Enforced (Default)"
+                  ? ENFORCEMENT.Default
                   : (enforcement ?? "Not known: the assignment was not returned")}
             </Fact>
             <Fact label="Effect" className="sm:col-span-2">
-              <MsValue value={effect} />
+              <MsWords value={effect} />
               {effect && EFFECT_MEANING[effect.toLowerCase()] && (
                 <p className="text-xs text-muted-foreground">
                   {EFFECT_MEANING[effect.toLowerCase()]}
@@ -319,15 +329,21 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
       id: "scope",
       header: "Scope",
       accessorFn: (r) => str(r.data.scopeLevel) ?? "",
-      cell: ({ row: { original: r } }) => (
-        <MsValue value={str(r.data.scopeLevel)?.replace("_", " ") ?? null} />
-      ),
+      cell: ({ row: { original: r } }) => {
+        const level = str(r.data.scopeLevel);
+        return <MsValue value={level && (ARM_SCOPE_LABEL[level as ArmScopeLevel] ?? level)} />;
+      },
     },
     {
       id: "enforcement",
       header: "Enforcement",
       accessorFn: (r) => str(r.data.enforcementMode) ?? "",
-      cell: ({ row: { original: r } }) => <MsValue value={r.data.enforcementMode} />,
+      cell: ({ row: { original: r } }) =>
+        r.data.enforcementMode === "Default" ? (
+          <span title="Microsoft's value: Default">{ENFORCEMENT.Default}</span>
+        ) : (
+          <MsWords value={r.data.enforcementMode} />
+        ),
     },
     {
       id: "counts",
@@ -342,9 +358,7 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
       accessorFn: (r) => r.state ?? "",
       cell: ({ row: { original: r } }) => (
         <div className="flex flex-wrap gap-1">
-          <Badge variant={STATE_VARIANT[r.state ?? ""] ?? "outline"}>
-            {r.state ?? "Not reported"}
-          </Badge>
+          <MsBadge value={r.state} variant={STATE_VARIANT[r.state ?? ""] ?? "outline"} />
           <NotReturnedBadge since={r.notReturnedSince} />
         </div>
       ),
@@ -405,12 +419,22 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
         connections={connections}
         aboutHref="https://learn.microsoft.com/azure/governance/policy/how-to/get-compliance-data"
         about={
-          <p>
-            Azure Policy compliance as Microsoft evaluated it. Counts are numbers of policy state
-            records per compliance state, as returned; CloudLedger does not compute a compliance
-            percentage, evaluate policies or remediate. Only NonCompliant, Error and Conflicting
-            records are listed individually.
-          </p>
+          <>
+            <p>
+              Azure Policy compliance as Microsoft evaluated it. Counts are numbers of policy state
+              records per compliance state, as returned; CloudLedger does not compute a compliance
+              percentage, evaluate policies or remediate. Only Non-compliant, Error and Conflicting
+              records are listed individually.
+            </p>
+            <WordsNote
+              values={records.rows.flatMap((r) => [
+                r.state,
+                r.data.enforcementMode,
+                ...Object.keys(r.data.stateCounts ?? {}),
+              ])}
+              own={ENFORCEMENT}
+            />
+          </>
         }
       />
       <ScopeNotice
@@ -462,7 +486,7 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
             caption="Policy assignments"
           />
           <h3 className="mt-6 mb-2 text-sm font-semibold">
-            NonCompliant, Error and Conflicting records
+            Non-compliant, Error and Conflicting records
           </h3>
           {states.some((r) => !policyTitle(r)) && (
             <p className="mb-3 text-xs text-muted-foreground" data-testid="policy-name-note">
@@ -502,7 +526,7 @@ export function AzurePolicy({ clientId }: { clientId: string | null }) {
             columns={stateColumns}
             isLoading={records.isLoading}
             getRowId={(r) => r.id}
-            empty="Microsoft returned no NonCompliant, Error or Conflicting records in this view."
+            empty="Microsoft returned no Non-compliant, Error or Conflicting records in this view."
             pageSize={DETAILED_PAGE_SIZE}
             caption="Policy state records"
           />

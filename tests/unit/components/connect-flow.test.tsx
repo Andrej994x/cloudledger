@@ -213,8 +213,8 @@ async function fill({ whole = false, one = false, tenant = T1 } = {}) {
     ["Client secret", SECRET],
   ] as const)
     fireEvent.change(field(label), { target: { value } });
-  if (whole) tick(/whole tenant may be read/);
-  if (one) tick(/One secret will open both/);
+  if (whole) tick(/may read this directory/);
+  if (one) tick(/share one secret/);
 }
 /** Stores the connection as the server does, then answers. */
 const stores =
@@ -399,7 +399,7 @@ describe("Setup", () => {
     expect(permissions()).not.toHaveTextContent(/Reader/);
     // GR-02 stays open: no broader permission is asked for anywhere.
     expect(text()).not.toContain("User.Read.All");
-    expect(screen.getByRole("checkbox", { name: /whole tenant may be read/ })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /may read this directory/ })).not.toBeChecked();
   });
 
   it("both: one or two App Registrations is decided by the person, with what it means", async () => {
@@ -486,7 +486,7 @@ describe("Setup", () => {
     click("Continue");
     expect(await screen.findByRole("heading", { name: "Add Azure" })).toBeVisible();
     // Azure has no whole-tenant question.
-    expect(screen.queryByRole("checkbox", { name: /whole tenant/ })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /may read this directory/ })).toBeNull();
   });
 
   it("a failed list suggests nothing and can be repeated", async () => {
@@ -510,7 +510,7 @@ describe("links that name the service", () => {
     expect(field("Tenant ID").value).toBe(T2);
     expect(field("Client ID").value).toBe("");
     expect(field("Client secret").value).toBe("");
-    expect(screen.getByRole("checkbox", { name: /whole tenant/ })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /may read this directory/ })).not.toBeChecked();
     // Everything can still be chosen again.
     click("Back");
     expect(await screen.findByRole("radio", { name: /^Microsoft Entra ID/ })).toBeChecked();
@@ -531,6 +531,37 @@ describe("links that name the service", () => {
     fireEvent.change(field("Tenant ID"), { target: { value: T2 } });
     await waitFor(() => expect(text()).toMatch(/Customer directory/));
     expect(name()).toBe("Shop customers");
+  });
+
+  it("the name kept with a connection of the same tenant is suggested", async () => {
+    data.azure = [azure({ externalTenantName: "contoso.example" })];
+    data.graph = [graph()];
+    show({ client: CLIENT, see: "directory", tenant: T2, direct: true });
+    await form("Microsoft Entra ID");
+    const name = () => field("Connection name").value;
+    await waitFor(() => expect(name()).toBe("Contoso Entra ID"));
+    fireEvent.change(field("Tenant ID"), { target: { value: T1 } });
+    await waitFor(() => expect(name()).toBe("contoso.example"));
+    expect(field("Connection name")).not.toHaveAccessibleDescription(/contoso\.onmicrosoft\.com/);
+    fireEvent.change(field("Tenant ID"), { target: { value: T2 } });
+    await waitFor(() => expect(name()).toBe("Contoso Entra ID"));
+  });
+
+  it("the name of a guest billing link is never suggested; what to write is", async () => {
+    data.found = [
+      {
+        ...ciam,
+        name: "guest-billing",
+        providerType: "Microsoft.AzureActiveDirectory/guestUsages",
+      },
+    ];
+    show({ client: CLIENT, see: "directory", tenant: T2, direct: true });
+    await form("Microsoft Entra ID");
+    await waitFor(() => expect(field("Tenant ID").value).toBe(T2));
+    expect(field("Connection name").value).toBe("Contoso Entra ID");
+    expect(field("Connection name")).toHaveAccessibleDescription(
+      /its domain, such as contoso\.onmicrosoft\.com/,
+    );
   });
 
   it("Add another directory asks only which one, not for the service", async () => {
@@ -598,15 +629,24 @@ describe("Authentication", () => {
     await open(/^Microsoft Entra ID/);
     await fill();
     click("Verify & connect");
-    expect(await screen.findByText(/^Confirm that the whole tenant may be read/)).toBeVisible();
+    expect(
+      await screen.findByText(/^Confirm that CloudLedger may read this directory/),
+    ).toBeVisible();
     expect(connectGraph).not.toHaveBeenCalled();
+    // One short question, and beside it who will see what is read.
+    const agree = screen.getByRole("checkbox", {
+      name: "I agree that CloudLedger may read this directory",
+    });
+    expect(agree).toHaveAccessibleDescription(
+      /Owners, Administrators, Cloud Engineers and Security Analysts/,
+    );
   });
 
   it("one application is not sent without both confirmations", async () => {
     await open(/^Azure \+ Entra ID/, /^One App/);
     await fill({ whole: true });
     click("Verify & connect");
-    expect(await screen.findByText(/^Confirm that one secret will open both/)).toBeVisible();
+    expect(await screen.findByText(/^Confirm that one secret is used for both/)).toBeVisible();
     expect(connectNew).not.toHaveBeenCalled();
   });
 
@@ -723,11 +763,13 @@ describe("Authentication", () => {
     show({ client: CLIENT, source: AZ });
     expect(await screen.findByRole("heading", { name: "Add Microsoft Graph" })).toBeVisible();
     expect(document.querySelector("input[type=password]")).toBeNull();
-    tick(/One secret will open both/);
+    tick(/share one secret/);
     click("Verify & connect Microsoft Graph");
-    expect(await screen.findByText(/^Confirm that the whole tenant/)).toBeVisible();
+    expect(
+      await screen.findByText(/^Confirm that CloudLedger may read this directory/),
+    ).toBeVisible();
     expect(connectStored).not.toHaveBeenCalled();
-    tick(/whole tenant may be read/);
+    tick(/may read this directory/);
     click("Verify & connect Microsoft Graph");
     await waitFor(() => expect(step()).toMatch(/Review/));
     expect(connectStored.mock.calls[0]![0]).toMatchObject({
@@ -788,7 +830,7 @@ describe("Authentication", () => {
       ] as const)
         fireEvent.change(field(label, f), { target: { value } });
       if (name !== "Azure")
-        fireEvent.click(f.getByRole("checkbox", { name: /whole tenant may be read/ }));
+        fireEvent.click(f.getByRole("checkbox", { name: /may read this directory/ }));
       fireEvent.click(f.getByRole("button", { name: "Verify & connect" }));
     }
     await waitFor(() => expect(Object.keys(answers)).toHaveLength(2));
@@ -819,7 +861,7 @@ describe("Authentication", () => {
       ] as const)
         fireEvent.change(field(label, f), { target: { value } });
       if (name !== "Azure")
-        fireEvent.click(f.getByRole("checkbox", { name: /whole tenant may be read/ }));
+        fireEvent.click(f.getByRole("checkbox", { name: /may read this directory/ }));
       fireEvent.click(f.getByRole("button", { name: "Verify & connect" }));
     }
     await waitFor(() => expect(step()).toMatch(/Review/));

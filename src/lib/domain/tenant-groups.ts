@@ -89,7 +89,10 @@ export function groupByTenant(
  * The name of a tenant, or null. A name comes from Microsoft or from the demo data; the name
  * somebody gave a connection is not the name of its tenant.
  */
-export function tenantName(t: TenantGroup, link: FoundDirectory | null): string | null {
+export function tenantName(
+  t: Pick<TenantGroup, "azure" | "graph">,
+  link: FoundDirectory | null,
+): string | null {
   const named = [...t.azure, ...t.graph].find((c) => c.externalTenantName)?.externalTenantName;
   // Microsoft names the resource of a customer directory after its domain. The name of a billing
   // link for guest users says nothing about the directory.

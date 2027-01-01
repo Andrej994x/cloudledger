@@ -42,7 +42,7 @@ const ORIGIN_TEXT: Record<ApplicationOrigin, string> = {
   tenant: "Registered in this directory.",
   microsoft: "Registered in one of Microsoft's own directories. Only Microsoft can change it.",
   external:
-    "Registered in another organization's directory, as applications of a vendor or partner are. That alone is no risk.",
+    "Registered in another organization's directory, as applications of a vendor or partner are.",
   unknown: "Microsoft did not return the organization that registered it.",
 };
 
@@ -396,15 +396,15 @@ export const HEALTH_LABEL: Record<CredentialHealth, string> = {
 
 export const HEALTH_TEXT: Record<CredentialHealth, string> = {
   none_valid:
-    "Every secret and certificate has ended or has not started. The application may still sign in with a federated credential.",
+    "No secret or certificate returned for it is valid by its dates today. Whether the application can still sign in is not known.",
   expired:
     "At least one credential has ended and another one is valid by its dates. Which of them the application uses is not known.",
   expiring: "A credential ends soon. Which one the application uses is not known.",
   not_yet_valid: "A credential starts later; the others are valid by their dates.",
   valid: "Valid by its dates. Whether the application works is not known.",
-  no_end_date: "Microsoft returned no expiry date, so nothing can be said about its validity.",
+  no_end_date: "Microsoft returned no expiry date, so its validity is not known.",
   managed: "Microsoft renews the certificate of a managed identity itself.",
-  none: "No secret or certificate. That is normal for applications that only sign users in or use a federated credential.",
+  none: "Microsoft returned no secret or certificate for it.",
   unknown: "Microsoft left the credentials out of its answer.",
 };
 

@@ -126,7 +126,11 @@ describe("Security: identity checks", () => {
     );
     const row = within(link.closest("tr")!);
     expect(row.getByText("Application.ReadWrite.All")).toBeVisible();
-    expect(screen.getByText(/It can be exactly what the application needs/)).toBeVisible();
+    // What this permission allows, not what its group of permissions can do.
+    expect(
+      row.getByText(/^Create, read, update and delete app registrations and enterprise/),
+    ).toBeVisible();
+    expect(screen.getByRole("columnheader", { name: "Granted to the enterprise application" }));
     expect(within(screen.getByRole("tabpanel")).queryByText(/critical|severity|score/i)).toBeNull();
   });
 
@@ -134,7 +138,7 @@ describe("Security: identity checks", () => {
     nav.params = "tab=identity&check=no_owner";
     const empty = { directoryFindings: () => Promise.resolve({ rows: [], total: 0 }) };
     const all = show(<SecurityPage />, { ...only({ noOwner: 0 }), ...empty });
-    expect(await screen.findByText(/^None\. Every application/)).toBeVisible();
+    expect(await screen.findByText("None in the last complete read.")).toBeVisible();
     all.unmount();
     const some = show(<SecurityPage />, { ...only({ noOwner: 0, ownersRead: 2 }), ...empty });
     expect(await screen.findByText("None among the applications that were read.")).toBeVisible();
@@ -170,7 +174,9 @@ describe("Security: identity checks", () => {
     security.unmount();
     nav.params = "tab=identity";
     const advice = show(<RecommendationsPage />, reads);
-    expect(await screen.findByText("Nothing stands out in what was read so far.")).toBeVisible();
+    expect(
+      await screen.findByText("The identity checks found nothing in what was read so far."),
+    ).toBeVisible();
     advice.unmount();
     show(<GovernancePage />, reads);
     const card = within(await screen.findByTestId(`governance-${c.id}`));
@@ -238,10 +244,14 @@ describe("Recommendations: identity", () => {
     nav.params = "tab=identity";
     const zero = { expired: 0, expiring: 0, noOwner: 0, highImpact: 0 };
     const all = show(<RecommendationsPage />, only(zero));
-    expect(await screen.findByText(/^Nothing stands out: every application/)).toBeVisible();
+    expect(
+      await screen.findByText("The identity checks found nothing in the last complete read."),
+    ).toBeVisible();
     all.unmount();
     show(<RecommendationsPage />, only({ ...zero, grantsRead: 1 }));
-    expect(await screen.findByText("Nothing stands out in what was read so far.")).toBeVisible();
+    expect(
+      await screen.findByText("The identity checks found nothing in what was read so far."),
+    ).toBeVisible();
     expect(screen.getByText(/^Data of Northstar Entra ID is incomplete/)).toBeVisible();
   });
 });

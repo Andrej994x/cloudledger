@@ -45,6 +45,7 @@ import {
   type FoundDirectory,
 } from "@/lib/domain/customer-directories";
 import { readLinkedDirectories } from "@/lib/data/linked-directories";
+import { objectTypeLabel } from "@/lib/domain/directory-changes";
 import { formatDate, formatNumber } from "@/lib/domain/format";
 import { SOURCE_READ_LABEL } from "@/lib/domain/read-status";
 import type { Client, GraphConnection } from "@/lib/domain/types";
@@ -374,7 +375,7 @@ export function useIdentityReport(p: ReportParams): Built | null {
         </Section>
         <Section
           title="Application credentials"
-          note={`Credentials that end within ${alertDays} days or ended in the last ${alertDays} days, by the dates Microsoft returned. One row per application. Managed identities are not included: Microsoft renews their certificates.`}
+          note={`Credentials that end within ${alertDays} days or ended in the last ${alertDays} days, by the dates Microsoft returned. One row per application, with the object that holds each credential. Managed identities are not included: Microsoft renews their certificates.`}
         >
           <SimpleTable
             rows={alerts}
@@ -417,7 +418,7 @@ export function useIdentityReport(p: ReportParams): Built | null {
                   <ul className="grid gap-0.5">
                     {a.credentials.map((c, i) => (
                       <li key={`${c.keyId ?? "none"}-${i}`}>
-                        {KIND_LABEL[c.kind]}:{" "}
+                        {objectTypeLabel(c.type)} · {KIND_LABEL[c.kind]}:{" "}
                         {endDateText({ endAt: c.endAt, renewedByMicrosoft: false }, now)}
                         {!c.confirmed && ` (${NOT_CONFIRMED})`}
                       </li>
@@ -745,7 +746,7 @@ function csvRows({
         name: a.displayName ?? "",
         appId: a.appId ?? "",
         count: "",
-        credential: KIND_LABEL[c.kind],
+        credential: `${objectTypeLabel(c.type)} · ${KIND_LABEL[c.kind]}`,
         endAt: c.endAt,
         readAt: a.lastSeenAt,
         note: noteOf(

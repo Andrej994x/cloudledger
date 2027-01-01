@@ -6,6 +6,7 @@ import {
   denseDailySeries,
   lastDataDate,
   monthOverMonth,
+  monthTotals,
   FULL_COVERAGE,
   primaryCurrency,
   totalsByCurrency,
@@ -100,10 +101,38 @@ describe("comparisons", () => {
     expect(mom.current).toBe(60);
     expect(mom.previous).toBe(30);
     expect(mom.change).toBeCloseTo(1);
-    expect(mom.previousFullMonth).toBe(300);
+    expect(monthTotals([...nov, ...dec], "2026-12-03").lastMonth).toBe(300);
     expect(mom.incomplete).toBe(false);
     const gap = monthOverMonth([...nov, ...series("2026-12-01", [20, null, 20])], "2026-12-03");
     expect(gap).toMatchObject({ current: 40, incomplete: true });
+  });
+
+  it("before the first cost of a month: this month is unknown, last month is the one before", () => {
+    const dec = series("2026-12-01", Array<number>(31).fill(10));
+    const jan = monthTotals([...dec, ...series("2027-01-01", [null, null])], "2027-01-02");
+    expect(jan).toEqual({
+      dataThrough: "2026-12-31",
+      monthToDate: null,
+      lastMonth: 310,
+      lastMonthUnknownDays: 0,
+      mom: null,
+      unknownDays: 0,
+    });
+    // A confirmed zero of this month is a value.
+    const zero = monthTotals([...dec, ...series("2027-01-01", [0, null])], "2027-01-02");
+    expect(zero).toMatchObject({ monthToDate: 0, lastMonth: 310, unknownDays: 0 });
+    expect(zero.mom).toMatchObject({ current: 0, previous: 10, change: -1 });
+  });
+
+  it("unknown days of last month are named, and a month without a known day has no amount", () => {
+    const tail = series("2026-12-01", [...Array<null>(30).fill(null), 7]);
+    expect(monthTotals([...tail, ...series("2027-01-01", [1])], "2027-01-01")).toMatchObject({
+      monthToDate: 1,
+      lastMonth: 7,
+      lastMonthUnknownDays: 30,
+    });
+    const none = series("2026-12-01", Array<null>(31).fill(null));
+    expect(monthTotals([...none, ...series("2027-01-01", [1])], "2027-01-01").lastMonth).toBeNull();
   });
 
   it("finds the last known day; a confirmed zero counts (F-13)", () => {

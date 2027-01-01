@@ -31,6 +31,7 @@ import {
   FILTER_GROUPS,
   FILTERS_OF_TYPE,
   groupKindText,
+  servicePrincipalTypeText,
   specialType,
   type DirectoryFilter,
   type DirectoryObject,
@@ -286,7 +287,8 @@ function columnsOf(
   const objectId = column("objectId", "Object ID", (o) => id(o.objectId, "object ID"));
   const credentials = column(
     "credentials",
-    "Credentials",
+    // An enterprise application without one can have credentials in its app registration.
+    type === "service_principal" ? "Own credentials" : "Credentials",
     (o) => <CredentialsCell object={o} />,
     "min-w-64",
   );
@@ -333,11 +335,11 @@ function columnsOf(
           "Type",
           (o) =>
             small(
-              o.subType === "ManagedIdentity" ? (
-                "Managed identity"
-              ) : (
-                <Returned object={o} name="servicePrincipalType" value={o.subType} />
-              ),
+              <Returned
+                object={o}
+                name="servicePrincipalType"
+                value={o.subType && servicePrincipalTypeText(o.subType)}
+              />,
             ),
           "min-w-28",
         ),
@@ -432,7 +434,14 @@ function csvColumns(
       : []),
     ...(type === "service_principal"
       ? [
-          { header: "Type", value: (o: DirectoryObject) => o.subType ?? "" },
+          {
+            header: "Type",
+            value: (o: DirectoryObject) => (o.subType ? servicePrincipalTypeText(o.subType) : ""),
+          },
+          {
+            header: "servicePrincipalType (Microsoft)",
+            value: (o: DirectoryObject) => o.subType ?? "",
+          },
           {
             header: "Registered by",
             value: (o: DirectoryObject) => (o.origin ? ORIGIN_LABEL[o.origin] : ""),

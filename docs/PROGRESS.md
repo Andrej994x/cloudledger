@@ -24,6 +24,10 @@ This tracker is updated as work lands. Requirement-level evidence lives in
   Afterwards two display defects and related ones were corrected: the number of records of each data set is back in the details of a
   connection, and the state of a list no longer stands for the members, owners and permissions of its entries.
   [What each screen says](./progress/IDENTITY_V1_EXPANSION.md#17-numbers-and-completeness-on-the-screens-2027-01-01).
+  The manual review with real data then led to the last corrections of wording and layout before hosting: exact texts for each
+  permission, app registration and enterprise application always named apart, compact data sets, a shorter consent, technical values in
+  words, and no zero for a month whose costs are not known yet.
+  [All of them](./progress/IDENTITY_V1_EXPANSION.md#18-last-corrections-of-wording-and-layout-2027-01-01).
 
 - **Identity expansion of V1 (2026-12-31):** the last planned functional expansion of V1, on the branch of the draft pull
   request. With the three existing permissions: owners, granted and requested permissions, federated credentials and direct

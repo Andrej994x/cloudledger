@@ -94,7 +94,7 @@ export const CHECK_TEXT: Record<DirectoryCheck, CheckText> = {
     short: "Expired credentials",
     count: (n) => `${pluralize(n, "application")} with an expired credential`,
     about:
-      "The end date of a client secret or certificate has passed. Whether the application still works is not known: it may use another credential.",
+      "A client secret or certificate of the app registration or the enterprise application has passed its end date. Whether the application uses it is not known.",
     advice:
       "Check whether the application still uses the credential. Remove it, or add a new one before you do.",
     docs: "https://learn.microsoft.com/entra/identity-platform/how-to-add-credentials",
@@ -103,7 +103,8 @@ export const CHECK_TEXT: Record<DirectoryCheck, CheckText> = {
     label: "Application credentials that end soon",
     short: "Ending soon",
     count: (n) => `${pluralize(n, "application")} with a credential that ends soon`,
-    about: "A client secret or certificate ends within the alert period of the organization.",
+    about:
+      "A client secret or certificate of the app registration or the enterprise application ends within the alert period of the organization.",
     advice:
       "Add a new credential, move the application to it, and remove the old one afterwards. A federated credential or a managed identity needs no secret.",
     docs: "https://learn.microsoft.com/entra/identity-platform/how-to-add-credentials",
@@ -113,9 +114,9 @@ export const CHECK_TEXT: Record<DirectoryCheck, CheckText> = {
     short: "No owner",
     count: (n) => `${pluralize(n, "app registration")} without an owner`,
     about:
-      "Microsoft returned a complete, empty list of owners. Administrators can manage such an app registration all the same. Microsoft creates some registrations itself, such as b2c-extensions-app in a customer directory; nothing it returns tells them apart, so they are listed as well.",
+      "Microsoft returned an empty list of owners for the app registration. Owners of its enterprise application are separate and not counted here. Registrations that Microsoft creates itself, such as b2c-extensions-app, are listed as well.",
     advice:
-      "Name at least two people who are responsible for the application as owners, or remove the app registration when nobody needs it. Leave one that Microsoft created as it is: b2c-extensions-app holds data of the user accounts.",
+      "Name at least two people as owners of the app registration, or remove it when nobody needs it. Leave one that Microsoft created, such as b2c-extensions-app, as it is.",
     docs: "https://learn.microsoft.com/entra/identity/enterprise-apps/assign-app-owners",
   },
   high_impact: {
@@ -123,7 +124,7 @@ export const CHECK_TEXT: Record<DirectoryCheck, CheckText> = {
     short: "High-impact permissions",
     count: (n) => `${pluralize(n, "application")} with high-impact permissions`,
     about:
-      "The application holds a Microsoft Graph application permission that, by Microsoft's description, reaches the whole organization. Applications registered in Microsoft's own directories are not counted. It can be exactly what the application needs.",
+      "The enterprise application was granted a Microsoft Graph application permission that, by Microsoft's description, reaches the whole organization. What each one allows stands beside it, after Microsoft's documentation. Limits set elsewhere, such as in Exchange Online, are not read. Applications registered in Microsoft's own directories are not counted.",
     advice:
       "Check whether the application needs the permission. Where Microsoft offers a narrower one, grant that and remove the wide one.",
     docs: "https://learn.microsoft.com/entra/identity-platform/secure-least-privileged-access",

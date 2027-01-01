@@ -40,6 +40,7 @@ import {
 import { Segmented, SegmentedItem } from "@/components/ui/segmented";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ResourceMicrosoftRecords } from "./resource-microsoft-records";
+import { MsValue } from "@/features/shared/provider-records";
 import {
   useEnvironments,
   useProjects,
@@ -294,10 +295,14 @@ function Overview({ resource: r }: { resource: Resource }) {
               ) : undefined}
             </Field>
             <Field label="Resource group">
-              <span className="font-mono text-xs">{r.resourceGroup}</span>
+              <MsValue value={r.resourceGroup} mono />
             </Field>
-            <Field label="Region">{r.region}</Field>
-            <Field label="SKU / size">{r.sku}</Field>
+            <Field label="Region">
+              <MsValue value={r.region} />
+            </Field>
+            <Field label="SKU / size">
+              <MsValue value={r.sku} />
+            </Field>
             <Field label="Resource Health">
               {hasHealthData(r) ? (
                 <>
@@ -323,7 +328,9 @@ function Overview({ resource: r }: { resource: Resource }) {
                 </>
               )}
             </Field>
-            <Field label="Kind">{r.kind}</Field>
+            <Field label="Kind">
+              <MsValue value={r.kind} />
+            </Field>
             <ManagedIdentities resource={r} />
             <Field label="First seen">{formatDate(r.firstSeenAt)}</Field>
             <Field label="Last seen in Azure">{relativeTime(r.lastSeenAt)}</Field>

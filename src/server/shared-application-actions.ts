@@ -14,6 +14,7 @@ import {
 import { sameApplication, type ApplicationIds } from "@/lib/domain/shared-application";
 import { loadShareableCredential, sealCredential } from "@/lib/encryption/vault";
 import {
+  CONFIRM_DIRECTORY,
   replaceSecretSchema,
   sharedApplicationSchema,
   storedApplicationSchema,
@@ -450,7 +451,7 @@ export async function connectWithStoredApplication(
     if (!v.wholeTenant)
       return {
         ok: false,
-        error: "Confirm that the whole tenant may be read and shown for this client",
+        error: CONFIRM_DIRECTORY,
         field: "wholeTenant",
       };
     const checked = await warningsFor(supabase, {

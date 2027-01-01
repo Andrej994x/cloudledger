@@ -109,8 +109,8 @@ header; what is read is shown only to members with access to it.
    secret of an existing one is used again, not shown and not entered. "Connect" at a tenant and "Add another
    directory" skip whatever is decided already.
 2. **Authentication.** Tenant ID, client ID, secret value and, if you like, its expiry date, with the required permissions next
-   to the form. Confirm that the whole tenant may be read and, for one application, that one secret opens
-   both services. **Verify & connect** first shows facts that need a decision, before anything is sent:
+   to the form. Agree that CloudLedger may read the directory and, for one application, that Azure and Microsoft
+   Entra ID share one secret. The form says what is read and who can see it. **Verify & connect** first shows facts that need a decision, before anything is sent:
    the tenant is already used by another client you can see, or this client's Azure connection belongs to another tenant. If
    you have access to some clients only, a note appears for **every** tenant: CloudLedger does not tell you
    whether a client you cannot see uses it. If the tenant may belong to more than one client, ask an owner

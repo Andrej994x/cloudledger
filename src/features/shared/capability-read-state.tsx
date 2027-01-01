@@ -44,12 +44,25 @@ const STATE_STYLE: Record<
   not_read: { variant: "muted", icon: CircleHelp },
 };
 
-export function SourceStateBadge({ state }: { state: SourceReadState }) {
+/** `word` is a shorter one for a narrow column; the full label and `why` are then its tooltip. */
+export function SourceStateBadge({
+  state,
+  word,
+  why,
+}: {
+  state: SourceReadState;
+  word?: string;
+  why?: string | null;
+}) {
   const { variant, icon: Icon } = STATE_STYLE[state];
   return (
-    <Badge variant={variant} data-testid="source-state">
+    <Badge
+      variant={variant}
+      data-testid="source-state"
+      title={word && [SOURCE_READ_LABEL[state], why].filter(Boolean).join(". ")}
+    >
       <Icon aria-hidden />
-      {SOURCE_READ_LABEL[state]}
+      {word ?? SOURCE_READ_LABEL[state]}
     </Badge>
   );
 }

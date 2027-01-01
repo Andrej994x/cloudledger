@@ -231,10 +231,11 @@ export function Notice({
         {action && (
           <>
             {" "}
+            {/* As high as a finger needs, without a higher line, which would leave the icon behind. */}
             <button
               type="button"
               onClick={action.onClick}
-              className="rounded-sm font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:min-h-8"
+              className="rounded-sm font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:-my-2 pointer-coarse:min-h-8"
             >
               {action.label}
             </button>

@@ -1,4 +1,4 @@
-import { addDays, daysInMonth, diffDays, eachDay, endOfMonth, startOfMonth } from "./dates";
+import { addDays, daysInMonth, diffDays, eachDay, startOfMonth } from "./dates";
 import type { CostRow, Subscription } from "./types";
 
 /**
@@ -160,7 +160,7 @@ export function compare(current: number, previous: number): PeriodComparison {
 export function monthOverMonth(
   series: readonly DailyPoint[],
   dataThrough: string,
-): PeriodComparison & { previousFullMonth: number; incomplete: boolean } {
+): PeriodComparison & { incomplete: boolean } {
   const monthStart = startOfMonth(dataThrough);
   const elapsed = diffDays(dataThrough, monthStart) + 1;
   const prevStart = startOfMonth(addDays(monthStart, -1));
@@ -171,9 +171,34 @@ export function monthOverMonth(
   const previous = range(prevStart, prevComparableEnd);
   return {
     ...compare(knownSum(current), knownSum(previous)),
-    previousFullMonth: knownSum(range(prevStart, endOfMonth(prevStart))),
     // Unknown days on either side make the comparison incomplete (F-24).
     incomplete: unknownDays(current) + unknownDays(previous) > 0,
+  };
+}
+
+/**
+ * This month and the last one, counted from today and not from the last day with data: in the
+ * first days of a month Azure has returned costs of the last month only, and then this month is
+ * unknown (null), never zero. `series` starts on the first day of last month.
+ */
+export function monthTotals(series: readonly DailyPoint[], today: string) {
+  const monthStart = startOfMonth(today);
+  const dataThrough = lastDataDate(series);
+  const month = series.filter((p) => p.date >= monthStart);
+  const last = series.filter((p) => p.date < monthStart);
+  const known = (points: readonly DailyPoint[]) =>
+    points.some((p) => p.amount != null) ? knownSum(points) : null;
+  const lastUnknown = unknownDays(last);
+  return {
+    dataThrough,
+    monthToDate: known(month),
+    lastMonth: known(last),
+    /** Days of last month whose cost is unknown; its total is then not the whole month. */
+    lastMonthUnknownDays: lastUnknown,
+    /** Only once a day of this month is known: nothing can be compared before. */
+    mom: dataThrough && dataThrough >= monthStart ? monthOverMonth(series, dataThrough) : null,
+    /** Days of this month up to the last known one whose cost is unknown. */
+    unknownDays: unknownDays(month.filter((p) => !dataThrough || p.date <= dataThrough)),
   };
 }
 

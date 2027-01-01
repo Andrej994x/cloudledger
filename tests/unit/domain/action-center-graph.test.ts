@@ -228,7 +228,12 @@ describe("application credentials", () => {
       microsoft: { state: "active" },
     });
     expect(item!.why).toContain("2 credentials of this application");
-    expect(item!.detail!.split("\n")).toHaveLength(2);
+    // The two credentials belong to two objects, and each line says to which.
+    const lines = item!.detail!.split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/app registration/);
+    expect(lines[1]).toMatch(/enterprise application/);
+    expect(item!.why).toMatch(/as the end date, for the app registration/);
     expect(item!.href).toBe("/identity?tab=applications&connection=g1&object=o1");
     expect(items({ credentialAlerts: [alert({ type: "service_principal" })] })[0]!.href).toContain(
       "view=enterprise",

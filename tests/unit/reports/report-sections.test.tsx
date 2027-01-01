@@ -277,8 +277,16 @@ describe("Microsoft identity report", () => {
     expect(refused).toHaveTextContent("Unavailable");
     expect(refused).not.toHaveTextContent(/\b0\b/);
     const credentials = await section("Application credentials");
-    expect(credentials.getAllByText(/Client secret:|Certificate:/).length).toBeGreaterThan(0);
+    // Every line says which object holds the credential, on the page and in the file.
+    const held = /^(App registration|Enterprise application) · (Client secret|Certificate)/;
+    const lines = credentials.getAllByText(/Client secret:|Certificate:/);
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) expect(line).toHaveTextContent(held);
     const csv = report.csv()!;
+    const credential = csv.columns.find((c) => c.header === "Credential")!;
+    const inFile = csv.rows.map((r) => String(credential.value(r) ?? "")).filter(Boolean);
+    expect(inFile).toHaveLength(lines.length);
+    for (const value of inFile) expect(value).toMatch(held);
     const text = csv.rows
       .map((r) => csv.columns.map((c) => String(c.value(r) ?? "")).join("|"))
       .join("\n");

@@ -98,7 +98,7 @@ describe("numbers of the data sets of a directory", () => {
     expect(document.body).not.toHaveTextContent("—");
     // Another page counts differently, and the details say why.
     expect(details("directory_users")).toHaveTextContent(
-      /Latest read11 users.*Identity can show a higher number/,
+      /Records11 users.*Identity can show a higher number/,
     );
   });
 
@@ -106,7 +106,7 @@ describe("numbers of the data sets of a directory", () => {
     show(latestNumbers([job("j1", 1, { directory_groups: 0 })]));
     expect(cell("directory_groups")).toHaveTextContent(/^0$/);
     expect(narrow("directory_groups")).toContain("0 records");
-    expect(details("directory_groups")).toHaveTextContent("Latest read0 groups");
+    expect(details("directory_groups")).toHaveTextContent("Records0 groups");
   });
 
   it("a number that was not recorded is unknown, never a dash or a zero", () => {
@@ -116,9 +116,7 @@ describe("numbers of the data sets of a directory", () => {
       expect(narrow(k)).toContain("Records: unknown");
       expect(row(k)).not.toHaveTextContent(/\b0\b/);
     }
-    expect(details("directory_users")).toHaveTextContent(
-      "Latest readNumber of records not recorded",
-    );
+    expect(details("directory_users")).toHaveTextContent("RecordsNumber of records not recorded");
   });
 
   it.each<[string, CapabilityStatus, NumberedJob["capabilityResults"]]>([
@@ -135,8 +133,12 @@ describe("numbers of the data sets of a directory", () => {
     );
     expect(cell("directory_group_members")).toHaveTextContent(/^At least 27$/);
     expect(narrow("directory_group_members")).toContain("At least 27 records");
-    expect(document.body).toHaveTextContent("“At least”: records can be missing from that answer.");
     expect(details("directory_group_members")).toHaveTextContent("At least 27 group members");
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: /About this data/ }));
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "“At least”: records can be missing from that answer.",
+    );
     unmount();
     // Nothing returned by such a read does not mean that there is nothing.
     show(latestNumbers([job("j1", 1, { directory_group_members: 0 }, results)]), {
@@ -151,12 +153,23 @@ describe("numbers of the data sets of a directory", () => {
     const date = () =>
       within(row("directory_group_members")).getAllByRole("cell", { hidden: true })[3]!;
     const { unmount } = show({}, { directory_group_members: limits });
-    expect(date()).toHaveTextContent(/^None yetRead 1 hour ago, with limits$/);
-    expect(narrow("directory_group_members")).toContain("Last read: 1 hour ago, with limits");
+    // The state beside the date says what kind of read it was.
+    expect(date()).toHaveTextContent(/^1 hour ago$/);
+    expect(row("directory_group_members")).toHaveTextContent("With limits");
+    expect(row("directory_group_members")).not.toHaveTextContent(/complete/i);
+    expect(narrow("directory_group_members")).toContain("1 hour ago");
+    expect(details("directory_group_members")).toHaveTextContent(
+      /Read with limits.* UTCLast complete readNone yet/,
+    );
     unmount();
     // An earlier read without any limit keeps its own date.
     show({}, { directory_group_members: { ...limits, lastCompleteAt: hoursAgo(25) } });
-    expect(date()).toHaveTextContent(/^1 day agoRead 1 hour ago, with limits$/);
+    expect(date()).toHaveTextContent(/^1 hour ago$/);
+    const both = details("directory_group_members").textContent!;
+    const [limited, complete] = [/Read with limits(.*?) UTC/, /Last complete read(.*?) UTC/].map(
+      (r) => r.exec(both)![1],
+    );
+    expect(complete).not.toBe(limited);
   });
 
   it("unavailable and never read stand without a number, whatever else is stored", () => {
@@ -180,11 +193,11 @@ describe("numbers of the data sets of a directory", () => {
       { directory_users: { status: "error", checkedAt: at, lastCompleteAt: hoursAgo(25) } },
       states({ directory_users: ["j2", "failed"], directory_groups: ["j2", "succeeded"] }),
     );
-    expect(cell("directory_users")).toHaveTextContent(/^41earlier read$/);
+    expect(cell("directory_users")).toHaveTextContent(/^41 \(earlier read\)$/);
     expect(narrow("directory_users")).toContain("41 records (earlier read)");
     expect(cell("directory_groups")).toHaveTextContent(/^7$/);
     expect(details("directory_users")).toHaveTextContent(
-      /Latest readDid not complete\. Read of .* UTC: 41 users/,
+      /RecordsDid not complete\. Read of .* UTC: 41 users/,
     );
   });
 
@@ -207,6 +220,7 @@ describe("numbers of the data sets of a directory", () => {
     // The state is part of the connection and no identity information.
     expect(cell("directory_groups")).toHaveTextContent("Unavailable");
     expect(row("directory_users")).not.toHaveTextContent(/\d+ records?/);
+    fireEvent.click(screen.getByRole("button", { name: /About this data/ }));
     const note = "Your role does not include their number.";
     if (numbers === "no_access") expect(document.body).toHaveTextContent(note);
     else expect(document.body).not.toHaveTextContent(note);

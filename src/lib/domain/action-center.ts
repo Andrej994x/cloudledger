@@ -135,6 +135,12 @@ const NO_STATE = { microsoft: null, team: null, detail: null, resourceName: null
 
 const ACTIVE = ["open", "acknowledged", "in_progress"];
 
+/** Both objects of an application have credentials of their own, so each one is named. */
+const HOLDER = {
+  application: "app registration",
+  service_principal: "enterprise application",
+} as const;
+
 /** Applications named in the text of one item, and in its details. */
 const NAMED_APPLICATIONS = 3;
 const DETAILED_APPLICATIONS = 20;
@@ -416,7 +422,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
     );
   };
   const credentialLine = (k: CredentialAlert["credentials"][number]) =>
-    `${k.kind === "certificate" ? "Certificate" : "Client secret"} ${k.displayName ?? k.keyId ?? "without a name"}: ${formatDate(k.endAt, { time: true })} UTC`;
+    `${k.kind === "certificate" ? "Certificate" : "Client secret"} ${k.displayName ?? k.keyId ?? "without a name"} (${HOLDER[k.type]}): ${formatDate(k.endAt, { time: true })} UTC`;
   // The same directory read through a newer connection is not listed a second time.
   const graphConnections = input.graphConnections ?? [];
   for (const a of withoutReplaced(input.credentialAlerts ?? [], graphConnections)) {
@@ -462,7 +468,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
             ? "expires in less than a day"
             : `expires in ${days} day${days === 1 ? "" : "s"}`
       }`,
-      why: `Microsoft returned ${formatDate(a.firstEndAt)} as the end date${
+      why: `Microsoft returned ${formatDate(a.firstEndAt)} as the end date, for the ${HOLDER[first?.type ?? a.type]}${
         a.credentials.length > 1
           ? `; ${a.credentials.length} credentials of this application are in this period`
           : ""
@@ -515,7 +521,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
                 ? "certificate"
                 : "client secret"
           } expired more than ${alertDays} days ago`
-        : `${pluralize(apps.length, list.type === "application" ? "app registration" : "enterprise application")} with credentials that expired more than ${alertDays} days ago`,
+        : `${pluralize(apps.length, HOLDER[list.type])} with credentials that expired more than ${alertDays} days ago`,
       why: `Microsoft still returned ${credentials.length > 1 ? "them" : "it"} in the last complete read.${
         only
           ? ""
@@ -563,7 +569,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         kind: "identity",
         severity: null,
         title: `${pluralize(owners.count, "app registration")} without an owner in ${connectionLabel(c)}`,
-        why: `Microsoft returned a complete, empty list of owners${owners.count > 1 ? " for each" : ""}.${[owners.text, old].flatMap((t) => (t ? [` ${t}`] : [])).join("")}`,
+        why: `Microsoft returned an empty list of owners${owners.count > 1 ? " for each" : ""}.${[owners.text, old].flatMap((t) => (t ? [` ${t}`] : [])).join("")}`,
         microsoft: {
           state: old ? "not_reported" : "active",
           label: old ? "Not confirmed by a current read" : "Returned by Microsoft Entra ID",
@@ -595,7 +601,7 @@ export function buildActionItems(input: ActionInputs): ActionItem[] {
         why: `To ${joinNames([
           ...apps.slice(0, NAMED_APPLICATIONS),
           ...(apps.length > NAMED_APPLICATIONS ? [`${apps.length - NAMED_APPLICATIONS} more`] : []),
-        ])}, in the last ${NEW_GRANT_DAYS} days. It can be exactly what the application needs; who granted it is not read.`,
+        ])}, in the last ${NEW_GRANT_DAYS} days. Who granted ${grants.length > 1 ? "them" : "it"} is not read.`,
         ...NO_STATE,
         detail: grants
           .slice(0, DETAILED_APPLICATIONS)

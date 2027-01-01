@@ -85,8 +85,8 @@ export function IdentityAdvice() {
       {!advice.length && (
         <p className="text-sm text-muted-foreground">
           {unread.length
-            ? "Nothing stands out in what was read so far."
-            : "Nothing stands out: every application of the connected directories was read."}
+            ? "The identity checks found nothing in what was read so far."
+            : "The identity checks found nothing in the last complete read."}
         </p>
       )}
       {unread.length > 0 && (

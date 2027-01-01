@@ -13,23 +13,27 @@ import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
   MsValue,
+  MsWords,
   NotReturnedBadge,
   RecordViewSelect,
   RecordsEmpty,
   recordCsvBase,
   useClientColumn,
   useProviderRecords,
+  WordsNote,
 } from "@/features/shared/provider-records";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useSourceTile } from "@/features/shared/source-tile";
 import { useSubscriptions } from "@/lib/data/hooks";
 import { formatDate } from "@/lib/domain/format";
+import { microsoftWords } from "@/lib/domain/microsoft-values";
 import type { ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
 import { DetailsPopover } from "@/features/shared/read-details";
 
 interface Extension {
   name: string | null;
-  isEnabled: string | null;
+  /** Documented as "True" or "False"; a real boolean is kept as one when it is stored. */
+  isEnabled: string | boolean | null;
   operationStatus: string | null;
 }
 
@@ -43,12 +47,31 @@ const str = (v: unknown) => (typeof v === "string" ? v : null);
  */
 /** Only Microsoft's "True" is on and only its "False" is off; anything else is named apart. */
 export function extensionsText(ext: readonly Pick<Extension, "isEnabled">[]): string {
-  const states = ext.map((e) => e.isEnabled?.toLowerCase());
+  const states = ext.map((e) => String(e.isEnabled).toLowerCase());
   const on = states.filter((s) => s === "true").length;
   const unknown = states.filter((s) => s !== "true" && s !== "false").length;
   if (unknown === ext.length) return `${ext.length}, state unknown`;
   return `${on} of ${ext.length} enabled${unknown ? `, ${unknown} unknown` : ""}`;
 }
+
+/** Every value of a plan that this page writes in words. */
+const ownWords = ({ title, data: d }: ProviderRecord): unknown[] => [
+  title,
+  d.resourcesCoverageStatus,
+  ...(Array.isArray(d.extensions)
+    ? (d.extensions as Extension[]).flatMap((e) => [e.name, e.isEnabled])
+    : []),
+];
+const SWITCH: Record<string, string> = {
+  True: "enabled",
+  true: "enabled",
+  False: "not enabled",
+  false: "not enabled",
+};
+
+/** Microsoft's "True" and "False" of an extension; any other value stays as returned. */
+const switchWord = (isEnabled: string | boolean | null) =>
+  isEnabled == null ? "not reported" : (SWITCH[String(isEnabled)] ?? String(isEnabled));
 
 export function DefenderPlans({ clientId }: { clientId: string | null }) {
   const [view, setView] = useState<ProviderRecordView>("current");
@@ -84,7 +107,9 @@ export function DefenderPlans({ clientId }: { clientId: string | null }) {
         accessorFn: (r) => r.title ?? "",
         cell: ({ row: { original: r } }) => (
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium">{r.title}</span>
+            <span className="font-medium">
+              <MsWords value={r.title} />
+            </span>
             <NotReturnedBadge since={r.notReturnedSince} />
             {r.data.deprecated === true && <Badge variant="muted">Deprecated (Microsoft)</Badge>}
           </div>
@@ -122,11 +147,14 @@ export function DefenderPlans({ clientId }: { clientId: string | null }) {
           return (
             <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
               <span>{extensionsText(ext)}</span>
-              <DetailsPopover title={`Extensions of ${r.title ?? "the plan"}`} label="Details">
+              <DetailsPopover
+                title={`Extensions of ${r.title ? microsoftWords(r.title) : "the plan"}`}
+                label="Details"
+              >
                 <ul className="space-y-1">
                   {ext.map((e) => (
                     <li key={e.name ?? ""} className="wrap-anywhere">
-                      {e.name}: isEnabled {e.isEnabled ?? "not reported"}
+                      <MsWords value={e.name} />: {switchWord(e.isEnabled)}
                       {e.operationStatus ? ` (${e.operationStatus})` : ""}
                     </li>
                   ))}
@@ -140,7 +168,7 @@ export function DefenderPlans({ clientId }: { clientId: string | null }) {
         id: "coverage",
         header: "Coverage status",
         accessorFn: (r) => str(r.data.resourcesCoverageStatus) ?? "",
-        cell: ({ row: { original: r } }) => <MsValue value={r.data.resourcesCoverageStatus} />,
+        cell: ({ row: { original: r } }) => <MsWords value={r.data.resourcesCoverageStatus} />,
       },
       {
         id: "enabled",
@@ -166,11 +194,14 @@ export function DefenderPlans({ clientId }: { clientId: string | null }) {
         connections={connections}
         aboutHref="https://learn.microsoft.com/rest/api/defenderforcloud/pricings/list"
         about={
-          <p>
-            Defender for Cloud plan settings of each subscription as Microsoft returns them. A plan
-            setting describes configuration and billing tier; it is not a statement that resources
-            are protected. A plan Microsoft did not return is unknown, not disabled.
-          </p>
+          <>
+            <p>
+              Defender for Cloud plan settings of each subscription as Microsoft returns them. A
+              plan setting describes configuration and billing tier; it is not a statement that
+              resources are protected. A plan Microsoft did not return is unknown, not disabled.
+            </p>
+            <WordsNote values={records.rows.flatMap(ownWords)} own={SWITCH} />
+          </>
         }
       />
       <ScopeNotice

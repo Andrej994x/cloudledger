@@ -313,8 +313,11 @@ describe("one client, two directories, one subscription that pays for the second
     fireEvent.click(card.getByRole("button", { name: "See what" }));
     const details = within(await screen.findByRole("dialog"));
     const line = details.getByTestId("source-directory_group_members");
-    expect(line.textContent!.replace(/\s+/g, " ")).toContain(said);
-    expect(line).not.toHaveTextContent("Read completely");
+    expect(line).not.toHaveTextContent("Up to date");
+    fireEvent.click(within(line).getByRole("button", { name: /^View details/ }));
+    const more = screen.getByRole("dialog", { name: "Group members" });
+    expect(more.textContent!.replace(/\s+/g, " ")).toContain(said);
+    expect(more).not.toHaveTextContent("Read completely");
   });
 
   it("a documented limit is said quietly, without a number, and never as a complete read (D1)", async () => {
@@ -340,13 +343,16 @@ describe("one client, two directories, one subscription that pays for the second
     fireEvent.click(card.getByRole("button", { name: "See why" }));
     const details = within(await screen.findByRole("dialog"));
     const line = details.getByTestId("source-directory_group_members");
-    expect(line).toHaveTextContent("Read with limits");
-    expect(line).toHaveTextContent(
+    expect(line).toHaveTextContent("With limits");
+    expect(line).not.toHaveTextContent(/complete|up to date/i);
+    fireEvent.click(within(line).getByRole("button", { name: /^View details/ }));
+    const more = screen.getByRole("dialog", { name: "Group members" });
+    expect(more).toHaveTextContent("Read with limits");
+    expect(more).toHaveTextContent(
       "Members can be missing: Microsoft leaves service principals out of the list of one group and does not return hidden members, and a list of more than 50,000 is not collected.",
     );
-    expect(line).toHaveTextContent(", with limits");
-    expect(line).not.toHaveTextContent("Last complete read");
-    expect(line).not.toHaveTextContent("Read completely");
+    expect(more).toHaveTextContent("Last complete readNone yet");
+    expect(more).not.toHaveTextContent("Read completely");
   });
 
   it("a failure after a read with limits: what stays is not called a complete read", async () => {
@@ -401,7 +407,8 @@ describe("one client, two directories, one subscription that pays for the second
       show("viewer", { directoryReadNumbers });
       expect((await open()).getAllByText("No access").length).toBeGreaterThan(0);
       expect(directoryReadNumbers).not.toHaveBeenCalled();
-      expect(screen.getByRole("dialog")).toHaveTextContent(
+      fireEvent.click(screen.getByRole("button", { name: /^About this data/ }));
+      expect(screen.getByRole("dialog", { name: "Data sets" })).toHaveTextContent(
         "Your role does not include their number.",
       );
     });

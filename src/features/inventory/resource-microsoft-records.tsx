@@ -6,7 +6,12 @@ import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { AlertMicrosoftState, AlertTeamState } from "@/features/monitoring/monitor-alerts";
-import { NotReturnedBadge } from "@/features/shared/provider-records";
+import {
+  MsBadge,
+  MsWords,
+  NotReturnedBadge,
+  OriginalValues,
+} from "@/features/shared/provider-records";
 import { AzureChangeDetails } from "@/features/changes/azure-change-history";
 import {
   policyAssignmentOf,
@@ -14,12 +19,13 @@ import {
   PolicyStateDetails,
 } from "@/features/governance/azure-policy";
 import { CONNECTIONS_FAILED } from "@/features/shared/connections-lookup";
-import { ReadDetails } from "@/features/shared/read-details";
+import { DetailsPopover, ReadDetails } from "@/features/shared/read-details";
 import { useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
 import { useNow } from "@/lib/data/use-now";
 import { useCan, useHref, useWorkspace } from "@/lib/data/workspace-context";
 import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
 import { SOURCE_READ_LABEL, sourceRead } from "@/lib/domain/read-status";
+import { microsoftWords, originalValues } from "@/lib/domain/microsoft-values";
 import type { Capability, ProviderRecord, Resource } from "@/lib/domain/types";
 import { useOwnConnection } from "./nothing-for-resource";
 
@@ -35,6 +41,8 @@ interface Category {
   capability: Capability;
   /** Null when no record is stored for this resource. */
   records: ReactNode | null;
+  /** Microsoft's values that the records write in words. */
+  values?: unknown[];
 }
 
 /**
@@ -285,9 +293,10 @@ export function ResourceMicrosoftRecords({ resource: r }: { resource: Resource }
             capability: "locks" as const,
             description:
               "Locks defined on this resource, and locks defined on its resource group or subscription.",
+            values: [...locks, ...parentLocks].map((x) => x.state),
             records: list([...locks, ...parentLocks], (x) => (
               <Line key={x.id} r={x}>
-                <Badge variant="outline">{x.state}</Badge>
+                <MsBadge value={x.state} variant="outline" />
                 <span>{x.title}</span>
                 <span className="text-xs text-muted-foreground">
                   {locks.includes(x)
@@ -304,14 +313,15 @@ export function ResourceMicrosoftRecords({ resource: r }: { resource: Resource }
           {
             title: "Azure Policy",
             capability: "policy" as const,
-            description: "NonCompliant, Error and Conflicting policy records for this resource.",
+            description: "Non-compliant, Error and Conflicting policy records for this resource.",
             records: list(policies, (x) => {
               const assignment = policyAssignmentOf(x, assignments);
               return (
                 <Line key={x.id} r={x}>
-                  <Badge variant={x.state === "NonCompliant" ? "danger" : "warning"}>
-                    {x.state}
-                  </Badge>
+                  <MsBadge
+                    value={x.state}
+                    variant={x.state === "NonCompliant" ? "danger" : "warning"}
+                  />
                   <div className="min-w-0 flex-1">
                     <PolicyName r={x} />
                     <p className="text-xs text-muted-foreground">Assignment: {assignment.name}</p>
@@ -335,11 +345,12 @@ export function ResourceMicrosoftRecords({ resource: r }: { resource: Resource }
             title: "Azure Backup",
             capability: "backup_items" as const,
             description: "Protected items whose source is this resource (both vault types).",
+            values: by("backup_item").flatMap((x) => [x.state, x.data.lastBackupStatus]),
             records: list(by("backup_item"), (x) => (
               <Line key={x.id} r={x}>
-                <Badge variant="outline">{x.state ?? "State not reported"}</Badge>
+                <MsBadge value={x.state} none="State not reported" variant="outline" />
                 <span className="text-xs">
-                  Last backup {str(x.data.lastBackupStatus) ?? "not reported"}
+                  Last backup: <MsWords value={x.data.lastBackupStatus} />
                   {str(x.data.lastBackupTime)
                     ? ` · ${formatDate(str(x.data.lastBackupTime), { time: true })}`
                     : ""}
@@ -351,14 +362,20 @@ export function ResourceMicrosoftRecords({ resource: r }: { resource: Resource }
             title: "Update assessment",
             capability: "patch_assessment" as const,
             description: "The latest Azure Update Manager assessment of this machine.",
+            values: by("patch_assessment").flatMap((x) => [
+              x.state,
+              ...Object.keys(x.data.availablePatchCountByClassification ?? {}),
+            ]),
             records: list(by("patch_assessment"), (x) => (
               <Line key={x.id} r={x}>
-                <span>Assessment {x.state ?? "status not reported"}</span>
+                <span>
+                  Assessment: <MsWords value={x.state} />
+                </span>
                 <span className="text-xs text-muted-foreground">
                   {Object.entries(
                     (x.data.availablePatchCountByClassification ?? {}) as Record<string, number>,
                   )
-                    .map(([k, n]) => `${k} ${n}`)
+                    .map(([k, n]) => `${microsoftWords(k)} ${n}`)
                     .join(" · ")}
                 </span>
               </Line>
@@ -368,11 +385,14 @@ export function ResourceMicrosoftRecords({ resource: r }: { resource: Resource }
             title: "Scheduled maintenance",
             capability: "maintenance" as const,
             description: "Maintenance Microsoft scheduled for this resource.",
+            values: by("maintenance_update").flatMap((x) => [x.state, x.data.impactType]),
             records: list(by("maintenance_update"), (x) => (
               <Line key={x.id} r={x}>
-                <span>Maintenance {x.state ?? "status not reported"}</span>
+                <span>
+                  Maintenance: <MsWords value={x.state} />
+                </span>
                 <span className="text-xs text-muted-foreground">
-                  {str(x.data.impactType)}
+                  {str(x.data.impactType) && <MsWords value={x.data.impactType} />}
                   {x.providerTime
                     ? ` · not before ${formatDate(x.providerTime, { time: true })}`
                     : ""}
@@ -408,7 +428,14 @@ export function ResourceMicrosoftRecords({ resource: r }: { resource: Resource }
                   <CardDescription>{c.description}</CardDescription>
                 </div>
               </CardHeader>
-              <CardContent>{c.records}</CardContent>
+              <CardContent>
+                {c.records}
+                {originalValues(c.values ?? []).length > 0 && (
+                  <DetailsPopover title={c.title} label="Technical details">
+                    <OriginalValues values={c.values ?? []} />
+                  </DetailsPopover>
+                )}
+              </CardContent>
             </Card>
           ))}
         </div>

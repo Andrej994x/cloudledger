@@ -95,9 +95,9 @@ const ABOUT_LIST: Record<DirectoryObjectType, string> = {
   group:
     "Groups, their type and their direct members. Microsoft does not list hidden members and, in larger groups, service principals. Owners of groups are not read.",
   application:
-    "The applications defined in this directory. The application (client) ID identifies the application, the object ID this entry.",
+    "The applications defined in this directory. The enterprise application of one is a separate entry in its own list, with its own owners and credentials. The application (client) ID identifies the application, the object ID this entry.",
   service_principal:
-    "The applications present in this directory, including Microsoft's own, vendors' and managed identities. The filter “Registered in this directory” keeps those defined here. Azure role assignments point to their object ID.",
+    "The applications present in this directory, including Microsoft's own, vendors' and managed identities. Permissions are granted to them. Owners and credentials here are their own; those of an app registration are listed under App registrations. Azure role assignments point to their object ID.",
 };
 
 /**
@@ -771,6 +771,7 @@ function CredentialSection({
                     {a.displayName ?? a.appKey}
                   </button>
                   <span className="text-xs text-muted-foreground">
+                    {a.type === "application" ? "App registration" : "Enterprise application"} ·{" "}
                     {KIND_LABEL[a.credentials[0]!.kind]}:{" "}
                     {endDateText({ endAt: a.firstEndAt, renewedByMicrosoft: false }, now)}
                     {a.credentials.length > 1 &&
