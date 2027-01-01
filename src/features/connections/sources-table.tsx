@@ -20,6 +20,17 @@ import type { SourceReadState } from "@/lib/domain/read-status";
 import { DATA_STATE_WORD } from "@/lib/domain/service-status";
 import type { SourceCapability } from "@/lib/domain/types";
 
+/** How many records the latest read returned, or the word that stands where no number is known. */
+export type RecordCount =
+  | {
+      value: number;
+      /** Records can be missing from the answer, so there are at least that many. */
+      minimum?: boolean;
+      /** The read the number is from, when a later one returned none. */
+      earlier?: string | null;
+    }
+  | { value: null; text: string; why: string };
+
 /** One data source (Azure) or data set (Microsoft Graph) of a connection, as it was last read. */
 export interface SourceLine {
   id: SourceCapability;
@@ -27,9 +38,8 @@ export interface SourceLine {
   state: SourceReadState;
   /** Why the latest attempt did not complete, in one sentence. */
   reason: string | null;
-  /** What the latest read returned: null when none is recorded, undefined while it is loading. */
-  count: number | null | "not_loaded" | undefined;
-  /** What the count counts. */
+  records: RecordCount;
+  /** What the records are. */
   unit: string;
   /** Said with the count where another page shows a different number. */
   countNote?: string;
@@ -117,27 +127,64 @@ export function SourcesTable({
         </TableBody>
       </Table>
       <p className="text-xs text-muted-foreground">
-        Records: what the latest read returned. Stale: no complete read in the last{" "}
-        {staleAfterHours} hours (organization setting); the stored data stays visible.
+        Records: what the latest read returned.
+        {lines.some((l) => l.records.value !== null && l.records.minimum) &&
+          " “At least”: records can be missing from that answer."}
+        {lines.some((l) => l.records.value === null && l.records.text === "No access") &&
+          " Your role does not include their number."}{" "}
+        Stale: no complete read in the last {staleAfterHours} hours (organization setting); the
+        stored data stays visible.
       </p>
     </div>
   );
 }
 
-function Records({ line: l }: { line: SourceLine }) {
-  if (l.count === undefined) return <>…</>;
-  if (l.count === "not_loaded") return <span className="text-muted-foreground">Not loaded</span>;
-  if (l.count === null) return <span className="text-muted-foreground">—</span>;
-  return <>{formatNumber(l.count)}</>;
+/** "41", "At least 27" or "None so far": a zero stands only for a complete, empty answer. */
+const numberText = (r: Extract<RecordCount, { value: number }>) =>
+  !r.minimum
+    ? formatNumber(r.value)
+    : r.value
+      ? `At least ${formatNumber(r.value)}`
+      : "None so far";
+
+function Records({ line: { records: r } }: { line: SourceLine }) {
+  if (r.value === null) return <span className="text-muted-foreground">{r.text}</span>;
+  return (
+    <>
+      {numberText(r)}
+      {r.earlier && <span className="block text-xs text-muted-foreground">earlier read</span>}
+    </>
+  );
+}
+
+/** The same in the line of a narrow panel; null where the state beside it says it already. */
+function recordsLine({ records: r, state }: SourceLine): string | null {
+  if (r.value === null)
+    return state === "not_read" || state === "unavailable" || r.text === "—"
+      ? null
+      : `Records: ${r.text === "…" ? r.text : r.text.toLowerCase()}`;
+  const text =
+    r.minimum && !r.value
+      ? "No records so far"
+      : `${numberText(r)} ${r.value === 1 ? "record" : "records"}`;
+  return r.earlier ? `${text} (earlier read)` : text;
+}
+
+/** The same in full, for the details. */
+function recordsDetail({ records: r, unit }: SourceLine): string {
+  if (r.value === null) return r.why;
+  const text = r.minimum && !r.value ? `No ${unit} so far` : `${numberText(r)} ${unit}`;
+  return r.earlier ? `Did not complete. Read of ${r.earlier}: ${text}` : text;
 }
 
 function Row({ line: l }: { line: SourceLine }) {
   const now = useNow();
-  const read: ReactNode = l.limitedAt ? (
+  const limited: ReactNode = l.limitedAt && (
     <span title={`${formatDate(l.limitedAt, { time: true })} UTC`}>
       {relativeTime(l.limitedAt, now)}, with limits
     </span>
-  ) : l.lastCompleteAt ? (
+  );
+  const complete: ReactNode = l.lastCompleteAt ? (
     <span title={`${formatDate(l.lastCompleteAt, { time: true })} UTC`}>
       {relativeTime(l.lastCompleteAt, now)}
     </span>
@@ -157,12 +204,8 @@ function Row({ line: l }: { line: SourceLine }) {
         <p className="my-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground @lg:hidden">
           <SourceStateBadge state={l.state} />
           <span>
-            {typeof l.count === "number" && (
-              <>
-                <Records line={l} /> {l.count === 1 ? "record" : "records"} ·{" "}
-              </>
-            )}
-            {l.limitedAt ? "Last read" : "Last complete read"}: {read}
+            {recordsLine(l) && `${recordsLine(l)} · `}
+            {limited ? "Last read" : "Last complete read"}: {limited || complete}
           </span>
         </p>
         {why && <p className="text-xs wrap-anywhere text-muted-foreground">{why}</p>}
@@ -179,7 +222,11 @@ function Row({ line: l }: { line: SourceLine }) {
       <TableCell className="hidden py-2 text-right align-top tabular-nums @lg:table-cell">
         <Records line={l} />
       </TableCell>
-      <TableCell className="hidden py-2 align-top @lg:table-cell">{read}</TableCell>
+      <TableCell className="hidden py-2 align-top whitespace-normal @lg:table-cell">
+        {complete}
+        {/* Under the name of the column it would pass as a complete one. */}
+        {limited && <span className="block text-xs text-muted-foreground">Read {limited}</span>}
+      </TableCell>
       <TableCell className="py-1 text-right align-top last:pr-0">
         <LineDetails line={l} />
       </TableCell>
@@ -206,13 +253,7 @@ function LineDetails({ line: l }: { line: SourceLine }) {
             {time(l.lastCompleteAt, l.state === "not_read" ? "None yet" : "None recorded")}
           </DetailLine>
           <DetailLine label="Last attempt">{time(l.lastAttemptAt, "None recorded")}</DetailLine>
-          <DetailLine label="Latest read">
-            {l.count === undefined || l.count === "not_loaded"
-              ? "Not loaded"
-              : l.count === null
-                ? "Number of records not recorded"
-                : `${formatNumber(l.count)} ${l.unit}`}
-          </DetailLine>
+          <DetailLine label="Latest read">{recordsDetail(l)}</DetailLine>
           {l.messages.length > 0 && (
             <DetailLine label="Technical message">
               {l.messages.map((m) => (
@@ -227,9 +268,9 @@ function LineDetails({ line: l }: { line: SourceLine }) {
             </DetailLine>
           )}
         </dl>
-        {(l.countNote ?? l.note) && (
+        {((l.records.value !== null && l.countNote) || l.note) && (
           <div className="mt-2 grid gap-1 border-t pt-2 text-xs text-muted-foreground">
-            {l.countNote && <p>{l.countNote}</p>}
+            {l.records.value !== null && l.countNote && <p>{l.countNote}</p>}
             {l.note && <p>{l.note}</p>}
           </div>
         )}

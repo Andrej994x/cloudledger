@@ -121,12 +121,13 @@ export function directoryReadText(r: DirectoryRead): string | null {
 /**
  * One line on a directory's last successful read. The oldest of its lists is named, because the
  * others are at least as recent; a list that was never read completely is counted, not hidden.
+ * It says "lists": owners, permissions and members are read one by one and can lack something.
  */
 export function lastReadText(reads: readonly DirectoryRead[]): string {
   const dates = reads.flatMap((r) => (r.lastCompleteAt ? [r.lastCompleteAt] : [])).sort();
   if (!dates.length) return "No list was read completely yet";
   return dates.length === reads.length
-    ? `Last complete read ${when(dates[0]!)} UTC`
+    ? `Last complete read of the lists ${when(dates[0]!)} UTC`
     : `${dates.length} of ${reads.length} lists read completely, the oldest ${when(dates[0]!)} UTC`;
 }
 

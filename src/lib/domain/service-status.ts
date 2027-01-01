@@ -80,8 +80,10 @@ export interface ServiceStatus {
 export interface Read {
   name: string;
   state: SourceReadState;
-  /** The last complete read. */
+  /** The last complete read, or a later one with limits. */
   at: string | null;
+  /** `at` is a read with limits, which is never called a complete one. */
+  limited?: boolean;
   /** Why the latest attempt did not complete; null when it did. */
   reason: string | null;
 }
@@ -145,6 +147,7 @@ export const graphReads = (c: GraphConnection, now: Date, staleAfterHours: numbe
         name: RELATION_SHORT[r.relation],
         state: r.state,
         at: r.lastReadAt,
+        limited: !!r.limitedAt,
         reason: r.text,
       })),
     ],
@@ -232,7 +235,8 @@ export function serviceStatus(
     return status("connected", `Not synced since it was reconnected.${kept}`);
   if (reads.allStale) {
     const age = (now.getTime() - Date.parse(reads.newestAt!)) / 3_600_000;
-    return status("stale", `Last complete read ${formatAge(age)} ago.`);
+    const complete = reads.reads.some((r) => r.at === reads.newestAt && !r.limited);
+    return status("stale", `Last ${complete ? "complete " : ""}read ${formatAge(age)} ago.`);
   }
   if (reads.complete + reads.limited < reads.total)
     return status(

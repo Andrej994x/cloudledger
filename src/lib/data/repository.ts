@@ -61,6 +61,7 @@ import type {
   DirectoryObjectType,
   DirectoryQuery,
 } from "@/lib/domain/directory";
+import type { ReadNumbers } from "@/lib/domain/directory-read-numbers";
 import type { DirectoryChange, DirectoryChangeQuery } from "@/lib/domain/directory-changes";
 import type {
   DirectoryCheck,
@@ -407,6 +408,8 @@ export interface EstateRepository {
    * source's complete read: callers show a count only together with that read's date.
    */
   directoryCounts(clientId?: string | null): Promise<Map<string, DirectoryCounts>>;
+  /** How many records the reads of one connection returned, for its details. */
+  directoryReadNumbers(connectionId: string): Promise<ReadNumbers>;
   /** Applications with a credential near or past its end date, one entry each. */
   listCredentialAlerts(clientId?: string | null): Promise<CredentialAlert[]>;
   /** Null when the connection is not visible to the reader. */

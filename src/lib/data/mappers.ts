@@ -9,6 +9,7 @@ import {
   type DirectoryObject,
 } from "@/lib/domain/directory";
 import type { DirectoryChange } from "@/lib/domain/directory-changes";
+import type { NumberedJob } from "@/lib/domain/directory-read-numbers";
 import type {
   DirectoryCheck,
   DirectoryChecks,
@@ -784,6 +785,22 @@ export function toSyncJob(r: Row<"sync_jobs">): SyncJob {
     finishedAt: r.finished_at,
   };
 }
+
+/** A finished job with the numbers the reader may see; they are not part of the job itself. */
+export const toNumberedJob = (
+  r: Pick<Row<"sync_jobs">, "id" | "finished_at" | "capability_results"> & {
+    directory_read_results: Pick<Row<"directory_read_results">, "capability" | "returned">[];
+  },
+): NumberedJob => ({
+  id: r.id,
+  finishedAt: r.finished_at!,
+  capabilityResults: obj(r.capability_results) as SyncJob["capabilityResults"],
+  returned: new Map(
+    r.directory_read_results.flatMap((n) =>
+      n.returned === null ? [] : [[n.capability, n.returned] as const],
+    ),
+  ),
+});
 
 const isCapability = (c: unknown): c is SourceCapability =>
   (typeof c === "string" && (CAPABILITIES as readonly string[]).includes(c)) ||

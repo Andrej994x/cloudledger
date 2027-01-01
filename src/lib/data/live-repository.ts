@@ -15,6 +15,7 @@ import type {
 import { addDays } from "@/lib/domain/dates";
 import type { DirectoryName, DirectoryObjectType, DirectoryQuery } from "@/lib/domain/directory";
 import type { DirectoryChangeQuery } from "@/lib/domain/directory-changes";
+import { latestNumbers } from "@/lib/domain/directory-read-numbers";
 import type { AzureIdentity, RelationKind, RelationQuery } from "@/lib/domain/directory-relations";
 import { MFA_REQUIRED_CODE, STEP_UP_CODE } from "@/lib/mfa/step-up";
 import type { Role } from "@/lib/permissions";
@@ -192,6 +193,9 @@ const SORT_COLUMNS: Record<ResourceSortField, string> = {
   category: "category",
 };
 
+/** Synchronizations looked at for the newest number of each data set of a directory. */
+const NUMBERED_JOBS = 30;
+
 const JOB_SORT_COLUMNS: Record<SyncJobSortField, string> = {
   createdAt: "created_at",
   connection: "cloud_connections(display_name)",
@@ -287,6 +291,31 @@ export class LiveRepository implements EstateRepository {
       fail,
     );
     return rows.map(m.toGraphConnection);
+  }
+
+  /**
+   * From the finished synchronizations of this connection that returned something. The database
+   * gives the numbers only to a reader with `identity.view` for the client; without it there is
+   * no row here.
+   */
+  async directoryReadNumbers(connectionId: string) {
+    const jobs = check(
+      await this.db
+        .from("sync_jobs")
+        .select(
+          "id, finished_at, capability_results, directory_read_results!inner(capability, returned)",
+        )
+        .eq("organization_id", this.orgId)
+        .eq("connection_id", connectionId)
+        .eq("kind", "identity")
+        .in("status", ["succeeded", "partial", "failed"])
+        .not("finished_at", "is", null)
+        .not("directory_read_results.returned", "is", null)
+        .order("finished_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(NUMBERED_JOBS),
+    );
+    return latestNumbers(jobs.map(m.toNumberedJob));
   }
 
   async directoryCounts(clientId?: string | null) {

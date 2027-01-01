@@ -2,19 +2,23 @@
 
 import type { ReactNode } from "react";
 import { SourceStateBadge } from "@/features/shared/capability-read-state";
-import { DetailsPopover } from "@/features/shared/read-details";
+import { DetailsPopover, RelationReadList } from "@/features/shared/read-details";
 import { CopyId } from "@/components/shared/copy-id";
 import { Badge } from "@/components/ui/badge";
 import { useNow } from "@/lib/data/use-now";
+import { useScope } from "@/lib/data/scope-context";
 import { useWorkspace } from "@/lib/data/workspace-context";
 import {
   credentialTiming,
   daysUntil,
   DEFAULT_CREDENTIAL_ALERT_DAYS,
   DIRECTORY_LABEL,
+  joinNames,
+  RELATION_LABEL,
   type CredentialTiming,
   type DirectoryCredential,
   type DirectoryObject,
+  type DirectoryRelation,
 } from "@/lib/domain/directory";
 import { directoryReadText, type DirectoryRead } from "@/lib/domain/directory-read";
 import {
@@ -22,9 +26,11 @@ import {
   linkCountText,
   objectReadText,
   type ObjectRead,
+  type RelationRead,
 } from "@/lib/domain/directory-relations";
-import { formatDate, relativeTime } from "@/lib/domain/format";
+import { formatDate, formatNumber, pluralize, relativeTime } from "@/lib/domain/format";
 import { cn } from "@/lib/utils";
+import { useDirectoryChecks } from "./identity-checks";
 
 /** Days before the end date from which a credential is announced (organization setting, GR-06). */
 export function useAlertDays(): number {
@@ -32,45 +38,131 @@ export function useAlertDays(): number {
   return organization.settings.credential_alert_days ?? DEFAULT_CREDENTIAL_ALERT_DAYS;
 }
 
-/** State, dates and reason of one list's reads, above everything shown from it. */
+/** What is read for each entry of a list, in the words of its page. */
+const RELATION_NAME: Record<DirectoryRelation, string> = {
+  group_member: "membership",
+  application_owner: "owners",
+  service_principal_owner: "owners",
+  granted_permission: "granted permissions",
+  federated_credential: "federated credentials",
+};
+
+/**
+ * State, dates and reason of one list's reads, above everything shown from it. What is read for
+ * each entry has a state of its own on its own line, so that a complete list of groups never
+ * passes as complete membership.
+ */
 export function DirectoryReadLine({
   read: r,
+  relations = [],
   children,
 }: {
   read: DirectoryRead;
+  relations?: readonly RelationRead[];
   /** Further controls on the line, for example "About this data". */
   children?: ReactNode;
 }) {
-  const now = useNow();
   const text = directoryReadText(r);
+  const complete = relations.filter((x) => x.state === "complete");
   return (
     <div
-      className="mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md border bg-surface-muted px-3 py-1.5 text-xs"
+      className="mb-3 grid gap-1 rounded-md border bg-surface-muted px-3 py-1.5 text-xs"
       data-testid={`directory-read-${r.type}`}
     >
-      <SourceStateBadge state={r.state} />
-      <span className="font-medium">{DIRECTORY_LABEL[r.type]}</span>
-      {r.state === "complete" ? (
-        <span className="text-muted-foreground">
-          Read completely {relativeTime(r.lastCompleteAt, now)} (
-          {formatDate(r.lastCompleteAt, { time: true })} UTC)
-        </span>
-      ) : (
-        <span className="min-w-0 wrap-anywhere text-muted-foreground">{text}</span>
+      <div className={READ_LINE} data-testid="list-read">
+        <SourceStateBadge state={r.state} />
+        <span className="font-medium">{DIRECTORY_LABEL[r.type]}</span>
+        {r.state === "complete" ? (
+          <ReadAt at={r.lastCompleteAt} words="Read completely" />
+        ) : (
+          <span className="min-w-0 wrap-anywhere text-muted-foreground">{text}</span>
+        )}
+        {r.state !== "complete" && r.lastAttemptAt && r.lastAttemptAt !== r.lastCompleteAt && (
+          <span className="text-muted-foreground">
+            Last attempt {formatDate(r.lastAttemptAt, { time: true })} UTC
+          </span>
+        )}
+        {r.message && (
+          <DetailsPopover title={DIRECTORY_LABEL[r.type]}>
+            <p className="mb-1 font-medium">Technical message</p>
+            <p className="font-mono text-xs leading-relaxed wrap-anywhere">{r.message}</p>
+          </DetailsPopover>
+        )}
+        {children && <span className="ml-auto">{children}</span>}
+      </div>
+      {complete.length > 0 && (
+        <div className={READ_LINE} data-testid="relations-complete">
+          <SourceStateBadge state="complete" />
+          <span className="font-medium first-letter:uppercase">
+            {joinNames(complete.map((x) => RELATION_NAME[x.relation]))}
+          </span>
+          <ReadAt
+            at={complete.flatMap((x) => x.lastReadAt ?? []).sort()[0] ?? null}
+            words="Read completely"
+          />
+        </div>
       )}
-      {r.state !== "complete" && r.lastAttemptAt && r.lastAttemptAt !== r.lastCompleteAt && (
-        <span className="text-muted-foreground">
-          Last attempt {formatDate(r.lastAttemptAt, { time: true })} UTC
-        </span>
-      )}
-      {r.message && (
-        <DetailsPopover title={DIRECTORY_LABEL[r.type]}>
-          <p className="mb-1 font-medium">Technical message</p>
-          <p className="font-mono text-xs leading-relaxed wrap-anywhere">{r.message}</p>
-        </DetailsPopover>
-      )}
-      {children && <span className="ml-auto">{children}</span>}
+      {relations
+        .filter((x) => x.state !== "complete")
+        .map((x) =>
+          x.relation === "group_member" ? (
+            <MembershipLine key={x.relation} read={x} connectionId={r.connectionId} />
+          ) : (
+            <RelationLine key={x.relation} read={x} />
+          ),
+        )}
     </div>
+  );
+}
+
+const READ_LINE = "flex flex-wrap items-center gap-x-2.5 gap-y-1";
+
+function ReadAt({ at, words }: { at: string | null; words: string }) {
+  const now = useNow();
+  return (
+    <span className="text-muted-foreground">
+      {words} {relativeTime(at, now)} ({formatDate(at, { time: true })} UTC)
+    </span>
+  );
+}
+
+/** A relation that was not read completely: why in a sentence, and its dates in the details. */
+function RelationLine({ read: r, children }: { read: RelationRead; children?: ReactNode }) {
+  return (
+    <div className={READ_LINE} data-testid={`relation-read-${r.relation}`}>
+      <SourceStateBadge state={r.state} />
+      <span className="font-medium first-letter:uppercase">{RELATION_NAME[r.relation]}</span>
+      {r.state === "limited" && <ReadAt at={r.lastReadAt} words="Read" />}
+      {children ?? <span className="min-w-0 wrap-anywhere text-muted-foreground">{r.text}</span>}
+      <DetailsPopover title={RELATION_LABEL[r.relation]}>
+        <RelationReadList reads={[r]} />
+      </DetailsPopover>
+    </div>
+  );
+}
+
+/**
+ * The same for the members of groups, with the number of groups whose answer was complete. Known
+ * limits are then said once, in the details; without that number they stand on the line itself.
+ */
+function MembershipLine({ read: r, connectionId }: { read: RelationRead; connectionId: string }) {
+  // The numbers of the overview, which are usually loaded already.
+  const checks = useDirectoryChecks(useScope().clientId);
+  const n = checks.data?.get(connectionId);
+  const open = !!n && n.membersRead < n.groups;
+  const limited = r.state === "limited";
+  if (!open && !(limited && checks.isPending)) return <RelationLine read={r} />;
+  return (
+    <RelationLine read={r}>
+      <span className="min-w-0 wrap-anywhere text-muted-foreground">
+        {[
+          limited ? null : r.text,
+          open && `Complete for ${formatNumber(n.membersRead)} of ${pluralize(n.groups, "group")}.`,
+        ]
+          .filter(Boolean)
+          .join(" ")}
+      </span>
+    </RelationLine>
   );
 }
 
@@ -214,7 +306,10 @@ export function AccountCell({ object: o }: { object: DirectoryObject }) {
   );
 }
 
-/** A number only from a complete answer of this very object; otherwise why there is none. */
+/**
+ * A number only from a complete answer of this very object; otherwise why there is none. One that
+ * is left from an earlier read has its date beside it.
+ */
 export function LinkCountCell({ read, none }: { read: ObjectRead | undefined; none?: string }) {
   const text = objectReadText(read);
   if (none && confirmedNone(read)) return <Badge variant="warning">{none}</Badge>;
@@ -224,6 +319,9 @@ export function LinkCountCell({ read, none }: { read: ObjectRead | undefined; no
       title={text ?? undefined}
     >
       {linkCountText(read)}
+      {read?.state === "not_read" && read.readAt && (
+        <span className="block">as of {formatDate(read.readAt)}</span>
+      )}
     </span>
   );
 }

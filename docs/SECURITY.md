@@ -136,7 +136,8 @@ dates and numbers, and are protected in the same way.
   pages use (all `directory_*` functions) run with the caller's rights, so a manipulated id returns nothing.
 - **Numbers of a directory are information of the directory (C-16).** A synchronization job is readable with
   `connections.view`, so a trigger moves the numbers per list from the job to `directory_read_results`, and its
-  events need `identity.view`. State and reason of a failure stay with the job.
+  events need `identity.view`. State and reason of a failure stay with the job. The details of a connection ask for
+  the numbers only when the reader has `identity.view`; everybody else reads "No access" there.
 - **Notifications follow today's access (L-07).** Each carries the permission it was sent under. Whoever loses the
   client or the permission no longer reads its title, text or link, also not through the Data API.
 - **History** holds no name, address or profile value of a person; a constraint refuses the name of a user.

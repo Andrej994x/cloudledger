@@ -7,7 +7,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DetailsPopover } from "@/features/shared/read-details";
 import { useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
 import { useNow } from "@/lib/data/use-now";
-import { useWorkspace } from "@/lib/data/workspace-context";
+import { useCan, useWorkspace } from "@/lib/data/workspace-context";
 import {
   azureHealth,
   graphHealth,
@@ -325,6 +325,42 @@ export function AzureDetail({
   );
 }
 
+/**
+ * The data sets of a directory. How many records they have is identity information (C-16): it is
+ * asked for only here, and only for a reader who may see the directory.
+ */
+function DataSets({
+  connection: c,
+  sync,
+  staleAfterHours,
+}: {
+  connection: GraphConnection;
+  sync: ConnectionSyncState | undefined | null;
+  staleAfterHours: number;
+}) {
+  const now = useNow();
+  const allowed = useCan()("identity.view");
+  const numbers = useRepoQuery(
+    // Another synchronization has other numbers; those of the one before are not shown for it.
+    ["directory", "read-numbers", c.id, sync?.lastFinished?.id ?? null],
+    (r) => r.directoryReadNumbers(c.id),
+    { enabled: allowed && sync !== undefined },
+  );
+  return (
+    <SourcesTable
+      noun="data set"
+      lines={graphLines(
+        c,
+        sync,
+        now,
+        staleAfterHours,
+        !allowed ? "no_access" : numbers.isError ? "failed" : (numbers.data ?? "loading"),
+      )}
+      staleAfterHours={staleAfterHours}
+    />
+  );
+}
+
 export function GraphDetail({
   connection: c,
   sync,
@@ -332,7 +368,6 @@ export function GraphDetail({
   onTab,
   ...access
 }: DetailProps<GraphConnection>) {
-  const now = useNow();
   const { organization } = useWorkspace();
   const staleAfterHours = organization.settings.stale_after_hours;
   const health = graphHealth(c);
@@ -361,13 +396,7 @@ export function GraphDetail({
         {
           id: "sources",
           label: "Data sets",
-          content: (
-            <SourcesTable
-              noun="data set"
-              lines={graphLines(c, sync, now, staleAfterHours)}
-              staleAfterHours={staleAfterHours}
-            />
-          ),
+          content: <DataSets connection={c} sync={sync} staleAfterHours={staleAfterHours} />,
         },
         {
           id: "access",

@@ -2,12 +2,12 @@
 
 | Suite               | Location                             | Runs against                       | Command                 | Count (2027-01-01)                                                         |
 | ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | -------------------------------------------------------------------------- |
-| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 1,635 in 118 files                                                         |
-| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 585 in 51 files                                                            |
+| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 1,636 in 118 files                                                         |
+| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 616 in 53 files                                                            |
 | Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 1,138 assertions in 40 files                                               |
-| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 812 in 72 files; 48 need a run of their own (upgrade, scale, mock sign-in) |
-| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 583 in 33 files, with the responsive part                                  |
-| Responsive          | `tests/e2e/responsive/*.spec.ts`     | Production build + local Supabase  | `pnpm test:responsive`  | 583 per browser                                                            |
+| Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 813 in 72 files; 48 need a run of their own (upgrade, scale, mock sign-in) |
+| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 589 in 31 files, with the responsive part                                  |
+| Responsive          | `tests/e2e/responsive/*.spec.ts`     | Production build + local Supabase  | `pnpm test:responsive`  | 585 per browser                                                            |
 
 Counts are what the suites reported on the date shown; `pnpm test` and the CI logs are the
 source of truth.

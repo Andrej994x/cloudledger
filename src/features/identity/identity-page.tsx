@@ -46,6 +46,7 @@ import {
   DIRECTORY_SHORT,
   joinNames,
   listFilter,
+  TYPE_OF_RELATION,
   unconfirmedText,
   type CredentialAlert,
   type DirectoryCounts,
@@ -54,7 +55,6 @@ import {
   type DirectoryObjectType,
 } from "@/lib/domain/directory";
 import {
-  directoryRead,
   directoryReads,
   disconnectedText,
   lastReadText,
@@ -504,14 +504,13 @@ function ListOf({
   onFilter: (filter: DirectoryFilter | null) => void;
   onOpen: (object: DirectoryObject) => void;
 }) {
-  const { organization } = useWorkspace();
-  const now = useNow();
-  const read = directoryRead(connection, type, now, organization.settings.stale_after_hours);
+  const { lists, relations } = useDirectoryReads(connection);
   return (
     <DirectoryList
       key={`${type}|${search ?? ""}`}
       type={type}
-      read={read}
+      read={lists.find((r) => r.type === type)!}
+      relations={relations.filter((r) => TYPE_OF_RELATION[r.relation] === type)}
       disconnected={disconnectedText(connection)}
       about={about}
       search={search}

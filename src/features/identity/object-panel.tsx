@@ -39,6 +39,7 @@ import {
   ORIGIN_LABEL,
   originText,
   relatedKind,
+  relationRead,
   type ObjectRead,
   type PermissionEntry,
   type RelatedObject,
@@ -714,10 +715,17 @@ function Reverse<K extends "group_member" | "application_owner">({
       pageSize: 1,
     }),
   );
+  const connection = useGraphConnections().data?.find((c) => c.id === o.connectionId);
+  const now = useNow();
+  const { organization } = useWorkspace();
   const total = first.data?.total ?? 0;
   if (!total) return null;
+  // The number is whole only when the relation was read completely for the whole directory.
+  const read =
+    connection && relationRead(connection, relation, now, organization.settings.stale_after_hours);
+  const whole = !!read?.lastCompleteAt && !read.limitedAt && read.state !== "partial";
   return (
-    <RecordSection title={`${title} (${total})`}>
+    <RecordSection title={`${title} (${total}${whole ? "" : "+"})`}>
       <Rows
         label={title}
         stored={total}
@@ -730,7 +738,11 @@ function Reverse<K extends "group_member" | "application_owner">({
         })}
         render={render}
       />
-      {note && <p className="mt-1.5 text-xs text-muted-foreground">{note}</p>}
+      {(note || read?.text) && (
+        <p className="mt-1.5 text-xs text-muted-foreground">
+          {[note, read?.text].filter(Boolean).join(" ")}
+        </p>
+      )}
     </RecordSection>
   );
 }

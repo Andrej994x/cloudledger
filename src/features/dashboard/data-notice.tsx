@@ -2,32 +2,41 @@
 
 import { AlertTriangle, Clock } from "lucide-react";
 import Link from "next/link";
-import { DetailsPopover, DirectoryReadList, SourceReadList } from "@/features/shared/read-details";
+import {
+  DetailsPopover,
+  DirectoryReadList,
+  RelationReadList,
+  SourceReadList,
+} from "@/features/shared/read-details";
 import type { ScopeFilter } from "@/features/shared/scope-filter";
 import { connectionLabel } from "@/lib/domain/connection-name";
 import { useConnections, useGraphConnections } from "@/lib/data/hooks";
 import { useNow } from "@/lib/data/use-now";
 import { useHref, useWorkspace } from "@/lib/data/workspace-context";
-import { DIRECTORY_SHORT, joinNames } from "@/lib/domain/directory";
+import { DIRECTORY_SHORT, joinNames, RELATION_SHORT } from "@/lib/domain/directory";
 import { directoryReads } from "@/lib/domain/directory-read";
+import { relationReads } from "@/lib/domain/directory-relations";
 import { formatAge, listCapabilitiesShort } from "@/lib/domain/freshness";
 import { pluralize } from "@/lib/domain/format";
 import { sourceRead, type SourceReadState } from "@/lib/domain/read-status";
 import { CAPABILITIES } from "@/lib/domain/types";
 
-/** One connection's sources that were not read completely and recently, in a few words. */
-function summary<R extends { state: SourceReadState; ageHours: number | null }>(
-  all: readonly R[],
-  names: (reads: readonly R[]) => string,
-) {
-  const reads = all.filter((r) => r.state !== "complete" && r.state !== "not_read");
+/** `limitedAt`: the read behind the age had limits, so it is not called a complete one. */
+type Aged = { state: SourceReadState; ageHours: number | null; limitedAt?: string | null };
+
+/**
+ * One connection's sources that were not read completely and recently, in a few words. One that
+ * was read as far as it can be is not among them: another synchronization changes nothing there.
+ */
+function summary<R extends Aged>(all: readonly R[], names: (reads: readonly R[]) => string) {
+  const reads = all.filter((r) => !["complete", "limited", "not_read"].includes(r.state));
   const stale = reads.filter((r) => r.state === "stale");
   const partial = reads.filter((r) => r.state === "partial");
   const missing = reads.filter((r) => r.state === "unavailable");
   const oldest = Math.max(...stale.map((r) => r.ageHours ?? 0));
   const parts = [
     stale.length
-      ? `stale, last complete read ${formatAge(oldest)} ago${
+      ? `stale, last ${stale.some((r) => r.limitedAt) ? "" : "complete "}read ${formatAge(oldest)} ago${
           stale.length <= 3 ? ` (${names(stale)})` : ""
         }`
       : null,
@@ -67,13 +76,33 @@ export function DashboardDataNotice({ scope }: { scope: ScopeFilter }) {
     ...(graph.data ?? [])
       .filter((c) => c.status !== "disabled")
       .map((c) => {
-        const { reads, ...said } = summary(directoryReads(c, now, staleAfter), (rows) =>
-          joinNames(rows.map((r) => DIRECTORY_SHORT[r.type])),
+        // Owners, permissions and members have a state of their own, apart from their lists.
+        const { reads, ...said } = summary(
+          [
+            ...directoryReads(c, now, staleAfter),
+            ...relationReads(c, now, staleAfter).map((r) => ({
+              ...r,
+              ageHours: r.lastReadAt
+                ? (now.getTime() - Date.parse(r.lastReadAt)) / 3_600_000
+                : null,
+            })),
+          ],
+          (rows) =>
+            joinNames(
+              rows.map((r) => ("type" in r ? DIRECTORY_SHORT[r.type] : RELATION_SHORT[r.relation])),
+            ),
         );
+        const lists = reads.flatMap((r) => ("type" in r ? [{ read: r }] : []));
+        const relations = reads.flatMap((r) => ("relation" in r ? [r] : []));
         return {
           c,
           ...said,
-          details: <DirectoryReadList reads={reads.map((read) => ({ read }))} />,
+          details: (
+            <div className="grid gap-2.5 divide-y [&>*+*]:pt-2.5">
+              {lists.length > 0 && <DirectoryReadList reads={lists} />}
+              {relations.length > 0 && <RelationReadList reads={relations} />}
+            </div>
+          ),
         };
       }),
   ].filter((r) => r.text);

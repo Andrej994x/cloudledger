@@ -62,3 +62,56 @@ test("a directory Azure names is shown as not connected, with source and limits"
   // A connected directory is not listed there again.
   await expect(found).not.toContainText("northstar-customers.example");
 });
+
+for (const width of [1280, 375]) {
+  test(`the numbers of a directory stand only in its details, each with its meaning, at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/demo/connections");
+    const rows = page.getByTestId(/^graph-connection-/);
+    await expect(rows.first()).toBeVisible({ timeout: 20_000 });
+    for (const text of await rows.allInnerTexts())
+      expect(text).not.toMatch(/\brecords?\b|At least/i);
+    const open = async (name: string) => {
+      await page.getByRole("button", { name: `Details: ${name}, Microsoft Graph` }).click();
+      await page.getByRole("dialog").getByRole("tab", { name: "Data sets" }).click();
+    };
+    const line = (k: string) => page.getByTestId(`source-${k}`);
+
+    await open("Northstar Entra ID");
+    await expect(line("directory_users")).toContainText(/\d/);
+    await expect(line("directory_users")).not.toContainText("—");
+    await expect(line("directory_group_members")).toContainText(/Read with limits/);
+    await expect(line("directory_group_members")).toContainText(/At least \d+/);
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    await page.keyboard.press("Escape");
+
+    // A refused list is unavailable, and never a zero.
+    await open("Meridian Entra ID");
+    await expect(line("directory_groups")).toContainText("Unavailable");
+    await expect(line("directory_groups")).not.toContainText(/\b0\b/);
+    await expect(line("directory_users")).toContainText(/\d/);
+  });
+
+  test(`a complete list of groups does not pass as complete membership at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/demo/identity?tab=groups");
+    const choose = page.getByRole("region", { name: "Choose a directory" });
+    await choose
+      .getByRole("button", { name: /^Northstar/ })
+      .filter({ hasNotText: "Customers" })
+      .click({ timeout: 20_000 });
+    const box = page.getByTestId("directory-read-group");
+    await expect(box.getByTestId("list-read")).toContainText(/Read completely\s*Groups/);
+    const members = box.getByTestId("relation-read-group_member");
+    await expect(members).toContainText(/Read with limits\s*membership/i);
+    await expect(members).toContainText(/Complete for \d+ of \d+ groups\./);
+    await expect(members).not.toContainText("Read completely");
+    await members.getByRole("button", { name: /^View details/ }).click();
+    await expect(page.getByRole("dialog")).toContainText("Members can be missing");
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+  });
+}

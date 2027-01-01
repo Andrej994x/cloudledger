@@ -284,7 +284,7 @@ export function useIdentityReport(p: ReportParams): Built | null {
       <>
         <Section
           title="Lists per directory"
-          note="Stored objects Microsoft returned in the last complete read of each list. Every directory (tenant) is listed by itself; they are not added up."
+          note="Stored objects Microsoft returned in the last complete read of each list. Every directory (tenant) is listed by itself; they are not added up. How far owners, permissions and members were read is in the next table."
         >
           <SimpleTable
             rows={rows}
@@ -639,6 +639,8 @@ function directoryFacts(
     n.membersRead < n.groups && !members.note
       ? {
           ...members,
+          // No group was read: that is no number of groups.
+          count: n.membersRead || n.membersPartial ? members.count : "Not read yet",
           note: [
             `${formatNumber(n.membersRead)} of ${formatNumber(n.groups)}`,
             memberLimits?.slice(0, -1),

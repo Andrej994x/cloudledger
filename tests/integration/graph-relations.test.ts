@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { LiveRepository } from "@/lib/data/live-repository";
 import { IDENTITY_CAPABILITIES } from "@/lib/domain/directory";
 import {
   application,
@@ -73,6 +74,10 @@ const notices = () =>
   sql<{ title: string; link: string; category: string }[]>`
     select title, link_path link, category from public.notifications
      where organization_id = ${org} and category = 'identity_alert' order by created_at, title`;
+
+/** How many records each data set of a connection has, as its details ask for it. */
+const numbers = (u: TestUser, inOrg: string, c: GraphConn) =>
+  new LiveRepository(u.client, inOrg, u.id).directoryReadNumbers(c.id);
 
 beforeAll(async () => {
   await sql`update public.sync_jobs set status = 'cancelled' where status = 'queued'`;
@@ -286,6 +291,35 @@ describe("the first synchronization", () => {
     const { data } = await owner.client.from("directory_links").select("id").limit(1);
     expect(data).toHaveLength(1);
   });
+
+  it("the details of a connection get the stored number of every data set, by role and organization", async () => {
+    const [a, b] = [await numbers(owner, org, one), await numbers(owner, org, two)];
+    expect(Object.keys(a).sort()).toEqual([...IDENTITY_CAPABILITIES].sort());
+    const returned = (n: typeof a) =>
+      Object.fromEntries(Object.entries(n).map(([k, x]) => [k, x.returned]));
+    const stored = async (c: GraphConn) =>
+      Object.fromEntries(
+        (
+          await sql<{ k: string; n: number }[]>`
+            select capability k, returned n from public.directory_read_results
+             where connection_id = ${c.id} and returned is not null`
+        ).map((r) => [r.k, r.n]),
+      );
+    expect(returned(a)).toEqual(await stored(one));
+    expect(returned(b)).toEqual(await stored(two));
+    expect(a.directory_groups!.returned).toBe(4);
+    expect(a.directory_group_members!.returned).toBe((await links(one, "group_member")).length);
+    // Zero is a number of its own, and only the members of the first tenant have a limit.
+    expect(b.directory_service_principals).toMatchObject({ returned: 0, incomplete: false });
+    expect(a.directory_group_members!.incomplete).toBe(true);
+    expect(b.directory_group_members!.incomplete).toBe(false);
+
+    expect(await numbers(viewer, org, one)).toEqual({});
+    const stranger = await createTestUser("relations-stranger");
+    const other = await createOrg(stranger, "Another organization");
+    expect(await numbers(stranger, other, one)).toEqual({});
+    expect(await numbers(stranger, org, one)).toEqual({});
+  });
 });
 
 describe("later synchronizations", () => {
@@ -366,11 +400,19 @@ describe("later synchronizations", () => {
 describe("a source that fails", () => {
   it("leaves the lists, the connection and the other sources as read", async () => {
     const before = await caps(one);
+    const known = await numbers(owner, org, one);
     graph.fault(T1, "group.members", { status: 503, code: "serviceNotAvailable" });
     const res = await read(one);
     graph.fault(T1, "group.members", null);
     expect(res.outcome.status).toBe("partial");
     expect(res.outcome.errorSummary).toBe("Not read: group members");
+    // The number of the earlier read stays, and says which synchronization it belongs to.
+    const after = await numbers(owner, org, one);
+    expect(after.directory_groups!.jobId).toBe(res.jobId);
+    expect(after.directory_group_members).toMatchObject({
+      returned: known.directory_group_members!.returned,
+      jobId: known.directory_group_members!.jobId,
+    });
     const state = await caps(one);
     expect(state.directory_group_members).toMatchObject({
       status: "error",

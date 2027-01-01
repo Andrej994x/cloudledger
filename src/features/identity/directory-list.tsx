@@ -42,7 +42,13 @@ import {
   directoryReadText,
   type DirectoryRead,
 } from "@/lib/domain/directory-read";
-import { linkCountText, ORIGIN_LABEL } from "@/lib/domain/directory-relations";
+import {
+  linkCountText,
+  objectReadText,
+  ORIGIN_LABEL,
+  type RelationKind,
+  type RelationRead,
+} from "@/lib/domain/directory-relations";
 import {
   AccountCell,
   CredentialsCell,
@@ -92,6 +98,7 @@ function filterLabel(filter: DirectoryFilter, alertDays: number): string {
 export function DirectoryList({
   type,
   read,
+  relations,
   disconnected,
   search: initialSearch,
   filter,
@@ -101,6 +108,8 @@ export function DirectoryList({
 }: {
   type: DirectoryObjectType;
   read: DirectoryRead;
+  /** What is read for each entry of this list: owners, permissions or members. */
+  relations: readonly RelationRead[];
   /** Said in the file as well: the data of a disconnected connection is no longer updated. */
   disconnected: string | null;
   search?: string;
@@ -141,7 +150,7 @@ export function DirectoryList({
   const { total } = result;
   return (
     <>
-      <DirectoryReadLine read={read}>
+      <DirectoryReadLine read={read} relations={relations}>
         <AboutData title={DIRECTORY_LABEL[type]} text={<p>{about}</p>} />
       </DirectoryReadLine>
       <FilterBar>
@@ -387,6 +396,21 @@ async function exportRows(
       };
 }
 
+/**
+ * A number of owners, permissions or members and, beside it, whether it is the whole number: a
+ * file is read without the explanations of the page.
+ */
+const linkColumns = (
+  header: string,
+  relationOf: (o: DirectoryObject) => RelationKind,
+): CsvColumn<DirectoryObject>[] => [
+  { header, value: (o) => linkCountText(o.reads[relationOf(o)]) },
+  {
+    header: `${header}: state`,
+    value: (o) => objectReadText(o.reads[relationOf(o)]) ?? "Complete",
+  },
+];
+
 /** `state` is why the list is old or no longer updated; null when it is complete and current. */
 function csvColumns(
   type: DirectoryObjectType,
@@ -413,10 +437,7 @@ function csvColumns(
             header: "Registered by",
             value: (o: DirectoryObject) => (o.origin ? ORIGIN_LABEL[o.origin] : ""),
           },
-          {
-            header: "Granted application permissions",
-            value: (o: DirectoryObject) => linkCountText(o.reads.granted_permission),
-          },
+          ...linkColumns("Granted application permissions", () => "granted_permission"),
           {
             header: "High-impact permissions",
             value: (o: DirectoryObject) => o.highImpact.join("; "),
@@ -424,24 +445,11 @@ function csvColumns(
         ]
       : []),
     ...(app
-      ? [
-          {
-            header: "Owners",
-            value: (o: DirectoryObject) =>
-              linkCountText(
-                o.reads[o.type === "application" ? "application_owner" : "service_principal_owner"],
-              ),
-          },
-        ]
+      ? linkColumns("Owners", (o) =>
+          o.type === "application" ? "application_owner" : "service_principal_owner",
+        )
       : []),
-    ...(type === "group"
-      ? [
-          {
-            header: "Direct members",
-            value: (o: DirectoryObject) => linkCountText(o.reads.group_member),
-          },
-        ]
-      : []),
+    ...(type === "group" ? linkColumns("Direct members", () => "group_member") : []),
     ...(app
       ? [
           {

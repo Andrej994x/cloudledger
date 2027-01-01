@@ -141,7 +141,8 @@ Permissions of other APIs are listed with their published names and are never pa
 
 - all new tables and functions are limited by row-level security to clients in which the person has `identity.view`;
 - numbers of rows, requests and time per list moved from `sync_jobs`, which is readable with `connections.view`, to
-  `directory_read_results`; a trigger keeps it so, whichever worker writes a job;
+  `directory_read_results`; a trigger keeps it so, whichever worker writes a job. The details of a connection read them from there
+  ([section 17](#17-numbers-and-completeness-on-the-screens-2027-01-01));
 - events of a directory job need `identity.view`; the job, its state and the reason of a failure stay visible to everybody who
   may see the connection, because it can only be managed with them;
 - a notification is readable only while its reader still has the permission and the client it was sent for.
@@ -481,7 +482,7 @@ text of the check says that Microsoft makes such registrations and that this one
 `20270101000100_graph_sync_corrections.sql`: functions, and the stored state of reads with limits. No object, link, credential, job or
 notification changes, and it refuses to run while a synchronization runs. The worker that called such a read complete (contract 6) gets no job
 afterwards; the new one (contract 7) refuses a database without the migration. Order: stop the worker, back up, migrate, start the new
-application and worker. It is **not applied to the development database**; that needs its own approval.
+application and worker. It was applied to the development database on 2027-01-01 with its own approval, after a backup and a test restore.
 
 ### Checks
 
@@ -508,3 +509,60 @@ sign-in page never gives. The last two changes of the migration came after the i
 directory, worker and retention tests, two upgrades and the scale test were repeated; CI runs the complete integration and browser suites.
 
 **Not checked:** a physical phone or tablet, a screen reader, and the answer of the real Microsoft service after the corrections.
+
+## 17. Numbers and completeness on the screens (2027-01-01)
+
+Two display defects, found when the application was checked after the upgrade, and a review of every screen with directory data for
+the same kinds of defects. Only how stored data is read and shown has changed: no migration, permission or request to Microsoft.
+
+### The two defects
+
+| Defect                                                                                                                                                                                                       | Now                                                                                                                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Connections → Details → Data sets** showed "—" under Records for all nine data sets. Since C-16 the numbers are in `directory_read_results` and no longer in the job, and the page still looked in the job | The details read them from there, only when they are open and only with `identity.view`; row-level security decides the same. The rows of Connections have no number, as before                                                                                                                         |
+| **Identity → Groups** showed "Read completely", which is the state of the list, and nothing about the members                                                                                                | One line for each: "Groups: Read completely" and "Membership: Read with limits. Complete for 4 of 5 groups.", with the reasons under "View details". App registrations and enterprise applications have the same for owners, permissions and federated credentials; what is complete stands in one line |
+
+### What stands under Records
+
+| Shown                     | Means                                                                          |
+| ------------------------- | ------------------------------------------------------------------------------ |
+| A number, also 0          | The latest read returned exactly that many, and nothing is known to be missing |
+| At least 27               | The read has documented limits or gaps, so records can be missing              |
+| None so far               | Such a read returned nothing. This is not a zero                               |
+| 41, earlier read          | The latest read failed. The number and its date are of the one before          |
+| Unknown                   | The data was read, but no number of that read is stored                        |
+| Unavailable, Not read yet | There is no data, and why stands beside it                                     |
+| No access                 | The role does not include `identity.view`. No request for the number is sent   |
+| Not loaded                | The number could not be loaded now                                             |
+
+The number is what one read returned. Identity can show a higher one, because an entry that is missing from one read is counted until a
+second complete read leaves it out as well; the details say so.
+
+### Found by the review of the other screens and corrected
+
+| Screen                                                   | Was                                                                                                                | Now                                                                                               |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| Data sets, column "Last complete read"                   | The time of a read with limits                                                                                     | The last complete read or "None yet", and below it "Read 2 hours ago, with limits"                |
+| Panel of a user, group or application                    | "Member of (3)" and "Owner of (1)" as the whole number, although members or owners of other objects were not known | "Member of (3+)" with the reason, unless the relation was read completely for the whole directory |
+| Numbers of owners, members and permissions in the tables | A number kept from an earlier read looked current                                                                  | It has its date                                                                                   |
+| CSV of groups and applications                           | The state of the list only                                                                                         | A column with the state of the number beside each number of members, owners and permissions       |
+| Connections and dashboard                                | An old read with limits was called "last complete read"                                                            | "last read"                                                                                       |
+| Dashboard, state of the data                             | Only the four lists. Owners or permissions that were refused or failed were not named                              | Named. Documented limits are still no warning                                                     |
+| Identity → Overview                                      | "Last complete read" meant the four lists only                                                                     | "Last complete read of the lists"                                                                 |
+| Identity report                                          | "Groups whose members were read completely: 0" where no group was read                                             | "Not read yet"                                                                                    |
+
+Looked at without a finding: the identity checks in Security, Recommendations and Governance, the cards of clients, the Action Center,
+the history of the directory, and the rows of Connections. The decision about a group that the latest list did not return once
+([section 16](#16-corrections-after-the-first-real-reads-2027-01-01)) is unchanged.
+
+### Checks of this change
+
+With synthetic data only; the real directories were not read again. The results of each suite stand in the description of the pull request.
+
+- Unit and component: every row of the table above, for the wide table and the narrow panel; that no request for a number is sent without
+  `identity.view` or before the details are open, and that a number does not stay after the role was changed; the state of members, owners,
+  permissions and federated credentials beside their list; the files; the dashboard and the report.
+- Integration: the numbers of two directories through the production worker, database and repository, compared with the stored ones; none
+  for a member without `identity.view` or for another organization; the number of an earlier read after a failed one.
+- Browser, at 1280 and 375 pixels: the details of a connection with a limited and with a refused data set, and the Groups page. The
+  details are also part of the responsive checks at every viewport.

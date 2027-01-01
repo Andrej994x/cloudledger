@@ -19,8 +19,11 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 - **Corrections after the first real reads of two directories (2027-01-01):** on the same branch and draft pull request. Group members are
   complete only when no group has a limit; a request Microsoft always refused is not sent any more; Azure and Microsoft Graph connections
   with one name can be told apart; Microsoft's applications are recognized by published IDs; Connections says when a data set is incomplete.
-  Tested with synthetic data. Migration `20270101000100` is **not applied to the development database**; that needs its own approval.
+  Tested with synthetic data. Migration `20270101000100` was applied to the development database on 2027-01-01 with its own approval.
   [Defects, corrections and limits](./progress/IDENTITY_V1_EXPANSION.md#16-corrections-after-the-first-real-reads-2027-01-01).
+  Afterwards two display defects and related ones were corrected: the number of records of each data set is back in the details of a
+  connection, and the state of a list no longer stands for the members, owners and permissions of its entries.
+  [What each screen says](./progress/IDENTITY_V1_EXPANSION.md#17-numbers-and-completeness-on-the-screens-2027-01-01).
 
 - **Identity expansion of V1 (2026-12-31):** the last planned functional expansion of V1, on the branch of the draft pull
   request. With the three existing permissions: owners, granted and requested permissions, federated credentials and direct

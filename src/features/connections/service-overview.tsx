@@ -122,15 +122,17 @@ function DataExplained({ reads }: { reads: ReadSummary }) {
   const hours = organization.settings.stale_after_hours;
   const meaning = (state: SourceReadState, rows: readonly Read[]): string => {
     const oldest = rows.flatMap((r) => (r.at ? [r.at] : [])).sort()[0];
+    // A read with limits is never called a complete one.
+    const limited = rows.some((r) => r.limited);
     switch (state) {
       case "complete":
         return `Read completely in the last ${hours} hours.`;
       case "limited":
         return "Read as far as possible. Entries can be missing, and another sync does not change that.";
       case "stale":
-        return `Last complete read ${oldest ? relativeTime(oldest, now) : "at a time not recorded"}, longer than ${hours} hours. The stored data stays visible.`;
+        return `Last ${limited ? "" : "complete "}read ${oldest ? relativeTime(oldest, now) : "at a time not recorded"}, longer than ${hours} hours. The stored data stays visible.`;
       case "outdated":
-        return "The latest attempt did not complete. The last complete read stays visible.";
+        return `The latest attempt did not complete. ${limited ? "What was read before" : "The last complete read"} stays visible.`;
       case "partial":
         return "Only a part was read.";
       case "unavailable":

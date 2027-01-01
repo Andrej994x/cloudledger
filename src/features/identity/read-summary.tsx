@@ -63,7 +63,9 @@ export function ReadSummary({ connection: c }: { connection: GraphConnection }) 
         {lastReadText(lists)}
         <DetailsPopover label="All reads" title="Reads of this directory">
           <DirectoryReadList reads={lists.map((read) => ({ read }))} />
-          <RelationReadList reads={relations} />
+          <div className="mt-2.5 border-t pt-2.5">
+            <RelationReadList reads={relations} />
+          </div>
         </DetailsPopover>
       </p>
       {open.length > 0 && (

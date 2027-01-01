@@ -218,6 +218,14 @@ describe("the main state", () => {
     expect(s.detail).toMatch(/^Last complete read .+ ago\.$/);
   });
 
+  it("an old read with limits is not called a complete one", () => {
+    const lists = Object.fromEntries(LISTS.map((k) => [k, read(100)]));
+    const newer = { status: "partial", checkedAt: ago(80), limitedAt: ago(80) } as const;
+    const s = of(graph({ capabilities: { ...lists, directory_group_members: newer } }));
+    expect(s.state).toBe("stale");
+    expect(s.detail).toMatch(/^Last read .+ ago\.$/);
+  });
+
   it.each<[string, object, ServiceState, RegExp]>([
     ["queued", { status: "queued" }, "queued", /^Waiting to start$/],
     ["queued for later", { status: "queued", runAfter: ago(-2) }, "queued", /^Not before /],

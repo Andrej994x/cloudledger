@@ -456,6 +456,29 @@ describe("Microsoft identity report", () => {
     expect(note).not.toHaveTextContent(b!.displayName);
   });
 
+  it("no group whose members were read is no number of groups", async () => {
+    const all = await repo.listGraphConnections(null);
+    const c = all.find((x) => x.capabilities.directory_groups?.lastCompleteAt)!;
+    const n = (await repo.directoryChecks(null)).get(c.id)!;
+    const line = "Groups whose members were read completely";
+    const count = async (read: number, partial: number) => {
+      const report = show("identity", {
+        listGraphConnections: () => Promise.resolve([c]),
+        directoryChecks: () =>
+          Promise.resolve(new Map([[c.id, { ...n, membersRead: read, membersPartial: partial }]])),
+      });
+      await section("Applications and groups");
+      const row = values(report.csv()!).find((v) => v("List, count or application") === line)!;
+      cleanup();
+      return [row("Count"), row("State")] as const;
+    };
+    expect((await count(0, 0))[0]).toBe("Not read yet");
+    // Some were read, none of them completely: that is a zero.
+    const [none, state] = await count(0, 1);
+    expect(none).toBe("0");
+    expect(state).toContain(`0 of ${n.groups}`);
+  });
+
   it("a number from an older read says so in the file, like on the page", async () => {
     const alerts = await repo.listCredentialAlerts(null);
     const all = await repo.listGraphConnections(null);

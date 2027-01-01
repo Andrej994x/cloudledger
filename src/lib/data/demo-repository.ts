@@ -38,6 +38,7 @@ import {
   type DirectoryQuery,
 } from "@/lib/domain/directory";
 import type { DirectoryChangeQuery } from "@/lib/domain/directory-changes";
+import { latestNumbers } from "@/lib/domain/directory-read-numbers";
 import type { RelationKind, RelationQuery } from "@/lib/domain/directory-relations";
 import {
   DemoActionUnavailableError,
@@ -304,6 +305,23 @@ export class DemoRepository implements EstateRepository {
   }
   async listGraphConnections(clientId?: string | null) {
     return this.inClient(this.data.graphConnections, clientId);
+  }
+  async directoryReadNumbers(connectionId: string) {
+    return latestNumbers(
+      this.data.syncJobs
+        .filter((j) => j.connectionId === connectionId && j.finishedAt)
+        .sort((a, b) => b.finishedAt!.localeCompare(a.finishedAt!))
+        .map((j) => ({
+          id: j.id,
+          finishedAt: j.finishedAt!,
+          capabilityResults: j.capabilityResults,
+          returned: new Map(
+            Object.entries(j.capabilityResults).flatMap(([k, r]) =>
+              r.count === undefined ? [] : [[k, r.count] as const],
+            ),
+          ),
+        })),
+    );
   }
   async directoryCounts(clientId?: string | null) {
     return demoDirectoryCounts(

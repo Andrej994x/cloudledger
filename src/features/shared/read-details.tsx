@@ -158,9 +158,9 @@ export function DirectoryReadList({
 /** The same for what is read about the objects of those lists. */
 export function RelationReadList({ reads }: { reads: readonly RelationRead[] }) {
   return (
-    <ul className="mt-2.5 divide-y border-t">
+    <ul className="divide-y">
       {reads.map((r) => (
-        <li key={r.relation} className="py-2.5 last:pb-0">
+        <li key={r.relation} className="py-2.5 first:pt-0 last:pb-0">
           <p className="mb-1 font-medium first-letter:uppercase">{RELATION_SHORT[r.relation]}</p>
           {r.text && <p className="mb-1 text-xs wrap-anywhere">{r.text}</p>}
           <ReadFacts read={r} limitedAt={r.limitedAt} />

@@ -150,7 +150,9 @@ describe("Identity overview", () => {
       listGraphConnections: () => Promise.resolve([{ ...c, capabilities }]),
     });
     const t = await tenant(c);
+    // Of the lists: what is read for each of their entries has a state of its own.
     expect(t.getAllByText(/^Last complete read/)).toHaveLength(1);
+    expect(t.getByText(/^Last complete read of the lists .* UTC$/)).toBeVisible();
     expect(t.queryByTestId(/^read-(?!summary)/)).toBeNull();
   });
 
@@ -370,6 +372,20 @@ describe("Identity lists", () => {
       return { name: files[0]!.name, lines: (await files[0]!.text).trim().split(/\r?\n/) };
     };
 
+    it("says for every number of members whether it is the whole number", async () => {
+      const { lines } = await exported({});
+      const header = lines[0]!.split(",");
+      const state = header.indexOf("Direct members: state");
+      expect(header[state - 1]).toBe("Direct members");
+      const hidden = lines.filter((l) => l.includes("This group hides its members"));
+      expect(hidden.length).toBeGreaterThan(0);
+      // The list of groups is complete in the same row.
+      for (const l of hidden) expect(l).toMatch(/,Complete$/);
+      const whole = lines.slice(1).filter((l) => !hidden.includes(l));
+      expect(whole.length).toBeGreaterThan(0);
+      for (const l of whole) expect(l).toMatch(/,\d+,Complete,/);
+    });
+
     it("says when the list is complete, old or no longer updated", async () => {
       const now = await exported({});
       expect(now.lines[0]).toMatch(/Last complete read of the list,State of the list$/);
@@ -528,6 +544,157 @@ describe("Identity lists", () => {
     nav.params = `tab=groups&connection=${full().id}`;
     show(<IdentityPage />, { searchDirectory: () => Promise.resolve({ rows: [], total: 0 }) });
     expect(await screen.findByText(/^Microsoft returned no groups on /)).toBeVisible();
+  });
+
+  describe("a complete list of groups is not complete membership", () => {
+    const at = new Date(Date.now() - 3_600_000).toISOString();
+    const withMembers = (members: object | undefined, more: object = {}) => {
+      const c = full();
+      nav.params = `tab=groups&connection=${c.id}`;
+      return {
+        listGraphConnections: () =>
+          Promise.resolve([
+            { ...c, capabilities: { ...c.capabilities, directory_group_members: members } },
+          ]),
+        ...more,
+      };
+    };
+    const box = async () => within(await screen.findByTestId("directory-read-group"));
+
+    it("limits: two states, with the number of groups whose answer was complete", async () => {
+      nav.params = `tab=groups&connection=${full().id}`;
+      const n = (await repo.directoryChecks(null)).get(full().id)!;
+      expect(n.membersRead).toBeLessThan(n.groups);
+      show(<IdentityPage />);
+      const b = await box();
+      expect(b.getByTestId("list-read")).toHaveTextContent(/^Read completelyGroups/);
+      const line = b.getByTestId("relation-read-group_member");
+      expect(line).toHaveTextContent(/^Read with limitsmembership/);
+      await waitFor(() =>
+        expect(line).toHaveTextContent(`Complete for ${n.membersRead} of ${n.groups} groups.`),
+      );
+      expect(line).not.toHaveTextContent("Read completely");
+      fireEvent.click(b.getByRole("button", { name: "View details: Group members" }));
+      expect(await screen.findByRole("dialog")).toHaveTextContent(
+        /Members can be missing: .*StateRead with limits/,
+      );
+    });
+
+    it("without the number of groups the limits stand on the line", async () => {
+      nav.params = `tab=groups&connection=${full().id}`;
+      show(<IdentityPage />, { directoryChecks: () => Promise.reject(new Error("offline")) });
+      const b = await box();
+      await waitFor(() =>
+        expect(b.getByTestId("relation-read-group_member")).toHaveTextContent(
+          /Members can be missing: Microsoft leaves service principals out/,
+        ),
+      );
+    });
+
+    it.each<[string, object | undefined, string, RegExp]>([
+      [
+        "read in part",
+        { status: "partial", checkedAt: at, message: "No answer for 2 groups" },
+        "Partly read",
+        /No answer for 2 groups\./,
+      ],
+      [
+        "refused",
+        { status: "missing_permission", checkedAt: at, message: "HTTP 403" },
+        "Unavailable",
+        /Needed: Group\.ReadBasic\.All/,
+      ],
+      ["never read", undefined, "Not read yet", /Read with the next synchronization/],
+    ])("membership %s: said beside the complete list", async (_what, state, badge, why) => {
+      show(<IdentityPage />, withMembers(state));
+      const b = await box();
+      expect(b.getByTestId("list-read")).toHaveTextContent(/^Read completelyGroups/);
+      const line = b.getByTestId("relation-read-group_member");
+      expect(line).toHaveTextContent(new RegExp(`^${badge}membership`));
+      expect(line).toHaveTextContent(why);
+      expect(b.queryByTestId("relations-complete")).toBeNull();
+    });
+
+    it("complete: both say so", async () => {
+      show(
+        <IdentityPage />,
+        withMembers({ status: "available", checkedAt: at, lastCompleteAt: at }),
+      );
+      const b = await box();
+      expect(b.getByTestId("relations-complete")).toHaveTextContent(
+        /^Read completelymembershipRead completely 1 hour ago/,
+      );
+      expect(b.queryByTestId("relation-read-group_member")).toBeNull();
+    });
+
+    it("a number of members left from an earlier read has its date", async () => {
+      const rows = (await repo.searchDirectory({ connectionId: full().id, type: "group" }))!.rows;
+      const readAt = "2026-12-20T10:00:00Z";
+      const group_member = {
+        state: "not_read" as const,
+        reason: "failed" as const,
+        links: 3,
+        readAt,
+        checkedAt: at,
+      };
+      nav.params = `tab=groups&connection=${full().id}`;
+      show(<IdentityPage />, {
+        searchDirectory: () =>
+          Promise.resolve({ rows: [{ ...rows[0]!, reads: { group_member } }], total: 1 }),
+      });
+      expect((await screen.findAllByText("as of 20 Dec 2026"))[0]!.parentElement).toHaveTextContent(
+        /^3as of 20 Dec 2026$/,
+      );
+    });
+
+    it("“Member of” is a minimum while some members are not known, and whole otherwise", async () => {
+      const c = full();
+      const member = (await repo.searchDirectory({ connectionId: c.id, type: "user" }))!.rows;
+      const of = async (id: string) =>
+        (await repo.directoryRelations({
+          connectionId: c.id,
+          relation: "group_member",
+          targetId: id,
+        }))!.total;
+      const totals = await Promise.all(member.map((m) => of(m.objectId)));
+      const i = totals.findIndex((n) => n > 0);
+      nav.params = `tab=users&connection=${c.id}&object=${member[i]!.objectId}`;
+      show(<IdentityPage />);
+      const heading = await screen.findByRole("heading", { name: `Member of (${totals[i]}+)` });
+      expect(heading.parentElement).toHaveTextContent(/Members can be missing/);
+      cleanup();
+      const params = nav.params;
+      const whole = withMembers({ status: "available", checkedAt: at, lastCompleteAt: at });
+      nav.params = params;
+      show(<IdentityPage />, whole);
+      expect(
+        await screen.findByRole("heading", { name: `Member of (${totals[i]})` }),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("owners and federated credentials have a state apart from the list of applications", async () => {
+    const c = full();
+    const at = new Date(Date.now() - 3_600_000).toISOString();
+    const owners = { status: "error", checkedAt: at, message: "HTTP 503" };
+    nav.params = `tab=applications&connection=${c.id}`;
+    show(
+      <IdentityPage />,
+      connections([
+        {
+          ...c,
+          capabilities: { ...c.capabilities, directory_application_owners: owners },
+        } as GraphConnection,
+      ]),
+    );
+    const b = within(await screen.findByTestId("directory-read-application"));
+    expect(b.getByTestId("list-read")).toHaveTextContent(/^Read completelyApp registrations/);
+    expect(b.getByTestId("relations-complete")).toHaveTextContent(
+      /^Read completelyfederated credentials/,
+    );
+    expect(b.getByTestId("relation-read-application_owner")).toHaveTextContent(
+      /^Unavailableowners.*The last read of owners of app registrations failed/,
+    );
   });
 
   it("details open from the name and end with both ids of an application", async () => {

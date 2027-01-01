@@ -349,6 +349,77 @@ describe("one client, two directories, one subscription that pays for the second
     expect(line).not.toHaveTextContent("Read completely");
   });
 
+  it("a failure after a read with limits: what stays is not called a complete read", async () => {
+    data.graph = async () => [
+      graph({
+        capabilities: {
+          ...lists,
+          directory_group_members: {
+            status: "error",
+            checkedAt: at,
+            limitedAt: new Date(Date.parse(at) - 3_600_000).toISOString(),
+            message: "HTTP 503",
+          },
+        },
+      }),
+    ];
+    show();
+    const card = within(await screen.findByTestId("graph-connection-g1"));
+    fireEvent.click(card.getByRole("button", { name: /^Details/ }));
+    const state = within(await screen.findByRole("dialog")).getByTestId("data-state");
+    fireEvent.click(within(state).getByRole("button"));
+    const text = "The latest attempt did not complete. What was read before stays visible.";
+    expect(await screen.findByText(new RegExp(text))).toBeInTheDocument();
+  });
+
+  describe("how many records each data set has (C-16)", () => {
+    const numbers = (returned: number) => ({
+      directory_users: { jobId: "j1", at, returned, incomplete: false },
+    });
+    const open = async () => {
+      const card = within(await screen.findByTestId("graph-connection-g1"));
+      fireEvent.click(card.getByRole("button", { name: /^Details/ }));
+      const details = within(await screen.findByRole("dialog"));
+      fireEvent.mouseDown(details.getByRole("tab", { name: "Data sets" }), { button: 0 });
+      return within(await details.findByTestId("source-directory_users"));
+    };
+
+    it("is asked for in the details only, and never shown in the row", async () => {
+      const directoryReadNumbers = vi.fn(async () => numbers(5217));
+      show("owner", { directoryReadNumbers });
+      const card = within(await screen.findByTestId("graph-connection-g1"));
+      expect(directoryReadNumbers).not.toHaveBeenCalled();
+      const users = await open();
+      expect((await users.findAllByText(/5,217/)).length).toBeGreaterThan(0);
+      expect(directoryReadNumbers).toHaveBeenCalledWith("g1");
+      expect(screen.getByTestId("source-directory_groups")).toHaveTextContent("Unknown");
+      expect(card.queryByText(/5,217/)).toBeNull();
+    });
+
+    it("a member without Identity causes no request and is told why there is none", async () => {
+      const directoryReadNumbers = vi.fn(async () => numbers(5217));
+      show("viewer", { directoryReadNumbers });
+      expect((await open()).getAllByText("No access").length).toBeGreaterThan(0);
+      expect(directoryReadNumbers).not.toHaveBeenCalled();
+      expect(screen.getByRole("dialog")).toHaveTextContent(
+        "Your role does not include their number.",
+      );
+    });
+
+    it("what was loaded is not shown after the role was changed", async () => {
+      const view = show("owner", { directoryReadNumbers: async () => numbers(5217) });
+      expect((await (await open()).findAllByText(/5,217/)).length).toBeGreaterThan(0);
+      view.as("viewer");
+      expect(document.body).not.toHaveTextContent("5,217");
+    });
+
+    it("that they could not be loaded is not a zero", async () => {
+      show("owner", { directoryReadNumbers: fails });
+      const users = await open();
+      expect((await users.findAllByText(/Not loaded/)).length).toBeGreaterThan(0);
+    });
+  });
+
   it("all is well: no notice at all", async () => {
     show();
     const card = within(await screen.findByTestId("graph-connection-g1"));
