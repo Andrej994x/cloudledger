@@ -25,8 +25,9 @@ async function expectStart(page: Page) {
   const first = rows(page).first();
   await expect(first).toBeInViewport({ ratio: 1 });
   const bar = (await page.locator("[data-sticky-header]").first().boundingBox())!;
+  // A row that is drawn again in the moment of measuring has no position; then it is measured again.
   await expect
-    .poll(async () => (await first.boundingBox())!.y)
+    .poll(async () => (await first.boundingBox())?.y ?? -1)
     .toBeGreaterThanOrEqual(bar.y + bar.height);
 }
 

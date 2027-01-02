@@ -358,7 +358,7 @@ refuses `E2E_BASE_URL`, and an already running server is never reused. Playwrigh
   All signed-in specs sign in with a TOTP code (`tests/e2e/support/sign-in.ts`).
 - `access-changes.spec.ts` (CX-J-01): access taken away while pages are open. A client taken away in
   seven open tabs with details and a report, a role with fewer permissions, a removed member, sign-out
-  in one tab, the next person in the same tab without a new document, tabs restored with the browser,
+  in one tab, the next person in the same tab, tabs restored with the browser,
   five minutes without a connection (cover, print, keyboard, nothing typed is lost), and "Back" from
   the browser's own memory. The last one removes `no-store` from the answers, because Chromium keeps
   none of our pages otherwise.

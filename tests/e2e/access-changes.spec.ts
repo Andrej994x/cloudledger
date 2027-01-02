@@ -1,4 +1,4 @@
-import { chromium, expect, test, type Page } from "@playwright/test";
+import { chromium, expect, test, type Page, type Request } from "@playwright/test";
 import { createEstate } from "./support/estates";
 import { enterAuthenticatorCode, signIn } from "./support/sign-in";
 import {
@@ -188,6 +188,10 @@ test("signing out in one tab empties the others", async ({ context }) => {
 
 test("the next person in the same tab never sees what the one before loaded", async ({ page }) => {
   test.setTimeout(120_000);
+  const running = new Set<Request>();
+  page.on("request", (r) => r.url().includes("/rest/v1/") && running.add(r));
+  page.on("requestfinished", (r) => running.delete(r));
+  page.on("requestfailed", (r) => running.delete(r));
   const user = await member("before", "viewer");
   const next = await createOrganizationMember(estate.organizationId, "access-next", "viewer", [
     clients[KEPT]!,
@@ -195,13 +199,14 @@ test("the next person in the same tab never sees what the one before loaded", as
   await signIn(page, user);
   await page.getByRole("link", { name: "Costs", exact: true }).first().click();
   await expect(page.locator("main")).toContainText(TAKEN, { timeout: 30_000 });
-  // A new document would empty the memory by itself; there is none from here to the end. Requests
-  // that are still running when the session ends would cause one, so they finish first.
-  await page.waitForTimeout(3_000);
+  // A request that is still running when the session ends loads a new document, which empties the
+  // memory by itself. So they finish first, and signing out is shown to stay in this document.
+  await expect.poll(() => running.size, { timeout: 30_000, intervals: [1_000] }).toBe(0);
   await page.evaluate(() => void ((window as never as { same: boolean }).same = true));
   await page.getByRole("button", { name: /account menu for/ }).click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
   await page.waitForURL(/\/login/);
+  expect(await page.evaluate(() => (window as never as { same?: boolean }).same)).toBe(true);
 
   // Answers slow enough to show anything left in memory.
   await page.route("**/rest/v1/rpc/**", async (route) => {
@@ -222,7 +227,6 @@ test("the next person in the same tab never sees what the one before loaded", as
   }
   await expect(page.locator("main")).toContainText(KEPT, { timeout: 30_000 });
   expect([...seen, await text(page)].join()).not.toMatch(/Northstar/i);
-  expect(await page.evaluate(() => (window as never as { same?: boolean }).same)).toBe(true);
 });
 
 test("tabs restored with the browser show the access of today", async ({ baseURL }, info) => {
