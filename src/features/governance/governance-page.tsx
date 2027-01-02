@@ -1,5 +1,7 @@
 "use client";
 
+import { useListKey } from "@/lib/use-page";
+import { cn } from "@/lib/utils";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Pencil } from "lucide-react";
 import Link from "next/link";
@@ -11,9 +13,10 @@ import { FormField } from "@/components/shared/form-field";
 import { PageHeader } from "@/components/shared/page-header";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryParam } from "@/lib/data/use-query-param";
+import { IdentityGovernance } from "@/features/identity/identity-advice";
 import { AzureLocks } from "./azure-locks";
 import { AzurePolicy } from "./azure-policy";
-import { StatTile } from "@/components/shared/stat-tile";
+import { StatTile, TILE_GRID } from "@/components/shared/stat-tile";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,12 +34,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { fetchAllResources, truncationNotice } from "@/lib/data/fetch-all";
 import { TruncationNotice } from "@/features/shared/truncation-notice";
-import { useClientMap, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
+import { useClientMap, useRepoMutation, useRepoQuery, useClientName } from "@/lib/data/hooks";
 import { isRefined, useScope } from "@/lib/data/scope-context";
 import { resourceScopeQuery } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
-import { useCan, useHref } from "@/lib/data/workspace-context";
-import { formatNumber, formatPercent } from "@/lib/domain/format";
+import { useAllClientsAccess, useCan, useHref } from "@/lib/data/workspace-context";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
+import { formatNumber, formatPercent, pluralize } from "@/lib/domain/format";
 import {
   effectivePolicy,
   missingTagsEmptyLabel,
@@ -50,26 +54,28 @@ import {
   type GovernancePolicyFormInput,
   type GovernancePolicyFormValues,
 } from "@/lib/validation/estate";
+import { CapabilityReadState } from "@/features/shared/capability-read-state";
 
-const GOVERNANCE_TABS = ["requirements", "policy", "locks"] as const;
+const GOVERNANCE_TABS = ["requirements", "policy", "locks", "identity"] as const;
 
 export function GovernancePage() {
   const { clientId } = useScope();
   const [tabParam, setTab] = useQueryParam("tab");
-  const tab = (GOVERNANCE_TABS as readonly string[]).includes(tabParam ?? "")
-    ? tabParam!
-    : "requirements";
+  const identity = useCan()("identity.view");
+  const tab =
+    (GOVERNANCE_TABS as readonly string[]).includes(tabParam ?? "") &&
+    (tabParam !== "identity" || identity)
+      ? tabParam!
+      : "requirements";
   return (
     <>
-      <PageHeader
-        title="Governance"
-        description="Your organization's own requirements (tagging, ownership, classification, budget coverage) as factual percentages, beside Azure Policy compliance and management locks exactly as Microsoft reports them."
-      />
+      <PageHeader title="Governance" />
       <Tabs value={tab} onValueChange={(v) => setTab(v === "requirements" ? null : v)}>
         <TabsList>
           <TabsTrigger value="requirements">Your requirements</TabsTrigger>
           <TabsTrigger value="policy">Azure Policy</TabsTrigger>
           <TabsTrigger value="locks">Management locks</TabsTrigger>
+          {identity && <TabsTrigger value="identity">Applications</TabsTrigger>}
         </TabsList>
         <TabsContent value="requirements">
           <OwnRequirements />
@@ -80,6 +86,11 @@ export function GovernancePage() {
         <TabsContent value="locks">
           <AzureLocks clientId={clientId} />
         </TabsContent>
+        {identity && (
+          <TabsContent value="identity">
+            <IdentityGovernance />
+          </TabsContent>
+        )}
       </Tabs>
     </>
   );
@@ -88,8 +99,10 @@ export function GovernancePage() {
 function OwnRequirements() {
   const scope = useScope();
   const { clientId } = scope;
+  const clientName = useClientName();
   const refine = resourceScopeQuery(scope);
   const href = useHref();
+  const listKey = useListKey();
   const data = useRepoQuery(["governance", clientId, refine], async (r) => {
     const [res, policies, clients, budgets] = await Promise.all([
       // Resources of the top-bar scope (G-01).
@@ -116,10 +129,18 @@ function OwnRequirements() {
 
   return (
     <>
-      <p className="mb-3 text-xs text-muted-foreground">
-        Tagging, ownership, classification and budget coverage against your own policies, as factual
-        percentages. Untaggable child resources (such as subnets) are governed through their parent.
-      </p>
+      <CapabilityReadState
+        capability="inventory"
+        provider="Azure inventory"
+        clientId={clientId}
+        about={
+          <p>
+            Shares of the resources in the inventory that meet your organization&apos;s own
+            requirements. Child resources that Azure cannot tag, such as subnets, are covered by
+            their parent. Azure Policy and locks have their own tabs.
+          </p>
+        }
+      />
       <ScopeNotice
         filter={{
           refined: isRefined(scope),
@@ -127,13 +148,13 @@ function OwnRequirements() {
           truncated: false,
           excludedClientLevel: null,
         }}
-        message="Tagging, ownership and classification cover the resources in the selected scope. Budget coverage is measured per client."
+        message="Budget coverage is measured per client, not for the narrower scope."
       />
       {!s ? (
         <LoadingBlock rows={8} />
       ) : (
         <>
-          <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className={cn(TILE_GRID[4], "mb-4")}>
             <StatTile
               label="Fully tagged"
               value={pct(s.fullyTagged)}
@@ -156,14 +177,12 @@ function OwnRequirements() {
             />
           </div>
           <TruncationNotice notice={data.data?.truncated} />
-          <div className="grid gap-6 xl:grid-cols-3">
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             <Card>
               <CardHeader>
                 <div>
                   <CardTitle>Required tag coverage</CardTitle>
-                  <CardDescription>
-                    Share of taggable resources carrying each required tag
-                  </CardDescription>
+                  <CardDescription>Of resources that can be tagged</CardDescription>
                 </div>
               </CardHeader>
               <CardContent>
@@ -199,18 +218,19 @@ function OwnRequirements() {
             </Card>
             <PoliciesCard policies={data.data?.policies ?? []} />
           </div>
-          <Card className="mt-6">
+          <Card className="mt-4">
             <CardHeader>
               <div>
                 <CardTitle>Resources missing required tags</CardTitle>
                 <CardDescription>
-                  {formatNumber(s.missingTagResources.length)} resources
+                  {pluralize(s.missingTagResources.length, "resource")}
                 </CardDescription>
               </div>
             </CardHeader>
             <CardContent>
               <DataTable<{ resource: Resource; missing: string[] }>
                 data={s.missingTagResources}
+                filterKey={listKey}
                 getRowId={(x) => x.resource.id}
                 dense
                 empty={missingTagsEmptyLabel(s)}
@@ -233,6 +253,16 @@ function OwnRequirements() {
                     header: "Type",
                     accessorFn: (x) => typeLabel(x.resource.providerType, x.resource.kind),
                   },
+                  ...(clientId
+                    ? []
+                    : [
+                        {
+                          id: "client",
+                          header: "Client",
+                          accessorFn: (x: { resource: Resource }) =>
+                            clientName(x.resource.clientId),
+                        },
+                      ]),
                   {
                     id: "rg",
                     header: "Resource group",
@@ -264,6 +294,7 @@ function OwnRequirements() {
 
 function PoliciesCard({ policies }: { policies: GovernancePolicy[] }) {
   const can = useCan();
+  const wholeAllowed = useAllClientsAccess();
   const { clientId } = useScope();
   const clients = useClientMap();
   const [editing, setEditing] = useState<{
@@ -315,13 +346,15 @@ function PoliciesCard({ policies }: { policies: GovernancePolicy[] }) {
         )}
         {can("governance.manage") && (
           <div className="flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setEditing({ clientId: null, policy: orgPolicy })}
-            >
-              <Pencil aria-hidden /> Edit organization default
-            </Button>
+            {wholeAllowed && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setEditing({ clientId: null, policy: orgPolicy })}
+              >
+                <Pencil aria-hidden /> Edit organization default
+              </Button>
+            )}
             {clientId && (
               <Button
                 size="sm"
@@ -380,6 +413,7 @@ function PolicyDialog({
     },
   );
   const err = form.formState.errors;
+  const { guard, dialog } = useUnsavedGuard(form.formState.isDirty);
   const toggle = (
     name: "requireEnvironment" | "requireProject" | "requireBudget" | "enabled",
     label: string,
@@ -396,7 +430,7 @@ function PolicyDialog({
     />
   );
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && guard(onClose)}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>
@@ -434,6 +468,7 @@ function PolicyDialog({
             {save.isPending ? "Saving…" : "Save policy"}
           </Button>
         </DialogFooter>
+        {dialog}
       </DialogContent>
     </Dialog>
   );

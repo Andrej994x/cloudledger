@@ -1,7 +1,7 @@
 "use client";
 
-import { Check, ChevronDown, Download, Search, X } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { Check, ChevronDown, Download, Search, SlidersHorizontal, X } from "lucide-react";
+import { Children, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,14 +19,41 @@ import { csvFilename, toCsv, type CsvColumn } from "@/lib/domain/csv";
 import { formatNumber } from "@/lib/domain/format";
 import { cn } from "@/lib/utils";
 
+/** More controls than this fill the first screen of a phone before the first result. */
+const PHONE_CONTROLS = 6;
+
+/**
+ * The search and filter row of a list. On a phone, many filters stand behind one "Filters"
+ * button; the search, the export and every filter in use (`data-keep`) always stay in view.
+ */
 export function FilterBar({ children, className }: { children: ReactNode; className?: string }) {
+  const [open, setOpen] = useState(false);
+  const many = Children.toArray(children).length > PHONE_CONTROLS;
   return (
     <div
       role="group"
       aria-label="Filters"
-      className={cn("mb-4 flex flex-wrap items-center gap-2", className)}
+      className={cn(
+        "mb-3 flex flex-wrap items-center gap-2",
+        many &&
+          !open &&
+          "max-sm:[&>*:not([data-keep]):not(:has([data-keep])):not([data-filters-toggle])]:hidden",
+        className,
+      )}
     >
       {children}
+      {many && (
+        <Button
+          variant="outline"
+          size="sm"
+          data-filters-toggle
+          className="sm:hidden"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <SlidersHorizontal aria-hidden /> {open ? "Fewer filters" : "All filters"}
+        </Button>
+      )}
     </div>
   );
 }
@@ -56,7 +83,7 @@ export function SearchInput({
     return () => window.clearTimeout(t);
   }, [draft, value, onChange]);
   return (
-    <div className={cn("relative w-full sm:w-64", className)}>
+    <div data-keep className={cn("relative w-full sm:w-64", className)}>
       <Search
         aria-hidden
         className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
@@ -99,7 +126,12 @@ export function MultiFilter({
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" className={cn(selected.length && "border-primary/50")}>
+        <Button
+          variant="outline"
+          size="sm"
+          data-keep={selected.length ? "" : undefined}
+          className={cn(selected.length && "border-primary/50")}
+        >
           {label}
           {selected.length > 0 && (
             <Badge variant="default" className="px-1 py-0">
@@ -162,7 +194,7 @@ export function MultiFilter({
 export function ClearFilters({ onClear, active }: { onClear: () => void; active: boolean }) {
   if (!active) return null;
   return (
-    <Button variant="ghost" size="sm" onClick={onClear}>
+    <Button variant="ghost" size="sm" data-keep onClick={onClear}>
       <X aria-hidden /> Clear filters
     </Button>
   );
@@ -209,6 +241,7 @@ export function ExportCsvButton<T>({
     <Button
       variant="outline"
       size="sm"
+      data-keep
       disabled={disabled || busy}
       onClick={async () => {
         setBusy(true);
@@ -217,6 +250,10 @@ export function ExportCsvButton<T>({
           const { rows, partial } = isCsvExport(loaded) ? loaded : { rows: loaded, partial: null };
           downloadText(csvFilename(partial ? `${name}-partial` : name), toCsv(rows, columns));
           if (partial) toast.warning("Partial export", { description: partial, duration: 15_000 });
+        } catch (e) {
+          toast.error("Export failed, no file was saved", {
+            description: e instanceof Error ? e.message : undefined,
+          });
         } finally {
           setBusy(false);
         }

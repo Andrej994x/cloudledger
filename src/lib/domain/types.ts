@@ -7,6 +7,7 @@
  */
 
 import type { Role } from "@/lib/permissions";
+import type { DirectoryCapabilities, IdentityCapability, PermissionCheck } from "./directory";
 
 export const PROVIDERS = ["azure", "aws", "gcp", "digitalocean", "hetzner"] as const;
 export type Provider = (typeof PROVIDERS)[number];
@@ -102,6 +103,8 @@ export const CAPABILITIES = [
   "maintenance",
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
+/** A source of any connection: the Azure capabilities and the Microsoft Entra directory lists. */
+export type SourceCapability = Capability | IdentityCapability;
 /** `partial`: the capability ran but its result is known to be incomplete (B2-W1). */
 export type CapabilityState =
   "available" | "partial" | "missing_permission" | "unsupported" | "error" | "unknown";
@@ -124,6 +127,13 @@ export interface CapabilityStatus {
    */
   throttled?: boolean;
   /**
+   * Microsoft Graph, relations of a directory: the last read that lacked nothing else than what the
+   * documented limits leave out (`relationLimitText`). It is never called a complete one, and it is
+   * no failure: a later synchronization reads the same. With the status `partial` and no message it
+   * is the latest read.
+   */
+  limitedAt?: string;
+  /**
    * `connection_check`: recorded by the read-only check when the connection was made (G-02),
    * before any synchronization; a synchronization replaces it. Absent for sync results.
    */
@@ -142,7 +152,8 @@ export type SyncKind =
   | "validate"
   | "changes"
   | "governance"
-  | "monitoring";
+  | "monitoring"
+  | "identity";
 
 export type OrganizationType = "msp" | "consulting" | "internal_it" | "other";
 
@@ -150,6 +161,10 @@ export interface OrganizationSettings {
   sync_interval_hours: number;
   stale_after_hours: number;
   retention_days: { metrics: number; changes: number; sync_events: number; notifications: number };
+  /** Days before its end date a credential is first announced (GR-06); 30 when absent. */
+  credential_alert_days?: number;
+  /** Days that changes in Microsoft Entra ID are kept (F-01); 90 when absent. */
+  identity_history_days?: number;
 }
 
 export interface Organization {
@@ -190,12 +205,32 @@ export interface Connection {
   status: ConnectionStatus;
   statusMessage: string | null;
   capabilities: Partial<Record<Capability, CapabilityStatus>>;
+  /** Subscriptions found later: `ask` lists them, `include` monitors them without asking. */
+  newSubscriptions: "ask" | "include";
   isSynthetic: boolean;
   credentialExpiresAt: string | null;
   lastValidatedAt: string | null;
   lastSyncAt: string | null;
   lastSuccessfulSyncAt: string | null;
   createdAt: string;
+}
+
+/**
+ * An optional Microsoft Graph connection: one Microsoft Entra tenant read with the customer's own
+ * application. Kept apart from `Connection` (Azure), so an Azure page can never count it as an
+ * Azure source and the other way round.
+ */
+export interface GraphConnection extends Omit<
+  Connection,
+  "provider" | "authMethod" | "capabilities" | "newSubscriptions"
+> {
+  provider: "microsoft_graph";
+  authMethod: "service_principal" | "synthetic";
+  capabilities: DirectoryCapabilities;
+  /** What the last check of the application's own permissions established; null before one. */
+  permissionCheck: PermissionCheck | null;
+  /** When it was disconnected; its data is kept for 30 days from then (GR-05). */
+  disconnectedAt: string | null;
 }
 
 export interface Subscription {
@@ -206,7 +241,15 @@ export interface Subscription {
   externalId: string;
   displayName: string;
   state: string | null;
+  /** The directory Azure named for it at the last list; null when it did not, or not yet. */
+  tenantId: string | null;
+  /** Read by the synchronizations. */
   isSelected: boolean;
+  /**
+   * How that was decided. `waiting`: found and not read until somebody chooses. `automatic`: the
+   * connection includes new ones. `person`: a member decided. `earlier`: not recorded.
+   */
+  choice: "earlier" | "waiting" | "automatic" | "person";
   lastSyncAt: string | null;
   /** First day of the contiguous, completely read cost history (F-504). */
   costHistoryFrom: string | null;
@@ -571,7 +614,7 @@ export interface SyncJob {
   stage: string | null;
   capabilityResults: Partial<
     Record<
-      Capability,
+      SourceCapability,
       { status: "succeeded" | "partial" | "skipped" | "failed"; message?: string; count?: number }
     >
   >;
@@ -584,13 +627,13 @@ export interface SyncJob {
    * For an automatic retry (trigger "retry"): the capabilities it was queued to read again.
    * Null for other jobs and for retries queued before this was recorded (CX-C1-R-04).
    */
-  retryCapabilities: Capability[] | null;
+  retryCapabilities: SourceCapability[] | null;
   startedAt: string | null;
   finishedAt: string | null;
 }
 
 /** A capability's result in one job. */
-export type CapabilityRunResult = NonNullable<SyncJob["capabilityResults"][Capability]>;
+export type CapabilityRunResult = NonNullable<SyncJob["capabilityResults"][SourceCapability]>;
 
 /** A queued or running job of a connection (at most one per kind). */
 export interface ActiveSyncJob {
@@ -601,7 +644,7 @@ export interface ActiveSyncJob {
   runAfter: string;
   stage: string | null;
   progress: number;
-  retryCapabilities: Capability[] | null;
+  retryCapabilities: SourceCapability[] | null;
 }
 
 /** A capability's result in a finished job, with the job it belongs to. */
@@ -629,7 +672,7 @@ export interface ConnectionSyncState {
   } | null;
   capabilities: Partial<
     Record<
-      Capability,
+      SourceCapability,
       {
         /** The latest finished job that read the capability; a skip is never a read. */
         lastRead?: CapabilityRun;
@@ -670,9 +713,12 @@ export type NotificationCategory =
   | "credential_expiring"
   | "infrastructure_change"
   | "recommendation"
-  | "monitor_alert";
+  | "monitor_alert"
+  | "app_credential_expiry"
+  | "identity_alert";
 /**
- * Categories CloudLedger produces today (the synchronization's `notify`), and so the only ones
+ * Categories CloudLedger produces today (the synchronization's `notify` and the worker's
+ * credential and identity notices), and so the only ones
  * offered as delivery preferences (F-04, OD-30-7). `cost_anomaly` remains only on earlier
  * notifications: anomaly detection was retired by the V1 product contract (PC-1).
  */
@@ -682,18 +728,19 @@ export const NOTIFICATION_CATEGORIES: NotificationCategory[] = [
   "resource_health",
   "monitor_alert",
   "sync_failed",
+  "credential_expiring",
+  "app_credential_expiry",
+  "identity_alert",
+  "infrastructure_change",
 ];
 
 /**
  * Categories without a producer in V1 (F-04, OD-30-7): hidden from the preferences, deferred.
  * Preferences already stored for them are kept unchanged (saving upserts only the categories
  * shown), and any notification of these categories stays in the inbox and its filter.
+ * `infrastructure_change` left this list when subscriptions found later began to be announced.
  */
-export const DEFERRED_NOTIFICATION_CATEGORIES: NotificationCategory[] = [
-  "credential_expiring",
-  "infrastructure_change",
-  "recommendation",
-];
+export const DEFERRED_NOTIFICATION_CATEGORIES: NotificationCategory[] = ["recommendation"];
 
 export interface AppNotification {
   id: string;
@@ -777,6 +824,8 @@ export interface ReportLogEntry {
   subscriptionId: string | null;
   projectId: string | null;
   environmentId: string | null;
+  /** The one directory an identity report covers (H-09); null for every directory. */
+  connectionId: string | null;
   reportType: ReportType;
   dateFrom: string;
   dateTo: string;
@@ -793,7 +842,8 @@ export type ReportType =
   | "operational_health"
   | "infrastructure_changes"
   | "optimization"
-  | "governance";
+  | "governance"
+  | "identity";
 
 export interface Page<T> {
   rows: T[];

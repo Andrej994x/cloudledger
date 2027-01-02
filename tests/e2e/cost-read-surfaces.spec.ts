@@ -63,10 +63,10 @@ test("a throttled cost read is named on every cost surface, never shown as no sp
   await page.keyboard.press("Escape");
   // F-07: availability counts state their Resource Health coverage.
   await expect(page.getByTestId("resources-health-hint")).toContainText(
-    "No Azure Resource Health data for these resources; their availability is unknown",
+    "Availability unknown: no Azure Resource Health data",
   );
   // F-06: the attention list is described by its actual order.
-  await expect(page.getByText("Newest items from the Action Center")).toBeVisible();
+  await expect(page.getByText(/^(Newest of \d+ open items?|Open items)$/)).toBeVisible();
   // F-08: Microsoft's subscription state, unchanged.
   await expect(page.getByTestId("subscription-states").first()).toContainText(
     "Synthetic subscription",
@@ -87,11 +87,25 @@ test("a throttled cost read is named on every cost surface, never shown as no sp
   await expect(page.getByText(/Whether this resource has costs is unknown/)).toBeVisible();
   await expectNoFalseZero(page);
 
-  for (const path of ["/app/costs", "/app/budgets", "/app/projects"]) {
+  // Costs has no amount at all: its one message gives the reason, in place of every tile and chart.
+  await page.goto("/app/costs");
+  const unavailable = page.getByRole("main").getByRole("note");
+  await expect(unavailable).toHaveCount(1);
+  await expect(unavailable).toContainText("Cost read limited by Azure");
+  await expect(unavailable).toContainText("Azure limited the request.");
+  await expect(page.getByTestId("cost-empty")).toHaveCount(0);
+  await expect(page.getByTestId("cost-coverage-notice")).toHaveCount(0);
+  await expectNoFalseZero(page);
+
+  // These show more than costs and name the state of the cost read in a notice.
+  for (const path of ["/app/budgets", "/app/projects"]) {
     await page.goto(path);
-    await expect(page.getByTestId("cost-coverage-notice"), path).toContainText(
-      "Azure limited the request.",
-    );
+    const notice = page.getByTestId("cost-coverage-notice");
+    await expect(notice, path).toContainText("Cost data is unavailable.");
+    // The provider's own words are one step away.
+    await notice.getByRole("button", { name: /details/i }).click();
+    await expect(page.getByText(/Azure limited the request\./).first(), path).toBeVisible();
+    await page.keyboard.press("Escape");
     await expectNoFalseZero(page);
   }
 

@@ -92,8 +92,7 @@ describe("Azure change history", () => {
     show();
     expect(row()).toHaveTextContent("App Service");
     expect(row()).toHaveTextContent(/siteConfig\.minTlsVersion.*1\.0.*1\.2/);
-    expect(row()).toHaveTextContent("provisioningError changed; values in details");
-    expect(row()).toHaveTextContent("and 2 more properties");
+    expect(row()).toHaveTextContent("and 3 more properties");
     expect(row().textContent).not.toContain(CORRELATION);
     expect(row().textContent).not.toContain("Conflict");
   });
@@ -135,9 +134,8 @@ describe("changes detected by CloudLedger", () => {
     const list = screen.getAllByRole("listitem").map((x) => x.textContent);
     expect(list[0]).toContain("false");
     expect(list[0]).toContain("true");
-    expect(list[1]).toContain("not set");
-    expect(list[2]).toContain("changed; values in details");
-    expect(screen.getByText("and 1 more property")).toBeInTheDocument();
+    expect(list).toHaveLength(1);
+    expect(screen.getByText("and 3 more properties")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "View details: shop changed" }));
     const d = screen.getByRole("dialog");
     expect(d).toHaveTextContent("Detected by CloudLedger");

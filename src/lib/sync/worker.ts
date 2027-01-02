@@ -1,18 +1,31 @@
 import "server-only";
 import type postgres from "postgres";
 import { scopedWorkerEnvironment } from "./worker-runtime";
-import { resolveWorkerScope } from "./scoped-worker";
+import { resolveWorkerScope, type WorkerScope } from "./scoped-worker";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { AzureAuthError, clientSecretTokenProvider } from "@/lib/cloud/providers/azure/auth";
 import { AzureReadClient, type AzureReader } from "@/lib/cloud/providers/azure/client";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
-import { ArmTransport, type TransportOptions } from "@/lib/cloud/providers/azure/transport";
+import {
+  ArmTransport,
+  SubscriptionListTransport,
+  type TransportOptions,
+} from "@/lib/cloud/providers/azure/transport";
 import { AVATAR_BUCKET } from "@/lib/account/avatar";
 import { sweepOrphanAvatars } from "@/lib/account/avatar-cleanup";
 import { loadCredential } from "@/lib/encryption/vault";
 import { safeDbCode, safeErrorName } from "@/lib/errors/safe";
 import { serverEnv } from "@/lib/env/server";
 import type { Database, Json, Tables } from "@/types/database";
+import { GraphAuthError } from "@/lib/cloud/providers/graph/auth";
+import { ConnectionConfigError } from "./connection-errors";
+import { runMaintenanceTurns } from "./maintenance-turns";
+import {
+  graphReaderFactory,
+  singleAttemptGraphReaderFactory,
+  type GraphReaderFactory,
+} from "./graph-reader";
+import { runIdentityJob } from "./identity-engine";
 import {
   ConnectionDisabledError,
   fenceErrorFromDb,
@@ -37,17 +50,17 @@ type Job = Tables<"sync_jobs">;
  * Version of what this worker writes (V1 product contract, CBD-28). The database refuses claims
  * from any other version, so a worker built before the V1 migration cannot write retired data, and
  * one built before the C2–C6 migration (contract 2) cannot claim jobs whose kinds it does not know.
+ * Contract 4 knows Microsoft Graph connections; a contract 3 worker would hand them to the Azure
+ * reader, so the database refuses it from the Graph migration on. Contract 5 stores the tenant of a
+ * subscription and leaves the choice of a new one to the database (20261226000100). Contract 6 reads
+ * the relations of a directory (20261231000200). Contract 7 takes from the database whether such a read
+ * had limits; contract 6 called it complete and gets no job any more (20270101000100).
  */
-export const WORKER_CONTRACT = 3;
+export const WORKER_CONTRACT = 7;
 
 export type ReaderFactory = (connection: Tables<"cloud_connections">) => Promise<AzureReader>;
 
-export class ConnectionConfigError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ConnectionConfigError";
-  }
-}
+export { ConnectionConfigError };
 
 /**
  * How the reader reaches Microsoft. Production uses the defaults (Microsoft Entra ID and
@@ -58,6 +71,8 @@ export interface AzureReaderOptions {
   maxRetries?: number;
   tokenProvider?: typeof clientSecretTokenProvider;
   transport?: Omit<TransportOptions, "maxRetries">;
+  /** The reader can send one GET of the subscription list and nothing else. */
+  subscriptionListOnly?: boolean;
 }
 
 export function createAzureReaderFactory(opts: AzureReaderOptions = {}): ReaderFactory {
@@ -70,6 +85,10 @@ export const azureReaderFactory: ReaderFactory = createAzureReaderFactory();
 // One attempt per ARM request. Claim count and job scheduling are separate controls.
 export const singleAttemptAzureReaderFactory: ReaderFactory = createAzureReaderFactory({
   maxRetries: 0,
+});
+/** For `--subscriptions-only`: one GET of the subscription list, everything else is blocked. */
+export const subscriptionListReaderFactory: ReaderFactory = createAzureReaderFactory({
+  subscriptionListOnly: true,
 });
 
 async function buildAzureReader(connection: Tables<"cloud_connections">, opts: AzureReaderOptions) {
@@ -104,7 +123,9 @@ async function buildAzureReader(connection: Tables<"cloud_connections">, opts: A
     clientSecret,
   });
   return new AzureReadClient(
-    new ArmTransport(getToken, { ...opts.transport, maxRetries: opts.maxRetries }),
+    opts.subscriptionListOnly
+      ? new SubscriptionListTransport(getToken, opts.transport)
+      : new ArmTransport(getToken, { ...opts.transport, maxRetries: opts.maxRetries }),
   );
 }
 
@@ -122,6 +143,8 @@ export interface WorkerOptions {
   leaseClient: LeaseClientFactory;
   workerId: string;
   readerFactory?: ReaderFactory;
+  /** The same for Microsoft Graph connections. */
+  graphReaderFactory?: GraphReaderFactory;
   heartbeatMs?: number;
   log?: (message: string) => void;
   /**
@@ -129,6 +152,11 @@ export interface WorkerOptions {
    * Absent in normal operation, where any queued job may be claimed.
    */
   scopeConnectionId?: string;
+  /**
+   * Development-only organization mode (`./organization-worker`): how the next job is claimed.
+   * Absent in normal operation. The claimed job then runs exactly as any other.
+   */
+  claim?: () => Promise<Job | null>;
 }
 
 export interface JobRunResult {
@@ -150,7 +178,15 @@ function isPermanent(e: unknown) {
   return (
     e instanceof ConnectionConfigError ||
     (e instanceof AzureAuthError &&
-      (e.reason === "invalid_credentials" || e.reason === "tenant_not_found"))
+      (e.reason === "invalid_credentials" || e.reason === "tenant_not_found")) ||
+    (e instanceof GraphAuthError && e.permanent)
+  );
+}
+
+/** Errors whose message CloudLedger wrote for the reader. */
+function isConfigurationError(e: unknown): e is Error {
+  return (
+    e instanceof ConnectionConfigError || e instanceof AzureAuthError || e instanceof GraphAuthError
   );
 }
 
@@ -221,10 +257,76 @@ function startHeartbeat(
   };
 }
 
+interface ControlledJob {
+  kind: string;
+  triggers: readonly string[];
+  label: string;
+}
+
+/**
+ * The one job a controlled run may execute, by provider. A new Graph connection's first read is
+ * queued when it is connected (trigger `initial`); an Azure run is always asked for by hand.
+ */
+const CONTROLLED_JOB: Record<WorkerScope["provider"], ControlledJob> = {
+  azure: { kind: "full", triggers: ["manual"], label: "manual Full Sync" },
+  microsoft_graph: {
+    kind: "identity",
+    triggers: ["initial", "manual"],
+    label: "Microsoft Graph synchronization",
+  },
+};
+
+/** The exact organization and client a controlled read of the subscription list is approved for. */
+export interface SubscriptionListScope {
+  organizationId: string;
+  clientId: string;
+}
+
+const CONTROLLED_LIST_JOB: ControlledJob = {
+  kind: "validate",
+  triggers: ["manual"],
+  label: "manual check of the subscription list",
+};
+
+/**
+ * The job a controlled run accepts. A read of the subscription list (`list`) is a separate
+ * operation, never a step of a synchronization: it takes only its own kind of job, only of an
+ * Azure connection in exactly the approved organization and client, and only while subscriptions
+ * found later wait for a choice, so the list cannot widen what is monitored.
+ */
+export function controlledJob(
+  scope: WorkerScope,
+  list: SubscriptionListScope | undefined,
+): ControlledJob {
+  if (!list) return CONTROLLED_JOB[scope.provider];
+  if (scope.provider !== "azure")
+    throw new WorkerDbError("Only an Azure connection has a list of subscriptions");
+  if (scope.organizationId !== list.organizationId)
+    throw new WorkerDbError("The connection belongs to another organization");
+  if (scope.clientId !== list.clientId)
+    throw new WorkerDbError("The connection belongs to another client");
+  if (scope.newSubscriptions !== "ask")
+    throw new WorkerDbError(
+      "The connection monitors new subscriptions automatically, so reading the list could change what is monitored",
+    );
+  return CONTROLLED_LIST_JOB;
+}
+
+/** The Azure reader of a controlled run: one attempt per request, or only the list. */
+export function controlledReaderFactory(list: SubscriptionListScope | undefined): ReaderFactory {
+  return list ? subscriptionListReaderFactory : singleAttemptAzureReaderFactory;
+}
+
 // Development acceptance only. Never enter the polling/maintenance loop. The
 // existing scoped RPC still owns eligibility, contract checks and lease creation.
 export async function processControlledFullSync(
-  opts: WorkerOptions & { scopeConnectionId: string; expectedJobId: string; sql: postgres.Sql },
+  opts: WorkerOptions & {
+    scopeConnectionId: string;
+    expectedJobId: string;
+    sql: postgres.Sql;
+    /** Read only the list of subscriptions, for exactly this organization and client. */
+    list?: SubscriptionListScope;
+  },
 ): Promise<JobRunResult> {
   scopedWorkerEnvironment();
   const { sql, scopeConnectionId: scope, expectedJobId: id, workerId } = opts;
@@ -233,9 +335,10 @@ export async function processControlledFullSync(
     sql.options.host.some((host) => !["localhost", "127.0.0.1", "::1"].includes(host))
   )
     throw new WorkerDbError("Controlled claim requires a local database");
-  if (opts.readerFactory && process.env.NODE_ENV !== "test")
+  if ((opts.readerFactory || opts.graphReaderFactory) && process.env.NODE_ENV !== "test")
     throw new WorkerDbError("Controlled reads require the single-attempt reader");
   const connection = await resolveWorkerScope(opts.db, scope);
+  const { kind, triggers, label } = controlledJob(connection, opts.list);
   const job = await sql.begin(async (tx) => {
     // Hold the intended row so SKIP LOCKED cannot fall through to the due
     // retry. Abort BEFORE committing if a different candidate wins a race.
@@ -245,10 +348,11 @@ export async function processControlledFullSync(
         and status='queued' and run_after<=now()
       order by priority,run_after limit 1 for update nowait`;
     if (candidates[0]?.id !== id)
-      throw new WorkerDbError("Expected Full Sync is not first in scope");
+      throw new WorkerDbError(`Expected ${label} is not first in scope`);
     const eligible = await tx`select id from public.sync_jobs where id=${id}
-      and kind='full' and trigger='manual' and attempts=0 and follow_up_of is null`;
-    if (!eligible.length) throw new WorkerDbError("Expected an untouched manual Full Sync");
+      and kind=${kind} and trigger = any (${triggers as string[]}::text[])
+      and attempts=0 and follow_up_of is null`;
+    if (!eligible.length) throw new WorkerDbError(`Expected an untouched ${label}`);
     const claimed = await tx<{ job: Job }[]>`select to_jsonb(j) as job
       from public.claim_sync_job_scoped(${workerId},${scope},${WORKER_CONTRACT}) j`;
     const row = claimed[0]?.job;
@@ -258,9 +362,10 @@ export async function processControlledFullSync(
       row.id !== id ||
       row.connection_id !== scope ||
       row.organization_id !== connection.organizationId ||
+      row.client_id !== connection.clientId ||
       !row.scoped ||
-      row.kind !== "full" ||
-      row.trigger !== "manual" ||
+      row.kind !== kind ||
+      !triggers.includes(row.trigger) ||
       row.attempts !== 1 ||
       row.status !== "running"
     )
@@ -268,7 +373,11 @@ export async function processControlledFullSync(
     return row;
   });
   return runClaimedJob(
-    { ...opts, readerFactory: opts.readerFactory ?? singleAttemptAzureReaderFactory },
+    {
+      ...opts,
+      readerFactory: opts.readerFactory ?? controlledReaderFactory(opts.list),
+      graphReaderFactory: opts.graphReaderFactory ?? singleAttemptGraphReaderFactory,
+    },
     job,
     true,
   );
@@ -279,6 +388,10 @@ export async function processControlledFullSync(
  * was empty. Every read and write of the job goes through a client fenced by the job's lease.
  */
 export async function processNextJob(opts: WorkerOptions): Promise<JobRunResult | null> {
+  if (opts.claim) {
+    const claimed = await opts.claim();
+    return claimed ? runClaimedJob(opts, claimed, false) : null;
+  }
   const { db, workerId } = opts;
   const scope = opts.scopeConnectionId;
   const { data, error } =
@@ -324,14 +437,25 @@ async function runClaimedJob(
     if (connError || !connection) throw new ConnectionConfigError("Connection not found");
     if (connection.status === "disabled")
       throw new ConnectionDisabledError("Connection is disabled");
-    const reader = await (opts.readerFactory ?? azureReaderFactory)(connection);
-    outcome = await runSyncJob(job, {
+    const common = {
       db: jobDb,
-      // The worker assembles the provider adapter; the engine only sees the contract (G-04).
-      provider: new AzureProvider(reader),
       signal: fence.signal,
-      onLog: (_l, m) => log(m),
-    });
+      onLog: (_l: string, m: string) => log(m),
+    };
+    // The provider decides the engine; the two share nothing but the job and its lease.
+    outcome =
+      connection.provider === "microsoft_graph"
+        ? await runIdentityJob(job, {
+            ...common,
+            reader: await (opts.graphReaderFactory ?? graphReaderFactory)(connection),
+          })
+        : await runSyncJob(job, {
+            ...common,
+            // The worker assembles the provider adapter; the engine only sees the contract (G-04).
+            provider: new AzureProvider(
+              await (opts.readerFactory ?? azureReaderFactory)(connection),
+            ),
+          });
     // A run that failed before any capability ran (e.g. Azure unreachable) is retried.
     // A credential the identity provider definitively rejected is not (MT-F2).
     retry =
@@ -369,12 +493,9 @@ async function runClaimedJob(
       };
       retry = false;
     } else {
-      const message =
-        e instanceof ConnectionConfigError || e instanceof AzureAuthError
-          ? e.message
-          : "Unexpected worker error";
+      const message = isConfigurationError(e) ? e.message : "Unexpected worker error";
       // Never the exception itself: its message, cause or properties may hold secrets (F-240).
-      if (!(e instanceof ConnectionConfigError || e instanceof AzureAuthError))
+      if (!isConfigurationError(e))
         console.error(`[worker] job ${job.id} crashed (${safeErrorName(e)})`);
       outcome = { status: "failed", capabilityResults: {}, stats: {}, errorSummary: message };
       retry = !isPermanent(e) && job.attempts < job.max_attempts;
@@ -508,16 +629,8 @@ export async function runMaintenance(db: Db, log: (m: string) => void = () => {}
   if (followUps.error)
     log(`schedule_pending_sync_follow_ups failed (${safeDbCode(followUps.error)})`);
   else if (followUps.data) log(`queued ${followUps.data} pending follow-up job(s)`);
-  const retention = await db.rpc("apply_retention");
-  if (retention.error) log(`apply_retention failed (${safeDbCode(retention.error)})`);
-  else {
-    // Organizations are processed independently; one that could not be processed (for
-    // example unreadable settings) is reported without blocking the others (F-22).
-    const failed = (retention.data as { failed_organizations?: unknown } | null)
-      ?.failed_organizations;
-    if (Array.isArray(failed) && failed.length > 0)
-      log(`apply_retention skipped ${failed.length} organization(s): ${failed.join(", ")}`);
-  }
+  // End dates pass between two synchronizations too; each threshold is announced once (GR-06).
+  await runMaintenanceTurns(db, log);
   await sweepAvatars(db, log).catch((e) =>
     log(`profile picture sweep failed (${safeErrorName(e)})`),
   );

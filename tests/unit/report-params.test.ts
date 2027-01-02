@@ -39,10 +39,33 @@ describe("report scope parameters", () => {
       expect(reportExportSuffix(p)).toBe("current-state");
     },
   );
+  it("an old link of the identity report covers whole directories, whatever it names", () => {
+    const p = reportParamsSchema.parse({
+      ...base,
+      type: "identity",
+      client: C,
+      subscription: S,
+      project: P,
+      environment: E,
+    });
+    expect(p).toMatchObject({ client: C, subscription: null, project: null, environment: null });
+  });
+  it("a directory belongs to the identity report alone, and stays in its link (H-09)", () => {
+    const one = reportParamsSchema.parse({ ...base, type: "identity", client: C, directory: S });
+    expect(one.directory).toBe(S);
+    expect(reportQueryString(one)).toContain(`directory=${S}`);
+    const other = reportParamsSchema.parse({
+      ...base,
+      type: "executive",
+      client: null,
+      directory: S,
+    }).directory;
+    expect(other).toBeNull();
+  });
   it("retains selected dates for period reports", () => {
     const p = reportParamsSchema.parse({ ...base, type: "monthly_cost", client: C });
     expect(reportRange(p.type, p, "2026-12-18")).toMatchObject({ from: base.from, to: base.to });
-    expect(reportPeriod(p.type, p.from, p.to)).toContain(base.from);
+    expect(reportPeriod(p.type, p.from, p.to)).toBe("01 Nov 2026 – 30 Nov 2026");
     expect(reportExportSuffix(p)).toBe("2026-11-01-2026-11-30");
   });
   it("accepts every scope combination and round-trips through the link", () => {

@@ -1,4 +1,17 @@
-import { CAPABILITIES, type Capability, type CapabilityStatus, type Connection } from "./types";
+import {
+  DIRECTORY_CAPABILITIES,
+  IDENTITY_CAPABILITIES,
+  identityCapabilityText,
+  type IdentityCapability,
+} from "./directory";
+import {
+  CAPABILITIES,
+  type Capability,
+  type CapabilityStatus,
+  type Connection,
+  type GraphConnection,
+  type SourceCapability,
+} from "./types";
 
 /**
  * Capability freshness (C1-13, C1-16; DATA_INTEGRITY_CONTRACT.md "Freshness contract", CBD-22).
@@ -10,9 +23,9 @@ import { CAPABILITIES, type Capability, type CapabilityStatus, type Connection }
  *
  * It is one dimension of a value and is never folded into the others: a stale capability still
  * has its stored data (never shown as zero or unavailable), and a capability that never completed
- * has no complete read (named by `noCompleteRead`), never stale. The latest attempt's outcome (partial, failed, waiting,
- * subscription not read) is reported beside the state and never refreshes it: only a complete
- * result moves `lastCompleteAt` (see `stage()` in the sync engine).
+ * has no complete read (named by `SourceReadState`), never stale. The latest attempt's outcome
+ * (partial, failed, waiting, subscription not read) is reported beside the state and never
+ * refreshes it: only a complete result moves `lastCompleteAt` (see `stage()` in the sync engine).
  *
  * Provider data latency (for example Cost Management's) is not part of this: it sets how far
  * the data reaches ("data through"), which is completeness, not freshness. No provider freshness
@@ -26,8 +39,8 @@ import { CAPABILITIES, type Capability, type CapabilityStatus, type Connection }
  */
 export type FreshnessState = "never_checked" | "never_collected" | "fresh" | "stale";
 
-export interface CapabilityFreshness {
-  capability: Capability;
+export interface CapabilityFreshness<C extends SourceCapability = Capability> {
+  capability: C;
   state: FreshnessState;
   /** End of the last complete read, or null when none. */
   lastCompleteAt: string | null;
@@ -51,12 +64,12 @@ export interface CapabilityFreshness {
  * (CX-R1-07). Stale when strictly more than `staleAfterHours` have passed since the last
  * complete result.
  */
-export function capabilityFreshness(
-  capability: Capability,
+export function capabilityFreshness<C extends SourceCapability>(
+  capability: C,
   status: CapabilityStatus | undefined,
   now: Date,
   staleAfterHours: number,
-): CapabilityFreshness | null {
+): CapabilityFreshness<C> | null {
   if (status?.status === "unsupported") return null;
   if (!status)
     return {
@@ -92,30 +105,6 @@ export function capabilityFreshness(
     latestAttemptAt: status.checkedAt ?? null,
   };
 }
-
-/**
- * What a capability without a complete result has (F-02, CBD-31), never "not yet collected"
- * when a read ran: a partial read stores what it obtained, and a failed attempt is reported as
- * failed. Null when a complete result exists (fresh or stale).
- */
-export type NoCompleteRead = "not_read" | "partial" | "failed" | "not_permitted" | "no_complete";
-
-export function noCompleteRead(f: CapabilityFreshness): NoCompleteRead | null {
-  if (f.state === "fresh" || f.state === "stale") return null;
-  if (!f.attempted) return "not_read";
-  if (f.latestAttempt === "partial") return "partial";
-  if (f.latestAttempt === "error") return "failed";
-  if (f.latestAttempt === "missing_permission") return "not_permitted";
-  return "no_complete";
-}
-
-export const NO_COMPLETE_READ_TEXT: Record<NoCompleteRead, string> = {
-  not_read: "Not read yet",
-  partial: "Partial read; data from it is stored; no complete read yet",
-  failed: "Latest read failed; no complete read yet",
-  not_permitted: "Latest read not permitted; no complete read yet",
-  no_complete: "No complete read yet",
-};
 
 export interface ConnectionFreshness {
   /**
@@ -169,8 +158,22 @@ export function connectionFreshness(
   };
 }
 
+/** The lists of a Graph connection whose last complete read is older than the threshold. */
+export function staleDirectoryLists(
+  connection: Pick<GraphConnection, "capabilities">,
+  now: Date,
+  staleAfterHours: number,
+) {
+  return DIRECTORY_CAPABILITIES.map((k) =>
+    capabilityFreshness(k, connection.capabilities[k], now, staleAfterHours),
+  )
+    .filter((f) => f !== null)
+    .filter((f) => f.state === "stale")
+    .sort((a, b) => (a.lastCompleteAt ?? "").localeCompare(b.lastCompleteAt ?? ""));
+}
+
 /** Short capability names for sentences ("costs and inventory are stale"). */
-export const CAPABILITY_SHORT: Record<Capability, string> = {
+export const CAPABILITY_SHORT: Record<SourceCapability, string> = {
   inventory: "inventory",
   costs: "costs",
   metrics: "metrics",
@@ -192,10 +195,13 @@ export const CAPABILITY_SHORT: Record<Capability, string> = {
   patch_assessment: "patch assessment",
   impacted_resources: "impacted resources",
   maintenance: "maintenance updates",
+  ...(Object.fromEntries(
+    IDENTITY_CAPABILITIES.map((c) => [c, identityCapabilityText(c)]),
+  ) as Record<IdentityCapability, string>),
 };
 
 /** "costs, metrics and inventory" */
-export function listCapabilities(caps: readonly Capability[]): string {
+export function listCapabilities(caps: readonly SourceCapability[]): string {
   const names = caps.map((c) => CAPABILITY_SHORT[c]);
   return names.length <= 1
     ? (names[0] ?? "")
@@ -206,7 +212,7 @@ export function listCapabilities(caps: readonly Capability[]): string {
  * The first three names and how many more there are: "costs, metrics, inventory and 9 more".
  * Wherever it is used, the whole list stays available in the details.
  */
-export function listCapabilitiesShort(caps: readonly Capability[]): string {
+export function listCapabilitiesShort(caps: readonly SourceCapability[]): string {
   if (caps.length <= 4) return listCapabilities(caps);
   const names = caps.slice(0, 3).map((c) => CAPABILITY_SHORT[c]);
   return `${names.join(", ")} and ${caps.length - 3} more`;

@@ -45,6 +45,7 @@ describe("V1 security: Defender provider state, Secure Score, fence and isolatio
         provider: "azure",
         display_name: "V1",
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status: "pending",

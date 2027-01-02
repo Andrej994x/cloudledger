@@ -39,6 +39,7 @@ describe("C1-13: freshness without a running synchronization", () => {
         provider: "azure",
         display_name: "Fresh?",
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status: "active",

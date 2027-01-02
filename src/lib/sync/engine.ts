@@ -19,6 +19,7 @@ import {
   type RecordCapability,
   type RecordRead,
 } from "@/lib/cloud/contract";
+import { connectionLabel } from "@/lib/domain/connection-name";
 import { safeDbCode } from "@/lib/errors/safe";
 import * as m from "@/lib/data/mappers";
 import { readAll } from "@/lib/data/read-all";
@@ -37,11 +38,13 @@ import {
 } from "@/lib/domain/advisor";
 import { advisorIdentity, advisorIdentityKey } from "@/lib/domain/advisor-identity";
 import type {
+  Budget,
   Capability,
   CapabilityStatus,
   HealthState,
   Relationship,
   Resource,
+  SourceCapability,
 } from "@/lib/domain/types";
 import type { Database, Json, Tables, TablesInsert, TablesUpdate } from "@/types/database";
 
@@ -92,7 +95,7 @@ export interface SyncOutcome {
    * throttling, and the longest wait Azure asked for. The worker queues a bounded follow-up
    * for them (CB-12).
    */
-  followUp?: { capabilities: Capability[]; retryAfterMs: number | null };
+  followUp?: { capabilities: SourceCapability[]; retryAfterMs: number | null };
   /**
    * The failure cannot go away by repeating the job (credentials definitively rejected by the
    * identity provider), so the worker does not retry it (MT-F2).
@@ -504,6 +507,10 @@ class SyncRun {
   private notReturned: Resource[] = [];
   private relationships: Relationship[] = [];
   private inventoryComplete = false;
+  /** Subscriptions Azure returned in this run. */
+  private listed = 0;
+  /** Subscriptions that wait for a choice while none is chosen; then only the list is read. */
+  private awaitingChoice = 0;
   /** Why the run did not read every selected subscription (C1-14); null when it did. */
   private scopeNote: string | null = null;
   private healthByResource = new Map<string, HealthSignal>();
@@ -581,13 +588,14 @@ class SyncRun {
       await this.log("error", `Could not list subscriptions: ${message}`, {
         console: `subscriptions: failed (${errorClass(e)})`,
       });
-      await this.finishConnection("error", message);
+      if (!this.saysNothingOfConnection(e)) await this.finishConnection("error", message);
       // MT-F2: Microsoft Entra ID definitively rejected the credential or the tenant. Repeating
       // the job cannot succeed until the credential is corrected, so it is not retried; a
       // transient sign-in failure (unreachable, unclassified) still is.
       return this.fail(message, { permanent: isRejectedCredential(e) });
     }
-    if (this.job.kind === "validate") return this.complete();
+    // Only the list was asked for, or nobody has chosen a subscription yet: nothing else is read.
+    if (this.job.kind === "validate" || this.awaitingChoice > 0) return this.completeListOnly();
 
     const caps = KIND_CAPABILITIES[this.job.kind] ?? [];
     const stages: [Capability, number, () => Promise<number | void | StageResult>][] = [
@@ -860,6 +868,48 @@ class SyncRun {
     }
   }
 
+  /**
+   * The end of a run that read only the list of subscriptions. Nothing is known about any source
+   * from it, so no capability, "last successful synchronization" or data time changes.
+   */
+  private async completeListOnly(): Promise<SyncOutcome> {
+    this.assertLease();
+    this.stats.api_requests = this.provider.requestCount;
+    const waits = this.awaitingChoice;
+    const c = this.connection;
+    // The sign-in and the list worked, which ends an earlier error of either.
+    const recovered = c.status === "error" || c.status === "pending";
+    // What was known about its sources before that error is still what is known now.
+    const known = c.last_successful_sync_at
+      ? capabilitySummary((c.capabilities ?? {}) as Partial<Record<Capability, CapabilityStatus>>)
+      : null;
+    const update: TablesUpdate<"cloud_connections"> = {
+      ...(recovered && this.listed > 0 ? { status_message: known?.message ?? null } : {}),
+      ...(c.status === "error" ? { status: known?.status ?? "pending" } : {}),
+      // Keeps the schedule: a check of the list does not replace a synchronization.
+      ...(this.job.kind === "validate" ? {} : { last_sync_at: this.now.toISOString() }),
+    };
+    if (Object.keys(update).length > 0)
+      await this.db
+        .from("cloud_connections")
+        .update(update)
+        .eq("id", c.id)
+        .eq("organization_id", this.job.organization_id);
+    const note =
+      waits > 0
+        ? `Only the list of subscriptions was read. ${waits} ${waits === 1 ? "waits" : "wait"} until somebody chooses what to monitor`
+        : null;
+    await this.log("info", note ?? "The list of subscriptions was read", {
+      console: "finished: list of subscriptions only",
+    });
+    return {
+      status: this.job.kind === "validate" ? "succeeded" : "partial",
+      capabilityResults: {},
+      stats: this.stats,
+      errorSummary: note,
+    };
+  }
+
   private async complete(): Promise<SyncOutcome> {
     this.assertLease();
     const failed = Object.values(this.results).filter((r) => r.status === "failed");
@@ -915,7 +965,7 @@ class SyncRun {
       await this.notify(
         "sync_failed",
         "high",
-        `Sync failed for ${this.connection.display_name}`,
+        `Sync failed for ${this.label()}`,
         message,
         `sync-failed:${this.job.id}`,
         "connections.view",
@@ -939,13 +989,29 @@ class SyncRun {
     };
   }
 
+  /**
+   * A check of the list that did not finish says nothing against a connection: it stopped at its
+   * page limit, or Microsoft could not be reached or limited the request while the connection
+   * worked before. The job records the failure; the connection keeps its state and message.
+   */
+  private saysNothingOfConnection(e: unknown): boolean {
+    if (this.job.kind !== "validate") return false;
+    if (e instanceof IncompleteResultError) return e.reason === "page_limit";
+    const temporary =
+      (e instanceof ProviderReadError && e.transient) ||
+      (e instanceof Error &&
+        e.name === "AzureAuthError" &&
+        (e as { reason?: unknown }).reason === "unreachable");
+    return temporary && ["active", "degraded"].includes(this.connection.status);
+  }
+
   private async fail(message: string, opts: { permanent?: boolean } = {}): Promise<SyncOutcome> {
     this.assertLease();
     if (this.connection)
       await this.notify(
         "sync_failed",
         "high",
-        `Sync failed for ${this.connection.display_name}`,
+        `Sync failed for ${this.label()}`,
         message,
         `sync-failed:${this.job.id}`,
         "connections.view",
@@ -954,7 +1020,7 @@ class SyncRun {
     return {
       status: "failed",
       capabilityResults: this.results,
-      stats: this.stats,
+      stats: { ...this.stats, api_requests: this.provider.requestCount },
       errorSummary: message.slice(0, 2000),
       ...(opts.permanent ? { permanent: true } : {}),
     };
@@ -992,6 +1058,8 @@ class SyncRun {
     const visible = discovered.filter(
       (s) => !tenant || !s.tenantId || s.tenantId.toLowerCase() === tenant,
     );
+    this.listed = visible.length;
+    const known = new Set((await this.storedSubscriptions()).map((s) => s.external_id));
     if (visible.length > 0) {
       const rows: TablesInsert<"cloud_subscriptions">[] = visible.map((s) => ({
         ...this.scope,
@@ -1001,8 +1069,10 @@ class SyncRun {
         display_name: s.displayName.slice(0, 200),
         state: s.state,
         offer_type: s.offerType,
+        tenant_id: s.tenantId?.toLowerCase() ?? null,
       }));
-      // is_selected is not sent, so user choices survive re-discovery.
+      // is_selected and choice are not sent: a member's choice survives, and the database decides
+      // for a new subscription (20261226000100): it waits, or the connection includes new ones.
       must(
         await this.db
           .from("cloud_subscriptions")
@@ -1010,14 +1080,20 @@ class SyncRun {
         "Saving subscriptions failed",
       );
     }
-    const all = must(
-      await this.db
-        .from("cloud_subscriptions")
-        .select("*")
-        .eq("organization_id", this.job.organization_id)
-        .eq("connection_id", this.connection.id),
-      "Loading subscriptions failed",
-    );
+    // A stored subscription that Azure now returns with another tenant is not read (as before), and
+    // is no longer shown as part of this one.
+    for (const s of discovered)
+      if (!visible.includes(s) && known.has(s.externalId))
+        must(
+          await this.db
+            .from("cloud_subscriptions")
+            .update({ tenant_id: s.tenantId!.toLowerCase() })
+            .eq("organization_id", this.job.organization_id)
+            .eq("connection_id", this.connection.id)
+            .eq("external_id", s.externalId),
+          "Saving the tenant of a subscription failed",
+        );
+    const all = await this.storedSubscriptions();
     const seen = new Set(visible.map((s) => s.externalId));
     this.subscriptions = all.filter(
       (s) =>
@@ -1031,6 +1107,13 @@ class SyncRun {
     // the run partial. Nothing of it is requested, deleted, resolved or retired.
     const selected = all.filter((s) => s.is_selected);
     const excluded = selected.filter((s) => !this.subscriptions.includes(s));
+    const waiting = all.filter((s) => s.choice === "waiting");
+    if (selected.length === 0) this.awaitingChoice = waiting.length;
+    await this.announceSubscriptions(
+      waiting,
+      all.filter((s) => s.choice === "automatic" && !known.has(s.external_id)),
+      known.size > 0,
+    );
     this.stats.subscriptions_not_read = excluded.length;
     if (selected.length === 0)
       this.scopeNote = "No subscription is selected for this connection, so nothing was read";
@@ -1066,6 +1149,63 @@ class SyncRun {
       );
   }
 
+  private storedSubscriptions(): Promise<Tables<"cloud_subscriptions">[]> {
+    return this.selectAll<Tables<"cloud_subscriptions">>(
+      (from, to) =>
+        this.db
+          .from("cloud_subscriptions")
+          .select("*")
+          .eq("organization_id", this.job.organization_id)
+          .eq("connection_id", this.connection.id)
+          .order("id")
+          .range(from, to),
+      "Loading subscriptions failed",
+    );
+  }
+
+  /** The connection in a notice, which can stand beside one of Microsoft Graph with its name. */
+  private label(): string {
+    return connectionLabel({ displayName: this.connection.display_name, provider: "azure" });
+  }
+
+  /**
+   * Tells those who manage the connection about subscriptions that wait for a choice, and about
+   * new ones it monitors without asking. The first is keyed by what waits, so it is said once and
+   * again only when that changes.
+   */
+  private async announceSubscriptions(
+    waiting: readonly Tables<"cloud_subscriptions">[],
+    included: readonly Tables<"cloud_subscriptions">[],
+    chosenBefore: boolean,
+  ) {
+    const say = (list: typeof waiting, title: string, body: string, key: string) =>
+      this.notify(
+        "infrastructure_change",
+        "medium",
+        title,
+        `${this.label()}: ${nameList(list.map((s) => s.display_name))}. ${body}`,
+        `${key}:${this.connection.id}:${sha(list.map((s) => s.id).join())}`,
+        "connections.manage",
+        `/connections?connection=${this.connection.id}`,
+      );
+    const n = (list: typeof waiting) =>
+      `${list.length} Azure subscription${list.length === 1 ? "" : "s"}`;
+    if (waiting.length > 0)
+      await say(
+        waiting,
+        `${n(waiting)} found and not monitored`,
+        "Nothing is read from them until somebody chooses them under Subscriptions of the connection.",
+        "subscriptions-waiting",
+      );
+    if (included.length > 0 && chosenBefore)
+      await say(
+        included,
+        `${n(included)} added to monitoring`,
+        "This connection monitors new subscriptions automatically. They can be excluded under its Subscriptions.",
+        "subscriptions-included",
+      );
+  }
+
   private subByExternal() {
     return new Map(this.subscriptions.map((s) => [s.external_id.toLowerCase(), s]));
   }
@@ -1095,20 +1235,19 @@ class SyncRun {
   private async loadStoredResources() {
     // C1-14: only resources of subscriptions read in this run. Those of a subscription that is
     // not read (Disabled, no longer visible) are neither requested from Azure nor re-evaluated.
-    const inScope = this.subscriptions.map((s) => s.id);
-    const rows = inScope.length
-      ? await this.selectAll<Tables<"resources">>((from, to) =>
-          this.db
-            .from("resources")
-            .select("*")
-            .eq("organization_id", this.job.organization_id)
-            .eq("connection_id", this.connection.id)
-            .in("subscription_id", inScope)
-            .is("deleted_at", null)
-            .order("id")
-            .range(from, to),
-        )
-      : [];
+    const rows = await this.perSubscription((ids) =>
+      this.selectAll<Tables<"resources">>((from, to) =>
+        this.db
+          .from("resources")
+          .select("*")
+          .eq("organization_id", this.job.organization_id)
+          .eq("connection_id", this.connection.id)
+          .in("subscription_id", ids)
+          .is("deleted_at", null)
+          .order("id")
+          .range(from, to),
+      ),
+    );
     // CX-R2-02: stored documents are history. One is current evidence only if the connection's
     // most recent inventory read returned it (`last_seen_at` is stamped with that read's time,
     // complete or not). One that read did not return, because it was incomplete, failed or
@@ -1157,6 +1296,17 @@ class SyncRun {
     this.relationships = rows
       .filter((r) => ids.has(r.source_resource_id) || ids.has(r.target_resource_id))
       .map(m.toRelationship);
+  }
+
+  /**
+   * Runs one request for a limited number of the connection's subscriptions at a time: each id
+   * stands in the address of the request, and the Data API refuses one that is too long.
+   */
+  private async perSubscription<T>(run: (ids: string[]) => Promise<T[]>): Promise<T[]> {
+    const out: T[] = [];
+    for (const part of chunk(this.subscriptions, 100))
+      out.push(...(await run(part.map((s) => s.id))));
+    return out;
   }
 
   /**
@@ -1239,14 +1389,19 @@ class SyncRun {
     const existing = new Map(existingRows.map((r) => [r.external_id_key, r]));
     const firstSync = !this.connection.last_successful_sync_at;
 
-    const [rulesRows] = await Promise.all([
-      this.db
-        .from("classification_rules")
-        .select("*")
-        .eq("organization_id", this.job.organization_id)
-        .or(`client_id.is.null,client_id.eq.${this.job.client_id}`),
-    ]);
-    const rules = sortRules(must(rulesRows, "Loading classification rules failed").map(m.toRule));
+    // Every rule: a rule beyond the first 1,000 would silently classify nothing (L-04).
+    const rulesRows = await this.selectAll<Tables<"classification_rules">>(
+      (from, to) =>
+        this.db
+          .from("classification_rules")
+          .select("*")
+          .eq("organization_id", this.job.organization_id)
+          .or(`client_id.is.null,client_id.eq.${this.job.client_id}`)
+          .order("id")
+          .range(from, to),
+      "Loading classification rules failed",
+    );
+    const rules = sortRules(rulesRows.map(m.toRule));
 
     const nowIso = this.now.toISOString();
     const upserts: TablesInsert<"resources">[] = [];
@@ -1811,25 +1966,24 @@ class SyncRun {
       );
     let closed = 0;
     if (!graph.reason) {
-      const open = await this.selectAll<Pick<Tables<"health_events">, "id" | "external_id">>(
-        (from, to) =>
-          this.db
-            .from("health_events")
-            .select("id, external_id")
-            .eq("organization_id", this.job.organization_id)
-            .eq("client_id", this.job.client_id)
-            .eq("source", "service_health")
-            // CX-R1-03: only events of subscriptions read in this run; those of a subscription
-            // not read, or of another connection of the client, are not closed by absence.
-            .in(
-              "subscription_id",
-              this.subscriptions.map((s) => s.id),
-            )
-            .is("resolved_at", null)
-            .neq("health_state", "available")
-            .order("id")
-            .range(from, to),
-        "Loading Service Health events",
+      const open = await this.perSubscription((ids) =>
+        this.selectAll<Pick<Tables<"health_events">, "id" | "external_id">>(
+          (from, to) =>
+            this.db
+              .from("health_events")
+              .select("id, external_id")
+              .eq("organization_id", this.job.organization_id)
+              .eq("client_id", this.job.client_id)
+              .eq("source", "service_health")
+              // CX-R1-03: only events of subscriptions read in this run; those of a subscription
+              // not read, or of another connection of the client, are not closed by absence.
+              .in("subscription_id", ids)
+              .is("resolved_at", null)
+              .neq("health_state", "available")
+              .order("id")
+              .range(from, to),
+          "Loading Service Health events",
+        ),
       );
       const gone = open.filter((e) => !reported.has(e.external_id)).map((e) => e.id);
       closed = gone.length;
@@ -2605,20 +2759,19 @@ class SyncRun {
     const subByExternal = new Map(this.subscriptions.map((s) => [s.external_id.toLowerCase(), s]));
     const known = new Set(
       (
-        await this.selectAll<Pick<Tables<"monitor_alerts">, "external_key">>(
-          (f, t) =>
-            this.db
-              .from("monitor_alerts")
-              .select("external_key")
-              .eq("organization_id", this.job.organization_id)
-              .eq("client_id", this.job.client_id)
-              .in(
-                "subscription_id",
-                this.subscriptions.map((s) => s.id),
-              )
-              .order("id")
-              .range(f, t),
-          "Loading alerts",
+        await this.perSubscription((ids) =>
+          this.selectAll<Pick<Tables<"monitor_alerts">, "external_key">>(
+            (f, t) =>
+              this.db
+                .from("monitor_alerts")
+                .select("external_key")
+                .eq("organization_id", this.job.organization_id)
+                .eq("client_id", this.job.client_id)
+                .in("subscription_id", ids)
+                .order("id")
+                .range(f, t),
+            "Loading alerts",
+          ),
         )
       ).map((a) => a.external_key),
     );
@@ -3323,18 +3476,26 @@ class SyncRun {
 
   private async evaluateBudgets() {
     if (this.results.costs?.status !== "succeeded") return;
-    const budgets = must(
-      await this.db
-        .from("budgets")
-        .select("*")
-        .eq("organization_id", this.job.organization_id)
-        .eq("active", true)
-        .or(`client_id.is.null,client_id.eq.${this.job.client_id}`),
-      "Loading budgets failed",
+    // Every budget: one beyond the first 1,000 would never warn (L-04).
+    const budgets = (
+      await this.selectAll<Tables<"budgets">>(
+        (from, to) =>
+          this.db
+            .from("budgets")
+            .select("*")
+            .eq("organization_id", this.job.organization_id)
+            .eq("active", true)
+            .or(`client_id.is.null,client_id.eq.${this.job.client_id}`)
+            .order("id")
+            .range(from, to),
+        "Loading budgets failed",
+      )
     ).map(m.toBudget);
-    for (const b of budgets) {
-      const from = addDays(this.today, -400);
-      const data = await this.costSummary("Loading budget costs", {
+    const from = addDays(this.today, -400);
+    // Budgets of one scope have the same costs, read once for all of them.
+    const read = async (b: Budget) => ({
+      coverage: await this.coverageOf(b.clientId, b.subscriptionId),
+      data: await this.costSummary("Loading budget costs", {
         p_org: this.job.organization_id,
         p_from: from,
         p_to: this.today,
@@ -3343,7 +3504,14 @@ class SyncRun {
         p_subscription: b.subscriptionId ?? undefined,
         p_project: b.projectId ?? undefined,
         p_environment: b.environmentId ?? undefined,
-      });
+      }),
+    });
+    const scopes = new Map<string, ReturnType<typeof read>>();
+    for (const b of budgets) {
+      const scope = [b.clientId, b.subscriptionId, b.projectId, b.environmentId].join("|");
+      const known = scopes.get(scope) ?? read(b);
+      scopes.set(scope, known);
+      const { data, coverage } = await known;
       // Budgets are single-currency: other currencies are never converted or summed in. The
       // series is dense over the scope's cost coverage: a covered day without records is a
       // confirmed zero (F-13), any other missing day is unknown, never zero (F-24).
@@ -3358,7 +3526,7 @@ class SyncRun {
         b.currency,
         from,
         this.today,
-        await this.coverageOf(b.clientId, b.subscriptionId),
+        coverage,
       );
       const spend = budgetSpend(series, b.period, this.today);
       const status = evaluateBudget(b, spend.spent);
@@ -3420,21 +3588,22 @@ class SyncRun {
         status,
         status_message: message?.slice(0, 1000) ?? null,
         capabilities: capabilities as JsonValue,
-        last_sync_at: nowIso,
+        // Keeps the schedule: a check of the list does not replace a synchronization.
+        ...(this.job.kind === "validate" ? {} : { last_sync_at: nowIso }),
         ...(success ? { last_successful_sync_at: nowIso } : {}),
       })
       .eq("id", this.connection.id)
       .eq("organization_id", this.job.organization_id);
     if (success)
-      await this.db
-        .from("cloud_subscriptions")
-        .update({ last_sync_at: nowIso })
-        .eq("organization_id", this.job.organization_id)
-        .eq("connection_id", this.connection.id)
-        .in(
-          "id",
-          this.subscriptions.map((s) => s.id),
-        );
+      await this.perSubscription(async (ids) => {
+        await this.db
+          .from("cloud_subscriptions")
+          .update({ last_sync_at: nowIso })
+          .eq("organization_id", this.job.organization_id)
+          .eq("connection_id", this.connection.id)
+          .in("id", ids);
+        return [];
+      });
   }
 
   private async progress(progress: number, stage: string) {

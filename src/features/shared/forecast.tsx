@@ -9,10 +9,12 @@ import { useScope } from "@/lib/data/scope-context";
 import { useNow } from "@/lib/data/use-now";
 import { toISODate } from "@/lib/domain/dates";
 import { forecastDaily, monthEnd, summarizeForecast } from "@/lib/domain/forecast";
-import { formatCurrency, formatDate } from "@/lib/domain/format";
-import { sourceReadsText } from "@/lib/domain/read-status";
+import { formatCurrency, formatShortDate } from "@/lib/domain/format";
+import type { CostReadSummary } from "@/lib/domain/cost-read";
+import { readsShortText, readsState, sourceReadsText } from "@/lib/domain/read-status";
 import { CONNECTIONS_FAILED, useConnectionsLookup } from "./connections-lookup";
-import { readDetails } from "./read-details";
+import { DataState } from "./data-state";
+import { ReadDetails } from "./read-details";
 import { useSourceReads } from "./source-reads";
 
 /** Attribution shown wherever a forecast appears. */
@@ -78,11 +80,15 @@ function forecastMissingText(f: ReturnType<typeof useForecast>): string {
   );
 }
 
-/** "View details" of the forecast reads, when they explain the value (UX-FORECAST-TEXT). */
-export function forecastDetails(f: ReturnType<typeof useForecast>): ReactNode | undefined {
-  if (f.byProjectOrEnvironment || f.isLoading || f.error || f.connections.state === "failed")
-    return undefined;
-  return readDetails(f.reads, "Cost forecast");
+/** The forecast reads explain the value: not in a narrower scope and not when nothing loaded. */
+const readsExplain = (f: ReturnType<typeof useForecast>) =>
+  !f.byProjectOrEnvironment && !f.isLoading && !f.error && f.connections.state !== "failed";
+
+/** State of the forecast reads for a tile, when they explain the value (UX-FORECAST-TEXT). */
+export function forecastState(f: ReturnType<typeof useForecast>): ReactNode | undefined {
+  return readsExplain(f) && readsState(f.reads) ? (
+    <DataState reads={f.reads} title="Cost forecast" />
+  ) : undefined;
 }
 
 /** Value and hint for a stat tile: Microsoft's forecast for the remaining days of this month. */
@@ -92,17 +98,35 @@ export function ForecastTileValue({ forecast: f }: { forecast: ReturnType<typeof
   return <CurrencyAmounts totals={f.summary.totals} compact />;
 }
 
-export function forecastTileHint(f: ReturnType<typeof useForecast>): string {
-  if (f.byProjectOrEnvironment || !f.summary || Object.keys(f.summary.totals).length === 0)
-    return forecastMissingText(f);
+export function forecastTileHint(
+  f: ReturnType<typeof useForecast>,
+  /** The cost read shown beside it: the same reason is not written a second time. */
+  costs?: CostReadSummary | null,
+): string {
+  if (f.byProjectOrEnvironment) return "Microsoft forecasts per subscription only";
+  const missing = !f.summary || Object.keys(f.summary.totals).length === 0;
+  const said = new Set(costs?.connections.map((c) => c.read.reason));
+  if (
+    missing &&
+    readsExplain(f) &&
+    f.reads.length &&
+    f.reads.every((r) => r.reason && said.has(r.reason))
+  )
+    return "For the same reason as the costs";
+  if (!f.summary || Object.keys(f.summary.totals).length === 0)
+    return (readsExplain(f) && readsShortText(f.reads)) || forecastMissingText(f);
   const s = f.summary;
-  const coverage =
-    f.selected > 0 && s.subscriptions < f.selected
-      ? ` Forecast returned for ${s.subscriptions} of ${f.selected} subscriptions.`
-      : "";
-  // Why some of it is missing or old, as the reads say; nothing when all are current.
-  const reads = sourceReadsText(f.reads);
-  return `Microsoft forecast ${formatDate(s.firstDay)}–${formatDate(s.lastDay)}, read ${formatDate(s.retrievedAt, { time: true })}. Separate from actual cost.${coverage}${reads ? ` ${reads}` : ""}`;
+  const days = [
+    s.firstDay && s.lastDay
+      ? `${formatShortDate(s.firstDay)} – ${formatShortDate(s.lastDay)}`
+      : null,
+    "apart from actual cost",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return f.selected > 0 && s.subscriptions < f.selected
+    ? `${days}. For ${s.subscriptions} of ${f.selected} subscriptions`
+    : days;
 }
 
 /** Microsoft's daily forecast chart for one currency, shown apart from the actual cost chart. */
@@ -119,7 +143,9 @@ export function ForecastChart({
       <DataUnavailable
         title="Forecast not available"
         reason={forecastMissingText(f)}
-        details={forecastDetails(f)}
+        details={
+          readsExplain(f) ? <ReadDetails reads={f.reads} title="Cost forecast" /> : undefined
+        }
       />
     );
   const data = forecastDaily(f.points, currency, f.subs).filter(
@@ -135,7 +161,6 @@ export function ForecastChart({
         height={200}
         summary={`Microsoft's daily cost forecast in ${currency} from ${f.range.from} to ${f.range.to}.`}
       />
-      <p className="mt-2 text-xs text-muted-foreground">{FORECAST_SOURCE}</p>
     </>
   );
 }

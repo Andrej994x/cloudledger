@@ -15,6 +15,8 @@ export interface FixtureSubscription {
   scoreCurrent: number;
   /** Extra network security groups (scale fixture: large estates, Resource Graph paging). */
   extra?: number;
+  /** Customer directories (Azure AD B2C) that are billed to the subscription. */
+  directories?: { name: string; tenantId: string }[];
 }
 
 /** One Azure connection: its own Entra tenant, app registration, mock secret and currency. */
@@ -189,10 +191,35 @@ export const ALL_SUBSCRIPTIONS = ALL_CONNECTIONS.flatMap(({ org, connection }) =
   connection.subscriptions.map((s) => ({ org, connection, sub: s })),
 );
 
-/** Every connection the mock knows: the three acceptance organizations and the scale fixture. */
-export const KNOWN_CONNECTIONS = [...ORGANIZATIONS, ...SCALE_ORGANIZATIONS].flatMap((o) =>
-  o.connections.map((c) => ({ org: o, connection: c })),
-);
+/**
+ * Onboarding rehearsal (onboarding.spec.ts): the tenants of two clients that are connected
+ * through the application itself. Nothing of them is seeded. The first one pays for two customer
+ * directories; Azure names both, and only one of them is connected in the test.
+ */
+export const LINKED_DIRECTORIES = {
+  connected: { name: "shoppers-e2.example", tenantId: "e2e2e2e2-0000-4000-8000-e2e2e2e2e2e2" },
+  onlyDetected: { name: "partners-e3.example", tenantId: "e3e3e3e3-0000-4000-8000-e3e3e3e3e3e3" },
+};
+export const ONBOARDING_CONNECTIONS = {
+  a: conn("r1c1", "Rehearsal Client A", "e1", "EUR", [
+    {
+      ...sub("r1s1", "e1e1e1e1-1111-4111-8111-000000000041", 41.41, 41),
+      directories: Object.values(LINKED_DIRECTORIES),
+    },
+    sub("r1s2", "e1e1e1e1-1111-4111-8111-000000000042", 42.42, 42),
+  ]),
+  b: conn("r1c2", "Rehearsal Client B", "f1", "USD", [
+    { ...sub("r1s3", "f1f1f1f1-1111-4111-8111-000000000051", 51.51, 51), extra: 3 },
+    sub("r1s4", "f1f1f1f1-1111-4111-8111-000000000052", 52.52, 52),
+  ]),
+};
+
+/** Every connection the mock knows: the acceptance organizations, the scale and the rehearsal. */
+export const KNOWN_CONNECTIONS = [
+  ...ORGANIZATIONS,
+  ...SCALE_ORGANIZATIONS,
+  { key: "r1", name: "Rehearsal", connections: Object.values(ONBOARDING_CONNECTIONS) },
+].flatMap((o: FixtureOrganization) => o.connections.map((c) => ({ org: o, connection: c })));
 export const KNOWN_SUBSCRIPTIONS = KNOWN_CONNECTIONS.flatMap(({ org, connection }) =>
   connection.subscriptions.map((s) => ({ org, connection, sub: s })),
 );
@@ -234,6 +261,15 @@ export function resources(s: FixtureSubscription) {
       type: "Microsoft.Network/networkSecurityGroups",
       tags: {},
       properties: { provisioningState: "Succeeded" },
+    })),
+    ...(s.directories ?? []).map((d) => ({
+      ...base,
+      location: "europe",
+      id: `${group(s)}/providers/Microsoft.AzureActiveDirectory/b2cDirectories/${d.name}`,
+      name: d.name,
+      type: "Microsoft.AzureActiveDirectory/b2cDirectories",
+      tags: {},
+      properties: { tenantId: d.tenantId, provisioningState: "Succeeded" },
     })),
   ];
 }

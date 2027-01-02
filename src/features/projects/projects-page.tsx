@@ -1,14 +1,15 @@
 "use client";
 
+import { cn } from "@/lib/utils";
 import type { ColumnDef } from "@tanstack/react-table";
-import { ListFilter, MoreHorizontal, Play, Plus, Wand2 } from "lucide-react";
+import { Globe2, ListFilter, MoreHorizontal, Play, Plus, Wand2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { DataTable } from "@/components/shared/data-table";
 import { PageHeader } from "@/components/shared/page-header";
-import { StatTile } from "@/components/shared/stat-tile";
-import { ErrorState } from "@/components/shared/states";
+import { StatTile, TILE_GRID } from "@/components/shared/stat-tile";
+import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -30,25 +31,27 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  useClientMap,
   useEnvironments,
   useProjects,
   useRepoMutation,
   useRepoQuery,
+  useClientName,
 } from "@/lib/data/hooks";
 import { fetchAllResources, truncationNotice } from "@/lib/data/fetch-all";
-import { UNASSIGNED } from "@/lib/data/repository";
+import { UNASSIGNED, type EstateRepository } from "@/lib/data/repository";
 import { useScope } from "@/lib/data/scope-context";
-import { useCan, useHref } from "@/lib/data/workspace-context";
+import { useAllClientsAccess, useCan, useHref } from "@/lib/data/workspace-context";
 import { planClassification, sortRules } from "@/lib/domain/classification";
 import { startOfMonth, todayISO } from "@/lib/domain/dates";
 import { formatCurrency, formatNumber, pluralize } from "@/lib/domain/format";
-import type { ClassificationRule, CostRow, Project } from "@/lib/domain/types";
+import type { ClassificationRule, CostRow, Project, Resource } from "@/lib/domain/types";
+import { DETAILED_PAGE_SIZE } from "@/lib/use-page";
 import { costEmptyLabel } from "@/lib/domain/cost-read";
 import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
 import { useCostRead } from "@/features/shared/cost-read";
 import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { useSourceTile } from "@/features/shared/source-tile";
+import { WHOLE_ORGANIZATION } from "@/features/shared/client-scope-select";
 import { ProjectDialog } from "./project-dialog";
 import { MATCH_TYPE_LABELS, RuleDialog } from "./rule-dialog";
 
@@ -137,9 +140,10 @@ export function ProjectsPage() {
   const emptyCost = costRead ? costEmptyLabel(costRead) : "—";
   const can = useCan();
   const href = useHref();
-  const clients = useClientMap();
+  const clientName = useClientName();
   const projects = useProjects(clientId);
-  const { data: environments = [] } = useEnvironments();
+  const listedEnvironments = useEnvironments();
+  const environments = listedEnvironments.data ?? [];
   const today = todayISO();
   const from = startOfMonth(today);
   const projectCosts = useRepoQuery(["costs", "by-project", clientId, from, today], (r) =>
@@ -183,11 +187,15 @@ export function ProjectsPage() {
           </div>
         ),
       },
-      {
-        id: "client",
-        header: "Client",
-        accessorFn: (p) => clients.get(p.clientId)?.name ?? "—",
-      },
+      ...(clientId
+        ? []
+        : [
+            {
+              id: "client",
+              header: "Client",
+              accessorFn: (p: Project) => clientName(p.clientId),
+            } satisfies ColumnDef<Project>,
+          ]),
       { accessorKey: "ownerName", header: "Owner", cell: ({ getValue }) => getValue() ?? "—" },
       {
         id: "mtd",
@@ -216,7 +224,7 @@ export function ProjectsPage() {
         meta: { className: "w-28 text-right" },
       },
     ],
-    [clients, href, can, projectCosts, emptyCost],
+    [clientId, clientName, href, can, projectCosts, emptyCost],
   );
 
   return (
@@ -224,7 +232,7 @@ export function ProjectsPage() {
       <PageHeader
         scoped="client"
         title="Projects & Environments"
-        description="Group resources by the workload they serve and the stage they run in. Rules assign them automatically; manual choices on a resource always win."
+        description="Group resources by workload and stage. A manual choice on a resource always wins over a rule."
         actions={
           can("projects.manage") && (
             <Button size="sm" onClick={() => setEditingProject("new")}>
@@ -234,7 +242,7 @@ export function ProjectsPage() {
         }
       />
       <CostCoverageNotice clientId={clientId} />
-      <div className="mb-6 grid gap-4 sm:grid-cols-3">
+      <div className={cn(TILE_GRID[3], "mb-4")}>
         <StatTile
           label="Resources"
           {...tile(coverage.data?.total ?? 0, undefined)}
@@ -253,7 +261,7 @@ export function ProjectsPage() {
           href={href(`/inventory?environment=${UNASSIGNED}`)}
         />
       </div>
-      <div className="grid gap-6 xl:grid-cols-3">
+      <div className="grid gap-4 xl:grid-cols-3">
         <Card className="xl:col-span-2">
           <CardHeader>
             <CardTitle>Projects</CardTitle>
@@ -264,6 +272,7 @@ export function ProjectsPage() {
             ) : (
               <DataTable
                 data={projects.data ?? []}
+                filterKey={clientId ?? ""}
                 columns={projectColumns}
                 isLoading={projects.isLoading}
                 getRowId={(p) => p.id}
@@ -277,13 +286,21 @@ export function ProjectsPage() {
           <CardHeader>
             <div>
               <CardTitle>Environments</CardTitle>
-              <CardDescription>Shared across all clients</CardDescription>
+              <CardDescription>Shared by all clients. Spend this month.</CardDescription>
             </div>
           </CardHeader>
           <CardContent>
+            {listedEnvironments.error ? (
+              <ErrorState
+                error={listedEnvironments.error}
+                onRetry={() => void listedEnvironments.refetch()}
+              />
+            ) : listedEnvironments.isLoading ? (
+              <LoadingBlock rows={4} />
+            ) : null}
             <ul className="divide-y">
               {environments.map((e) => (
-                <li key={e.id} className="flex items-center gap-3 py-2.5 text-sm">
+                <li key={e.id} className="flex items-center gap-3 py-1.5 text-sm">
                   <span
                     aria-hidden
                     className="size-2.5 rounded-full"
@@ -302,7 +319,6 @@ export function ProjectsPage() {
                 </li>
               ))}
             </ul>
-            <p className="mt-3 text-xs text-muted-foreground">Spend shown is month to date.</p>
           </CardContent>
         </Card>
       </div>
@@ -318,63 +334,137 @@ export function ProjectsPage() {
   );
 }
 
+/** One value before and after; an unchanged one is not an event. */
+function Replaced({
+  before,
+  after,
+  name,
+}: {
+  before: string | null;
+  after: string | null;
+  name: (id: string) => string;
+}) {
+  if (before === after)
+    return <span className="text-muted-foreground">{after ? name(after) : "None"}, unchanged</span>;
+  return (
+    <span className="wrap-anywhere">
+      <span className="text-muted-foreground">{before ? name(before) : "None"} → </span>
+      <span className="font-medium">{after ? name(after) : "None"}</span>
+    </span>
+  );
+}
+
+interface RulePreview {
+  clientId: string | null;
+  changes: { id: string; project_id: string | null; environment_id: string | null }[];
+  /** The resources that would change, as they are now. */
+  before: Map<string, Resource>;
+  scanned: number;
+  truncated: string | null;
+}
+
+/** What the current rules would change now. */
+async function evaluateRules(r: EstateRepository, clientId: string | null): Promise<RulePreview> {
+  const [res, subs, allRules] = await Promise.all([
+    fetchAllResources(r, { clientId }),
+    r.listSubscriptions(clientId),
+    r.listClassificationRules(),
+  ]);
+  const changes = planClassification(res.rows, allRules, subs);
+  const changed = new Set(changes.map((c) => c.id));
+  return {
+    clientId,
+    changes,
+    before: new Map(res.rows.filter((x) => changed.has(x.id)).map((x) => [x.id, x])),
+    scanned: res.rows.length,
+    truncated: res.truncated ? truncationNotice(res) : null,
+  };
+}
+
+/** The same changes from the same present values, in any order. */
+function samePlan(a: RulePreview, b: RulePreview): boolean {
+  const key = (p: RulePreview) =>
+    p.changes
+      .map((c) => {
+        const now = p.before.get(c.id);
+        return [c.id, now?.projectId, now?.environmentId, c.project_id, c.environment_id].join("|");
+      })
+      .sort()
+      .join();
+  return key(a) === key(b);
+}
+
 function RulesCard() {
   const can = useCan();
+  const wholeAllowed = useAllClientsAccess();
+  const href = useHref();
+  const editable = (r: ClassificationRule) =>
+    can("classification.manage") && (r.clientId !== null || wholeAllowed);
   const { clientId } = useScope();
-  const clients = useClientMap();
-  const { data: projects = [] } = useProjects();
-  const { data: environments = [] } = useEnvironments();
+  const clientName = useClientName();
+  const projects = useProjects();
+  const environments = useEnvironments();
   const rules = useRepoQuery(["rules"], (r) => r.listClassificationRules());
   const [editing, setEditing] = useState<ClassificationRule | "new" | null>(null);
   const [deleting, setDeleting] = useState<ClassificationRule | null>(null);
-  const [preview, setPreview] = useState<{
-    changes: { id: string; project_id: string | null; environment_id: string | null }[];
-    scanned: number;
-    truncated: string | null;
-  } | null>(null);
+  const [evaluated, setPreview] = useState<RulePreview | null>(null);
+  // Applying it must not change resources outside of the client the header shows now.
+  const preview = evaluated?.clientId === clientId ? evaluated : null;
   const remove = useRepoMutation((r, id: string) => r.deleteClassificationRule(id), {
     success: "Rule deleted",
     invalidate: ["rules"],
-    onSuccess: () => setDeleting(null),
-  });
-  const runPreview = useRepoMutation(
-    async (r, _: void) => {
-      const [res, subs, allRules] = await Promise.all([
-        fetchAllResources(r, { clientId }),
-        r.listSubscriptions(clientId),
-        r.listClassificationRules(),
-      ]);
-      return {
-        changes: planClassification(res.rows, allRules, subs),
-        scanned: res.rows.length,
-        truncated: res.truncated ? truncationNotice(res) : null,
-      };
+    onSuccess: () => {
+      setDeleting(null);
+      setPreview(null);
     },
-    { onSuccess: (p) => setPreview(p) },
-  );
+  });
+  // The list shows what the rules of that moment do, so opening one to change it ends it.
+  const edit = (rule: ClassificationRule | "new") => {
+    setPreview(null);
+    setEditing(rule);
+  };
+  const runPreview = useRepoMutation((r, _: void) => evaluateRules(r, clientId), {
+    onSuccess: (p) => setPreview(p),
+  });
   const apply = useRepoMutation(
-    (r, changes: { id: string; project_id: string | null; environment_id: string | null }[]) =>
-      r.applyClassification(changes),
+    async (r, shown: RulePreview) => {
+      // Only what is on the screen is applied: somebody can have changed a rule or a resource.
+      const now = await evaluateRules(r, shown.clientId);
+      if (!samePlan(now, shown)) {
+        setPreview(now);
+        throw new Error(
+          "Nothing was changed. The rules or resources are different since the preview; the list now shows what would change.",
+        );
+      }
+      return r.applyClassification(shown.changes);
+    },
     {
       success: (n) => `${pluralize(n, "resource")} reclassified`,
       invalidate: ["resources", "resource", "costs", "facets"],
       onSuccess: () => setPreview(null),
     },
   );
-  const projectName = new Map(projects.map((p) => [p.id, p.name]));
-  const envName = new Map(environments.map((e) => [e.id, e.name]));
+  /** The name, or why there is none: a list still loading or not loaded is not a missing name. */
+  const nameIn = (
+    list: { data?: readonly { id: string; name: string }[]; error: unknown },
+    id: string,
+  ) =>
+    list.data
+      ? (list.data.find((x) => x.id === id)?.name ?? "removed")
+      : list.error
+        ? "name not loaded"
+        : "…";
   const sorted = sortRules(
     (rules.data ?? []).filter((r) => !clientId || !r.clientId || r.clientId === clientId),
   );
 
   return (
-    <Card className="mt-6">
+    <Card className="mt-4">
       <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
         <div>
           <CardTitle>Classification rules</CardTitle>
           <CardDescription>
-            Evaluated in order: tag, resource group, subscription, then name rules; lower priority
-            first.
+            Order: tag, resource group, subscription, name; the lower priority number first.
           </CardDescription>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -382,12 +472,12 @@ function RulesCard() {
             size="sm"
             variant="outline"
             onClick={() => runPreview.mutate()}
-            disabled={runPreview.isPending}
+            disabled={runPreview.isPending || !sorted.length}
           >
             <Wand2 aria-hidden /> {runPreview.isPending ? "Evaluating…" : "Preview changes"}
           </Button>
           {can("classification.manage") && (
-            <Button size="sm" onClick={() => setEditing("new")}>
+            <Button size="sm" onClick={() => edit("new")}>
               <Plus aria-hidden /> New rule
             </Button>
           )}
@@ -395,25 +485,88 @@ function RulesCard() {
       </CardHeader>
       <CardContent>
         {preview && (
-          <div className="mb-4 flex flex-wrap items-center gap-3 rounded-md border bg-muted/40 px-3 py-2 text-sm">
-            <span>
-              {preview.changes.length === 0
-                ? `All ${formatNumber(preview.scanned)} resources already match the current rules.`
-                : `${pluralize(preview.changes.length, "resource")} of ${formatNumber(preview.scanned)} would change project or environment.`}
-              {preview.truncated && ` ${preview.truncated}`}
-            </span>
-            {preview.changes.length > 0 && can("classification.manage") && (
-              <Button
-                size="sm"
-                onClick={() => apply.mutate(preview.changes)}
-                disabled={apply.isPending}
-              >
-                <Play aria-hidden /> Apply
+          <div className="mb-4 rounded-md border bg-muted/40 px-3 py-2 text-sm">
+            <div className="flex flex-wrap items-center gap-3">
+              <span>
+                {clientId ? `${clientName(clientId)}: ` : "All clients: "}
+                {preview.changes.length === 0
+                  ? `all ${formatNumber(preview.scanned)} resources already match the current rules.`
+                  : `${pluralize(preview.changes.length, "resource")} of ${formatNumber(preview.scanned)} would change project or environment.`}
+                {preview.truncated && ` ${preview.truncated}`}
+              </span>
+              {preview.changes.length > 0 && can("classification.manage") && (
+                <Button size="sm" onClick={() => apply.mutate(preview)} disabled={apply.isPending}>
+                  <Play aria-hidden /> Apply
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" onClick={() => setPreview(null)}>
+                Dismiss
               </Button>
+            </div>
+            {preview.changes.length > 0 && (
+              <details className="mt-1">
+                <summary className="w-fit cursor-pointer font-medium">What would change</summary>
+                <div className="mt-2 rounded-md border bg-card">
+                  <DataTable
+                    caption="Resources that would change"
+                    data={preview.changes}
+                    filterKey={clientId ?? ""}
+                    pageSize={DETAILED_PAGE_SIZE}
+                    dense
+                    getRowId={(c) => c.id}
+                    columns={[
+                      {
+                        id: "resource",
+                        header: "Resource",
+                        accessorFn: (c) => preview.before.get(c.id)?.name ?? "",
+                        cell: ({ row: { original: c } }) => {
+                          const r = preview.before.get(c.id);
+                          return (
+                            <div>
+                              <Link
+                                href={href(`/inventory/${c.id}`)}
+                                className="font-medium wrap-anywhere hover:underline"
+                              >
+                                {r?.name ?? "Resource"}
+                              </Link>
+                              {!clientId && r && (
+                                <p className="text-xs text-muted-foreground">
+                                  {clientName(r.clientId)}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        },
+                      },
+                      {
+                        id: "project",
+                        header: "Project",
+                        enableSorting: false,
+                        cell: ({ row: { original: c } }) => (
+                          <Replaced
+                            before={preview.before.get(c.id)?.projectId ?? null}
+                            after={c.project_id}
+                            name={(id) => nameIn(projects, id)}
+                          />
+                        ),
+                      },
+                      {
+                        id: "environment",
+                        header: "Environment",
+                        enableSorting: false,
+                        cell: ({ row: { original: c } }) => (
+                          <Replaced
+                            before={preview.before.get(c.id)?.environmentId ?? null}
+                            after={c.environment_id}
+                            name={(id) => nameIn(environments, id)}
+                          />
+                        ),
+                      },
+                    ]}
+                  />
+                </div>
+              </details>
             )}
-            <Button size="sm" variant="ghost" onClick={() => setPreview(null)}>
-              Dismiss
-            </Button>
           </div>
         )}
         {rules.error ? (
@@ -421,6 +574,7 @@ function RulesCard() {
         ) : (
           <DataTable<ClassificationRule>
             data={sorted}
+            filterKey={""}
             isLoading={rules.isLoading}
             getRowId={(r) => r.id}
             dense
@@ -438,9 +592,16 @@ function RulesCard() {
                         Disabled
                       </Badge>
                     )}
-                    <p className="text-xs text-muted-foreground">
-                      {r.clientId ? (clients.get(r.clientId)?.name ?? "Client") : "All clients"}
-                    </p>
+                    {r.clientId ? (
+                      <p className="text-xs text-muted-foreground">{clientName(r.clientId)}</p>
+                    ) : (
+                      <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                        <Badge variant="info" title="Applies to every client">
+                          <Globe2 aria-hidden /> {WHOLE_ORGANIZATION}
+                        </Badge>
+                        {can("classification.manage") && !wholeAllowed && "View only"}
+                      </p>
+                    )}
                   </div>
                 ),
               },
@@ -462,8 +623,8 @@ function RulesCard() {
                 enableSorting: false,
                 cell: ({ row: { original: r } }) =>
                   [
-                    r.projectId && `Project: ${projectName.get(r.projectId) ?? "—"}`,
-                    r.environmentId && `Environment: ${envName.get(r.environmentId) ?? "—"}`,
+                    r.projectId && `Project: ${nameIn(projects, r.projectId)}`,
+                    r.environmentId && `Environment: ${nameIn(environments, r.environmentId)}`,
                   ]
                     .filter(Boolean)
                     .join(" · "),
@@ -475,7 +636,7 @@ function RulesCard() {
                 enableSorting: false,
                 meta: { className: "w-12 text-right" },
                 cell: ({ row: { original: r } }) =>
-                  can("classification.manage") && (
+                  editable(r) && (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${r.name}`}>
@@ -483,7 +644,7 @@ function RulesCard() {
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
-                        <DropdownMenuItem onSelect={() => setEditing(r)}>Edit</DropdownMenuItem>
+                        <DropdownMenuItem onSelect={() => edit(r)}>Edit</DropdownMenuItem>
                         <DropdownMenuItem
                           className="text-destructive"
                           onSelect={() => setDeleting(r)}
@@ -499,13 +660,18 @@ function RulesCard() {
         )}
       </CardContent>
       {editing && (
-        <RuleDialog rule={editing === "new" ? null : editing} onClose={() => setEditing(null)} />
+        <RuleDialog
+          rule={editing === "new" ? null : editing}
+          scopeClientId={clientId}
+          onClose={() => setEditing(null)}
+        />
       )}
       <AlertDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete rule “{deleting?.name}”?</AlertDialogTitle>
             <AlertDialogDescription>
+              {deleting?.clientId === null && "This rule applies to the whole organization. "}
               Resources keep their current assignment until rules are applied again.
             </AlertDialogDescription>
           </AlertDialogHeader>

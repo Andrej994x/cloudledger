@@ -185,10 +185,12 @@ stateDiagram-v2
 | `governance` | locks, RBAC role assignments, Azure Policy (C2, C5)                                                       |
 | `monitoring` | Monitor alerts, Backup items, Backup jobs, patch assessment, impacted resources, planned maintenance (C5) |
 | `validate`   | none (authenticates and refreshes the subscription list)                                                  |
+| `identity`   | Microsoft Graph connections only: users, groups, applications and their relations                         |
 
 The narrow kinds `changes`, `governance` and `monitoring` exist for bounded retries; users and
 the scheduler start `full` jobs. Existing connections get the C2–C6 capabilities on their next
-Full Sync without any user action (worker contract 3).
+Full Sync without any user action (worker contract 3; Microsoft Graph Core raised it to 4, the choice of subscriptions
+to 5, the relations of a directory to 6, and their limits to 7).
 
 A `full` job runs these stages in order. **Each stage fails in isolation**: an error is
 recorded against its capability and the next stage still runs.
@@ -410,6 +412,41 @@ stage has its own capability status, freshness, coverage and the statistics
   successful read is recorded on the subscription (`cloud_subscriptions.forecast_read_at`),
   also when Microsoft returned no rows. A failed read is retried the same day.
 
+### Identity job (Microsoft Graph)
+
+A Microsoft Graph connection has one job kind, `identity`, on the same queue, lease and schedule. The
+worker chooses the engine by the connection's provider (`src/lib/sync/identity-engine.ts`); an Azure
+connection never gets this kind, and a Graph connection never gets an Azure one. This is the same with one
+App Registration for both (GR-11): two connections, two jobs, and a failure of one does not reach the other.
+
+1. **Sign-in and own permissions.** If the application can change something (GR-10), the job ends here
+   and nothing is read.
+2. **Four lists, independent of each other.** One failure does not stop the others.
+3. **A list is stored only after it was read to its end** (`sync_stage_rows`, then
+   `sync_commit_directory` in one transaction, which also stores the date of the read). A failed,
+   incomplete or refused read keeps the last complete list. An empty user list is a failed read,
+   because every tenant has at least one user.
+4. **Objects missing from complete reads.** The first one without an object only remembers it (`missing_since`); the
+   second sets `not_returned_since` (L-02). Never "deleted": reading to the last page does not prove one moment in time.
+   **Relations** follow after the lists: owners, granted permissions, federated credentials and direct members, each with
+   its own state (`sync_commit_directory_links`). A failed relation never stops a list. Differences between two complete
+   reads become the history. [Details](./progress/IDENTITY_V1_EXPANSION.md).
+5. **Throttling:** `Retry-After` is honoured. A longer wait is stored per tenant and application, shared
+   by every connection that uses the same pair, and the unread lists are retried later. A postponed
+   list keeps its data and date and is shown as not read again, not as current.
+6. **Credential notices** are written after the commit (30 days or the organization's value, 7 days,
+   expired; once each). The first read sends one summary. A daily check covers dates that pass between
+   reads.
+7. **When a person is needed.** The connection becomes `error`, and leaves the schedule, only when
+   repeating cannot help: sign-in refused, a permission that allows changes, or all four lists refused.
+   Failed reads of all lists and an unreachable Microsoft Entra ID leave it `degraded`, so the follow-up
+   and the schedule try again.
+8. **A job that ends without its engine** (the worker stopped for good, or failed outside it): when it
+   becomes `failed`, the database marks the lists its last attempt did not store as not read (trigger
+   `sync_jobs_unread_lists`; `private.directory_reads` records which attempt stored each list). While
+   it can still be repeated, nothing changes. If the connection is locked at that moment, for example
+   because it is being disconnected, the next maintenance run (`enqueue_scheduled_syncs`) marks them.
+
 ## Outcome and capability status
 
 | Job status  | Meaning                                                                    | Connection status |
@@ -472,4 +509,6 @@ The worker needs `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SECRET_KEY` and the
 after the current job (an idle poll is cut short). Logs never include credentials or tokens.
 
 Maintenance (every 5 minutes): `recover_stale_sync_jobs(600)`, `enqueue_scheduled_syncs()`,
-`apply_retention()`.
+`schedule_pending_sync_follow_ups()`, then retention and credential notices in small turns for up to
+30 seconds ([how](./DATABASE.md#retention)), and orphaned profile pictures. On a database without
+migration `20261230000200` the worker uses `notify_expiring_credentials()` and `apply_retention()` as before.

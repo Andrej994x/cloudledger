@@ -27,9 +27,12 @@ do yet, so nothing is mistaken for a feature.
   CloudLedger already reads, and keeps the definition id as Microsoft's reference. Definition names
   need a new Resource Graph read (`microsoft.authorization/policydefinitions`), which is an owner
   decision; none is invented.
-- **Azure RBAC principals are shown by id.** User, group and application names need Microsoft Graph
-  permissions that CloudLedger does not ask for. Only a user-assigned managed identity in the
-  inventory gets its name. The list shows stored role assignments, not effective access.
+- **Azure RBAC principals are ids for the Azure connection.** A name comes from the optional Microsoft
+  Graph connection of the same organization, client and tenant, or, for a user-assigned managed
+  identity, from the inventory. Without a sure match the id stays, with the reason. Foreign groups and
+  devices are never named; the page says that CloudLedger does not read names for that type and claims
+  nothing else about them. The list shows stored role assignments, not effective access. Members without
+  the Identity permission see ids only, and the RBAC CSV contains ids.
 - **Service Health "Ended" is not Microsoft's status (O-1).** Event history calls maintenance and
   advisories "Ended" once their impact window has passed, although Microsoft may still return
   "Active". The Maintenance tab shows Microsoft's status. The rule is unchanged; telling the two
@@ -183,6 +186,91 @@ do yet, so nothing is mistaken for a feature.
 - **Typed inventory views** filter stored inventory rows by Microsoft resource type; they add
   no new properties.
 
+### Clients, tenants and subscriptions
+
+- **Pages cannot be limited to one tenant.** The scope is client, then subscription, project or environment.
+  Subscriptions are listed by tenant, and Connections and Identity show each tenant on its own
+  ([why](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#311-client-tenant-services-and-monitoring-scope)).
+- **The tenant of older subscriptions is not known.** It is stored since migration `20261226000100`; until the list of
+  subscriptions is read again they are shown as "Tenant not confirmed".
+- **The same subscription under two clients counts for each.** Within one client the database refuses it. Two clients
+  are separate on purpose, so the totals of all clients contain it twice.
+- **A subscription found later waits.** With "Require approval" (the default) nothing of it is read until somebody
+  approves it, so its costs and resources are missing from every total until then. The connection and a notification say so.
+- **Excluding a subscription keeps its stored data** in lists and totals; it is no longer updated.
+- **A subscription cannot be moved to another connection of the client with its history.** While the first connection holds
+  its data, also a disconnected one, the second cannot read it: the totals would contain it twice. It can move after
+  the first connection is deleted with its data.
+- **The permission check reads a sample before the choice of subscriptions** (at most three of them, nothing is stored).
+  [What it reads](./AZURE_CONNECTION_GUIDE.md#choosing-monitored-subscriptions).
+
+### Microsoft Graph (Identity)
+
+- **Hardly verified with Microsoft.** Two real directories were read, a workforce one (2026-12-25 and 2026-12-26) and a customer one
+  (2026-12-30): the three permissions returned all four lists. They were not yet compared with the Microsoft Entra admin center. The lists
+  added on 2026-12-31 (owners, permissions, federated credentials, members) were read in no real directory. Other tenants, how fast a new consent takes effect, large lists and throttling are not verified ([plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#73-what-mocks-cannot-prove)).
+- **The access covers a whole tenant.** CloudLedger cannot limit it to one client or subscription.
+- **The permission check has limits (GR-10).** It sees the application permissions Microsoft returns,
+  not Entra directory roles, Azure roles, ownership or delegated permissions. It needs
+  `Application.Read.All`; without it the result is "Not checked", not "read only". Names come from
+  Microsoft's published reference of 2026-12-24, so a newer permission is shown as unknown until the
+  reference is updated. The reference covers Microsoft Graph only: permissions of any other API are
+  "could not tell".
+- **An open page notices lost access with a delay.** If a role, a client or the membership is taken from a
+  member, the database refuses the next request at once. What is already on an open page disappears
+  within about 30 seconds, in a background tab within about 2 minutes or when it is shown again, and
+  after 5 minutes at most without a connection. What was already seen, copied or downloaded cannot be
+  taken back. This applies to every module: [CX-J-01](./progress/UI_UX_BACKLOG.md#application-wide-task-data-already-on-an-open-page-cx-j-01).
+- **The warning about a shared tenant can be incomplete.** It names only clients the member can see. An
+  administrator limited to some clients is told so for every tenant, and not whether a hidden client
+  uses this one. Nobody is told about another organization.
+- **No memberships, owners, sign-ins, roles, licenses or multifactor state.** The number of members of a
+  group is not known.
+- **A list is stored only when it was read to its end.** An interrupted read keeps the last complete one
+  and says so. A very large tenant (more than 5,000 pages per list) is never stored in part.
+- **A missing object is "no longer returned", not "deleted".** Microsoft does not say why.
+- **Credential notices depend on reading.** They come from the last complete read. A failing connection
+  sends none for new credentials, and its Action Center entries say that the data is old. Managed
+  identities are listed, but never reported as expiring: Microsoft renews them.
+- **Notices already received.** A credential notice can no longer be read after the role or the client is
+  taken away. The older categories (synchronization, Azure Monitor alerts) keep their rule: a member of the
+  organization still reads the ones they received before.
+- **Expired is not the same as broken.** Microsoft Graph returns end dates, not whether an application works. An
+  expired secret or certificate therefore stays listed until Microsoft no longer returns it (or a later complete read
+  shows another end date), and the text says that it is not known whether the application still works.
+- **"No open items" needs a complete and current read of everything the role may see.** Otherwise the Action Center
+  and the dashboard say what was not read or is old. What a role may not see is named as such, without a number.
+  Without a Microsoft Graph connection, which is optional, the text says that application credentials are not included.
+- **Directory data of an active connection that keeps failing is not deleted by time**; only data no
+  longer returned or of a disconnected connection is (30 days).
+- **The same application can be used in two organizations of CloudLedger.** Only within one organization
+  is the use of one application for both Azure and Graph checked; saying more would disclose another
+  organization's connection.
+- **One App Registration is one identity (GR-11).** If the customer uses one application for Azure and
+  Microsoft Graph, an exposed secret, a deleted application or a policy against it affects both. Two
+  applications separate them. Status, data, synchronizations and disconnecting are separate in both models.
+- **One application serves one client.** A tenant used by several clients needs applications for each.
+- **A write permission of a shared application stops Graph, not Azure.** The Azure form does not look at
+  Graph permissions, and an existing Azure connection goes on when one is found later.
+- **CloudLedger cannot tell which Entra secret it stores.** It keeps the secret's value without a key ID, and
+  Microsoft lists key IDs, names and dates without values. "Credential expires" is therefore only the date a
+  person entered with the secret, otherwise "Not known", also when Identity lists a single secret of that
+  application. No date is chosen by assumption.
+- **The expiry of a shared secret is listed twice**, once for each connection.
+- **Disconnecting changes nothing in Microsoft Entra or Azure.** Roles, consent, application and secret
+  stay until they are removed there.
+- **The reason of a failed check is not always known.** Where Microsoft does not name it, CloudLedger lists
+  possible causes.
+- **The tenant's name is not shown**, only its ID: the name needs a further permission.
+- **Other directories of a client can stay unknown.** CloudLedger names one only if it is linked to an Azure
+  subscription it reads. The others are added with their tenant ID
+  ([what Microsoft offers](./AZURE_PROVIDER_CONTRACTS.md#finding-further-directories)).
+- **The sign-in address of customers is not read.** In an Azure AD B2C or External ID directory it is outside the
+  basic profile that `User.ReadBasic.All` returns. An empty email does not mean that the person has none.
+- **The same person in two directories is two entries.** They are never merged, also not by email address.
+- **Client secrets only.** Certificates and federation, and an application managed by CloudLedger, are the
+  second phase.
+
 ## FinOps
 
 - **No currency conversion.** Multi-currency estates show one total per currency.
@@ -216,6 +304,10 @@ do yet, so nothing is mistaken for a feature.
   page (use the browser's "Save as PDF").
 - English only; dates and numbers follow the browser locale.
 - Cost records and audit logs are kept indefinitely (no retention setting yet).
+- **A member limited to some clients does not see audit entries without a client** (members, settings, the
+  organization) or of a deleted client, and the page says so. Owners always see everything.
+- **Retention of a kind of data that always runs into its time limit is not finished by itself.** The worker reports the
+  organization and the kind on every run and goes on with all others; somebody has to look at it.
 
 ## Security
 
@@ -281,11 +373,50 @@ do yet, so nothing is mistaken for a feature.
 
 ## Quality
 
+- **OPEN, to be solved before a general worker runs against the owner's development database: test records that are
+  not marked as synthetic.** Integration tests of 4 and 10 December 2026 wrote to that database, before tests were limited
+  to a disposable one. Counted on 2026-12-26: 330 of its 492 subscriptions belong to test organizations but have
+  `is_synthetic = false` (310 connections, 125 organizations; 398 such connections with those that have no subscription).
+  They are separate organizations, so no real client's data contains them.
+  - A general worker leaves out only connections marked as synthetic. Its first maintenance would queue a Full
+    Sync for up to 40 of these connections, each with an invented credential sent to Microsoft's sign-in, and would mark
+    182 others as failed.
+  - Until this is decided, only `pnpm sync:controlled` and `pnpm worker:dev` (one real organization) run there. The records were not changed.
+  - To decide: mark them, remove them, or move the real connections to a clean database. Each needs its own approval,
+    a backup and a rehearsal.
 - Accessibility: CI runs an automated axe scan (`tests/e2e/accessibility.spec.ts`, part of
   `pnpm test:e2e`) on 21 public pages in both themes and 19 signed-in pages. Automated rules do
   not prove conformance; keyboard-only and screen-reader passes are manual
   ([MANUAL_TESTING.md](./MANUAL_TESTING.md#8-accessibility)).
-- No load or performance test suite.
+- **Reads that ended at 1,000 rows (L-04, corrected 2026-12-31).** The Data API returns at most 1,000 rows of an answer and
+  does not say that there are more. Classification rules, budgets, policies, members, invitations, environments, saved views,
+  histories, relationships of a resource, the choices of a filter in Inventory and the notice about a tenant used twice are now
+  read to the end, as the lists, reports and files were before (`tests/integration/complete-reads.test.ts`).
+- **A long list that changes while it is loaded.** A list of more than 1,000 rows is read in several requests, with checks that notice most
+  changes in between. When one row is removed and another one is added at the same moment, in a part that was read already, the result is the
+  list as it was when that part was read. The next loading shows the new one.
+- **More than about 200 monitored subscriptions in one connection (corrected 2026-12-31).** Requests that name every
+  subscription go in parts of 100. Checked with 250 synthetic subscriptions; no real tenant of that size was read.
+- **A Microsoft Graph list that changes while its pages are read (L-02).** Microsoft does not promise one state for all
+  pages. An object is "no longer returned" only after two complete reads without it. A read in which an object moved between
+  pages therefore changes nothing, but a real removal is shown one synchronization later. CloudLedger never says "deleted".
+- **Microsoft Graph, what the three permissions cannot show** (details in
+  [IDENTITY_V1_EXPANSION](./progress/IDENTITY_V1_EXPANSION.md)): delegated permission grants, owners of groups, hidden members,
+  service principals in groups, nested membership, sign-in activity, directory roles and whether an account is enabled. For
+  these CloudLedger says "not collected" or marks the list as incomplete; it never shows zero.
+- **Which secret CloudLedger uses cannot be known (L-03).** Microsoft returns ids and dates, never the value. For its own
+  application CloudLedger lists all secrets and warns that the connection needs a new one only when all of them end.
+- **After the migrations of 2026-12-31 owners, permissions, federated credentials and members say "Not read yet" until the next
+  synchronization of the directory.** Identity and the details in Connections say so for each of them, and the row says "Data incomplete."
+- **Members of groups are practically never "Read completely" with the three permissions.** Microsoft's list of the members of one group
+  leaves out service principals, and a Microsoft 365 group does not say whether it hides its members. CloudLedger says "Read with limits"
+  and what these limits are; it cannot say which group has a member that is missing.
+- **Applications of Microsoft are recognized by two documented tenants and 283 published application IDs** (read on 2027-01-01). One that
+  Microsoft does not publish keeps "another tenant" or "unknown". The list has to be read again from time to time.
+- **Notifications sent before 2027-01-01 keep their text**, without the service of the connection.
+- **A tab of `pnpm dev` that loads again and again** was seen three times and not reproduced. Its cause is not known.
+- **Load and performance** were measured on one computer with synthetic data only
+  ([results](./progress/IDENTITY_V1_EXPANSION.md#11-measured)); Microsoft's own response times and limits are not part of them.
 - **E2E build check is a pattern scan (CX-VREM-R2-04).** Playwright's global setup refuses a
   non-disposable stack, `E2E_BASE_URL` and reused servers, and requires every
   `supabaseUrl:"…"` inlined in `.next` to be the test stack's. The scan reads only that

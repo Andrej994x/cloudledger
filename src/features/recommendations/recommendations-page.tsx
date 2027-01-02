@@ -1,9 +1,11 @@
 "use client";
 
+import { DETAILED_PAGE_SIZE } from "@/lib/use-page";
+import { cn } from "@/lib/utils";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Lightbulb, PiggyBank } from "lucide-react";
+import { ExternalLink, Lightbulb, PiggyBank } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
   PriorityBadge,
   RECOMMENDATION_STATUS_LABELS,
@@ -17,15 +19,12 @@ import {
   MultiFilter,
   SearchInput,
 } from "@/components/shared/filters";
-import { HistoryTimeline } from "@/components/shared/history";
 import { PageHeader } from "@/components/shared/page-header";
-import { ErrorState, LoadingBlock } from "@/components/shared/states";
-import { StatTile } from "@/components/shared/stat-tile";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { CodeBlock } from "@/components/ui/code-block";
-import { Textarea } from "@/components/ui/input";
+import { ErrorState } from "@/components/shared/states";
 import { Label } from "@/components/ui/label";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { IdentityAdvice } from "@/features/identity/identity-advice";
+import { StatTile, TILE_GRID } from "@/components/shared/stat-tile";
 import {
   Select,
   SelectContent,
@@ -34,22 +33,15 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  Sheet,
-  SheetBody,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
-import {
-  useClientMap,
   useMemberName,
-  useMembers,
   useRepoMutation,
   useRepoQuery,
+  useClientName,
+  useResourcesById,
+  useSubscriptions,
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
-import { useQueryParam } from "@/lib/data/use-query-param";
+import { useQueryParam, useQueryParams } from "@/lib/data/use-query-param";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { formatDate, formatNumber, relativeTime, titleCase } from "@/lib/domain/format";
 import {
@@ -65,7 +57,7 @@ import { ACTIVE_RECOMMENDATION_STATUSES } from "@/features/shared/insights";
 import { useScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useSourceTile } from "@/features/shared/source-tile";
-import { CapabilityReadState } from "@/features/shared/capability-read-state";
+import { CapabilityReadState, AboutData } from "@/features/shared/capability-read-state";
 import { notReturnedSince } from "@/lib/domain/not-returned";
 import { RECORD_VIEW_LABEL, recordView } from "@/lib/domain/provider-state";
 import {
@@ -73,8 +65,27 @@ import {
   ADVISOR_STATUS_LABEL,
   SAVINGS_PERIOD_LABEL,
   type AdvisorProviderStatus,
+  SAVINGS_PERIOD_SHORT,
 } from "@/lib/domain/advisor";
 import { compareDecimal } from "@/lib/domain/decimal";
+import {
+  advisorMicrosoftState,
+  TEAM_OPEN_STATUSES,
+  TEAM_STATUS_LABELS,
+  withoutResource,
+} from "@/lib/domain/record-state";
+import {
+  Fact,
+  Facts,
+  RecordHistory,
+  RecordNotice,
+  RecordPanel,
+  RecordSection,
+  TechnicalDetails,
+  type WorkflowInput,
+} from "@/features/shared/record-panel";
+import { StatePair } from "@/features/shared/state-pair";
+import { ARCHIVED, NO_ROLE, RECOMMENDATION_MEANING } from "@/features/shared/workflow-meaning";
 import { AdvisorSavingsCell, advisorSavingsValues } from "./advisor-savings";
 
 const IMPACT_RANK: Record<Priority, number> = { critical: 0, high: 1, medium: 2, low: 3 };
@@ -111,9 +122,42 @@ export function compareSavings(a: Recommendation, b: Recommendation): number {
 }
 
 export function RecommendationsPage() {
+  const identity = useCan()("identity.view");
+  const [params, setParams] = useQueryParams();
+  if (!identity) return <AdvisorRecommendations />;
+  const tab = params.get("tab") === "identity" ? "identity" : "advisor";
+  const tabs = (
+    <TabsList>
+      <TabsTrigger value="advisor">Azure Advisor</TabsTrigger>
+      <TabsTrigger value="identity">Identity</TabsTrigger>
+    </TabsList>
+  );
+  return (
+    <Tabs
+      value={tab}
+      onValueChange={(v) => setParams({ tab: v === "advisor" ? null : v, recommendation: null })}
+    >
+      <TabsContent value="advisor" className="pt-0">
+        <AdvisorRecommendations tabs={tabs} />
+      </TabsContent>
+      <TabsContent value="identity" className="pt-0">
+        <PageHeader
+          title="Recommendations"
+          description="What to do about applications that stand out in Microsoft Entra ID."
+        />
+        {tabs}
+        <div className="mt-4">
+          <IdentityAdvice />
+        </div>
+      </TabsContent>
+    </Tabs>
+  );
+}
+
+function AdvisorRecommendations({ tabs }: { tabs?: ReactNode }) {
   const { clientId } = useScope();
   const href = useHref();
-  const clients = useClientMap();
+  const clientName = useClientName();
   const [selectedId, setSelectedId] = useQueryParam("recommendation");
   const [view, setView] = useState<RecordView>("current");
   const [search, setSearch] = useState("");
@@ -151,12 +195,11 @@ export function RecommendationsPage() {
     ],
     [recs.data, linked.data],
   );
-  const resources = useRepoQuery(["resources", "names", ids], async (r) =>
-    ids.length ? (await r.listResources({ ids, pageSize: 500, includeDeleted: true })).rows : [],
-  );
+  const resources = useResourcesById(ids);
   const resourceName = useMemo(
-    () => new Map((resources.data ?? []).map((r) => [r.id, r.name])),
-    [resources.data],
+    () => (id: string | null) =>
+      id ? (resources ? (resources.get(id)?.name ?? "Resource not found") : "…") : "",
+    [resources],
   );
 
   const all = scope.ready ? scope.filter(recs.data ?? []) : [];
@@ -167,9 +210,7 @@ export function RecommendationsPage() {
         (!statuses.length || statuses.includes(x.status)) &&
         (!impacts.length || impacts.includes(x.impact ?? NOT_PROVIDED)) &&
         (!search ||
-          `${x.title} ${resourceName.get(x.resourceId ?? "") ?? ""}`
-            .toLowerCase()
-            .includes(search.toLowerCase())),
+          `${x.title} ${resourceName(x.resourceId)}`.toLowerCase().includes(search.toLowerCase())),
     )
     .sort(
       (a, b) => impactRank(a) - impactRank(b) || b.firstDetectedAt.localeCompare(a.firstDetectedAt),
@@ -184,7 +225,7 @@ export function RecommendationsPage() {
     () => [
       {
         id: "impact",
-        header: "Impact (Azure Advisor)",
+        header: "Impact",
         accessorFn: (x) => impactRank(x),
         cell: ({ row }) => <PriorityBadge priority={row.original.impact} />,
       },
@@ -202,10 +243,8 @@ export function RecommendationsPage() {
               {row.original.title}
             </button>
             <p className="text-xs text-muted-foreground">
-              {row.original.resourceId
-                ? (resourceName.get(row.original.resourceId) ?? "Resource")
-                : "Subscription"}
-              {!clientId && ` · ${clients.get(row.original.clientId)?.name ?? ""}`}
+              {row.original.resourceId ? resourceName(row.original.resourceId) : "Subscription"}
+              {!clientId && ` · ${clientName(row.original.clientId)}`}
             </p>
           </div>
         ),
@@ -224,7 +263,7 @@ export function RecommendationsPage() {
       },
       {
         id: "savings",
-        header: "Savings estimate (Azure Advisor)",
+        header: `Savings estimate (${SAVINGS_PERIOD_SHORT})`,
         accessorFn: (x) => x,
         sortingFn: (a, b) => compareSavings(a.original, b.original),
         cell: ({ row }) => <AdvisorSavingsCell rec={row.original} />,
@@ -242,14 +281,26 @@ export function RecommendationsPage() {
         cell: ({ row }) => <RecommendationStatusBadge status={row.original.status} />,
       },
     ],
-    [clientId, clients, resourceName, setSelectedId],
+    [clientId, clientName, resourceName, setSelectedId],
   );
 
   return (
     <>
       <PageHeader
         title="Recommendations"
-        description="Azure Advisor recommendations, as Microsoft returns them, with your team's workflow."
+        description="From Azure Advisor, unchanged, with your team's status."
+        help={
+          <AboutData
+            title="Azure Advisor"
+            text={
+              <p>
+                Impact, solution and savings are Microsoft&apos;s. Microsoft does not document the
+                period of a savings estimate, so none is stated, and estimates are never added
+                together. Your status is kept in CloudLedger and changes nothing in Azure.
+              </p>
+            }
+          />
+        }
         actions={
           <ExportCsvButton<Recommendation>
             name="recommendations"
@@ -262,10 +313,10 @@ export function RecommendationsPage() {
               { header: "Advisor state", value: (x) => advisorStateLabel(x) },
               { header: "Record", value: (x) => RECORD_VIEW_LABEL[recordView(x)] },
               { header: "Your status", value: (x) => RECOMMENDATION_STATUS_LABELS[x.status] },
-              { header: "Client", value: (x) => clients.get(x.clientId)?.name },
+              { header: "Client", value: (x) => clientName(x.clientId) },
               {
                 header: "Resource",
-                value: (x) => (x.resourceId ? resourceName.get(x.resourceId) : ""),
+                value: (x) => resourceName(x.resourceId),
               },
               // Exact text as Advisor returned it; never summed (CBD-28a).
               { header: "savingsAmount (Azure Advisor)", value: (x) => x.advisorSavingsAmount },
@@ -288,6 +339,7 @@ export function RecommendationsPage() {
           />
         }
       />
+      {tabs && <div className="mb-4">{tabs}</div>}
       <ScopeNotice filter={scope} />
       <CapabilityReadState
         capability="advisor"
@@ -297,8 +349,8 @@ export function RecommendationsPage() {
       />
       {noSource && (
         <p role="status" className="mb-4 text-sm">
-          No enabled Azure connection in this scope. Current Advisor coverage is unavailable. Any
-          saved records remain accessible.
+          No enabled Azure connection in this scope: current recommendations are unavailable. Saved
+          records stay readable.
         </p>
       )}
       {(!noSource || all.length > 0) &&
@@ -307,11 +359,9 @@ export function RecommendationsPage() {
         recs.data &&
         !recs.error &&
         scope.ready && (
-          <div className="mb-5 grid gap-4 sm:grid-cols-3">
+          <div className={cn(TILE_GRID[3], "mb-4")}>
             <StatTile
-              label={
-                view === "current" ? "Current Advisor recommendations" : RECORD_VIEW_LABEL[view]
-              }
+              label={view === "current" ? "Current recommendations" : RECORD_VIEW_LABEL[view]}
               icon={<Lightbulb />}
               {...tile(all.length, `${formatNumber(open.length)} open in your workflow`, {
                 brief: true,
@@ -322,18 +372,16 @@ export function RecommendationsPage() {
               icon={<PiggyBank />}
               {...tile(
                 all.filter((x) => advisorSavingsValues(x).length > 0).length,
-                "Estimates are shown per recommendation, never added together (Microsoft guidance).",
+                "Per recommendation, never added together",
                 { brief: true },
               )}
             />
             <StatTile
               label="High impact"
               tone="warning"
-              {...tile(
-                all.filter((x) => x.impact === "high").length,
-                "Impact as provided by Azure Advisor",
-                { brief: true },
-              )}
+              {...tile(all.filter((x) => x.impact === "high").length, "As rated by Azure Advisor", {
+                brief: true,
+              })}
             />
           </div>
         )}
@@ -415,9 +463,11 @@ export function RecommendationsPage() {
       ) : (
         <DataTable
           caption="Recommendations"
+          pageSize={DETAILED_PAGE_SIZE}
           data={rows}
           columns={columns}
           narrowOrder={NARROW_ORDER}
+          filterKey={JSON.stringify([view, search, categories, statuses, impacts, scope.scope])}
           isLoading={recs.isLoading || !scope.ready}
           getRowId={(x) => x.id}
           empty={
@@ -427,17 +477,41 @@ export function RecommendationsPage() {
           }
         />
       )}
-      <RecommendationSheet
-        rec={selected}
-        resourceName={selected?.resourceId ? (resourceName.get(selected.resourceId) ?? null) : null}
-        resourceHref={selected?.resourceId ? href(`/inventory/${selected.resourceId}`) : null}
-        clientName={selected ? (clients.get(selected.clientId)?.name ?? "") : ""}
-        onClose={() => setSelectedId(null)}
-        onOpen={setSelectedId}
-      />
+      {selected && (
+        <RecommendationSheet
+          rec={selected}
+          resourceName={selected.resourceId ? resourceName(selected.resourceId) : null}
+          resourceHref={selected.resourceId ? href(`/inventory/${selected.resourceId}`) : null}
+          clientName={clientName(selected.clientId)}
+          onClose={() => setSelectedId(null)}
+          onOpen={setSelectedId}
+        />
+      )}
     </>
   );
 }
+
+/** Microsoft's public lists of the recommendations of a category, with a link to each guide. */
+const ADVISOR_REFERENCE: Partial<Record<string, { name: string; href: string }>> = {
+  reliability: {
+    name: "reliability",
+    href: "https://learn.microsoft.com/azure/advisor/advisor-reference-reliability-recommendations",
+  },
+  performance: {
+    name: "performance",
+    href: "https://learn.microsoft.com/azure/advisor/advisor-reference-performance-recommendations",
+  },
+  cost: {
+    name: "cost",
+    href: "https://learn.microsoft.com/azure/advisor/advisor-reference-cost-recommendations",
+  },
+  operational: {
+    name: "operational excellence",
+    href: "https://learn.microsoft.com/azure/advisor/advisor-reference-operational-excellence-recommendations",
+  },
+};
+
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 function RecommendationSheet({
   rec: x,
@@ -447,7 +521,7 @@ function RecommendationSheet({
   onClose,
   onOpen,
 }: {
-  rec: Recommendation | null;
+  rec: Recommendation;
   resourceName: string | null;
   resourceHref: string | null;
   clientName: string;
@@ -456,297 +530,235 @@ function RecommendationSheet({
 }) {
   const can = useCan();
   const memberName = useMemberName();
-  const { data: members = [] } = useMembers();
-  const [status, setStatus] = useState<RecommendationStatus | "">("");
-  const [note, setNote] = useState("");
-  const history = useRepoQuery(
-    ["recommendation-history", x?.id],
-    (r) => r.getRecommendationHistory(x!.id),
-    {
-      enabled: !!x,
-    },
+  const subscriptions = useSubscriptions(x.clientId);
+  const history = useRepoQuery(["recommendation-history", x.id], (r) =>
+    r.getRecommendationHistory(x.id),
   );
   // D4: other records of the same Advisor recommendation (earlier, archived ones).
   const related = useRepoQuery(
-    ["recommendations", "related", x?.providerIdentity],
-    (r) => r.listRecommendations({ providerIdentity: x!.providerIdentity!, view: "all" }),
-    { enabled: !!x?.providerIdentity },
+    ["recommendations", "related", x.providerIdentity],
+    (r) => r.listRecommendations({ providerIdentity: x.providerIdentity!, view: "all" }),
+    { enabled: !!x.providerIdentity },
   );
-  const others = (related.data ?? []).filter((o) => o.id !== x?.id);
-  const archived = !!x?.retiredAt;
   const update = useRepoMutation(
-    (
-      r,
-      input: { status?: RecommendationStatus; note?: string | null; assignedTo?: string | null },
-    ) => r.updateRecommendation(x!.id, input),
+    (r, input: WorkflowInput<RecommendationStatus>) => r.updateRecommendation(x.id, input),
     {
       success: "Recommendation updated",
       invalidate: ["recommendations", "recommendation-history", "actions"],
-      onSuccess: () => {
-        setNote("");
-        setStatus("");
-      },
     },
   );
+  const others = (related.data ?? []).filter((o) => o.id !== x.id);
+  const archived = !!x.retiredAt;
+  const microsoft = advisorMicrosoftState(x);
+  const savings = advisorSavingsValues(x);
+  const reference = x.category ? ADVISOR_REFERENCE[x.category] : undefined;
+  const subscription = subscriptions.data?.find((s) => s.id === x.subscriptionId)?.displayName;
   return (
-    <Sheet open={!!x} onOpenChange={(o) => !o && onClose()}>
-      <SheetContent className="sm:max-w-xl">
-        {x && (
-          <>
-            <SheetHeader>
-              <div className="flex flex-wrap items-center gap-2">
-                <PriorityBadge priority={x.impact} />
-                <RecommendationStatusBadge status={x.status} />
-                <Badge variant="outline">
-                  {x.category ? titleCase(x.category) : "Category not provided"}
-                </Badge>
-                <Badge variant="outline">Azure Advisor: {advisorStateLabel(x)}</Badge>
-              </div>
-              <SheetTitle className="mt-2">{x.title}</SheetTitle>
-              <SheetDescription>
-                {clientName}
-                {resourceName && (
-                  <>
-                    {" · "}
-                    {resourceHref ? (
-                      <Link href={resourceHref} className="underline">
-                        {resourceName}
-                      </Link>
-                    ) : (
-                      resourceName
-                    )}
-                  </>
-                )}
-              </SheetDescription>
-            </SheetHeader>
-            <SheetBody className="space-y-6">
-              <RecommendationStateNotice rec={x} />
-              {x.notYetReread && !archived && (
-                <p className="rounded-md border px-3 py-2 text-sm text-muted-foreground">
-                  Values not yet re-read from Azure Advisor since the V1 update: impact, solution
-                  and savings show as not provided until the next Advisor read.
-                </p>
-              )}
-              {x.explanation && x.explanation !== x.title && (
-                <section>
-                  <h3 className="text-sm font-semibold">Problem (Azure Advisor)</h3>
-                  <p className="mt-1 text-sm">{x.explanation}</p>
-                </section>
-              )}
-              <section>
-                <h3 className="text-sm font-semibold">Solution (Azure Advisor)</h3>
-                <p className="mt-1 text-sm whitespace-pre-wrap">
-                  {x.recommendedAction ?? (
-                    <span className="text-muted-foreground">Not provided</span>
-                  )}
-                </p>
-              </section>
-              <section className="rounded-lg border bg-surface-muted p-3 text-sm">
-                <h3 className="text-sm font-semibold">Savings estimate (Azure Advisor)</h3>
-                {advisorSavingsValues(x).length ? (
-                  <ul className="mt-1 space-y-1" data-testid="advisor-savings">
-                    {advisorSavingsValues(x).map((v) => (
-                      <li key={v.field}>
-                        <span className="font-medium tabular-nums">{v.shown}</span>{" "}
-                        <span className="text-muted-foreground">
-                          ({v.field}, exact value {v.exact} {x.savingsCurrency};{" "}
-                          {SAVINGS_PERIOD_LABEL})
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="mt-1 text-muted-foreground">Not provided</p>
-                )}
-                {x.limitations && (
-                  <p className="mt-2 text-xs text-muted-foreground">
-                    {x.limitations}{" "}
-                    <a
-                      href={ADVISOR_SAVINGS_GUIDANCE_URL}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="underline"
+    <RecordPanel
+      recordId={x.id}
+      onClose={onClose}
+      title={x.title}
+      badges={
+        <>
+          <PriorityBadge priority={x.impact} />
+          <StatePair
+            className="contents"
+            microsoft={microsoft}
+            team={TEAM_STATUS_LABELS[x.status]}
+            teamOpen={TEAM_OPEN_STATUSES.includes(x.status)}
+          />
+        </>
+      }
+      subtitle={
+        <>
+          {resourceName ? (
+            resourceHref ? (
+              <Link href={resourceHref} className="font-medium text-foreground underline">
+                {resourceName}
+              </Link>
+            ) : (
+              resourceName
+            )
+          ) : (
+            withoutResource(x.externalId)
+          )}
+          {" · "}
+          {clientName}
+        </>
+      }
+      workflow={{
+        id: "rec",
+        status: x.status,
+        assignedTo: x.assignedTo,
+        statuses: RECOMMENDATION_STATUSES,
+        labels: RECOMMENDATION_STATUS_LABELS,
+        meaning: RECOMMENDATION_MEANING,
+        service: "Azure Advisor",
+        locked: archived ? ARCHIVED : can("recommendations.manage") ? null : NO_ROLE,
+        update,
+      }}
+      more={(leave) => (
+        <>
+          {others.length > 0 && (
+            <RecordSection title="Other records of this Advisor recommendation">
+              <ul className="space-y-1">
+                {others.map((o) => (
+                  <li key={o.id}>
+                    <button
+                      type="button"
+                      className="text-left underline"
+                      onClick={() => leave(() => onOpen(o.id))}
                     >
-                      Microsoft guidance
-                    </a>
-                  </p>
-                )}
-              </section>
-              {others.length > 0 && (
-                <section>
-                  <h3 className="text-sm font-semibold">
-                    Other records of this Advisor recommendation
-                  </h3>
-                  <ul className="mt-1 space-y-1 text-sm">
-                    {others.map((o) => (
-                      <li key={o.id}>
-                        <button
-                          type="button"
-                          className="text-left underline"
-                          onClick={() => onOpen(o.id)}
-                        >
-                          {o.retiredAt
-                            ? "Earlier CloudLedger record for this Advisor recommendation (archived)"
-                            : "Current record"}
-                        </button>{" "}
-                        <span className="text-muted-foreground">
-                          · {RECOMMENDATION_STATUS_LABELS[o.status]} ·{" "}
-                          {memberName(o.assignedTo) ?? "Unassigned"} · last change{" "}
-                          {formatDate(o.lastEvaluatedAt)}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              )}
-              {Object.keys(x.evidence).length > 0 && (
-                <section>
-                  <h3 className="text-sm font-semibold">Evidence</h3>
-                  <CodeBlock label="Evidence" className="mt-1 max-h-48 p-3">
-                    {JSON.stringify(x.evidence, null, 2)}
-                  </CodeBlock>
-                </section>
-              )}
-              <dl className="grid grid-cols-2 gap-3 text-sm">
-                <div>
-                  <dt className="text-xs text-muted-foreground">First detected</dt>
-                  <dd>{formatDate(x.firstDetectedAt)}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">Last returned by Azure Advisor</dt>
-                  <dd>{relativeTime(x.lastEvaluatedAt)}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">Assigned to</dt>
-                  <dd>{memberName(x.assignedTo) ?? "Unassigned"}</dd>
-                </div>
-              </dl>
-              {can("recommendations.manage") && !archived && (
-                <section className="space-y-3 rounded-lg border p-4">
-                  <h3 className="text-sm font-semibold">Update</h3>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <Label htmlFor="rec-status">Status</Label>
-                      <Select
-                        value={status || x.status}
-                        onValueChange={(v) => setStatus(v as RecommendationStatus)}
-                      >
-                        <SelectTrigger id="rec-status" className="mt-1 w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {RECOMMENDATION_STATUSES.map((s) => (
-                            <SelectItem key={s} value={s}>
-                              {RECOMMENDATION_STATUS_LABELS[s]}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div>
-                      <Label htmlFor="rec-assignee">Assignee</Label>
-                      <Select
-                        value={x.assignedTo ?? "__none__"}
-                        onValueChange={(v) =>
-                          update.mutate({ assignedTo: v === "__none__" ? null : v })
-                        }
-                      >
-                        <SelectTrigger id="rec-assignee" className="mt-1 w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="__none__">Unassigned</SelectItem>
-                          {members.map((m) => (
-                            <SelectItem key={m.userId} value={m.userId}>
-                              {m.fullName ?? m.email}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                  <div>
-                    <Label htmlFor="rec-note">Note</Label>
-                    <Textarea
-                      id="rec-note"
-                      className="mt-1"
-                      rows={3}
-                      maxLength={2000}
-                      value={note}
-                      onChange={(e) => setNote(e.target.value)}
-                      placeholder="Optional note"
-                    />
-                  </div>
-                  <Button
-                    size="sm"
-                    disabled={
-                      update.isPending || ((!status || status === x.status) && !note.trim())
-                    }
-                    onClick={() =>
-                      update.mutate({
-                        status: status && status !== x.status ? status : undefined,
-                        note: note.trim() || null,
-                      })
-                    }
-                  >
-                    {update.isPending ? "Saving…" : "Save"}
-                  </Button>
-                </section>
-              )}
-              <section>
-                <h3 className="mb-2 text-sm font-semibold">History</h3>
-                {history.isLoading ? (
-                  <LoadingBlock rows={2} />
-                ) : (
-                  <HistoryTimeline
-                    entries={history.data ?? []}
-                    statusLabel={(s) =>
-                      RECOMMENDATION_STATUS_LABELS[s as RecommendationStatus] ?? s
-                    }
-                  />
-                )}
-              </section>
-            </SheetBody>
-          </>
+                      {o.retiredAt
+                        ? "Earlier CloudLedger record for this Advisor recommendation (archived)"
+                        : "Current record"}
+                    </button>{" "}
+                    <span className="text-muted-foreground">
+                      · {RECOMMENDATION_STATUS_LABELS[o.status]} ·{" "}
+                      {memberName(o.assignedTo) ?? "Unassigned"} · last change{" "}
+                      {formatDate(o.lastEvaluatedAt)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </RecordSection>
+          )}
+          <TechnicalDetails ids={[["Azure Advisor ID", x.externalId]]} raw={x.evidence} />
+          <RecordHistory
+            query={history}
+            statusLabel={(s) => RECOMMENDATION_STATUS_LABELS[s as RecommendationStatus] ?? s}
+          />
+        </>
+      )}
+    >
+      <RecommendationStateNotice rec={x} />
+      {x.notYetReread && !archived && (
+        <RecordNotice>
+          Values not yet re-read from Azure Advisor since the V1 update: impact, solution and
+          savings show as not provided until the next Advisor read.
+        </RecordNotice>
+      )}
+      {x.explanation && !same(x.explanation, x.title) && (
+        <RecordSection title="Problem">
+          <p>{x.explanation}</p>
+        </RecordSection>
+      )}
+      <RecordSection title={archived ? "Recorded action" : "What Microsoft recommends"}>
+        {!x.recommendedAction ? (
+          <p className="text-muted-foreground">Azure Advisor gave no solution text.</p>
+        ) : same(x.recommendedAction, x.title) ? (
+          <p className="text-muted-foreground">
+            The title is Azure Advisor&apos;s whole answer; it gave no further steps.
+          </p>
+        ) : (
+          <p className="whitespace-pre-wrap">{x.recommendedAction}</p>
         )}
-      </SheetContent>
-    </Sheet>
+        {reference && !archived && (
+          <p className="mt-2">
+            <a
+              href={reference.href}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-primary underline"
+            >
+              Microsoft&apos;s {reference.name} recommendations
+              <ExternalLink aria-hidden className="size-3.5" />
+            </a>
+            <span className="block text-xs text-muted-foreground">
+              A general list with a guide for each; look for this title. Your team makes the change
+              in Azure.
+            </span>
+          </p>
+        )}
+      </RecordSection>
+      {savings.length > 0 && (
+        <RecordSection title="Savings estimate (Azure Advisor)">
+          <ul className="space-y-1" data-testid="advisor-savings">
+            {savings.map((v) => (
+              <li key={v.field}>
+                <span className="font-medium tabular-nums">{v.shown}</span>{" "}
+                <span className="text-muted-foreground">
+                  ({v.field}, exact value {v.exact} {x.savingsCurrency}; {SAVINGS_PERIOD_LABEL})
+                </span>
+              </li>
+            ))}
+          </ul>
+          {x.limitations && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {/* The stored text ends with the name of the page the link opens. */}
+              {x.limitations.replace(/\s*See Microsoft's guidance\.$/, "")}{" "}
+              <a
+                href={ADVISOR_SAVINGS_GUIDANCE_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="underline"
+              >
+                Microsoft&apos;s guidance
+              </a>
+            </p>
+          )}
+        </RecordSection>
+      )}
+      {savings.length === 0 && x.limitations && (
+        <RecordSection title="Limitations">
+          <p>{x.limitations}</p>
+        </RecordSection>
+      )}
+      <Facts>
+        <Fact label="Category">{x.category ? titleCase(x.category) : <NotProvided />}</Fact>
+        {savings.length === 0 && (
+          <Fact label="Savings estimate">
+            <NotProvided />
+          </Fact>
+        )}
+        <Fact label="Subscription">
+          {subscription ?? (subscriptions.data ? "Not in the list" : "…")}
+        </Fact>
+        <Fact label="First detected">{formatDate(x.firstDetectedAt)}</Fact>
+        <Fact label={archived ? "Last evaluated" : "Last returned by Advisor"}>
+          <span title={`${formatDate(x.lastEvaluatedAt, { time: true })} UTC`}>
+            {relativeTime(x.lastEvaluatedAt)}
+          </span>
+        </Fact>
+      </Facts>
+    </RecordPanel>
   );
 }
 
+const NotProvided = () => <span className="text-muted-foreground">Not provided</span>;
+
 /** Where the record stands in Azure Advisor, separate from the customer's workflow. */
 function RecommendationStateNotice({ rec: x }: { rec: Recommendation }) {
-  const box = "rounded-md border px-3 py-2 text-sm";
   const state = recordView(x);
   if (state === "archived")
     return (
-      <p className={`${box} border-muted bg-muted/40`} data-testid="archived-notice">
+      <RecordNotice testId="archived-notice">
         Archived {x.retiredAt ? formatDate(x.retiredAt) : ""}: CloudLedger no longer evaluates its
         own recommendation rules and keeps each Azure Advisor recommendation as its own record (V1
         product contract). This record is kept as history of your team&apos;s work; it is not a
         current recommendation.
-      </p>
+      </RecordNotice>
     );
   if (state === "closed_in_microsoft")
     return (
-      <p className={`${box} border-success/40 bg-success-soft`}>
+      <RecordNotice tone="success">
         Azure Advisor reports this recommendation as {advisorStateLabel(x).toLowerCase()}
         {x.providerStatusAt ? ` (recorded ${formatDate(x.providerStatusAt, { time: true })})` : ""}.
-        Your workflow status is unchanged; update it when your team has confirmed the change.
-      </p>
+        Your team&apos;s status is unchanged; update it when your team has confirmed the change.
+      </RecordNotice>
     );
   if (state === "not_returned") {
     const deleted =
       typeof x.evidence.resourceDeletedAt === "string" ? x.evidence.resourceDeletedAt : null;
     const since = notReturnedSince(x.evidence);
     return (
-      <p className={`${box} border-warning/40 bg-warning-soft`}>
+      <RecordNotice tone="warning">
         {deleted
           ? `Azure Resource Manager confirmed the resource was deleted (${formatDate(deleted, { time: true })}).`
           : `Not returned by Azure Advisor since ${since ? formatDate(since, { time: true }) : "the last complete read"}.`}{" "}
         It is kept as it is: a recommendation Azure stops returning is not evidence that it was
         resolved, because Azure omits what this connection may not read.
-      </p>
+      </RecordNotice>
     );
   }
   return null;

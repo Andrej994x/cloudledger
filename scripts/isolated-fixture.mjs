@@ -25,7 +25,7 @@ import { join, resolve } from "node:path";
 import { buildScript, exitOnBuildFailure } from "./lib/isolated-build.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
-const PROJECT = "cloudledger-test";
+const PROJECT = process.env.TEST_STACK_PROJECT ?? "cloudledger-test";
 const STACK_NET = `supabase_network_${PROJECT}`;
 const NET = "cloudledger-isolated";
 const RUNNER = "cloudledger-isolated-runner";

@@ -335,7 +335,7 @@ test("C2–C6: client summaries, map badges, project scope, audit filter, alert 
     timeout: 30_000,
   });
   await expect(page.getByTestId("client-forecast")).toContainText("€");
-  await expect(page.getByTestId("client-forecast")).toContainText("Separate from actual cost");
+  await expect(page.getByTestId("client-forecast")).toContainText("apart from actual cost");
   const summary = page.getByTestId("client-microsoft-summary");
   await expect(summary).toContainText("Role assignments", { timeout: 30_000 });
   await expect(summary).toContainText("Azure Monitor alerts fired");
@@ -350,9 +350,9 @@ test("C2–C6: client summaries, map badges, project scope, audit filter, alert 
 
   // Costs: Microsoft's forecast exports the client's own currency only.
   await page.goto(`/app/costs`);
-  const card = page.locator("div", {
-    has: page.getByText("Forecast (Microsoft)", { exact: true }),
-  });
+  const card = page
+    .locator('[data-slot="card"]')
+    .filter({ has: page.getByText("Microsoft forecast", { exact: true }) });
   const pending = page.waitForEvent("download");
   await card
     .getByRole("button", { name: /Export CSV/ })
@@ -374,14 +374,12 @@ test("C2–C6: client summaries, map badges, project scope, audit filter, alert 
   // Back to the whole organization for the rest of the test.
   await page.evaluate(() => window.localStorage.clear());
 
-  // Audit Log: the alert workflow change (MT-E) is listed and filterable.
+  // Audit Log: the alert workflow change (MT-E) is listed and filterable by its readable name.
+  const change = "Alert workflow status changed";
   await page.goto("/app/audit");
   await page.getByRole("combobox", { name: "Action" }).click();
-  await page.getByRole("option", { name: "monitor_alert.status_changed" }).click();
-  await expect(page.getByText("monitor_alert.status_changed").first()).toBeVisible({
-    timeout: 30_000,
-  });
-  await expect(page.locator("table")).toContainText("monitor_alert.status_changed");
+  await page.getByRole("option", { name: change }).click();
+  await expect(page.locator("table").getByText(change).first()).toBeVisible({ timeout: 30_000 });
 
   // Notifications: the Sev1 alert notification links to Monitoring › Alerts.
   await page.goto("/app/notifications");

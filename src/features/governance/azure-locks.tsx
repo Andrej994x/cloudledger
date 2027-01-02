@@ -1,15 +1,15 @@
 "use client";
 
+import { DETAILED_PAGE_SIZE, useListKey } from "@/lib/use-page";
 import type { ColumnDef } from "@tanstack/react-table";
 import { useMemo, useState } from "react";
 import { DataTable } from "@/components/shared/data-table";
 import { ExportCsvButton, FilterBar, MultiFilter } from "@/components/shared/filters";
 import { ErrorState } from "@/components/shared/states";
-import { Badge } from "@/components/ui/badge";
 import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
-  MicrosoftSource,
+  MsBadge,
   MsValue,
   NotReturnedBadge,
   RecordViewSelect,
@@ -17,11 +17,14 @@ import {
   RecordsEmpty,
   ResourceRef,
   recordCsvBase,
+  useClientColumn,
   useProviderRecords,
   useResourcesByKey,
+  WordsNote,
 } from "@/features/shared/provider-records";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useSubscriptions } from "@/lib/data/hooks";
+import { microsoftWords } from "@/lib/domain/microsoft-values";
 import type { ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
 
 const str = (v: unknown) => (typeof v === "string" ? v : null);
@@ -48,12 +51,15 @@ export function AzureLocks({ clientId }: { clientId: string | null }) {
   );
   const resources = useResourcesByKey(records.rows.map((r) => r.resourceKey));
   const [levels, setLevels] = useState<string[]>([]);
+  const listKey = useListKey(view, levels);
   const rows = records.rows.filter((r) => !levels.length || levels.includes(r.state ?? ""));
 
+  const clientColumn = useClientColumn<ProviderRecord>(clientId);
   const columns: ColumnDef<ProviderRecord>[] = [
     {
       id: "name",
       header: "Lock",
+      accessorFn: (r) => r.title ?? "",
       cell: ({ row: { original: r } }) => (
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium">{r.title ?? "Not reported"}</span>
@@ -61,37 +67,40 @@ export function AzureLocks({ clientId }: { clientId: string | null }) {
         </div>
       ),
     },
+    ...clientColumn,
     {
       id: "level",
-      header: "Lock level (Microsoft)",
+      header: "Level",
+      accessorFn: (r) => r.state ?? "",
       cell: ({ row: { original: r } }) => (
-        <Badge variant={r.state === "ReadOnly" ? "warning" : "outline"}>
-          {r.state ?? "Not reported"}
-        </Badge>
+        <MsBadge value={r.state} variant={r.state === "ReadOnly" ? "warning" : "outline"} />
       ),
     },
     {
       id: "scope",
       header: "Defined on",
+      accessorFn: (r) => r.resourceKey ?? subName.get(r.subscriptionId) ?? "",
       cell: ({ row: { original: r } }) => {
         const level = str(r.data.scopeLevel) ?? "";
         return (
           <div className="text-xs">
-            <p>{LEVEL_LABEL[level] ?? "Scope"}</p>
+            <p className="text-muted-foreground">
+              {LEVEL_LABEL[level] ?? "Scope"}
+              {level !== "resource" && " and everything in it"}
+            </p>
             {level === "subscription" ? (
-              <p className="text-muted-foreground">{subName.get(r.subscriptionId)}</p>
+              <p className="font-medium wrap-anywhere">{subName.get(r.subscriptionId)}</p>
             ) : level === "resource_group" ? (
               // Resource groups are containers, not inventory rows: name only.
               <p className="font-medium" title={r.resourceKey ?? undefined}>
                 {r.resourceKey ? armName(r.resourceKey) : "Not reported"}
               </p>
             ) : (
-              <ResourceRef resourceKey={r.resourceKey} resources={resources} />
-            )}
-            {level !== "resource" && (
-              <p className="text-muted-foreground">
-                Microsoft applies it to everything inside this scope
-              </p>
+              <ResourceRef
+                clientId={r.clientId}
+                resourceKey={r.resourceKey}
+                resources={resources}
+              />
             )}
           </div>
         );
@@ -99,22 +108,29 @@ export function AzureLocks({ clientId }: { clientId: string | null }) {
     },
     {
       id: "notes",
-      header: "Notes (Microsoft)",
+      header: "Notes",
       cell: ({ row: { original: r } }) => <MsValue value={r.data.notes} />,
     },
   ];
 
   return (
     <section aria-label="Management locks">
-      <MicrosoftSource href="https://learn.microsoft.com/azure/azure-resource-manager/management/lock-resources">
-        Management locks as Microsoft lists them for each subscription, by the scope they are
-        defined on. A missing lock list means it could not be read, not that nothing is locked.
-      </MicrosoftSource>
       <CapabilityReadState
         capability="locks"
         provider="Management locks"
         clientId={clientId}
         connections={connections}
+        aboutHref="https://learn.microsoft.com/azure/azure-resource-manager/management/lock-resources"
+        about={
+          <>
+            <p>
+              Management locks as Microsoft lists them for each subscription, by the scope they are
+              defined on. A missing lock list means it could not be read, not that nothing is
+              locked.
+            </p>
+            <WordsNote values={records.rows.map((r) => r.state)} />
+          </>
+        }
       />
       <ScopeNotice filter={records.scopeFilter} />
       <FilterBar>
@@ -124,7 +140,7 @@ export function AzureLocks({ clientId }: { clientId: string | null }) {
           options={[...new Set(records.rows.map((r) => r.state ?? ""))]
             .filter(Boolean)
             .sort()
-            .map((v) => ({ value: v, label: v }))}
+            .map((v) => ({ value: v, label: microsoftWords(v) }))}
           selected={levels}
           onChange={setLevels}
         />
@@ -156,11 +172,13 @@ export function AzureLocks({ clientId }: { clientId: string | null }) {
       ) : (
         <DataTable
           data={rows}
+          filterKey={listKey}
           columns={columns}
           isLoading={records.isLoading}
           getRowId={(r) => r.id}
           empty="No locks match these filters."
           caption="Management locks"
+          pageSize={DETAILED_PAGE_SIZE}
         />
       )}
     </section>

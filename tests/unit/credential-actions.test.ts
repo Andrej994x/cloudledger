@@ -111,6 +111,7 @@ beforeEach(() => {
         id: CONN,
         organization_id: "o",
         client_id: "c",
+        provider: "azure",
         auth_method: "service_principal",
         external_tenant_id: "t",
         application_id: "a",
@@ -120,13 +121,98 @@ beforeEach(() => {
 });
 
 describe("connection actions report the actual outcome (F-254)", () => {
-  it("connect succeeds only through the transactional RPC and never uses the admin client", async () => {
+  const LIST = [
+    "record_connection_subscriptions",
+    {
+      p_connection_id: expect.any(String) as string,
+      p_actor: "00000000-0000-4000-8000-0000000000aa",
+      // Azure did not name a tenant: unknown, not the one of the connection.
+      p_subscriptions: [{ id: "s", name: "S", state: "Enabled", tenant: null }],
+    },
+  ];
+  /** Subscriptions of the connection that are monitored already. */
+  const monitored = (rows: { id: string }[]) =>
+    userFrom.mockImplementation((table) => {
+      expect(table).toBe("cloud_subscriptions");
+      return chain(ok(rows));
+    });
+
+  it("connect stores the credential through the transactional RPC only, then the list, and reads nothing", async () => {
     const { connectServicePrincipal } = await import("@/server/connection-actions");
     scriptUserRpc({ check_rate_limit: ok(true), can_create_connection: ok(true) });
+    adminRpc.mockResolvedValue(ok());
+    monitored([]);
     const res = await connectServicePrincipal(spInput);
-    expect(res).toMatchObject({ ok: true, syncQueued: true });
-    expect(userRpc.mock.calls.map((c) => c[0])).toContain("create_service_principal_connection");
-    expect(createAdminClient).not.toHaveBeenCalled();
+    expect(res).toMatchObject({ ok: true, next: "choose", syncQueued: false });
+    const calls = userRpc.mock.calls.map((c) => c[0]);
+    expect(calls).toContain("create_service_principal_connection");
+    // Nobody chose a subscription yet, so no synchronization is requested.
+    expect(calls).not.toContain("request_sync");
+    // The secret-key client writes only the list, for the connection that was just stored.
+    expect(adminRpc.mock.calls).toEqual([LIST]);
+    const created = userRpc.mock.calls.find((c) => c[0] === "create_service_principal_connection");
+    expect(adminRpc.mock.calls[0]![1]).toMatchObject({
+      p_connection_id: (created![1] as { p_id: string }).p_id,
+    });
+    expect(adminFrom).not.toHaveBeenCalled();
+  });
+
+  it("connect: no subscription returned is not a choice; the list is looked for later", async () => {
+    const { connectServicePrincipal } = await import("@/server/connection-actions");
+    checkAzureAccess.mockResolvedValueOnce({ ok: true, subscriptions: [] });
+    scriptUserRpc({ check_rate_limit: ok(true), can_create_connection: ok(true) });
+    adminRpc.mockResolvedValue(ok());
+    monitored([]);
+    expect(await connectServicePrincipal(spInput)).toMatchObject({
+      ok: true,
+      next: "look",
+      syncQueued: false,
+    });
+    expect(userRpc.mock.calls.map((c) => c[0])).not.toContain("request_sync");
+  });
+
+  it("connect: a list that could not be stored is read again by a job that reads only it", async () => {
+    const { connectServicePrincipal } = await import("@/server/connection-actions");
+    scriptUserRpc({ check_rate_limit: ok(true), can_create_connection: ok(true) });
+    adminRpc.mockRejectedValue(new Error("offline"));
+    monitored([]);
+    expect(await connectServicePrincipal(spInput)).toMatchObject({
+      ok: true,
+      next: "look",
+      syncQueued: true,
+    });
+    expect(userRpc.mock.calls.filter((c) => c[0] === "request_sync").map((c) => c[1])).toEqual([
+      { p_connection_id: expect.any(String) as string, p_kind: "validate" },
+    ]);
+  });
+
+  it("connect with startSync: false: not even that job; the next step has a button for it", async () => {
+    const { connectServicePrincipal } = await import("@/server/connection-actions");
+    scriptUserRpc({ check_rate_limit: ok(true), can_create_connection: ok(true) });
+    adminRpc.mockRejectedValue(new Error("offline"));
+    monitored([]);
+    expect(await connectServicePrincipal({ ...spInput, startSync: false })).toMatchObject({
+      ok: true,
+      next: "look",
+      syncQueued: false,
+    });
+    expect(userRpc.mock.calls.map((c) => c[0])).not.toContain("request_sync");
+  });
+
+  it("a connection that is monitored already goes on after its secret was replaced", async () => {
+    const { replaceConnectionSecret } = await import("@/server/connection-actions");
+    scriptUserRpc({ check_rate_limit: ok(true), can_manage_connection: ok(true) });
+    adminRpc.mockResolvedValue(ok());
+    const connection = userFrom.getMockImplementation()!;
+    userFrom.mockImplementation((table) =>
+      table === "cloud_subscriptions" ? chain(ok([{ id: "row" }])) : connection(table),
+    );
+    expect(
+      await replaceConnectionSecret({ connectionId: CONN, clientSecret: "TEST_ONLY_x" }),
+    ).toMatchObject({ ok: true, next: "sync", syncQueued: true });
+    expect(userRpc.mock.calls.filter((c) => c[0] === "request_sync").map((c) => c[1])).toEqual([
+      { p_connection_id: CONN, p_kind: "full" },
+    ]);
   });
 
   it("connect checks each capability and records it only after the transaction (G-02)", async () => {
@@ -138,7 +224,7 @@ describe("connection actions report the actual outcome (F-254)", () => {
     expect(checkAzureAccess.mock.calls[0]![1]).toEqual({ probe: true });
     expect(res).toMatchObject({ ok: true, capabilities: CHECK });
     // The credential is still stored by the user's transactional RPC; the admin client only
-    // records the check, for the created connection and the signed-in actor.
+    // records the check and the list, for the created connection and the signed-in actor.
     expect(userRpc.mock.calls.map((c) => c[0])).toContain("create_service_principal_connection");
     expect(adminRpc.mock.calls).toEqual([
       [
@@ -149,6 +235,7 @@ describe("connection actions report the actual outcome (F-254)", () => {
           p_capabilities: CHECK,
         },
       ],
+      LIST,
     ]);
     const created = userRpc.mock.calls.find((c) => c[0] === "create_service_principal_connection");
     expect((adminRpc.mock.calls[0]![1] as { p_connection_id: string }).p_connection_id).toBe(
@@ -200,7 +287,7 @@ describe("connection actions report the actual outcome (F-254)", () => {
     expect(res).toMatchObject({ ok: false, field: "clientId" });
   });
 
-  it("connect reports a failed initial sync request", async () => {
+  it("connect reports a failed request for a job", async () => {
     const { connectServicePrincipal } = await import("@/server/connection-actions");
     scriptUserRpc({
       check_rate_limit: ok(true),

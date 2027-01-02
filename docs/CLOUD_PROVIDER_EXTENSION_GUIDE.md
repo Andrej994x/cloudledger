@@ -41,8 +41,9 @@ test-only adapter (non-ARM identifiers, three capabilities) against the real eng
 ## What is still Azure-specific
 
 - `AzureProvider` and its modules under `src/lib/cloud/providers/azure` (by design).
-- `src/lib/sync/worker.ts` builds an Azure adapter for every connection (the database refuses
-  real non-Azure connections until an adapter exists).
+- `src/lib/sync/worker.ts` builds an Azure adapter for every connection except Microsoft Graph, which
+  has its own engine (the database refuses real connections of any other provider until an adapter
+  exists).
 - Connection wizard, connect-time capability probes and credential payloads (`client_secret`)
   are Azure-shaped.
 - Microsoft records (Defender for Cloud, Secure Score, Azure Advisor) are read through

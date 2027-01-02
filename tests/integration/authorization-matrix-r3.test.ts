@@ -57,6 +57,20 @@ interface TableInfo {
 
 let tables: TableInfo[] = [];
 let orgA: string;
+interface Entity {
+  client: string;
+  connection: string;
+  subscription: string;
+  resource: string;
+  /** The client's Microsoft Graph connection and one user it holds. */
+  graph: string;
+  object: string;
+  /** One of its app registrations, one with an entry in the change history where there is one. */
+  application: string;
+  applicationName: string;
+  /** The Azure resource of one of its managed identities. */
+  identityOf: string;
+}
 let orgB: string;
 let ownerB: TestUser;
 const members = {} as Record<(typeof ROLES)[number], TestUser>;
@@ -65,8 +79,8 @@ let outsider: TestUser;
 /** Restricted members of B, assigned to `target` only. */
 const restricted: TestUser[] = [];
 /** B's entities: the busiest client (assigned to the restricted members) and another one. */
-let target: { client: string; connection: string; subscription: string; resource: string };
-let other: { client: string; connection: string; subscription: string; resource: string };
+let target: Entity;
+let other: Entity;
 
 async function catalog(): Promise<TableInfo[]> {
   const rows = await db<
@@ -178,9 +192,7 @@ beforeAll(async () => {
   }
   tables = await catalog();
 
-  const entities = await db<
-    { client: string; connection: string; subscription: string; resource: string }[]
-  >`
+  const entities = await db<Pick<Entity, "client" | "connection" | "subscription" | "resource">[]>`
     select c.client_id as client, s.connection_id as connection, s.id as subscription,
            c.resource_id as resource
       from public.cost_records c
@@ -188,8 +200,31 @@ beforeAll(async () => {
      where c.organization_id = ${orgB} and c.resource_id is not null
      group by 1, 2, 3, 4
      order by count(*) desc`;
-  target = entities[0]!;
-  other = entities.find((e) => e.client !== target.client)!;
+  // The two clients whose demo data includes a Microsoft Graph connection, the directory with a
+  // history first, so that every function has something to return.
+  const directories = await db<
+    Pick<Entity, "client" | "graph" | "object" | "application" | "applicationName" | "identityOf">[]
+  >`
+    select u.client_id as client, u.connection_id as graph, min(u.object_id::text) as object,
+           app.object_id as application, app.display_name as "applicationName",
+           coalesce((select min(p.properties ->> 'azureResourceId') from public.directory_objects p
+                      where p.connection_id = u.connection_id), '/none') as "identityOf"
+      from public.directory_objects u
+      cross join lateral (
+        select a.object_id, a.display_name from public.directory_objects a
+         where a.connection_id = u.connection_id and a.object_type = 'application'
+         order by exists (select 1 from public.directory_changes h
+                           where h.connection_id = a.connection_id and h.object_id = a.object_id) desc, a.object_id
+         limit 1) app
+     where u.organization_id = ${orgB} and u.object_type = 'user'
+     group by 1, 2, 4, 5
+     order by (select count(*) from public.directory_changes h where h.connection_id = u.connection_id) desc`;
+  const full = entities.flatMap((e) => {
+    const d = directories.find((x) => x.client === e.client);
+    return d ? [{ ...e, ...d }] : [];
+  });
+  target = full.find((e) => e.client === directories[0]!.client)!;
+  other = full.find((e) => e.client !== target.client)!;
   // Demo-seeded connections are synthetic, which no one can manage; make the two used here real
   // (no credential is stored) so the connection functions have something to refuse.
   await db`update public.cloud_connections
@@ -317,6 +352,8 @@ const TENANT_ARGS = [
   "p_org",
   "p_client",
   "p_connection_id",
+  "p_source",
+  "p_connection",
   "p_resource",
   "p_subscription",
   "p_session_id",
@@ -363,6 +400,23 @@ function argValue(name: string, e: Entities): unknown {
     p_org: orgB,
     p_client: e.client,
     p_connection_id: e.connection,
+    p_source: e.connection,
+    p_other_id: e.graph,
+    p_connection: e.graph,
+    p_object_ids: [e.object],
+    p_type: "application",
+    p_query: e.applicationName,
+    p_check: "high_impact",
+    p_relation: "application_owner",
+    p_object_id: e.application,
+    p_target_id: null,
+    p_resource_ids: [e.identityOf],
+    p_area: null,
+    p_action: null,
+    p_high_impact: null,
+    p_filter: "returned",
+    p_limit: 50,
+    p_offset: 0,
     p_resource: e.resource,
     p_subscription: e.subscription,
     p_session_id: sessionOf(ownerB.id),
@@ -383,8 +437,19 @@ function argValue(name: string, e: Entities): unknown {
     p_iv: "TEST_ONLY_x",
     p_auth_tag: "TEST_ONLY_x",
     p_ciphertext: "TEST_ONLY_x",
+    p_source_revision: 1,
+    p_updated_at: null,
+    p_other_updated_at: null,
+    p_other_key_version: 1,
+    p_other_iv: "TEST_ONLY_x",
+    p_other_auth_tag: "TEST_ONLY_x",
+    p_other_ciphertext: "TEST_ONLY_x",
     p_expires_at: null,
     p_subscription_count: 0,
+    p_seen: { [e.subscription]: "monitored" },
+    p_seen_new_subscriptions: "include",
+    p_monitored: [],
+    p_new_subscriptions: "include",
   };
   if (!(name in values)) throw new Error(`no matrix value for argument ${name}`);
   return values[name];
@@ -461,6 +526,8 @@ describe("catalog-driven function matrix (R3b)", () => {
     const clientScoped = [
       "p_client",
       "p_connection_id",
+      "p_source",
+      "p_connection",
       "p_resource",
       "p_subscription",
       "p_assignments",

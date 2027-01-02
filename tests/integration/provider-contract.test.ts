@@ -186,6 +186,7 @@ describe("G-04: provider-neutral synchronization", () => {
         provider: "azure",
         display_name: "Test-only provider",
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: null,
         application_id: randomUUID(),
         status: "pending",
@@ -271,6 +272,7 @@ describe("G-04: provider-neutral synchronization", () => {
       provider: "aws",
       display_name: "Not supported yet",
       auth_method: "service_principal",
+      new_subscriptions: "include",
       application_id: randomUUID(),
       status: "pending",
     });

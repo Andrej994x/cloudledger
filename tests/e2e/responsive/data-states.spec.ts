@@ -31,6 +31,7 @@ const PAGES = [
   "/recommendations",
   "/governance",
   "/connections",
+  "/connections?view=history",
   "/reports",
   "/notifications",
   "/audit",
@@ -81,12 +82,11 @@ test("a failed read is explained without the message of the database", async ({
   }
 });
 
-/** Known defect C71-B6: a table keeps "—" for a name that arrives after its rows. */
+/** C71-B6 on this page: the history waits for the connections, so no row stands without its name. */
 test("a connection name that loads late still reaches the sync history", async ({
   browser,
   baseURL,
 }) => {
-  test.fail();
   const context = await browser.newContext({
     baseURL,
     storageState: await storageFor(browser, baseURL!, "dense"),
@@ -97,11 +97,11 @@ test("a connection name that loads late still reaches the sync history", async (
       await new Promise((r) => setTimeout(r, 3_000));
       await route.continue();
     });
-    await page.goto("/app/connections");
-    const card = page.getByRole("button", { name: "Meridian Commerce tenant" });
-    await expect(card).toBeVisible({ timeout: 30_000 });
+    const named = page.waitForResponse("**/rest/v1/cloud_connections**", { timeout: 30_000 });
+    await page.goto("/app/connections?view=history");
+    await named;
     const rows = page.locator("tbody tr");
-    await expect(rows).toHaveCount(15);
+    await expect(rows).toHaveCount(25);
     await expect(rows.filter({ hasText: "Meridian Commerce tenant" })).not.toHaveCount(0);
   } finally {
     await context.close();

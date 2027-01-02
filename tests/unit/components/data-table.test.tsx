@@ -35,14 +35,14 @@ function bodyNames() {
 
 describe("DataTable", () => {
   it("renders a caption, headers and one row per item", () => {
-    render(<DataTable data={rows} columns={columns} caption="Resources" />);
+    render(<DataTable filterKey="" data={rows} columns={columns} caption="Resources" />);
     expect(screen.getByRole("table", { name: "Resources" })).toBeInTheDocument();
     expect(screen.getAllByRole("columnheader")).toHaveLength(2);
     expect(bodyNames()).toEqual(["vm-b", "vm-a", "vm-c"]);
   });
 
   it("sorts by a column and exposes the sort state to assistive technology", async () => {
-    render(<DataTable data={rows} columns={columns} />);
+    render(<DataTable filterKey="" data={rows} columns={columns} />);
     const header = screen.getByRole("columnheader", { name: /Name/ });
     await userEvent.click(within(header).getByRole("button"));
     expect(bodyNames()).toEqual(["vm-a", "vm-b", "vm-c"]);
@@ -50,7 +50,14 @@ describe("DataTable", () => {
   });
 
   it("shows the empty message instead of an empty grid", () => {
-    render(<DataTable data={[]} columns={columns} empty="No resources match these filters." />);
+    render(
+      <DataTable
+        filterKey=""
+        data={[]}
+        columns={columns}
+        empty="No resources match these filters."
+      />,
+    );
     expect(screen.getByText("No resources match these filters.")).toBeInTheDocument();
   });
 });

@@ -29,6 +29,10 @@ const nextConfig: NextConfig = {
   // Cache Components is intentionally not enabled: nearly every application route is
   // per-user and authorization-dependent. Public marketing pages are statically rendered.
   poweredByHeader: false,
+  // `next dev` answers as localhost. Opened at 127.0.0.1, which the documentation and the sign-in
+  // links use, it would refuse the page its connection for updates, and no form would become
+  // usable. Development only; a production server does not read it.
+  allowedDevOrigins: ["127.0.0.1"],
   reactStrictMode: true,
   // Loaded from node_modules at runtime instead of bundled: @azure/identity's optional
   // interactive-browser dependencies reference OS binaries that the bundler cannot trace.

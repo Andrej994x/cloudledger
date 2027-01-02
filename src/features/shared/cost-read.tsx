@@ -13,6 +13,7 @@ import {
   costReadSummary,
   type CostReadSummary,
 } from "@/lib/domain/cost-read";
+import { cn } from "@/lib/utils";
 import type { Connection, Subscription } from "@/lib/domain/types";
 import { ReadDetails } from "./read-details";
 
@@ -85,10 +86,20 @@ export function CostUnavailable({ read }: { read: CostReadSummary }) {
 /** An empty cost result: why there is no amount (never "no spend" unless completely read). */
 export function CostEmpty({ read, compact }: { read: CostReadSummary; compact?: boolean }) {
   return (
-    <span className="text-muted-foreground" data-testid="cost-empty" data-complete={read.complete}>
+    <span
+      // Words in the place of an amount, not a headline.
+      className={cn("text-muted-foreground", compact && "text-base")}
+      data-testid="cost-empty"
+      data-complete={read.complete}
+    >
       {compact ? costEmptyLabel(read) : costEmptyText(read)}
     </span>
   );
+}
+
+/** In the place of an amount of this month, while Azure returned only costs of earlier days. */
+export function CostNotReportedYet() {
+  return <span className="text-base text-muted-foreground">Not reported yet</span>;
 }
 
 /** Note beside stored amounts when the scope's cost read is incomplete or stale. */

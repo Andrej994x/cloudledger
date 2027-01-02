@@ -1,29 +1,38 @@
 "use client";
 
+import { useSourceReads } from "@/features/shared/source-reads";
 import type { ColumnDef } from "@tanstack/react-table";
 import { useMemo, useState } from "react";
 import { DataTable } from "@/components/shared/data-table";
 import { ExportCsvButton, FilterBar, MultiFilter } from "@/components/shared/filters";
+import { PagedResults } from "@/components/shared/pagination";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
-  MicrosoftSource,
+  MsBadge,
   MsValue,
+  MsWords,
   NotReturnedBadge,
   RecordViewSelect,
   RecordsEmpty,
   ResourceRef,
   recordCsvBase,
+  useClientColumn,
   useProviderRecords,
   useResourcesByKey,
+  armName,
+  WordsNote,
 } from "@/features/shared/provider-records";
 import { ScopeNotice } from "@/features/shared/scope-notice";
-import { useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
+import { useClientName, useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
+import { DETAILED_PAGE_SIZE, usePagedItems, useListKey } from "@/lib/use-page";
+import { clientResourceKey } from "@/lib/data/fetch-all";
 import { useScope } from "@/lib/data/scope-context";
 import { formatDate } from "@/lib/domain/format";
 import { impactWindowEnd } from "@/lib/domain/health-event";
+import { microsoftWords } from "@/lib/domain/microsoft-values";
 import type { HealthEvent, ProviderRecord, ProviderRecordView } from "@/lib/domain/types";
 
 const str = (v: unknown) => (typeof v === "string" ? v : null);
@@ -40,7 +49,21 @@ function useSubName(clientId: string | null) {
 }
 
 const distinct = (values: (string | null)[]) =>
-  [...new Set(values.filter((v): v is string => !!v))].sort().map((v) => ({ value: v, label: v }));
+  [...new Set(values.filter((v): v is string => !!v))]
+    .sort()
+    .map((v) => ({ value: v, label: microsoftWords(v) }));
+
+/** Every value of a record that this page writes in words. */
+const ownWords = ({ state, data: d }: ProviderRecord): unknown[] => [
+  state,
+  d.healthStatus,
+  d.protectionStatus,
+  d.lastBackupStatus,
+  d.operation,
+  d.maintenanceScope,
+  d.impactType,
+  ...Object.keys(d.availablePatchCountByClassification ?? {}),
+];
 
 const VAULT_LABEL: Record<string, string> = {
   recovery_services: "Recovery Services vault",
@@ -60,15 +83,23 @@ export function BackupView({ clientId }: { clientId: string | null }) {
   const subName = useSubName(clientId);
   const resources = useResourcesByKey(items.rows.map((r) => r.resourceKey));
   const [jobStates, setJobStates] = useState<string[]>([]);
+  const listKey = useListKey(view, jobStates);
   const shownJobs = jobs.rows.filter((j) => !jobStates.length || jobStates.includes(j.state ?? ""));
 
+  const clientColumn = useClientColumn<ProviderRecord>(clientId);
   const itemColumns: ColumnDef<ProviderRecord>[] = [
     {
       id: "item",
       header: "Protected item",
+      accessorFn: (r) => armName(r.resourceKey) || r.title || "",
       cell: ({ row: { original: r } }) => (
         <div className="space-y-0.5">
-          <ResourceRef resourceKey={r.resourceKey} resources={resources} fallback={r.title} />
+          <ResourceRef
+            clientId={r.clientId}
+            resourceKey={r.resourceKey}
+            resources={resources}
+            fallback={r.title}
+          />
           <p className="text-xs text-muted-foreground">
             {VAULT_LABEL[str(r.data.vaultType) ?? ""] ?? "Vault"} ·{" "}
             {str(r.data.vaultId)?.split("/").pop()}
@@ -77,26 +108,27 @@ export function BackupView({ clientId }: { clientId: string | null }) {
         </div>
       ),
     },
+    ...clientColumn,
     {
       id: "state",
-      header: "Protection state (Microsoft)",
-      cell: ({ row: { original: r } }) => (
-        <Badge variant="outline">{r.state ?? "Not reported"}</Badge>
-      ),
+      header: "Protection state",
+      accessorFn: (r) => r.state ?? "",
+      cell: ({ row: { original: r } }) => <MsBadge value={r.state} variant="outline" />,
     },
     {
       id: "health",
-      header: "Health (Microsoft)",
+      header: "Health",
       cell: ({ row: { original: r } }) => (
-        <MsValue value={r.data.healthStatus ?? r.data.protectionStatus} />
+        <MsWords value={r.data.healthStatus ?? r.data.protectionStatus} />
       ),
     },
     {
       id: "last",
-      header: "Last backup (Microsoft)",
+      header: "Last backup",
+      accessorFn: (r) => str(r.data.lastBackupTime) ?? "",
       cell: ({ row: { original: r } }) => (
         <div className="text-xs">
-          <MsValue value={r.data.lastBackupStatus} />
+          <MsWords value={r.data.lastBackupStatus} />
           <p className="text-muted-foreground">
             {str(r.data.lastBackupTime)
               ? formatDate(str(r.data.lastBackupTime), { time: true })
@@ -108,13 +140,15 @@ export function BackupView({ clientId }: { clientId: string | null }) {
     {
       id: "policy",
       header: "Policy",
+      accessorFn: (r) => str(r.data.policyName) ?? "",
       cell: ({ row: { original: r } }) => <MsValue value={r.data.policyName} />,
     },
   ];
   const jobColumns: ColumnDef<ProviderRecord>[] = [
     {
       id: "time",
-      header: "Started (Microsoft)",
+      header: "Started",
+      accessorFn: (r) => r.providerTime ?? "",
       cell: ({ row: { original: r } }) => (
         <span className="whitespace-nowrap">{when(r.providerTime)}</span>
       ),
@@ -122,24 +156,27 @@ export function BackupView({ clientId }: { clientId: string | null }) {
     {
       id: "entity",
       header: "Item",
+      accessorFn: (r) => str(r.data.entityFriendlyName) ?? r.title ?? "",
       cell: ({ row: { original: r } }) => <MsValue value={r.data.entityFriendlyName ?? r.title} />,
     },
+    ...clientColumn,
     {
       id: "op",
       header: "Operation",
-      cell: ({ row: { original: r } }) => <MsValue value={r.data.operation} />,
+      accessorFn: (r) => str(r.data.operation) ?? "",
+      cell: ({ row: { original: r } }) => <MsWords value={r.data.operation} />,
     },
     {
       id: "status",
-      header: "Status (Microsoft)",
+      header: "Status",
+      accessorFn: (r) => r.state ?? "",
       cell: ({ row: { original: r } }) => (
-        <Badge
+        <MsBadge
+          value={r.state}
           variant={
             r.state === "Failed" ? "danger" : r.state === "Completed" ? "success" : "outline"
           }
-        >
-          {r.state ?? "Not reported"}
-        </Badge>
+        />
       ),
     },
     {
@@ -152,23 +189,24 @@ export function BackupView({ clientId }: { clientId: string | null }) {
   ];
   return (
     <section aria-label="Azure Backup">
-      <MicrosoftSource href="https://learn.microsoft.com/azure/backup/query-backups-using-azure-resource-graph">
-        Protected items and backup jobs (last 14 days) of Recovery Services vaults and Backup
-        vaults, as Microsoft reports them. A resource with no backup record returned is not thereby
-        unprotected: it may be backed up elsewhere, or the vault may be outside the subscriptions
-        read.
-      </MicrosoftSource>
       <CapabilityReadState
         capability="backup_items"
         provider="Azure Backup items"
+        also={[{ capability: "backup_jobs", provider: "Azure Backup jobs" }]}
         clientId={clientId}
         connections={connections}
-      />
-      <CapabilityReadState
-        capability="backup_jobs"
-        provider="Azure Backup jobs"
-        clientId={clientId}
-        connections={connections}
+        aboutHref="https://learn.microsoft.com/azure/backup/query-backups-using-azure-resource-graph"
+        about={
+          <>
+            <p>
+              Protected items and backup jobs (last 14 days) of Recovery Services vaults and Backup
+              vaults, as Microsoft reports them. A resource with no backup record returned is not
+              thereby unprotected: it may be backed up elsewhere, or the vault may be outside the
+              subscriptions read.
+            </p>
+            <WordsNote values={[...items.rows, ...jobs.rows].flatMap(ownWords)} />
+          </>
+        }
       />
       <ScopeNotice filter={items.scopeFilter} />
       <FilterBar>
@@ -203,6 +241,7 @@ export function BackupView({ clientId }: { clientId: string | null }) {
       ) : (
         <DataTable
           data={items.rows}
+          filterKey={listKey}
           columns={itemColumns}
           isLoading={items.isLoading}
           getRowId={(r) => r.id}
@@ -246,6 +285,7 @@ export function BackupView({ clientId }: { clientId: string | null }) {
       ) : (
         <DataTable
           data={shownJobs}
+          filterKey={listKey}
           columns={jobColumns}
           isLoading={jobs.isLoading}
           getRowId={(r) => r.id}
@@ -264,37 +304,41 @@ export function BackupView({ clientId }: { clientId: string | null }) {
 export function PatchView({ clientId }: { clientId: string | null }) {
   const [view, setView] = useState<ProviderRecordView>("current");
   const records = useProviderRecords("patch", ["patch_assessment"], view);
+  const listKey = useListKey(view);
   const connections = useConnectionsLookup(clientId);
   const subName = useSubName(clientId);
   const resources = useResourcesByKey(records.rows.map((r) => r.resourceKey));
   const counts = (r: ProviderRecord) =>
     (r.data.availablePatchCountByClassification ?? {}) as Record<string, number>;
+  const clientColumn = useClientColumn<ProviderRecord>(clientId);
   const columns: ColumnDef<ProviderRecord>[] = [
     {
       id: "machine",
       header: "Machine",
+      accessorFn: (r) => armName(r.resourceKey),
       cell: ({ row: { original: r } }) => (
         <div className="space-y-0.5">
-          <ResourceRef resourceKey={r.resourceKey} resources={resources} />
+          <ResourceRef clientId={r.clientId} resourceKey={r.resourceKey} resources={resources} />
           <NotReturnedBadge since={r.notReturnedSince} />
         </div>
       ),
     },
+    ...clientColumn,
     {
       id: "os",
-      header: "OS (Microsoft)",
+      header: "OS",
+      accessorFn: (r) => str(r.data.osType) ?? "",
       cell: ({ row: { original: r } }) => <MsValue value={r.data.osType} />,
     },
     {
       id: "status",
       header: "Assessment status",
-      cell: ({ row: { original: r } }) => (
-        <Badge variant="outline">{r.state ?? "Not reported"}</Badge>
-      ),
+      accessorFn: (r) => r.state ?? "",
+      cell: ({ row: { original: r } }) => <MsBadge value={r.state} variant="outline" />,
     },
     {
       id: "available",
-      header: "Available updates by classification (Microsoft)",
+      header: "Available updates",
       cell: ({ row: { original: r } }) => {
         const c = Object.entries(counts(r));
         if (!c.length) return <span className="text-muted-foreground">Not reported</span>;
@@ -305,7 +349,7 @@ export function PatchView({ clientId }: { clientId: string | null }) {
                 key={k}
                 variant={n > 0 && (k === "critical" || k === "security") ? "warning" : "outline"}
               >
-                {k} {n}
+                {microsoftWords(k)} {n}
               </Badge>
             ))}
           </div>
@@ -325,22 +369,29 @@ export function PatchView({ clientId }: { clientId: string | null }) {
     },
     {
       id: "time",
-      header: "Assessed (Microsoft)",
+      header: "Assessed",
+      accessorFn: (r) => r.providerTime ?? "",
       cell: ({ row: { original: r } }) => when(r.providerTime),
     },
   ];
   return (
     <section aria-label="Update assessments">
-      <MicrosoftSource href="https://learn.microsoft.com/azure/update-manager/query-logs">
-        The latest patch assessment Azure Update Manager recorded for each machine. CloudLedger
-        reads it only; it never starts an assessment or installs updates. A machine without an
-        assessment returned is not thereby up to date.
-      </MicrosoftSource>
       <CapabilityReadState
         capability="patch_assessment"
         provider="Update Manager assessments"
         clientId={clientId}
         connections={connections}
+        aboutHref="https://learn.microsoft.com/azure/update-manager/query-logs"
+        about={
+          <>
+            <p>
+              The latest patch assessment Azure Update Manager recorded for each machine.
+              CloudLedger reads it only; it never starts an assessment or installs updates. A
+              machine without an assessment returned is not thereby up to date.
+            </p>
+            <WordsNote values={records.rows.flatMap(ownWords)} />
+          </>
+        }
       />
       <ScopeNotice filter={records.scopeFilter} />
       <FilterBar>
@@ -380,6 +431,7 @@ export function PatchView({ clientId }: { clientId: string | null }) {
       ) : (
         <DataTable
           data={records.rows}
+          filterKey={listKey}
           columns={columns}
           isLoading={records.isLoading}
           getRowId={(r) => r.id}
@@ -410,47 +462,67 @@ export function MaintenanceView({ clientId }: { clientId: string | null }) {
   const impacted = records.rows.filter((r) => r.source === "impacted_resource");
   const resources = useResourcesByKey(records.rows.map((r) => r.resourceKey));
   const events = useRepoQuery(["health-events", "service", clientId], (r) =>
-    r.listHealthEvents({ clientId, limit: 200 }),
+    r.listHealthEvents({ clientId }),
   );
   const serviceEvents = (events.data ?? []).filter(
     (e: HealthEvent) =>
       e.source === "service_health" && (!subscriptionId || e.subscriptionId === subscriptionId),
   );
+  const clientName = useClientName();
+  const impactReads = useSourceReads(connections.connections, "impacted_resources");
+  // Microsoft listed none only where the list was read completely.
+  const noneListed = records.error
+    ? "Impacted resources could not be loaded"
+    : records.isLoading || connections.state === "loading"
+      ? "Impacted resources: loading…"
+      : connections.state === "ready" &&
+          impactReads.length > 0 &&
+          impactReads.every((r) => r.hasCompleteRead)
+        ? impactReads.every((r) => r.state === "complete")
+          ? "No impacted resources listed"
+          : "No impacted resources in the last complete read, which is not current"
+        : "Impacted resources: not read completely, so some can be missing";
+  const listKey = useListKey();
+  const eventPages = usePagedItems(serviceEvents, listKey, DETAILED_PAGE_SIZE);
   const impactedBy = useMemo(() => {
     const m = new Map<string, ProviderRecord[]>();
     for (const r of impacted) {
-      const ev = (str(r.data.eventId) ?? "").toLowerCase();
+      // Two clients can read the same subscription, so an event is found by client as well.
+      const ev = clientResourceKey(r.clientId, str(r.data.eventId) ?? "");
       m.set(ev, [...(m.get(ev) ?? []), r]);
     }
     return m;
   }, [impacted]);
 
+  const clientColumn = useClientColumn<ProviderRecord>(clientId);
   const updateColumns: ColumnDef<ProviderRecord>[] = [
     {
       id: "resource",
       header: "Resource",
+      accessorFn: (r) => armName(r.resourceKey),
       cell: ({ row: { original: r } }) => (
-        <ResourceRef resourceKey={r.resourceKey} resources={resources} />
+        <ResourceRef clientId={r.clientId} resourceKey={r.resourceKey} resources={resources} />
       ),
     },
+    ...clientColumn,
     {
       id: "scope",
       header: "Maintenance scope",
-      cell: ({ row: { original: r } }) => <MsValue value={r.data.maintenanceScope} />,
+      accessorFn: (r) => str(r.data.maintenanceScope) ?? "",
+      cell: ({ row: { original: r } }) => <MsWords value={r.data.maintenanceScope} />,
     },
     {
       id: "status",
-      header: "Status (Microsoft)",
-      cell: ({ row: { original: r } }) => (
-        <Badge variant="outline">{r.state ?? "Not reported"}</Badge>
-      ),
+      header: "Status",
+      accessorFn: (r) => r.state ?? "",
+      cell: ({ row: { original: r } }) => <MsBadge value={r.state} variant="outline" />,
     },
     {
       id: "impact",
-      header: "Impact (Microsoft)",
+      header: "Impact",
       cell: ({ row: { original: r } }) => (
         <span className="text-xs">
-          <MsValue value={r.data.impactType} />
+          <MsWords value={r.data.impactType} />
           {typeof r.data.impactDurationInSec === "number"
             ? ` · ${r.data.impactDurationInSec} s`
             : ""}
@@ -459,35 +531,40 @@ export function MaintenanceView({ clientId }: { clientId: string | null }) {
     },
     {
       id: "notBefore",
-      header: "Not before (Microsoft)",
+      header: "Not before",
+      accessorFn: (r) => r.providerTime ?? "",
       cell: ({ row: { original: r } }) => when(r.providerTime),
     },
   ];
 
   return (
     <section aria-label="Maintenance and impact">
-      <MicrosoftSource href="https://learn.microsoft.com/azure/service-health/resource-graph-impacted-samples">
-        Service Health events with Microsoft&apos;s event type, status and window; the resources
-        Microsoft lists as impacted by each event; and scheduled maintenance updates per resource.
-        CloudLedger does not infer impact: a resource not listed is not thereby unaffected.
-      </MicrosoftSource>
       <CapabilityReadState
         capability="service_health"
         provider="Service Health"
+        also={[
+          { capability: "impacted_resources", provider: "Service Health impacted resources" },
+          { capability: "maintenance", provider: "Maintenance updates" },
+        ]}
         clientId={clientId}
         connections={connections}
-      />
-      <CapabilityReadState
-        capability="impacted_resources"
-        provider="Service Health impacted resources"
-        clientId={clientId}
-        connections={connections}
-      />
-      <CapabilityReadState
-        capability="maintenance"
-        provider="Maintenance updates"
-        clientId={clientId}
-        connections={connections}
+        aboutHref="https://learn.microsoft.com/azure/service-health/resource-graph-impacted-samples"
+        about={
+          <>
+            <p>
+              Service Health events with Microsoft&apos;s event type, status and window; the
+              resources Microsoft lists as impacted by each event; and scheduled maintenance updates
+              per resource. CloudLedger does not infer impact: a resource not listed is not thereby
+              unaffected.
+            </p>
+            <WordsNote
+              values={[
+                ...updates.flatMap(ownWords),
+                ...serviceEvents.flatMap((e) => [e.eventType, e.providerStatus]),
+              ]}
+            />
+          </>
+        }
       />
       <ScopeNotice filter={records.scopeFilter} />
       <h3 className="mb-2 text-sm font-semibold">Service Health events</h3>
@@ -503,49 +580,54 @@ export function MaintenanceView({ clientId }: { clientId: string | null }) {
           none="No Service Health events returned"
         />
       ) : (
-        <ul className="mb-6 divide-y rounded-md border">
-          {serviceEvents.map((e) => {
-            const windowEnd = impactWindowEnd(e, (iso) => formatDate(iso, { time: true }));
-            const list = impactedBy.get((e.externalId ?? "").toLowerCase()) ?? [];
-            return (
-              <li key={e.id} className="space-y-1 p-3 text-sm">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium">{e.title}</span>
-                  {e.eventType && <Badge variant="outline">{e.eventType}</Badge>}
-                  <Badge variant="muted">
-                    Microsoft status: {e.providerStatus ?? "Not reported"}
-                  </Badge>
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {e.impactedService ?? "Service not reported"}
-                  {e.impactedRegion ? ` · ${e.impactedRegion}` : ""} ·{" "}
-                  {e.eventType === "PlannedMaintenance" ? "window starts" : "started"}{" "}
-                  {formatDate(e.startedAt, { time: true })}
-                  {windowEnd ? ` · ${windowEnd}` : ""}
-                  {e.providerUpdatedAt
-                    ? ` · updated by Microsoft ${formatDate(e.providerUpdatedAt, { time: true })}`
-                    : ""}
-                </p>
-                {/* Lines as high as a finger-sized target needs: the names are links. */}
-                <p className="text-xs leading-6">
-                  {list.length
-                    ? `Impacted resources listed by Microsoft: `
-                    : "Microsoft listed no impacted resources for this event (this does not mean none were affected)."}
-                  {list.map((r, i) => (
-                    <span key={r.id}>
-                      {i > 0 && ", "}
-                      <ResourceRef
-                        resourceKey={r.resourceKey}
-                        resources={resources}
-                        fallback={r.title}
-                      />
-                    </span>
-                  ))}
-                </p>
-              </li>
-            );
-          })}
-        </ul>
+        <PagedResults
+          pagination={eventPages.pagination}
+          label="Service Health events"
+          className="mb-6 rounded-md border"
+          footerClassName="border-t"
+        >
+          <ul className="divide-y">
+            {eventPages.visible.map((e) => {
+              const windowEnd = impactWindowEnd(e, (iso) => formatDate(iso, { time: true }));
+              const list = impactedBy.get(clientResourceKey(e.clientId, e.externalId ?? "")) ?? [];
+              return (
+                <li key={e.id} className="space-y-0.5 px-3 py-2 text-sm">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium wrap-anywhere">{e.title}</span>
+                    {e.eventType && <MsBadge value={e.eventType} variant="outline" />}
+                    <MsBadge value={e.providerStatus} none="Status not reported" variant="muted" />
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {!clientId && `${clientName(e.clientId)} · `}
+                    {e.impactedService ?? "Service not reported"}
+                    {e.impactedRegion ? ` · ${e.impactedRegion}` : ""} ·{" "}
+                    {e.eventType === "PlannedMaintenance" ? "window starts" : "started"}{" "}
+                    {formatDate(e.startedAt, { time: true })}
+                    {windowEnd ? ` · ${windowEnd}` : ""}
+                    {e.providerUpdatedAt
+                      ? ` · updated ${formatDate(e.providerUpdatedAt, { time: true })}`
+                      : ""}
+                  </p>
+                  {/* Lines as high as a finger-sized target needs: the names are links. */}
+                  <p className="text-xs leading-6">
+                    {list.length ? "Impacted resources: " : noneListed}
+                    {list.map((r, i) => (
+                      <span key={r.id}>
+                        {i > 0 && ", "}
+                        <ResourceRef
+                          clientId={r.clientId}
+                          resourceKey={r.resourceKey}
+                          resources={resources}
+                          fallback={r.title}
+                        />
+                      </span>
+                    ))}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        </PagedResults>
       )}
       <h3 className="mb-2 text-sm font-semibold">Scheduled maintenance updates</h3>
       {records.error ? (
@@ -576,6 +658,7 @@ export function MaintenanceView({ clientId }: { clientId: string | null }) {
           </div>
           <DataTable
             data={updates}
+            filterKey={listKey}
             columns={updateColumns}
             isLoading={records.isLoading}
             getRowId={(r) => r.id}

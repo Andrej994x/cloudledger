@@ -21,21 +21,23 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useClientMap, useRepoQuery } from "@/lib/data/hooks";
+import { fetchAllRows } from "@/lib/data/fetch-all";
+import { useClientName, usePagedQuery } from "@/lib/data/hooks";
 import type { ChangeQuery } from "@/lib/data/repository";
 import { isRefined, useScope } from "@/lib/data/scope-context";
+import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import { ScopeNotice } from "@/features/shared/scope-notice";
-import { useHref, useRepository } from "@/lib/data/workspace-context";
+import { useCan, useHref, useRepository } from "@/lib/data/workspace-context";
 import { RANGE_PRESET_LABELS, rangeFromPreset, type RangePreset } from "@/lib/domain/dates";
 import { formatDate } from "@/lib/domain/format";
 import type { Change, ChangeType } from "@/lib/domain/types";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useQueryParam } from "@/lib/data/use-query-param";
+import { useQueryParams } from "@/lib/data/use-query-param";
 import { ActivityLogView } from "./activity-log";
 import { AzureChangeHistory } from "./azure-change-history";
-import { CHANGE_SOURCE_LABELS, CHANGE_TYPE_LABELS, ChangeDiff } from "./change-diff";
+import { IdentityChanges } from "./identity-changes";
+import { CHANGE_SOURCE_LABELS, CHANGE_TYPE_LABELS, ChangeDiff, DetectedFacts } from "./change-diff";
 
-const PAGE_SIZE = 50;
 const TYPE_VARIANT: Partial<Record<ChangeType, "success" | "danger" | "warning" | "muted">> = {
   created: "success",
   deleted: "danger",
@@ -43,23 +45,41 @@ const TYPE_VARIANT: Partial<Record<ChangeType, "success" | "danger" | "warning" 
   finding_resolved: "success",
 };
 
-const CHANGE_TABS = ["detected", "azure", "activity"] as const;
+const CHANGE_TABS = ["detected", "azure", "activity", "identity"] as const;
 
 export function ChangesPage() {
   const { clientId } = useScope();
-  const [tabParam, setTab] = useQueryParam("tab");
-  const tab = (CHANGE_TABS as readonly string[]).includes(tabParam ?? "") ? tabParam! : "detected";
+  const identity = useCan()("identity.view");
+  const [params, setParams] = useQueryParams();
+  const asked = params.get("tab") ?? "";
+  const tab =
+    (CHANGE_TABS as readonly string[]).includes(asked) && (asked !== "identity" || identity)
+      ? asked
+      : "detected";
   return (
     <>
       <PageHeader
         title="Changes"
-        description="Three separate records of change: what CloudLedger detected between synchronizations, what Azure Resource Graph recorded, and the Azure Activity Log. They are shown side by side, never merged; a shared correlation id relates records but does not show cause."
+        description="Separate Microsoft and CloudLedger records, never merged."
       />
-      <Tabs value={tab} onValueChange={(v) => setTab(v === "detected" ? null : v)}>
+      <Tabs
+        value={tab}
+        // The filters in the address belong to the identity tab alone.
+        onValueChange={(v) =>
+          setParams({
+            tab: v === "detected" ? null : v,
+            connection: null,
+            area: null,
+            action: null,
+            object: null,
+          })
+        }
+      >
         <TabsList>
           <TabsTrigger value="detected">Detected by CloudLedger</TabsTrigger>
           <TabsTrigger value="azure">Azure change history</TabsTrigger>
           <TabsTrigger value="activity">Activity Log</TabsTrigger>
+          {identity && <TabsTrigger value="identity">Microsoft Entra ID</TabsTrigger>}
         </TabsList>
         <TabsContent value="detected">
           <DetectedChanges />
@@ -70,6 +90,11 @@ export function ChangesPage() {
         <TabsContent value="activity">
           <ActivityLogView clientId={clientId} />
         </TabsContent>
+        {identity && (
+          <TabsContent value="identity">
+            <IdentityChanges />
+          </TabsContent>
+        )}
       </Tabs>
     </>
   );
@@ -80,11 +105,10 @@ function DetectedChanges() {
   const { clientId, subscriptionId, projectId, environmentId } = useScope();
   const href = useHref();
   const repo = useRepository();
-  const clients = useClientMap();
+  const clientName = useClientName();
   const [preset, setPreset] = useState<RangePreset>("30d");
   const [types, setTypes] = useState<string[]>([]);
   const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
   const range = rangeFromPreset(preset);
   const query: ChangeQuery = {
     clientId,
@@ -95,13 +119,12 @@ function DetectedChanges() {
     changeTypes: types as ChangeType[],
     search,
   };
-  const changes = useRepoQuery(["changes", "list", query, page], (r) =>
-    r.listChanges({ ...query, page, pageSize: PAGE_SIZE }),
+  const changes = usePagedQuery(["changes", "list", query], (r, at) =>
+    r.listChanges({ ...query, ...at }),
   );
   const reset = () => {
     setTypes([]);
     setSearch("");
-    setPage(1);
   };
 
   const columns = useMemo<ColumnDef<Change>[]>(
@@ -138,8 +161,12 @@ function DetectedChanges() {
                 <span className="font-medium">{c.resourceName}</span>
               )}
             </div>
-            <p className="mt-1 line-clamp-3 text-sm wrap-anywhere">{c.summary}</p>
-            <ChangeDiff diff={c.diff} title={`${c.resourceName}: ${c.summary}`} />
+            <p className="line-clamp-2 text-sm wrap-anywhere text-muted-foreground">{c.summary}</p>
+            <ChangeDiff
+              diff={c.diff}
+              title={`${c.resourceName}: ${c.summary}`}
+              facts={<DetectedFacts change={c} client={clientName(c.clientId)} />}
+            />
           </div>
         ),
         // On a phone the table scrolls sideways instead of crushing the change text into a
@@ -154,22 +181,29 @@ function DetectedChanges() {
           <div className="text-xs">
             <p>{c.actor ?? <span className="text-muted-foreground">Not reported</span>}</p>
             <p className="text-muted-foreground">{CHANGE_SOURCE_LABELS[c.source]}</p>
-            {!clientId && <p className="text-muted-foreground">{clients.get(c.clientId)?.name}</p>}
+            {!clientId && <p className="text-muted-foreground">{clientName(c.clientId)}</p>}
           </div>
         ),
         meta: { className: "w-48 align-top" },
       },
     ],
-    [href, clients, clientId],
+    [href, clientName, clientId],
   );
 
   return (
     <>
-      <p className="mb-3 text-xs text-muted-foreground">
-        What changed in your estate: resources created or deleted, configuration, tags and status.
-        Detected by comparing the inventory snapshots of successive synchronizations; a change made
-        and reverted between two synchronizations is not seen.
-      </p>
+      <CapabilityReadState
+        capability="inventory"
+        provider="Azure inventory"
+        clientId={clientId}
+        about={
+          <p>
+            Differences between the inventory of two successive syncs: resources created or deleted,
+            configuration, tags and status. A change made and reverted between two syncs is not
+            seen.
+          </p>
+        }
+      />
       <ScopeNotice
         filter={{
           refined: isRefined({ subscriptionId, projectId, environmentId }),
@@ -177,16 +211,10 @@ function DetectedChanges() {
           truncated: false,
           excludedClientLevel: null,
         }}
-        message="Showing changes of resources in the selected scope. Changes no longer linked to a resource are not shown."
+        message="Changes no longer linked to a resource are not shown in this scope."
       />
       <FilterBar>
-        <Select
-          value={preset}
-          onValueChange={(v) => {
-            setPreset(v as RangePreset);
-            setPage(1);
-          }}
-        >
+        <Select value={preset} onValueChange={(v) => setPreset(v as RangePreset)}>
           <SelectTrigger className="h-8 w-40" aria-label="Date range">
             <SelectValue />
           </SelectTrigger>
@@ -200,10 +228,7 @@ function DetectedChanges() {
         </Select>
         <SearchInput
           value={search}
-          onChange={(v) => {
-            setSearch(v);
-            setPage(1);
-          }}
+          onChange={setSearch}
           placeholder="Search resource or summary…"
         />
         <MultiFilter
@@ -213,27 +238,17 @@ function DetectedChanges() {
             label: CHANGE_TYPE_LABELS[t],
           }))}
           selected={types}
-          onChange={(v) => {
-            setTypes(v);
-            setPage(1);
-          }}
+          onChange={setTypes}
         />
         <ClearFilters onClear={reset} active={types.length > 0 || !!search} />
         <div className="ml-auto">
           <ExportCsvButton<Change>
             name={`changes-${range.from}-${range.to}`}
-            load={async () => {
-              const out: Change[] = [];
-              for (let p = 1; p <= 25; p++) {
-                const res = await repo.listChanges({ ...query, page: p, pageSize: 200 });
-                out.push(...res.rows);
-                if (out.length >= res.total || res.rows.length === 0) break;
-              }
-              return out;
-            }}
+            disabled={!changes.total}
+            load={() => fetchAllRows((at) => repo.listChanges({ ...query, ...at }))}
             columns={[
               { header: "Detected", value: (c) => c.detectedAt },
-              { header: "Client", value: (c) => clients.get(c.clientId)?.name ?? "" },
+              { header: "Client", value: (c) => clientName(c.clientId) },
               { header: "Resource", value: (c) => c.resourceName },
               { header: "Type", value: (c) => c.changeType },
               { header: "Summary", value: (c) => c.summary },
@@ -248,17 +263,17 @@ function DetectedChanges() {
         <ErrorState error={changes.error} onRetry={() => void changes.refetch()} />
       ) : (
         <DataTable
-          data={changes.data?.rows ?? []}
+          data={changes.rows}
           columns={columns}
           isLoading={changes.isLoading}
+          busy={changes.busy}
           getRowId={(c) => c.id}
-          empty="No changes match these filters."
-          pagination={{
-            page,
-            pageSize: PAGE_SIZE,
-            total: changes.data?.total ?? 0,
-            onPageChange: setPage,
-          }}
+          empty={
+            types.length > 0 || search
+              ? "No changes match these filters."
+              : "No changes detected in this period."
+          }
+          pagination={changes.pagination}
           caption="Detected changes"
         />
       )}

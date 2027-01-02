@@ -165,7 +165,8 @@ export function TimeSeriesChart({
   return (
     <figure className="w-full min-w-0">
       <figcaption className="sr-only">{summary}</figcaption>
-      <div style={{ height }} aria-hidden>
+      {/* Clipped: after a resize the chart keeps its old width until it is drawn again. */}
+      <div style={{ height }} className="overflow-x-clip" aria-hidden>
         <ResponsiveContainer width="100%" height="100%">
           {kind === "bar" ? (
             <BarChart {...common} barCategoryGap="20%">

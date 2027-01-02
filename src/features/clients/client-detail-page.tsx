@@ -1,10 +1,10 @@
 "use client";
 
+import { cn } from "@/lib/utils";
 import {
   Archive,
   ArchiveRestore,
   ExternalLink,
-  FolderKanban,
   Globe,
   LayoutDashboard,
   Mail,
@@ -16,12 +16,11 @@ import {
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
-import { ConnectionStatusBadge } from "@/components/shared/badges";
 import { TimeSeriesChart } from "@/components/shared/charts";
 import { DataTable } from "@/components/shared/data-table";
 import { CurrencyAmounts } from "@/components/shared/money";
 import { PageHeader } from "@/components/shared/page-header";
-import { StatTile } from "@/components/shared/stat-tile";
+import { StatTile, TILE_GRID } from "@/components/shared/stat-tile";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
 import {
   AlertDialog,
@@ -57,13 +56,19 @@ import {
 } from "@/features/shared/cost-read";
 import { addDays, todayISO } from "@/lib/domain/dates";
 import { formatCurrency, formatDate, relativeTime } from "@/lib/domain/format";
+import { monitoredText } from "@/lib/domain/subscription-choice";
 import type { Client, Project, Subscription } from "@/lib/domain/types";
 import type { Permission } from "@/lib/permissions";
+import { ConnectFirst, useNothingConnected } from "@/features/connections/connect-first";
+import { connectPath } from "@/features/connections/connect-path";
+import { ConnectionList } from "@/features/connections/connection-list";
+import { ClientIdentityCard } from "@/features/identity/client-identity-card";
+import { useCanConnect } from "@/features/identity/directories";
 import { ProjectDialog } from "@/features/projects/project-dialog";
 import { ConnectionsPending } from "@/features/shared/connections-lookup";
 import {
   ForecastTileValue,
-  forecastDetails,
+  forecastState,
   forecastTileHint,
   useForecast,
 } from "@/features/shared/forecast";
@@ -77,7 +82,7 @@ import {
 } from "@/features/reports/report-c2c6";
 import { ClientDialog } from "./client-dialog";
 import { CountNotLoaded, NOT_LOADED_HINT } from "@/features/shared/read-coverage";
-import { readDetails } from "@/features/shared/read-details";
+import { dataState } from "@/features/shared/data-state";
 import type { TileCount } from "@/features/shared/tile-count";
 import { useClientStats } from "./client-stats";
 
@@ -98,13 +103,29 @@ export function ClientDetailPage() {
   return <ClientDetail client={client} />;
 }
 
+/**
+ * Selects the whole client: the numbers here are the client's, so what they open must not stay
+ * narrowed to another client, or to a subscription, project or environment chosen before.
+ */
+function useWholeClient(clientId: string) {
+  const { setClientId, setRefinement } = useScope();
+  return () => {
+    setClientId(clientId);
+    setRefinement({ subscriptionId: null, projectId: null, environmentId: null });
+  };
+}
+
 function ClientDetail({ client: c }: { client: Client }) {
   const can = useCan();
   const href = useHref();
   const router = useRouter();
-  const { setClientId } = useScope();
+  const openForClient = useWholeClient(c.id);
   const [editing, setEditing] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const canConnect = useCanConnect() && !c.archivedAt;
+  const nothing = useNothingConnected(c.id);
+  // Numbers and charts come from Azure; without it there is nothing they could show.
+  const noAzure = useConnections(c.id).data?.length === 0;
   const stats = useClientStats([c]);
   const s = stats.data?.get(c.id);
   // A failed read ends the waiting and is not a count.
@@ -123,12 +144,12 @@ function ClientDetail({ client: c }: { client: Client }) {
         description={c.description ?? c.industry ?? undefined}
         actions={
           <>
-            {!c.archivedAt && (
+            {!c.archivedAt && nothing === false && (
               <Button
                 size="sm"
                 variant="outline"
                 onClick={() => {
-                  setClientId(c.id);
+                  openForClient();
                   router.push(href("/"));
                 }}
               >
@@ -151,6 +172,13 @@ function ClientDetail({ client: c }: { client: Client }) {
                 )}
               </>
             )}
+            {canConnect && nothing === false && (
+              <Button asChild size="sm">
+                <Link href={href(connectPath({ client: c.id }))}>
+                  <Plus aria-hidden /> Add connection
+                </Link>
+              </Button>
+            )}
           </>
         }
       />
@@ -160,74 +188,97 @@ function ClientDetail({ client: c }: { client: Client }) {
           lists.
         </p>
       )}
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatTile
-          label="Spend this month"
-          value={
-            !s ? (
-              pending
-            ) : Object.keys(s.monthToDate).length === 0 ? (
-              <CostEmpty read={s.costRead} compact />
-            ) : (
-              <CurrencyAmounts totals={s.monthToDate} />
-            )
-          }
-          hint={
-            s && Object.keys(s.monthToDate).length > 0 ? (
-              <CostIncompleteNote read={s.costRead} withDetails={false} />
-            ) : stats.error ? (
-              NOT_LOADED_HINT
-            ) : undefined
-          }
-          details={readDetails(
-            s?.costRead.connections.map((x) => x.read),
-            "Cost data",
+      {nothing === null ? (
+        <LoadingBlock rows={6} />
+      ) : nothing ? (
+        <div className="grid gap-4">
+          {!c.archivedAt && <ConnectFirst clientId={c.id} />}
+          <div className="grid gap-4 lg:grid-cols-2">
+            <ContactCard client={c} />
+            <ProjectsCard clientId={c.id} />
+          </div>
+        </div>
+      ) : (
+        <>
+          {!noAzure && (
+            <div className={cn(TILE_GRID[4], "mb-4")}>
+              <StatTile
+                label="Spend this month"
+                value={
+                  !s ? (
+                    pending
+                  ) : Object.keys(s.monthToDate).length === 0 ? (
+                    <CostEmpty read={s.costRead} compact />
+                  ) : (
+                    <CurrencyAmounts totals={s.monthToDate} />
+                  )
+                }
+                hint={
+                  s && Object.keys(s.monthToDate).length > 0 ? (
+                    <CostIncompleteNote read={s.costRead} withDetails={false} />
+                  ) : stats.error ? (
+                    NOT_LOADED_HINT
+                  ) : undefined
+                }
+                state={dataState(
+                  s?.costRead.connections.map((x) => x.read),
+                  "Cost data",
+                )}
+                {...(can("costs.view") && { href: href("/costs"), onOpen: openForClient })}
+              />
+              <StatTile
+                label="Resources"
+                value={s ? shownValue(s.shown.resources) : pending}
+                hint={s?.shown.resources.hint}
+                state={dataState(s?.shown.resources.reads, "Inventory")}
+                href={href("/inventory")}
+                onOpen={openForClient}
+              />
+              <StatTile
+                label="Open Defender findings"
+                value={s ? shownValue(s.shown.findings) : pending}
+                hint={
+                  s
+                    ? (s.shown.findings.hint ?? `${s.severeFindings} critical or high (Microsoft)`)
+                    : undefined
+                }
+                state={dataState(s?.shown.findings.reads, "Microsoft Defender for Cloud")}
+                tone={s && s.severeFindings > 0 ? "danger" : "default"}
+                {...(can("security.view") && { href: href("/security"), onOpen: openForClient })}
+              />
+              <StatTile
+                label="Open recommendations"
+                value={s ? shownValue(s.shown.recommendations) : pending}
+                hint={s?.shown.recommendations.hint}
+                state={dataState(s?.shown.recommendations.reads, "Azure Advisor")}
+                {...(can("recommendations.view") && {
+                  href: href("/recommendations"),
+                  onOpen: openForClient,
+                })}
+              />
+            </div>
           )}
-          href={href("/costs")}
-        />
-        <StatTile
-          label="Resources"
-          value={s ? shownValue(s.shown.resources) : pending}
-          hint={s?.shown.resources.hint}
-          details={readDetails(s?.shown.resources.reads, "Inventory")}
-          href={href("/inventory")}
-        />
-        <StatTile
-          label="Open Defender findings"
-          value={s ? shownValue(s.shown.findings) : pending}
-          hint={
-            s
-              ? (s.shown.findings.hint ?? `${s.criticalFindings} high severity (Microsoft)`)
-              : undefined
-          }
-          details={readDetails(s?.shown.findings.reads, "Microsoft Defender for Cloud")}
-          tone={s && s.criticalFindings > 0 ? "danger" : "default"}
-        />
-        <StatTile
-          label="Open recommendations"
-          value={s ? shownValue(s.shown.recommendations) : pending}
-          hint={s?.shown.recommendations.hint}
-          details={readDetails(s?.shown.recommendations.reads, "Azure Advisor")}
-        />
-      </div>
-      <Tabs defaultValue="overview">
-        <TabsList>
-          <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="cloud">Connections &amp; subscriptions</TabsTrigger>
-          <TabsTrigger value="projects">Projects</TabsTrigger>
-        </TabsList>
-        <TabsContent value="overview" className="mt-4 grid gap-4 lg:grid-cols-3">
-          <SpendCard clientId={c.id} />
-          <ContactCard client={c} />
-          <MicrosoftSummaryCard clientId={c.id} />
-        </TabsContent>
-        <TabsContent value="cloud" className="mt-4">
-          <CloudCard clientId={c.id} />
-        </TabsContent>
-        <TabsContent value="projects" className="mt-4">
-          <ProjectsCard clientId={c.id} />
-        </TabsContent>
-      </Tabs>
+          <Tabs defaultValue="overview">
+            <TabsList>
+              <TabsTrigger value="overview">Overview</TabsTrigger>
+              <TabsTrigger value="cloud">Connections &amp; subscriptions</TabsTrigger>
+              <TabsTrigger value="projects">Projects</TabsTrigger>
+            </TabsList>
+            <TabsContent value="overview" className="mt-4 grid gap-4 lg:grid-cols-3">
+              {!noAzure && <SpendCard clientId={c.id} />}
+              <ContactCard client={c} />
+              {!noAzure && <MicrosoftSummaryCard clientId={c.id} />}
+              <ClientIdentityCard clientId={c.id} />
+            </TabsContent>
+            <TabsContent value="cloud" className="mt-4">
+              <CloudCard clientId={c.id} />
+            </TabsContent>
+            <TabsContent value="projects" className="mt-4">
+              <ProjectsCard clientId={c.id} />
+            </TabsContent>
+          </Tabs>
+        </>
+      )}
       {editing && <ClientDialog client={c} onClose={() => setEditing(false)} />}
       <AlertDialog open={archiving} onOpenChange={setArchiving}>
         <AlertDialogContent>
@@ -275,7 +326,6 @@ function SpendCard({ clientId }: { clientId: string }) {
       <CardHeader>
         <div>
           <CardTitle>Daily spend, last 30 days</CardTitle>
-          <CardDescription>Each currency is charted separately</CardDescription>
         </div>
       </CardHeader>
       <CardContent className="grid gap-6">
@@ -316,7 +366,7 @@ function SpendCard({ clientId }: { clientId: string }) {
             <>
               <ForecastTileValue forecast={forecast} />
               <p className="text-muted-foreground">{forecastTileHint(forecast)}</p>
-              {forecastDetails(forecast)}
+              {forecastState(forecast)}
             </>
           )}
         </div>
@@ -351,7 +401,8 @@ function MicrosoftSummaryCard({ clientId }: { clientId: string }) {
   if (counts.length === 0) return null;
   return (
     <Card className="lg:col-span-3" data-testid="client-microsoft-summary">
-      <CardContent className="pt-1">
+      {/* The section of the reports starts with a line, which a card does not need. */}
+      <CardContent className="[&>section]:border-0">
         {q.error ? (
           <ErrorState error={q.error} onRetry={() => q.refetch()} />
         ) : q.isLoading || !q.data ? (
@@ -359,7 +410,7 @@ function MicrosoftSummaryCard({ clientId }: { clientId: string }) {
         ) : (
           <RecordCounts
             title="Microsoft records"
-            note="Counts of records Microsoft returned for this client, as returned; not a score or a verdict."
+            note="Records as Microsoft returned them; not a score."
             data={q.data}
             counts={counts}
           />
@@ -392,20 +443,21 @@ function ContactCard({ client: c }: { client: Client }) {
         </a>
       ),
     },
-  ];
+  ].filter((r) => r.value);
   return (
     <Card>
       <CardHeader>
         <CardTitle>Details</CardTitle>
       </CardHeader>
       <CardContent className="grid gap-4 text-sm">
-        <dl className="grid gap-2.5">
+        {rows.length === 0 && <p className="text-muted-foreground">No contact details.</p>}
+        <dl className="grid gap-2.5 empty:hidden">
           {rows.map(({ icon: Icon, label, value }) => (
             <div key={label} className="flex items-start gap-2">
               <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
               <dt className="sr-only">{label}</dt>
               <dd className="min-w-0 break-words [&_a]:text-primary [&_a]:underline-offset-2 hover:[&_a]:underline">
-                {value || <span className="text-muted-foreground">No {label.toLowerCase()}</span>}
+                {value}
               </dd>
             </div>
           ))}
@@ -432,7 +484,6 @@ function ContactCard({ client: c }: { client: Client }) {
 }
 
 function CloudCard({ clientId }: { clientId: string }) {
-  const href = useHref();
   const connections = useConnections(clientId);
   const subs = useSubscriptions(clientId);
   const connName = new Map((connections.data ?? []).map((c) => [c.id, c.displayName]));
@@ -443,82 +494,58 @@ function CloudCard({ clientId }: { clientId: string }) {
           <CardTitle>Connections</CardTitle>
         </CardHeader>
         <CardContent>
-          {connections.isLoading ? (
-            <LoadingBlock rows={2} />
-          ) : connections.error && !connections.data ? (
-            <ErrorState error={connections.error} onRetry={() => void connections.refetch()} />
-          ) : !connections.data?.length ? (
-            <p className="text-sm text-muted-foreground">
-              No cloud connections yet.{" "}
-              <Link
-                className="text-primary underline underline-offset-2 hover:decoration-2"
-                href={href("/connections")}
-              >
-                Connect Azure
-              </Link>
-            </p>
-          ) : (
-            <ul className="divide-y">
-              {connections.data.map((c) => (
-                <li
-                  key={c.id}
-                  className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm"
-                >
-                  <Link
-                    href={href(`/connections?connection=${c.id}`)}
-                    className="font-medium hover:underline"
-                  >
-                    {c.displayName}
-                  </Link>
-                  <ConnectionStatusBadge status={c.status} />
-                  {c.isSynthetic && <Badge variant="muted">Synthetic</Badge>}
-                  <span className="text-muted-foreground">
-                    Last successful sync {relativeTime(c.lastSuccessfulSyncAt)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
+          <ConnectionList clientId={clientId} />
         </CardContent>
       </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle>Subscriptions</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <DataTable<Subscription>
-            data={subs.data ?? []}
-            isLoading={subs.isLoading}
-            dense
-            getRowId={(s) => s.id}
-            empty="No subscriptions discovered yet."
-            columns={[
-              { accessorKey: "displayName", header: "Name" },
-              {
-                accessorKey: "externalId",
-                header: "Subscription ID",
-                cell: ({ getValue }) => <code className="text-xs">{String(getValue())}</code>,
-              },
-              {
-                id: "connection",
-                header: "Connection",
-                accessorFn: (s) => connName.get(s.connectionId) ?? "—",
-              },
-              { accessorKey: "state", header: "State", cell: ({ getValue }) => getValue() ?? "—" },
-              {
-                accessorKey: "isSelected",
-                header: "Synced",
-                cell: ({ getValue }) => (getValue() ? "Yes" : "Excluded"),
-              },
-              {
-                accessorKey: "lastSyncAt",
-                header: "Last sync",
-                cell: ({ getValue }) => relativeTime(getValue() as string | null),
-              },
-            ]}
-          />
-        </CardContent>
-      </Card>
+      {!!connections.data?.length && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Subscriptions</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {subs.error && !subs.data ? (
+              <ErrorState error={subs.error} onRetry={() => void subs.refetch()} />
+            ) : (
+              <DataTable<Subscription>
+                data={subs.data ?? []}
+                filterKey={clientId}
+                isLoading={subs.isLoading}
+                dense
+                getRowId={(s) => s.id}
+                empty="No subscriptions discovered yet."
+                columns={[
+                  { accessorKey: "displayName", header: "Name" },
+                  {
+                    accessorKey: "externalId",
+                    header: "Subscription ID",
+                    cell: ({ getValue }) => <code className="text-xs">{String(getValue())}</code>,
+                  },
+                  {
+                    id: "connection",
+                    header: "Connection",
+                    accessorFn: (s) => connName.get(s.connectionId) ?? "—",
+                  },
+                  {
+                    accessorKey: "state",
+                    header: "State",
+                    cell: ({ getValue }) => getValue() ?? "—",
+                  },
+                  {
+                    accessorKey: "isSelected",
+                    header: "Synced",
+                    cell: ({ row }) => monitoredText(row.original),
+                  },
+                  {
+                    accessorKey: "lastSyncAt",
+                    header: "Last sync",
+                    cell: ({ getValue }) => relativeTime(getValue() as string | null),
+                  },
+                ]}
+              />
+            )}
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }
@@ -527,6 +554,7 @@ function ProjectsCard({ clientId }: { clientId: string }) {
   const can = useCan();
   const href = useHref();
   const projects = useProjects(clientId);
+  const openForClient = useWholeClient(clientId);
   const [editing, setEditing] = useState<Project | "new" | null>(null);
   return (
     <Card>
@@ -534,14 +562,13 @@ function ProjectsCard({ clientId }: { clientId: string }) {
         <div>
           <CardTitle>Projects</CardTitle>
           <CardDescription>
-            Manage classification rules on the{" "}
             <Link
               href={href("/projects")}
+              onClick={openForClient}
               className="text-primary underline underline-offset-2 hover:decoration-2"
             >
-              Projects &amp; Environments
-            </Link>{" "}
-            page
+              Rules and environments
+            </Link>
           </CardDescription>
         </div>
         {can("projects.manage") && (
@@ -551,10 +578,12 @@ function ProjectsCard({ clientId }: { clientId: string }) {
         )}
       </CardHeader>
       <CardContent>
-        {projects.isLoading ? (
+        {projects.error ? (
+          <ErrorState error={projects.error} onRetry={() => void projects.refetch()} />
+        ) : projects.isLoading ? (
           <LoadingBlock rows={3} />
         ) : !projects.data?.length ? (
-          <EmptyState icon={FolderKanban} title="No projects for this client" />
+          <p className="text-sm text-muted-foreground">No projects for this client.</p>
         ) : (
           <ul className="divide-y">
             {projects.data.map((p) => (
@@ -567,6 +596,7 @@ function ProjectsCard({ clientId }: { clientId: string }) {
                 <div className="min-w-0 flex-1">
                   <Link
                     href={href(`/inventory?project=${p.id}`)}
+                    onClick={openForClient}
                     className="font-medium hover:underline"
                   >
                     {p.name}

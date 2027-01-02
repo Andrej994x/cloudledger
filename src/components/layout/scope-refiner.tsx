@@ -7,12 +7,15 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useEnvironments, useProjects, useSubscriptions } from "@/lib/data/hooks";
+import { useConnections, useEnvironments, useProjects, useSubscriptions } from "@/lib/data/hooks";
 import { isRefined, useScope, type Refinement } from "@/lib/data/scope-context";
+import { subscriptionsByTenant, type TenantSubscriptions } from "@/lib/domain/tenant-groups";
 import { cn } from "@/lib/utils";
 
 const ALL = "__all";
@@ -83,6 +86,9 @@ export function ScopeRefiner({
   const scope = useScope();
   const names = useRefinementNames();
   const { data: subscriptions = [] } = useSubscriptions(scope.clientId);
+  const { data: connections } = useConnections(scope.clientId);
+  const tenants = subscriptionsByTenant(subscriptions, connections ?? []);
+  const tenant = tenants.find((t) => t.subscriptions.some((s) => s.id === scope.subscriptionId));
   const { data: projects = [] } = useProjects(scope.clientId);
   const { data: environments = [] } = useEnvironments();
   const id = useId();
@@ -126,13 +132,24 @@ export function ScopeRefiner({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={ALL}>All subscriptions</SelectItem>
-              {subscriptions.map((s) => (
-                <SelectItem key={s.id} value={s.id}>
-                  {s.displayName}
-                </SelectItem>
+              {tenants.map((t) => (
+                <SelectGroup key={t.tenantId ?? ""}>
+                  <SelectLabel className="wrap-anywhere">{tenantLabel(t)}</SelectLabel>
+                  {t.subscriptions.map((s) => (
+                    <SelectItem key={s.id} value={s.id}>
+                      {s.displayName}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
               ))}
             </SelectContent>
           </Select>
+          {tenant && (
+            <p className="text-xs wrap-anywhere text-muted-foreground" data-testid="scope-tenant">
+              {tenantLabel(tenant)}. Data of Microsoft Entra directories belongs to a whole tenant
+              and is not narrowed.
+            </p>
+          )}
         </Field>
         <Field id={`${id}-proj`} label="Project">
           <Select
@@ -187,6 +204,9 @@ export function ScopeRefiner({
     </Popover>
   );
 }
+
+const tenantLabel = (t: TenantSubscriptions) =>
+  t.tenantId ? `Tenant ${t.name ?? t.tenantId}` : "Tenant not confirmed";
 
 function Field({ id, label, children }: { id: string; label: string; children: React.ReactNode }) {
   return (

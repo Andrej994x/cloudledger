@@ -59,6 +59,7 @@ describe("B2-W2: transactional inventory snapshots (F-505)", () => {
         provider: "azure",
         display_name: "Snapshots",
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status: "pending",

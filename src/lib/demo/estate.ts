@@ -111,6 +111,8 @@ function northstar(): DemoClientSpec {
     metrics: { cpu: 18, memory: 41 },
   });
 
+  portal.externalTenant("northstar-customers.example", stableUuid("tenant:northstar-customers"));
+
   const data = new ResourceGroup(prodSub, "rg-data-prod", loc, {
     Environment: "production",
     Project: "data-platform",
@@ -341,6 +343,9 @@ function meridian(): DemoClientSpec {
   store.redis("redis-storefront-prod", { name: "Standard", family: "C", capacity: 2 }, 170, {
     metrics: { cpu: 24, memory: 55 },
   });
+
+  // Linked to the subscription, but not connected to Microsoft Graph.
+  store.externalTenant("meridian-shoppers.example", stableUuid("tenant:meridian-shoppers"));
 
   const orders = new ResourceGroup(prodSub, "rg-orders-prod", loc, {
     Environment: "production",

@@ -165,6 +165,8 @@ describe("settings schemas", () => {
     const base = {
       syncIntervalHours: "24",
       staleAfterHours: "48",
+      credentialAlertDays: "30",
+      identityHistoryDays: "90",
       metricsDays: "30",
       changesDays: "180",
       syncEventsDays: "30",
@@ -173,6 +175,41 @@ describe("settings schemas", () => {
     expect(dataSettingsSchema.parse(base).staleAfterHours).toBe(48);
     expect(dataSettingsSchema.safeParse({ ...base, staleAfterHours: "12" }).success).toBe(false);
     expect(dataSettingsSchema.safeParse({ ...base, metricsDays: "1" }).success).toBe(false);
+    // GR-06: above the fixed 7-day notice, at most 180 days, as the database accepts.
+    for (const [days, ok] of [
+      ["7", false],
+      ["8", true],
+      ["180", true],
+      ["181", false],
+      ["", false],
+    ] as const)
+      expect(
+        dataSettingsSchema.safeParse({ ...base, credentialAlertDays: days }).success,
+        days,
+      ).toBe(ok);
+  });
+
+  it("keeps the history of directories between 30 and 365 days (F-01)", () => {
+    const base = {
+      syncIntervalHours: "24",
+      staleAfterHours: "48",
+      credentialAlertDays: "30",
+      metricsDays: "30",
+      changesDays: "180",
+      syncEventsDays: "30",
+      notificationsDays: "90",
+    };
+    for (const [days, ok] of [
+      ["29", false],
+      ["30", true],
+      ["90", true],
+      ["365", true],
+      ["366", false],
+    ] as const)
+      expect(
+        dataSettingsSchema.safeParse({ ...base, identityHistoryDays: days }).success,
+        days,
+      ).toBe(ok);
   });
 
   it("requires clients for restricted invitations", () => {

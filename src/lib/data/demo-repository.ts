@@ -19,6 +19,28 @@ import type {
 } from "@/lib/domain/types";
 import type { DemoDataset } from "@/lib/demo";
 import {
+  demoCredentialAlerts,
+  demoDirectoryCounts,
+  demoDirectoryNames,
+  demoDirectorySearch,
+} from "@/lib/demo/directory";
+import {
+  demoApplicationSearch,
+  demoAzureIdentities,
+  demoChecks,
+  demoDirectoryChanges,
+  demoFindings,
+  demoRelations,
+} from "@/lib/demo/directory-relations";
+import {
+  APPLICATION_LISTS,
+  type DirectoryObjectType,
+  type DirectoryQuery,
+} from "@/lib/domain/directory";
+import type { DirectoryChangeQuery } from "@/lib/domain/directory-changes";
+import { latestNumbers } from "@/lib/domain/directory-read-numbers";
+import type { RelationKind, RelationQuery } from "@/lib/domain/directory-relations";
+import {
   DemoActionUnavailableError,
   UNASSIGNED,
   sanitizeSearch,
@@ -29,6 +51,7 @@ import {
   type AuditQuery,
   type BudgetInput,
   type ChangeQuery,
+  type DirectoryFindingQuery,
   type EstateRepository,
   type Facet,
   type FacetRefinement,
@@ -36,8 +59,10 @@ import {
   type FindingUpdate,
   type HealthEventQuery,
   type MetricQuery,
+  type NotificationQuery,
   type RecommendationQuery,
   type RecommendationUpdate,
+  type ReportQuery,
   type ResourceQuery,
   type SyncJobQuery,
 } from "./repository";
@@ -168,6 +193,15 @@ function inScope(
   );
 }
 
+/** A stable sort: records with the same value keep their order, the newest first. */
+function sortedBy<T>(rows: readonly T[], value: (r: T) => string, dir: "asc" | "desc"): T[] {
+  const sign = dir === "asc" ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const [x, y] = [value(a), value(b)];
+    return x === y ? 0 : x < y ? -sign : sign;
+  });
+}
+
 export class DemoRepository implements EstateRepository {
   readonly mode = "demo" as const;
   private overlay: DemoOverlay;
@@ -265,6 +299,107 @@ export class DemoRepository implements EstateRepository {
   }
   async listConnections(clientId?: string | null) {
     return this.data.connections.filter((c) => !clientId || c.clientId === clientId);
+  }
+  private inClient<T extends { clientId: string }>(rows: readonly T[], clientId?: string | null) {
+    return rows.filter((r) => !clientId || r.clientId === clientId);
+  }
+  async listGraphConnections(clientId?: string | null) {
+    return this.inClient(this.data.graphConnections, clientId);
+  }
+  async directoryReadNumbers(connectionId: string) {
+    return latestNumbers(
+      this.data.syncJobs
+        .filter((j) => j.connectionId === connectionId && j.finishedAt)
+        .sort((a, b) => b.finishedAt!.localeCompare(a.finishedAt!))
+        .map((j) => ({
+          id: j.id,
+          finishedAt: j.finishedAt!,
+          capabilityResults: j.capabilityResults,
+          returned: new Map(
+            Object.entries(j.capabilityResults).flatMap(([k, r]) =>
+              r.count === undefined ? [] : [[k, r.count] as const],
+            ),
+          ),
+        })),
+    );
+  }
+  async directoryCounts(clientId?: string | null) {
+    return demoDirectoryCounts(
+      this.inClient(this.data.graphConnections, clientId),
+      this.data.directoryObjects,
+    );
+  }
+  async listCredentialAlerts(clientId?: string | null) {
+    return demoCredentialAlerts(
+      this.inClient(this.data.directoryObjects, clientId),
+      Date.now(),
+      this.data.organization.settings.credential_alert_days,
+    );
+  }
+  async searchDirectory(q: DirectoryQuery) {
+    if (!this.data.graphConnections.some((c) => c.id === q.connectionId)) return null;
+    const rows = demoDirectorySearch(
+      this.data.directoryObjects,
+      q,
+      Date.now(),
+      this.data.organization.settings.credential_alert_days,
+    );
+    return paginate(rows, q.page, q.pageSize);
+  }
+  async directoryNames(clientId: string, objectIds: readonly string[]) {
+    return demoDirectoryNames(this.data.directoryObjects, clientId, objectIds);
+  }
+  async getDirectoryObject(connectionId: string, type: DirectoryObjectType, objectId: string) {
+    return (
+      this.data.directoryObjects.find(
+        (o) =>
+          o.connectionId === connectionId &&
+          o.type === type &&
+          o.objectId === objectId.toLowerCase(),
+      ) ?? null
+    );
+  }
+  async searchApplications(search: string, limit = 8) {
+    return demoApplicationSearch(this.data, search, limit);
+  }
+  async directoryRelations<K extends RelationKind>(q: RelationQuery<K>) {
+    if (!this.data.graphConnections.some((c) => c.id === q.connectionId)) return null;
+    return paginate(demoRelations(this.data, q), q.page, q.pageSize);
+  }
+  async azureIdentities(clientId: string, resourceIds: readonly string[]) {
+    return demoAzureIdentities(this.data.directoryObjects, clientId, resourceIds);
+  }
+  async directoryChecks(clientId?: string | null) {
+    return demoChecks(
+      this.data,
+      this.inClient(this.data.graphConnections, clientId),
+      Date.now(),
+      this.data.organization.settings.credential_alert_days,
+    );
+  }
+  async expiredApplications(q: { clientId?: string | null; page: number; pageSize: number }) {
+    const rows = this.inClient(this.data.graphConnections, q.clientId).flatMap((c) =>
+      APPLICATION_LISTS.flatMap((type) =>
+        demoDirectorySearch(
+          this.data.directoryObjects,
+          { connectionId: c.id, type, filter: "expired" },
+          Date.now(),
+        ),
+      ),
+    );
+    return paginate(rows, q.page, q.pageSize);
+  }
+  async directoryFindings(q: DirectoryFindingQuery) {
+    const rows = demoFindings(
+      this.data,
+      q,
+      Date.now(),
+      this.data.organization.settings.credential_alert_days,
+    );
+    return paginate(rows, q.page, q.pageSize);
+  }
+  async listDirectoryChanges(q: DirectoryChangeQuery) {
+    return paginate(demoDirectoryChanges(this.data.directoryChanges, q), q.page, q.pageSize);
   }
   async listSubscriptions(clientId?: string | null) {
     return this.data.subscriptions.filter((s) => !clientId || s.clientId === clientId);
@@ -618,10 +753,11 @@ export class DemoRepository implements EstateRepository {
         (h) =>
           (!q.clientId || h.clientId === q.clientId) &&
           (!q.resourceId || h.resourceId === q.resourceId) &&
-          (!q.activeOnly || !h.resolvedAt),
+          (!q.activeOnly ||
+            (!h.resolvedAt && !(h.source === "service_health" && h.healthState === "available"))),
       )
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
-      .slice(0, q.limit ?? 200);
+      .slice(0, q.limit);
   }
 
   // ------------------------------------------------------------------ C2–C6 records
@@ -766,20 +902,36 @@ export class DemoRepository implements EstateRepository {
 
   // ------------------------------------------------------------------ synchronization
   async listSyncJobs(q: SyncJobQuery) {
-    return this.data.syncJobs
+    const rows = this.data.syncJobs
       .filter(
         (j) =>
           (!q.clientId || j.clientId === q.clientId) &&
-          (!q.connectionId || j.connectionId === q.connectionId),
+          (!q.connectionId || j.connectionId === q.connectionId) &&
+          (!q.statuses?.length || q.statuses.includes(j.status)) &&
+          (!q.kinds?.length || q.kinds.includes(j.kind)),
       )
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, q.limit ?? 50);
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const names = new Map(
+      [...this.data.connections, ...this.data.graphConnections].map((c) => [c.id, c.displayName]),
+    );
+    const { field, direction } = q.sort ?? { field: "createdAt", direction: "desc" };
+    return paginate(
+      sortedBy(
+        rows,
+        (j) => (field === "connection" ? (names.get(j.connectionId) ?? "") : j[field]),
+        direction,
+      ),
+      q.page,
+      q.pageSize ?? 25,
+    );
   }
 
   /** The same rules as connection_sync_states, over the in-memory jobs. */
   async getSyncStates(clientId?: string | null): Promise<SyncStateOverview> {
     return syncStatesOf(
-      this.data.connections.filter((c) => !clientId || c.clientId === clientId).map((c) => c.id),
+      this.inClient([...this.data.connections, ...this.data.graphConnections], clientId).map(
+        (c) => c.id,
+      ),
       this.data.syncJobs,
     );
   }
@@ -787,7 +939,7 @@ export class DemoRepository implements EstateRepository {
   async requestSync(): Promise<string> {
     throw new DemoActionUnavailableError("Starting a synchronization");
   }
-  async setSubscriptionSelected(): Promise<void> {
+  async chooseSubscriptions(): Promise<void> {
     throw new DemoActionUnavailableError("Changing monitored subscriptions");
   }
 
@@ -852,18 +1004,19 @@ export class DemoRepository implements EstateRepository {
   }
 
   // ------------------------------------------------------------------ notifications
-  async listNotifications(opts?: {
-    unreadOnly?: boolean;
-    limit?: number;
-  }): Promise<AppNotification[]> {
-    return this.data.notifications
+  async listNotifications(q: NotificationQuery = {}): Promise<Page<AppNotification>> {
+    const rows = this.data.notifications
       .map((n) =>
         this.overlay.notificationsRead[n.id] && !n.readAt
           ? { ...n, readAt: this.overlay.notificationsRead[n.id]! }
           : n,
       )
-      .filter((n) => !opts?.unreadOnly || !n.readAt)
-      .slice(0, opts?.limit ?? 100);
+      .filter(
+        (n) =>
+          (!q.unreadOnly || !n.readAt) &&
+          (!q.categories?.length || q.categories.includes(n.category)),
+      );
+    return paginate(rows, q.page, q.pageSize ?? 25);
   }
 
   async markNotificationsRead(ids: readonly string[] | "all") {
@@ -931,8 +1084,25 @@ export class DemoRepository implements EstateRepository {
     });
   }
 
-  async listReports() {
-    return [...this.overlay.reports, ...this.data.reports];
+  async listReports(q: ReportQuery = {}) {
+    const names = new Map(
+      (await this.listClients({ includeArchived: true })).map((c) => [c.id, c.name]),
+    );
+    const { field, direction } = q.sort ?? { field: "generatedAt", direction: "desc" };
+    return paginate(
+      sortedBy(
+        [...this.overlay.reports, ...this.data.reports],
+        (r) =>
+          field === "client"
+            ? r.clientId
+              ? (names.get(r.clientId) ?? "")
+              : "\uffff"
+            : r[field === "period" ? "dateFrom" : field],
+        direction,
+      ),
+      q.page,
+      q.pageSize ?? 25,
+    );
   }
 
   async recordReport(entry: Parameters<EstateRepository["recordReport"]>[0]) {
@@ -942,6 +1112,7 @@ export class DemoRepository implements EstateRepository {
       subscriptionId: scope?.subscriptionId ?? null,
       projectId: scope?.projectId ?? null,
       environmentId: scope?.environmentId ?? null,
+      connectionId: scope?.connectionId ?? null,
       id: crypto.randomUUID(),
       generatedAt: this.now(),
       generatedBy: this.actor(),

@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReportSortField } from "@/lib/data/repository";
 import { ArrowLeft, Download, FileBarChart, Printer } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -9,7 +10,7 @@ import { downloadText } from "@/components/shared/filters";
 import { FormField } from "@/components/shared/form-field";
 import { Logo } from "@/components/shared/logo";
 import { PageHeader } from "@/components/shared/page-header";
-import { EmptyState, LoadingBlock } from "@/components/shared/states";
+import { EmptyState, LoadingBlock, ErrorState } from "@/components/shared/states";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -20,20 +21,31 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { DataTable } from "@/components/shared/data-table";
+import { DataTable, useServerSorting } from "@/components/shared/data-table";
 import {
-  useClientMap,
   useClients,
+  useDirectoryTitle,
   useEnvironments,
+  useGraphConnections,
+  usePagedQuery,
   useProjects,
   useRepoQuery,
   useSubscriptions,
   useWorkspaceKey,
+  useClientName,
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
-import { useCan, useHref, useRepository, useWorkspace } from "@/lib/data/workspace-context";
+import {
+  useAllClientsAccess,
+  useCan,
+  useHref,
+  useRepository,
+  useWorkspace,
+} from "@/lib/data/workspace-context";
+import { DETAILED_PAGE_SIZE } from "@/lib/use-page";
 import { csvFilename, toCsv } from "@/lib/domain/csv";
 import { RANGE_PRESET_LABELS, rangeFromPreset, type RangePreset } from "@/lib/domain/dates";
+import { directoryTitle } from "@/lib/domain/connection-name";
 import { formatDate } from "@/lib/domain/format";
 import type { ReportLogEntry, ReportType } from "@/lib/domain/types";
 import { ReportBody } from "./report-view";
@@ -73,6 +85,7 @@ function useReportRecorder() {
           subscriptionId: p.subscription,
           projectId: p.project,
           environmentId: p.environment,
+          connectionId: p.directory,
         },
         reportType: p.type,
         dateFrom: dates.from,
@@ -92,17 +105,19 @@ function useReportRecorder() {
  * producing an unscoped, mislabelled or empty report.
  */
 function useReportScope(p: ReportParams | null) {
-  const refined = !!(p && (p.subscription || p.project || p.environment));
+  const refined = !!(p && (p.subscription || p.project || p.environment || p.directory));
   const checked = !!(p && (p.client || refined));
   const q = useRepoQuery(reportScopeKey(p), async (r) => {
-    if (!p || !checked) return { clients: [], subscriptions: [], projects: [], environments: [] };
-    const [clients, subscriptions, projects, environments] = await Promise.all([
+    if (!p || !checked)
+      return { clients: [], subscriptions: [], projects: [], environments: [], directories: [] };
+    const [clients, subscriptions, projects, environments, directories] = await Promise.all([
       p.client ? r.listClients({ includeArchived: true }) : Promise.resolve([]),
       p.subscription && p.client ? r.listSubscriptions(p.client) : Promise.resolve([]),
       p.project && p.client ? r.listProjects(p.client) : Promise.resolve([]),
       p.environment ? r.listEnvironments() : Promise.resolve([]),
+      p.directory ? r.listGraphConnections(p.client) : Promise.resolve([]),
     ]);
-    return { clients, subscriptions, projects, environments };
+    return { clients, subscriptions, projects, environments, directories };
   });
   if (!p) return { status: "invalid" as const, labels: [] };
   if (!checked) return { status: "valid" as const, labels: [] };
@@ -117,7 +132,13 @@ function useReportScope(p: ReportParams | null) {
     ? q.data.projects.find((x) => x.id === p.project && x.clientId === p.client)
     : null;
   const env = p.environment ? q.data.environments.find((e) => e.id === p.environment) : null;
-  if ((p.subscription && !sub) || (p.project && !project) || (p.environment && !env))
+  const directory = p.directory ? q.data.directories.find((d) => d.id === p.directory) : null;
+  if (
+    (p.subscription && !sub) ||
+    (p.project && !project) ||
+    (p.environment && !env) ||
+    (p.directory && !directory)
+  )
     return { status: "invalid" as const, labels: [] };
   return {
     status: "valid" as const,
@@ -125,12 +146,68 @@ function useReportScope(p: ReportParams | null) {
       sub ? `Subscription: ${sub.displayName}` : null,
       project ? `Project: ${project.name}` : null,
       env ? `Environment: ${env.name}` : null,
+      directory ? `Directory: ${directoryTitle(directory, q.data.directories)}` : null,
     ].filter((x): x is string => !!x),
   };
 }
 
 const NOT_RECORDED =
   "CloudLedger records every report request in the audit log. Recording this one failed, so it was not carried out. Check your connection and permissions, then try again.";
+
+/** A member with access to some clients gets a report on those; it does not claim to cover all. */
+function useAllClientsLabel(): string {
+  return useAllClientsAccess() ? "All clients" : "All clients you have access to";
+}
+
+/** Every directory or one of them, in place of filters that cannot narrow a directory (H-09). */
+function DirectoryScope({
+  clientId,
+  value,
+  onChange,
+}: {
+  clientId: string | null;
+  value: string;
+  onChange: (id: string) => void;
+}) {
+  const { data, error } = useGraphConnections(clientId);
+  const title = useDirectoryTitle();
+  const clientName = useClientName();
+  return (
+    <div className="grid gap-1.5" data-testid="report-directories">
+      {error ? (
+        <p className="text-sm text-muted-foreground">
+          The connected directories could not be loaded.
+        </p>
+      ) : data?.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          {clientId ? "No directory is connected for this client." : "No directory is connected."}
+        </p>
+      ) : (
+        <FormField label="Directory" htmlFor="rep-directory">
+          <Select value={value} onValueChange={onChange} disabled={!data}>
+            <SelectTrigger id="rep-directory" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>
+                {data ? `All directories (${data.length})` : "All directories"}
+              </SelectItem>
+              {data?.map((c) => (
+                <SelectItem key={c.id} value={c.id}>
+                  {title(c)}
+                  {!clientId && ` (${clientName(c.clientId)})`}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </FormField>
+      )}
+      <p className="text-xs text-muted-foreground">
+        A subscription, project or environment cannot narrow a directory.
+      </p>
+    </div>
+  );
+}
 
 export function ReportsPage() {
   const can = useCan();
@@ -139,7 +216,7 @@ export function ReportsPage() {
   const scope = useScope();
   const scopeClient = scope.clientId;
   const { data: clients = [] } = useClients();
-  const clientMap = useClientMap();
+  const clientName = useClientName();
   const [type, setType] = useState<ReportType>("executive");
   const [client, setClientState] = useState<string>(scopeClient ?? ALL);
   // Subscription, project and environment start from the top-bar scope (F-404, G-01).
@@ -157,22 +234,33 @@ export function ReportsPage() {
     setEnvironment(scope.environmentId ?? ALL);
     /* eslint-enable react-hooks/set-state-in-effect */
   }, [edited, scope.clientId, scope.subscriptionId, scope.projectId, scope.environmentId]);
+  const [directoryId, setDirectoryId] = useState<string>(ALL);
   const setClient = (id: string) => {
     setEdited(true);
     setClientState(id);
     // Subscriptions and projects belong to one client.
     setSubscription(ALL);
     setProject(ALL);
+    setDirectoryId(ALL);
   };
   const reportClient = client === ALL ? null : client;
+  const directory = REPORT_TYPES[type].scope === "directory";
+  const allClients = useAllClientsLabel();
   const { data: subscriptions = [] } = useSubscriptions(reportClient ?? undefined);
   const { data: projects = [] } = useProjects(reportClient ?? undefined);
   const { data: environments = [] } = useEnvironments();
   const envName = new Map(environments.map((e) => [e.id, e.name]));
+  const directoryName = useDirectoryTitle();
   const [preset, setPreset] = useState<RangePreset | "custom">("last_month");
   const [custom, setCustom] = useState(() => rangeFromPreset("30d"));
   const [error, setError] = useState<string | null>(null);
-  const history = useRepoQuery(["reports"], (r) => r.listReports());
+  const { sort, serverSorting } = useServerSorting<ReportSortField>({
+    field: "generatedAt",
+    desc: true,
+  });
+  const history = usePagedQuery(["reports", sort], (r, at) => r.listReports({ sort, ...at }), {
+    pageSize: DETAILED_PAGE_SIZE,
+  });
   const record = useReportRecorder();
   const [opening, setOpening] = useState(false);
   const available = (Object.keys(REPORT_TYPES) as ReportType[]).filter((t) =>
@@ -184,9 +272,10 @@ export function ReportsPage() {
     const parsed = reportParamsSchema.safeParse({
       type,
       client: reportClient,
-      subscription: reportClient && subscription !== ALL ? subscription : null,
-      project: reportClient && project !== ALL ? project : null,
-      environment: environment !== ALL ? environment : null,
+      subscription: !directory && reportClient && subscription !== ALL ? subscription : null,
+      project: !directory && reportClient && project !== ALL ? project : null,
+      environment: !directory && environment !== ALL ? environment : null,
+      directory: directory && directoryId !== ALL ? directoryId : null,
       ...reportRange(type, range),
     });
     if (!parsed.success) {
@@ -212,7 +301,7 @@ export function ReportsPage() {
       <PageHeader
         scoped={false}
         title="Reports"
-        description="Client-ready reports built from the same data you see in CloudLedger. Print or save as PDF from the report view, or download the underlying rows as CSV."
+        description="Open a report to print it, save it as PDF or download its rows as CSV."
       />
       {!can("reports.generate") ? (
         <EmptyState
@@ -221,36 +310,35 @@ export function ReportsPage() {
           description="Ask an owner or administrator for a role with report access."
         />
       ) : (
-        <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
-          <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
+          <div className="grid content-start gap-3 sm:grid-cols-2 2xl:grid-cols-3">
             {available.map((t) => (
               <button
                 key={t}
                 type="button"
                 onClick={() => setType(t)}
                 aria-pressed={type === t}
-                className="rounded-xl border bg-card p-4 text-left transition-colors outline-none hover:border-primary/40 focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary aria-pressed:bg-primary/5"
+                className="flex flex-col rounded-xl border bg-card px-4 py-3 text-left transition-colors outline-none hover:border-primary/40 focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary aria-pressed:bg-primary/5"
               >
                 <p className="font-medium">{REPORT_TYPES[t].label}</p>
-                <p className="mt-1 text-sm text-muted-foreground">{REPORT_TYPES[t].description}</p>
+                <p className="mt-0.5 text-sm text-muted-foreground">
+                  {REPORT_TYPES[t].description}
+                </p>
               </button>
             ))}
           </div>
           <Card className="h-fit">
             <CardHeader>
-              <div>
-                <CardTitle>{REPORT_TYPES[type].label}</CardTitle>
-                <CardDescription>Choose the scope and period</CardDescription>
-              </div>
+              <CardTitle>{REPORT_TYPES[type].label}</CardTitle>
             </CardHeader>
-            <CardContent className="grid gap-4">
+            <CardContent className="grid gap-3">
               <FormField label="Client" htmlFor="rep-client">
                 <Select value={client} onValueChange={setClient}>
                   <SelectTrigger id="rep-client" className="w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value={ALL}>All clients</SelectItem>
+                    <SelectItem value={ALL}>{allClients}</SelectItem>
                     {clients.map((c) => (
                       <SelectItem key={c.id} value={c.id}>
                         {c.name}
@@ -259,75 +347,85 @@ export function ReportsPage() {
                   </SelectContent>
                 </Select>
               </FormField>
-              <FormField label="Subscription" htmlFor="rep-subscription">
-                <Select
-                  value={reportClient ? subscription : ALL}
-                  onValueChange={(v) => {
-                    setEdited(true);
-                    setSubscription(v);
-                  }}
-                  disabled={!reportClient}
-                >
-                  <SelectTrigger id="rep-subscription" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={ALL}>
-                      {reportClient ? "All subscriptions" : "Select a client first"}
-                    </SelectItem>
-                    {subscriptions.map((x) => (
-                      <SelectItem key={x.id} value={x.id}>
-                        {x.displayName}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </FormField>
-              <FormField label="Project" htmlFor="rep-project">
-                <Select
-                  value={reportClient ? project : ALL}
-                  onValueChange={(v) => {
-                    setEdited(true);
-                    setProject(v);
-                  }}
-                  disabled={!reportClient}
-                >
-                  <SelectTrigger id="rep-project" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={ALL}>
-                      {reportClient ? "All projects" : "Select a client first"}
-                    </SelectItem>
-                    {projects.map((x) => (
-                      <SelectItem key={x.id} value={x.id}>
-                        {x.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </FormField>
-              <FormField label="Environment" htmlFor="rep-environment">
-                <Select
-                  value={environment}
-                  onValueChange={(v) => {
-                    setEdited(true);
-                    setEnvironment(v);
-                  }}
-                >
-                  <SelectTrigger id="rep-environment" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={ALL}>All environments</SelectItem>
-                    {environments.map((x) => (
-                      <SelectItem key={x.id} value={x.id}>
-                        {x.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </FormField>
+              {directory ? (
+                <DirectoryScope
+                  clientId={reportClient}
+                  value={directoryId}
+                  onChange={setDirectoryId}
+                />
+              ) : (
+                <>
+                  <FormField label="Subscription" htmlFor="rep-subscription">
+                    <Select
+                      value={reportClient ? subscription : ALL}
+                      onValueChange={(v) => {
+                        setEdited(true);
+                        setSubscription(v);
+                      }}
+                      disabled={!reportClient}
+                    >
+                      <SelectTrigger id="rep-subscription" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={ALL}>
+                          {reportClient ? "All subscriptions" : "Select a client first"}
+                        </SelectItem>
+                        {subscriptions.map((x) => (
+                          <SelectItem key={x.id} value={x.id}>
+                            {x.displayName}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </FormField>
+                  <FormField label="Project" htmlFor="rep-project">
+                    <Select
+                      value={reportClient ? project : ALL}
+                      onValueChange={(v) => {
+                        setEdited(true);
+                        setProject(v);
+                      }}
+                      disabled={!reportClient}
+                    >
+                      <SelectTrigger id="rep-project" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={ALL}>
+                          {reportClient ? "All projects" : "Select a client first"}
+                        </SelectItem>
+                        {projects.map((x) => (
+                          <SelectItem key={x.id} value={x.id}>
+                            {x.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </FormField>
+                  <FormField label="Environment" htmlFor="rep-environment">
+                    <Select
+                      value={environment}
+                      onValueChange={(v) => {
+                        setEdited(true);
+                        setEnvironment(v);
+                      }}
+                    >
+                      <SelectTrigger id="rep-environment" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={ALL}>All environments</SelectItem>
+                        {environments.map((x) => (
+                          <SelectItem key={x.id} value={x.id}>
+                            {x.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </FormField>
+                </>
+              )}
               {REPORT_TYPES[type].usesPeriod ? (
                 <FormField label="Period" htmlFor="rep-period">
                   <Select
@@ -349,7 +447,7 @@ export function ReportsPage() {
                 </FormField>
               ) : (
                 <p className="text-sm text-muted-foreground">
-                  This report shows the current state, as of the latest sync.
+                  Shows the current state, as of the latest sync.
                 </p>
               )}
               {REPORT_TYPES[type].usesPeriod && preset === "custom" && (
@@ -384,77 +482,85 @@ export function ReportsPage() {
           </Card>
         </div>
       )}
-      <Card className="mt-6">
+      <Card className="mt-4">
         <CardHeader>
           <div>
             <CardTitle>Report requests</CardTitle>
             <CardDescription>
-              Each request made with Open report, Download CSV or Print or save as PDF is recorded
-              here and in the audit log. Viewing a report link again records nothing.
+              Opening, downloading and printing a report is recorded here and in the audit log.
             </CardDescription>
           </div>
         </CardHeader>
         <CardContent>
-          <DataTable<ReportLogEntry>
-            data={history.data ?? []}
-            isLoading={history.isLoading}
-            getRowId={(r) => r.id}
-            dense
-            pageSize={10}
-            empty="No report requests yet."
-            rowHref={(r) =>
-              href(
-                `/reports/view?${reportQueryString({
-                  type: r.reportType,
-                  client: r.clientId,
-                  subscription: r.subscriptionId,
-                  project: r.projectId,
-                  environment: r.environmentId,
-                  ...reportRange(r.reportType, { from: r.dateFrom, to: r.dateTo }),
-                })}`,
-              )
-            }
-            columns={[
-              {
-                accessorKey: "generatedAt",
-                header: "Requested",
-                cell: ({ getValue }) => formatDate(getValue() as string, { time: true }),
-              },
-              {
-                accessorKey: "reportType",
-                header: "Report",
-                cell: ({ getValue }) => REPORT_TYPES[getValue() as ReportType].label,
-              },
-              {
-                id: "client",
-                header: "Client",
-                accessorFn: (r) =>
-                  r.clientId ? (clientMap.get(r.clientId)?.name ?? "—") : "All clients",
-              },
-              {
-                id: "scope",
-                header: "Scope",
-                accessorFn: (r) =>
-                  [
-                    r.subscriptionId ? "Subscription" : null,
-                    r.projectId ? "Project" : null,
-                    r.environmentId ? (envName.get(r.environmentId) ?? "Environment") : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ") || "—",
-              },
-              {
-                id: "period",
-                header: "Period",
-                accessorFn: (r) => reportPeriod(r.reportType, r.dateFrom, r.dateTo),
-              },
-              {
-                accessorKey: "format",
-                header: "Request",
-                cell: ({ getValue }) => REPORT_REQUEST_LABELS[getValue() as ReportFormat],
-              },
-            ]}
-          />
+          {history.error ? (
+            <ErrorState error={history.error} onRetry={() => void history.refetch()} />
+          ) : (
+            <DataTable<ReportLogEntry>
+              data={history.rows}
+              isLoading={history.isLoading}
+              busy={history.busy}
+              pagination={history.pagination}
+              serverSorting={serverSorting}
+              caption="Report requests"
+              getRowId={(r) => r.id}
+              dense
+              empty="No report requests yet."
+              rowHref={(r) =>
+                href(
+                  `/reports/view?${reportQueryString({
+                    type: r.reportType,
+                    client: r.clientId,
+                    subscription: r.subscriptionId,
+                    project: r.projectId,
+                    environment: r.environmentId,
+                    directory: r.connectionId,
+                    ...reportRange(r.reportType, { from: r.dateFrom, to: r.dateTo }),
+                  })}`,
+                )
+              }
+              columns={[
+                {
+                  accessorKey: "generatedAt",
+                  header: "Requested",
+                  cell: ({ getValue }) => formatDate(getValue() as string, { time: true }),
+                },
+                {
+                  accessorKey: "reportType",
+                  header: "Report",
+                  cell: ({ getValue }) => REPORT_TYPES[getValue() as ReportType].label,
+                },
+                {
+                  id: "client",
+                  header: "Client",
+                  accessorFn: (r) => (r.clientId ? clientName(r.clientId) : "All clients"),
+                },
+                {
+                  id: "scope",
+                  header: "Scope",
+                  enableSorting: false,
+                  accessorFn: (r) =>
+                    [
+                      r.subscriptionId ? "Subscription" : null,
+                      r.projectId ? "Project" : null,
+                      r.environmentId ? (envName.get(r.environmentId) ?? "Environment") : null,
+                      r.connectionId ? directoryName(r.connectionId) : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || "—",
+                },
+                {
+                  id: "period",
+                  header: "Period",
+                  accessorFn: (r) => reportPeriod(r.reportType, r.dateFrom, r.dateTo),
+                },
+                {
+                  accessorKey: "format",
+                  header: "Request",
+                  cell: ({ getValue }) => REPORT_REQUEST_LABELS[getValue() as ReportFormat],
+                },
+              ]}
+            />
+          )}
         </CardContent>
       </Card>
     </>
@@ -465,13 +571,15 @@ export function ReportViewPage() {
   const params = useSearchParams();
   const href = useHref();
   const { organization, mode } = useWorkspace();
-  const clients = useClientMap();
+  const nameOf = useClientName();
+  const allClients = useAllClientsLabel();
   const parsed = reportParamsSchema.safeParse({
     type: params.get("type"),
     client: params.get("client"),
     subscription: params.get("subscription"),
     project: params.get("project"),
     environment: params.get("environment"),
+    directory: params.get("directory"),
     from: params.get("from"),
     to: params.get("to"),
   });
@@ -501,7 +609,7 @@ export function ReportViewPage() {
       <EmptyState
         icon={FileBarChart}
         title="This report link is not valid"
-        description="The report type, client, scope or dates in this link could not be read, or the subscription, project or environment is not part of the selected client or not accessible to you. Open the report again from the Reports page."
+        description="Its type, scope or dates could not be read, or you have no access to that scope. Open the report again from the Reports page."
         action={
           <Button size="sm" asChild>
             <Link href={href("/reports")}>Back to reports</Link>
@@ -530,7 +638,12 @@ export function ReportViewPage() {
       </div>
     );
   const meta = REPORT_TYPES[p.type];
-  const clientName = p.client ? (clients.get(p.client)?.name ?? "Client") : "All clients";
+  const clientName = p.client ? nameOf(p.client) : allClients;
+  const whole =
+    meta.scope === "directory" && !p.directory ? ["All connected Microsoft Entra directories"] : [];
+  const narrowed =
+    meta.scope === "directory" &&
+    ["subscription", "project", "environment"].some((k) => !!params.get(k));
 
   return (
     <article className="print-page mx-auto max-w-5xl">
@@ -586,8 +699,14 @@ export function ReportViewPage() {
                 <Logo />
                 <h1 className="mt-4 text-2xl font-semibold tracking-tight">{meta.label}</h1>
                 <p className="text-sm text-muted-foreground" data-testid="report-scope">
-                  {[clientName, ...scope.labels, organization.name].join(" · ")}
+                  {[clientName, ...scope.labels, ...whole, organization.name].join(" · ")}
                 </p>
+                {narrowed && (
+                  <p className="text-xs text-muted-foreground">
+                    The link names a subscription, project or environment. That cannot narrow a
+                    directory, so the report covers all of it.
+                  </p>
+                )}
               </div>
               <div className="shrink-0 text-xs text-muted-foreground sm:text-right">
                 <dl>

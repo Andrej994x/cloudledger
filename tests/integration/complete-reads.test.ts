@@ -5,7 +5,15 @@ import { LiveRepository } from "@/lib/data/live-repository";
 import { addDays } from "@/lib/domain/dates";
 import { AzureProvider } from "@/lib/cloud/providers/azure/provider";
 import { runSyncJob } from "@/lib/sync/engine";
-import { admin, createOrg, createTestUser, rawDb, seedEstate, type TestUser } from "./helpers";
+import {
+  addMember,
+  admin,
+  createOrg,
+  createTestUser,
+  rawDb,
+  seedEstate,
+  type TestUser,
+} from "./helpers";
 import {
   currentSubscription,
   ScriptedReader,
@@ -120,6 +128,18 @@ describe("B3-W1: complete reads beyond the 1,000-row Data API cap", () => {
     expect([...latest.values()].every((t) => t.slice(0, 10) === newest)).toBe(true);
   });
 
+  it("names every resource that is connected to one of them (L-04)", async () => {
+    await sql`
+      insert into public.resource_relationships (organization_id, client_id, source_resource_id,
+        target_resource_id, relation_type, origin)
+      select organization_id, client_id, id, ${estate.resourceId}, 'member_of', 'verified'
+        from public.resources where client_id = ${estate.clientId} and name like 'disk-%'`;
+    const { relationships, related } = await repo.listRelationshipsFor(estate.resourceId);
+    expect(relationships).toHaveLength(1100);
+    expect(new Set(related.map((r) => r.id)).size).toBe(1100);
+    await sql`delete from public.resource_relationships where target_resource_id = ${estate.resourceId}`;
+  });
+
   it("exports the complete estate and marks a bounded read as partial (F-402)", async () => {
     const all = await fetchAllResources(repo, { clientId: estate.clientId });
     expect(all).toMatchObject({ total: 1101, truncated: false });
@@ -130,6 +150,269 @@ describe("B3-W1: complete reads beyond the 1,000-row Data API cap", () => {
     expect(bounded.rows).toHaveLength(700);
     expect(truncationNotice(bounded)).toMatch(/^Only the first 700 of 1,101 resources/);
   });
+
+  it("lists every client, archived ones included (more than 1,000)", async () => {
+    await sql`insert into public.clients (organization_id, name)
+      select ${orgId}, 'Many ' || lpad(g::text, 5, '0') from generate_series(1, 1050) g`;
+    const clients = await repo.listClients({ includeArchived: true });
+    expect(clients.filter((c) => c.name.startsWith("Many "))).toHaveLength(1050);
+    expect(new Set(clients.map((c) => c.id)).size).toBe(clients.length);
+  });
+
+  it("lists every subscription, project, budget and client of a member", async () => {
+    await sql`insert into public.cloud_subscriptions (organization_id, client_id, connection_id,
+        provider, external_id, display_name)
+      select ${orgId}, ${estate.clientId}, ${estate.connectionId}, 'azure',
+        gen_random_uuid()::text, 'Many ' || g from generate_series(1, 1020) g`;
+    await sql`insert into public.projects (organization_id, client_id, name)
+      select ${orgId}, ${estate.clientId}, 'Many ' || g from generate_series(1, 1020) g`;
+    await sql`insert into public.budgets (organization_id, client_id, scope_type, name, amount,
+        currency, period)
+      select ${orgId}, ${estate.clientId}, 'client', 'Many ' || g, 10, 'EUR', 'monthly'
+        from generate_series(1, 1020) g`;
+    const many = (rows: readonly object[], key: string) =>
+      rows.filter((r) => String((r as Record<string, unknown>)[key]).startsWith("Many ")).length;
+    expect(many(await repo.listSubscriptions(estate.clientId), "displayName")).toBe(1020);
+    expect(many(await repo.listProjects(), "name")).toBe(1020);
+    expect(many(await repo.listBudgets(), "name")).toBe(1020);
+
+    const member = await createTestUser("many-clients");
+    await addMember(orgId, member, "viewer", "restricted");
+    await sql`insert into public.client_members (organization_id, user_id, client_id)
+      select ${orgId}, ${member.id}, id from public.clients
+        where organization_id = ${orgId} and name like 'Many %'`;
+    const listed = (await repo.listMembers()).find((x) => x.userId === member.id)!;
+    expect(listed.clientIds).toHaveLength(1050);
+
+    // Saving the member again keeps all of them, and takes away many at once.
+    const now = async () =>
+      (await repo.listMembers()).find((x) => x.userId === member.id)!.clientIds.length;
+    await repo.updateMember(member.id, { role: "finance", clientIds: listed.clientIds });
+    expect(await now()).toBe(1050);
+    await repo.updateMember(member.id, { clientIds: listed.clientIds.slice(0, 40) });
+    expect(await now()).toBe(40);
+  });
+
+  it("lists every environment, rule, policy, saved view, invitation, member and filter (L-04)", async () => {
+    const n = 1050;
+    await sql`insert into public.environments (organization_id, name, kind)
+      select ${orgId}, 'Many ' || g, 'custom' from generate_series(1, ${n}) g`;
+    await sql`insert into public.classification_rules (organization_id, client_id, name, match_type,
+        match_value, project_id)
+      select ${orgId}, ${estate.clientId}, 'Many ' || g, 'name_pattern', 'never-' || g,
+        ${estate.projectId} from generate_series(1, ${n}) g`;
+    await sql`insert into public.governance_policies (organization_id, client_id, required_tags)
+      select ${orgId}, id, array['many'] from public.clients
+        where organization_id = ${orgId} and name like 'Many %'`;
+    await sql`insert into public.saved_views (organization_id, user_id, page, name, state)
+      select ${orgId}, ${owner.id}, 'changes', 'Many ' || g, '{}' from generate_series(1, ${n}) g`;
+    // Invitations of a long time: an organization may write only a few each hour.
+    await sql.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`insert into public.organization_invitations (organization_id, email, role,
+          token_hash, revoked_at)
+        select ${orgId}, 'many' || g || '@invite.example', 'viewer',
+          encode(sha256(convert_to(gen_random_uuid()::text, 'UTF8')), 'hex'), now()
+          from generate_series(1, ${n}) g`;
+    });
+    await sql`insert into public.resources (organization_id, client_id, connection_id,
+        subscription_id, provider, external_id, name, provider_type, category, region, resource_group)
+      select ${orgId}, ${estate.clientId}, ${estate.connectionId}, ${estate.subscriptionId}, 'azure',
+        '/subscriptions/x/resourceGroups/many-' || g || '/providers/Microsoft.Compute/disks/f',
+        'f' || g, 'microsoft.compute/disks', 'storage', 'westeurope', 'many-' || g
+        from generate_series(1, ${n}) g`;
+    const many = (rows: readonly { name: string }[]) =>
+      new Set(rows.filter((r) => r.name.startsWith("Many ")).map((r) => r.name)).size;
+    expect(many(await repo.listEnvironments())).toBe(n);
+    const rules = await repo.listClassificationRules();
+    expect(many(rules)).toBe(n);
+    expect(rules.map((r) => r.priority)).toEqual(
+      rules.map((r) => r.priority).sort((a, b) => a - b),
+    );
+    const policies = (await repo.listPolicies()).filter((p) => p.requiredTags[0] === "many");
+    expect(policies).toHaveLength(1050);
+    expect(many(await repo.listSavedViews("changes"))).toBe(n);
+    expect(new Set((await repo.listInvitations()).map((i) => i.email)).size).toBeGreaterThanOrEqual(
+      n,
+    );
+    const groups = (await repo.resourceFacets(estate.clientId)).filter(
+      (f) => f.facet === "resource_group" && f.value.startsWith("many-"),
+    );
+    expect(groups).toHaveLength(n);
+  });
+
+  it("reads the whole history of a finding, a recommendation and an alert (L-04)", async () => {
+    const n = 1010;
+    const [finding] = await sql<{ id: string }[]>`
+      select id from public.security_findings where organization_id = ${orgId} limit 1`;
+    const [recommendation] = await sql<{ id: string }[]>`
+      select id from public.recommendations where organization_id = ${orgId} limit 1`;
+    const add = (table: string, column: string, id: string) =>
+      sql`insert into ${sql("public." + table)} (organization_id, client_id, ${sql(column)},
+          event_type, note, created_at)
+        select ${orgId}, ${estate.clientId}, ${id}, 'note', 'N ' || g,
+          now() - (g || ' minutes')::interval from generate_series(1, ${n}) g`;
+    await add("security_finding_history", "finding_id", finding!.id);
+    await add("recommendation_history", "recommendation_id", recommendation!.id);
+    const notes = (rows: readonly { note: string | null }[]) =>
+      new Set(rows.map((r) => r.note).filter((x) => x?.startsWith("N "))).size;
+    expect(notes(await repo.getFindingHistory(finding!.id))).toBe(n);
+    expect(notes(await repo.getRecommendationHistory(recommendation!.id))).toBe(n);
+  });
+
+  it("records a report of a restricted member for every one of 1,050 clients (C-18)", async () => {
+    const member = await createTestUser("many-reports");
+    await addMember(orgId, member, "cloud_engineer", "restricted");
+    await sql`insert into public.client_members (organization_id, user_id, client_id)
+      select ${orgId}, ${member.id}, id from public.clients
+        where organization_id = ${orgId} and name like 'Many %'`;
+    const mine = new LiveRepository(member.client, orgId, member.id);
+    await mine.recordReport({
+      clientId: null,
+      reportType: "executive",
+      dateFrom: "2026-12-01",
+      dateTo: "2026-12-31",
+      format: "csv",
+    });
+    const [written] = await sql<{ rows: number; clients: number; whole: number }[]>`
+      select count(*)::int as rows, count(distinct client_id)::int as clients,
+        count(*) filter (where client_id is null)::int as whole
+        from public.reports where generated_by = ${member.id}`;
+    expect(written).toEqual({ rows: 1050, clients: 1050, whole: 0 });
+  });
+
+  it("names every principal when one id stands in several directories of a client", async () => {
+    // 700 ids are one request, and 1,400 rows are its answer.
+    const connections = await sql<{ id: string }[]>`
+      insert into public.cloud_connections (organization_id, client_id, provider, display_name,
+        auth_method, external_tenant_id, application_id, status)
+      select ${orgId}, ${estate.clientId}, 'microsoft_graph', 'Names ' || g, 'service_principal',
+        gen_random_uuid()::text, gen_random_uuid()::text, 'active' from generate_series(1, 2) g
+      returning id`;
+    await sql`
+      insert into public.directory_objects (organization_id, client_id, connection_id, tenant_id,
+        object_type, object_id, display_name, first_seen_at, last_seen_at)
+      select ${orgId}, ${estate.clientId}, c.id, c.external_tenant_id, 'user',
+        '0d0d0d0d-0000-4000-8000-' || lpad(g::text, 12, '0'), c.display_name || ' ' || g, now(), now()
+        from public.cloud_connections c, generate_series(1, 700) g
+       where c.id in ${sql(connections.map((c) => c.id))}`;
+    const wanted = Array.from(
+      { length: 700 },
+      (_, i) => `0D0D0D0D-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    );
+    const names = await repo.directoryNames(estate.clientId, wanted);
+    expect(new Set(names.map((n) => `${n.connectionId} ${n.objectId}`)).size).toBe(1400);
+    expect(names).toHaveLength(1400);
+  });
+
+  it("a list with exactly as many rows as one request returns is complete, not an error", async () => {
+    const other = await seedEstate(orgId, "Exactly 1,000");
+    await sql`delete from public.health_events where client_id = ${other.clientId}`;
+    await sql`insert into public.health_events (organization_id, client_id, source, external_id,
+        health_state, title, started_at)
+      select ${orgId}, ${other.clientId}, 'service_health', 'exact-' || g, 'degraded', 'E ' || g,
+        now() from generate_series(1, 1000) g`;
+    expect(await repo.listHealthEvents({ clientId: other.clientId })).toHaveLength(1000);
+  });
+
+  it("sorts the complete sync history and report history, not one page", async () => {
+    const [one] = await sql<{ id: string }[]>`
+      insert into public.cloud_connections (organization_id, client_id, provider, auth_method,
+        external_tenant_id, application_id, display_name, status)
+      select organization_id, client_id, provider, auth_method, gen_random_uuid()::text,
+        gen_random_uuid()::text, '0 first', status
+        from public.cloud_connections where id = ${estate.connectionId}
+      returning id`;
+    await sql`insert into public.sync_jobs (organization_id, client_id, connection_id, kind,
+        trigger, status, created_at, finished_at)
+      select ${orgId}, ${estate.clientId}, ${estate.connectionId}, 'full', 'manual', 'succeeded',
+        now() - (g || ' minutes')::interval, now() from generate_series(1, 59) g`;
+    await sql`insert into public.sync_jobs (organization_id, client_id, connection_id, kind,
+        trigger, status, created_at, finished_at)
+      values (${orgId}, ${estate.clientId}, ${one!.id}, 'full', 'manual', 'failed',
+        now() - interval '5 days', now())`;
+    const at = { clientId: estate.clientId, page: 1, pageSize: 10 };
+    const by = async (field: "createdAt" | "connection" | "status", direction: "asc" | "desc") =>
+      (await repo.listSyncJobs({ ...at, sort: { field, direction } })).rows[0]!;
+    expect((await by("createdAt", "asc")).connectionId).toBe(one!.id);
+    expect((await by("connection", "asc")).connectionId).toBe(one!.id);
+    expect((await by("connection", "desc")).connectionId).toBe(estate.connectionId);
+    expect((await by("status", "asc")).status).toBe("failed");
+    const newest = await repo.listSyncJobs(at);
+    expect(newest.rows.map((j) => j.createdAt)).toEqual(
+      newest.rows
+        .map((j) => j.createdAt)
+        .sort()
+        .reverse(),
+    );
+
+    await sql`insert into public.reports (organization_id, client_id, report_type, date_from,
+        date_to, format, generated_by, generated_at)
+      select ${orgId}, ${estate.clientId}, 'monthly_cost', '2026-11-01', '2026-11-30', 'html',
+        ${owner.id}, now() - (g || ' minutes')::interval from generate_series(1, 30) g`;
+    await sql`insert into public.reports (organization_id, client_id, report_type, date_from,
+        date_to, format, generated_by, generated_at)
+      values (${orgId}, null, 'executive', '2026-01-01', '2026-01-31', 'csv', ${owner.id},
+        now() - interval '9 days')`;
+    const first = async (field: "reportType" | "period" | "format" | "client") =>
+      (await repo.listReports({ page: 1, pageSize: 10, sort: { field, direction: "asc" } }))
+        .rows[0]!;
+    expect((await first("reportType")).reportType).toBe("executive");
+    expect((await first("period")).dateFrom).toBe("2026-01-01");
+    expect((await first("format")).format).toBe("csv");
+    expect((await first("client")).clientId).toBe(estate.clientId);
+  });
+
+  it("a tenant with 250 subscriptions: stored resources are found and every date is set", async () => {
+    const db = admin();
+    const one = await seedEstate(orgId, `Wide ${randomUUID().slice(0, 6)}`);
+    setSubscription(randomUUID());
+    const reader = new ScriptedReader();
+    reader.scopeFilter = true;
+    reader.extraSubscriptions = Array.from({ length: 249 }, () => randomUUID());
+    const ids = [currentSubscription(), ...reader.extraSubscriptions];
+    await sql`update public.cloud_connections
+                 set external_tenant_id = ${TENANT}, new_subscriptions = 'include', is_synthetic = false
+               where id = ${one.connectionId}`;
+    // One stored resource in each: an address with 250 ids is refused by the Data API.
+    reader.graph = ids.map((id, n) => ({
+      ...vm(`wide-${n}`),
+      id: `/subscriptions/${id}/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/wide-${n}`,
+      subscriptionId: id,
+    }));
+    const run = async (kind: string) => {
+      const j = await db
+        .from("sync_jobs")
+        .insert({
+          organization_id: orgId,
+          client_id: one.clientId,
+          connection_id: one.connectionId,
+          kind,
+          trigger: "manual",
+          status: "running",
+          attempts: 1,
+        })
+        .select("*")
+        .single();
+      if (j.error) throw j.error;
+      const outcome = await runSyncJob(j.data, { db, provider: new AzureProvider(reader) });
+      await db.from("sync_jobs").update({ status: "succeeded" }).eq("id", j.data.id);
+      return outcome;
+    };
+    await run("inventory");
+    await sql`update public.cloud_subscriptions set last_sync_at = null where connection_id = ${one.connectionId}`;
+    // The stored machine of every subscription is found and asked about: 200 in one run, those
+    // not reached first in the next one.
+    await run("metrics");
+    expect(reader.metricCalls.size).toBe(200);
+    await run("metrics");
+    const asked = [...reader.metricCalls].join(" ").toLowerCase();
+    expect(ids.filter((id) => !asked.includes(id))).toEqual([]);
+    const [state] = await sql<{ dated: number }[]>`
+      select count(*)::int as dated from public.cloud_subscriptions
+       where connection_id = ${one.connectionId} and last_sync_at is not null`;
+    expect(state!.dated).toBe(250);
+  }, 120_000);
 
   it("evaluates budgets over more than 1,000 day and currency groups in the worker (F-502)", async () => {
     const db = admin();
@@ -147,6 +430,7 @@ describe("B3-W1: complete reads beyond the 1,000-row Data API cap", () => {
         provider: "azure",
         display_name: "Budgets",
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status: "pending",
@@ -215,7 +499,18 @@ describe("B3-W1: complete reads beyond the 1,000-row Data API cap", () => {
       .select("id")
       .single();
     if (budget.error) throw budget.error;
+    // One that stands behind 1,000 others is evaluated too, and so is a rule (L-04).
+    const last = "ffffffff-ffff-4fff-bfff-" + randomUUID().slice(-12);
+    await sql`insert into public.budgets (organization_id, client_id, scope_type, name, amount,
+        currency, thresholds)
+      select ${orgId}, ${clientId}, 'client', 'Far ' || g, 1000000, 'JPY', array[100]
+        from generate_series(1, 1000) g`;
+    await sql`insert into public.budgets (id, organization_id, client_id, scope_type, name, amount,
+        currency, thresholds)
+      values (${last}, ${orgId}, ${clientId}, 'client', 'Last cap', 1, 'EUR', array[100])`;
     await job();
+    const far = await db.from("budget_alerts").select("currency").eq("budget_id", last);
+    expect(far.data).toEqual([{ currency: "EUR" }]);
     const alerts = await db
       .from("budget_alerts")
       .select("threshold, currency, actual_amount")

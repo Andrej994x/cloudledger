@@ -1,6 +1,6 @@
 "use client";
 
-import { Building2, Search, Server } from "lucide-react";
+import { AppWindow, Building2, Search, Server } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useDeferredValue, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -13,13 +13,15 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { useClients, useRepoQuery } from "@/lib/data/hooks";
+import { useClients, useRepoQuery, useDirectoryTitle } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
 import { useCan, useHref } from "@/lib/data/workspace-context";
+import { objectHref } from "@/lib/domain/directory-findings";
 import { typeLabel } from "@/lib/domain/resource-types";
 import { ALL_NAV_ITEMS } from "./nav-config";
 
 export function CommandPalette() {
+  const title = useDirectoryTitle();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const deferred = useDeferredValue(search.trim());
@@ -32,6 +34,15 @@ export function CommandPalette() {
     ["resources", "palette", deferred],
     (r) => r.listResources({ search: deferred, pageSize: 8 }),
     { enabled: open && deferred.length >= 2 },
+  );
+
+  // App registrations and enterprise applications, by name or id; the database applies the same
+  // permission and client access. People are searched only in Identity.
+  const identity = can("identity.view");
+  const { data: applications } = useRepoQuery(
+    ["directory", "palette", deferred],
+    (r) => r.searchApplications(deferred, 8),
+    { enabled: open && identity && deferred.length >= 2 },
   );
 
   useEffect(() => {
@@ -76,11 +87,15 @@ export function CommandPalette() {
         >
           <DialogTitle className="sr-only">Search</DialogTitle>
           <DialogDescription className="sr-only">
-            Jump to a page, switch client or find a resource.
+            Jump to a page, switch client or find a resource or application.
           </DialogDescription>
           <Command shouldFilter={true}>
             <CommandInput
-              placeholder="Search resources, pages, clients…"
+              placeholder={
+                identity
+                  ? "Search resources, applications, pages…"
+                  : "Search resources, pages, clients…"
+              }
               value={search}
               onValueChange={setSearch}
             />
@@ -98,6 +113,26 @@ export function CommandPalette() {
                       <span className="min-w-0 wrap-anywhere">{r.name}</span>
                       <span className="ml-auto text-right text-xs text-muted-foreground">
                         {typeLabel(r.providerType)}
+                      </span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              )}
+              {identity && !!applications?.length && (
+                <CommandGroup heading="Applications in Microsoft Entra ID">
+                  {applications.map((a) => (
+                    <CommandItem
+                      key={a.id}
+                      value={`${a.displayName ?? ""} ${a.appId ?? ""} ${a.objectId} ${a.type} ${deferred}`}
+                      onSelect={() => go(objectHref(a))}
+                    >
+                      <AppWindow aria-hidden />
+                      <span className="min-w-0 wrap-anywhere">
+                        {a.displayName ?? "Name not returned"}
+                      </span>
+                      <span className="ml-auto text-right text-xs text-muted-foreground">
+                        {a.type === "application" ? "App registration" : "Enterprise application"}
+                        <span className="block">{title(a.connectionId)}</span>
                       </span>
                     </CommandItem>
                   ))}

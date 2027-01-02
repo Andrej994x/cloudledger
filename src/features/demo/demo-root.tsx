@@ -58,6 +58,7 @@ export function DemoRoot({ children }: { children: ReactNode }) {
       user: { id: me.userId, email: me.email, fullName: me.fullName },
       role: "owner",
       permissions: PERMISSIONS,
+      clientAccess: "all",
       memberships: [],
     };
   }, [data]);

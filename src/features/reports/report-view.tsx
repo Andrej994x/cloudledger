@@ -1,11 +1,11 @@
 "use client";
-import { eventClosed, overlapsPeriod, serviceWindowLabel } from "@/lib/domain/health-event";
+import { connectionLabel } from "@/lib/domain/connection-name";
+import { eventClosed, overlapsPeriod, serviceEventState } from "@/lib/domain/health-event";
 
 import type { ReactNode } from "react";
 import { SeverityBadge } from "@/components/shared/badges";
 import { BarList, TimeSeriesChart } from "@/components/shared/charts";
 import { LoadingBlock } from "@/components/shared/states";
-import { TableScroll } from "@/components/ui/table";
 import { CHANGE_TYPE_LABELS } from "@/features/changes/change-diff";
 import {
   ACTIVE_FINDING_STATUSES,
@@ -45,6 +45,7 @@ import {
   titleCase,
 } from "@/lib/domain/format";
 import { connectionStatusMessage } from "@/lib/domain/connection-state";
+import { monitoredText } from "@/lib/domain/subscription-choice";
 import { emptyValueLabel, readCoverage, type ReadCoverage } from "@/lib/domain/read-coverage";
 import { asSentence, costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
 import { costReadForScope } from "@/features/shared/cost-read";
@@ -83,6 +84,7 @@ import {
   reportRead,
   Section,
   sectionOf,
+  SimpleTable,
   withSections,
   type Built,
   type ReportCsv,
@@ -97,12 +99,17 @@ import {
   useReportForecast,
   useReportRecords,
 } from "./report-c2c6";
+import { useIdentityLine, useIdentityReport } from "./report-identity";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
   AdvisorSavingsCell,
   advisorSavingsValues,
 } from "@/features/recommendations/advisor-savings";
-import { ADVISOR_SAVINGS_LIMITATIONS, SAVINGS_PERIOD_LABEL } from "@/lib/domain/advisor";
+import {
+  ADVISOR_SAVINGS_LIMITATIONS,
+  SAVINGS_PERIOD_LABEL,
+  SAVINGS_PERIOD_SHORT,
+} from "@/lib/domain/advisor";
 import { useWorkspace } from "@/lib/data/workspace-context";
 
 /** The report's subscription / project / environment refinement (F-404). */
@@ -218,58 +225,6 @@ function Kpis({ items }: { items: { label: string; value: ReactNode; hint?: Reac
   );
 }
 
-function SimpleTable<T>({
-  rows,
-  columns,
-  limit = 200,
-  empty = "None",
-}: {
-  rows: readonly T[];
-  columns: { header: string; cell: (r: T) => ReactNode; className?: string }[];
-  limit?: number;
-  empty?: string;
-}) {
-  if (!rows.length) return <p className="text-sm text-muted-foreground">{empty}</p>;
-  return (
-    <>
-      <TableScroll>
-        <table className="w-full text-left text-xs">
-          <thead className="border-b text-muted-foreground">
-            <tr>
-              {columns.map((c) => (
-                <th
-                  key={c.header}
-                  scope="col"
-                  className={`py-1.5 pr-3 font-medium ${c.className ?? ""}`}
-                >
-                  {c.header}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y">
-            {rows.slice(0, limit).map((r, i) => (
-              <tr key={i} className="break-inside-avoid">
-                {columns.map((c) => (
-                  <td key={c.header} className={`py-1.5 pr-3 align-top ${c.className ?? ""}`}>
-                    {c.cell(r)}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </TableScroll>
-      {rows.length > limit && (
-        <p className="mt-2 text-xs text-muted-foreground">
-          Showing {limit} of {formatNumber(rows.length)} rows. The CSV download contains all of
-          them.
-        </p>
-      )}
-    </>
-  );
-}
-
 function money(totals: CurrencyTotals): string {
   const e = Object.entries(totals).sort((a, b) => b[1] - a[1]);
   return e.length ? e.map(([c, a]) => formatCurrency(a, c)).join(" + ") : "No cost data";
@@ -281,6 +236,12 @@ function byKey(rows: readonly CostRow[], currency: string, n = 10) {
     .sort((a, b) => b.amount - a.amount)
     .slice(0, n)
     .map((r) => ({ key: r.key, label: r.label ?? r.key, value: r.amount }));
+}
+
+/** Says that a list shows only the highest amounts, and of how many. */
+function highestOf(rows: readonly CostRow[], currency: string, n = 10): string | undefined {
+  const all = rows.filter((r) => r.currency === currency).length;
+  return all > n ? `Highest ${n} of ${formatNumber(all)}.` : undefined;
 }
 
 const NO_RECOMMENDATIONS = "No current Azure Advisor recommendations open in your workflow.";
@@ -314,7 +275,7 @@ function RecTable({ rows, empty }: { rows: readonly Recommendation[]; empty: str
           cell: (r) => (r.impact ? titleCase(r.impact) : "Not provided"),
         },
         {
-          header: "Savings estimate (Azure Advisor)",
+          header: `Savings estimate (Azure Advisor), ${SAVINGS_PERIOD_SHORT}`,
           cell: (r) => <AdvisorSavingsCell rec={r} />,
         },
         {
@@ -349,7 +310,8 @@ const ADVISOR_CSV_COLUMNS: CsvColumn<Recommendation>[] = [
 // ---------------------------------------------------------------- executive
 function useExecutive(p: ReportParams): Built | null {
   const forecast = useReportForecast(p);
-  return withSections(useExecutiveBase(p), forecast);
+  const identity = useIdentityLine(p);
+  return withSections(useExecutiveBase(p), forecast, identity);
 }
 
 function BudgetSection({ rows, refine }: { rows: BudgetWithStatus[]; refine: Refinement }) {
@@ -558,7 +520,7 @@ function useExecutiveBase(p: ReportParams): Built | null {
           />
         </Section>
         {primary && (
-          <Section title={`Top services (${primary})`}>
+          <Section title={`Top services (${primary})`} note={highestOf(d.services, primary, 6)}>
             <BarList
               items={byKey(d.services, primary, 6)}
               format={(v) => formatCurrency(v, primary)}
@@ -589,7 +551,7 @@ function useExecutiveBase(p: ReportParams): Built | null {
         </Section>
         <Section
           title="Azure Advisor recommendations by impact"
-          note={`Highest Advisor impact first. Each savings estimate is shown on its own, never added together. ${ADVISOR_SAVINGS_LIMITATIONS}`}
+          note={`Highest Advisor impact first${d.recs.length > topRecs.length ? `, ${topRecs.length} of ${formatNumber(d.recs.length)}` : ""}. Each savings estimate is shown on its own, never added together. ${ADVISOR_SAVINGS_LIMITATIONS}`}
         >
           <RecTable rows={topRecs} empty={advisor.empty(NO_RECOMMENDATIONS)} />
         </Section>
@@ -597,10 +559,11 @@ function useExecutiveBase(p: ReportParams): Built | null {
           <SimpleTable
             rows={d.connections}
             columns={[
-              { header: "Connection", cell: (c) => c.displayName },
+              { header: "Connection", cell: (c) => connectionLabel(c) },
               { header: "Status", cell: (c) => titleCase(c.status) },
               {
-                header: "Last successful sync",
+                // It also moves after a sync that read only a part.
+                header: "Last sync that read data",
                 cell: (c) => formatDate(c.lastSuccessfulSyncAt, { time: true }),
               },
               { header: "Note", cell: (c) => connectionStatusMessage(c) ?? "" },
@@ -713,7 +676,7 @@ function useInfrastructure(p: ReportParams): Built | null {
               { header: "Name", cell: (s) => s.displayName },
               { header: "Subscription ID", cell: (s) => <code>{s.externalId}</code> },
               { header: "State", cell: (s) => s.state ?? "—" },
-              { header: "Synced", cell: (s) => (s.isSelected ? "Yes" : "Excluded") },
+              { header: "Synced", cell: monitoredText },
             ]}
           />
         </Section>
@@ -825,24 +788,24 @@ function useCostReportBase(p: ReportParams): Built | null {
                 />
               </Section>
               <div className="grid gap-x-8 sm:grid-cols-2">
-                <Section title={`By service (${c})`}>
+                <Section title={`By service (${c})`} note={highestOf(d.service, c)}>
                   <BarList items={byKey(d.service, c)} format={(v) => formatCurrency(v, c)} />
                 </Section>
-                <Section title={`By subscription (${c})`}>
+                <Section title={`By subscription (${c})`} note={highestOf(d.subscription, c)}>
                   <BarList
                     items={byKey(d.subscription, c)}
                     format={(v) => formatCurrency(v, c)}
                     colorIndex={1}
                   />
                 </Section>
-                <Section title={`By resource group (${c})`}>
+                <Section title={`By resource group (${c})`} note={highestOf(d.rg, c)}>
                   <BarList
                     items={byKey(d.rg, c)}
                     format={(v) => formatCurrency(v, c)}
                     colorIndex={2}
                   />
                 </Section>
-                <Section title={`Top resources (${c})`}>
+                <Section title={`Top resources (${c})`} note={highestOf(d.resource, c)}>
                   <BarList
                     items={byKey(d.resource, c)}
                     format={(v) => formatCurrency(v, c)}
@@ -1009,7 +972,7 @@ function useHealthBase(p: ReportParams): Built | null {
     const [res, latest, events, scoped, connections, subs] = await Promise.all([
       fetchAllResources(r, resourceScope(p)),
       r.latestMetricTimes(p.client),
-      r.listHealthEvents({ clientId: p.client, limit: 500 }),
+      r.listHealthEvents({ clientId: p.client }),
       scopeResources(r, p),
       r.listConnections(p.client),
       r.listSubscriptions(p.client),
@@ -1101,7 +1064,7 @@ function useHealthBase(p: ReportParams): Built | null {
               {
                 header: "State",
                 cell: (e) =>
-                  e.source === "service_health" ? serviceWindowLabel(e) : titleCase(e.healthState),
+                  e.source === "service_health" ? serviceEventState(e) : titleCase(e.healthState),
               },
               {
                 header: "Started",
@@ -1433,6 +1396,7 @@ const BUILDERS: Record<ReportType, (p: ReportParams) => Built | null> = {
   infrastructure_changes: useChanges,
   optimization: useOptimization,
   governance: useGovernanceReport,
+  identity: useIdentityReport,
 };
 
 /**

@@ -24,6 +24,7 @@ import type {
   FindingSource,
   FindingStatus,
   GovernancePolicy,
+  GraphConnection,
   HealthEvent,
   HealthState,
   HistoryEntry,
@@ -31,6 +32,7 @@ import type {
   Member,
   MetricName,
   MetricPoint,
+  NotificationCategory,
   NotificationPreference,
   Organization,
   Page,
@@ -51,6 +53,29 @@ import type {
   SyncJob,
   SyncStateOverview,
 } from "@/lib/domain/types";
+import type {
+  CredentialAlert,
+  DirectoryCounts,
+  DirectoryName,
+  DirectoryObject,
+  DirectoryObjectType,
+  DirectoryQuery,
+} from "@/lib/domain/directory";
+import type { ReadNumbers } from "@/lib/domain/directory-read-numbers";
+import type { DirectoryChange, DirectoryChangeQuery } from "@/lib/domain/directory-changes";
+import type {
+  DirectoryCheck,
+  DirectoryChecks,
+  DirectoryFinding,
+} from "@/lib/domain/directory-findings";
+import type {
+  ApplicationHit,
+  AzureIdentity,
+  RelationKind,
+  RelationQuery,
+  RelationRows,
+} from "@/lib/domain/directory-relations";
+import type { SubscriptionDecision } from "@/lib/domain/subscription-choice";
 import type { Permission, Role } from "@/lib/permissions";
 
 /**
@@ -82,6 +107,11 @@ export interface Workspace {
   user: WorkspaceUser;
   role: Role;
   permissions: readonly Permission[];
+  /**
+   * Whether the member's role holds for every client or only for assigned ones. Records of the
+   * whole organization are reserved to the first; the database enforces it.
+   */
+  clientAccess: "all" | "restricted";
   /** Other organizations the user belongs to (live mode only). */
   memberships: { organizationId: string; name: string; role: Role; isDemo: boolean }[];
 }
@@ -133,6 +163,22 @@ export function sanitizeSearch(input: string | undefined): string {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 100);
+}
+
+/** Longest search text `directory_search` accepts. */
+const MAX_DIRECTORY_SEARCH = 200;
+
+/**
+ * Search text for a Microsoft Entra list. The database compares it as plain text, so every sign
+ * of a name or user principal name counts: `#`, `'`, `+`, `&`, brackets. Only control characters
+ * are left out. A longer text is cut after whole characters and then finds everything that
+ * contains its beginning.
+ */
+export function directorySearchText(input: string | undefined): string {
+  return [...(input ?? "").replace(/\p{Cc}/gu, " ").trim()]
+    .slice(0, MAX_DIRECTORY_SEARCH)
+    .join("")
+    .trim();
 }
 
 export interface Facet {
@@ -231,11 +277,37 @@ export interface HealthEventQuery {
   limit?: number;
 }
 
-export interface SyncJobQuery {
+/** A page of a list; 25 rows when no size is given, 200 at most. */
+export interface PageQuery {
+  page?: number;
+  pageSize?: number;
+}
+
+/** Order of a paged list, applied to the complete list. */
+export interface SortBy<Field extends string> {
+  field: Field;
+  direction: "asc" | "desc";
+}
+export type SyncJobSortField = "createdAt" | "connection" | "kind" | "trigger" | "status";
+export type ReportSortField = "generatedAt" | "reportType" | "client" | "period" | "format";
+
+export interface ReportQuery extends PageQuery {
+  /** The newest first without it. */
+  sort?: SortBy<ReportSortField>;
+}
+
+export interface SyncJobQuery extends PageQuery {
+  /** The newest first without it. */
+  sort?: SortBy<SyncJobSortField>;
   clientId?: string | null;
   connectionId?: string | null;
-  /** Newest jobs by creation time. */
-  limit?: number;
+  statuses?: readonly SyncJob["status"][];
+  kinds?: readonly SyncJob["kind"][];
+}
+
+export interface NotificationQuery extends PageQuery {
+  unreadOnly?: boolean;
+  categories?: readonly NotificationCategory[];
 }
 
 export interface AuditQuery {
@@ -263,6 +335,20 @@ export type ClassificationRuleInput = Omit<ClassificationRule, "id" | "createdAt
   id?: string;
 };
 
+/** `shown` are the subscriptions the person saw; one found meanwhile stays as it is. */
+export interface SubscriptionChoiceInput {
+  connectionId: string;
+  /**
+   * The choice as the member saw it, per subscription. What they were not shown stays as it is,
+   * and a choice that somebody else changed since is not overwritten (`CHOICE_CHANGED`).
+   */
+  seen: Readonly<Record<string, SubscriptionDecision>>;
+  seenNewSubscriptions: Connection["newSubscriptions"];
+  monitored: readonly string[];
+  newSubscriptions: Connection["newSubscriptions"];
+}
+/** `RepositoryError.code` when somebody else changed the choice since it was shown. */
+export const CHOICE_CHANGED = "CL003";
 export type PolicyInput = Omit<GovernancePolicy, "id"> & { id?: string };
 
 export type ClientInput = Pick<
@@ -296,15 +382,66 @@ export class DemoActionUnavailableError extends Error {
   }
 }
 
+export interface DirectoryFindingQuery {
+  check: DirectoryCheck;
+  clientId?: string | null;
+  connectionId?: string | null;
+  page?: number;
+  pageSize?: number;
+}
+
 export interface EstateRepository {
   readonly mode: WorkspaceMode;
 
   // reference data
   listClients(opts?: { includeArchived?: boolean }): Promise<Client[]>;
+  /** Azure connections only. */
   listConnections(clientId?: string | null): Promise<Connection[]>;
   listSubscriptions(clientId?: string | null): Promise<Subscription[]>;
   listEnvironments(): Promise<Environment[]>;
   listProjects(clientId?: string | null): Promise<Project[]>;
+
+  // Microsoft Entra directory (optional Microsoft Graph connections; needs `identity.view`)
+  listGraphConnections(clientId?: string | null): Promise<GraphConnection[]>;
+  /**
+   * Stored objects Microsoft still returned, per Graph connection. Says nothing without the
+   * source's complete read: callers show a count only together with that read's date.
+   */
+  directoryCounts(clientId?: string | null): Promise<Map<string, DirectoryCounts>>;
+  /** How many records the reads of one connection returned, for its details. */
+  directoryReadNumbers(connectionId: string): Promise<ReadNumbers>;
+  /** Applications with a credential near or past its end date, one entry each. */
+  listCredentialAlerts(clientId?: string | null): Promise<CredentialAlert[]>;
+  /** Null when the connection is not visible to the reader. */
+  searchDirectory(query: DirectoryQuery): Promise<Page<DirectoryObject> | null>;
+  /** Directory objects of one client by object id, from every Graph connection it has. */
+  directoryNames(clientId: string, objectIds: readonly string[]): Promise<DirectoryName[]>;
+  /** One object, for a link to it; null when it is not stored or not visible to the reader. */
+  getDirectoryObject(
+    connectionId: string,
+    type: DirectoryObjectType,
+    objectId: string,
+  ): Promise<DirectoryObject | null>;
+  /** Applications of every directory the reader can see, by name or exact id (F-09). */
+  searchApplications(search: string, limit?: number): Promise<ApplicationHit[]>;
+  /** Owners, members, permissions or federated credentials; null when not visible. */
+  directoryRelations<K extends RelationKind>(
+    query: RelationQuery<K>,
+  ): Promise<Page<RelationRows[K]> | null>;
+  /** Service principals of managed identities by Azure resource id (F-08). */
+  azureIdentities(clientId: string, resourceIds: readonly string[]): Promise<AzureIdentity[]>;
+  /** Numbers of the identity checks per Graph connection. */
+  directoryChecks(clientId?: string | null): Promise<Map<string, DirectoryChecks>>;
+  /** Applications with an expired credential of any age, of every directory of the scope. */
+  expiredApplications(query: {
+    clientId?: string | null;
+    page: number;
+    pageSize: number;
+  }): Promise<Page<DirectoryObject>>;
+  /** The applications behind one check, of connected directories. */
+  directoryFindings(query: DirectoryFindingQuery): Promise<Page<DirectoryFinding>>;
+  /** Differences between complete reads, newest first (F-01). */
+  listDirectoryChanges(query: DirectoryChangeQuery): Promise<Page<DirectoryChange>>;
 
   // inventory & topology
   listResources(query: ResourceQuery): Promise<Page<Resource>>;
@@ -360,12 +497,14 @@ export interface EstateRepository {
   updateMonitorAlert(alertId: string, update: AlertUpdate): Promise<void>;
 
   // synchronization
-  listSyncJobs(query: SyncJobQuery): Promise<SyncJob[]>;
+  /** Newest first. */
+  listSyncJobs(query: SyncJobQuery): Promise<Page<SyncJob>>;
   /** Per-connection synchronization state, exact for every connection in scope. */
   getSyncStates(clientId?: string | null): Promise<SyncStateOverview>;
-  requestSync(connectionId: string): Promise<string>;
-  /** Includes or excludes a subscription from synchronization (`connections.manage`). */
-  setSubscriptionSelected(subscriptionId: string, selected: boolean): Promise<void>;
+  /** `validate` reads only the list of subscriptions of an Azure connection. */
+  requestSync(connectionId: string, kind?: "full" | "validate"): Promise<string>;
+  /** Which subscriptions of an Azure connection are read (`connections.manage`). */
+  chooseSubscriptions(input: SubscriptionChoiceInput): Promise<void>;
 
   // governance & classification
   listPolicies(): Promise<GovernancePolicy[]>;
@@ -387,7 +526,8 @@ export interface EstateRepository {
   saveProject(input: ProjectInput): Promise<Project>;
 
   // notifications
-  listNotifications(opts?: { unreadOnly?: boolean; limit?: number }): Promise<AppNotification[]>;
+  /** The user's own notifications, newest first. */
+  listNotifications(query?: NotificationQuery): Promise<Page<AppNotification>>;
   markNotificationsRead(ids: readonly string[] | "all"): Promise<void>;
   getNotificationPreferences(): Promise<NotificationPreference[]>;
   saveNotificationPreferences(prefs: readonly NotificationPreference[]): Promise<void>;
@@ -402,11 +542,15 @@ export interface EstateRepository {
 
   // audit & reports
   listAuditLogs(query: AuditQuery): Promise<Page<AuditEntry>>;
-  listReports(): Promise<ReportLogEntry[]>;
+  /** Newest first. */
+  listReports(query?: ReportQuery): Promise<Page<ReportLogEntry>>;
   recordReport(entry: {
     clientId: string | null;
-    /** Subscription / project / environment refinement (F-404); validated by the database. */
-    scope?: FacetRefinement;
+    /**
+     * Subscription / project / environment refinement (F-404), or one directory of an identity
+     * report (H-09); validated by the database.
+     */
+    scope?: FacetRefinement & { connectionId?: string | null };
     reportType: ReportType;
     dateFrom: string;
     dateTo: string;

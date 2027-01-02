@@ -25,7 +25,8 @@ owner where acceptance is allowed, before the C10 release. Mandatory gates are n
 | F-263, F-264: vendor items                           | Release requirement                   | C8                        | Open                                                                 |
 | Phases C1–C9 accepted                                | Mandatory                             | Each phase                | C1–C6 accepted with limitations; C7–C9 not started                   |
 | Provider contract register reviewed before release   | Mandatory                             | C10                       | Register established; first release review pending                   |
-| Migration and worker released together (contract 3)  | Mandatory                             | C10                       | Open; [requirement](#migration-and-worker-compatibility)             |
+| Migration and worker released together (contract 5)  | Mandatory                             | C10                       | Open; [requirement](#migration-and-worker-compatibility)             |
+| Microsoft Graph: conditions below                    | Mandatory before Graph is released    | C10                       | Open; [conditions](#microsoft-graph)                                 |
 | Hosting, worker deployment, production email (B5)    | Mandatory                             | C10                       | Not started; checklist below                                         |
 | Legal drafts (terms, privacy) approved               | Mandatory                             | C10                       | Drafts pending legal approval ([LEGAL_REVIEW.md](./LEGAL_REVIEW.md)) |
 | External security review or penetration test         | Mandatory                             | C10                       | Not started                                                          |
@@ -42,7 +43,7 @@ owner where acceptance is allowed, before the C10 release. Mandatory gates are n
 | Health           | `GET /api/health` returns `{"status":"ok"}`                                                                                                                                              |
 | Security headers | Set for every route in `next.config.ts`                                                                                                                                                  |
 | Worker           | Separate process with graceful shutdown, heartbeats, stale-job recovery, retries; `/health`, time-budgeted runs and `Dockerfile.worker` ([WORKER_OPERATIONS.md](./WORKER_OPERATIONS.md)) |
-| Key rotation     | `pnpm credentials:rotate`                                                                                                                                                                |
+| Key rotation     | `pnpm credentials:rotate`, by [CREDENTIAL_KEY_ROTATION.md](./CREDENTIAL_KEY_ROTATION.md)                                                                                                 |
 | CI               | Lint, types, unit, pgTAP, integration, build, E2E, secret and dependency scanning on every pull request                                                                                  |
 
 ## Required before going live
@@ -73,15 +74,18 @@ owner where acceptance is allowed, before the C10 release. Mandatory gates are n
   not request-bound serverless functions
   ([WORKER_OPERATIONS.md](./WORKER_OPERATIONS.md#hosting-architecture)). Build and scan
   `Dockerfile.worker`. Network egress limited to Supabase, `login.microsoftonline.com`,
-  `management.azure.com` and the email provider.
+  `management.azure.com`, `graph.microsoft.com` (only for Microsoft Graph connections) and the email
+  provider.
 - ☐ Domain and TLS; set `NEXT_PUBLIC_APP_URL` (canonical URLs, sitemap, auth redirects,
   consent callback).
 
 ### Migration and worker compatibility
 
 Mandatory for the hosting phase (C10); owner decision, 2026-12-22. Migration
-`20261224000100_c2_c6_azure_expansion.sql` raises the worker contract to 3, so a worker built before
-it cannot claim jobs once the migration is applied.
+`20261224000100_c2_c6_azure_expansion.sql` raises the worker contract to 3 and
+`20261225000100_microsoft_graph_core.sql` to 4 and `20261226000100_subscription_choice.sql` to 5, so a worker built
+before the newest of them cannot claim jobs once it is applied, and a newer worker cannot claim any before it is. All
+three refuse to run while a synchronization is running.
 
 - ☐ Release the migration and the matching worker together: stop the old workers, apply the
   migration, then start the new worker. Never run mixed worker versions.
@@ -89,6 +93,36 @@ it cannot claim jobs once the migration is applied.
   that a job is claimed and finished.
 - ☐ A rollback covers both: do not return to an older worker on the migrated database.
 - ☐ Repeat this check for every later migration that changes the worker contract.
+
+### Microsoft Graph
+
+Implemented on 2026-12-25, not released. Before it is offered to customers:
+
+- ☐ Live test with the owner's application passed
+  ([plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#74-live-test-plan-later-separate-approval)), and GR-02
+  decided if Microsoft refuses `User.ReadBasic.All`.
+- ☐ Legal review of the directory data, the public Privacy Policy and the data processing agreement
+  ([LEGAL_REVIEW.md](./LEGAL_REVIEW.md)).
+- ☐ Public website texts changed **in the same release, not earlier**: the FAQ
+  (`src/features/landing/faq.tsx`) and Security & Trust (`src/features/landing/security-page.tsx`) say that
+  CloudLedger asks for the Reader role only; `/privacy` does not mention directory data.
+- ☐ Outgoing access from the web server **and** the worker to `graph.microsoft.com` (443); both already
+  need `login.microsoftonline.com`.
+- ☐ Migrations `20261225000100`, `20261225000200`, `20261225000300` and `20261226000100` and the matching worker released together (above).
+- ☐ Migrations `20261230000100` (audit log by client) and `20261230000200` (maintenance in turns). They do not change the
+  worker contract; old and new workers run before and after them.
+- ☐ Migrations `20261231000100` to `20261231000300` before the matching application and worker (contract 6). They stop
+  while a synchronization runs, so the worker is stopped first. A worker of contract 5 may run on the upgraded database; the
+  new one refuses a database without them.
+- ☐ Migration `20270101000100` before the matching application and worker (contract 7), in the same order. A worker of contract 6 gets no
+  job afterwards, because it recorded a read with limits as a complete one.
+- ☐ A general worker (or a schedule of its maintenance) runs in production: it alone deletes old history, directory rows,
+  metrics and notifications. `pnpm worker:dev` never deletes. Check after the first day that
+  `private.maintenance_turns` has no turn that is due for more than a few hours.
+- ☐ Limits of the hosted Data API that were only measured locally: rows per answer (1,000), length of an address, and the
+  statement time limit for `authenticated` with the largest expected directory (U-06).
+- ☐ The permission reference `src/lib/cloud/providers/graph/app-permissions.json` compared with
+  Microsoft's current one, as part of the register review.
 
 ### Secrets
 

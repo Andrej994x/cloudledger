@@ -433,6 +433,24 @@
   }
 }
 
+/* While access is not confirmed (src/features/live/access-veil.tsx) nothing else of the page is
+   drawn, printed or read out. Its text waits a moment, so a quick check does not flash it. */
+html:has([data-access-veil][open]) body * {
+  visibility: hidden !important;
+}
+html:has([data-access-veil][open]) body [data-access-veil],
+html:has([data-access-veil][open]) body [data-access-veil] * {
+  visibility: visible !important;
+}
+.access-veil-text {
+  animation: access-veil-text 150ms 400ms both;
+}
+@keyframes access-veil-text {
+  from {
+    opacity: 0;
+  }
+}
+
 /* The "Pause animations" control of the public website, shown on keyboard focus. */
 [data-motion="paused"] [data-visual],
 [data-motion="paused"] [data-visual] * {

@@ -13,6 +13,8 @@ export type ProblemKind =
   | "clipped"
   /** A control cannot be clicked: something else covers it, or it cannot be scrolled to. */
   | "covered"
+  /** A word broken into single letters because its column has no room. */
+  | "squeezed"
   /** Shortened text whose full value is neither a title nor reachable otherwise. */
   | "truncated"
   /** Smaller than WCAG 2.5.8 allows (24×24 CSS px, or not enough space around it). */
@@ -107,6 +109,13 @@ export async function probe(page: Page, touch: boolean): Promise<Probe> {
       if (!visible(el)) continue;
       const cs = getComputedStyle(el);
       if (ownText) minFont = Math.min(minFont, parseFloat(cs.fontSize));
+
+      if (ownText && /\S{5}/.test(el.textContent!)) {
+        const r = el.getBoundingClientRect();
+        const line = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4;
+        if (r.width < parseFloat(cs.fontSize) * 2.5 && r.height > line * 2.5)
+          add("squeezed", `${name(el)} is ${Math.round(r.width)}px wide`);
+      }
 
       // Its own box cuts the text.
       if (ownText && !el.matches("input,select,textarea")) {
@@ -206,8 +215,11 @@ export async function probe(page: Page, touch: boolean): Promise<Probe> {
     for (const el of [document.documentElement, ...root.querySelectorAll("*"), root])
       if (el.scrollTop || el.scrollLeft) scrolled.push([el, el.scrollLeft, el.scrollTop]);
     const rects = controls.map((el) => el.getBoundingClientRect());
-    // The header stays while the page scrolls, so what is next to it now can be moved away.
-    const inHeader = controls.map((el) => el.closest("[data-sticky-header]") !== null);
+    // The header of a page and the buttons of a long dialog stay while the rest scrolls, so what
+    // is next to or behind them now can be moved away.
+    const stays = controls.map(
+      (el) => el.closest("[data-sticky-header],[data-sticky-footer]") !== null,
+    );
     let below44 = 0;
     controls.forEach((el, i) => {
       const r = rects[i]!;
@@ -223,7 +235,7 @@ export async function probe(page: Page, touch: boolean): Promise<Probe> {
         const cy = r.top + r.height / 2;
         const near = rects.findIndex((o, j) => {
           if (j === i || el.contains(controls[j]!) || controls[j]!.contains(el)) return false;
-          if (inHeader[i] !== inHeader[j]) return false;
+          if (stays[i] !== stays[j]) return false;
           const dx = Math.max(o.left - cx, 0, cx - o.right);
           const dy = Math.max(o.top - cy, 0, cy - o.bottom);
           const small = o.width < 23.5 || o.height < 23.5;

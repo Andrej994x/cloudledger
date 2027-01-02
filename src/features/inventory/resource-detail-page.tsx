@@ -1,8 +1,11 @@
 "use client";
 
-import { hasHealthData } from "@/lib/domain/health";
+import { SAVINGS_PERIOD_SHORT } from "@/lib/domain/advisor";
+import { HEALTH_LABELS, hasHealthData } from "@/lib/domain/health";
 import { ConnectionsPending } from "@/features/shared/connections-lookup";
-import { NothingForResource, useOwnConnection } from "./nothing-for-resource";
+import { useSourceReads } from "@/features/shared/source-reads";
+import { ConfigurationProperties } from "./configuration-view";
+import { NothingForResource, noHealthReason, useOwnConnection } from "./nothing-for-resource";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
   AdvisorSavingsCell,
@@ -20,13 +23,13 @@ import {
   SeverityBadge,
 } from "@/components/shared/badges";
 import { TimeSeriesChart } from "@/components/shared/charts";
-import { CHANGE_SOURCE_LABELS, ChangeDiff } from "@/features/changes/change-diff";
+import { CopyId } from "@/components/shared/copy-id";
+import { CHANGE_SOURCE_LABELS, ChangeDiff, DetectedFacts } from "@/features/changes/change-diff";
 import { CurrencyAmounts } from "@/components/shared/money";
 import { DataUnavailable, EmptyState, ErrorState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { CodeBlock } from "@/components/ui/code-block";
 import {
   Select,
   SelectContent,
@@ -37,15 +40,19 @@ import {
 import { Segmented, SegmentedItem } from "@/components/ui/segmented";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ResourceMicrosoftRecords } from "./resource-microsoft-records";
+import { MsValue } from "@/features/shared/provider-records";
 import {
-  useClientMap,
   useEnvironments,
   useProjects,
   useRepoMutation,
   useRepoQuery,
   useSubscriptions,
+  useClientName,
+  usePagedQuery,
 } from "@/lib/data/hooks";
+import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useHref } from "@/lib/data/workspace-context";
+import { objectHref } from "@/lib/domain/directory-findings";
 import { sanitizeConfig } from "@/lib/domain/config-diff";
 import { costCoverage, denseDailySeries, totalsByCurrency } from "@/lib/domain/costs";
 import { asSentence, costEmptyLabel, costEmptyText, costReadNote } from "@/lib/domain/cost-read";
@@ -57,6 +64,7 @@ import {
   formatDate,
   formatNumber,
   relativeTime,
+  formatShortDate,
 } from "@/lib/domain/format";
 import { metricAvailability, noMetricsReason } from "@/lib/domain/health";
 import {
@@ -68,9 +76,22 @@ import {
 } from "@/lib/domain/metrics";
 import { CATEGORY_LABELS, portalUrl, typeLabel } from "@/lib/domain/resource-types";
 import type { MetricName, Resource } from "@/lib/domain/types";
+import { RawBlock } from "@/features/shared/record-panel";
 import { SubscriptionStateBadge } from "@/features/shared/subscription-state";
+import { DETAILED_PAGE_SIZE } from "@/lib/use-page";
+import { PagedResults } from "@/components/shared/pagination";
 
 const NONE = "__none__";
+const TABS = [
+  "overview",
+  "relationships",
+  "costs",
+  "metrics",
+  "security",
+  "changes",
+  "microsoft",
+  "configuration",
+] as const;
 
 export function ResourceDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -96,13 +117,15 @@ export function ResourceDetailPage() {
 
 function ResourceDetail({ resource: r }: { resource: Resource }) {
   const href = useHref();
-  const clients = useClientMap();
+  const clientName = useClientName();
   const { data: connections } = useRepoQuery(["connections", r.clientId], (repo) =>
     repo.listConnections(r.clientId),
   );
   const tenant = connections?.find((c) => c.id === r.connectionId)?.externalTenantId;
   const portal = portalUrl(r.provider, r.externalId, tenant);
-  const client = clients.get(r.clientId);
+  // In the address, so that "back" from a related resource returns to the tab it was opened from.
+  const [tabParam, setTab] = useQueryParam("tab");
+  const tab = (TABS as readonly string[]).includes(tabParam ?? "") ? tabParam! : "overview";
 
   return (
     <>
@@ -111,16 +134,22 @@ function ResourceDetail({ resource: r }: { resource: Resource }) {
           <ArrowLeft aria-hidden /> Inventory
         </Link>
       </Button>
-      <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <p className="mb-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-            {client?.name} · {typeLabel(r.providerType, r.kind)}
+            {clientName(r.clientId)} · {typeLabel(r.providerType, r.kind)}
           </p>
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{r.name}</h1>
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <HealthBadge state={r.healthState} noData={!hasHealthData(r)} />
+            <Labelled label="Resource Health">
+              <HealthBadge state={r.healthState} noData={!hasHealthData(r)} />
+            </Labelled>
+            {r.status && (
+              <Labelled label="Resource status">
+                <Badge variant="outline">{r.status}</Badge>
+              </Labelled>
+            )}
             <Badge variant="outline">{CATEGORY_LABELS[r.category]}</Badge>
-            {r.status && <Badge variant="muted">{r.status}</Badge>}
             {r.deletedAt && <Badge variant="danger">Deleted {relativeTime(r.deletedAt)}</Badge>}
             {!r.deletedAt && r.missingSince && (
               <Badge
@@ -140,7 +169,7 @@ function ResourceDetail({ resource: r }: { resource: Resource }) {
           </Button>
         )}
       </div>
-      <Tabs defaultValue="overview">
+      <Tabs value={tab} onValueChange={(v) => setTab(v === "overview" ? null : v)}>
         <TabsList className="mb-4">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="relationships">Relationships</TabsTrigger>
@@ -180,6 +209,23 @@ function ResourceDetail({ resource: r }: { resource: Resource }) {
   );
 }
 
+/** Two states stand side by side here, so each says what it is a state of. */
+function Labelled({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+      {label} {children}
+    </span>
+  );
+}
+
+/** Why there is no Resource Health state. */
+function NoHealthReason({ resource: r }: { resource: Resource }) {
+  const own = useOwnConnection(r);
+  const reads = useSourceReads(own.connections, "resource_health");
+  const reason = noHealthReason(own.state, reads);
+  return reason && <Help>{reason}</Help>;
+}
+
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="min-w-0">
@@ -189,12 +235,52 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+const Help = ({ children }: { children: ReactNode }) => (
+  <span className="block text-xs text-muted-foreground">{children}</span>
+);
+
+/**
+ * The enterprise application Microsoft Entra ID holds for this resource's managed identity, by
+ * the resource id Microsoft names there (F-08). Nothing without one: whether the resource has an
+ * identity in a directory that is not connected is not known.
+ */
+function ManagedIdentities({ resource: r }: { resource: Resource }) {
+  const href = useHref();
+  const allowed = useCan()("identity.view");
+  const { data } = useRepoQuery(
+    ["directory", "azure-identities", r.clientId, r.externalId],
+    (repo) => repo.azureIdentities(r.clientId, [r.externalId]),
+    { enabled: allowed },
+  );
+  if (!data?.length) return null;
+  return (
+    <Field label="Managed identity">
+      {data.map((x) => (
+        <Link
+          key={`${x.connectionId}|${x.objectId}`}
+          href={href(
+            objectHref({
+              type: "service_principal",
+              connectionId: x.connectionId,
+              objectId: x.objectId,
+            }),
+          )}
+          className="block font-medium wrap-anywhere text-primary hover:underline"
+        >
+          {x.displayName ?? x.objectId}
+        </Link>
+      ))}
+      <Help>In Microsoft Entra ID</Help>
+    </Field>
+  );
+}
+
 function Overview({ resource: r }: { resource: Resource }) {
   const { data: subs } = useSubscriptions(r.clientId);
   const sub = subs?.find((s) => s.id === r.subscriptionId);
   const tags = Object.entries(r.tags);
   return (
-    <div className="grid gap-5 xl:grid-cols-3">
+    <div className="grid gap-4 xl:grid-cols-3">
       <Card className="xl:col-span-2">
         <CardHeader>
           <CardTitle>Details</CardTitle>
@@ -209,31 +295,61 @@ function Overview({ resource: r }: { resource: Resource }) {
               ) : undefined}
             </Field>
             <Field label="Resource group">
-              <span className="font-mono text-xs">{r.resourceGroup}</span>
+              <MsValue value={r.resourceGroup} mono />
             </Field>
-            <Field label="Region">{r.region}</Field>
-            <Field label="SKU / size">{r.sku}</Field>
-            <Field label="Provider type">
-              <span className="font-mono text-xs">{r.providerType}</span>
+            <Field label="Region">
+              <MsValue value={r.region} />
             </Field>
-            <Field label="Kind">{r.kind}</Field>
+            <Field label="SKU / size">
+              <MsValue value={r.sku} />
+            </Field>
+            <Field label="Resource Health">
+              {hasHealthData(r) ? (
+                <>
+                  {HEALTH_LABELS[r.healthState]}
+                  <Help>Availability, as Azure Resource Health reports it</Help>
+                </>
+              ) : (
+                <>
+                  No data
+                  <NoHealthReason resource={r} />
+                </>
+              )}
+            </Field>
+            <Field label="Resource status">
+              {r.status && (
+                <>
+                  {r.status}
+                  <Help>
+                    {r.status === "Succeeded"
+                      ? "The last create or update of it succeeded"
+                      : "What the resource reports itself, not its health"}
+                  </Help>
+                </>
+              )}
+            </Field>
+            <Field label="Kind">
+              <MsValue value={r.kind} />
+            </Field>
+            <ManagedIdentities resource={r} />
             <Field label="First seen">{formatDate(r.firstSeenAt)}</Field>
-            <Field label="Last seen">{relativeTime(r.lastSeenAt)}</Field>
-            <Field label="Last synced">{relativeTime(r.lastSyncedAt)}</Field>
+            <Field label="Last seen in Azure">{relativeTime(r.lastSeenAt)}</Field>
+            <Field label="Last read">{relativeTime(r.lastSyncedAt)}</Field>
           </dl>
-          <div className="mt-5">
-            <p className="text-xs text-muted-foreground">Resource ID</p>
-            <p className="mt-0.5 font-mono text-xs break-all">{r.externalId}</p>
-          </div>
+          <dl className="mt-4 grid gap-4 border-t pt-4">
+            <Field label="Provider type">
+              <span className="font-mono text-xs break-all">{r.providerType}</span>
+            </Field>
+            <Field label="Resource ID">
+              <CopyId full id={r.externalId} label="resource ID" />
+            </Field>
+          </dl>
         </CardContent>
       </Card>
       <ClassificationCard resource={r} />
       <Card className="xl:col-span-3">
         <CardHeader>
-          <div>
-            <CardTitle>Tags</CardTitle>
-            <CardDescription>{tags.length ? `${tags.length} tags` : "No tags"}</CardDescription>
-          </div>
+          <CardTitle>Tags{tags.length > 0 && ` (${tags.length})`}</CardTitle>
         </CardHeader>
         <CardContent>
           {tags.length ? (
@@ -272,10 +388,7 @@ function ClassificationCard({ resource: r }: { resource: Resource }) {
   return (
     <Card>
       <CardHeader>
-        <div>
-          <CardTitle>Classification</CardTitle>
-          <CardDescription>Business project and environment</CardDescription>
-        </div>
+        <CardTitle>Classification</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
         <div>
@@ -324,6 +437,11 @@ function ClassificationCard({ resource: r }: { resource: Resource }) {
           </Select>
           <p className="mt-1 text-xs text-muted-foreground">{source(r.environmentSource)}</p>
         </div>
+        {editable && (
+          <p className="text-xs text-muted-foreground">
+            Saved as soon as you choose. Rules never change what is set by hand.
+          </p>
+        )}
         {!editable && (
           <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <Lock aria-hidden className="size-3" />
@@ -347,8 +465,8 @@ function Relationships({ resource: r }: { resource: Resource }) {
     return (
       <EmptyState
         icon={Link2}
-        title="No relationships discovered"
-        description="CloudLedger derives relationships from resource configuration (NICs, subnets, private endpoints, hosting plans…)."
+        title="No relationships found"
+        description="None was verified or inferred from what Azure returned. That does not prove the resource is unconnected."
       />
     );
   return (
@@ -381,17 +499,21 @@ function Relationships({ resource: r }: { resource: Resource }) {
                     {typeLabel(other.providerType, other.kind)}
                   </span>
                 )}
-                <Badge
-                  variant={rel.origin === "verified" ? "success" : "muted"}
-                  className="ml-auto"
-                >
-                  {rel.origin}
-                </Badge>
+                {rel.origin !== "verified" && (
+                  <Badge variant="outline" className="ml-auto">
+                    {rel.origin === "inferred" ? "Inferred" : "Added by hand"}
+                  </Badge>
+                )}
               </li>
             );
           })}
         </ul>
-        <Button asChild variant="link" size="sm" className="mt-2 px-0">
+        <p className="mt-2 text-xs text-muted-foreground">
+          Read from the properties Azure returned.
+          {q.data!.relationships.some((x) => x.origin === "inferred") &&
+            " Inferred: CloudLedger concluded it from a tag Azure sets, not from a property that names the other resource."}
+        </p>
+        <Button asChild variant="link" size="sm" className="mt-1 px-0">
           <Link href={href(`/map?client=${r.clientId}&focus=${r.id}`)}>
             View on infrastructure map
           </Link>
@@ -523,6 +645,9 @@ function Metrics({ resource: r }: { resource: Resource }) {
         <SegmentedItem value="PT1H">48 hours (hourly)</SegmentedItem>
         <SegmentedItem value="P1D">30 days (daily)</SegmentedItem>
       </Segmented>
+      {granularity === "PT1H" && byMetric.size > 0 && (
+        <p className="text-xs text-muted-foreground">Times are in UTC.</p>
+      )}
       {q.isLoading ? (
         <LoadingBlock />
       ) : byMetric.size === 0 ? (
@@ -544,7 +669,11 @@ function Metrics({ resource: r }: { resource: Resource }) {
                   kind="line"
                   height={180}
                   data={points.map((p) => ({
-                    date: granularity === "PT1H" ? p.date.slice(11, 16) : p.date.slice(0, 10),
+                    // Two days of hours: without the day every hour would stand there twice.
+                    date:
+                      granularity === "PT1H"
+                        ? `${formatShortDate(p.date.slice(0, 10))}, ${p.date.slice(11, 16)}`
+                        : p.date.slice(0, 10),
                     value: p.value,
                   }))}
                   series={[{ key: "value", label: metricLabel(metric, r.providerType) }]}
@@ -576,7 +705,7 @@ function SecurityAndRecs({ resource: r }: { resource: Resource }) {
   // Only the connection that reads this resource says anything about it.
   const own = useOwnConnection(r);
   return (
-    <div className="grid gap-5 xl:grid-cols-2">
+    <div className="grid gap-4 xl:grid-cols-2">
       <Card>
         <CardHeader>
           <CardTitle>Microsoft Defender for Cloud findings</CardTitle>
@@ -656,6 +785,9 @@ function SecurityAndRecs({ resource: r }: { resource: Resource }) {
                     {advisorSavingsValues(x).length > 0 && (
                       <div className="text-xs">
                         <AdvisorSavingsCell rec={x} />
+                        <span className="text-muted-foreground">
+                          Savings estimate, {SAVINGS_PERIOD_SHORT}
+                        </span>
                       </div>
                     )}
                   </div>
@@ -671,37 +803,54 @@ function SecurityAndRecs({ resource: r }: { resource: Resource }) {
 }
 
 function Changes({ resource: r }: { resource: Resource }) {
-  const q = useRepoQuery(["changes", "resource", r.id], (repo) =>
-    repo.listChanges({ resourceId: r.id, pageSize: 100 }),
+  const q = usePagedQuery(
+    ["changes", "resource", r.id],
+    (repo, at) => repo.listChanges({ resourceId: r.id, ...at }),
+    { pageSize: DETAILED_PAGE_SIZE },
   );
   if (q.error) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
   if (q.isLoading) return <LoadingBlock />;
-  if (!q.data?.rows.length) return <EmptyState title="No changes recorded for this resource" />;
+  if (!q.total)
+    return (
+      <EmptyState
+        title="No changes recorded for this resource"
+        description="CloudLedger compares each inventory read with the one before. Azure's own history is under Microsoft records."
+      />
+    );
   return (
     <Card>
-      <CardContent className="pt-4">
-        <ol className="relative space-y-5 border-l pl-5">
-          {q.data.rows.map((c) => (
-            <li key={c.id}>
-              <span
-                aria-hidden
-                className="absolute -left-1.5 mt-1.5 size-3 rounded-full border-2 border-card bg-primary"
-              />
-              <p className="text-sm font-medium">{c.summary}</p>
-              <p className="text-xs text-muted-foreground">
-                {formatDate(c.detectedAt, { time: true })} · {c.actor ?? "Actor not reported"} ·{" "}
-                {CHANGE_SOURCE_LABELS[c.source]}
-              </p>
-              <ChangeDiff diff={c.diff} title={c.summary} />
-            </li>
-          ))}
-        </ol>
+      <CardContent className="pt-3">
+        <PagedResults
+          pagination={q.pagination}
+          busy={q.busy}
+          label="Changes of this resource"
+          footerClassName="border-t px-0"
+        >
+          <ol className="divide-y">
+            {q.rows.map((c) => (
+              <li key={c.id} className="py-2">
+                <p className="text-sm font-medium wrap-anywhere">{c.summary}</p>
+                <p className="text-xs text-muted-foreground">
+                  {formatDate(c.detectedAt, { time: true })} · {c.actor ?? "Actor not reported"} ·{" "}
+                  {CHANGE_SOURCE_LABELS[c.source]}
+                </p>
+                <ChangeDiff
+                  diff={c.diff}
+                  title={c.summary}
+                  facts={<DetectedFacts change={c} />}
+                  resourceId={r.externalId}
+                />
+              </li>
+            ))}
+          </ol>
+        </PagedResults>
       </CardContent>
     </Card>
   );
 }
 
 function Configuration({ resource: r }: { resource: Resource }) {
+  const [mode, setMode] = useState<"properties" | "json">("properties");
   const q = useRepoQuery(["resource", "full", r.id], async (repo) => {
     const page = await repo.listResources({
       ids: [r.id],
@@ -714,22 +863,37 @@ function Configuration({ resource: r }: { resource: Resource }) {
   if (q.isLoading) return <LoadingBlock />;
   const props = q.data?.properties ?? {};
   if (!Object.keys(props).length) return <DataUnavailable title="No configuration captured" />;
+  // Both views show this one sanitized copy.
+  const shown = sanitizeConfig(props) as Record<string, unknown>;
   return (
     <Card>
-      <CardHeader>
-        <div>
+      <CardHeader className="flex-wrap">
+        <div className="min-w-0">
           <CardTitle>Configuration snapshot</CardTitle>
           <CardDescription>
-            Read-only properties from the provider, technical names unchanged. Properties with a
-            secret-like name are left out, and secrets inside other values are replaced with
-            [redacted].
+            From the last inventory read. What may hold a secret is left out or hidden, and fields
+            that change by themselves (etags, timestamps) are not kept.
           </CardDescription>
         </div>
+        <Segmented
+          aria-label="Configuration view"
+          value={mode}
+          onValueChange={(v) => setMode(v as "properties" | "json")}
+        >
+          <SegmentedItem value="properties">Properties</SegmentedItem>
+          <SegmentedItem value="json">Raw JSON</SegmentedItem>
+        </Segmented>
       </CardHeader>
       <CardContent>
-        <CodeBlock label="Configuration" className="max-h-[32rem] p-4 leading-relaxed">
-          {JSON.stringify(sanitizeConfig(props), null, 2)}
-        </CodeBlock>
+        {mode === "json" ? (
+          <RawBlock
+            label="Configuration (JSON)"
+            text={JSON.stringify(shown, null, 2)}
+            className="max-h-[36rem]"
+          />
+        ) : (
+          <ConfigurationProperties properties={shown} />
+        )}
       </CardContent>
     </Card>
   );

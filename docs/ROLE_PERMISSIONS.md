@@ -4,7 +4,7 @@ CloudLedger has six organization roles. A member's role applies to every client 
 access; access to clients is either **all clients** or **restricted** to a list of clients.
 
 The database is the enforcement point: `private.role_permissions(role)` in
-`supabase/migrations/20261204000100_foundation.sql` is what RLS policies and RPCs check. The
+`supabase/migrations` (the newest definition counts) is what RLS policies and RPCs check. The
 TypeScript copy in `src/lib/permissions/index.ts` only adapts the UI (hidden navigation,
 disabled buttons). `tests/integration/permissions.test.ts` asserts both matrices are
 identical, and `tests/unit/permissions.test.ts` covers the UI helpers.
@@ -41,6 +41,7 @@ Generated from `ROLE_PERMISSIONS` (do not edit by hand; regenerate when the matr
 | `budgets.manage`         |   ✓   |       ✓       |       —        |    ✓    |        —         |   —    |
 | `security.view`          |   ✓   |       ✓       |       ✓        |    —    |        ✓         |   ✓    |
 | `security.manage`        |   ✓   |       ✓       |       ✓        |    —    |        ✓         |   —    |
+| `identity.view`          |   ✓   |       ✓       |       ✓        |    —    |        ✓         |   —    |
 | `monitoring.view`        |   ✓   |       ✓       |       ✓        |    —    |        ✓         |   ✓    |
 | `monitoring.manage`      |   ✓   |       ✓       |       ✓        |    —    |        ✓         |   —    |
 | `changes.view`           |   ✓   |       ✓       |       ✓        |    —    |        ✓         |   ✓    |
@@ -52,13 +53,23 @@ Generated from `ROLE_PERMISSIONS` (do not edit by hand; regenerate when the matr
 | `audit.view`             |   ✓   |       ✓       |       —        |    —    |        —         |   —    |
 | `notifications.view`     |   ✓   |       ✓       |       ✓        |    ✓    |        ✓         |   ✓    |
 
+`identity.view` (GR-03) opens the Microsoft Entra directory: the Identity module, the Identity tabs of Security and
+Changes, names in Azure role assignments, applications in the global search, the "Microsoft identity" report, notices
+about applications, and every number of a directory, also in the history of synchronizations (C-16). Without it a member sees
+only that a connection exists and whether it works. A directory
+covers a whole tenant, so a restricted member who may see one client of a shared tenant sees the whole
+directory of that client's connection.
+
 ## Client-level access
 
 - `client_access = 'all'`: the member sees every client of the organization.
 - `client_access = 'restricted'`: the member sees only clients listed in `client_members`.
   Client-scoped data (connections, resources, costs, findings, budgets, …) follows the same
   rule, enforced by `private.can_access_client()` and `private.accessible_client_ids()`.
-- Organization-wide data that is not client-specific (organization settings, environments,
+- The audit log follows the same rule since migration `20261230000100`: a restricted administrator reads
+  the entries of the listed clients. Entries without a client (members, settings, the organization) and
+  entries of a deleted client need `client_access = 'all'`, because nothing says whom they concern.
+- Other organization-wide data that is not client-specific (organization settings, environments,
   organization-level governance policies) follows the role permission only; client-level
   governance overrides follow the client rule.
 

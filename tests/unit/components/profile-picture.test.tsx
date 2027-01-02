@@ -41,6 +41,7 @@ function setup(avatarPath: string | null) {
     user: { id: USER, email: "me@example.com", fullName: "Ana Jovanovic", avatarPath },
     role: "owner",
     permissions: [],
+    clientAccess: "all",
     memberships: [],
   } as unknown as Workspace;
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

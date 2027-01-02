@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { activeJobOf, fullSyncBlocked, syncStateOf } from "@/features/connections/job-state";
+import { syncStateOf } from "@/features/connections/job-state";
 import { toSyncStateOverview } from "@/lib/data/mappers";
 import { syncStatesOf } from "@/lib/data/sync-states";
+import { syncBlockedReason } from "@/lib/domain/service-status";
 import type { SyncJob } from "@/lib/domain/types";
 
 /**
@@ -35,9 +36,16 @@ const stateOf = (jobs: SyncJob[], id = "conn") => syncStateOf(syncStatesOf([id],
 describe("per-connection synchronization state", () => {
   it("allows a full request alongside a queued cost retry and protects running and full jobs", () => {
     const retry = job({ kind: "costs", trigger: "retry", status: "queued" });
-    expect(fullSyncBlocked(stateOf([retry]))).toBe(false);
-    expect(fullSyncBlocked(stateOf([{ ...retry, status: "running" }]))).toBe(true);
-    expect(fullSyncBlocked(stateOf([retry, job({ id: "full", status: "queued" })]))).toBe(true);
+    const blocked = (...jobs: SyncJob[]) =>
+      syncBlockedReason({
+        status: "partial",
+        sync: stateOf(jobs),
+        requesting: false,
+        provider: "azure",
+      });
+    expect(blocked(retry)).toBeNull();
+    expect(blocked({ ...retry, status: "running" })).toMatch(/already running/);
+    expect(blocked(retry, job({ id: "full", status: "queued" }))).toMatch(/already queued/);
   });
 
   it("shows a queued retry only next to the capabilities it was queued for", () => {
@@ -154,8 +162,8 @@ describe("per-connection synchronization state", () => {
     });
     const overview = syncStatesOf(["a", "b"], [...many, oldRetry, running]);
     expect(syncStateOf(overview, "a").capabilities.costs?.retry?.jobId).toBe("old-retry");
-    expect(activeJobOf(syncStateOf(overview, "a"))?.id).toBe("old-retry");
-    expect(activeJobOf(syncStateOf(overview, "b"))).toMatchObject({ id: "run", progress: 55 });
+    expect(syncStateOf(overview, "a").active.map((j) => j.id)).toEqual(["old-retry"]);
+    expect(syncStateOf(overview, "b").active).toMatchObject([{ id: "run", progress: 55 }]);
     expect(overview.cursor).toBe(1200);
   });
 
@@ -167,14 +175,6 @@ describe("per-connection synchronization state", () => {
       [job({ id: "a" }), job({ id: "q", status: "cancelled", finishedAt: "2026-12-11T08:00:00Z" })],
     ).cursor;
     expect(after).toBeGreaterThan(before);
-  });
-
-  it("prefers the running job over queued ones for the progress shown", () => {
-    const s = stateOf([
-      job({ id: "q", status: "queued", finishedAt: null, createdAt: "2026-12-11T07:00:00Z" }),
-      job({ id: "r", kind: "costs", status: "running", finishedAt: null }),
-    ]);
-    expect(activeJobOf(s)?.id).toBe("r");
   });
 });
 

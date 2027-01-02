@@ -114,6 +114,7 @@ export function connection(overrides: Partial<Connection> = {}): Connection {
     status: "active",
     statusMessage: null,
     capabilities: {},
+    newSubscriptions: "ask",
     isSynthetic: false,
     credentialExpiresAt: null,
     lastValidatedAt: null,

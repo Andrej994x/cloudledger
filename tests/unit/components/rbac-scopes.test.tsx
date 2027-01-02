@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ProviderRecord } from "@/lib/domain/types";
 import { resource } from "../factories";
@@ -11,11 +11,12 @@ const GONE = `${SUB}/resourcegroups/rg-app/providers/microsoft.compute/virtualma
 const assignment = (id: string, scope: string | null, scopeLevel: string): ProviderRecord =>
   ({
     id,
+    clientId: "c1",
     subscriptionId: "s1",
     source: "role_assignment",
     resourceKey: scope?.toLowerCase() ?? null,
     title: null,
-    state: "User",
+    state: id === "rg" ? "ServicePrincipal" : id === "mg" ? "Group" : "User",
     providerTime: null,
     data: { principalId: `principal-${id}`, scope, scopeLevel, roleDefinitionName: "reader" },
     notReturnedSince: null,
@@ -35,16 +36,34 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/app/security",
   useSearchParams: () => new URLSearchParams(),
 }));
+const azure = { displayName: "Azure", status: "active", capabilities: {} };
+const identityIn = { clientId: "c1", connectionId: "az1" };
 vi.mock("@/lib/data/hooks", () => ({
-  useConnections: () => ({ data: [] }),
-  useSubscriptions: () => ({ data: [] }),
+  useConnections: () => ({
+    data: [
+      { ...azure, id: "az1", clientId: "c1", externalTenantId: "T1" },
+      { ...azure, id: "az2", clientId: "c1", externalTenantId: "t1" },
+      { ...azure, id: "az3", clientId: "c1", externalTenantId: "t2" },
+      { ...azure, id: "az9", clientId: "c2", externalTenantId: "t1" },
+    ],
+  }),
+  useGraphConnections: () => ({ data: [], isError: false }),
+  useClientName: () => (id: string) => `Client ${id}`,
+  useSubscriptions: () => ({ data: [{ id: "s1", displayName: "Prod", connectionId: "az1" }] }),
   useRepoQuery: (key: unknown[]) => ({
     data:
       key[0] === "resources-by-key"
-        ? new Map([[VM, resource({ id: "r1", name: "vm1", externalId: VM })]])
+        ? new Map([[`c1|${VM}`, resource({ id: "r1", name: "vm1", externalId: VM })]])
         : key[1] === "managed-identities"
-          ? new Map([["principal-rg", { id: "id1", name: "id-deploy" }]])
-          : rows,
+          ? new Map(
+              ["rg", "vm", "gone", "mg"].map((id) => [
+                `principal-${id}`,
+                [{ id: "id1", name: "id-deploy", ...identityIn }],
+              ]),
+            )
+          : key[0] === "directory"
+            ? undefined
+            : rows,
     error: null,
     isLoading: false,
     refetch: vi.fn(),
@@ -82,16 +101,21 @@ describe("role assignment scopes (D-4)", () => {
   it("resource: linked when in inventory, labelled when it is not", () => {
     expect(row("vm").getByRole("link", { name: "vm1" })).toHaveAttribute("href", "/inventory/r1");
   });
+  it("the same Azure resource of another client is not linked", () => {
+    const other = new Map([[`c2|${VM}`, resource({ id: "r2", name: "vm1", externalId: VM })]]);
+    render(<ResourceRef clientId="c1" resourceKey={VM} resources={other} />);
+    expect(screen.queryByRole("link")).toBeNull();
+  });
   it("a resource that really is missing keeps its label", () => {
     expect(row("gone").getByText("Not in inventory")).toBeInTheDocument();
   });
   it("only scopes above the subscription are inherited", () => {
-    expect(row("mg").getByText(/Inherited by this subscription/)).toBeInTheDocument();
+    expect(row("mg").getByText(/· inherited$/)).toBeInTheDocument();
   });
   it("a resource at subscription level is a resource, not inherited", () => {
     const r = row("subres");
     expect(r.getByText("Resource", { selector: "p" })).toBeInTheDocument();
-    expect(r.queryByText(/Inherited/)).toBeNull();
+    expect(r.queryByText(/inherited/i)).toBeNull();
   });
   it("no scope is not reported, not a guess", () => {
     const r = row("none");
@@ -108,16 +132,42 @@ describe("role assignment scopes (D-4)", () => {
     cleanup();
     const other = row("sub");
     expect(other.queryByText("managed identity")).toBeNull();
-    expect(screen.getByText(/CloudLedger has no permission to read/)).toBeInTheDocument();
+    // No Microsoft Graph connection: the id stays, and the page says where names come from.
+    expect(other.getByText("principal-sub")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^About this data/ }));
+    expect(
+      screen.getByText(/Names come from the client's optional Microsoft Graph connection/),
+    ).toBeInTheDocument();
     expect(screen.getByText(/This is not effective access/)).toBeInTheDocument();
   });
+  it("a managed identity of another client, tenant or principal type gives no name", () => {
+    const shown = (where: typeof identityIn) => {
+      Object.assign(identityIn, where);
+      const found = row("rg").queryByRole("link", { name: "id-deploy" }) !== null;
+      cleanup();
+      return found;
+    };
+    expect(shown({ clientId: "c1", connectionId: "az2" })).toBe(true);
+    expect(shown({ clientId: "c1", connectionId: "az3" })).toBe(false);
+    expect(shown({ clientId: "c2", connectionId: "az9" })).toBe(false);
+    expect(shown({ clientId: "c1", connectionId: "unknown" })).toBe(false);
+    Object.assign(identityIn, { clientId: "c1", connectionId: "az1" });
+    // The same id on an assignment for a group.
+    expect(row("mg").queryByRole("link", { name: "id-deploy" })).toBeNull();
+  });
   it("while the inventory lookup is loading or failed, nothing is called missing", () => {
-    render(<ResourceRef resourceKey={VM} resources={undefined} />);
+    render(<ResourceRef clientId="c1" resourceKey={VM} resources={undefined} />);
     expect(screen.getByText("vm1")).toBeInTheDocument();
     expect(screen.queryByText("Not in inventory")).toBeNull();
   });
   it("other views that name a container do not call it missing either", () => {
-    render(<ResourceRef resourceKey={`${SUB}/resourcegroups/rg-old`} resources={new Map()} />);
+    render(
+      <ResourceRef
+        clientId="c1"
+        resourceKey={`${SUB}/resourcegroups/rg-old`}
+        resources={new Map()}
+      />,
+    );
     expect(screen.getByText("rg-old")).toBeInTheDocument();
     expect(screen.queryByText("Not in inventory")).toBeNull();
   });

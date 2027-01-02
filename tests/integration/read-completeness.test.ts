@@ -58,6 +58,7 @@ describe("B2-W1: provider read completeness", () => {
         provider: "azure",
         display_name: "Completeness",
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status: "pending",

@@ -1,5 +1,7 @@
 "use client";
 
+import { DETAILED_PAGE_SIZE, useListKey } from "@/lib/use-page";
+import { cn } from "@/lib/utils";
 import type { ColumnDef } from "@tanstack/react-table";
 import { ExternalLink } from "lucide-react";
 import Link from "next/link";
@@ -18,17 +20,15 @@ import {
   MultiFilter,
   SearchInput,
 } from "@/components/shared/filters";
-import { HistoryTimeline } from "@/components/shared/history";
 import { PageHeader } from "@/components/shared/page-header";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { IdentityFindings } from "@/features/identity/identity-findings";
 import { AccessRbac } from "./access-rbac";
 import { DefenderPlans } from "./defender-plans";
 import { ErrorState, LoadingBlock } from "@/components/shared/states";
-import { StatTile } from "@/components/shared/stat-tile";
-import { Badge } from "@/components/ui/badge";
+import { StatTile, TILE_GRID } from "@/components/shared/stat-tile";
 import { Button } from "@/components/ui/button";
-import { CodeBlock } from "@/components/ui/code-block";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { TableScroll } from "@/components/ui/table";
 import {
@@ -39,34 +39,32 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  Sheet,
-  SheetBody,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
-import { Textarea } from "@/components/ui/input";
-import {
-  useClientMap,
-  useMemberName,
-  useMembers,
   useRepoMutation,
   useRepoQuery,
+  useClientName,
+  useResourcesById,
+  useSubscriptions,
 } from "@/lib/data/hooks";
 import { useScope } from "@/lib/data/scope-context";
-import { useQueryParam } from "@/lib/data/use-query-param";
+import { useQueryParam, useQueryParams } from "@/lib/data/use-query-param";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { formatDate, formatNumber, relativeTime } from "@/lib/domain/format";
 import { notReturnedSince } from "@/lib/domain/not-returned";
 import {
   countLabel,
   emptyReadText,
+  emptyValueLabel,
   readCoverageNote,
   SECURE_SCORE_NONE_RETURNED,
   SECURE_SCORE_SOURCE,
 } from "@/lib/domain/read-coverage";
 import { RECORD_VIEW_LABEL, recordView } from "@/lib/domain/provider-state";
+import {
+  defenderMicrosoftState,
+  TEAM_OPEN_STATUSES,
+  TEAM_STATUS_LABELS,
+  withoutResource,
+} from "@/lib/domain/record-state";
 import {
   FINDING_STATUSES,
   type Finding,
@@ -78,9 +76,27 @@ import {
 } from "@/lib/domain/types";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import { ACTIVE_FINDING_STATUSES, useSecureScores } from "@/features/shared/insights";
-import { CountNotLoaded, CountValue, useReadCoverage } from "@/features/shared/read-coverage";
+import {
+  CountNotLoaded,
+  CountValue,
+  useReadCoverage,
+  NOT_LOADED_HINT,
+} from "@/features/shared/read-coverage";
+import {
+  Fact,
+  Facts,
+  RecordHistory,
+  RecordNotice,
+  RecordPanel,
+  RecordSection,
+  TechnicalDetails,
+  type WorkflowInput,
+} from "@/features/shared/record-panel";
+import { DetailsPopover } from "@/features/shared/read-details";
 import { useScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
+import { StatePair } from "@/features/shared/state-pair";
+import { ARCHIVED, FINDING_MEANING, NO_ROLE } from "@/features/shared/workflow-meaning";
 
 const SOURCE_LABELS: Record<FindingSource, string> = {
   cloudledger: "CloudLedger check (archived)",
@@ -88,8 +104,8 @@ const SOURCE_LABELS: Record<FindingSource, string> = {
   advisor: "Azure Advisor",
 };
 
-/** Defender for Cloud reports High, Medium or Low; anything else is shown as not provided. */
-const PROVIDER_SEVERITIES = ["high", "medium", "low"] as const;
+/** Defender for Cloud reports High, Medium or Low, newer plans also Critical. */
+const PROVIDER_SEVERITIES = ["critical", "high", "medium", "low"] as const;
 const NOT_PROVIDED = "not_provided";
 /** Shown first on a phone. */
 const NARROW_ORDER = ["title", "severity", "status"];
@@ -119,25 +135,31 @@ function deletedAt(f: Finding): string | null {
   return typeof v === "string" ? v : null;
 }
 
-const SECURITY_TABS = ["findings", "plans", "access"] as const;
+const SECURITY_TABS = ["findings", "plans", "access", "identity"] as const;
 
 export function SecurityPage() {
   const { clientId } = useScope();
-  const [tabParam, setTab] = useQueryParam("tab");
-  const tab = (SECURITY_TABS as readonly string[]).includes(tabParam ?? "")
-    ? tabParam!
-    : "findings";
+  const identity = useCan()("identity.view");
+  const [params, setParams] = useQueryParams();
+  const asked = params.get("tab") ?? "";
+  const tab =
+    (SECURITY_TABS as readonly string[]).includes(asked) && (asked !== "identity" || identity)
+      ? asked
+      : "findings";
   return (
     <>
-      <PageHeader
-        title="Microsoft security"
-        description="Microsoft Defender for Cloud assessments, Microsoft Secure Score, Defender plan settings and Azure role assignments as Microsoft reports them, with your team's workflow beside the findings."
-      />
-      <Tabs value={tab} onValueChange={(v) => setTab(v === "findings" ? null : v)}>
+      <PageHeader title="Microsoft security" />
+      <Tabs
+        value={tab}
+        onValueChange={(v) =>
+          setParams({ tab: v === "findings" ? null : v, check: null, connection: null })
+        }
+      >
         <TabsList>
           <TabsTrigger value="findings">Findings &amp; Secure Score</TabsTrigger>
           <TabsTrigger value="plans">Defender plans</TabsTrigger>
           <TabsTrigger value="access">Access (Azure RBAC)</TabsTrigger>
+          {identity && <TabsTrigger value="identity">Identity checks</TabsTrigger>}
         </TabsList>
         <TabsContent value="findings">
           <SecurityFindings />
@@ -148,6 +170,11 @@ export function SecurityPage() {
         <TabsContent value="access">
           <AccessRbac clientId={clientId} />
         </TabsContent>
+        {identity && (
+          <TabsContent value="identity">
+            <IdentityFindings />
+          </TabsContent>
+        )}
       </Tabs>
     </>
   );
@@ -156,12 +183,13 @@ export function SecurityPage() {
 function SecurityFindings() {
   const { clientId } = useScope();
   const href = useHref();
-  const clients = useClientMap();
+  const clientName = useClientName();
   const [selectedId, setSelectedId] = useQueryParam("finding");
   const [view, setView] = useState<RecordView>("current");
   const [search, setSearch] = useState("");
   const [severities, setSeverities] = useState<string[]>([]);
   const [statuses, setStatuses] = useState<string[]>([...ACTIVE_FINDING_STATUSES]);
+  const listKey = useListKey(view, search, severities, statuses);
 
   const findings = useRepoQuery(["findings", view, clientId], (r) =>
     r.listFindings({ clientId, view }),
@@ -187,14 +215,10 @@ function SecurityFindings() {
     ],
     [findings.data, linked.data],
   );
-  const resources = useRepoQuery(["resources", "names", resourceIds], async (r) =>
-    resourceIds.length
-      ? (await r.listResources({ ids: resourceIds, pageSize: 500, includeDeleted: true })).rows
-      : [],
-  );
+  const resources = useResourcesById(resourceIds);
   const resourceName = useMemo(
-    () => new Map((resources.data ?? []).map((r) => [r.id, r.name])),
-    [resources.data],
+    () => new Map([...(resources ?? [])].map(([id, r]) => [id, r.name])),
+    [resources],
   );
   const subscriptionName = useMemo(
     () => new Map((subscriptions.data ?? []).map((s) => [s.id, s.displayName])),
@@ -222,6 +246,7 @@ function SecurityFindings() {
         rank(a.severity) - rank(b.severity) || b.firstDetectedAt.localeCompare(a.firstDetectedAt),
     );
   const open = all.filter((f) => (ACTIVE_FINDING_STATUSES as readonly string[]).includes(f.status));
+  const severe = all.filter((f) => f.severity === "critical" || f.severity === "high").length;
   const count = (n: number) =>
     findings.error ? (
       <CountNotLoaded />
@@ -261,7 +286,7 @@ function SecurityFindings() {
               {row.original.resourceId
                 ? (resourceName.get(row.original.resourceId) ?? "Resource")
                 : "Subscription"}
-              {!clientId && ` · ${clients.get(row.original.clientId)?.name ?? ""}`}
+              {!clientId && ` · ${clientName(row.original.clientId)}`}
             </p>
           </div>
         ),
@@ -291,79 +316,55 @@ function SecurityFindings() {
         ),
       },
     ],
-    [clientId, clients, resourceName, setSelectedId],
+    [clientId, clientName, resourceName, setSelectedId],
   );
 
   return (
     <>
-      <div className="mb-3 flex justify-end">
-        {
-          <ExportCsvButton<Finding>
-            name="security-findings"
-            disabled={!rows.length}
-            load={() => rows}
-            columns={[
-              {
-                header: "Severity (Microsoft)",
-                value: (f) => (f.severity ? SEVERITY_META[f.severity].label : "Not provided"),
-              },
-              { header: "Title", value: (f) => f.title },
-              { header: "Microsoft state", value: (f) => providerStateLabel(f) },
-              { header: "Workflow status", value: (f) => FINDING_STATUS_LABELS[f.status] },
-              { header: "Client", value: (f) => clients.get(f.clientId)?.name },
-              {
-                header: "Resource",
-                value: (f) => (f.resourceId ? resourceName.get(f.resourceId) : ""),
-              },
-              { header: "Source", value: (f) => SOURCE_LABELS[f.source] },
-              { header: "Microsoft identity", value: (f) => f.providerIdentity ?? "" },
-              { header: "First seen", value: (f) => f.firstDetectedAt },
-              { header: "Last returned as unhealthy", value: (f) => f.lastObservedAt },
-              { header: "Archived at", value: (f) => f.retiredAt ?? "" },
-              { header: "Remediation (Microsoft)", value: (f) => f.remediation ?? "" },
-            ]}
-          />
-        }
-      </div>
       <ScopeNotice filter={scope} />
+      <CapabilityReadState
+        capability="defender"
+        provider="Microsoft Defender for Cloud"
+        also={SECURE_SCORE_READ}
+        clientId={clientId}
+        about={
+          <p>
+            Defender for Cloud assessments and Secure Score as Microsoft reports them. Your
+            team&apos;s status, assignee and notes are kept in CloudLedger and are never written to
+            Azure.
+          </p>
+        }
+      />
       <SecureScoreCard
         scores={scopedScores}
         outOfScope={scope.refined && scopedScores.length === 0 && (scores.data?.length ?? 0) > 0}
         isLoading={scores.isLoading}
         error={scores.error}
         subscriptionName={(id) => subscriptionName.get(id) ?? "Subscription"}
-        emptyText={
-          secureCoverage &&
-          emptyReadText(secureCoverage, SECURE_SCORE_SOURCE, SECURE_SCORE_NONE_RETURNED)
+        empty={
+          secureCoverage && {
+            label: emptyValueLabel(secureCoverage),
+            text: emptyReadText(secureCoverage, SECURE_SCORE_SOURCE, SECURE_SCORE_NONE_RETURNED),
+          }
         }
       />
-      <CapabilityReadState
-        capability="defender"
-        provider="Microsoft Defender for Cloud"
-        clientId={clientId}
-      />
-      <div className="mb-5 grid gap-4 sm:grid-cols-3">
+      <div className={cn(TILE_GRID[3], "mb-3")}>
         <StatTile
           label={view === "current" ? "Current Defender findings" : RECORD_VIEW_LABEL[view]}
           value={count(all.length)}
           hint={
-            coverage && countLabel(all.length, coverage)
-              ? readNote
-              : ["As last returned by Microsoft Defender for Cloud", readNote]
-                  .filter(Boolean)
-                  .join(" · ")
+            findings.error
+              ? NOT_LOADED_HINT
+              : coverage && countLabel(all.length, coverage)
+                ? readNote
+                : undefined
           }
         />
+        <StatTile label="Open in your workflow" value={count(open.length)} />
         <StatTile
-          label="Open in your workflow"
-          value={count(open.length)}
-          hint="Open, acknowledged or in progress"
-        />
-        <StatTile
-          label="High severity (Microsoft)"
-          tone="danger"
-          value={count(all.filter((f) => f.severity === "high").length)}
-          hint="Severity as provided by Microsoft"
+          label="Microsoft severity Critical or High"
+          tone={severe ? "danger" : "default"}
+          value={count(severe)}
         />
       </div>
       <FilterBar>
@@ -393,7 +394,10 @@ function SecurityFindings() {
         <MultiFilter
           label="Severity (Microsoft)"
           options={[
-            ...PROVIDER_SEVERITIES.map((s) => ({
+            // "Critical" shows as a choice only when Microsoft returned one.
+            ...PROVIDER_SEVERITIES.filter(
+              (s) => s !== "critical" || all.some((f) => f.severity === s),
+            ).map((s) => ({
               value: s as string,
               label: SEVERITY_META[s].label,
               count: all.filter((f) => f.severity === s).length,
@@ -433,13 +437,42 @@ function SecurityFindings() {
             setStatuses([...ACTIVE_FINDING_STATUSES]);
           }}
         />
+        <div className="ml-auto">
+          <ExportCsvButton<Finding>
+            name="security-findings"
+            disabled={!rows.length}
+            load={() => rows}
+            columns={[
+              {
+                header: "Severity (Microsoft)",
+                value: (f) => (f.severity ? SEVERITY_META[f.severity].label : "Not provided"),
+              },
+              { header: "Title", value: (f) => f.title },
+              { header: "Microsoft state", value: (f) => providerStateLabel(f) },
+              { header: "Workflow status", value: (f) => FINDING_STATUS_LABELS[f.status] },
+              { header: "Client", value: (f) => clientName(f.clientId) },
+              {
+                header: "Resource",
+                value: (f) => (f.resourceId ? resourceName.get(f.resourceId) : ""),
+              },
+              { header: "Source", value: (f) => SOURCE_LABELS[f.source] },
+              { header: "Microsoft identity", value: (f) => f.providerIdentity ?? "" },
+              { header: "First seen", value: (f) => f.firstDetectedAt },
+              { header: "Last returned as unhealthy", value: (f) => f.lastObservedAt },
+              { header: "Archived at", value: (f) => f.retiredAt ?? "" },
+              { header: "Remediation (Microsoft)", value: (f) => f.remediation ?? "" },
+            ]}
+          />
+        </div>
       </FilterBar>
       {findings.error ? (
         <ErrorState error={findings.error} onRetry={() => void findings.refetch()} />
       ) : (
         <DataTable
           caption="Microsoft Defender for Cloud assessments"
+          pageSize={DETAILED_PAGE_SIZE}
           data={rows}
+          filterKey={listKey}
           columns={columns}
           narrowOrder={NARROW_ORDER}
           isLoading={findings.isLoading || !scope.ready}
@@ -447,16 +480,25 @@ function SecurityFindings() {
           empty="No assessments match these filters."
         />
       )}
-      <FindingSheet
-        finding={selected}
-        resourceName={selected?.resourceId ? (resourceName.get(selected.resourceId) ?? null) : null}
-        resourceHref={selected?.resourceId ? href(`/inventory/${selected.resourceId}`) : null}
-        clientName={selected ? (clients.get(selected.clientId)?.name ?? "") : ""}
-        onClose={() => setSelectedId(null)}
-      />
+      {selected && (
+        <FindingSheet
+          finding={selected}
+          resourceName={
+            selected.resourceId ? (resourceName.get(selected.resourceId) ?? null) : null
+          }
+          resourceHref={selected.resourceId ? href(`/inventory/${selected.resourceId}`) : null}
+          clientName={clientName(selected.clientId)}
+          onClose={() => setSelectedId(null)}
+        />
+      )}
     </>
   );
 }
+
+/** Scores listed before "Show all": the findings below are what the page is for. */
+const SCORES_SHOWN = 3;
+/** Read with the findings: in the same state both take one line. */
+const SECURE_SCORE_READ = [{ capability: "secure_score", provider: "Secure Score" }] as const;
 
 /**
  * Microsoft Secure Score per subscription, as Microsoft returned it. Scores of different
@@ -468,29 +510,45 @@ function SecureScoreCard({
   error,
   subscriptionName,
   outOfScope = false,
-  emptyText,
+  empty,
 }: {
   scores: SecureScore[];
   /** Scores exist, but the refined scope (project or environment) cannot contain one. */
   outOfScope?: boolean;
   /** Why no score is shown, from the Secure Score read state; null while it loads. */
-  emptyText: string | null;
+  empty: { label: string; text: string } | null;
   isLoading: boolean;
   error: unknown;
   subscriptionName: (id: string) => string;
 }) {
+  const [all, setAll] = useState(false);
   const value = (n: number | null) =>
     n === null ? "Not provided" : formatNumber(n, { maximumFractionDigits: 2 });
+  // Without a score one line is enough; how the source was read is in the strip above.
+  if (!error && !isLoading && !outOfScope && scores.length === 0)
+    return (
+      <Card
+        className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-5 py-3 text-sm"
+        data-testid="secure-score"
+      >
+        <h2 className="font-semibold">Microsoft Secure Score</h2>
+        {empty ? (
+          <span className="flex flex-wrap items-center gap-x-3 text-muted-foreground">
+            {/* S-1: a complete read in which Microsoft returned no score is not "not read yet". */}
+            <span data-testid="secure-score-empty">{empty.label}</span>
+            <DetailsPopover title="Microsoft Secure Score">
+              <p>{empty.text}.</p>
+            </DetailsPopover>
+          </span>
+        ) : (
+          <span>…</span>
+        )}
+      </Card>
+    );
   return (
-    <Card className="mb-5" data-testid="secure-score">
+    <Card className="mb-3" data-testid="secure-score">
       <CardHeader>
-        <div>
-          <CardTitle>Microsoft Secure Score</CardTitle>
-          <CardDescription>
-            Per subscription, as Microsoft Defender for Cloud reports it. Microsoft recalculates the
-            score periodically; each value shows when CloudLedger last read it.
-          </CardDescription>
-        </div>
+        <CardTitle>Microsoft Secure Score by subscription</CardTitle>
       </CardHeader>
       <CardContent>
         {error ? (
@@ -502,19 +560,10 @@ function SecureScoreCard({
             Not available in this scope: Microsoft reports Secure Score per subscription, not per
             project or environment.
           </p>
-        ) : scores.length === 0 ? (
-          // S-1: a complete read in which Microsoft returned no score is not "not read yet".
-          emptyText === null ? (
-            <LoadingBlock rows={1} />
-          ) : (
-            <p className="text-sm text-muted-foreground" data-testid="secure-score-empty">
-              {emptyText}.
-            </p>
-          )
         ) : (
-          <ul className="divide-y">
-            {scores.map((s) => (
-              <li key={s.id} className="py-3">
+          <ul className="-my-2 divide-y">
+            {(all ? scores : scores.slice(0, SCORES_SHOWN)).map((s) => (
+              <li key={s.id} className="py-2">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <span className="font-medium">
                     {subscriptionName(s.subscriptionId)}
@@ -546,7 +595,7 @@ function SecureScoreCard({
                     : " · controls may be incomplete (last read was partial)"}
                 </p>
                 {s.controls.length > 0 && (
-                  <details className="mt-2 text-sm">
+                  <details className="mt-0.5 text-xs">
                     <summary className="cursor-pointer text-muted-foreground">
                       {s.controls.length} security controls
                     </summary>
@@ -582,6 +631,18 @@ function SecureScoreCard({
                 )}
               </li>
             ))}
+            {scores.length > SCORES_SHOWN && (
+              <li className="py-2">
+                <button
+                  type="button"
+                  className="min-h-6 text-xs font-medium text-primary hover:underline"
+                  aria-expanded={all}
+                  onClick={() => setAll((v) => !v)}
+                >
+                  {all ? "Show fewer" : `Show all ${scores.length} subscriptions`}
+                </button>
+              </li>
+            )}
           </ul>
         )}
       </CardContent>
@@ -596,267 +657,164 @@ function FindingSheet({
   clientName,
   onClose,
 }: {
-  finding: Finding | null;
+  finding: Finding;
   resourceName: string | null;
   resourceHref: string | null;
   clientName: string;
   onClose: () => void;
 }) {
   const can = useCan();
-  const memberName = useMemberName();
-  const { data: members = [] } = useMembers();
-  const [status, setStatus] = useState<FindingStatus | "">("");
-  const [note, setNote] = useState("");
-  const history = useRepoQuery(["finding-history", f?.id], (r) => r.getFindingHistory(f!.id), {
-    enabled: !!f,
-  });
+  const subscriptions = useSubscriptions(f.clientId);
+  const history = useRepoQuery(["finding-history", f.id], (r) => r.getFindingHistory(f.id));
   const update = useRepoMutation(
-    (r, input: { status?: FindingStatus; note?: string | null; assignedTo?: string | null }) =>
-      r.updateFinding(f!.id, input),
-    {
-      success: "Finding updated",
-      invalidate: ["findings", "finding-history", "actions"],
-      onSuccess: () => {
-        setNote("");
-        setStatus("");
-      },
-    },
+    (r, input: WorkflowInput<FindingStatus>) => r.updateFinding(f.id, input),
+    { success: "Finding updated", invalidate: ["findings", "finding-history", "actions"] },
   );
-  // An archived record keeps its history; it is no longer worked on.
-  const editable = can("security.manage") && !f?.retiredAt;
-
+  const archived = !!f.retiredAt;
+  const microsoft = f.source !== "cloudledger";
+  const subscription = subscriptions.data?.find((s) => s.id === f.subscriptionId)?.displayName;
   return (
-    <Sheet open={!!f} onOpenChange={(o) => !o && onClose()}>
-      <SheetContent className="sm:max-w-xl">
-        {f && (
-          <>
-            <SheetHeader>
-              <div className="flex flex-wrap items-center gap-2">
-                <SeverityBadge severity={f.severity} />
-                <Badge variant="outline">Microsoft: {providerStateLabel(f)}</Badge>
-                <FindingStatusBadge status={f.status} />
-                <Badge variant="outline">{SOURCE_LABELS[f.source]}</Badge>
-              </div>
-              <SheetTitle className="mt-2">{f.title}</SheetTitle>
-              <SheetDescription>
-                {clientName}
-                {resourceName && (
-                  <>
-                    {" · "}
-                    {resourceHref ? (
-                      <Link href={resourceHref} className="underline">
-                        {resourceName}
-                      </Link>
-                    ) : (
-                      resourceName
-                    )}
-                  </>
-                )}
-              </SheetDescription>
-            </SheetHeader>
-            <SheetBody className="space-y-6">
-              <RecordStateNotice finding={f} />
-              <section>
-                <h3 className="text-sm font-semibold">
-                  {f.source === "cloudledger" ? "Description" : "Microsoft Defender for Cloud"}
-                </h3>
-                <p className="mt-1 text-sm">
-                  {f.description ?? (
-                    <span className="text-muted-foreground">
-                      Description not provided by Microsoft.
-                    </span>
-                  )}
-                </p>
-              </section>
-              {f.risk && f.source === "cloudledger" && (
-                <section>
-                  <h3 className="text-sm font-semibold">Recorded risk text (archived check)</h3>
-                  <p className="mt-1 text-sm">{f.risk}</p>
-                </section>
-              )}
-              {f.remediation && (
-                <section>
-                  <h3 className="text-sm font-semibold">
-                    {f.source === "cloudledger"
-                      ? "Recorded remediation"
-                      : "Remediation (Microsoft)"}
-                  </h3>
-                  <p className="mt-1 text-sm whitespace-pre-wrap">{f.remediation}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    CloudLedger is read-only: changes are made by your team in Azure.
-                  </p>
-                </section>
-              )}
-              {Object.keys(f.evidence).length > 0 && (
-                <section>
-                  <h3 className="text-sm font-semibold">Evidence</h3>
-                  <CodeBlock label="Evidence" className="mt-1 max-h-48 p-3">
-                    {JSON.stringify(f.evidence, null, 2)}
-                  </CodeBlock>
-                </section>
-              )}
-              <dl className="grid grid-cols-2 gap-3 text-sm">
-                <div>
-                  <dt className="text-xs text-muted-foreground">First seen</dt>
-                  <dd>{formatDate(f.firstDetectedAt, { time: true })}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">Last returned as unhealthy</dt>
-                  <dd>{formatDate(f.lastObservedAt, { time: true })}</dd>
-                </div>
-                {f.providerStatusAt && (
-                  <div>
-                    <dt className="text-xs text-muted-foreground">Microsoft state since</dt>
-                    <dd>{formatDate(f.providerStatusAt, { time: true })}</dd>
-                  </div>
-                )}
-                <div className="col-span-2">
-                  <dt className="text-xs text-muted-foreground">
-                    {f.providerIdentity ? "Microsoft identity" : "Record key"}
-                  </dt>
-                  <dd className="font-mono text-xs break-all">{f.providerIdentity ?? f.ruleId}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">Assigned to</dt>
-                  <dd>{memberName(f.assignedTo) ?? "Unassigned"}</dd>
-                </div>
-              </dl>
-              {f.portalUrl && (
-                <Button asChild variant="outline" size="sm">
-                  <a href={f.portalUrl} target="_blank" rel="noreferrer">
-                    Open in Azure portal <ExternalLink aria-hidden />
-                  </a>
-                </Button>
-              )}
-              {editable && (
-                <section className="space-y-3 rounded-lg border p-4">
-                  <h3 className="text-sm font-semibold">Your workflow</h3>
-                  <p className="text-xs text-muted-foreground">
-                    Synchronization never changes your status, assignee or notes.
-                  </p>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <Label htmlFor="finding-status">Status</Label>
-                      <Select
-                        value={status || f.status}
-                        onValueChange={(v) => setStatus(v as FindingStatus)}
-                      >
-                        <SelectTrigger id="finding-status" className="mt-1 w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {FINDING_STATUSES.map((s) => (
-                            <SelectItem key={s} value={s}>
-                              {FINDING_STATUS_LABELS[s]}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div>
-                      <Label htmlFor="finding-assignee">Assignee</Label>
-                      <Select
-                        value={f.assignedTo ?? "__none__"}
-                        onValueChange={(v) =>
-                          update.mutate({ assignedTo: v === "__none__" ? null : v })
-                        }
-                      >
-                        <SelectTrigger id="finding-assignee" className="mt-1 w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="__none__">Unassigned</SelectItem>
-                          {members.map((m) => (
-                            <SelectItem key={m.userId} value={m.userId}>
-                              {m.fullName ?? m.email}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                  <div>
-                    <Label htmlFor="finding-note">Note</Label>
-                    <Textarea
-                      id="finding-note"
-                      className="mt-1"
-                      rows={3}
-                      maxLength={2000}
-                      value={note}
-                      onChange={(e) => setNote(e.target.value)}
-                      placeholder={
-                        status === "accepted_risk"
-                          ? "Explain why the risk is accepted (recommended)"
-                          : "Optional note"
-                      }
-                    />
-                  </div>
-                  <Button
-                    size="sm"
-                    disabled={
-                      update.isPending || ((!status || status === f.status) && !note.trim())
-                    }
-                    onClick={() =>
-                      update.mutate({
-                        status: status && status !== f.status ? status : undefined,
-                        note: note.trim() || null,
-                      })
-                    }
-                  >
-                    {update.isPending ? "Saving…" : "Save"}
-                  </Button>
-                </section>
-              )}
-              <section>
-                <h3 className="mb-2 text-sm font-semibold">History</h3>
-                {history.isLoading ? (
-                  <LoadingBlock rows={2} />
-                ) : (
-                  <HistoryTimeline
-                    entries={history.data ?? []}
-                    statusLabel={(s) => FINDING_STATUS_LABELS[s as FindingStatus] ?? s}
-                  />
-                )}
-              </section>
-            </SheetBody>
-          </>
+    <RecordPanel
+      recordId={f.id}
+      onClose={onClose}
+      title={f.title}
+      badges={
+        <>
+          <SeverityBadge severity={f.severity} />
+          <StatePair
+            className="contents"
+            microsoft={defenderMicrosoftState(f)}
+            team={TEAM_STATUS_LABELS[f.status]}
+            teamOpen={TEAM_OPEN_STATUSES.includes(f.status)}
+          />
+        </>
+      }
+      subtitle={
+        <>
+          {resourceName ? (
+            resourceHref ? (
+              <Link href={resourceHref} className="font-medium text-foreground underline">
+                {resourceName}
+              </Link>
+            ) : (
+              resourceName
+            )
+          ) : (
+            withoutResource(f.providerIdentity)
+          )}
+          {" · "}
+          {clientName}
+        </>
+      }
+      workflow={{
+        id: "finding",
+        status: f.status,
+        assignedTo: f.assignedTo,
+        statuses: FINDING_STATUSES,
+        labels: FINDING_STATUS_LABELS,
+        meaning: FINDING_MEANING,
+        service: "Defender for Cloud",
+        locked: archived ? ARCHIVED : can("security.manage") ? null : NO_ROLE,
+        update,
+      }}
+      more={
+        <>
+          <TechnicalDetails
+            ids={[
+              [
+                f.providerIdentity ? "Microsoft identity" : "Record key",
+                f.providerIdentity ?? f.ruleId,
+              ],
+            ]}
+            raw={f.evidence}
+          />
+          <RecordHistory
+            query={history}
+            statusLabel={(s) => FINDING_STATUS_LABELS[s as FindingStatus] ?? s}
+          />
+        </>
+      }
+    >
+      <RecordStateNotice finding={f} />
+      <RecordSection title={microsoft ? "What Microsoft reports" : "Description"}>
+        <p className="whitespace-pre-wrap">
+          {f.description ?? (
+            <span className="text-muted-foreground">Microsoft gave no description.</span>
+          )}
+        </p>
+      </RecordSection>
+      {f.risk && !microsoft && (
+        <RecordSection title="Recorded risk text (archived check)">
+          <p>{f.risk}</p>
+        </RecordSection>
+      )}
+      {(f.remediation || f.portalUrl) && (
+        <RecordSection title={microsoft ? "How to fix it (Microsoft)" : "Recorded remediation"}>
+          {f.remediation && <p className="whitespace-pre-wrap">{f.remediation}</p>}
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+            {f.portalUrl && (
+              <Button asChild variant="outline" size="sm">
+                <a href={f.portalUrl} target="_blank" rel="noreferrer">
+                  Open in Azure portal <ExternalLink aria-hidden />
+                </a>
+              </Button>
+            )}
+            <span className="text-xs text-muted-foreground">
+              CloudLedger only reads: your team makes the change in Azure.
+            </span>
+          </div>
+        </RecordSection>
+      )}
+      <Facts>
+        <Fact label="Source">{SOURCE_LABELS[f.source]}</Fact>
+        <Fact label="Subscription">
+          {subscription ??
+            (f.subscriptionId ? (subscriptions.data ? "Not in the list" : "…") : "—")}
+        </Fact>
+        <Fact label="First seen">{formatDate(f.firstDetectedAt, { time: true })}</Fact>
+        <Fact label={archived ? "Last evaluated" : "Last returned as unhealthy"}>
+          {formatDate(f.lastObservedAt, { time: true })}
+        </Fact>
+        {f.providerStatusAt && (
+          <Fact label="Microsoft state since">
+            {formatDate(f.providerStatusAt, { time: true })}
+          </Fact>
         )}
-      </SheetContent>
-    </Sheet>
+      </Facts>
+    </RecordPanel>
   );
 }
 
 /** Where the record stands in Microsoft, separate from the customer's workflow. */
 function RecordStateNotice({ finding: f }: { finding: Finding }) {
-  const box = "rounded-md border px-3 py-2 text-sm";
   const state = recordView(f);
   if (state === "archived")
     return (
-      <p className={`${box} border-muted bg-muted/40`} data-testid="archived-notice">
+      <RecordNotice testId="archived-notice">
         Archived {f.retiredAt ? formatDate(f.retiredAt) : ""}: CloudLedger no longer evaluates its
         own security checks (V1 product contract). This record is kept as history of your
         team&apos;s work; it is not a current finding and not a Microsoft finding.
-      </p>
+      </RecordNotice>
     );
   if (state === "closed_in_microsoft")
     return (
-      <p className={`${box} border-success/40 bg-success-soft`}>
+      <RecordNotice tone="success">
         Microsoft Defender for Cloud reports this assessment as healthy
         {f.providerStatusAt ? ` since ${formatDate(f.providerStatusAt, { time: true })}` : ""}. Your
-        workflow status is unchanged; update it when your team has confirmed the change.
-      </p>
+        team&apos;s status is unchanged; update it when your team has confirmed the change.
+      </RecordNotice>
     );
   if (state === "not_returned") {
     const deleted = deletedAt(f);
     const since = notReturnedSince(f.evidence);
     return (
-      <p className={`${box} border-warning/40 bg-warning-soft`}>
+      <RecordNotice tone="warning">
         {deleted
           ? `Azure Resource Manager confirmed the resource was deleted (${formatDate(deleted, { time: true })}).`
           : `Not returned by Defender for Cloud since ${since ? formatDate(since, { time: true }) : "the last complete read"}.`}{" "}
         It is kept as it is: an assessment Azure stops returning is not evidence that it was fixed,
         because Azure omits what this connection may not read.
-      </p>
+      </RecordNotice>
     );
   }
   return null;

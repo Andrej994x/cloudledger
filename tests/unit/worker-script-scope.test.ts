@@ -118,7 +118,7 @@ describe("scripts/worker.ts in scoped mode", () => {
   }, 60_000);
 
   it.each([
-    "scoped worker: the scoped connection must be the only connection in its client and organization",
+    "scoped worker: the scoped connection must be the only connection of its provider in its client and organization",
     "scoped worker: the organization's data cannot be attributed to the scoped connection alone",
   ])(
     "refuses when the database check refuses (%s), before claiming",
@@ -178,7 +178,8 @@ describe("scripts/worker.ts in scoped mode", () => {
       "recover_stale_sync_jobs",
       "enqueue_scheduled_syncs",
       "schedule_pending_sync_follow_ups",
-      "apply_retention",
+      "refresh_maintenance_turns",
+      "claim_maintenance_turn",
       "avatar_orphans",
       "claim_sync_job",
     ])

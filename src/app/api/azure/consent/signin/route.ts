@@ -11,6 +11,8 @@ import {
   consentCookieOptions,
   parseConsentCookie,
   sameState,
+  thenSuffix,
+  type ConsentState,
 } from "@/server/azure-consent";
 import {
   adminConsentUrl,
@@ -35,10 +37,11 @@ export async function GET(request: NextRequest) {
   const jar = await cookies();
   const saved = parseConsentCookie(jar.get(CONSENT_COOKIE)?.value);
   jar.delete({ name: CONSENT_COOKIE, path: "/api/azure/consent" });
+  const then = thenSuffix(saved);
   const to = (path: string) => NextResponse.redirect(new URL(path, appUrl()));
 
   if (!saved?.verifier || !sameState(saved.state, params.get("state")))
-    return to("/app/connections/new?consent=invalid");
+    return to(`/app/connections/new?consent=invalid${then}`);
 
   const supabase = await createClient();
   const user = await getAuthenticatedUser(supabase);
@@ -49,7 +52,7 @@ export async function GET(request: NextRequest) {
   // transaction can continue it.
   const live = await getLiveSession(supabase);
   if (!live) return to("/login?next=/app/connections");
-  if (live.aal !== "aal2") return to(mfaPath("/app/connections/new"));
+  if (live.aal !== "aal2") return to(mfaPath("/app/connections/new?see=azure"));
 
   const admin = createAdminClient();
   const stateHash = sha256Hex(saved.state);
@@ -60,19 +63,19 @@ export async function GET(request: NextRequest) {
       p_session_id: live.sessionId,
     })
     .maybeSingle();
-  if (!tx || tx.phase !== "sign_in") return to("/app/connections/new?consent=invalid");
+  if (!tx || tx.phase !== "sign_in") return to(`/app/connections/new?consent=invalid${then}`);
   // Only reached with this user's own live transaction, so discarding cannot hit anyone else's.
   const discard = () => supabase.from("cloud_connections").delete().eq("id", tx.connection_id);
 
   const code = params.get("code");
   if (params.get("error") || !code) {
     await discard();
-    return to("/app/connections/new?consent=denied");
+    return to(`/app/connections/new?consent=denied${then}`);
   }
   const env = serverEnv();
   if (!env.AZURE_MULTITENANT_CLIENT_ID || !env.AZURE_MULTITENANT_CLIENT_SECRET) {
     await discard();
-    return to("/app/connections/new?consent=unconfigured");
+    return to(`/app/connections/new?consent=unconfigured${then}`);
   }
 
   let tenantId: string;
@@ -97,7 +100,7 @@ export async function GET(request: NextRequest) {
     return to(
       `/app/connections/new?consent=${
         reason === "no_access" || reason === "personal_account" ? reason : "unverified"
-      }`,
+      }${then}`,
     );
   }
 
@@ -114,9 +117,17 @@ export async function GET(request: NextRequest) {
   // 22023: already used by a concurrent request — leave the connection to that request.
   if (error) {
     if (error.code !== "22023") await discard();
-    return to("/app/connections/new?consent=invalid");
+    return to(`/app/connections/new?consent=invalid${then}`);
   }
-  jar.set(CONSENT_COOKIE, JSON.stringify({ state: next, userId: user.id }), consentCookieOptions);
+  jar.set(
+    CONSENT_COOKIE,
+    JSON.stringify({
+      state: next,
+      userId: user.id,
+      ...(saved.then ? { then: saved.then } : {}),
+    } satisfies ConsentState),
+    consentCookieOptions,
+  );
   return NextResponse.redirect(
     adminConsentUrl({
       tenantId,

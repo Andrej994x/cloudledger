@@ -208,7 +208,7 @@ notification categories has a working producer; audit semantics per CBD-05.
 **C7 — UI/UX.** Every value state distinguishable without colour alone; no development
 overlay errors in a scripted session; readable audit and change history; accessibility
 checks pass. The [global data-state requirement](./progress/UI_UX_BACKLOG.md#global-c7-acceptance-requirement)
-(owner decision, 2026-12-22) holds in all 18 modules, reports, print views and exports, and O-3 is
+(owner decision, 2026-12-22) holds in all modules (19 with Identity), reports, print views and exports, and O-3 is
 fixed early in the phase.
 
 **C8 — Final independent verification.** An integrated independent review of C1–C7 and the

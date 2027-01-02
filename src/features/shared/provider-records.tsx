@@ -1,8 +1,8 @@
 "use client";
 
-import { ExternalLink } from "lucide-react";
+import type { ColumnDef } from "@tanstack/react-table";
 import Link from "next/link";
-import { useMemo, type ReactNode } from "react";
+import { Fragment, useMemo } from "react";
 import { DataUnavailable, EmptyState, LoadingBlock } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
@@ -13,12 +13,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { fetchAllResources } from "@/lib/data/fetch-all";
-import { useRepoQuery } from "@/lib/data/hooks";
+import { clientResourceKey, fetchAllResources, fetchResourcesByKey } from "@/lib/data/fetch-all";
+import { useRepoQuery, useClientName } from "@/lib/data/hooks";
 import { isRefined, useScope } from "@/lib/data/scope-context";
 import { useHref } from "@/lib/data/workspace-context";
 import { ARM_SCOPE_LABEL, armScopeLevel } from "@/lib/domain/arm-scope";
 import { formatDate } from "@/lib/domain/format";
+import { microsoftOriginal, microsoftWords, originalValues } from "@/lib/domain/microsoft-values";
 import type {
   Capability,
   ProviderRecord,
@@ -76,6 +77,30 @@ export function RecordViewSelect({
   );
 }
 
+/** Whose record a row is, while the list covers several clients. Empty for one chosen client. */
+export function useClientColumn<T extends { clientId: string }>(
+  clientId: string | null,
+): ColumnDef<T>[] {
+  const clientName = useClientName();
+  return useMemo(
+    () =>
+      clientId
+        ? []
+        : [
+            {
+              id: "client",
+              header: "Client",
+              accessorFn: (r) => clientName(r.clientId),
+              cell: ({ row }) => (
+                <span className="text-xs wrap-anywhere">{clientName(row.original.clientId)}</span>
+              ),
+              meta: { className: "min-w-28" },
+            },
+          ],
+    [clientId, clientName],
+  );
+}
+
 /** "Not returned since …": a later complete read did not return the record. */
 export function NotReturnedBadge({ since }: { since: string | null }) {
   if (!since) return null;
@@ -95,6 +120,68 @@ export function MsValue({ value, mono }: { value: unknown; mono?: boolean }) {
     return <span className="text-muted-foreground">Not reported</span>;
   const text = typeof value === "string" ? value : JSON.stringify(value);
   return <span className={mono ? "font-mono text-xs break-all" : undefined}>{text}</span>;
+}
+
+/** A state or kind Microsoft returns as one token, in words; its own value is the tooltip. */
+export function MsWords({ value }: { value: unknown }) {
+  if (typeof value !== "string" || !value) return <MsValue value={value} />;
+  return <span title={microsoftOriginal(value)}>{microsoftWords(value)}</span>;
+}
+
+/** The same in a badge. */
+export function MsBadge({
+  value,
+  none = "Not reported",
+  after,
+  ...badge
+}: {
+  value: string | null | undefined;
+  none?: string;
+  after?: React.ReactNode;
+} & Pick<React.ComponentProps<typeof Badge>, "variant">) {
+  return (
+    <Badge title={microsoftOriginal(value)} {...badge}>
+      {value ? microsoftWords(value) : none}
+      {after}
+    </Badge>
+  );
+}
+
+interface OriginalValuesProps {
+  values: readonly unknown[];
+  /** Words that only this section uses for a value. */
+  own?: Readonly<Record<string, string>>;
+}
+
+/** Microsoft's own values behind the words, for whoever has no mouse for the tooltips. */
+export function OriginalValues({ values, own }: OriginalValuesProps) {
+  const shown = originalValues(values, own);
+  if (!shown.length) return null;
+  return (
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
+      <dt className="font-medium">Shown</dt>
+      <dd className="font-medium">Microsoft&apos;s value</dd>
+      {shown.map((v) => (
+        <Fragment key={v.original}>
+          <dt>{v.words}</dt>
+          <dd className="font-mono wrap-anywhere">{v.original}</dd>
+        </Fragment>
+      ))}
+    </dl>
+  );
+}
+
+/** What a section says about it, where at least one value is written in other words. */
+export function WordsNote(props: OriginalValuesProps) {
+  if (!originalValues(props.values, props.own).length) return null;
+  return (
+    <>
+      <p>
+        States and kinds are written in words. The CSV export keeps Microsoft&apos;s own values.
+      </p>
+      <OriginalValues {...props} />
+    </>
+  );
 }
 
 /** Last ARM segment of an id, for display (the full id stays available on hover). */
@@ -191,19 +278,9 @@ export function useResourcesByKey(
 ): Map<string, Resource> | undefined {
   const scope = useScope();
   const unique = useMemo(() => [...new Set(keys.filter((k): k is string => !!k))].sort(), [keys]);
-  const query = useRepoQuery(["resources-by-key", scope.clientId, unique], async (r) => {
-    const out = new Map<string, Resource>();
-    for (let i = 0; i < unique.length && i < 2000; i += 100) {
-      const page = await r.listResources({
-        clientId: scope.clientId,
-        externalKeys: unique.slice(i, i + 100),
-        includeDeleted: true,
-        pageSize: 100,
-      });
-      for (const res of page.rows) out.set(res.externalId.toLowerCase(), res);
-    }
-    return out;
-  });
+  const query = useRepoQuery(["resources-by-key", scope.clientId, unique], (r) =>
+    fetchResourcesByKey(r, unique, scope.clientId),
+  );
   return query.data;
 }
 
@@ -213,10 +290,13 @@ export function useResourcesByKey(
  * inventory resource, so it is never called "Not in inventory" (D-4).
  */
 export function ResourceRef({
+  clientId,
   resourceKey,
   resources,
   fallback,
 }: {
+  /** The client of the record: another client can have the same Azure resource. */
+  clientId: string;
   resourceKey: string | null;
   /** Undefined: not looked up (yet), so a missing entry says nothing. */
   resources: Map<string, Resource> | undefined;
@@ -224,7 +304,7 @@ export function ResourceRef({
 }) {
   const href = useHref();
   if (!resourceKey) return <span className="text-muted-foreground">{fallback ?? "—"}</span>;
-  const r = resources?.get(resourceKey);
+  const r = resources?.get(clientResourceKey(clientId, resourceKey));
   if (r)
     return (
       <span className="inline-flex max-w-full flex-wrap items-center gap-1">
@@ -332,25 +412,6 @@ function EmptyReads({
       }
       details={<ReadDetails reads={reads} title={source} />}
     />
-  );
-}
-
-/** Attribution line under a section title. */
-export function MicrosoftSource({ children, href }: { children: ReactNode; href?: string }) {
-  return (
-    <p className="mb-3 text-xs text-muted-foreground">
-      {children}
-      {href && (
-        <a
-          href={href}
-          target="_blank"
-          rel="noreferrer noopener"
-          className="ml-1 inline-flex items-center gap-0.5 underline"
-        >
-          Microsoft documentation <ExternalLink aria-hidden className="size-3" />
-        </a>
-      )}
-    </p>
   );
 }
 

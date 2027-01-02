@@ -14,10 +14,79 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 | M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | Complete                                                                                                                        |
 | M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Complete except automated accessibility (F-16), page-by-page visual review (G-08) and load testing (F-530)                      |
 
-## Current state (2026-12-24)
+## Current state (2027-01-02)
 
-- **C7.3 clear data states implemented (2026-12-24):** on `feature/c7-3-clear-data-states`, built on C7.2;
-  the owner approved the merge of PR #58 once CI passes. Unavailable, stale and unread data is explained in one short sentence with
+- **Access taken away while a page is open (2027-01-02, CX-J-01):** an open page now notices within about 30 seconds that a role, a
+  client or the membership was taken away, and removes what it had loaded from the page, its dialogs and the browser's memory, in every
+  tab. Covers "Back", restored tabs, sign-out and the next person in the same tab. No migration, no change of the authorization rules.
+  [How it works, its limits and tests](./progress/UI_UX_BACKLOG.md#application-wide-task-data-already-on-an-open-page-cx-j-01).
+- **Corrections after the first real reads of two directories (2027-01-01):** on the same branch and draft pull request. Group members are
+  complete only when no group has a limit; a request Microsoft always refused is not sent any more; Azure and Microsoft Graph connections
+  with one name can be told apart; Microsoft's applications are recognized by published IDs; Connections says when a data set is incomplete.
+  Tested with synthetic data. Migration `20270101000100` was applied to the development database on 2027-01-01 with its own approval.
+  [Defects, corrections and limits](./progress/IDENTITY_V1_EXPANSION.md#16-corrections-after-the-first-real-reads-2027-01-01).
+  Afterwards two display defects and related ones were corrected: the number of records of each data set is back in the details of a
+  connection, and the state of a list no longer stands for the members, owners and permissions of its entries.
+  [What each screen says](./progress/IDENTITY_V1_EXPANSION.md#17-numbers-and-completeness-on-the-screens-2027-01-01).
+  The manual review with real data then led to the last corrections of wording and layout before hosting: exact texts for each
+  permission, app registration and enterprise application always named apart, compact data sets, a shorter consent, technical values in
+  words, and no zero for a month whose costs are not known yet.
+  [All of them](./progress/IDENTITY_V1_EXPANSION.md#18-last-corrections-of-wording-and-layout-2027-01-01).
+
+- **Identity expansion of V1 (2026-12-31):** the last planned functional expansion of V1, on the branch of the draft pull
+  request. With the three existing permissions: owners, granted and requested permissions, federated credentials and direct
+  group members; a history of changes; checks in Security; one simple row per service on Connections; identity information only
+  with `identity.view` on every path. Migrations `20261231000100` to `20261231000300` were
+  applied to the development database on 2027-01-01 with their own approval, and two directories were read once each.
+  [Design, limits, evidence and acceptance](./progress/IDENTITY_V1_EXPANSION.md).
+
+- **Corrections after the audit of Microsoft Graph usage (2026-12-30):** on the same branch and draft pull request. Search by the full
+  user principal name, large numbers of affected resources, honest empty states, expired credentials that stay visible, the audit
+  log limited to the reader's clients, and maintenance in small turns. Tested with synthetic data. Migrations `20261230000100` and
+  `20261230000200` were applied to the development database on 2026-12-31 with their own approval, after a backup and a test
+  restore.
+  [Findings, evidence and limits](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md#20-corrections-after-the-audit-of-microsoft-graph-usage-2026-12-30).
+- **Review of all modules (2026-12-29):** on the same branch and draft pull request. Every module was viewed in the browser
+  and simplified: shorter texts, one state for each source, compact rows and one pagination for all lists. Counts, sorting and CSV files
+  cover the complete list. Several wrong or missing numbers, names and states were corrected, among them C71-B2, B3, B6 and B7. No
+  migration, permission or Microsoft request changed. Details: [UI/UX backlog](./progress/UI_UX_BACKLOG.md#status-after-the-review-of-all-modules-2026-12-29).
+- **Redesign of connecting, Connections and Clients (2026-12-27):** on the same branch and draft pull request. Connecting has three
+  steps instead of up to seven, starts from the client that is in view, and synchronizes only after the last action.
+  Connections shows one main state for each service, with the rest under Details; a client without a connection has one action
+  instead of empty numbers and tables. No permission, migration or worker rule changed. Synthetic data only.
+  [Design](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#312-redesign-of-connecting-and-connections),
+  [checks, review and limits](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md#18-redesign-of-connecting-connections-and-clients-2026-12-27).
+- **Client → tenant → Azure and Microsoft Graph (2026-12-26):** on the same branch and draft pull request. Connecting starts
+  with the client and what to see; subscriptions are chosen before the first synchronization, and later ones need approval by
+  default; Connections shows each tenant with its own Azure and Microsoft Graph state. Tested with synthetic data only. Migration
+  `20261226000100` was applied to the development database on 2026-12-26 with its own approval.
+  `pnpm sync:controlled --subscriptions-only` reads only the list of subscriptions, with one request
+  ([how](./WORKER_OPERATIONS.md#only-the-list-of-subscriptions---subscriptions-only)).
+  `pnpm worker:dev` is a development worker for one organization, for manual testing with real connections
+  ([how](./WORKER_OPERATIONS.md#one-organization-pnpm-workerdev)). Open before a general worker may run on
+  the development database: [test records not marked as synthetic](./KNOWN_LIMITATIONS.md#quality).
+  [Design](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#311-client-tenant-services-and-monitoring-scope),
+  [requirements and limits](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md#17-client-tenant-services-and-monitoring-scope-2026-12-26).
+- **Several directories of one client (2026-12-25):** on the same branch and draft pull request. Each Microsoft
+  Entra directory is its own connection; Identity asks which one to show, and directories named by Azure but not connected
+  are listed. Synthetic data only. Migration `20261225000300` was applied to the
+  development database on 2026-12-25, after a backup, a test restore and a rehearsal on the copy.
+  [Design](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#310-several-directories-of-one-client),
+  [requirements and limits](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md#16-several-directories-of-one-client-2026-12-25).
+- **One or two App Registrations (GR-11, 2026-12-25):** on the same branch and draft pull request. A client can
+  use one application for Azure and Microsoft Graph, also the one of an existing Azure connection, or two
+  separate ones; status, data and synchronizations stay separate. New guidance in the forms and one clear
+  state for each service. Synthetic data only; migration `20261225000200` was applied to the development
+  database on 2026-12-25, after a backup and a test restore. [Design](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#39-one-or-two-app-registrations-gr-11),
+  [requirements and limits](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md#14-one-or-two-app-registrations-gr-11-2026-12-25).
+- **Microsoft Graph Core phase 1 implemented (2026-12-25):** on `feature/microsoft-graph-core`, reviewed by an
+  independent AI agent and corrected, waiting for the owner. A separate, optional, read-only connection with the customer's own application; Identity,
+  names in Azure role assignments, Clients, Action Center, notices and a report. Tested with synthetic
+  data; two real directories were read between 2026-12-25 and 2026-12-30. The rest of the live test (GR-02) and the release conditions are open. Migration `20261225000100` was
+  applied to the development database on 2026-12-25. [Plan](./progress/MICROSOFT_GRAPH_CORE_PLAN.md),
+  [requirements and gaps](./progress/MICROSOFT_GRAPH_CORE_TRACEABILITY.md),
+  [guide](./ENTRA_CONNECTION_GUIDE.md).
+- **C7.3 clear data states implemented (2026-12-24):** merged with PR #58. Unavailable, stale and unread data is explained in one short sentence with
   Microsoft's message under "View details"; O-2, O-3, UX-FORECAST-TEXT, C71-B1 and C71-B4 are answered,
   LIM-POLICY-ID partly; secrets inside provider configuration are recognized in more forms. Status and open
   proposals: [UI_UX_BACKLOG.md](./progress/UI_UX_BACKLOG.md#status-after-c73-2026-12-24).

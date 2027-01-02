@@ -1,11 +1,21 @@
 import { z } from "zod";
 
+/** "50, 80, 100" as numbers; what is no number stays NaN, for the schema to refuse. */
+export const parseThresholds = (text: string): number[] =>
+  text
+    .split(/[,\s]+/)
+    .filter(Boolean)
+    .map(Number);
+
 /** Mirrors the `public.budgets` check constraints so users get errors before the database. */
 export const budgetFormSchema = z
   .object({
     name: z.string().trim().min(2, "At least 2 characters").max(100),
-    scopeType: z.enum(["organization", "client", "subscription", "project", "environment"]),
-    clientId: z.string().nullable(),
+    scopeType: z.enum(["organization", "client", "subscription", "project", "environment"], {
+      error: "Choose what this budget covers",
+    }),
+    /** Undefined until somebody chose; null stands for all clients and is never assumed. */
+    clientId: z.string().nullable().optional(),
     subscriptionId: z.string().nullable(),
     projectId: z.string().nullable(),
     environmentId: z.string().nullable(),
@@ -14,13 +24,8 @@ export const budgetFormSchema = z
     period: z.enum(["monthly", "quarterly", "annual"]),
     thresholds: z
       .string()
-      .transform((s) =>
-        s
-          .split(/[,\s]+/)
-          .filter(Boolean)
-          .map(Number),
-      )
-      .refine((values) => values.length > 0, "At least one threshold")
+      .transform((text) => [...new Set(parseThresholds(text))])
+      .refine((values) => values.length > 0, "Choose at least one threshold")
       .refine((values) => values.length <= 8, "At most 8 thresholds")
       .refine(
         (values) => values.every((v) => Number.isInteger(v) && v >= 1 && v <= 200),
@@ -39,18 +44,28 @@ export const budgetFormSchema = z
       need("clientId", "Select a client");
     if (v.scopeType === "subscription") need("subscriptionId", "Select a subscription");
     if (v.scopeType === "project") need("projectId", "Select a project");
-    if (v.scopeType === "environment") need("environmentId", "Select an environment");
+    if (v.scopeType === "environment") {
+      if (v.clientId === undefined)
+        ctx.addIssue({
+          code: "custom",
+          path: ["clientId"],
+          message: "Choose a client or all clients",
+        });
+      need("environmentId", "Select an environment");
+    }
   });
 
 export type BudgetFormInput = z.input<typeof budgetFormSchema>;
 export type BudgetFormValues = z.output<typeof budgetFormSchema>;
 
 /** Clears ids that do not belong to the chosen scope (matches the DB check constraint). */
-export function normalizeBudgetScope<T extends BudgetFormValues>(v: T): T {
+export function normalizeBudgetScope<T extends BudgetFormValues>(
+  v: T,
+): Omit<T, "clientId"> & { clientId: string | null } {
   const s = v.scopeType;
   return {
     ...v,
-    clientId: s === "organization" ? null : v.clientId,
+    clientId: s === "organization" ? null : (v.clientId ?? null),
     subscriptionId: s === "subscription" ? v.subscriptionId : null,
     projectId: s === "project" ? v.projectId : null,
     environmentId: s === "environment" ? v.environmentId : null,

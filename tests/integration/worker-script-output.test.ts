@@ -74,6 +74,7 @@ describe("F-240: the worker script's own output carries no secret", () => {
         provider: "azure",
         display_name: `Script output ${randomUUID().slice(0, 6)}`,
         auth_method: "service_principal",
+        new_subscriptions: "include",
         is_synthetic: false,
         external_tenant_id: randomUUID(),
         application_id: randomUUID(),
@@ -136,7 +137,9 @@ describe("F-240: the worker script's own output carries no secret", () => {
   it("prints the database's scope refusal without secrets", () => {
     const r = runWorker(["--scope-connection", sharedConnection, "--preflight"]);
     expect(r.status).toBe(2);
-    expect(r.output).toMatch(/must be the only connection in its client and organization/);
+    expect(r.output).toMatch(
+      /must be the only connection of its provider in its client and organization/,
+    );
     expectNoSecret(r.output);
   }, 120_000);
 

@@ -63,6 +63,19 @@ describe("G-01 / F-404: subscription, project and environment scopes", () => {
     await sql.end();
   });
 
+  // The lists read chosen columns: one left out reads as "No data" for every resource.
+  it("every list returns a resource as its own page does, health time included", async () => {
+    await sql`update public.resources set health_state = 'healthy',
+      health_checked_at = '2026-12-20T08:00:00Z' where id = ${a.resourceId}`;
+    const { properties, ...own } = (await repo.getResource(a.resourceId))!;
+    expect(properties).toBeDefined();
+    expect(own.healthCheckedAt).toBeTruthy();
+    const listed = await repo.listResources({ clientId: a.clientId });
+    const map = await repo.getTopology({ clientId: a.clientId });
+    for (const rows of [listed.rows, map.resources])
+      expect(rows.find((r) => r.id === a.resourceId)).toMatchObject(own);
+  });
+
   // Only the three changes inserted above (assigning the project also records a change).
   const names = async (scope: Parameters<LiveRepository["listChanges"]>[0]["scope"]) =>
     (
@@ -130,7 +143,7 @@ describe("G-01 / F-404: subscription, project and environment scopes", () => {
 
   it("records a report scope and its audit entry", async () => {
     await record(a.clientId, { subscriptionId: subA2, environmentId: envProd });
-    const latest = (await repo.listReports())[0]!;
+    const latest = (await repo.listReports()).rows[0]!;
     expect(latest).toMatchObject({
       clientId: a.clientId,
       subscriptionId: subA2,
@@ -161,10 +174,10 @@ describe("G-01 / F-404: subscription, project and environment scopes", () => {
       /must be uuids/,
     );
     // Through the repository the same refusals surface as errors; nothing is recorded.
-    const before = (await repo.listReports()).length;
+    const before = (await repo.listReports()).total;
     await expect(record(a.clientId, { subscriptionId: b.subscriptionId })).rejects.toThrow();
     await expect(record(a.clientId, { projectId: b.projectId })).rejects.toThrow();
-    expect((await repo.listReports()).length).toBe(before);
+    expect((await repo.listReports()).total).toBe(before);
   });
 
   it("rejects an environment of another organization", async () => {

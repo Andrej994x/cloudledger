@@ -45,7 +45,7 @@ export function OnboardingChoices({ hasDemo }: { hasDemo: boolean }) {
             <Building2 aria-hidden className="size-4 text-primary" /> Create your organization
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Then add clients and connect Azure with read-only access.
+            Next: add a client and connect Azure or Microsoft Entra ID, read-only.
           </p>
         </div>
         <form noValidate onSubmit={form.handleSubmit(submit)} className="grid gap-4">
@@ -94,9 +94,8 @@ export function OnboardingChoices({ hasDemo }: { hasDemo: boolean }) {
             <FlaskConical aria-hidden className="size-4 text-warning" /> Explore a demo workspace
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            A private copy of a synthetic MSP estate — three clients, ~120 Azure resources, costs,
-            findings and changes. Change anything; reset it any time. It never connects to a cloud
-            account.
+            Synthetic data of three clients that you can change and reset. It never connects to a
+            cloud account.
           </p>
         </div>
         <Button

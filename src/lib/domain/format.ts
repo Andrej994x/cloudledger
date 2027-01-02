@@ -6,18 +6,27 @@ export function formatCurrency(
   currency: string,
   opts: { compact?: boolean; decimals?: number } = {},
 ): string {
-  const key = `${currency}:${opts.compact ? "c" : "f"}:${opts.decimals ?? "a"}`;
+  const large = Math.abs(amount) >= 1000;
+  const min = opts.decimals ?? (large ? 0 : 2);
+  const max = opts.decimals ?? (!large ? 2 : opts.compact ? 1 : 0);
+  // The decimals belong to the amount, so they are part of the key (C71-B7): otherwise the first
+  // amount formatted decided them for every later one, and €0.42 could read "€0".
+  const key = `${currency}:${opts.compact ? "c" : "f"}:${min}:${max}`;
   let f = currencyFormatters.get(key);
   if (!f) {
     f = new Intl.NumberFormat("en-US", {
       style: "currency",
       currency,
       notation: opts.compact ? "compact" : "standard",
-      maximumFractionDigits: opts.decimals ?? (opts.compact ? 1 : Math.abs(amount) >= 1000 ? 0 : 2),
-      minimumFractionDigits: opts.decimals ?? (opts.compact ? 0 : Math.abs(amount) >= 1000 ? 0 : 2),
+      minimumFractionDigits: min,
+      maximumFractionDigits: max,
     });
     currencyFormatters.set(key, f);
   }
+  // A real amount below half a cent is small, not zero.
+  const least = 10 ** -max;
+  if (amount !== 0 && Math.abs(amount) < least / 2)
+    return amount < 0 ? `>${f.format(-least)}` : `<${f.format(least)}`;
   return f.format(amount);
 }
 

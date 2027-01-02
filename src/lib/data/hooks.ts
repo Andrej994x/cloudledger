@@ -9,8 +9,12 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { toast } from "sonner";
-import type { Client, SyncStateOverview } from "@/lib/domain/types";
+import { directoryTitles, nameWithoutService } from "@/lib/domain/connection-name";
+import type { Client, GraphConnection, SyncStateOverview } from "@/lib/domain/types";
+import { usePage } from "@/lib/use-page";
 import { StepUpCancelledError, withStepUp } from "@/lib/mfa/step-up";
+import { fetchResourcesById } from "./fetch-all";
+import { AccessChangedError } from "./leased-repository";
 import type { EstateRepository } from "./repository";
 import { DemoActionUnavailableError } from "./repository";
 import { useScope } from "./scope-context";
@@ -26,6 +30,15 @@ export function useWorkspaceKey(): readonly unknown[] {
   return useMemo(() => [ws.mode, ws.organization.id] as const, [ws.mode, ws.organization.id]);
 }
 
+/**
+ * The last part of every key: what was read by one person or with one role is not shown to
+ * another, also where the page asks for the permission only before the request (C-16).
+ */
+function useAccessKey(): string {
+  const { user, role, clientAccess } = useWorkspace();
+  return `${user.id}:${role}:${clientAccess}`;
+}
+
 export function useRepoQuery<T>(
   key: QueryKey,
   fn: (repo: EstateRepository) => Promise<T>,
@@ -33,11 +46,56 @@ export function useRepoQuery<T>(
 ) {
   const repo = useRepository();
   const ns = useWorkspaceKey();
+  const access = useAccessKey();
   return useQuery<T, Error, T, QueryKey>({
-    queryKey: [...ns, ...key],
+    queryKey: [...ns, ...key, access],
     queryFn: () => fn(repo),
     ...options,
   });
+}
+
+/**
+ * One page of a list that is searched, filtered and sorted in the repository. `key` names the
+ * list; another key starts on page 1. While the next page of the same list is read, the rows of
+ * the page before stay (`busy`); rows of another filter or client never do.
+ */
+export function usePagedQuery<T>(
+  key: QueryKey,
+  load: (
+    repo: EstateRepository,
+    at: { page: number; pageSize: number },
+  ) => Promise<{ rows: T[]; total: number } | null>,
+  { pageSize, enabled }: { pageSize?: number; enabled?: boolean } = {},
+) {
+  const ns = useWorkspaceKey();
+  const access = useAccessKey();
+  const listKey = JSON.stringify([...ns, ...key]);
+  const pager = usePage(listKey, pageSize);
+  const at = { page: pager.page, pageSize: pager.pageSize };
+  const query = useRepoQuery([...key, at.page, at.pageSize], (r) => load(r, at), {
+    enabled,
+    placeholderData: (previous, before) =>
+      before?.queryKey.at(-1) === access && JSON.stringify(before.queryKey.slice(0, -3)) === listKey
+        ? previous
+        : undefined,
+  });
+  const total = query.data?.total ?? 0;
+  return {
+    ...query,
+    rows: query.data?.rows ?? [],
+    total,
+    busy: query.isPlaceholderData,
+    pagination: { ...pager, total },
+  };
+}
+
+/**
+ * The resources that records name by id, deleted ones included. Undefined until the lookup has
+ * finished: until then nothing is known about a name.
+ */
+export function useResourcesById(ids: readonly (string | null)[]) {
+  const unique = useMemo(() => [...new Set(ids.filter((x): x is string => !!x))].sort(), [ids]);
+  return useRepoQuery(["resources", "names", unique], (r) => fetchResourcesById(r, unique)).data;
 }
 
 /** Mutation that shows a toast, explains demo restrictions and refreshes affected queries. */
@@ -70,6 +128,9 @@ export function useRepoMutation<TInput, TResult = unknown>(
         toast.info("Not changed", { description: error.message });
       } else if (error instanceof DemoActionUnavailableError) {
         toast.info("Not available in the public demo", { description: error.message });
+      } else if (error instanceof AccessChangedError) {
+        // The database may have accepted the change before the access ended.
+        toast.info(error.message, { description: "Check whether your last change was saved." });
       } else {
         toast.error("Action failed", { description: error.message });
       }
@@ -84,6 +145,22 @@ export function useClients(opts?: { includeArchived?: boolean }) {
 export function useClientMap(): Map<string, Client> {
   const { data } = useClients({ includeArchived: true });
   return useMemo(() => new Map((data ?? []).map((c) => [c.id, c])), [data]);
+}
+
+/**
+ * Name of a client for a row. Until the list of clients has loaded nothing is known about a name
+ * (C71-B6), so the row says "…" and not that there is none.
+ */
+export function useClientName(): (id: string | null | undefined) => string {
+  const { isSuccess, isError } = useClients({ includeArchived: true });
+  const map = useClientMap();
+  return useCallback(
+    (id) =>
+      !id
+        ? "—"
+        : (map.get(id)?.name ?? (isSuccess ? "Removed client" : isError ? "Name not loaded" : "…")),
+    [map, isSuccess, isError],
+  );
 }
 
 export function useScopeClient(): Client | null {
@@ -132,8 +209,44 @@ export function useRefreshOnSyncFinished(states: SyncStateOverview | undefined) 
   }, [states, qc, ns]);
 }
 
+/**
+ * Exact per-connection state from the database, polled fast while a job is queued or running and
+ * otherwise once a minute, so a scheduled or automatic job that starts and finishes between two
+ * looks is noticed (CX-C1-R-04, CX-C1-R2-03). What a finished job wrote is then read again.
+ */
+export function useSyncStates(clientId: string | null) {
+  const states = useRepoQuery(["sync-states", clientId], (r) => r.getSyncStates(clientId), {
+    refetchInterval: (q) =>
+      q.state.data?.connections.some((c) => c.active.length > 0) ? 5_000 : 60_000,
+  });
+  useRefreshOnSyncFinished(states.data);
+  return states;
+}
+
 export function useConnections(clientId?: string | null) {
   return useRepoQuery(["connections", clientId ?? null], (r) => r.listConnections(clientId));
+}
+
+export function useGraphConnections(clientId?: string | null) {
+  return useRepoQuery(["graph-connections", clientId ?? null], (r) =>
+    r.listGraphConnections(clientId),
+  );
+}
+
+/** What a directory is called, the same on every page; see `directoryTitles`. */
+export function useDirectoryTitle(): (c: GraphConnection | string | null | undefined) => string {
+  const { data } = useGraphConnections();
+  const titles = useMemo(() => directoryTitles(data ?? []), [data]);
+  return useCallback(
+    (c) => {
+      const id = typeof c === "string" ? c : c?.id;
+      return (
+        (id && titles.get(id)) ||
+        (typeof c === "object" && c ? nameWithoutService(c.displayName) : "Directory")
+      );
+    },
+    [titles],
+  );
 }
 
 export function useMembers() {
@@ -147,5 +260,7 @@ export function useMemberName(): (userId: string | null) => string | null {
     () => new Map((data ?? []).map((m) => [m.userId, m.fullName ?? m.email])),
     [data],
   );
-  return useCallback((id) => (id ? (map.get(id) ?? "Former member") : null), [map]);
+  // Until the members have loaded nothing is known about a name.
+  const missing = data ? "Former member" : "…";
+  return useCallback((id) => (id ? (map.get(id) ?? missing) : null), [map, missing]);
 }

@@ -57,6 +57,7 @@ describe("B2-W4/W5: provider signal semantics", () => {
         provider: "azure",
         display_name: "Signals",
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status: "pending",

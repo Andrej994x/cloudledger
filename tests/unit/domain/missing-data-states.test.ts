@@ -37,14 +37,19 @@ describe("tileCount", () => {
   it("0 with an unread connection is not available", () => {
     const t = tileCount(0, "monitor_alerts", ready([a, b]), "Azure Monitor alerts");
     expect(t.value).toBe("Not available");
-    expect(t.hint).toMatch(/^Azure Monitor alerts are not complete for 1 of 2 connections: /);
+    expect(t.hint).toBe("Read completely for 1 of 2 connections");
     // The connection is named in the details (C7.3).
     expect(t.reads?.filter((r) => r.state !== "complete").map((r) => r.connection)).toEqual(["B"]);
   });
   it("a count from some connections says so", () => {
     const t = tileCount(2, "monitor_alerts", ready([a, b]), "Azure Monitor alerts");
     expect(t.value).toBe("2");
-    expect(t.hint).toMatch(/^Counted from 1 of 2 connections\./);
+    expect(t.hint).toBe("Read completely for 1 of 2 connections");
+  });
+  it("a number no complete read confirms is called stored earlier", () => {
+    const t = tileCount(2, "monitor_alerts", ready([b]), "Azure Monitor alerts");
+    expect(t.value).toBe("2");
+    expect(t.hint).toMatch(/^Stored earlier, not a complete count\. ./);
   });
   it("never read and no connection are distinguished", () => {
     expect(tileCount(0, "monitor_alerts", ready([connection()]), "x").value).toBe("Not read yet");

@@ -33,6 +33,7 @@ import type {
   SecureScore,
   FindingStatus,
   GovernancePolicy,
+  GraphConnection,
   HealthEvent,
   HistoryEntry,
   Invitation,
@@ -51,8 +52,12 @@ import type {
   Subscription,
   SyncJob,
 } from "@/lib/domain/types";
+import type { DirectoryObject } from "@/lib/domain/directory";
 import { NOTIFICATION_CATEGORIES } from "@/lib/domain/types";
 import type { DemoResourceSpec } from "./builder";
+import { generateDirectory } from "./directory";
+import type { ApiPermission, DirectoryLink } from "./directory-relations";
+import type { DirectoryChange } from "@/lib/domain/directory-changes";
 import { demoEstate } from "./estate";
 import { hash32, Rng, stableUuid } from "./prng";
 import { generateExpansion } from "./expansion";
@@ -87,6 +92,12 @@ export interface DemoDataset {
   invitations: Invitation[];
   clients: Client[];
   connections: Connection[];
+  /** Synthetic Microsoft Entra directories (see ./directory). */
+  graphConnections: GraphConnection[];
+  directoryObjects: DirectoryObject[];
+  directoryLinks: DirectoryLink[];
+  directoryApiPermissions: ApiPermission[];
+  directoryChanges: DirectoryChange[];
   subscriptions: Subscription[];
   environments: Environment[];
   projects: Project[];
@@ -250,6 +261,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
           "metrics",
           "advisor",
           "security",
+          "secure_score",
           "defender",
           "activity",
           "resource_health",
@@ -300,6 +312,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
           ? "Last synchronization completed with warnings (security data unavailable)."
           : null,
       capabilities: caps,
+      newSubscriptions: "ask",
       isSynthetic: true,
       credentialExpiresAt: c.key === "horizon" ? ago(-12) : null,
       lastValidatedAt: ago(2),
@@ -316,7 +329,9 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
         externalId: s.externalId,
         displayName: s.name,
         state: "Enabled",
+        tenantId: c.tenantId,
         isSelected: true,
+        choice: "person",
         lastSyncAt: lastSync(c.key),
         // The synthetic cost history covers HISTORY_DAYS up to the last sync.
         costHistoryFrom: dateAgo(HISTORY_DAYS),
@@ -1838,7 +1853,12 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
   changes.sort((a, b) => b.detectedAt.localeCompare(a.detectedAt));
 
   // ---------------------------------------------------------------- synchronization jobs
-  const syncJobs: SyncJob[] = [];
+  const { directoryJobs, graphConnections, ...directory } = generateDirectory(
+    now,
+    (key) => ({ id: clientId(key), tenantId: tenantByClient.get(clientId(key))! }),
+    (name) => active.find((r) => r.name === name)?.externalId ?? null,
+  );
+  const syncJobs: SyncJob[] = [...directoryJobs];
   for (const c of estate) {
     const conn = connections.find((x) => x.id === stableUuid(`connection:${c.key}`))!;
     const resCount = active.filter((r) => r.clientId === conn.clientId).length;
@@ -2057,13 +2077,33 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       readAt: null,
       createdAt: ago(0, 2.9),
     }),
-    notification("portal-dev-https", {
+    notification("northstar-app-credential", {
+      clientId: clientId("northstar"),
+      category: "app_credential_expiry",
+      severity: "info",
+      title: "northstar-deploy-pipeline: a credential expires within 7 days",
+      body: "Directory: Northstar Entra ID. Microsoft returned the end date in the last complete read.",
+      linkPath: `/identity?tab=applications&connection=${stableUuid("graph-connection:northstar")}&object=${stableUuid("app:northstar:northstar-deploy-pipeline")}`,
+      readAt: null,
+      createdAt: ago(0, 2),
+    }),
+    notification("northstar-app-owner", {
+      clientId: clientId("northstar"),
+      category: "identity_alert",
+      severity: "info",
+      title: "Reporting export: no owner any more",
+      body: "Directory: Northstar Entra ID. The complete read returned no owner; the one before returned at least one.",
+      linkPath: `/identity?tab=applications&view=registrations&connection=${stableUuid("graph-connection:northstar")}&object=${stableUuid("app:northstar:Reporting export")}`,
+      readAt: null,
+      createdAt: ago(5, 2),
+    }),
+    notification("northstar-subscription", {
       clientId: clientId("northstar"),
       category: "infrastructure_change",
-      severity: "high",
-      title: "HTTPS Only disabled on app-portal-dev",
-      body: "Changed by m.keller@northstar.example.",
-      linkPath: `/changes?resource=${byName("app-portal-dev").id}`,
+      severity: "medium",
+      title: "1 Azure subscription added to monitoring",
+      body: "Northstar Azure tenant: Northstar Non-Production. It is read with every synchronization.",
+      linkPath: "/connections",
       readAt: null,
       createdAt: ago(3, -6.3),
     }),
@@ -2086,7 +2126,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
         severity: meridianAlert.threshold >= 100 ? "high" : "medium",
         title: `Budget "${meridianBudget.name}" reached ${meridianAlert.threshold}%`,
         body: `Actual spend ${meridianAlert.actualAmount.toFixed(2)} ${meridianAlert.currency} of ${meridianBudget.amount.toFixed(2)} ${meridianAlert.currency}.`,
-        linkPath: `/costs?tab=budgets&budget=${meridianBudget.id}`,
+        linkPath: "/budgets",
         readAt: null,
         createdAt: meridianAlert.triggeredAt,
       }),
@@ -2141,6 +2181,17 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
         clientId: c.clientId,
         metadata: { name: c.displayName, provider: "azure" },
         createdAt: ago(FIRST_SYNC_DAYS_AGO, 1.2 - i * 0.1),
+      }),
+    ),
+    ...graphConnections.map((c) =>
+      audit(`conn-${c.id}`, {
+        actorLabel: label("marco"),
+        action: "connection.created",
+        targetType: "connection",
+        targetId: c.id,
+        clientId: c.clientId,
+        metadata: { name: c.displayName, provider: c.provider },
+        createdAt: c.createdAt,
       }),
     ),
     ...connections.map((c, i) =>
@@ -2295,6 +2346,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       subscriptionId: null,
       projectId: null,
       environmentId: null,
+      connectionId: null,
       reportType: "executive",
       dateFrom: dateAgo(30),
       dateTo: dataThrough,
@@ -2308,6 +2360,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       subscriptionId: null,
       projectId: null,
       environmentId: null,
+      connectionId: null,
       reportType: "monthly_cost",
       dateFrom: prevMonth,
       dateTo: endOfMonth(prevMonth),
@@ -2321,6 +2374,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       subscriptionId: null,
       projectId: null,
       environmentId: null,
+      connectionId: null,
       reportType: "security_posture",
       dateFrom: dateAgo(30),
       dateTo: dataThrough,
@@ -2334,6 +2388,7 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
       subscriptionId: null,
       projectId: null,
       environmentId: null,
+      connectionId: null,
       reportType: "infrastructure_changes",
       dateFrom: dateAgo(14),
       dateTo: dataThrough,
@@ -2403,6 +2458,8 @@ export function generateDemoDataset(anchor: Date = new Date()): DemoDataset {
     invitations,
     clients,
     connections,
+    graphConnections,
+    ...directory,
     subscriptions,
     environments,
     projects,

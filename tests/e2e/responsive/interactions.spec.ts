@@ -57,7 +57,7 @@ test.describe("on a touch phone", () => {
       const open = page.getByRole("button", { name: "Open navigation" });
       await open.tap();
       const links = page.getByRole("dialog").getByRole("navigation").getByRole("link");
-      await expect(links).toHaveCount(18);
+      await expect(links).toHaveCount(19);
       const names = await links.allInnerTexts();
       await page.keyboard.press("Escape");
       for (const label of names) {
@@ -78,6 +78,8 @@ test.describe("on a touch phone", () => {
     const menu = page.getByRole("button", { name: "Open navigation" });
     const client = page.getByRole("combobox", { name: "Select client scope" });
     await expect(client).toBeInViewport();
+    // Before the list is there, the page is too short to scroll.
+    await expect(page.locator("main tbody tr").nth(9)).toBeVisible();
     await page.evaluate(() => window.scrollTo(0, 900));
     await expect(menu).toBeInViewport();
     await expect(client).not.toBeInViewport();
@@ -108,7 +110,7 @@ test.describe("on a touch phone", () => {
       "descending",
     );
     await page.getByRole("button", { name: "Next page" }).tap();
-    await expect(page.getByText("51–100 of 123")).toBeVisible();
+    await expect(page.getByText("26–50 of 125")).toBeVisible();
     await box.locator("tbody tr").first().getByRole("link").first().tap();
     await expect(page).toHaveURL(/\/demo\/inventory\/.+/);
   });
@@ -125,6 +127,8 @@ test.describe("on a touch phone", () => {
   test("filters open, select and clear", async ({ page }) => {
     await page.goto("/demo/inventory");
     const filters = page.getByRole("group", { name: "Filters" });
+    // Many filters take one button on a phone.
+    await filters.getByRole("button", { name: "All filters" }).tap();
     await filters.getByRole("button", { name: "Category" }).tap();
     await page.getByRole("option").first().tap();
     await page.keyboard.press("Escape");
@@ -182,9 +186,16 @@ test.describe("on a touch phone", () => {
     const chart = page.locator("main .recharts-surface").first();
     await chart.scrollIntoViewIfNeeded();
     const area = (await chart.boundingBox())!;
+    const tip = page.locator(".recharts-tooltip-wrapper").filter({ visible: true }).first();
+    // A phone has no mouse. Chromium on Linux has one at 0,0 and goes back to it after a tap,
+    // which leaves the chart and hides the value. So it rests on the chart, on another day, and
+    // each tap has to change the value.
+    await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+    await expect(tip).toContainText("€");
     for (const at of [0.25, 0.95]) {
+      const before = await tip.innerText();
       await page.touchscreen.tap(area.x + area.width * at, area.y + area.height / 2);
-      const tip = page.locator(".recharts-tooltip-wrapper").filter({ visible: true }).first();
+      await expect(tip).not.toHaveText(before, { useInnerText: true });
       await expect(tip).toContainText("€");
       const box = (await tip.boundingBox())!;
       expect(box.x).toBeGreaterThanOrEqual(0);
@@ -257,6 +268,27 @@ test.describe("on a touch phone", () => {
     await last.tap();
     await expect(page).toHaveURL(/\/demo/);
   });
+});
+
+/**
+ * A chart is drawn again a moment after its window became narrower (up to 266 ms in WebKit on a busy
+ * computer). Until then it has its old width, which must not make the page scroll sideways or lie
+ * on what is beside it: the dashboard at 568×320 was 329 px too wide this way, once in many runs.
+ */
+test("a chart that has not followed a narrower window yet does not widen the page", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await page.goto("/demo");
+  await page.locator("main .recharts-wrapper").first().waitFor();
+  await settle(page);
+  const wide = await page.evaluate(() => {
+    const charts = [...document.querySelectorAll<HTMLElement>("main .recharts-wrapper")];
+    // Measured at once, before the chart can answer.
+    for (const c of charts) c.style.width = "1100px";
+    return document.documentElement.scrollWidth - document.documentElement.clientWidth;
+  });
+  expect(wide).toBeLessThanOrEqual(0);
 });
 
 test.describe("demo tour", () => {

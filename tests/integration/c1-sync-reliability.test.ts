@@ -127,6 +127,7 @@ describe("C1: Azure synchronization reliability", () => {
         provider: "azure",
         display_name: `C1 ${randomUUID().slice(0, 6)}`,
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status,
@@ -1698,6 +1699,7 @@ describe("C1: Azure synchronization reliability", () => {
             provider: "azure",
             display_name: "Jobs",
             auth_method: "service_principal",
+            new_subscriptions: "include",
             application_id: randomUUID(),
             status: "active",
           })
@@ -1791,7 +1793,7 @@ describe("C1: Azure synchronization reliability", () => {
         let claimed: string | null = null;
         await sql
           .begin(async (tx) => {
-            const rows = await tx`select id from public.claim_sync_job('c1-claim-test', 3)`;
+            const rows = await tx`select id from public.claim_sync_job('c1-claim-test', 5)`;
             claimed = (rows[0]?.id as string | undefined) ?? null;
             throw new Rollback();
           })
@@ -1846,14 +1848,14 @@ describe("C1: Azure synchronization reliability", () => {
       try {
         // The first claim stays uncommitted while the second one runs.
         const first = sql.begin(async (tx) => {
-          const rows = await tx`select id from public.claim_sync_job('c1-race-1', 3)`;
+          const rows = await tx`select id from public.claim_sync_job('c1-race-1', 5)`;
           firstClaimed();
           await gate;
           return rows.map((r) => r.id as string);
         });
         await claimedFirst;
         const second = sql.begin(async (tx) =>
-          (await tx`select id from public.claim_sync_job('c1-race-2', 3)`).map(
+          (await tx`select id from public.claim_sync_job('c1-race-2', 5)`).map(
             (r) => r.id as string,
           ),
         );

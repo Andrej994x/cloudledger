@@ -159,9 +159,11 @@ A claim about Azure behaviour needs EV-P, EV-R or a cited Microsoft page. Until 
 
 - Provider code issues only reads (`AGENTS.md` rule 1). Nothing creates, modifies or deletes
   customer cloud resources.
-- Connections use least-privilege read roles. Roles with write actions are refused.
+- Connections use least-privilege read roles, and for Microsoft Graph least-privilege read
+  permissions. Roles with write actions are refused. For Microsoft Graph this covers the application
+  permissions Microsoft returns; what the check cannot see is stated beside its result (GR-10).
 - Secrets never appear in logs, job events, messages, audit rows, exports or script output.
-- Personal data from providers (for example Activity Log caller identities) is handled
+- Personal data from providers (for example Activity Log caller identities or directory names) is handled
   under [PRIVACY.md](./PRIVACY.md) and never copied into reports or audit evidence.
 
 ### I-13 Time and scope

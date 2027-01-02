@@ -2,12 +2,12 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Copy, MoreHorizontal, UserPlus } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { FormField } from "@/components/shared/form-field";
 import { PageHeader } from "@/components/shared/page-header";
-import { LoadingBlock } from "@/components/shared/states";
+import { LoadingBlock, ErrorState } from "@/components/shared/states";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -49,9 +49,17 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SecuritySettings } from "@/features/mfa/security-settings";
 import { AccountSettings } from "@/features/account/account-settings";
 import { AppearanceCard } from "@/features/account/appearance-card";
-import { useClients, useMembers, useRepoMutation, useRepoQuery } from "@/lib/data/hooks";
+import {
+  useClients,
+  useMembers,
+  useRepoMutation,
+  useRepoQuery,
+  useClientName,
+} from "@/lib/data/hooks";
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan, useWorkspace } from "@/lib/data/workspace-context";
+import { DEFAULT_CREDENTIAL_ALERT_DAYS } from "@/lib/domain/directory";
+import { DEFAULT_IDENTITY_HISTORY_DAYS } from "@/lib/domain/directory-changes";
 import { formatDate } from "@/lib/domain/format";
 import type { Member, OrganizationType } from "@/lib/domain/types";
 import { ROLE_DESCRIPTIONS, ROLE_LABELS, ROLES, type Role } from "@/lib/permissions";
@@ -68,6 +76,9 @@ import {
   type ProfileFormInput,
   type ProfileFormValues,
 } from "@/lib/validation/settings";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
+import { usePagedItems } from "@/lib/use-page";
+import { PagedResults } from "@/components/shared/pagination";
 
 const ORG_TYPES: Record<OrganizationType, string> = {
   msp: "Managed service provider",
@@ -84,11 +95,7 @@ export function SettingsPage() {
   const { mode } = useWorkspace();
   return (
     <>
-      <PageHeader
-        scoped={false}
-        title="Settings"
-        description="Organization profile, members and access, data retention, your own account and its security."
-      />
+      <PageHeader scoped={false} title="Settings" />
       <Tabs value={current} onValueChange={(v) => setTab(v === "organization" ? null : v)}>
         <TabsList>
           <TabsTrigger value="organization">Organization</TabsTrigger>
@@ -119,10 +126,10 @@ export function SettingsPage() {
   );
 }
 
-function ReadOnlyNote({ permission }: { permission: string }) {
+function ReadOnlyNote() {
   return (
     <p className="text-sm text-muted-foreground">
-      Your role can view these settings but not change them ({permission} required).
+      You can view these settings. An owner or administrator can change them.
     </p>
   );
 }
@@ -209,7 +216,7 @@ function OrganizationCard() {
               </Button>
             </div>
           ) : (
-            <ReadOnlyNote permission="org.manage" />
+            <ReadOnlyNote />
           )}
         </form>
       </CardContent>
@@ -227,6 +234,8 @@ function DataCard() {
     defaultValues: {
       syncIntervalHours: String(s.sync_interval_hours),
       staleAfterHours: String(s.stale_after_hours),
+      credentialAlertDays: String(s.credential_alert_days ?? DEFAULT_CREDENTIAL_ALERT_DAYS),
+      identityHistoryDays: String(s.identity_history_days ?? DEFAULT_IDENTITY_HISTORY_DAYS),
       metricsDays: String(s.retention_days.metrics),
       changesDays: String(s.retention_days.changes),
       syncEventsDays: String(s.retention_days.sync_events),
@@ -240,6 +249,15 @@ function DataCard() {
           ...s,
           sync_interval_hours: v.syncIntervalHours,
           stale_after_hours: v.staleAfterHours,
+          // Stored once it differs from the default; a missing value means the default.
+          ...(s.credential_alert_days !== undefined ||
+          v.credentialAlertDays !== DEFAULT_CREDENTIAL_ALERT_DAYS
+            ? { credential_alert_days: v.credentialAlertDays }
+            : {}),
+          ...(s.identity_history_days !== undefined ||
+          v.identityHistoryDays !== DEFAULT_IDENTITY_HISTORY_DAYS
+            ? { identity_history_days: v.identityHistoryDays }
+            : {}),
           retention_days: {
             metrics: v.metricsDays,
             changes: v.changesDays,
@@ -255,6 +273,8 @@ function DataCard() {
         form.reset({
           syncIntervalHours: String(v.syncIntervalHours),
           staleAfterHours: String(v.staleAfterHours),
+          credentialAlertDays: String(v.credentialAlertDays),
+          identityHistoryDays: String(v.identityHistoryDays),
           metricsDays: String(v.metricsDays),
           changesDays: String(v.changesDays),
           syncEventsDays: String(v.syncEventsDays),
@@ -265,33 +285,80 @@ function DataCard() {
   const err = form.formState.errors;
   const field = (name: keyof DataSettingsInput, label: string, hint: string) => (
     <FormField label={label} htmlFor={`d-${name}`} error={err[name]?.message} hint={hint}>
-      <Input id={`d-${name}`} inputMode="numeric" {...form.register(name)} />
+      <Input
+        id={`d-${name}`}
+        inputMode="numeric"
+        {...form.register(name)}
+        aria-invalid={!!err[name]}
+        aria-describedby={`d-${name}-${err[name] ? "error" : "hint"}`}
+      />
     </FormField>
+  );
+  const group = (id: string, title: string, about: string, children: ReactNode) => (
+    <section aria-labelledby={`d-${id}`} className="grid gap-3 not-first:border-t not-first:pt-5">
+      <div>
+        <h3 id={`d-${id}`} className="text-sm font-semibold">
+          {title}
+        </h3>
+        <p className="text-xs text-muted-foreground">{about}</p>
+      </div>
+      <div className="grid items-start gap-4 sm:grid-cols-2">{children}</div>
+    </section>
   );
   return (
     <Card className="max-w-2xl">
       <CardHeader>
         <div>
           <CardTitle>Synchronization &amp; retention</CardTitle>
-          <CardDescription>
-            Scheduled syncs run from the CloudLedger worker. Older data is removed by the retention
-            job; the audit log is kept separately.
-          </CardDescription>
+          <CardDescription>For all clients of this organization.</CardDescription>
         </div>
       </CardHeader>
       <CardContent>
         <form noValidate onSubmit={form.handleSubmit((v) => save.mutate(v))} className="grid gap-4">
-          <fieldset disabled={!editable} className="grid gap-4 sm:grid-cols-2">
-            {field("syncIntervalHours", "Sync every (hours)", "1–168")}
-            {field("staleAfterHours", "Mark data stale after (hours)", "Longer than the interval")}
-            {field("metricsDays", "Keep metrics (days)", "7–400")}
-            {field(
-              "changesDays",
-              "Keep change history (days)",
-              "30–730. Also Azure change history, Backup jobs, Microsoft records no longer returned and closed alerts no longer returned",
+          <fieldset disabled={!editable} className="grid gap-6">
+            {group(
+              "sync",
+              "Synchronization",
+              "When data is read, and when it counts as old.",
+              <>
+                {field("syncIntervalHours", "Sync every (hours)", "1–168")}
+                {field(
+                  "staleAfterHours",
+                  "Mark data stale after (hours)",
+                  "Longer than the interval",
+                )}
+              </>,
             )}
-            {field("syncEventsDays", "Keep sync logs (days)", "7–365")}
-            {field("notificationsDays", "Keep notifications (days)", "7–365")}
+            {group(
+              "notices",
+              "Notices",
+              "For applications in Microsoft Entra.",
+              field(
+                "credentialAlertDays",
+                "Announce expiring credentials (days before)",
+                "8–180. Again at 7 days and on expiry",
+              ),
+            )}
+            {group(
+              "retention",
+              "Data retention",
+              "Older data is removed from CloudLedger, never from Microsoft. The audit log is kept separately.",
+              <>
+                {field("metricsDays", "Keep metrics (days)", "7–400")}
+                {field(
+                  "changesDays",
+                  "Keep change history (days)",
+                  "30–730. Also Azure change history, Backup jobs, and records and closed alerts Microsoft no longer returns",
+                )}
+                {field(
+                  "identityHistoryDays",
+                  "Keep changes in Microsoft Entra ID (days)",
+                  "30–365. Who joined or left a group, new owners, permissions and credentials",
+                )}
+                {field("syncEventsDays", "Keep sync logs (days)", "7–365")}
+                {field("notificationsDays", "Keep notifications (days)", "7–365")}
+              </>,
+            )}
           </fieldset>
           {editable ? (
             <div>
@@ -300,7 +367,7 @@ function DataCard() {
               </Button>
             </div>
           ) : (
-            <ReadOnlyNote permission="org.manage" />
+            <ReadOnlyNote />
           )}
         </form>
       </CardContent>
@@ -316,8 +383,7 @@ function MembersCard() {
   const invitations = useRepoQuery(["invitations"], (r) => r.listInvitations(), {
     enabled: manage,
   });
-  const { data: clients = [] } = useClients();
-  const clientName = new Map(clients.map((c) => [c.id, c.name]));
+  const clientName = useClientName();
   const [inviting, setInviting] = useState(false);
   const [editing, setEditing] = useState<Member | null>(null);
   const [removing, setRemoving] = useState<Member | null>(null);
@@ -330,19 +396,19 @@ function MembersCard() {
     success: "Invitation revoked",
     invalidate: ["invitations"],
   });
+  const pages = usePagedItems(members.data ?? [], "members");
   const pending = (invitations.data ?? []).filter(
     (i) => !i.acceptedAt && !i.revokedAt && i.expiresAt > new Date().toISOString(),
   );
 
   return (
-    <div className="grid gap-6">
+    <div className="grid gap-4">
       <Card>
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
           <div>
             <CardTitle>Members</CardTitle>
             <CardDescription>
-              Roles decide what each person can do; client access limits which clients they see.
-              Both are enforced by the database.
+              A role decides what a person can do; client access, which clients they see.
             </CardDescription>
           </div>
           {manage && (
@@ -352,59 +418,62 @@ function MembersCard() {
           )}
         </CardHeader>
         <CardContent>
-          {members.isLoading ? (
+          {members.error ? (
+            <ErrorState error={members.error} onRetry={() => void members.refetch()} />
+          ) : members.isLoading ? (
             <LoadingBlock rows={4} />
           ) : (
-            <ul className="divide-y">
-              {(members.data ?? []).map((m) => (
-                <li key={m.userId} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-3">
-                  <div className="min-w-0 flex-1 basis-48 wrap-anywhere">
-                    <p className="font-medium">
-                      {m.fullName ?? m.email}
-                      {m.userId === user.id && (
-                        <span className="ml-2 text-xs text-muted-foreground">(you)</span>
-                      )}
-                    </p>
-                    <p className="text-xs text-muted-foreground">{m.email}</p>
-                  </div>
-                  <Badge variant="outline">{ROLE_LABELS[m.role]}</Badge>
-                  <span className="text-xs wrap-anywhere text-muted-foreground md:w-48">
-                    {m.clientAccess === "all"
-                      ? "All clients"
-                      : m.clientIds.map((id) => clientName.get(id) ?? "Client").join(", ") ||
-                        "No clients"}
-                  </span>
-                  <span className="text-xs text-muted-foreground md:w-28">
-                    Joined {formatDate(m.createdAt)}
-                  </span>
-                  {manage && (
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          className="max-md:ml-auto"
-                          aria-label={`Actions for ${m.fullName ?? m.email}`}
-                        >
-                          <MoreHorizontal aria-hidden />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem onSelect={() => setEditing(m)}>
-                          Change role or access
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          className="text-destructive"
-                          onSelect={() => setRemoving(m)}
-                        >
-                          {m.userId === user.id ? "Leave organization" : "Remove"}
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  )}
-                </li>
-              ))}
-            </ul>
+            <PagedResults pagination={pages.pagination} label="Members">
+              <ul className="divide-y">
+                {pages.visible.map((m) => (
+                  <li key={m.userId} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2">
+                    <div className="min-w-0 flex-1 basis-48 wrap-anywhere">
+                      <p className="font-medium">
+                        {m.fullName ?? m.email}
+                        {m.userId === user.id && (
+                          <span className="ml-2 text-xs text-muted-foreground">(you)</span>
+                        )}
+                      </p>
+                      <p className="text-xs text-muted-foreground">{m.email}</p>
+                    </div>
+                    <Badge variant="outline">{ROLE_LABELS[m.role]}</Badge>
+                    <span className="text-xs wrap-anywhere text-muted-foreground md:w-48">
+                      {m.clientAccess === "all"
+                        ? "All clients"
+                        : m.clientIds.map(clientName).join(", ") || "No clients"}
+                    </span>
+                    <span className="text-xs text-muted-foreground md:w-28">
+                      Joined {formatDate(m.createdAt)}
+                    </span>
+                    {manage && (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className="max-md:ml-auto"
+                            aria-label={`Actions for ${m.fullName ?? m.email}`}
+                          >
+                            <MoreHorizontal aria-hidden />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem onSelect={() => setEditing(m)}>
+                            Change role or access
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            className="text-destructive"
+                            onSelect={() => setRemoving(m)}
+                          >
+                            {m.userId === user.id ? "Leave organization" : "Remove"}
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </PagedResults>
           )}
         </CardContent>
       </Card>
@@ -417,7 +486,11 @@ function MembersCard() {
             </div>
           </CardHeader>
           <CardContent>
-            {pending.length === 0 ? (
+            {invitations.error ? (
+              <ErrorState error={invitations.error} onRetry={() => void invitations.refetch()} />
+            ) : invitations.isLoading ? (
+              <LoadingBlock rows={2} />
+            ) : pending.length === 0 ? (
               <p className="text-sm text-muted-foreground">No pending invitations.</p>
             ) : (
               <ul className="divide-y">
@@ -453,7 +526,7 @@ function MembersCard() {
           <CardTitle>Roles</CardTitle>
         </CardHeader>
         <CardContent>
-          <dl className="grid gap-3 text-sm sm:grid-cols-2">
+          <dl className="grid gap-3 text-sm sm:grid-cols-2 xl:grid-cols-3">
             {ROLES.map((r) => (
               <div key={r}>
                 <dt className="font-medium">{ROLE_LABELS[r]}</dt>
@@ -525,19 +598,25 @@ function ClientAccessFields({
   onClients,
   error,
 }: {
-  access: "all" | "restricted";
+  access: "all" | "restricted" | undefined;
   clientIds: string[];
   onAccess: (a: "all" | "restricted") => void;
   onClients: (ids: string[]) => void;
   error?: string;
 }) {
-  const { data: clients = [] } = useClients();
+  const listed = useClients();
+  const clients = listed.data ?? [];
   return (
     <fieldset className="grid gap-2">
       <legend className="mb-1 text-sm font-medium">Client access</legend>
-      <Select value={access} onValueChange={(v) => onAccess(v as "all" | "restricted")}>
-        <SelectTrigger className="w-full" aria-label="Client access">
-          <SelectValue />
+      <Select value={access ?? ""} onValueChange={(v) => onAccess(v as "all" | "restricted")}>
+        <SelectTrigger
+          className="w-full"
+          aria-label="Client access"
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? "client-access-error" : undefined}
+        >
+          <SelectValue placeholder="Choose which clients they can see" />
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="all">All clients, including future ones</SelectItem>
@@ -546,6 +625,11 @@ function ClientAccessFields({
       </Select>
       {access === "restricted" && (
         <div className="grid max-h-40 gap-0.5 overflow-y-auto rounded-md border p-2 pointer-coarse:max-h-52">
+          {!listed.data && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {listed.error ? "The clients could not be loaded. Close and try again." : "Loading…"}
+            </p>
+          )}
           {clients.map((c) => (
             <div key={c.id} className="flex min-h-7 items-center gap-2 pointer-coarse:min-h-10">
               <Checkbox
@@ -563,7 +647,7 @@ function ClientAccessFields({
         </div>
       )}
       {error && (
-        <p role="alert" className="text-xs text-danger">
+        <p id="client-access-error" role="alert" className="text-xs text-danger">
           {error}
         </p>
       )}
@@ -575,7 +659,7 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
   const [link, setLink] = useState<{ url: string; emailSent: boolean } | null>(null);
   const form = useForm<InviteFormValues>({
     resolver: zodResolver(inviteFormSchema),
-    defaultValues: { email: "", role: "viewer", clientAccess: "all", clientIds: [] },
+    defaultValues: { email: "", role: "viewer", clientAccess: undefined, clientIds: [] },
   });
   const access = useWatch({ control: form.control, name: "clientAccess" });
   const invite = useRepoMutation((r, v: InviteFormValues) => r.createInvitation(v), {
@@ -583,8 +667,9 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
     onSuccess: (res) => setLink({ url: res.inviteUrl, emailSent: res.emailSent }),
   });
   const err = form.formState.errors;
+  const { guard, dialog } = useUnsavedGuard(form.formState.isDirty && !link);
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && guard(onClose)}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Invite a member</DialogTitle>
@@ -650,9 +735,14 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
                   <ClientAccessFields
                     access={access}
                     clientIds={field.value}
-                    onAccess={(a) => form.setValue("clientAccess", a)}
+                    onAccess={(a) =>
+                      form.setValue("clientAccess", a, {
+                        shouldDirty: true,
+                        shouldValidate: form.formState.isSubmitted,
+                      })
+                    }
                     onClients={field.onChange}
-                    error={err.clientIds?.message}
+                    error={err.clientAccess?.message ?? err.clientIds?.message}
                   />
                 )}
               />
@@ -667,6 +757,7 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
             </DialogFooter>
           </>
         )}
+        {dialog}
       </DialogContent>
     </Dialog>
   );
@@ -685,9 +776,15 @@ function MemberDialog({ member, onClose }: { member: Member; onClose: () => void
       }),
     { success: "Member updated", invalidate: ["members"], onSuccess: onClose },
   );
+  const { guard, dialog } = useUnsavedGuard(
+    role !== member.role ||
+      access !== member.clientAccess ||
+      (access === "restricted" &&
+        [...clientIds].sort().join() !== [...member.clientIds].sort().join()),
+  );
   const invalid = access === "restricted" && clientIds.length === 0;
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && guard(onClose)}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{member.fullName ?? member.email}</DialogTitle>
@@ -713,6 +810,7 @@ function MemberDialog({ member, onClose }: { member: Member; onClose: () => void
             {save.isPending ? "Saving…" : "Save"}
           </Button>
         </DialogFooter>
+        {dialog}
       </DialogContent>
     </Dialog>
   );

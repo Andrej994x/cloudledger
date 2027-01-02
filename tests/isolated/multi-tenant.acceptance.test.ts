@@ -738,6 +738,7 @@ describe("MT-E: C2–C6 Microsoft records across three organizations", () => {
         provider: "azure",
         display_name: "T1C1 shared identity",
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: base.fixture.tenantId,
         application_id: base.fixture.appId,
         status: "active",

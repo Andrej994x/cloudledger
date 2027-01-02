@@ -25,7 +25,11 @@ export interface EncryptedSecret {
 }
 
 export class CredentialDecryptionError extends Error {
-  constructor(message = "Stored credential could not be decrypted") {
+  constructor(
+    message = "Stored credential could not be decrypted",
+    /** The envelope was opened, and what it holds is not a credential this version knows. */
+    readonly opened = false,
+  ) {
     super(message);
     this.name = "CredentialDecryptionError";
   }
@@ -82,7 +86,10 @@ export function decryptSecret(
   }
 }
 
-/** Re-encrypts with the current key when the record uses an older version. */
+/**
+ * Re-encrypts with the current key when the record uses another version. The new envelope is
+ * opened again and compared before it is returned: the caller replaces the only copy with it.
+ */
 export function reencryptIfStale(
   record: EncryptedSecret,
   keys: ReadonlyMap<number, Buffer>,
@@ -90,5 +97,9 @@ export function reencryptIfStale(
   aad: string,
 ): EncryptedSecret | null {
   if (record.keyVersion === current.keyVersion) return null;
-  return encryptSecret(decryptSecret(record, keys, aad), { ...current, aad });
+  const plaintext = decryptSecret(record, keys, aad);
+  const next = encryptSecret(plaintext, { ...current, aad });
+  if (decryptSecret(next, new Map([[current.keyVersion, current.key]]), aad) !== plaintext)
+    throw new CredentialDecryptionError("The new envelope does not hold the same credential");
+  return next;
 }

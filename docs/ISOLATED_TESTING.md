@@ -8,7 +8,7 @@ used in C1-B.2 (see `docs/CODEX_HANDOVER.md`).
 
 ## What it guarantees
 
-- **Disposable data only.** It reuses `scripts/test-stack.mjs` (project `cloudledger-test`,
+- **Disposable data only.** It reuses `scripts/test-stack.mjs` (project `cloudledger-test` or `TEST_STACK_PROJECT`,
   database labelled with the run's token). The development database is never involved, and the
   integration and E2E guards stay active.
 - **No way out.** The stack's six containers and the runner move to the internal Docker
@@ -43,6 +43,11 @@ used in C1-B.2 (see `docs/CODEX_HANDOVER.md`).
   (`tests/isolated/azure-fixtures.ts`), so cross-tenant reads, cross-org writes and summed
   amounts are detectable. ARM refuses a token used for another tenant's subscription and
   counts it.
+
+- **Synthetic Microsoft Graph.** `tests/isolated/mock-graph-server.ts` serves the directory lists, members of
+  groups, owners, federated credentials, permissions and the application's own permissions for five tenants (`tests/isolated/graph-tenants.ts`), paged, with
+  its own tokens per tenant and application. Names carry their tenant, and some object ids repeat in
+  another tenant, so a wrong match is visible.
 
 - **The production code path.** Workers run `processNextJob` with the real claim, lease,
   engine and `ArmTransport` (read-only allowlist included). Credentials are real AES-256-GCM
@@ -88,17 +93,20 @@ Each run seeds new organizations and cancels jobs left queued in the disposable 
 
 ## Pieces
 
-| File                                                                 | Purpose                                                                                                        |
-| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `scripts/isolated-fixture.mjs`                                       | Orchestration: image, stack, build, network isolation, verification, cleanup                                   |
-| `tests/isolated/Dockerfile`                                          | Runner image (Node 22, pnpm, Chromium; no source)                                                              |
-| `tests/isolated/forward.mjs`                                         | Keeps the stack at its 127.0.0.1 ports inside the runner (the guards require local hosts)                      |
-| `tests/isolated/verify-isolation.mjs`                                | In-runner isolation proof (JSON)                                                                               |
-| `tests/isolated/azure-fixtures.ts`, `mock-azure.ts`, `mock-entra.ts` | Synthetic Microsoft, with a scenario control: faults, revoked secrets, token lifetime, latency, cost overrides |
-| `tests/isolated/harness.ts`, `worker-process.ts`                     | Seeding of three organizations, concurrent Worker processes                                                    |
-| `tests/isolated/multi-tenant.acceptance.test.ts`                     | Worker, queue, RLS, failure and recovery acceptance (`--project isolated`)                                     |
-| `tests/isolated/scale.acceptance.test.ts`                            | C2–C6 scale, quota-scope and forecast-recovery scenario (`--project isolated`, after the above)                |
-| `tests/isolated/e2e/multi-tenant.spec.ts`                            | Module pages, direct URLs, exports and the invitation API per user                                             |
+| File                                                                                                        | Purpose                                                                                                            |
+| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `scripts/isolated-fixture.mjs`                                                                              | Orchestration: image, stack, build, network isolation, verification, cleanup                                       |
+| `tests/isolated/Dockerfile`                                                                                 | Runner image (Node 22, pnpm, Chromium; no source)                                                                  |
+| `tests/isolated/forward.mjs`                                                                                | Keeps the stack at its 127.0.0.1 ports inside the runner (the guards require local hosts)                          |
+| `tests/isolated/verify-isolation.mjs`                                                                       | In-runner isolation proof (JSON)                                                                                   |
+| `tests/isolated/azure-fixtures.ts`, `mock-azure.ts`, `mock-entra.ts`                                        | Synthetic Microsoft, with a scenario control: faults, revoked secrets, token lifetime, latency, cost overrides     |
+| `tests/isolated/harness.ts`, `worker-process.ts`                                                            | Seeding of three organizations, concurrent Worker processes                                                        |
+| `tests/isolated/multi-tenant.acceptance.test.ts`                                                            | Worker, queue, RLS, failure and recovery acceptance (`--project isolated`)                                         |
+| `tests/isolated/scale.acceptance.test.ts`                                                                   | C2–C6 scale, quota-scope and forecast-recovery scenario (`--project isolated`, after the above)                    |
+| `tests/isolated/graph-tenants.ts`, `graph-fixtures.ts`, `mock-graph-server.ts`, `tests/graph/mock-graph.ts` | Synthetic Microsoft Graph and its tenants                                                                          |
+| `tests/isolated/graph.acceptance.test.ts`, `e2e/graph.spec.ts`                                              | Microsoft Graph Core acceptance                                                                                    |
+| `tests/isolated/e2e/multi-tenant.spec.ts`                                                                   | Module pages, direct URLs, exports and the invitation API per user                                                 |
+| `tests/isolated/e2e/onboarding.spec.ts`, `tests/isolated/front/`                                            | Connecting clients and directories through the real forms and sign-in, against a local HTTPS stand-in of Microsoft |
 
 **MT-E (C2–C6).** A full sync of every connection must make the 12 C2–C6 capabilities available
 with no unknown or cross-tenant request and no POST outside the read endpoints; each client
@@ -124,6 +132,33 @@ with the rest of the queue fingerprinted unchanged). Evidence: `/tmp/cloudledger
 runner. The mock pages Resource Graph results (`$skipToken`) and lets a principal shared by
 several connections read all its subscriptions, each connection monitoring its own.
 
+**GR (Microsoft Graph Core, `tests/isolated/graph.acceptance.test.ts`).** Five Azure and seven Graph
+connections of three organizations in one queue: one tenant used by two clients and by two
+organizations, a client with two tenants, and a client with Graph only. GR-A: three Worker processes
+read each connection once, completely, and store only its own tenant. GR-B: who sees which directory
+through signed-in users, manipulated connection, client and organization ids, and names of Azure
+principals when the same object id exists in another tenant. GR-C: a revoked secret, a throttled list
+and a refused list stay where they happened, Azure is untouched, and the next read recovers. GR-D: one
+client uses one application for Azure and Graph; each is disconnected and connected again while the other
+goes on in separate Worker processes.
+`tests/isolated/e2e/graph.spec.ts` then opens 14 pages for seven users and searches each for names of
+tenants the user may not see. It needs the data of GR, so run the Vitest acceptance first. Evidence:
+`/tmp/cloudledger-isolated-graph-evidence.json` in the runner.
+
+**ON (connecting real clients, `tests/isolated/e2e/onboarding.spec.ts`).** The path an operator takes
+before real tenants are connected, through the real forms, server actions, `@azure/identity` sign-in,
+credential storage and the restricted worker command (`scripts/dev-worker.ts --once`). Nothing of the
+application is replaced: the names of the three Microsoft hosts point to a local HTTPS server
+(`tests/isolated/front/`), inside the runner only. One client gets Azure and Microsoft Graph with one
+App Registration, then a second directory with its own; a second client gets an independent tenant,
+first with a permission missing. Directories hold more than 1,000 users and enterprise applications.
+Checked: stored objects per connection and tenant; the same numbers on Identity, Dashboard,
+Connections, Clients and the identity report for all clients and for each one; what a restricted
+member, a member without the right and another organization see; a directory that was only detected is
+never signed in to; a failed directory and a missing page of a list leave every other connection and
+credential as they were; Microsoft was asked only for connected tenants and only with `GET`. It makes
+its own organization and does not need the data of the others.
+
 Findings that are not yet remediated are written as expected-to-fail tests (`it.fails`,
 `test.fail`), so a fix makes them fail loudly until the marker is removed. MT-F1 to MT-F4 and the
 independent review findings CX-B3-01 to CX-B3-03 are remediated and their tests pass
@@ -132,6 +167,7 @@ independent review findings CX-B3-01 to CX-B3-03 are remediated and their tests 
 ## Limits
 
 The mock reproduces documented shapes and the faults a test scripts. It is not evidence of how
-Azure behaves. Real-Azure claims still need the live acceptance described in `docs/TESTING.md`.
-Token caching and refresh by `@azure/identity` are not exercised; the mock token source renews
-in the last quarter of a token's life.
+Azure or Microsoft Graph behaves. Real-Azure claims still need the live acceptance described in `docs/TESTING.md`.
+Token caching and refresh by `@azure/identity` are not exercised over time; the mock token source renews
+in the last quarter of a token's life. ON signs in with the real `@azure/identity`, but to a local
+server: how Microsoft Entra words a new error stays unknown until a real sign-in.

@@ -52,6 +52,7 @@ const rows = [
 vi.mock("@/lib/data/hooks", () => ({
   useConnections: () => ({ data: [] }),
   useSubscriptions: () => ({ data: [] }),
+  useClientName: () => (id: string) => `Client ${id}`,
   useRepoQuery: (key: unknown[]) => ({
     data: key[0] === "resources-by-key" ? new Map() : rows,
     error: null,
@@ -79,6 +80,10 @@ describe("policy names", () => {
   it("shows Microsoft's reference and the assignment's display name, and explains the missing name", () => {
     render(<AzurePolicy clientId="c1" />);
     const row = screen.getByText("enableDefenderForAPIS").closest("tr")!;
+    expect(within(row).getByText("Non-compliant")).toHaveAttribute(
+      "title",
+      "Microsoft's value: NonCompliant",
+    );
     expect(row).toHaveTextContent("Microsoft reference: enableDefenderForAPIS");
     expect(row).toHaveTextContent("Assignment: ASC Default");
     expect(row).not.toHaveTextContent(GUID);
@@ -88,12 +93,24 @@ describe("policy names", () => {
     expect(d).toHaveTextContent(GUID);
     expect(d).toHaveTextContent(ASSIGNMENT);
     expect(d).toHaveTextContent("AuditIfNotExists");
+    // In words above, and as Microsoft returned them under "Technical details".
+    expect(d).toHaveTextContent("Enforcement of the assignmentEnforced");
+    expect(d).toHaveTextContent(/Compliance state \(Microsoft\)\s*NonCompliant/);
+    expect(d).toHaveTextContent(/Enforcement mode \(Microsoft\)\s*Default/);
   });
   it("keeps a name Microsoft did return, and an assignment without a stored title by its own name", () => {
     render(<AzurePolicy clientId="c1" />);
     const row = screen.getByText("Require a tag").closest("tr")!;
     expect(row).toHaveTextContent("Assignment: require-tags");
     expect(row).not.toHaveTextContent("Microsoft reference");
+  });
+  it("the explanation of the section has Microsoft's own values, for whoever has no tooltips", () => {
+    render(<AzurePolicy clientId="c1" />);
+    fireEvent.click(screen.getByRole("button", { name: /^About this data: / }));
+    const d = within(screen.getByRole("dialog"));
+    expect(d.getByText("NonCompliant").previousElementSibling).toHaveTextContent("Non-compliant");
+    // This word belongs to this section alone.
+    expect(d.getByText("Default").previousElementSibling).toHaveTextContent("Enforced");
   });
   it("shows no compliance percentage", () => {
     const { container } = render(<AzurePolicy clientId="c1" />);

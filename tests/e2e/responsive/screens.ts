@@ -132,27 +132,61 @@ const PUBLIC: Screen[] = [
   }),
 ];
 
-/** The steps of "Connect Azure" before CloudLedger would contact Azure. Nothing is submitted. */
-const CONNECT: Screen[] = (["details", "prepare", "credentials", "errors"] as const).map(
-  (step, i) => ({
-    id: `connect-azure-${step}`,
-    route: "/app/connections/new",
-    access: "first-client",
-    path: "/app/connections/new",
-    prepare: async (page) => {
-      await page.getByRole("combobox", { name: "Client", exact: true }).click();
-      await page.getByRole("option").first().click();
-      await page.getByLabel("Connection name").fill("Contoso production tenant, Western Europe");
-      if (i >= 1) await page.getByRole("button", { name: /Continue/ }).click();
-      if (i >= 2) await page.getByRole("button", { name: /Enter credentials/ }).click();
-      if (i >= 3) {
-        await page.getByLabel("Directory (tenant) ID").fill("not-a-guid");
-        await page.getByRole("button", { name: "Verify and connect" }).click();
-        await page.getByText("Enter a GUID").first().waitFor();
-      }
-    },
+/** Add connection for the only client of the organization. */
+const connect = (id: string, query: string, prepare?: (page: Page) => Promise<void>): Screen => ({
+  id: `connect-${id}`,
+  route: "/app/connections/new",
+  access: "first-client",
+  path: `/app/connections/new${query}`,
+  prepare: async (page) => {
+    const client = page.getByRole("region", { name: "Choose a client" }).locator("li button");
+    if (id === "client") return client.first().waitFor();
+    await client.or(page.getByTestId("chosen-client")).first().waitFor();
+    if (await client.count()) await client.first().click();
+    await page.getByTestId("chosen-client").waitFor();
+    await prepare?.(page);
+  },
+});
+const services = async (page: Page, apps: RegExp) => {
+  await page.getByRole("radio", { name: /^Azure \+ Entra ID/ }).check();
+  await page.getByRole("radio", { name: apps }).check();
+};
+const form = (see: RegExp | null) => async (page: Page) => {
+  if (see) await page.getByRole("radio", { name: see }).check();
+  else await services(page, /^One App/);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Verify & connect" }).waitFor();
+};
+const refused = (see: RegExp | null) => async (page: Page) => {
+  await form(see)(page);
+  await page.getByLabel("Tenant ID").fill("not-a-guid");
+  await page.getByRole("button", { name: "Verify & connect" }).click();
+  await page.getByText("Enter a GUID").first().waitFor();
+};
+const AZURE = /^Azure resources/;
+const ENTRA = /^Microsoft Entra ID/;
+
+/** Setup and Authentication up to the check. Nothing is sent to Microsoft. */
+const CONNECT: Screen[] = [
+  connect("client", ""),
+  connect("setup", "", (page) => services(page, /^Two App/)),
+  connect("azure", "", form(AZURE)),
+  connect("azure-errors", "", refused(AZURE)),
+  connect("graph", "", form(ENTRA)),
+  connect("graph-errors", "", refused(ENTRA)),
+  connect("shared", "", form(null)),
+  connect("shared-errors", "", refused(null)),
+  connect("guide", "", async (page) => {
+    await form(null)(page);
+    await page.getByRole("button", { name: "View setup guide" }).click();
+    await page.getByRole("dialog").waitFor();
   }),
-);
+  connect("two", "", async (page) => {
+    await services(page, /^Two App/);
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("button", { name: "Verify & connect" }).nth(1).waitFor();
+  }),
+];
 
 const REPORTS = [
   "executive",
@@ -163,9 +197,22 @@ const REPORTS = [
   "infrastructure_changes",
   "optimization",
   "governance",
+  "identity",
 ] as const;
 
-/** The 18 modules, their tabs and detail pages. The same for the demo and the product. */
+/**
+ * With several directories one is chosen first; with one directory its list is already open.
+ * `name` is for a list that the first directory does not have.
+ */
+async function chooseDirectory(page: Page, name?: RegExp) {
+  const choose = page.getByRole("region", { name: "Choose a directory" });
+  const table = page.locator("main tbody tr").first();
+  await choose.or(table).first().waitFor({ timeout: 20_000 });
+  if (await choose.isVisible()) await choose.getByRole("button", { name }).first().click();
+  await table.waitFor({ timeout: 20_000 });
+}
+
+/** The 19 modules, their tabs and detail pages. The same for the demo and the product. */
 function modules(access: "demo" | "dense" | "sparse" | "viewer"): Screen[] {
   const base = access === "demo" ? "/demo" : "/app";
   const m = (id: string, path: string, extra: Partial<Screen> = {}): Screen => ({
@@ -185,6 +232,7 @@ function modules(access: "demo" | "dense" | "sparse" | "viewer"): Screen[] {
     m("costs", "/costs"),
     m("budgets", "/budgets"),
     m("security", "/security"),
+    m("identity", "/identity"),
     m("monitoring", "/monitoring"),
     m("changes", "/changes"),
     m("recommendations", "/recommendations"),
@@ -205,6 +253,23 @@ function modules(access: "demo" | "dense" | "sparse" | "viewer"): Screen[] {
   const tabs: Screen[] = [
     m("security-plans", "/security?tab=plans"),
     m("security-access", "/security?tab=access"),
+    m("identity-choose", "/identity?tab=users"),
+    m("identity-users", "/identity?tab=users", { prepare: chooseDirectory }),
+    // The first directory of the demo has no permission for groups, so its list is never shown.
+    m("identity-groups", "/identity?tab=groups", {
+      prepare: (page) => chooseDirectory(page, access === "demo" ? /^Northstar/ : undefined),
+    }),
+    m("identity-applications", "/identity?tab=applications", { prepare: chooseDirectory }),
+    m("identity-enterprise", "/identity?tab=applications&view=enterprise", {
+      prepare: chooseDirectory,
+    }),
+    m("identity-details", "/identity?tab=applications", {
+      prepare: async (page) => {
+        await chooseDirectory(page);
+        await page.locator("main tbody button").first().click();
+        await page.getByRole("dialog").waitFor();
+      },
+    }),
     m("monitoring-alerts", "/monitoring?tab=alerts"),
     m("monitoring-backup", "/monitoring?tab=backup"),
     m("monitoring-updates", "/monitoring?tab=updates"),
@@ -218,6 +283,7 @@ function modules(access: "demo" | "dense" | "sparse" | "viewer"): Screen[] {
     m("settings-data", "/settings?tab=data"),
     m("settings-profile", "/settings?tab=profile"),
     m("client-overview", "/clients", client),
+    m("connections-history", "/connections?view=history"),
     m("client-cloud", "/clients", { ...client, tab: "Connections & subscriptions" }),
     m("client-projects", "/clients", { ...client, tab: "Projects" }),
     ...[

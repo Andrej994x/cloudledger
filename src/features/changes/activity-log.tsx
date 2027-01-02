@@ -16,21 +16,16 @@ import {
 } from "@/components/ui/select";
 import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
-import {
-  MicrosoftSource,
-  MsValue,
-  RecordsEmpty,
-  armName,
-} from "@/features/shared/provider-records";
-import { useRepoQuery, useSubscriptions } from "@/lib/data/hooks";
+import { MsValue, RecordsEmpty, armName } from "@/features/shared/provider-records";
+import { fetchAllRows } from "@/lib/data/fetch-all";
+import { usePagedQuery, useSubscriptions } from "@/lib/data/hooks";
 import type { ActivityQuery } from "@/lib/data/repository";
 import { useScope } from "@/lib/data/scope-context";
 import { useHref, useRepository } from "@/lib/data/workspace-context";
 import { RANGE_PRESET_LABELS, rangeFromPreset, type RangePreset } from "@/lib/domain/dates";
 import { formatDate } from "@/lib/domain/format";
 import type { ActivityLogEntry } from "@/lib/domain/types";
-
-const PAGE_SIZE = 50;
+import { DetailsPopover, DetailLine } from "@/features/shared/read-details";
 
 /**
  * C2: Azure Activity Log events as collected by synchronization (control-plane operations,
@@ -49,11 +44,10 @@ export function ActivityLogView({ clientId }: { clientId: string | null }) {
   );
   const [preset, setPreset] = useState<RangePreset>("30d");
   const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
   const range = rangeFromPreset(preset);
   const query: ActivityQuery = { clientId, subscriptionId, from: range.from, to: range.to, search };
-  const events = useRepoQuery(["activity-log", query, page], (r) =>
-    r.listActivityLog({ ...query, page, pageSize: PAGE_SIZE }),
+  const events = usePagedQuery(["activity-log", query], (r, at) =>
+    r.listActivityLog({ ...query, ...at }),
   );
 
   const columns = useMemo<ColumnDef<ActivityLogEntry>[]>(
@@ -76,7 +70,7 @@ export function ActivityLogView({ clientId }: { clientId: string | null }) {
         cell: ({ row: { original: e } }) => (
           <div className="min-w-0 text-sm">
             <p className="font-mono text-xs break-all">{e.operationName}</p>
-            <p className="text-xs">
+            <div className="flex flex-wrap items-baseline gap-x-3 text-xs">
               {e.resourceId ? (
                 <Link href={href(`/inventory/${e.resourceId}`)} className="hover:underline">
                   {armName(e.resourceExternalId)}
@@ -86,7 +80,20 @@ export function ActivityLogView({ clientId }: { clientId: string | null }) {
                   {armName(e.resourceExternalId) || "No resource"}
                 </span>
               )}
-            </p>
+              <DetailsPopover title={e.operationName} label="Details">
+                <dl className="grid gap-1.5">
+                  <DetailLine label="Resource id">
+                    <MsValue value={e.resourceExternalId} mono />
+                  </DetailLine>
+                  <DetailLine label="Category">
+                    <MsValue value={e.category} />
+                  </DetailLine>
+                  <DetailLine label="Correlation id">
+                    <MsValue value={e.correlationId} mono />
+                  </DetailLine>
+                </dl>
+              </DetailsPopover>
+            </div>
           </div>
         ),
         meta: { className: "min-w-64 align-top" },
@@ -96,7 +103,7 @@ export function ActivityLogView({ clientId }: { clientId: string | null }) {
         header: "Status · level",
         enableSorting: false,
         cell: ({ row: { original: e } }) => (
-          <div className="flex flex-wrap gap-1 text-xs">
+          <div className="flex gap-1 text-xs">
             <Badge variant={e.status === "Failed" ? "danger" : "outline"}>
               {e.status ?? "Not reported"}
             </Badge>
@@ -111,18 +118,15 @@ export function ActivityLogView({ clientId }: { clientId: string | null }) {
         enableSorting: false,
         cell: ({ row: { original: e } }) => (
           <div className="text-xs">
-            <p className="break-all">
+            <p className="wrap-anywhere">
               <MsValue value={e.caller} />
             </p>
             <p className="text-muted-foreground">
               {subName.get(e.subscriptionId) ?? "Subscription"}
             </p>
-            {e.correlationId && (
-              <p className="font-mono text-[11px] text-muted-foreground">{e.correlationId}</p>
-            )}
           </div>
         ),
-        meta: { className: "w-56 align-top" },
+        meta: { className: "w-64 min-w-56 align-top" },
       },
     ],
     [href, subName],
@@ -130,24 +134,22 @@ export function ActivityLogView({ clientId }: { clientId: string | null }) {
 
   return (
     <section aria-label="Azure Activity Log">
-      <MicrosoftSource href="https://learn.microsoft.com/azure/azure-monitor/essentials/activity-log">
-        Control-plane operations from the Azure Activity Log as last collected (CloudLedger keeps 90
-        days). Events are Microsoft&apos;s records; CloudLedger does not interpret them.
-      </MicrosoftSource>
       <CapabilityReadState
         capability="activity"
         provider="Azure Activity Log"
         clientId={clientId}
         connections={connections}
+        aboutHref="https://learn.microsoft.com/azure/azure-monitor/essentials/activity-log"
+        about={
+          <p>
+            Control-plane operations from the Azure Activity Log as last collected (CloudLedger
+            keeps 90 days). Events are Microsoft&apos;s records; CloudLedger does not interpret
+            them.
+          </p>
+        }
       />
       <FilterBar>
-        <Select
-          value={preset}
-          onValueChange={(v) => {
-            setPreset(v as RangePreset);
-            setPage(1);
-          }}
-        >
+        <Select value={preset} onValueChange={(v) => setPreset(v as RangePreset)}>
           <SelectTrigger className="h-8 w-40" aria-label="Date range">
             <SelectValue />
           </SelectTrigger>
@@ -161,24 +163,14 @@ export function ActivityLogView({ clientId }: { clientId: string | null }) {
         </Select>
         <SearchInput
           value={search}
-          onChange={(v) => {
-            setSearch(v);
-            setPage(1);
-          }}
+          onChange={setSearch}
           placeholder="Search operation, caller, correlation id…"
         />
         <div className="ml-auto">
           <ExportCsvButton<ActivityLogEntry>
             name={`activity-log-${range.from}-${range.to}`}
-            load={async () => {
-              const out: ActivityLogEntry[] = [];
-              for (let p = 1; p <= 25; p++) {
-                const res = await repo.listActivityLog({ ...query, page: p, pageSize: 200 });
-                out.push(...res.rows);
-                if (out.length >= res.total || res.rows.length === 0) break;
-              }
-              return out;
-            }}
+            disabled={!events.total}
+            load={() => fetchAllRows((at) => repo.listActivityLog({ ...query, ...at }))}
             columns={[
               { header: "Event time", value: (e) => e.eventTime },
               { header: "Subscription", value: (e) => subName.get(e.subscriptionId) ?? "" },
@@ -195,7 +187,7 @@ export function ActivityLogView({ clientId }: { clientId: string | null }) {
       </FilterBar>
       {events.error ? (
         <ErrorState error={events.error} onRetry={() => void events.refetch()} />
-      ) : !events.isLoading && (events.data?.total ?? 0) === 0 && !search ? (
+      ) : !events.isLoading && events.total === 0 && !search ? (
         <RecordsEmpty
           capability="activity"
           connections={connections}
@@ -204,17 +196,13 @@ export function ActivityLogView({ clientId }: { clientId: string | null }) {
         />
       ) : (
         <DataTable
-          data={events.data?.rows ?? []}
+          data={events.rows}
           columns={columns}
           isLoading={events.isLoading}
+          busy={events.busy}
           getRowId={(e) => e.id}
           empty="No events match these filters."
-          pagination={{
-            page,
-            pageSize: PAGE_SIZE,
-            total: events.data?.total ?? 0,
-            onPageChange: setPage,
-          }}
+          pagination={events.pagination}
           caption="Azure Activity Log events"
         />
       )}

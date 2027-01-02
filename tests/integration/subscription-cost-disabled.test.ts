@@ -47,6 +47,7 @@ describe("C1-B3: SubscriptionCostDisabled lifecycle", () => {
         provider: "azure",
         display_name: "C1-B3 connection",
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status: "active",

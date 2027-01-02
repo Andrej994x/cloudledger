@@ -43,3 +43,43 @@ export async function readAll<T>(
     if (out.length >= max) throw new ResultTooLargeError(what);
   }
 }
+
+export class ListChangedError extends Error {
+  constructor(readonly what: string) {
+    super(`${what}: the list changed while it was read. Try again.`);
+  }
+}
+
+/**
+ * `readAll` for the lists people keep themselves (clients, projects, access of members): every
+ * page repeats the last row of the page before. A row added or removed in between moves it, and
+ * the list is read again instead of being shown, or saved, with a row missing.
+ *
+ * Changes that cancel each other out before that row leave it in its place, and with it every row
+ * after it: such a list is the one from the moment its earlier page was read. Only a row that
+ * changes its place in the order itself can be missed, so what is saved is read in order of its id.
+ */
+export async function readSteady<T>(
+  what: string,
+  page: (from: number, to: number) => PromiseLike<PageResult<T>>,
+  onError: (error: { message: string; code?: string }) => never,
+): Promise<T[]> {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const out: T[] = [];
+    for (let from = 0; ; from += DATA_API_PAGE - 1) {
+      const res = await page(from, from + DATA_API_PAGE - 1);
+      if (res.error) onError(res.error);
+      const rows = res.data ?? [];
+      if (from > 0 && (!rows.length || !sameRow(rows[0]!, out.at(-1)!))) break;
+      out.push(...(from > 0 ? rows.slice(1) : rows));
+      if (rows.length < DATA_API_PAGE) return out;
+      if (out.length >= MAX_COMPLETE_ROWS) throw new ResultTooLargeError(what);
+    }
+  }
+  throw new ListChangedError(what);
+}
+
+const sameRow = (a: unknown, b: unknown): boolean => {
+  const id = (x: unknown) => (x as { id?: unknown } | null)?.id;
+  return id(a) !== undefined ? id(a) === id(b) : JSON.stringify(a) === JSON.stringify(b);
+};

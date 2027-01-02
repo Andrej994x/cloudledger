@@ -64,6 +64,7 @@ describe("B2-W3: cost ingestion contract", () => {
         provider: "azure",
         display_name: "Costs",
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status: "pending",

@@ -56,18 +56,10 @@ function readerFor(
 describe("F-240: errors are redacted before every sink", () => {
   const db = admin();
   let orgId: string;
-  let clientId: string;
   const consoleCalls: unknown[][] = [];
 
   beforeAll(async () => {
     orgId = await createOrg(await createTestUser("redact-owner"), "Redaction Org");
-    const client = await db
-      .from("clients")
-      .insert({ organization_id: orgId, name: "Redaction client" })
-      .select("id")
-      .single();
-    if (client.error) throw client.error;
-    clientId = client.data.id;
     for (const m of ["log", "info", "warn", "error"] as const)
       vi.spyOn(console, m).mockImplementation((...args) => void consoleCalls.push(args));
   });
@@ -81,6 +73,14 @@ describe("F-240: errors are redacted before every sink", () => {
       .update({ status: "cancelled" })
       .eq("status", "queued")
       .eq("run_after", "2000-01-01T00:00:00+00:00");
+    // Its own client: within one client, a subscription is read through one connection only.
+    const client = await db
+      .from("clients")
+      .insert({ organization_id: orgId, name: `Redaction ${randomUUID().slice(0, 6)}` })
+      .select("id")
+      .single();
+    if (client.error) throw client.error;
+    const clientId = client.data.id;
     const conn = await db
       .from("cloud_connections")
       .insert({
@@ -89,6 +89,7 @@ describe("F-240: errors are redacted before every sink", () => {
         provider: "azure",
         display_name: `Redact ${randomUUID().slice(0, 6)}`,
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status: "active",
@@ -220,6 +221,7 @@ describe("F-240: errors are redacted before every sink", () => {
       ),
     );
     expect(sinks).not.toContain(MARKER);
+    expect(sinks).toContain("HTTP 400");
   });
 
   it("a token-endpoint failure, classified as the worker classifies it", async () => {

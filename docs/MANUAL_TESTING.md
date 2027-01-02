@@ -27,7 +27,7 @@ Legend: ☐ to do · ✅ passed · ❌ failed (link an issue)
 
 - ☐ _Explore Live Demo_ opens `/demo` without an account; the tour opens once.
 - ☐ Banner shows "Demo Mode — Synthetic Data" on every page.
-- ☐ Each of the 18 pages loads with data; switching clients rescopes every page.
+- ☐ Each of the 19 pages loads with data; switching clients rescopes every page.
 - ☐ Change a finding status, a recommendation status, create a budget → reload → still there.
 - ☐ _Reset Demo_ → confirmation → changes gone.
 - ☐ Creating a client, inviting a member, connecting Azure → "Not available in the public demo".
@@ -128,6 +128,25 @@ For each role sign in as a member and check what is visible and editable (matrix
   connections show the list read-only.
 
 Live Azure steps: [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#live-azure-integration-test-plan).
+
+## 5a. Microsoft Graph connection and Identity (fixture-free part)
+
+- ☐ **Add connection** offers Azure resources, Microsoft Entra ID, or both; next to the form are the three Graph
+  permissions, that they are tenant-wide and need admin consent, and **View setup guide**.
+- ☐ From a client page, **Add connection** and **Connect Azure** keep that client. Changing the client in the header
+  during the steps starts over with empty fields.
+- ☐ Leaving after **Verify & connect** starts nothing: the connection says "Connected" or "Awaiting selection". Only **Save & Sync**,
+  **Start sync** or **Sync now** queue a job.
+- ☐ Invalid ids, empty secret, past expiry date → field errors. No console or network entry contains
+  the secret.
+- ☐ Without a Graph connection: Identity and the client page say "not connected", and Azure pages look
+  as before.
+- ☐ Public demo → Identity: one list without permission shows the reason and no number; Horizon Digital
+  is not connected; a stale list keeps its date.
+- ☐ Finance and Viewer: no Identity in the menu; `/app/identity` says that the role does not include it.
+
+The test with a real application is a separate, approved step:
+[plan 7.4](./progress/MICROSOFT_GRAPH_CORE_PLAN.md#74-live-test-plan-later-separate-approval).
 
 ## 6. Intelligence pages (demo workspace)
 

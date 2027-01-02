@@ -22,6 +22,7 @@ const connection = {
 
 vi.mock("@/lib/data/hooks", () => ({
   useConnections: () => ({ data: [connection] }),
+  useSubscriptions: () => ({ data: [] }),
   useRepoQuery: (key: unknown[]) =>
     key[0] === "scope-resources"
       ? { data: undefined, error: lookupFailed, isLoading: false, refetch: vi.fn() }

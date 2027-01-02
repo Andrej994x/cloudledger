@@ -16,7 +16,9 @@ export function useSidewaysScroll<T extends HTMLElement>() {
     if (!el) return;
     const update = () => {
       const start = el.scrollLeft > 1;
-      const end = el.scrollWidth - el.clientWidth - el.scrollLeft > 1;
+      // A box that only clips does not count what it clips in every browser; its content does.
+      const width = Math.max(el.scrollWidth, el.firstElementChild?.scrollWidth ?? 0);
+      const end = width - el.clientWidth - el.scrollLeft > 1;
       setEdges((e) => (e.start === start && e.end === end ? e : { start, end }));
     };
     update();

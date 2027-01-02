@@ -1,11 +1,13 @@
 "use client";
 
 import { Archive, BellRing, ClipboardCheck, TrendingUp } from "lucide-react";
-import { StatTile } from "@/components/shared/stat-tile";
+import { StatTile, TILE_GRID } from "@/components/shared/stat-tile";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useConnectionsLookup } from "@/features/shared/connections-lookup";
+import { useCostRead } from "@/features/shared/cost-read";
+import { useCostOverview } from "@/features/shared/insights";
 import {
-  forecastDetails,
+  forecastState,
   ForecastTileValue,
   forecastTileHint,
   useForecast,
@@ -16,6 +18,7 @@ import { useSourceTile } from "@/features/shared/source-tile";
 import { useCan, useHref } from "@/lib/data/workspace-context";
 import { addDays, toISODate } from "@/lib/domain/dates";
 import { formatNumber } from "@/lib/domain/format";
+import { useScope } from "@/lib/data/scope-context";
 
 /**
  * C6: Microsoft operational facts on the dashboard. Each tile is a count of Microsoft records
@@ -26,6 +29,11 @@ export function OperationsRow({ clientId }: { clientId: string | null }) {
   const href = useHref();
   const connections = useConnectionsLookup(clientId);
   const forecast = useForecast();
+  const scope = useScope();
+  const costRead = useCostRead(clientId, scope.subscriptionId);
+  const costs = useCostOverview(clientId, scope);
+  // The spend tile already gives the reason when there is no cost at all.
+  const noCosts = !costs.isLoading && !costs.error && costs.overview.length === 0;
   const alerts = useScopedAlerts("current");
   const since = addDays(toISODate(new Date()), -14);
   const jobs = useProviderRecords("dash-backup-jobs", ["backup_job"], "all", { from: since });
@@ -63,10 +71,10 @@ export function OperationsRow({ clientId }: { clientId: string | null }) {
     ...policy,
   });
   return (
-    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="operations-row">
+    <div className={TILE_GRID[4]} data-testid="operations-row">
       {can("costs.view") && (
         <StatTile
-          label="Forecast, rest of month (Microsoft)"
+          label="Microsoft forecast, rest of month"
           icon={<TrendingUp />}
           href={href("/costs")}
           value={
@@ -76,8 +84,8 @@ export function OperationsRow({ clientId }: { clientId: string | null }) {
               <ForecastTileValue forecast={forecast} />
             )
           }
-          hint={forecastTileHint(forecast)}
-          details={forecastDetails(forecast)}
+          hint={forecastTileHint(forecast, noCosts ? costRead : null)}
+          state={forecastState(forecast)}
         />
       )}
       {can("monitoring.view") && (
@@ -87,9 +95,7 @@ export function OperationsRow({ clientId }: { clientId: string | null }) {
           href={href("/monitoring?tab=alerts")}
           {...alertTile(
             fired,
-            severityText && fired > 0
-              ? `${severityText} (Microsoft severity). Monitor condition Fired, as returned by Azure Monitor`
-              : "Monitor condition Fired, as returned by Azure Monitor",
+            severityText && fired > 0 ? severityText : "Monitor condition Fired",
           )}
         />
       )}
@@ -98,18 +104,15 @@ export function OperationsRow({ clientId }: { clientId: string | null }) {
           label="Failed backup jobs (14 days)"
           icon={<Archive />}
           href={href("/monitoring?tab=backup")}
-          {...jobTile(failedJobs, "Job status Failed, as returned by Azure Backup")}
+          {...jobTile(failedJobs, "Azure Backup jobs with status Failed")}
         />
       )}
       {can("governance.view") && (
         <StatTile
-          label="NonCompliant policy records"
+          label="Non-compliant policy records"
           icon={<ClipboardCheck />}
           href={href("/governance?tab=policy")}
-          {...policyTile(
-            nonCompliant,
-            "Policy state records, as returned by Azure Policy (not a percentage)",
-          )}
+          {...policyTile(nonCompliant, "Azure Policy state records")}
         />
       )}
     </div>

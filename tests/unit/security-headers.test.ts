@@ -136,6 +136,11 @@ describe("proxy security headers", () => {
 });
 
 describe("next.config.ts headers", () => {
+  it("the development server serves the address the sign-in links use, and no other one", () => {
+    // Without it `next dev` at 127.0.0.1 refuses the page its updates and no form becomes usable.
+    expect(nextConfig.allowedDevOrigins).toEqual(["127.0.0.1"]);
+  });
+
   it("sends HSTS, framing, sniffing and permissions headers everywhere, and locks API responses", async () => {
     const rules = await nextConfig.headers!();
     const all = new Map(

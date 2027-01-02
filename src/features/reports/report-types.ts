@@ -1,3 +1,4 @@
+import { formatDate } from "@/lib/domain/format";
 import { z } from "zod";
 import { todayISO } from "@/lib/domain/dates";
 import type { Permission } from "@/lib/permissions";
@@ -15,7 +16,17 @@ export const REPORT_REQUEST_LABELS: Record<"html" | "csv" | "pdf", string> = {
 
 export const REPORT_TYPES: Record<
   ReportType,
-  { label: string; description: string; permission: Permission; usesPeriod: boolean }
+  {
+    label: string;
+    description: string;
+    permission: Permission;
+    usesPeriod: boolean;
+    /**
+     * "directory": whole Microsoft Entra tenants of a client. A subscription, project or
+     * environment is no part of one, so the report cannot be narrowed to them.
+     */
+    scope?: "directory";
+  }
 > = {
   executive: {
     label: "Executive summary",
@@ -72,6 +83,14 @@ export const REPORT_TYPES: Record<
     permission: "governance.view",
     usesPeriod: false,
   },
+  identity: {
+    label: "Microsoft identity",
+    description:
+      "Counts per connected Microsoft Entra directory, application credentials that expired or end soon, owners and high-impact permissions, with the date of each read. No list of people.",
+    permission: "identity.view",
+    usesPeriod: false,
+    scope: "directory",
+  },
 };
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -92,6 +111,8 @@ export const reportParamsSchema = z
     subscription: optionalId,
     project: optionalId,
     environment: optionalId,
+    /** One directory (its Microsoft Graph connection); only in a report on directories (H-09). */
+    directory: optionalId,
     from: isoDate,
     to: isoDate,
   })
@@ -101,14 +122,27 @@ export const reportParamsSchema = z
   .refine((p) => p.from <= p.to, { message: "Start date must be before end date" })
   .refine((p) => (Date.parse(p.to) - Date.parse(p.from)) / 86_400_000 <= 366, {
     message: "Reports cover at most one year",
-  });
+  })
+  // An old link can still name one; the report covers whole directories and says so.
+  .transform((p) =>
+    REPORT_TYPES[p.type].scope === "directory"
+      ? { ...p, subscription: null, project: null, environment: null }
+      : { ...p, directory: null },
+  );
 export type ReportParams = z.output<typeof reportParamsSchema>;
 /** Parameters as written by callers: the refinements may be left out. */
 export type ReportParamsInput = z.input<typeof reportParamsSchema>;
 
 // The lookup fetches whole lists, but only for dimensions present in this scope.
 export function reportScopeKey(p: ReportParams | null) {
-  return ["report-scope", p?.client ?? null, !!p?.subscription, !!p?.project, !!p?.environment];
+  return [
+    "report-scope",
+    p?.client ?? null,
+    !!p?.subscription,
+    !!p?.project,
+    !!p?.environment,
+    !!p?.directory,
+  ];
 }
 
 // Snapshot requests still require two dates in the audit schema. Record the UTC
@@ -122,7 +156,9 @@ export function reportRange(
 }
 
 export function reportPeriod(type: ReportType, from: string, to: string) {
-  return REPORT_TYPES[type].usesPeriod ? `${from} – ${to}` : "Current state";
+  return REPORT_TYPES[type].usesPeriod
+    ? `${formatDate(from)} – ${formatDate(to)}`
+    : "Current state";
 }
 
 export function reportExportSuffix(p: ReportParams) {
@@ -135,5 +171,6 @@ export function reportQueryString(p: ReportParamsInput): string {
   if (p.subscription) q.set("subscription", p.subscription);
   if (p.project) q.set("project", p.project);
   if (p.environment) q.set("environment", p.environment);
+  if (p.directory) q.set("directory", p.directory);
   return q.toString();
 }

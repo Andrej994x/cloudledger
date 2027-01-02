@@ -54,6 +54,7 @@ describe("B3-W3: zero versus missing cost days through the worker", () => {
         provider: "azure",
         display_name: "Cost days",
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status: "pending",

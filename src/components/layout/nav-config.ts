@@ -4,6 +4,7 @@ import {
   Bell,
   Building2,
   Cable,
+  ContactRound,
   FileText,
   FolderKanban,
   GitCompareArrows,
@@ -88,6 +89,7 @@ export const NAV_GROUPS: NavGroup[] = [
         permission: "security.view",
         tour: "nav-security",
       },
+      { label: "Identity", path: "/identity", icon: ContactRound, permission: "identity.view" },
       { label: "Monitoring", path: "/monitoring", icon: Activity, permission: "monitoring.view" },
       { label: "Changes", path: "/changes", icon: GitCompareArrows, permission: "changes.view" },
       {

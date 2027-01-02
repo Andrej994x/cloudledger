@@ -23,7 +23,7 @@ documentation review (`10`, `11`).
 | OD-AZ-15 | Policy compliance percentage                                       | **Show state counts only** in V1. If a percentage is wanted, use Microsoft's documented formula (compliance-states page), label it as such, and show its inputs. The Resource Graph sample uses a different formula | No (new)                     |
 | OD-AZ-14 | Defender plans at resource level (one GET per VM)                  | **Defer to V2**; V1 reads subscription-level plans                                                                                                                                                                  | No (new)                     |
 | OD-AZ-07 | Which items enter the Action Center                                | **Monitor alerts only** (Microsoft lifecycle exists); Policy states stay in Governance                                                                                                                              | No (new)                     |
-| OD-AZ-05 | Microsoft Graph principal names                                    | **V2**                                                                                                                                                                                                              | No                           |
+| OD-AZ-05 | Microsoft Graph principal names                                    | **V2**. Superseded on 2026-12-24 by GR-01: approved as an optional, read-only connection ([plan](../../progress/MICROSOFT_GRAPH_CORE_PLAN.md))                                                                      | No                           |
 
 ## 3. Data and permissions
 

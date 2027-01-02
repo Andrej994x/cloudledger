@@ -55,6 +55,31 @@ test("the demo never calls Supabase or authenticated APIs", async ({ page }) => 
   expect(errors).toEqual([]);
 });
 
+/**
+ * Seen three times in a development tab and not reproduced: a page that loads again and again. What a
+ * built application does by itself is fixed here; a tab of `next dev` is described in
+ * docs/LOCAL_DEVELOPMENT.md.
+ */
+test("a page that is left open does not load again by itself", async ({ page }) => {
+  test.setTimeout(120_000);
+  // Loads of the page itself and its data. The CAPTCHA at sign-in has a frame of its own.
+  let loads = 0;
+  page.on("request", (r) => {
+    if (r.frame() !== page.mainFrame()) return;
+    if (r.isNavigationRequest() || r.headers()["rsc"]) loads++;
+  });
+  for (const path of ["/login", "/demo", "/demo/actions", "/demo/connections", "/demo/identity"]) {
+    await page.goto(path, { waitUntil: "load" });
+    await page.evaluate(() => Object.assign(window, { stillThisPage: true }));
+    // Links in view are prefetched first. "networkidle" never comes with the CAPTCHA.
+    await page.waitForTimeout(4_000);
+    loads = 0;
+    await page.waitForTimeout(8_000);
+    expect(await page.evaluate(() => "stillThisPage" in window), path).toBe(true);
+    expect(loads, path).toBe(0);
+  }
+});
+
 test("the client switcher scopes the workspace", async ({ page }) => {
   await page.goto("/demo/inventory");
   await expect(page.getByRole("heading", { level: 1, name: "Inventory" })).toBeVisible();
@@ -72,8 +97,10 @@ test("demo changes stay in the browser and can be reset", async ({ page }) => {
   await page.getByRole("button", { name: /New budget/ }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Name", { exact: true }).fill("Browser-only Budget");
+  await dialog.getByLabel("Scope", { exact: true }).click();
+  await page.getByRole("option", { name: "Whole organization" }).click();
   await dialog.getByLabel("Amount", { exact: true }).fill("1234");
-  await dialog.getByRole("button", { name: /Create|Save/ }).click();
+  await dialog.getByRole("button", { name: "Create budget", exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByText("Browser-only Budget").first()).toBeVisible();
 
@@ -92,7 +119,7 @@ test("account-level actions are refused in the public demo", async ({ page }) =>
   await page.getByRole("button", { name: /New client/ }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Name", { exact: true }).fill("Should not exist");
-  await dialog.getByRole("button", { name: /Create|Save/ }).click();
+  await dialog.getByRole("button", { name: "Create client", exact: true }).click();
   await expect(page.getByText("Not available in the public demo").first()).toBeVisible();
 });
 
@@ -164,6 +191,26 @@ test("the scope narrows to a subscription, project or environment and persists (
   await page.getByRole("button", { name: "Open report" }).click();
   await expect(page).toHaveURL(/environment=/);
   await expect(page.getByTestId("report-scope")).toContainText("Environment: Production");
+});
+
+test("a subscription scope never narrows the data of a directory", async ({ page }) => {
+  await page.goto("/demo/connections");
+  // Northstar has Azure and two directories.
+  await page
+    .getByRole("region", { name: "Northstar Technologies", exact: true })
+    .getByRole("button", { name: /^Resources of/ })
+    .first()
+    .click();
+  await expect(page).toHaveURL(/\/demo\/inventory/);
+  await page.getByTestId("scope-refiner").first().click();
+  await page.getByRole("combobox", { name: "Subscription", exact: true }).click();
+  await page.getByRole("option").nth(1).click();
+  await expect(page.getByTestId("scope-tenant")).toContainText(/^Tenant .*is not narrowed/);
+  await page.keyboard.press("Escape");
+  await page.goto("/demo/actions");
+  await expect(page.getByTestId("scope-notice")).toContainText(
+    "Items of Microsoft Entra directories stay",
+  );
 });
 
 test("a report link with a scope outside its client is refused (F-404)", async ({ page }) => {
@@ -259,5 +306,9 @@ test("a change row is short and its details hold the full record (C7.3)", async 
   await row.getByRole("button", { name: /View details/ }).click();
   const details = page.getByRole("dialog");
   await expect(details).toContainText("Recorded by Azure Resource Graph");
-  await expect(details).toContainText("demo-corr-");
+  await expect(details).toContainText("CC-200");
+  // The IDs wait under the technical details.
+  await expect(details.getByText(/demo-corr-/)).toBeHidden();
+  await details.getByText("Technical details").click();
+  await expect(details.getByText(/demo-corr-/).first()).toBeVisible();
 });

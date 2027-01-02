@@ -265,7 +265,7 @@ describe("credential lifecycle", () => {
         {
           action: "connection.credentials_revoked",
           actor_id: manager.id,
-          metadata: { cancelled_jobs: 2 },
+          metadata: { cancelled_jobs: 2, provider: "azure" },
         },
       ]);
       // No new job is accepted until re-authorized.

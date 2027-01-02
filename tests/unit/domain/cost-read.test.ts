@@ -38,9 +38,10 @@ describe("cost read state (F-01, CBD-31)", () => {
       message:
         "Azure did not accept the connection's credential (HTTP 401, InvalidAuthenticationToken).",
     };
-    const mapped = toConnection({ capabilities: { costs } } as unknown as Parameters<
-      typeof toConnection
-    >[0]);
+    const mapped = toConnection({
+      display_name: "A",
+      capabilities: { costs },
+    } as unknown as Parameters<typeof toConnection>[0]);
     expect(mapped.capabilities.costs).toMatchObject({
       status: "error",
       lastCompleteAt: costs.lastCompleteAt,
@@ -151,7 +152,9 @@ describe("cost read state (F-01, CBD-31)", () => {
       externalId: id,
       displayName: id,
       state: "Enabled",
+      tenantId: null,
       isSelected: true,
+      choice: "person",
       lastSyncAt: null,
       costHistoryFrom: connectionId === "b" ? "2026-11-01" : null,
       costCompleteAt: connectionId === "b" ? "2026-12-15T08:00:00Z" : null,

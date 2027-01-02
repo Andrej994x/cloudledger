@@ -242,6 +242,7 @@ export class ArmTransport {
       const token = await this.getToken();
       this.requests++;
       let res: Response;
+      let text: string | null = null;
       try {
         res = await this.fetchImpl(url, {
           method,
@@ -254,6 +255,11 @@ export class ArmTransport {
           redirect: "error",
           signal: AbortSignal.timeout(this.timeoutMs),
         });
+        // 204 No Content carries no body; callers interpret it (e.g. cost data unavailable).
+        if (res.status === 204) return null as T;
+        // The body arrives after the status and can be cut off or time out by itself. That is
+        // the same network problem as before it. Every request here reads, so repeating it is safe.
+        if (res.ok) text = await res.text();
       } catch (e) {
         if (attempt < this.maxRetries) {
           await this.sleep(backoff(attempt));
@@ -261,14 +267,7 @@ export class ArmTransport {
         }
         throw new AzureApiError(0, networkCode(e), null, attempt > 0);
       }
-      // 204 No Content carries no body; callers interpret it (e.g. cost data unavailable).
-      if (res.status === 204) return null as T;
-      if (res.ok)
-        return (
-          opts.exactNumberKeys?.length
-            ? parseJsonExact(await res.text(), opts.exactNumberKeys)
-            : await res.json()
-        ) as T;
+      if (text !== null) return parseAnswer(text, opts) as T;
       if (RETRYABLE.has(res.status)) {
         const wait = retryAfter(res);
         if (wait !== null && wait > MAX_RETRY_WAIT_MS) {
@@ -319,6 +318,65 @@ export class ArmTransport {
         throw new IncompleteResultError("malformed", operation);
       next = body.nextLink ? ArmTransport.url(body.nextLink) : null;
     }
+  }
+}
+
+/** A request other than the one a list-only reader may send. Blocked before it is sent. */
+export class ListOnlyViolationError extends Error {
+  constructor(method: string, path: string) {
+    super(`Blocked ${method} ${path}: this run may only read the list of subscriptions, once`);
+    this.name = "ListOnlyViolationError";
+  }
+}
+
+/**
+ * The transport of a controlled run that may read only the list of subscriptions
+ * (`pnpm sync:controlled --subscriptions-only`). Whatever the code above it asks for, at most one
+ * request leaves: one GET of `/subscriptions`, never repeated. A list that Azure continues on
+ * another page ends as incomplete, before that page is asked for.
+ */
+export class SubscriptionListTransport extends ArmTransport {
+  private sent = false;
+
+  constructor(getToken: TokenProvider, opts: Omit<TransportOptions, "maxRetries"> = {}) {
+    super(getToken, { ...opts, maxRetries: 0 });
+  }
+
+  override async request<T>(
+    method: ArmMethod,
+    url: URL,
+    body?: unknown,
+    opts: RequestOptions = {},
+  ): Promise<T> {
+    const allowed =
+      method === "GET" &&
+      body === undefined &&
+      url.origin === ARM_ORIGIN &&
+      url.pathname === "/subscriptions" &&
+      [...url.searchParams.keys()].join() === "api-version";
+    if (!allowed || this.sent) throw new ListOnlyViolationError(method, url.pathname);
+    this.sent = true;
+    return super.request<T>(method, url, body, opts);
+  }
+
+  override pages<T>(
+    url: URL,
+    operation: string,
+    _maxPages?: number,
+    opts: RequestOptions = {},
+  ): AsyncGenerator<T[]> {
+    return super.pages<T>(url, operation, 1, opts);
+  }
+}
+
+/** An answer that arrived whole and is not JSON. Its text is not part of the error (F-240). */
+function parseAnswer(text: string, opts: RequestOptions): unknown {
+  try {
+    return opts.exactNumberKeys?.length
+      ? parseJsonExact(text, opts.exactNumberKeys)
+      : JSON.parse(text);
+  } catch {
+    throw new IncompleteResultError("malformed", "response");
   }
 }
 

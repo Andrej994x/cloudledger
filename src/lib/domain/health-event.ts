@@ -17,6 +17,20 @@ export function serviceWindowLabel(e: HealthEvent) {
 }
 
 /**
+ * O-1: Microsoft's status of a service event and, apart from it, why CloudLedger lists it in the
+ * history. The end of an impact window is a date, not Microsoft's word that the event is over,
+ * and an event Microsoft stopped returning keeps only the last status that was read.
+ */
+export function serviceEventState(e: HealthEvent): string {
+  if (!e.providerStatus) return serviceWindowLabel(e);
+  const status = `${e.providerStatus} (Microsoft)`;
+  if (!eventClosed(e) || e.providerStatus === "Resolved") return status;
+  return e.resolvedAt
+    ? `${status}, impact window ended`
+    : `No longer returned by Microsoft, last status ${e.providerStatus}`;
+}
+
+/**
  * D-2: the end date Microsoft gives for an event's impact window, for display. It is a date, not
  * a confirmation: an event may stay Active after it, or carry one years ahead (a retirement).
  * Whether an event is mitigated is only Microsoft's own status (`providerStatus`).

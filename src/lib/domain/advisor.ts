@@ -31,6 +31,8 @@ export type AdvisorSavingsField = (typeof ADVISOR_SAVINGS_FIELDS)[number];
 
 /** Shown with every Advisor savings value: no period is inferred from a field name. */
 export const SAVINGS_PERIOD_LABEL = "Period not specified by Microsoft";
+/** The same in a table cell. */
+export const SAVINGS_PERIOD_SHORT = "period not specified";
 
 /** Limitations stored with every Advisor record that carries a savings estimate (N9). */
 export const ADVISOR_SAVINGS_LIMITATIONS =

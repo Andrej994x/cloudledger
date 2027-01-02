@@ -35,18 +35,33 @@ test("a Viewer sees stale data on every C1 surface with no worker running (C1-13
   await signIn(page, viewer);
 
   await page.goto("/app/connections");
-  await expect(page.getByTestId("connection-freshness")).toContainText("Stale data: costs");
+  // Connected is one answer, that something is missing another one; what it is stands in the details.
+  const row = page.getByTestId(`azure-connection-${connectionId}`);
+  await expect(row.getByTestId("connection-status")).toHaveText("Connected");
+  await expect(row.getByTestId("data-notice")).toContainText("Data incomplete.");
+  await row.getByRole("button", { name: "See what" }).click();
+  await expect(page.getByTestId("source-metrics")).toContainText("Unavailable");
+  await page.getByRole("dialog").getByRole("tab", { name: "Overview" }).click();
+  const state = page.getByRole("dialog").getByTestId("data-state");
+  await expect(state).toContainText("1 of 21 up to date");
+  await state.getByRole("button").click();
+  const sources = page.getByRole("dialog", { name: "Data sources of Stale Azure" });
+  await expect(sources).toContainText("costs");
+  await expect(sources).toContainText("metrics: The latest read failed.");
+  await page.keyboard.press("Escape");
 
   await page.goto(`/app/connections?connection=${connectionId}`);
-  await expect(page.getByText(/Last complete result .* \(5 days ago\)$/)).toBeVisible();
-  await expect(page.getByText("Stale", { exact: true }).first()).toBeVisible();
+  await page.getByRole("dialog").getByRole("tab", { name: "Data sources" }).click();
+  await expect(page.getByTestId("source-costs")).toContainText("5 days ago");
   // F-02 (CBD-31): an attempted read without a complete result is named, never "not yet collected".
-  await expect(page.getByText("Latest read failed; no complete read yet").first()).toBeVisible();
+  await expect(page.getByTestId("source-metrics")).toContainText("Unavailable");
   await expect(page.getByText("Not yet collected")).toHaveCount(0);
 
   await page.goto("/app");
-  await expect(page.getByTestId("connection-freshness")).toContainText("Stale data: costs");
+  await expect(page.getByTestId("dashboard-data-notice")).toContainText(
+    /Stale Azure \(Azure\): stale, last complete read 5 days ago \(costs\)/,
+  );
 
   await page.goto("/app/actions");
-  await expect(page.getByText("Data from Stale Azure is stale")).toBeVisible();
+  await expect(page.getByText("Data from Stale Azure (Azure) is stale")).toBeVisible();
 });

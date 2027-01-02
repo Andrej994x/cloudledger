@@ -38,11 +38,27 @@ issue).
   [AZURE_CONNECTION_GUIDE.md](./AZURE_CONNECTION_GUIDE.md#what-each-built-in-role-actually-grants-f-25)).
   It explicitly tells the user never to grant Contributor or Owner, so the guarantee also
   holds independently of CloudLedger's code.
+- **Microsoft Graph** has its own transport, `GraphTransport`
+  (`src/lib/cloud/providers/graph/transport.ts`); `ArmTransport` stays limited to Azure Resource
+  Manager (PC-15 in [PRODUCT_CONTRACT.md](./PRODUCT_CONTRACT.md)). It has no function that sends an
+  arbitrary request. Before every request, Microsoft's paging links included, it refuses:
+  - any method other than `GET`, any origin other than `https://graph.microsoft.com`, and redirects;
+  - any path other than four v1.0 lists (users, groups, applications, service principals), the owners,
+    members, federated credentials and `appRoleAssignments` of one of their objects, and one service
+    principal by its id;
+  - any `$select` or `$expand` other than CloudLedger's own, and any other query parameter.
+- **An application that can change something is refused (GR-10).** The application permissions Microsoft
+  returns are compared with its published reference before the connection is stored and in every
+  synchronization. Entra directory roles, Azure roles, ownership and delegated permissions are not
+  visible to this check, and the interface says so. A finding stays until a later check shows that the
+  permission is gone; a check that cannot be made does not clear it
+  ([guide](./ENTRA_CONNECTION_GUIDE.md#what-cloudledger-can-and-cannot-check-about-the-application-gr-10)).
 - Configuration evidence for the security rules (SQL firewall and auditing, App Service
   configuration, diagnostic settings, backup items) is read with `GET` through the same
   transport (`AzureReader.armGet` / `armList`), plus one Resource Graph query
   (`src/lib/cloud/providers/azure/security-evidence.ts`).
-- Tests: `tests/unit/azure-transport.test.ts` (blocked methods, blocked origins, allowed query
+- Tests: `tests/unit/graph/transport.test.ts` and `tests/unit/graph/permissions.test.ts` (Microsoft
+  Graph), `tests/unit/azure-transport.test.ts` (blocked methods, blocked origins, allowed query
   POSTs), `tests/unit/azure-evidence-client.test.ts` (evidence reads are GET-only, at the
   documented paths and API versions, with complete paging).
 
@@ -75,6 +91,12 @@ flowchart LR
   (demo organizations excepted). An `aal1` session of any role — Viewer included — reads
   nothing and changes nothing; sensitive changes additionally need a TOTP verification within
   10 minutes. See [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md).
+- **An open page drops what it loaded when access is taken away** (`src/features/live`). It asks for
+  the member's own role, clients and membership at least every 30 seconds while visible; then it
+  clears the page, its dialogs and the browser's memory, and it hides everything when access could
+  not be confirmed for 5 minutes. This limits how long loaded data stays on a screen. It is not
+  authorization: that is the row level security above
+  ([how it works and its limits](./progress/UI_UX_BACKLOG.md#application-wide-task-data-already-on-an-open-page-cx-j-01)).
 - The permission matrix lives in SQL (`private.role_permissions`); the TypeScript copy
   (`src/lib/permissions`) only drives the UI. `tests/integration/permissions.test.ts` proves
   the two are identical. See [ROLE_PERMISSIONS.md](./ROLE_PERMISSIONS.md).
@@ -97,6 +119,9 @@ flowchart LR
   - `supabase/tests/database/018_private_function_grants.test.sql` (pgTAP) — no function in
     `private` is executable by PUBLIC or `anon`; every `private` function an RLS policy calls
     stays executable by `authenticated`; the settings CHECK constraint still works for owners.
+  - `tests/integration/audit-access.test.ts` — the audit log through the Data API with members limited to
+    some clients: by id, filter, count and file; a deleted client, another organization, no second factor;
+    and no other table with a client is readable without a check of the client.
   - `tests/integration/connections.test.ts`, `clients.test.ts`, `sync-engine.test.ts`
     (tenant scoping of the worker).
   - `tests/integration/authorization-matrix-r3.test.ts` (R3b) — builds the table list from
@@ -107,6 +132,56 @@ flowchart LR
     refusals must come from RLS (`42501`) or a tenant-scoped foreign key (`23503`), never
     from an unrelated constraint.
 
+### Directory data (Microsoft Graph Core)
+
+`directory_objects` and `directory_credentials` hold personal data of a customer's whole tenant. `directory_links`,
+`directory_link_reads`, `directory_api_permissions`, `directory_changes` and `directory_read_results` hold ids, permissions,
+dates and numbers, and are protected in the same way.
+
+- **Read:** only with `identity.view` and access to the client, by row-level security. The functions the
+  pages use (all `directory_*` functions) run with the caller's rights, so a manipulated id returns nothing.
+- **Numbers of a directory are information of the directory (C-16).** A synchronization job is readable with
+  `connections.view`, so a trigger moves the numbers per list from the job to `directory_read_results`, and its
+  events need `identity.view`. State and reason of a failure stay with the job. The details of a connection ask for
+  the numbers only when the reader has `identity.view`; everybody else reads "No access" there.
+- **Notifications follow today's access (L-07).** Each carries the permission it was sent under. Whoever loses the
+  client or the permission no longer reads its title, text or link, also not through the Data API.
+- **History** holds no name, address or profile value of a person; a constraint refuses the name of a user.
+- **Write:** only a leased `identity` job, and only rows of its own connection, organization, client and
+  tenant (`private.enforce_directory_row`, `private.enforce_sync_lease`). An Azure job cannot write
+  them, and an identity job cannot write Azure data. Relations, reads and history are written only by
+  `sync_commit_directory` and `sync_commit_directory_links`; not even the server key can write them directly.
+- **Names in Azure role assignments** need the same organization, client, tenant, principal type and
+  object id. The same object id in another tenant never matches.
+- **One application for both services only by choice (GR-11):** within an organization the database refuses
+  the same application for the Azure and the Microsoft Graph connection of one tenant (`CLG01`), unless
+  both belong to one client and were connected as one App Registration. An administrator limited to some
+  clients can learn from this refusal that a tenant and application pair is in use somewhere in the
+  organization. It needs both exact ids and names no client.
+- **A shared application is one identity.** Whoever obtains its secret can use the Azure role and read the
+  directory of the whole tenant. CloudLedger stores two sealed copies, one for each connection, so that the
+  two can be disconnected, read and fail separately. **This is independence inside CloudLedger, not
+  isolation of the identity**, and the interface says so before the choice. Two applications separate the
+  two.
+- **The two copies change together** (`replace_shared_credential`), one change at a time for each
+  application. Replacing only one is refused (`CLG02`), so no copy keeps an old secret unnoticed,
+  and so is a replacement that was checked before another one was stored.
+- **Using the stored secret again** is the only case in which a request of a signed-in user opens a stored
+  credential. `get_shareable_credential` is callable by the server only, needs a live session with a second
+  factor and the right to manage that connection, and locks both. The secret stays in the server's
+  memory, is sent only to Microsoft Entra ID and is stored sealed for the other connection. Tenant,
+  application, client and organization are taken from the existing connection, never from the request.
+- **A shared tenant is never confirmed for a hidden client:** the warning before connecting is built from
+  rows the caller can read. An administrator limited to some clients gets the same note for every
+  tenant, so tenant ids cannot be tried out to find the tenants of other clients (CX-B-01).
+- **Logs, job events and the audit log** contain statuses, allowlisted codes and counts, never a name, an
+  address, a token or a secret. Secret hints, keys and thumbprints are dropped while parsing.
+- Tests: `supabase/tests/database/035_microsoft_graph_core.test.sql`, `036_shared_application.test.sql`,
+  `039_directory_relations_history.test.sql`, `tests/integration/graph-relations.test.ts`,
+  `tests/integration/shared-application.test.ts`,
+  `tests/integration/graph-identity.test.ts`, `tests/integration/graph-tenant-notice.test.ts`,
+  `tests/integration/authorization-matrix-r3.test.ts`, `tests/isolated/graph.acceptance.test.ts`.
+
 ### Secret-key call sites and live sessions (R3)
 
 Every server path that uses the secret-key client, or contacts Azure, for a signed-in user
@@ -114,15 +189,19 @@ first confirms that the database still considers the session live. A session tha
 (sign-out, deletion, an email change, the maximum age) cannot finish a privileged step it
 began earlier. The review covered every `createAdminClient()` call (2026-12-10):
 
-| Call site                                                | Session check                                                                                                                                                                                                      |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `connectServicePrincipal`, `replaceConnectionSecret`     | `getLiveSession` before any Azure contact; the credential is written by the user-scoped transactional RPC                                                                                                          |
-| `startAzureConsent`, consent sign-in and callback routes | `getLiveSession` (aal2); every service-role consent step calls `private.lock_live_session` with the session that started the transaction, row locked                                                               |
-| `recordConnectionCheck`                                  | runs only after a user-scoped write succeeded; the database re-checks that the actor may manage the connection                                                                                                     |
-| `provisionDemoWorkspace`                                 | `getLiveSession` before seeding; the target is re-validated as a demo organization owned by the caller                                                                                                             |
-| `resetDemoWorkspace`                                     | no secret key: `public.reset_demo_workspace` runs as the user and locks the live session                                                                                                                           |
-| `uploadAvatar` (R4)                                      | `getLiveSession` first; the object goes only into the verified user's own folder after server-side re-encoding; the profile is then updated with the user's session, and the object is removed again if that fails |
-| `loadCredential`, `rotateCredentials`                    | worker and operator only; never reachable from a user request                                                                                                                                                      |
+| Call site                                                                                 | Session check                                                                                                                                                                                                                         |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connectServicePrincipal`, `replaceConnectionSecret`                                      | `getLiveSession` before any Azure contact; the credential is written by the user-scoped transactional RPC                                                                                                                             |
+| `connectMicrosoftGraph`, `replaceGraphSecret`                                             | `getLiveSession` before any contact with Microsoft; the credential is written by the user-scoped transactional RPC                                                                                                                    |
+| `connectSharedApplication`, `connectWithStoredApplication`, `replaceSharedSecret` (GR-11) | `getLiveSession` before any contact with Microsoft; credentials are written by the user-scoped transactional RPCs, which ask for the recent second factor again                                                                       |
+| `loadShareableCredential` (GR-11)                                                         | called only by the first two actions above after `getLiveSession`; `get_shareable_credential` locks the live aal2 session and re-checks that the actor may manage this connection; the opened secret is never returned to the browser |
+| `recordGraphCheck`                                                                        | runs only after a user-scoped write succeeded; `record_connection_check` and `record_permission_check` re-check that the actor may manage the connection                                                                              |
+| `startAzureConsent`, consent sign-in and callback routes                                  | `getLiveSession` (aal2); every service-role consent step calls `private.lock_live_session` with the session that started the transaction, row locked                                                                                  |
+| `recordConnectionCheck`                                                                   | runs only after a user-scoped write succeeded; the database re-checks that the actor may manage the connection                                                                                                                        |
+| `provisionDemoWorkspace`                                                                  | `getLiveSession` before seeding; the target is re-validated as a demo organization owned by the caller                                                                                                                                |
+| `resetDemoWorkspace`                                                                      | no secret key: `public.reset_demo_workspace` runs as the user and locks the live session                                                                                                                                              |
+| `uploadAvatar` (R4)                                                                       | `getLiveSession` first; the object goes only into the verified user's own folder after server-side re-encoding; the profile is then updated with the user's session, and the object is removed again if that fails                    |
+| `loadCredential`, `checkCredentials`, `rotateCredentials` (`rotation.ts`)                 | worker and operator only; never reachable from a user request                                                                                                                                                                         |
 
 Tests: `tests/unit/consent-routes.test.ts`, `tests/unit/credential-actions.test.ts`,
 `tests/integration/consent-binding.test.ts`, `tests/integration/session-termination-r3.test.ts`,
@@ -154,10 +233,16 @@ sequenceDiagram
   ciphertext copied to another connection fails to decrypt.
 - **Key versioning and rotation:** `CREDENTIAL_ENCRYPTION_KEYS="1:<b64>,2:<b64>"` with
   `CREDENTIAL_ENCRYPTION_KEY_VERSION` selecting the key for new ciphertext.
-  `pnpm credentials:rotate` re-encrypts every credential that uses an older version. Each
-  write is a compare-and-swap on the credential's revision (`rotate_connection_credential`):
-  a credential replaced or revoked meanwhile is skipped, never overwritten or re-created.
-  Run it until it reports zero skipped and zero failures before removing an old key.
+  `pnpm credentials:rotate` (`src/lib/encryption/rotation.ts`) re-encrypts every credential that
+  uses an older version, however many there are. Each write is a compare-and-swap on the
+  credential's revision (`rotate_connection_credential`): a credential replaced or revoked
+  meanwhile is skipped, never overwritten or re-created. A new envelope is opened again before it
+  replaces the old one, a credential never goes back to an older key, and the rotation is called
+  complete only after every stored credential was read back and opened with the current key, and a
+  second reading found the same revisions. It starts only with the check value of the key that the
+  application uses, so that a host with another key under the same number cannot rotate.
+  Procedure, recovery and removal of the old key:
+  [CREDENTIAL_KEY_ROTATION.md](./CREDENTIAL_KEY_ROTATION.md).
 - **Storage:** only in `private.cloud_credentials`, which `anon` and `authenticated` cannot
   read. Credential changes (`create_service_principal_connection`,
   `replace_connection_credential`, `revoke_connection_access`) are SECURITY DEFINER functions
@@ -175,6 +260,13 @@ sequenceDiagram
   (`src/server/connection-check.ts`) is `server-only` and deliberately not in a `"use server"`
   file, so it can never be called from the browser; entries must be marked
   `connection_check` and can never replace a synchronization result.
+- **The list of subscriptions (2026-12-26):** what Azure returned to the credential that was just checked is stored by
+  `record_connection_subscriptions`, under the same rules: `service_role` only, the actor's right checked again with the
+  connection locked, every entry validated. It never selects a subscription. Which ones are read is decided by
+  `choose_subscriptions` with the member's own session and `can_manage_connection`; the member can decide only about
+  subscriptions they were shown, and only while they are as shown: a change by somebody else in between refuses the
+  whole choice (`CL003`), and so does a running read. Members have no direct update right on `is_selected`. No writer, the worker included, can select a new one by leaving the decision out: a
+  trigger decides.
 - **Never logged:** `logging.serverFunctions` is disabled in `next.config.ts` because Next.js
   development logs Server Function arguments by default (which would include the secret).
   Error messages returned to the browser are mapped from Entra error codes and never include
@@ -268,7 +360,7 @@ sequenceDiagram
 | Open redirects        | `safeNext()` accepts only same-origin relative paths (`tests/unit/safe-next.test.ts`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Rate limiting         | Database-backed, shared by every app instance: credential validation 15/hour, invitations 30 per inviter and 100 per organization per hour (trigger, every insert path), invitation acceptance 20/hour; per-account pause after 10 wrong passwords or 5 wrong authenticator codes in 15 minutes (Auth Hooks); Supabase Auth limits sign-in per IP and email sending (one verification or reset email per address per 60 s). Details: [AUTH_HARDENING.md](./AUTH_HARDENING.md#rate-limiting-and-brute-force-protection)                                                                                                     |
 | Invitations           | Random token, only its SHA-256 is stored; the hash column is not selectable by clients; single use; expiry; email must match the signed-in account; outcomes (expired, revoked, used, wrong account) are reported only to a signed-in caller holding the token, and never reveal another account's workspace                                                                                                                                                                                                                                                                                                               |
-| Audit log             | Triggers and the operations themselves (credential, consent and report functions) record membership, roles, connections, monitored subscriptions, credentials, settings and exports with actor and time; no caller-chosen events; append-only for clients                                                                                                                                                                                                                                                                                                                                                                  |
+| Audit log             | Triggers and the operations themselves (credential, consent and report functions) record membership, roles, connections, monitored subscriptions, credentials, settings and exports with actor and time; no caller-chosen events; append-only for clients; a member limited to some clients reads only their entries (row policy, migration `20261230000100`)                                                                                                                                                                                                                                                              |
 | Security headers      | Per-request nonce Content-Security-Policy with `strict-dynamic` (`src/proxy.ts`); HSTS; `X-Content-Type-Options`, `X-Frame-Options: DENY` with `frame-ancestors 'none'`, `Referrer-Policy` (`no-referrer` on token-bearing pages), `Permissions-Policy`, `Cross-Origin-Opener-Policy`; `no-store` on session pages and APIs; `X-Powered-By` removed ([AUTH_HARDENING.md](./AUTH_HARDENING.md#security-headers-cookies-and-csrf))                                                                                                                                                                                           |
 | Input validation      | Zod schemas on every form and Server Action (`src/lib/validation`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | CSV injection         | Text cells starting with `= + - @`, their full-width/small-form variants, or tab/CR/LF — also after leading whitespace — are prefixed with `'` (`src/lib/domain/csv.ts`, unit-tested, F-241). Intended for Microsoft Excel, LibreOffice Calc and Google Sheets; behaviour in those applications (including save and reopen) is an owner-run check that has not been performed                                                                                                                                                                                                                                              |
@@ -278,9 +370,10 @@ sequenceDiagram
 ## 5. Data minimization and retention
 
 - Activity-log events and metrics keep only the fields CloudLedger displays.
-- `apply_retention()` (run by worker maintenance) deletes metrics, changes, sync events and
-  notifications older than the organization's configured retention, and provider activity
-  events older than 90 days. See [PRIVACY.md](./PRIVACY.md).
+- Worker maintenance deletes metrics, changes, sync events and notifications older than the
+  organization's configured retention, directory data after 30 days, and provider activity and
+  security events after 90 days, in turns that cannot block each other
+  ([how](./DATABASE.md#retention)). See [PRIVACY.md](./PRIVACY.md).
 
 ## 6. Known gaps
 

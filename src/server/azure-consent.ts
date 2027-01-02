@@ -24,6 +24,8 @@ export interface ConsentState {
   userId: string;
   /** PKCE code verifier; present only before the sign-in step. */
   verifier?: string;
+  /** The person also wants a directory, which follows Azure with its own App Registration. */
+  then?: "directory";
 }
 
 export function parseConsentCookie(raw: string | undefined): ConsentState | null {
@@ -31,15 +33,24 @@ export function parseConsentCookie(raw: string | undefined): ConsentState | null
   try {
     const v = JSON.parse(raw) as Partial<ConsentState>;
     if (typeof v.state === "string" && typeof v.userId === "string" && v.state.length >= 32) {
-      if (v.verifier === undefined) return { state: v.state, userId: v.userId };
+      const saved: ConsentState = {
+        state: v.state,
+        userId: v.userId,
+        ...(v.then === "directory" ? { then: v.then } : {}),
+      };
+      if (v.verifier === undefined) return saved;
       if (typeof v.verifier === "string" && /^[A-Za-z0-9_-]{43,128}$/.test(v.verifier))
-        return { state: v.state, userId: v.userId, verifier: v.verifier };
+        return { ...saved, verifier: v.verifier };
     }
   } catch {
     /* malformed cookie */
   }
   return null;
 }
+
+/** Keeps the second part of "both" on the way back, also after a refusal. */
+export const thenSuffix = (s: ConsentState | null): string =>
+  s?.then === "directory" ? "&then=directory" : "";
 
 export function sameState(a: string, b: string | null): boolean {
   if (!b) return false;

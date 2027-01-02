@@ -158,6 +158,36 @@ export async function createOrganizationMember(
   return { ...user, totpSecret: await enrollAuthenticator(user.email, user.password) };
 }
 
+/** What an owner does to a member while that member has CloudLedger open (local admin API). */
+export async function changeAccess(
+  organizationId: string,
+  userId: string,
+  change: { role: Role } | { withoutClient: string } | "removed",
+) {
+  const db = admin();
+  const member = { organization_id: organizationId, user_id: userId };
+  const { error } =
+    change === "removed"
+      ? await db.from("organization_members").delete().match(member)
+      : "role" in change
+        ? await db.from("organization_members").update(change).match(member)
+        : await db
+            .from("client_members")
+            .delete()
+            .match({ ...member, client_id: change.withoutClient });
+  if (error) throw error;
+}
+
+/** Ids of the organization's clients by name (local admin API). */
+export async function clientIds(organizationId: string): Promise<Record<string, string>> {
+  const { data, error } = await admin()
+    .from("clients")
+    .select("id, name")
+    .eq("organization_id", organizationId);
+  if (error) throw error;
+  return Object.fromEntries(data.map((c) => [c.name, c.id]));
+}
+
 /**
  * A synthetic-free Azure connection row with the given capability statuses, inserted directly:
  * no credential, no synchronization job and no worker (C1-13 freshness at read time).
@@ -167,19 +197,29 @@ export async function createConnectionWithCapabilities(
   clientId: string,
   displayName: string,
   capabilities: Record<string, unknown>,
+  more: {
+    new_subscriptions?: "ask" | "include";
+    status?: string;
+    provider?: "azure" | "microsoft_graph";
+    external_tenant_id?: string;
+    last_sync_at?: string;
+    last_successful_sync_at?: string;
+  } = {},
 ) {
   const { data, error } = await admin()
     .from("cloud_connections")
     .insert({
       organization_id: organizationId,
       client_id: clientId,
-      provider: "azure",
+      provider: "azure" as string,
       display_name: displayName,
       auth_method: "service_principal",
+      new_subscriptions: "include",
       external_tenant_id: randomUUID(),
       application_id: randomUUID(),
       status: "active",
       capabilities: capabilities as never,
+      ...more,
     })
     .select("id")
     .single();
@@ -237,6 +277,127 @@ export async function createSubscriptionWithResource(
     .single();
   if (res.error) throw res.error;
   return { subscriptionId: sub.data.id as string, resourceId: res.data.id as string };
+}
+
+/** Subscriptions Azure returned for a connection and nobody has decided about yet. */
+export async function createWaitingSubscriptions(
+  organizationId: string,
+  clientId: string,
+  connectionId: string,
+  names: string[],
+  /** The tenant as Azure would name it, or a decision that was already made. */
+  more: { tenant_id?: string; is_selected?: boolean; last_sync_at?: string } = {},
+) {
+  const { error } = await admin()
+    .from("cloud_subscriptions")
+    .insert(
+      names.map((display_name) => ({
+        organization_id: organizationId,
+        client_id: clientId,
+        connection_id: connectionId,
+        provider: "azure",
+        external_id: randomUUID(),
+        display_name,
+        state: "Enabled",
+        ...more,
+      })),
+    );
+  if (error) throw error;
+}
+
+const DIRECTORY_LISTS = [
+  "directory_users",
+  "directory_groups",
+  "directory_applications",
+  "directory_service_principals",
+];
+/**
+ * One client with two Microsoft Entra directories, as in a real estate (synthetic data): an Azure
+ * connection and a Microsoft Graph connection of the first, and a resource of its subscription
+ * that links the second one for billing. Nothing connects the second one.
+ */
+export async function createTwoDirectories(
+  organizationId: string,
+  clientId: string,
+  /** Lists of the first directory that Microsoft refused. */
+  refused: readonly string[] = [],
+) {
+  const db = admin();
+  const at = new Date(Date.now() - 3_600_000).toISOString();
+  const [staff, shoppers] = [randomUUID(), randomUUID()];
+  const read = { status: "available", checkedAt: at, lastCompleteAt: at };
+  const synced = { external_tenant_id: staff, last_sync_at: at, last_successful_sync_at: at };
+  const azure = await createConnectionWithCapabilities(
+    organizationId,
+    clientId,
+    "Alpha Azure estate",
+    { inventory: read, costs: read },
+    { ...synced, new_subscriptions: "ask" },
+  );
+  const graph = await createConnectionWithCapabilities(
+    organizationId,
+    clientId,
+    "Alpha staff directory",
+    Object.fromEntries(
+      DIRECTORY_LISTS.map((k) => [
+        k,
+        refused.includes(k) ? { status: "missing_permission", checkedAt: at } : read,
+      ]),
+    ),
+    { ...synced, provider: "microsoft_graph" },
+  );
+  const subscriptions = (names: string[], more: object) =>
+    createWaitingSubscriptions(organizationId, clientId, azure, names, {
+      tenant_id: staff,
+      ...more,
+    });
+  await subscriptions(["Alpha production"], { is_selected: true, last_sync_at: at });
+  await subscriptions(["Alpha sandbox"], {});
+  const { data, error } = await db
+    .from("cloud_subscriptions")
+    .select("id")
+    .eq("connection_id", azure)
+    .eq("display_name", "Alpha production")
+    .single();
+  if (error) throw error;
+  const link = await db.from("resources").insert({
+    organization_id: organizationId,
+    client_id: clientId,
+    connection_id: azure,
+    subscription_id: data.id,
+    provider: "azure",
+    external_id: `/subscriptions/${randomUUID()}/resourceGroups/rg-shop/providers/Microsoft.AzureActiveDirectory/ciamDirectories/shoppers.example`,
+    name: "shoppers.example",
+    provider_type: "microsoft.azureactivedirectory/ciamdirectories",
+    category: "identity",
+    region: "europe",
+    resource_group: "rg-shop",
+    properties: { tenantId: shoppers },
+  });
+  if (link.error) throw link.error;
+  return { staff, shoppers, azure, graph, subscriptionId: data.id as string };
+}
+
+/** What is stored about the subscriptions of a connection (local admin API). */
+export async function subscriptionDecisions(connectionId: string) {
+  const { data, error } = await admin()
+    .from("cloud_subscriptions")
+    .select("display_name, choice, is_selected")
+    .eq("connection_id", connectionId)
+    .order("display_name");
+  if (error) throw error;
+  return data.map((s) => `${s.display_name}: ${s.choice}, ${s.is_selected ? "read" : "not read"}`);
+}
+
+/** The jobs of a connection, oldest first: "full, manual, queued" (local admin API). */
+export async function syncJobs(connectionId: string) {
+  const { data, error } = await admin()
+    .from("sync_jobs")
+    .select("kind, trigger, status")
+    .eq("connection_id", connectionId)
+    .order("created_at");
+  if (error) throw error;
+  return data.map((j) => `${j.kind}, ${j.trigger}, ${j.status}`);
 }
 
 /** Rows of `reports` of one organization (local admin API). */

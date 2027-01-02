@@ -5,16 +5,20 @@ import { RecommendationsPage } from "@/features/recommendations/recommendations-
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("@/components/shared/page-header", () => ({ PageHeader: () => null }));
 vi.mock("@/lib/data/hooks", () => ({
-  useClientMap: () => new Map(),
+  useClientName: () => () => "",
+  useResourcesById: () => new Map(),
   useMembers: () => ({ data: [] }),
   useMemberName: () => () => "",
   useRepoMutation: () => ({}),
   useRepoQuery: () => ({ data: [] }),
 }));
 vi.mock("@/lib/data/scope-context", () => ({ useScope: () => ({ clientId: null }) }));
-vi.mock("@/lib/data/use-query-param", () => ({ useQueryParam: () => [null, vi.fn()] }));
+vi.mock("@/lib/data/use-query-param", () => ({
+  useQueryParam: () => [null, vi.fn()],
+  useQueryParams: () => [new URLSearchParams(), vi.fn()],
+}));
 vi.mock("@/lib/data/workspace-context", () => ({
-  useCan: () => false,
+  useCan: () => () => false,
   useHref: () => (s: string) => s,
   useWorkspace: () => ({ organization: { settings: { stale_after_hours: 48 } } }),
 }));
@@ -25,7 +29,7 @@ vi.mock("@/features/shared/scope-filter", () => ({
 it("explains missing Advisor coverage without implying Microsoft returned zero", () => {
   render(<RecommendationsPage />);
   expect(screen.getByText(/No enabled Azure connection/)).toBeTruthy();
-  expect(screen.queryByText("Current Advisor recommendations")).toBeNull();
+  expect(screen.queryByText("Current recommendations")).toBeNull();
   expect(screen.queryByText("High impact")).toBeNull();
   expect(screen.queryByText(/match these filters/)).toBeNull();
 });

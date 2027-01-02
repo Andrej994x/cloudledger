@@ -41,6 +41,8 @@ export const dataSettingsSchema = z
   .object({
     syncIntervalHours: int(1, 168),
     staleAfterHours: int(2, 336),
+    credentialAlertDays: int(8, 180),
+    identityHistoryDays: int(30, 365),
     metricsDays: int(7, 400),
     changesDays: int(30, 730),
     syncEventsDays: int(7, 365),
@@ -57,7 +59,8 @@ export const inviteFormSchema = z
   .object({
     email: z.string().trim().toLowerCase().email("Enter a valid email address").max(254),
     role: z.enum(ROLES),
-    clientAccess: z.enum(["all", "restricted"]),
+    /** Never assumed: "all" also covers clients added later. */
+    clientAccess: z.enum(["all", "restricted"], { error: "Choose which clients they can see" }),
     clientIds: z.array(z.string()).max(200),
   })
   .refine((v) => v.clientAccess === "all" || v.clientIds.length > 0, {

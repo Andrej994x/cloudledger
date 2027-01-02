@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useNow } from "@/lib/data/use-now";
 import { toISODate } from "@/lib/domain/dates";
 import { monthEnd, summarizeForecast } from "@/lib/domain/forecast";
@@ -49,29 +49,45 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  useClientMap,
-  useClients,
   useEnvironments,
   useProjects,
   useRepoMutation,
   useRepoQuery,
   useSubscriptions,
+  useClientName,
 } from "@/lib/data/hooks";
-import { useScope } from "@/lib/data/scope-context";
-import { useCan, useWorkspace } from "@/lib/data/workspace-context";
+import { useScope, type Scope } from "@/lib/data/scope-context";
+import { useAllClientsAccess, useCan, useWorkspace } from "@/lib/data/workspace-context";
 import { BUDGET_STATE_LABELS, type BudgetState } from "@/lib/domain/budgets";
-import { formatCurrency, formatDate, formatPercent, titleCase } from "@/lib/domain/format";
+import {
+  formatCurrency,
+  formatDate,
+  formatPercent,
+  titleCase,
+  formatShortDate,
+  pluralize,
+} from "@/lib/domain/format";
 import type { Budget } from "@/lib/domain/types";
 import {
   budgetFormSchema,
   normalizeBudgetScope,
   type BudgetFormInput,
   type BudgetFormValues,
+  parseThresholds,
 } from "@/lib/validation/budget";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
+import { ThresholdPicker } from "./threshold-picker";
+import {
+  ClientScopeSelect,
+  WHOLE_ORGANIZATION,
+  WholeOrganizationNote,
+} from "@/features/shared/client-scope-select";
 import { useBudgetStatuses, type BudgetWithStatus } from "@/features/shared/insights";
 import { useScopeFilter } from "@/features/shared/scope-filter";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { CostCoverageNotice } from "@/features/shared/cost-coverage-notice";
+import { usePagedItems, DETAILED_PAGE_SIZE } from "@/lib/use-page";
+import { PagedResults } from "@/components/shared/pagination";
 
 const STATE_VARIANT: Record<BudgetState, "success" | "warning" | "danger" | "muted"> = {
   on_track: "success",
@@ -99,14 +115,20 @@ export function BudgetsPage() {
   const statusById = new Map((statuses.data ?? []).map((s) => [s.budget.id, s]));
   const budgetName = new Map((budgets.data ?? []).map((b) => [b.id, b]));
   const editable = can("budgets.manage");
+  const listKey = JSON.stringify(scope.scope);
+  const pages = usePagedItems(budgets.data ?? [], listKey);
+  const raised = (alerts.data ?? []).filter((a) => budgetName.has(a.budgetId));
+  const alertPages = usePagedItems(raised, listKey, DETAILED_PAGE_SIZE);
 
   return (
     <>
       <PageHeader
         title="Budgets"
-        description="CloudLedger budgets track actual spend against targets per organization, client, subscription, project or environment. They don't change anything in Azure."
+        description="Kept in CloudLedger. They change nothing in Azure."
         actions={
-          editable && (
+          // An empty page offers it once, in the middle.
+          editable &&
+          !!budgets.data?.length && (
             <Button size="sm" onClick={() => setEditing("new")}>
               <Plus aria-hidden /> New budget
             </Button>
@@ -115,7 +137,7 @@ export function BudgetsPage() {
       />
       <ScopeNotice
         filter={scope}
-        message="Showing budgets defined on exactly the selected subscription, project or environment. Organization and client budgets cover more than this scope and are not shown."
+        message="Only budgets defined on exactly this scope. Organization and client budgets cover more and are not shown."
       />
       <CostCoverageNotice clientId={clientId} subscriptionId={scope.scope.subscriptionId} />
       {budgets.error ? (
@@ -125,67 +147,75 @@ export function BudgetsPage() {
       ) : !budgets.data?.length ? (
         <EmptyState
           icon={PiggyBank}
-          title="No budgets yet"
-          description="Create a budget to get alerts when spend crosses thresholds you choose."
+          title={listed.data?.length ? "No budget for exactly this scope" : "No budgets yet"}
+          description="A budget alerts you when spend crosses the thresholds you choose."
           action={
             editable && (
               <Button size="sm" onClick={() => setEditing("new")}>
-                Create budget
+                <Plus aria-hidden /> New budget
               </Button>
             )
           }
         />
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
-          {budgets.data.map((b) => (
-            <BudgetCard
-              key={b.id}
-              budget={b}
-              status={statusById.get(b.id)}
-              loading={statuses.isLoading}
-              editable={editable}
-              onEdit={() => setEditing(b)}
-              onDelete={() => setDeleting(b)}
-            />
-          ))}
-        </div>
+        <PagedResults pagination={pages.pagination} label="Budgets">
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {pages.visible.map((b) => (
+              <BudgetCard
+                key={b.id}
+                budget={b}
+                status={statusById.get(b.id)}
+                pending={statuses.error ? "Not loaded" : statuses.isLoading ? "…" : "No cost data"}
+                editable={editable}
+                onEdit={() => setEditing(b)}
+                onDelete={() => setDeleting(b)}
+              />
+            ))}
+          </div>
+        </PagedResults>
       )}
 
-      <Card className="mt-6">
-        <CardHeader>
-          <div>
+      {!!budgets.data?.length && (
+        <Card className="mt-4">
+          <CardHeader>
             <CardTitle>Threshold alerts</CardTitle>
-            <CardDescription>Raised once per threshold and period</CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {alerts.isLoading ? (
-            <LoadingBlock rows={3} />
-          ) : !alerts.data?.filter((a) => budgetName.has(a.budgetId)).length ? (
-            <p className="text-sm text-muted-foreground">No alerts have been raised.</p>
-          ) : (
-            <ul className="divide-y">
-              {alerts.data
-                .filter((a) => budgetName.has(a.budgetId))
-                .slice(0, 20)
-                .map((a) => (
-                  <li
-                    key={a.id}
-                    className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm"
-                  >
-                    <BellRing aria-hidden className="size-4 text-warning" />
-                    <span className="font-medium">{budgetName.get(a.budgetId)?.name}</span>
-                    <Badge variant="warning">{a.threshold}% reached</Badge>
-                    <span className="text-muted-foreground">
-                      {formatCurrency(a.actualAmount, a.currency)} spent in period from{" "}
-                      {formatDate(a.periodStart)} · raised {formatDate(a.triggeredAt)}
-                    </span>
-                  </li>
-                ))}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
+          </CardHeader>
+          <CardContent>
+            {alerts.error ? (
+              <ErrorState error={alerts.error} onRetry={() => void alerts.refetch()} />
+            ) : alerts.isLoading ? (
+              <LoadingBlock rows={3} />
+            ) : raised.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No alerts have been raised.</p>
+            ) : (
+              <PagedResults
+                pagination={alertPages.pagination}
+                label="Threshold alerts"
+                footerClassName="border-t px-0"
+              >
+                <ul className="divide-y">
+                  {alertPages.visible.map((a) => (
+                    <li
+                      key={a.id}
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm"
+                    >
+                      <BellRing aria-hidden className="size-4 text-warning" />
+                      <span className="font-medium wrap-anywhere">
+                        {budgetName.get(a.budgetId)?.name}
+                      </span>
+                      <Badge variant="warning">{a.threshold}% reached</Badge>
+                      <span className="text-muted-foreground">
+                        {formatCurrency(a.actualAmount, a.currency)} in the period from{" "}
+                        {formatDate(a.periodStart)}, raised {formatDate(a.triggeredAt)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </PagedResults>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {editing && (
         <BudgetDialog
@@ -217,35 +247,36 @@ export function BudgetsPage() {
 }
 
 function scopeLabel(b: Budget, names: { client?: string }): string {
-  if (b.scopeType === "organization") return "Whole organization";
-  return `${titleCase(b.scopeType)}${names.client ? ` · ${names.client}` : ""}`;
+  if (b.scopeType === "organization") return WHOLE_ORGANIZATION;
+  return `${titleCase(b.scopeType)} · ${names.client ?? "All clients"}`;
 }
 
 function BudgetCard({
   budget: b,
   status,
-  loading,
+  pending,
   editable,
   onEdit,
   onDelete,
 }: {
   budget: Budget;
   status?: BudgetWithStatus;
-  loading: boolean;
+  /** What stands for the amount while there is none. */
+  pending: string;
   editable: boolean;
   onEdit: () => void;
   onDelete: () => void;
 }) {
-  const clients = useClientMap();
+  const clientName = useClientName();
   const s = status?.status;
   const pct = s?.utilization != null ? s.utilization * 100 : null;
   return (
-    <Card className="p-5">
+    <Card className="h-full p-4">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="font-semibold wrap-anywhere">{b.name}</p>
           <p className="text-xs text-muted-foreground">
-            {scopeLabel(b, { client: b.clientId ? clients.get(b.clientId)?.name : undefined })} ·{" "}
+            {scopeLabel(b, { client: b.clientId ? clientName(b.clientId) : undefined })} ·{" "}
             {titleCase(b.period)}
           </p>
         </div>
@@ -272,72 +303,60 @@ function BudgetCard({
           )}
         </div>
       </div>
-      <div className="mt-4 flex items-baseline justify-between gap-2">
-        <p className="text-2xl font-semibold tabular-nums">
-          {s?.spent != null ? formatCurrency(s.spent, b.currency) : loading ? "…" : "—"}
-        </p>
+      <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2">
+        {s?.spent != null ? (
+          <p className="text-xl font-semibold tabular-nums">
+            {formatCurrency(s.spent, b.currency)}
+          </p>
+        ) : (
+          <p className="text-base text-muted-foreground">{pending}</p>
+        )}
         <p className="text-sm text-muted-foreground tabular-nums">
           of {formatCurrency(b.amount, b.currency)}
+          {pct != null && ` · ${formatPercent(pct / 100)}`}
         </p>
       </div>
-      <div className="relative mt-2">
-        <Progress
-          value={Math.min(pct ?? 0, 100)}
-          className="h-2"
-          indicatorClassName={
-            s?.state === "exceeded"
-              ? "bg-danger"
-              : s?.state === "warning"
-                ? "bg-warning"
-                : "bg-success"
-          }
-          aria-label={`${b.name}: ${pct != null ? formatPercent(pct / 100) : "no data"} used`}
-        />
-        {b.thresholds
-          .filter((t) => t < 100)
-          .map((t) => (
-            <span
-              key={t}
-              aria-hidden
-              title={`${t}% threshold`}
-              className="absolute top-0 h-2 w-px bg-foreground/40"
-              style={{ left: `${t}%` }}
-            />
-          ))}
-      </div>
-      <dl className="mt-3 grid grid-cols-[auto_auto_minmax(0,1fr)] gap-x-6 gap-y-2 text-xs">
-        <div>
-          <dt className="text-muted-foreground">Used</dt>
-          <dd className="font-medium tabular-nums">
-            {pct != null ? formatPercent(pct / 100) : "—"}
-          </dd>
+      {/* Without an amount there is no bar: an empty one would read as 0 % used. */}
+      {pct != null && (
+        <div className="relative mt-1.5">
+          <Progress
+            value={Math.min(pct, 100)}
+            className="h-2"
+            indicatorClassName={
+              s?.state === "exceeded"
+                ? "bg-danger"
+                : s?.state === "warning"
+                  ? "bg-warning"
+                  : "bg-success"
+            }
+            aria-label={`${b.name}: ${formatPercent(pct / 100)} used`}
+          />
+          {b.thresholds
+            .filter((t) => t < 100)
+            .map((t) => (
+              <span
+                key={t}
+                aria-hidden
+                title={`${t}% threshold`}
+                className="absolute top-0 h-2 w-px bg-foreground/40"
+                style={{ left: `${t}%` }}
+              />
+            ))}
         </div>
-        <div>
-          <dt className="text-muted-foreground">Spent</dt>
-          <dd className="font-medium tabular-nums">
-            {s?.spent != null ? formatCurrency(s.spent, b.currency, { compact: true }) : "—"}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-muted-foreground">Thresholds</dt>
-          <dd className="font-medium tabular-nums">{b.thresholds.join(", ")}%</dd>
-        </div>
-      </dl>
-      {status && status.unknownDays > 0 && (
-        <p className="mt-2 text-xs text-muted-foreground">
-          The cost of {status.unknownDays} day(s) in this period is not reported yet; spend covers
-          the known days only and never counts unknown days as zero.
+      )}
+      <p className="mt-2 text-xs text-muted-foreground">
+        {status &&
+          `${formatShortDate(status.period.start)} – ${formatShortDate(status.period.end)} · `}
+        alerts at {b.thresholds.join(", ")}%
+      </p>
+      {status && s?.spent != null && status.unknownDays > 0 && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          {pluralize(status.unknownDays, "day")} not reported yet and not counted as zero
         </p>
       )}
       {status && status.otherCurrencies.length > 0 && (
-        <p className="mt-2 text-xs text-warning">
-          Spend in {status.otherCurrencies.join(", ")} in this scope is not included (no currency
-          conversion).
-        </p>
-      )}
-      {status && (
-        <p className="mt-2 text-xs text-muted-foreground">
-          Period {status.period.start} – {status.period.end}
+        <p className="mt-1 text-xs text-warning">
+          Spend in {status.otherCurrencies.join(", ")} is not included (no conversion)
         </p>
       )}
       {b.active && b.period === "monthly" && <BudgetForecastLine budget={b} />}
@@ -353,13 +372,8 @@ function BudgetForecastLine({ budget: b }: { budget: Budget }) {
   const now = useNow();
   const today = toISODate(now);
   const forecast = useRepoQuery(["forecast", null], (r) => r.listCostForecast(null));
-  if (b.scopeType === "project" || b.scopeType === "environment")
-    return (
-      <p className="mt-2 text-xs text-muted-foreground">
-        Microsoft forecast: not available for a {b.scopeType} budget (Microsoft forecasts per
-        subscription).
-      </p>
-    );
+  // Microsoft forecasts per subscription, never for a project or an environment.
+  if (b.scopeType === "project" || b.scopeType === "environment") return null;
   if (!forecast.data) return null;
   const points = forecast.data.filter(
     (p) =>
@@ -370,37 +384,69 @@ function BudgetForecastLine({ budget: b }: { budget: Budget }) {
   const amount = s.totals[b.currency];
   const others = Object.keys(s.totals).filter((c) => c !== b.currency);
   return (
-    <p className="mt-2 text-xs text-muted-foreground" data-testid="budget-forecast">
+    <p className="mt-1 text-xs text-muted-foreground" data-testid="budget-forecast">
+      Microsoft forecast, rest of month:{" "}
       {amount != null ? (
         <>
-          Microsoft forecast for the rest of this month:{" "}
           <span className="font-medium text-foreground tabular-nums">
             {formatCurrency(amount, b.currency)}
-          </span>{" "}
-          (shown separately; not added to spend)
+          </span>
+          , not added to spend
         </>
       ) : (
-        <>Microsoft forecast in {b.currency}: not available for this scope.</>
+        `not available in ${b.currency}`
       )}
-      {others.length > 0 && ` Forecast in ${others.join(", ")} is not included (no conversion).`}
+      {others.length > 0 && `. ${others.join(", ")} not included (no conversion)`}
     </p>
   );
 }
 
+/** The chosen percentages as amounts, once there is a valid amount to take them of. */
+function thresholdAmounts(thresholds: string, amount: string, currency: string): string {
+  const total = Number(amount);
+  const percents = [...new Set(parseThresholds(thresholds))].filter((n) => n >= 1 && n <= 200);
+  if (!(total > 0) || !percents.length || !/^[A-Za-z]{3}$/.test(currency))
+    return "Percentages of the amount.";
+  return `That is ${percents
+    .sort((a, b) => a - b)
+    .map((n) => formatCurrency((total * n) / 100, currency.toUpperCase()))
+    .join(", ")}.`;
+}
+
+/** What a new budget covers, from the scope of the page header; nothing is assumed without one. */
+function inheritedScope(s: Scope): Pick<Partial<BudgetFormInput>, "scopeType" | "clientId"> {
+  const refined = (
+    [
+      ["subscription", s.subscriptionId],
+      ["project", s.projectId],
+      ["environment", s.environmentId],
+    ] as const
+  ).filter(([, id]) => id);
+  // A budget covers one of them, so a scope narrowed on two leaves the choice to the person.
+  if (refined.length > 1) return { clientId: s.clientId ?? undefined };
+  return {
+    scopeType: refined[0]?.[0] ?? (s.clientId ? "client" : undefined),
+    clientId: s.clientId ?? undefined,
+  };
+}
+
 function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () => void }) {
   const { organization } = useWorkspace();
-  const { clientId: scopeClient } = useScope();
-  const { data: clients = [] } = useClients();
+  const scope = useScope();
+  const inherited = inheritedScope(scope);
+  const wholeAllowed = useAllClientsAccess();
+  // The scope of a stored budget never changes: its alerts belong to what it covered.
+  const locked = !!budget;
   const { data: environments = [] } = useEnvironments();
   const form = useForm<BudgetFormInput, unknown, BudgetFormValues>({
     resolver: zodResolver(budgetFormSchema),
     defaultValues: {
       name: budget?.name ?? "",
-      scopeType: budget?.scopeType ?? (scopeClient ? "client" : "organization"),
-      clientId: budget?.clientId ?? scopeClient,
-      subscriptionId: budget?.subscriptionId ?? null,
-      projectId: budget?.projectId ?? null,
-      environmentId: budget?.environmentId ?? null,
+      scopeType: budget?.scopeType ?? inherited.scopeType,
+      clientId: budget ? budget.clientId : inherited.clientId,
+      subscriptionId: budget ? budget.subscriptionId : scope.subscriptionId,
+      projectId: budget ? budget.projectId : scope.projectId,
+      environmentId: budget ? budget.environmentId : scope.environmentId,
       amount: budget ? String(budget.amount) : "",
       currency: budget?.currency ?? organization.defaultCurrency,
       period: budget?.period ?? "monthly",
@@ -410,8 +456,13 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
   });
   const scopeType = useWatch({ control: form.control, name: "scopeType" });
   const clientId = useWatch({ control: form.control, name: "clientId" });
+  const [thresholds, amount, currency] = useWatch({
+    control: form.control,
+    name: ["thresholds", "amount", "currency"],
+  });
   const { data: subs = [] } = useSubscriptions(clientId);
   const { data: projects = [] } = useProjects(clientId);
+  const { guard, dialog } = useUnsavedGuard(form.formState.isDirty);
   const save = useRepoMutation(
     (r, v: BudgetFormValues) =>
       r.saveBudget({
@@ -427,9 +478,10 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
   );
   const err = form.formState.errors;
   const needsClient = ["client", "subscription", "project"].includes(scopeType);
+  const whole = scopeType === "organization" || (scopeType === "environment" && clientId === null);
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && guard(onClose)}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{budget ? "Edit budget" : "New budget"}</DialogTitle>
@@ -447,17 +499,28 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
             <Input id="b-name" {...form.register("name")} aria-invalid={!!err.name} />
           </FormField>
           <div className="grid gap-4 sm:grid-cols-2">
-            <FormField label="Scope" htmlFor="b-scope">
+            <FormField label="Scope" htmlFor="b-scope" error={err.scopeType?.message}>
               <Controller
                 control={form.control}
                 name="scopeType"
                 render={({ field }) => (
-                  <Select value={field.value} onValueChange={field.onChange}>
-                    <SelectTrigger id="b-scope" className="w-full">
-                      <SelectValue />
+                  <Select
+                    value={field.value ?? ""}
+                    onValueChange={field.onChange}
+                    disabled={locked}
+                  >
+                    <SelectTrigger
+                      id="b-scope"
+                      className="w-full"
+                      aria-invalid={!!err.scopeType}
+                      aria-describedby={err.scopeType ? "b-scope-error" : undefined}
+                    >
+                      <SelectValue placeholder="Choose what it covers" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="organization">Whole organization</SelectItem>
+                      {(wholeAllowed || field.value === "organization") && (
+                        <SelectItem value="organization">{WHOLE_ORGANIZATION}</SelectItem>
+                      )}
                       <SelectItem value="client">Client</SelectItem>
                       <SelectItem value="subscription">Subscription</SelectItem>
                       <SelectItem value="project">Project</SelectItem>
@@ -487,33 +550,26 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
             </FormField>
           </div>
           {(needsClient || scopeType === "environment") && (
-            <FormField
-              label={scopeType === "environment" ? "Client (optional)" : "Client"}
-              error={err.clientId?.message}
-              htmlFor="b-client"
-            >
+            <FormField label="Client" error={err.clientId?.message} htmlFor="b-client">
               <Controller
                 control={form.control}
                 name="clientId"
                 render={({ field }) => (
-                  <Select
-                    value={field.value ?? "__none__"}
-                    onValueChange={(v) => field.onChange(v === "__none__" ? null : v)}
-                  >
-                    <SelectTrigger id="b-client" className="w-full" aria-invalid={!!err.clientId}>
-                      <SelectValue placeholder="Select a client" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {scopeType === "environment" && (
-                        <SelectItem value="__none__">All clients</SelectItem>
-                      )}
-                      {clients.map((c) => (
-                        <SelectItem key={c.id} value={c.id}>
-                          {c.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <ClientScopeSelect
+                    id="b-client"
+                    value={field.value}
+                    onChange={(v) => {
+                      field.onChange(v);
+                      // They belong to the client chosen before.
+                      form.setValue("subscriptionId", null);
+                      form.setValue("projectId", null);
+                      if (form.formState.isSubmitted) void form.trigger("clientId");
+                    }}
+                    whole={wholeAllowed && scopeType === "environment"}
+                    locked={locked}
+                    invalid={!!err.clientId}
+                    describedBy={err.clientId ? "b-client-error" : undefined}
+                  />
                 )}
               />
             </FormField>
@@ -523,7 +579,8 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
               form={form}
               name="subscriptionId"
               label="Subscription"
-              options={subs.map((s) => ({ value: s.id, label: s.displayName }))}
+              options={clientId ? subs.map((s) => ({ value: s.id, label: s.displayName })) : []}
+              disabled={locked || !clientId}
               error={err.subscriptionId?.message}
             />
           )}
@@ -532,7 +589,8 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
               form={form}
               name="projectId"
               label="Project"
-              options={projects.map((p) => ({ value: p.id, label: p.name }))}
+              options={clientId ? projects.map((p) => ({ value: p.id, label: p.name })) : []}
+              disabled={locked || !clientId}
               error={err.projectId?.message}
             />
           )}
@@ -542,8 +600,18 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
               name="environmentId"
               label="Environment"
               options={environments.map((e) => ({ value: e.id, label: e.name }))}
+              disabled={locked}
               error={err.environmentId?.message}
             />
+          )}
+          {(whole || locked) && (
+            <p className="-mt-2 text-xs text-muted-foreground">
+              {whole ? (
+                <WholeOrganizationNote what="This budget covers" />
+              ) : (
+                "The scope is fixed. Create a new budget for another one."
+              )}
+            </p>
           )}
           <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_7rem]">
             <FormField label="Amount" error={err.amount?.message} htmlFor="b-amount">
@@ -565,16 +633,26 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
             </FormField>
           </div>
           <FormField
-            label="Alert thresholds (% of amount)"
+            label="Alert when spend reaches"
             error={err.thresholds?.message}
             htmlFor="b-thresholds"
-            hint="Comma-separated, e.g. 50, 80, 100"
+            hint={thresholdAmounts(thresholds, amount, currency)}
           >
-            <Input
-              id="b-thresholds"
-              {...form.register("thresholds")}
-              aria-invalid={!!err.thresholds}
-              aria-describedby={err.thresholds ? "b-thresholds-error" : "b-thresholds-hint"}
+            <Controller
+              control={form.control}
+              name="thresholds"
+              render={({ field }) => (
+                <ThresholdPicker
+                  id="b-thresholds"
+                  value={field.value}
+                  onChange={(v) => {
+                    field.onChange(v);
+                    if (form.formState.isSubmitted) void form.trigger("thresholds");
+                  }}
+                  describedBy={err.thresholds ? "b-thresholds-error" : "b-thresholds-hint"}
+                  invalid={!!err.thresholds}
+                />
+              )}
             />
           </FormField>
           <Controller
@@ -596,6 +674,7 @@ function BudgetDialog({ budget, onClose }: { budget: Budget | null; onClose: () 
             {save.isPending ? "Saving…" : budget ? "Save changes" : "Create budget"}
           </Button>
         </DialogFooter>
+        {dialog}
       </DialogContent>
     </Dialog>
   );
@@ -606,12 +685,14 @@ function IdSelect({
   name,
   label,
   options,
+  disabled,
   error,
 }: {
   form: ReturnType<typeof useForm<BudgetFormInput, unknown, BudgetFormValues>>;
   name: "subscriptionId" | "projectId" | "environmentId";
   label: string;
   options: { value: string; label: string }[];
+  disabled: boolean;
   error?: string;
 }) {
   return (
@@ -620,7 +701,7 @@ function IdSelect({
         control={form.control}
         name={name}
         render={({ field }) => (
-          <Select value={field.value ?? ""} onValueChange={field.onChange}>
+          <Select value={field.value ?? ""} onValueChange={field.onChange} disabled={disabled}>
             <SelectTrigger id={`b-${name}`} className="w-full" aria-invalid={!!error}>
               <SelectValue placeholder={`Select ${label.toLowerCase()}`} />
             </SelectTrigger>

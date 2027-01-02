@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { toHealthEvent } from "@/lib/data/mappers";
 import {
   eventClosed,
+  serviceEventState,
   impactWindowEnd,
   overlapsPeriod,
   serviceWindowLabel,
@@ -62,6 +63,18 @@ describe("parseServiceHealthRow", () => {
     expect(serviceWindowLabel(event)).toBe("Ended");
     expect(overlapsPeriod(event, "2026-12-01", "2026-12-18")).toBe(true);
     expect(overlapsPeriod(event, "2026-12-08", "2026-12-18")).toBe(false);
+    // O-1: Microsoft's status and the end of the impact window are two facts.
+    const label = (x: Partial<typeof event>) => serviceEventState({ ...event, ...x });
+    const past = "2026-12-08T01:00:00Z";
+    expect(label({ providerStatus: "Active", resolvedAt: past })).toBe(
+      "Active (Microsoft), impact window ended",
+    );
+    expect(label({ providerStatus: "Active" })).toBe(
+      "No longer returned by Microsoft, last status Active",
+    );
+    expect(label({ providerStatus: "Resolved", resolvedAt: past })).toBe("Resolved (Microsoft)");
+    expect(label({ providerStatus: "Active", healthState: "unknown" })).toBe("Active (Microsoft)");
+    expect(label({ providerStatus: null })).toBe("Ended");
     const active = { ...event, healthState: "unknown" as const };
     expect(serviceWindowLabel(active)).toBe("In effect");
     expect(overlapsPeriod(active, "2026-12-08", "2026-12-18")).toBe(true);

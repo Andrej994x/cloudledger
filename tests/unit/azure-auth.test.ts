@@ -54,6 +54,21 @@ describe("classifyAuthError", () => {
     expect(classifyAuthError(entra(400, "invalid_request", [50059])).reason).toBe("unknown");
   });
 
+  it("names the cause only when Microsoft's code does", () => {
+    const message = (codes: number[]) =>
+      classifyAuthError(
+        new AuthenticationError(401, {
+          error: "invalid_client",
+          error_description: "described elsewhere",
+          error_codes: codes,
+        }),
+      ).message;
+    expect(message([7000222])).toMatch(/secret has expired/);
+    expect(message([700016])).toMatch(/application does not exist/);
+    expect(message([7000215])).toMatch(/rejected the client secret/);
+    expect(message([])).toMatch(/application ID or client secret \(wrong, expired/);
+  });
+
   it("falls back to unknown", () => {
     expect(classifyAuthError("something odd").reason).toBe("unknown");
   });

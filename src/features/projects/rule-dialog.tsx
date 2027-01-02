@@ -22,13 +22,20 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useClients, useEnvironments, useProjects, useRepoMutation } from "@/lib/data/hooks";
+import { useEnvironments, useProjects, useRepoMutation } from "@/lib/data/hooks";
+import { useAllClientsAccess } from "@/lib/data/workspace-context";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import type { ClassificationRule } from "@/lib/domain/types";
 import {
   classificationRuleSchema,
   type ClassificationRuleFormInput,
   type ClassificationRuleFormValues,
 } from "@/lib/validation/estate";
+import {
+  ClientScopeSelect,
+  WholeOrganizationNote,
+  type ClientScope,
+} from "@/features/shared/client-scope-select";
 
 export const MATCH_TYPE_LABELS: Record<ClassificationRule["matchType"], string> = {
   tag: "Tag",
@@ -41,18 +48,23 @@ const NONE = "__none__";
 
 export function RuleDialog({
   rule,
+  scopeClientId,
   onClose,
 }: {
   rule: ClassificationRule | null;
+  /** The client chosen in the page header; null while it shows all clients. */
+  scopeClientId: string | null;
   onClose: () => void;
 }) {
-  const { data: clients = [] } = useClients();
+  const wholeAllowed = useAllClientsAccess();
   const { data: environments = [] } = useEnvironments();
   const form = useForm<ClassificationRuleFormInput, unknown, ClassificationRuleFormValues>({
     resolver: zodResolver(classificationRuleSchema),
     defaultValues: {
       name: rule?.name ?? "",
-      clientId: rule?.clientId ?? null,
+      // A new rule takes the client of the header. Without one the scope stays open, so a rule for
+      // the whole organization is always somebody's own choice.
+      clientId: rule ? rule.clientId : (scopeClientId ?? undefined),
       matchType: rule?.matchType ?? "tag",
       matchKey: rule?.matchKey ?? "",
       matchValue: rule?.matchValue ?? "",
@@ -62,7 +74,7 @@ export function RuleDialog({
       enabled: rule?.enabled ?? true,
     },
   });
-  const clientId = useWatch({ control: form.control, name: "clientId" });
+  const clientId = useWatch({ control: form.control, name: "clientId" }) as ClientScope;
   const matchType = useWatch({ control: form.control, name: "matchType" });
   const { data: projects = [] } = useProjects(clientId);
   const save = useRepoMutation(
@@ -74,13 +86,14 @@ export function RuleDialog({
     },
   );
   const err = form.formState.errors;
+  const { guard, dialog } = useUnsavedGuard(form.formState.isDirty);
 
   const nullableSelect = (
-    name: "clientId" | "projectId" | "environmentId",
+    name: "projectId" | "environmentId",
     label: string,
     noneLabel: string,
     options: { value: string; label: string }[],
-    onChange?: () => void,
+    disabled = false,
   ) => (
     <FormField label={label} htmlFor={`r-${name}`} error={err[name]?.message}>
       <Controller
@@ -89,10 +102,8 @@ export function RuleDialog({
         render={({ field }) => (
           <Select
             value={field.value ?? NONE}
-            onValueChange={(v) => {
-              field.onChange(v === NONE ? null : v);
-              onChange?.();
-            }}
+            onValueChange={(v) => field.onChange(v === NONE ? null : v)}
+            disabled={disabled}
           >
             <SelectTrigger id={`r-${name}`} className="w-full" aria-invalid={!!err[name]}>
               <SelectValue />
@@ -112,7 +123,7 @@ export function RuleDialog({
   );
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && guard(onClose)}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{rule ? "Edit classification rule" : "New classification rule"}</DialogTitle>
@@ -130,13 +141,40 @@ export function RuleDialog({
           <FormField label="Name" htmlFor="r-name" error={err.name?.message}>
             <Input id="r-name" {...form.register("name")} aria-invalid={!!err.name} />
           </FormField>
-          {nullableSelect(
-            "clientId",
-            "Applies to",
-            "All clients",
-            clients.map((c) => ({ value: c.id, label: c.name })),
-            () => form.setValue("projectId", null),
-          )}
+          <FormField
+            label="Applies to"
+            htmlFor="r-clientId"
+            error={err.clientId?.message}
+            hint={
+              clientId === null ? (
+                <WholeOrganizationNote what="This rule applies to" />
+              ) : rule ? (
+                "Fixed for an existing rule. Create a new rule for another scope."
+              ) : wholeAllowed ? undefined : (
+                "You have access to selected clients, so a rule needs one of them."
+              )
+            }
+          >
+            <Controller
+              control={form.control}
+              name="clientId"
+              render={({ field }) => (
+                <ClientScopeSelect
+                  id="r-clientId"
+                  value={field.value as ClientScope}
+                  onChange={(v) => {
+                    field.onChange(v);
+                    form.setValue("projectId", null);
+                    if (form.formState.isSubmitted) void form.trigger("clientId");
+                  }}
+                  whole={wholeAllowed}
+                  locked={!!rule}
+                  invalid={!!err.clientId}
+                  describedBy={err.clientId ? "r-clientId-error" : "r-clientId-hint"}
+                />
+              )}
+            />
+          </FormField>
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField label="Match on" htmlFor="r-matchType">
               <Controller
@@ -186,8 +224,14 @@ export function RuleDialog({
             {nullableSelect(
               "projectId",
               "Assign project",
-              clientId ? "No project" : "Select a client first",
-              projects.map((p) => ({ value: p.id, label: p.name })),
+              clientId
+                ? "No project"
+                : clientId === null
+                  ? "Only for one client"
+                  : "Choose a client first",
+              // Without a client the list holds projects of every client, and none can be assigned.
+              clientId ? projects.map((p) => ({ value: p.id, label: p.name })) : [],
+              !clientId,
             )}
             {nullableSelect(
               "environmentId",
@@ -225,6 +269,7 @@ export function RuleDialog({
             {save.isPending ? "Saving…" : rule ? "Save rule" : "Create rule"}
           </Button>
         </DialogFooter>
+        {dialog}
       </DialogContent>
     </Dialog>
   );

@@ -189,8 +189,9 @@ request-body logging off.
 Jobs fail with a credential error after a key change.
 
 1. Make sure `CREDENTIAL_ENCRYPTION_KEYS` lists every key version still referenced.
-2. Run `pnpm credentials:rotate` from a trusted host with the same keys
-   ([SECURITY.md](./SECURITY.md)).
+2. Run `pnpm credentials:rotate --check` from a trusted host with the same keys. It changes nothing
+   and names the connections and key versions that cannot be opened. What to do about them:
+   [CREDENTIAL_KEY_ROTATION.md](./CREDENTIAL_KEY_ROTATION.md), "Recovery".
 
 ### Emails not arriving
 
@@ -218,12 +219,15 @@ It is a testing aid, not a production feature.
 - **Housekeeping:** none of the global steps run: no scheduled syncs, no marking of other connections as failed, no retention, no profile-picture sweep, no outbox clean-up.
 - **Email:** none is sent, and the outbox is not touched. Notifications are still created, and their emails are queued as usual; they stay queued until a normal worker delivers or expires them.
 
-**Which connections it accepts.** A scoped job runs the normal engine. The engine also writes records that belong to the connection's client or organization rather than to the connection (it retires client-wide recommendations and raises organization-wide budget alerts and their notifications). So the whole organization is the unit of isolation, and the database (`check_worker_scope`, called by every scoped function) accepts a connection only if:
+**Which connections it accepts.** A scoped job runs the normal engine. The engine also writes records that belong to the connection's client or organization rather than to the connection (it retires client-wide recommendations and raises organization-wide budget alerts and their notifications). So the whole organization is the unit of isolation, and the database (`check_worker_scope`, called by every scoped function) accepts an Azure connection only if:
 
-- it is **the only connection in its client and in its organization**; and
-- the organization's **audit trail shows this connection created and no other connection ever created or deleted there**. A deleted connection's subscription- and resource-bound data is deleted with it, but records not tied to a subscription or resource (for example client-wide recommendations) can remain. This rule keeps such leftovers out: every synchronized record in the organization then comes from this connection.
+- it is **the only connection of its provider in its client and in its organization** (an Azure and a
+  Microsoft Graph connection may stand side by side, because neither can write the other's data); and
+- the organization's **audit trail shows this connection created and no other connection of its provider ever created or deleted there**. A deleted connection's subscription- and resource-bound data is deleted with it, but records not tied to a subscription or resource (for example client-wide recommendations) can remain. This rule keeps such leftovers out: every synchronized record in the organization then comes from this connection.
 
-**While a scoped job runs**, no connection can be added to its organization: the insert is refused (SQLSTATE 55000). The scoped claim and that check lock the organization row, so a claim and a concurrent insert never both succeed. A connection added between jobs is allowed, and every later scoped call then refuses, so the worker stops claiming (its queued retries stay queued).
+A **Microsoft Graph connection may be one of several** (one per directory; migration `20261225000300`): its job writes only rows of its own connection and tenant, which the database enforces. Its own creation must still be in the audit trail.
+
+**While a scoped job runs**, no connection can be added to its organization: the insert is refused (SQLSTATE 55000). The scoped claim and that check lock the organization row, so a claim and a concurrent insert never both succeed. A connection added between jobs is allowed. If it is a second Azure connection, every later scoped call for Azure refuses, so the worker stops claiming (its queued retries stay queued).
 
 **When it refuses to start** (exit code 2, before any job is claimed):
 
@@ -264,6 +268,37 @@ The database functions apply the same rules (missing, unknown and synthetic scop
 
   The documented invocations (`--once`, `--max-seconds N`, and the image entrypoint without arguments) are unaffected. A supervisor that tells exit code 1 from 2 for invalid configuration sees 2 now.
 
+### One organization (`pnpm worker:dev`)
+
+For manual testing with real connections: a worker that keeps running and does whatever people ask for in **one
+organization**, including clients and connections added while it runs. No restart is needed for those.
+
+```powershell
+corepack pnpm worker:dev start  --organization <organization id>   # work until stopped
+corepack pnpm worker:dev status --organization <organization id>   # is it running, its queue, last results
+corepack pnpm worker:dev stop   --organization <organization id>   # stop it after its current job
+```
+
+`start --once` works until no job is due and then exits. Ctrl+C in its terminal stops it too, after the current job.
+
+- **What it takes:** queued jobs of that organization with the trigger `initial`, `manual` or `retry`, in the normal
+  order (priority, then age), one at a time per connection. A check of the subscriptions queued before a Full Sync
+  runs before it.
+- **How it runs them:** exactly as the normal worker (`processNextJob`): the same reads, retries, lease and heartbeat.
+- **What it never does:** take, recover or retry a job of another organization or of a synthetic connection, take a
+  `scheduled` job, queue periodic synchronizations, apply retention, or send an email (queued emails stay in the outbox).
+- **When it refuses to start** (exit code 2, nothing claimed): a missing, malformed, unknown or demo organization;
+  `NODE_ENV=production`; a Supabase API, application or database URL that is not this machine; an API and a database URL
+  that lead to different databases; a database that expects another worker version; or a second worker for the same
+  organization. After a migration that changes the worker version, start it again.
+- **Interrupted run:** if its process is killed during a job, the job stays "running" until it is recovered: at least
+  10 minutes later, by a worker of the same organization. Use `stop` instead.
+- **Where the limit is:** in the statements this worker sends (`src/lib/sync/organization-worker.ts`), not in new database
+  functions, so nothing changes for a deployment. The normal worker has no such limit: do not run it (`pnpm worker`)
+  against a database with other people's or test records.
+- **Unlike `--scope-connection`,** it accepts several Azure connections, because the whole organization is its scope: the
+  client- and organization-wide records a job writes stay inside it.
+
 ### One controlled Full Sync (`pnpm sync:controlled`)
 
 For an owner-authorized acceptance run of exactly one job (`docs/progress/C2_C6_REAL_AZURE_PLAN.md`):
@@ -273,8 +308,11 @@ corepack pnpm sync:controlled --connection <connection id> --job <authorized job
 corepack pnpm sync:controlled --connection <connection id> --job <authorized job id>
 ```
 
-- **What it accepts:** the same local-environment and sole-connection rules as scoped mode.
-  The job must be the connection's queued, untouched (`attempts = 0`) manual Full Sync and
+- **What it accepts:** the same local-environment and sole-connection rules as scoped mode. Since
+  Microsoft Graph Core an Azure connection must be the only one **of its provider** in its client and
+  organization. Microsoft Graph connections can stand beside it and beside each other.
+  The job must be the connection's queued, untouched (`attempts = 0`) manual job, a Full Sync for
+  Azure or an identity synchronization for Microsoft Graph, and
   first in that connection's queue. Otherwise it refuses with exit code 2 and claims nothing.
   `SUPABASE_DB_URL` must be local.
 - **What it does:** it claims and runs only that job with the single-attempt reader. There is
@@ -292,6 +330,30 @@ corepack pnpm sync:controlled --connection <connection id> --job <authorized job
   - `3`: the queue changed;
   - `1`: the result was not recorded.
 
+#### Only the list of subscriptions (`--subscriptions-only`)
+
+For an approved read of the list alone, for example to confirm the tenant of a stored subscription:
+
+```powershell
+corepack pnpm sync:controlled --subscriptions-only --organization <organization id> --client <client id> --connection <connection id> --job <authorized job id> --preflight
+corepack pnpm sync:controlled --subscriptions-only --organization <organization id> --client <client id> --connection <connection id> --job <authorized job id>
+```
+
+- **All four IDs are required and must belong together.** The job must be the connection's queued,
+  untouched manual check of the list ("Look for subscriptions" in the connection details). Every rule above applies too.
+- **It cannot become a synchronization.** A Full Sync job is refused here, and a check of the list is
+  refused without the flag. The reader can send one `GET /subscriptions` and nothing else
+  (`SubscriptionListTransport`): no second request, no retry, no other address.
+- **It cannot change what is monitored.** A subscription found now waits for a choice. A connection that
+  monitors new subscriptions automatically is refused.
+- **A list with a further page stops there.** The page is not requested, nothing is stored, the job ends as
+  failed with that reason, and the connection keeps its state.
+- **A temporary failure changes only the job.** If Microsoft cannot be reached or limits the request, a connection that
+  worked before keeps its state and times. A refused sign-in or list is recorded on the connection, and the next list
+  that succeeds restores the state its sources had. This holds for every check of the list, also by a general worker.
+- **What it stores:** name, state, offer and tenant of the returned subscriptions, the time of the check, and the
+  record of the job.
+
 ## Verification status
 
 What is covered:
@@ -300,6 +362,9 @@ What is covered:
   - `tests/unit/worker-runtime.test.ts`, `tests/unit/scoped-worker.test.ts` and `tests/unit/worker-script-scope.test.ts`: the real script against a local request recorder, refusing before any database call, and preflight making reads only;
   - `tests/integration/c1-scoped-worker.test.ts`;
   - `supabase/tests/database/032_c1_scoped_worker.test.sql`.
+- One organization (`pnpm worker:dev`): `tests/unit/organization-worker-args.test.ts` and
+  `tests/integration/organization-worker.test.ts` (isolation, order, many claims at once, retries, recovery, one worker per
+  organization, and the real command from start to stop).
 - `tests/unit/worker-runtime.test.ts`: argument parsing, configuration defaults, every health
   state, the HTTP endpoint (status codes, method check, no tenant fields), the drain-once mode,
   the time budget, stop-signal handling and queue-failure reporting.

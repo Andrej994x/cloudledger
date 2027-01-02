@@ -5,6 +5,7 @@ import { useWorkspace } from "@/lib/data/workspace-context";
 import type { CostReadSummary } from "@/lib/domain/cost-read";
 import { startOfMonth, todayISO } from "@/lib/domain/dates";
 import type { CurrencyTotals } from "@/lib/domain/costs";
+import { sourceReads } from "@/lib/domain/read-status";
 import type { Capability, Client } from "@/lib/domain/types";
 import {
   ACTIVE_FINDING_STATUSES,
@@ -16,9 +17,15 @@ import { tileCount, type TileCount } from "@/features/shared/tile-count";
 export interface ClientStats {
   resources: number;
   connections: number;
-  degradedConnections: number;
+  /** The last read was incomplete or failed; a disconnected or new connection is not one of them. */
+  attentionConnections: number;
+  /** How old the numbers of the client are; null when nothing was read completely yet. */
+  age: DataAge | null;
+  /** Shown as a number although a connection or the latest attempt did not read it completely. */
+  incomplete: string[];
   openFindings: number;
-  criticalFindings: number;
+  /** Findings of the two highest severities Microsoft returned. */
+  severeFindings: number;
   openRecommendations: number;
   /** Month-to-date spend per currency; empty when no cost data exists. */
   monthToDate: CurrencyTotals;
@@ -26,6 +33,57 @@ export interface ClientStats {
   shown: { resources: TileCount; findings: TileCount; recommendations: TileCount };
   /** Whether the client's costs were completely read (F-01): an empty total is not "no spend". */
   costRead: CostReadSummary;
+}
+
+export interface DataAge {
+  /** The oldest of the last complete reads behind the numbers. */
+  oldest: string;
+  /** Sources whose last complete read is older than the organization's threshold. */
+  stale: string[];
+  sources: number;
+}
+
+/** The sources of the numbers on a client card, as the card calls them. */
+const CARD_SOURCES: readonly (readonly [Capability, string])[] = [
+  ["costs", "spend"],
+  ["inventory", "resources"],
+  ["defender", "Defender findings"],
+];
+
+/** The counts on a card that do not cover everything, by name; the words of the others say it. */
+export function incompleteCounts(shown: Pick<ClientStats["shown"], "resources" | "findings">) {
+  return (
+    [
+      ["resources", shown.resources],
+      ["Defender findings", shown.findings],
+    ] as const
+  )
+    .filter(
+      ([, t]) =>
+        /^\d/.test(t.value ?? "") &&
+        t.reads?.some((r) => r.state !== "complete" && (r.state !== "stale" || !!r.reason)),
+    )
+    .map(([name]) => name);
+}
+
+export function dataAge(
+  connections: Parameters<typeof sourceReads>[0],
+  now: Date,
+  staleAfterHours: number,
+): DataAge | null {
+  const reads = CARD_SOURCES.map(([capability, name]) => ({
+    name,
+    reads: sourceReads(connections, capability, now, staleAfterHours),
+  }));
+  const at = reads
+    .flatMap((x) => x.reads.flatMap((r) => (r.lastCompleteAt ? [r.lastCompleteAt] : [])))
+    .sort();
+  if (!at.length) return null;
+  return {
+    oldest: at[0]!,
+    stale: reads.filter((x) => x.reads.some((r) => r.state === "stale")).map((x) => x.name),
+    sources: reads.filter((x) => x.reads.some((r) => r.hasCompleteRead)).length,
+  };
 }
 
 /** Per-client rollups for the client list and client detail pages. */
@@ -64,17 +122,22 @@ export function useClientStats(clients: readonly Client[] | undefined) {
             now: new Date(),
             staleAfterHours,
           });
+        const shown = {
+          resources: count(resourceCounts.get(id) ?? 0, "inventory", "Azure inventory"),
+          findings: count(f.length, "defender", "Microsoft Defender for Cloud"),
+          recommendations: count(openRecs, "advisor", "Azure Advisor"),
+        };
         out.set(id, {
-          shown: {
-            resources: count(resourceCounts.get(id) ?? 0, "inventory", "Azure inventory"),
-            findings: count(f.length, "defender", "Microsoft Defender for Cloud"),
-            recommendations: count(openRecs, "advisor", "Azure Advisor"),
-          },
+          shown,
+          incomplete: incompleteCounts(shown),
           resources: resourceCounts.get(id) ?? 0,
           connections: conns.length,
-          degradedConnections: conns.filter((c) => c.status !== "active").length,
+          attentionConnections: conns.filter((c) => c.status === "degraded" || c.status === "error")
+            .length,
+          age: dataAge(conns, new Date(), staleAfterHours),
           openFindings: f.length,
-          criticalFindings: f.filter((x) => x.severity === "high").length,
+          severeFindings: f.filter((x) => x.severity === "critical" || x.severity === "high")
+            .length,
           openRecommendations: openRecs,
           monthToDate: totals,
           costRead: costReadForScope(

@@ -1,35 +1,17 @@
 "use client";
 
+import { DETAILED_PAGE_SIZE, useListKey } from "@/lib/use-page";
+import { cn } from "@/lib/utils";
 import type { ColumnDef } from "@tanstack/react-table";
 import { useMemo, useState } from "react";
 import { DataTable } from "@/components/shared/data-table";
 import { ExportCsvButton, FilterBar, MultiFilter } from "@/components/shared/filters";
-import { HistoryTimeline } from "@/components/shared/history";
-import { StatTile } from "@/components/shared/stat-tile";
-import { ErrorState, LoadingBlock } from "@/components/shared/states";
+import { StatTile, TILE_GRID } from "@/components/shared/stat-tile";
+import { ErrorState } from "@/components/shared/states";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Sheet,
-  SheetBody,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { useConnectionsLookup } from "@/features/shared/connections-lookup";
 import { CapabilityReadState } from "@/features/shared/capability-read-state";
 import {
-  MicrosoftSource,
   MsValue,
   NotReturnedBadge,
   RecordViewSelect,
@@ -37,13 +19,15 @@ import {
   ResourceRef,
   scopedQueryState,
   useResourcesByKey,
+  useClientColumn,
   useScopedRecordKeys,
+  armName,
 } from "@/features/shared/provider-records";
 import { ScopeNotice } from "@/features/shared/scope-notice";
 import { useSourceTile } from "@/features/shared/source-tile";
 import {
+  useClientName,
   useMemberName,
-  useMembers,
   useRepoMutation,
   useRepoQuery,
   useSubscriptions,
@@ -51,8 +35,23 @@ import {
 import { useQueryParam } from "@/lib/data/use-query-param";
 import { useCan } from "@/lib/data/workspace-context";
 import { formatDate } from "@/lib/domain/format";
-import { alertMicrosoftState, TEAM_STATUS_LABELS } from "@/lib/domain/record-state";
+import {
+  alertMicrosoftState,
+  TEAM_OPEN_STATUSES,
+  TEAM_STATUS_LABELS,
+} from "@/lib/domain/record-state";
+import {
+  Fact,
+  Facts,
+  RecordHistory,
+  RecordNotice,
+  RecordPanel,
+  RecordSection,
+  TechnicalDetails,
+  type WorkflowInput,
+} from "@/features/shared/record-panel";
 import { MicrosoftStateBadge, TeamStateBadge } from "@/features/shared/state-pair";
+import { ALERT_MEANING, NO_ROLE } from "@/features/shared/workflow-meaning";
 import type { AlertWorkflowStatus, MonitorAlert, ProviderRecordView } from "@/lib/domain/types";
 
 export const ALERT_STATUSES: AlertWorkflowStatus[] = [
@@ -80,22 +79,23 @@ const SEV_VARIANT: Record<string, "danger" | "warning" | "info" | "muted"> = {
 /** Azure's condition in plain words, with Microsoft's two fields as returned under it (O-2). */
 export function AlertMicrosoftState({ a }: { a: MonitorAlert }) {
   return (
-    <div className="space-y-1 text-xs">
+    <span className="inline-flex flex-wrap items-center gap-x-2 text-xs">
       <MicrosoftStateBadge value={alertMicrosoftState(a)} />
-      <p className="text-muted-foreground">
-        Monitor condition {a.monitorCondition ?? "not reported"} · alert state{" "}
-        {a.alertState ?? "not reported"} (Microsoft)
-      </p>
-    </div>
+      <span className="text-muted-foreground">
+        Condition {a.monitorCondition ?? "not reported"}, alert state{" "}
+        {a.alertState ?? "not reported"}
+      </span>
+    </span>
   );
 }
-
-const TEAM_OPEN = ["open", "acknowledged", "in_progress"];
 
 /** Your team's status of the alert, kept in CloudLedger. */
 export function AlertTeamState({ a }: { a: MonitorAlert }) {
   return (
-    <TeamStateBadge label={TEAM_STATUS_LABELS[a.status]} open={TEAM_OPEN.includes(a.status)} />
+    <TeamStateBadge
+      label={TEAM_STATUS_LABELS[a.status]}
+      open={TEAM_OPEN_STATUSES.includes(a.status)}
+    />
   );
 }
 
@@ -137,30 +137,47 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
     () => new Map(subscriptions.map((s) => [s.id, s.displayName])),
     [subscriptions],
   );
-  const resources = useResourcesByKey(alerts.rows.map((a) => a.targetResourceKey));
-  const memberName = useMemberName();
   const [selectedId, setSelectedId] = useQueryParam("alert");
+  // The record a link opens, whatever list it belongs to; a refreshed list does not close it.
+  const linked = useRepoQuery(
+    ["monitor-alerts", clientId, "all"],
+    (r) => r.listMonitorAlerts({ clientId, view: "all" }),
+    { enabled: !!selectedId },
+  );
+  const found = [...alerts.rows, ...(linked.data ?? [])].find((a) => a.id === selectedId) ?? null;
+  // An open alert, with what was typed, also survives a refresh that has it in neither list.
+  const [held, setHeld] = useState(found);
+  if (found && found !== held) setHeld(found);
+  const selected =
+    found ??
+    (held && held.id === selectedId && (!clientId || held.clientId === clientId) ? held : null);
+  const resources = useResourcesByKey(
+    [...alerts.rows, ...(selected ? [selected] : [])].map((a) => a.targetResourceKey),
+  );
+  const memberName = useMemberName();
   const [severities, setSeverities] = useState<string[]>([]);
   const [statuses, setStatuses] = useState<string[]>([]);
   const [conditions, setConditions] = useState<string[]>([]);
+  const listKey = useListKey(view, severities, statuses, conditions);
   const rows = alerts.rows.filter(
     (a) =>
       (!severities.length || severities.includes(a.severity ?? "")) &&
       (!statuses.length || statuses.includes(a.status)) &&
       (!conditions.length || conditions.includes(a.monitorCondition ?? "")),
   );
-  const selected = alerts.rows.find((a) => a.id === selectedId) ?? null;
-  const teamOpen = alerts.rows.filter((a) => TEAM_OPEN.includes(a.status));
+  const teamOpen = alerts.rows.filter((a) => TEAM_OPEN_STATUSES.includes(a.status));
   const resolvedOpen = teamOpen.filter((a) => alertMicrosoftState(a).state === "resolved").length;
   const distinct = (values: (string | null)[]) =>
     [...new Set(values.filter((v): v is string => !!v))]
       .sort()
       .map((v) => ({ value: v, label: v }));
 
+  const clientColumn = useClientColumn<MonitorAlert>(clientId);
   const columns: ColumnDef<MonitorAlert>[] = [
     {
       id: "sev",
       header: "Severity (Microsoft)",
+      accessorFn: (a) => a.severity ?? "",
       cell: ({ row: { original: a } }) => (
         <Badge variant={SEV_VARIANT[a.severity ?? ""] ?? "outline"}>
           {a.severity ?? "Not reported"}
@@ -171,11 +188,12 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
     {
       id: "alert",
       header: "Alert",
+      accessorFn: (a) => a.name ?? "",
       cell: ({ row: { original: a } }) => (
-        <div className="min-w-0 space-y-1">
+        <div className="min-w-0 space-y-0.5">
           <button
             type="button"
-            className="text-left font-medium hover:underline"
+            className="block text-left font-medium wrap-anywhere hover:underline"
             onClick={() => setSelectedId(a.id)}
           >
             {a.name ?? "Unnamed alert"}
@@ -186,11 +204,14 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
       ),
       meta: { className: "min-w-64 align-top" },
     },
+    ...clientColumn,
     {
       id: "target",
       header: "Target",
+      accessorFn: (a) => a.targetResourceName ?? armName(a.targetResourceKey),
       cell: ({ row: { original: a } }) => (
         <ResourceRef
+          clientId={a.clientId}
           resourceKey={a.targetResourceKey}
           resources={resources}
           fallback={a.targetResourceName}
@@ -200,7 +221,8 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
     },
     {
       id: "started",
-      header: "Started (Microsoft)",
+      header: "Started",
+      accessorFn: (a) => a.startedAt ?? "",
       cell: ({ row: { original: a } }) => (
         <span className="whitespace-nowrap tabular-nums">
           {a.startedAt ? formatDate(a.startedAt, { time: true }) : "Not reported"}
@@ -211,6 +233,7 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
     {
       id: "workflow",
       header: "Your workflow",
+      accessorFn: (a) => a.status,
       cell: ({ row: { original: a } }) => (
         <div className="text-xs">
           <AlertTeamState a={a} />
@@ -223,36 +246,39 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
 
   return (
     <section aria-label="Azure Monitor alerts">
-      <MicrosoftSource href="https://learn.microsoft.com/azure/azure-monitor/alerts/alerts-overview">
-        Fired alerts from Azure Monitor (last 30 days, as Alerts Management returns them). The
-        monitor condition and the Azure alert state are Microsoft&apos;s; your team&apos;s status
-        and assignee are kept in CloudLedger and are never written to Azure.
-      </MicrosoftSource>
       <CapabilityReadState
         capability="monitor_alerts"
         provider="Azure Monitor alerts"
         clientId={clientId}
         connections={connections}
+        aboutHref="https://learn.microsoft.com/azure/azure-monitor/alerts/alerts-overview"
+        about={
+          <p>
+            Fired alerts from Azure Monitor (last 30 days, as Alerts Management returns them). The
+            monitor condition and the Azure alert state are Microsoft&apos;s; your team&apos;s
+            status and assignee are kept in CloudLedger and are never written to Azure.
+          </p>
+        }
       />
       <ScopeNotice
         filter={alerts.scopeFilter}
         note="Alerts without a target resource are not shown in a project or environment scope."
       />
-      <div className="mb-4 grid gap-4 sm:grid-cols-3">
+      <div className={cn(TILE_GRID[3], "mb-3")}>
         <StatTile
           label="Active in Azure"
           {...tile(
             alerts.rows.filter((a) => a.monitorCondition === "Fired").length,
-            "Monitor condition Fired, as returned by Microsoft",
+            "Monitor condition Fired",
             { brief: true },
           )}
           tone="warning"
         />
         <StatTile
-          label="Sev0 or Sev1 (Microsoft)"
+          label="Microsoft severity Sev0 or Sev1"
           {...tile(
             alerts.rows.filter((a) => a.severity === "Sev0" || a.severity === "Sev1").length,
-            "Severity as returned",
+            undefined,
             { brief: true },
           )}
           tone="danger"
@@ -261,9 +287,7 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
           label="Open in your workflow"
           {...tile(
             teamOpen.length,
-            resolvedOpen
-              ? `Open, acknowledged or in progress; ${resolvedOpen} of them resolved in Azure`
-              : "Open, acknowledged or in progress",
+            resolvedOpen ? `${resolvedOpen} of them already resolved in Azure` : undefined,
             { brief: true },
           )}
         />
@@ -323,18 +347,22 @@ export function MonitorAlerts({ clientId }: { clientId: string | null }) {
       ) : (
         <DataTable
           data={rows}
+          filterKey={listKey}
           columns={columns}
           isLoading={alerts.isLoading}
           getRowId={(a) => a.id}
           empty="No alerts match these filters."
           caption="Azure Monitor alerts"
+          pageSize={DETAILED_PAGE_SIZE}
         />
       )}
-      <AlertSheet
-        alert={selected}
-        subscriptionName={selected ? (subName.get(selected.subscriptionId) ?? "Subscription") : ""}
-        onClose={() => setSelectedId(null)}
-      />
+      {selected && (
+        <AlertSheet
+          alert={selected}
+          subscriptionName={subName.get(selected.subscriptionId) ?? "Subscription"}
+          onClose={() => setSelectedId(null)}
+        />
+      )}
     </section>
   );
 }
@@ -344,234 +372,122 @@ export function AlertSheet({
   subscriptionName,
   onClose,
 }: {
-  alert: MonitorAlert | null;
+  alert: MonitorAlert;
   subscriptionName: string;
   onClose: () => void;
 }) {
   const can = useCan();
-  const memberName = useMemberName();
-  const { data: members = [] } = useMembers();
-  const [status, setStatus] = useState<AlertWorkflowStatus | "">("");
-  const [note, setNote] = useState("");
-  const history = useRepoQuery(["alert-history", a?.id], (r) => r.getMonitorAlertHistory(a!.id), {
-    enabled: !!a,
-  });
+  const clientName = useClientName();
+  const resources = useResourcesByKey(useMemo(() => [a.targetResourceKey], [a.targetResourceKey]));
+  const history = useRepoQuery(["alert-history", a.id], (r) => r.getMonitorAlertHistory(a.id));
   const update = useRepoMutation(
-    (
-      r,
-      input: { status?: AlertWorkflowStatus; note?: string | null; assignedTo?: string | null },
-    ) => r.updateMonitorAlert(a!.id, input),
+    (r, input: WorkflowInput<AlertWorkflowStatus>) => r.updateMonitorAlert(a.id, input),
     {
       success: "Alert workflow updated",
       invalidate: ["monitor-alerts", "alert-history", "actions"],
-      onSuccess: () => {
-        setNote("");
-        setStatus("");
-      },
     },
   );
-  const editable = can("monitoring.manage");
+  const time = (iso: string | null) => (iso ? formatDate(iso, { time: true }) : "Not reported");
   return (
-    <Sheet open={!!a} onOpenChange={(o) => !o && onClose()}>
-      <SheetContent className="sm:max-w-xl">
-        {a && (
-          <>
-            <SheetHeader>
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge variant={SEV_VARIANT[a.severity ?? ""] ?? "outline"}>
-                  {a.severity ?? "Severity not reported"}
-                </Badge>
-                <MicrosoftStateBadge value={alertMicrosoftState(a)} />
-                <AlertTeamState a={a} />
-              </div>
-              <SheetTitle className="mt-2">{a.name ?? "Unnamed alert"}</SheetTitle>
-              <SheetDescription>
-                {subscriptionName}
-                {a.targetResourceName ? ` · ${a.targetResourceName}` : ""}
-              </SheetDescription>
-            </SheetHeader>
-            <SheetBody className="space-y-6">
-              {a.notReturnedSince && (
-                <p className="rounded-md border px-3 py-2 text-sm">
-                  Not returned by Azure Monitor since{" "}
-                  {formatDate(a.notReturnedSince, { time: true })}. Kept as last observed; this does
-                  not mean the alert was resolved.
-                </p>
-              )}
-              {!a.notReturnedSince &&
-                a.monitorCondition === "Resolved" &&
-                TEAM_OPEN.includes(a.status) && (
-                  <p className="rounded-md border px-3 py-2 text-sm" data-testid="alert-two-states">
-                    Azure reports this condition as resolved. The alert stays open here until your
-                    team closes it, and closing it changes nothing in Azure.
-                  </p>
-                )}
-              <section>
-                <h3 className="text-sm font-semibold">Azure Monitor</h3>
-                <p className="mt-1 text-sm whitespace-pre-wrap">
-                  {a.description ?? (
-                    <span className="text-muted-foreground">
-                      Description not provided by Microsoft.
-                    </span>
-                  )}
-                </p>
-              </section>
-              <dl className="grid grid-cols-2 gap-3 text-sm">
-                <div>
-                  <dt className="text-xs text-muted-foreground">Monitor condition (Microsoft)</dt>
-                  <dd>
-                    <MsValue value={a.monitorCondition} />
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">Alert state (Microsoft)</dt>
-                  <dd>
-                    <MsValue value={a.alertState} />
-                  </dd>
-                </div>
-                <div className="col-span-2">
-                  <dt className="text-xs text-muted-foreground">Last read from Azure</dt>
-                  <dd>{formatDate(a.observedAt, { time: true })}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">Signal type</dt>
-                  <dd>
-                    <MsValue value={a.signalType} />
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">Monitor service</dt>
-                  <dd>
-                    <MsValue value={a.monitorService} />
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">Started</dt>
-                  <dd>{a.startedAt ? formatDate(a.startedAt, { time: true }) : "Not reported"}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">Condition resolved (Microsoft)</dt>
-                  <dd>
-                    {a.conditionResolvedAt
-                      ? formatDate(a.conditionResolvedAt, { time: true })
-                      : "Not reported"}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">Last modified (Microsoft)</dt>
-                  <dd>
-                    {a.lastModifiedAt
-                      ? formatDate(a.lastModifiedAt, { time: true })
-                      : "Not reported"}
-                    {a.lastModifiedBy ? ` by ${a.lastModifiedBy}` : ""}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">Assigned to</dt>
-                  <dd>{memberName(a.assignedTo) ?? "Unassigned"}</dd>
-                </div>
-                <div className="col-span-2">
-                  <dt className="text-xs text-muted-foreground">Alert rule</dt>
-                  <dd>
-                    <MsValue value={a.alertRule} mono />
-                  </dd>
-                </div>
-                <div className="col-span-2">
-                  <dt className="text-xs text-muted-foreground">Microsoft id</dt>
-                  <dd className="font-mono text-xs break-all">{a.externalId}</dd>
-                </div>
-              </dl>
-              {editable && (
-                <section className="space-y-3 rounded-lg border p-4">
-                  <h3 className="text-sm font-semibold">Your workflow</h3>
-                  <p className="text-xs text-muted-foreground">
-                    Kept in CloudLedger only. Synchronization never changes it, and it is not sent
-                    to Azure Monitor.
-                  </p>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <Label htmlFor="alert-status">Status</Label>
-                      <Select
-                        value={status || a.status}
-                        onValueChange={(v) => setStatus(v as AlertWorkflowStatus)}
-                      >
-                        <SelectTrigger id="alert-status" className="mt-1 w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {ALERT_STATUSES.map((s) => (
-                            <SelectItem key={s} value={s}>
-                              {ALERT_STATUS_LABELS[s]}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div>
-                      <Label htmlFor="alert-assignee">Assignee</Label>
-                      <Select
-                        value={a.assignedTo ?? "__none__"}
-                        onValueChange={(v) =>
-                          update.mutate({ assignedTo: v === "__none__" ? null : v })
-                        }
-                      >
-                        <SelectTrigger id="alert-assignee" className="mt-1 w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="__none__">Unassigned</SelectItem>
-                          {members.map((m) => (
-                            <SelectItem key={m.userId} value={m.userId}>
-                              {m.fullName ?? m.email}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                  <div>
-                    <Label htmlFor="alert-note">Note</Label>
-                    <Textarea
-                      id="alert-note"
-                      className="mt-1"
-                      rows={3}
-                      maxLength={2000}
-                      value={note}
-                      onChange={(e) => setNote(e.target.value)}
-                      placeholder="Optional note"
-                    />
-                  </div>
-                  <Button
-                    size="sm"
-                    disabled={
-                      update.isPending || ((!status || status === a.status) && !note.trim())
-                    }
-                    onClick={() =>
-                      update.mutate({
-                        status: status && status !== a.status ? status : undefined,
-                        note: note.trim() || null,
-                      })
-                    }
-                  >
-                    {update.isPending ? "Saving…" : "Save"}
-                  </Button>
-                </section>
-              )}
-              <section>
-                <h3 className="mb-2 text-sm font-semibold">History</h3>
-                {history.isLoading ? (
-                  <LoadingBlock rows={2} />
-                ) : (
-                  <HistoryTimeline
-                    entries={history.data ?? []}
-                    statusLabel={(s) => ALERT_STATUS_LABELS[s as AlertWorkflowStatus] ?? s}
-                  />
-                )}
-              </section>
-            </SheetBody>
-          </>
+    <RecordPanel
+      recordId={a.id}
+      onClose={onClose}
+      title={a.name ?? "Unnamed alert"}
+      badges={
+        <>
+          <Badge variant={SEV_VARIANT[a.severity ?? ""] ?? "outline"}>
+            {a.severity ?? "Severity not reported"}
+          </Badge>
+          <MicrosoftStateBadge value={alertMicrosoftState(a)} />
+          <AlertTeamState a={a} />
+        </>
+      }
+      subtitle={
+        <span className="flex flex-wrap items-center gap-x-1.5">
+          {a.targetResourceKey ? (
+            <ResourceRef
+              clientId={a.clientId}
+              resourceKey={a.targetResourceKey}
+              resources={resources}
+              fallback={a.targetResourceName}
+            />
+          ) : (
+            (a.targetResourceName ?? "Target not reported")
+          )}
+          <span>· {clientName(a.clientId)}</span>
+        </span>
+      }
+      workflow={{
+        id: "alert",
+        status: a.status,
+        assignedTo: a.assignedTo,
+        statuses: ALERT_STATUSES,
+        labels: ALERT_STATUS_LABELS,
+        meaning: ALERT_MEANING,
+        service: "Azure Monitor",
+        locked: can("monitoring.manage") ? null : NO_ROLE,
+        update,
+      }}
+      more={
+        <>
+          <TechnicalDetails
+            ids={[
+              ["Alert ID (Microsoft)", a.externalId],
+              ["Alert rule", a.alertRule],
+              ["Target resource ID", a.targetResourceKey],
+            ]}
+          >
+            <Fact label="Monitor condition (Microsoft)">
+              <MsValue value={a.monitorCondition} />
+            </Fact>
+            <Fact label="Alert state (Microsoft)">
+              <MsValue value={a.alertState} />
+            </Fact>
+            <Fact label="Last modified (Microsoft)">
+              {time(a.lastModifiedAt)}
+              {a.lastModifiedBy ? ` by ${a.lastModifiedBy}` : ""}
+            </Fact>
+          </TechnicalDetails>
+          <RecordHistory
+            query={history}
+            statusLabel={(s) => ALERT_STATUS_LABELS[s as AlertWorkflowStatus] ?? s}
+          />
+        </>
+      }
+    >
+      {a.notReturnedSince && (
+        <RecordNotice tone="warning">
+          Not returned by Azure Monitor since {formatDate(a.notReturnedSince, { time: true })}. Kept
+          as last observed; this does not mean the alert was resolved.
+        </RecordNotice>
+      )}
+      {!a.notReturnedSince &&
+        a.monitorCondition === "Resolved" &&
+        TEAM_OPEN_STATUSES.includes(a.status) && (
+          <RecordNotice testId="alert-two-states">
+            Azure reports this condition as resolved. The alert stays open here until your team
+            closes it, and closing it changes nothing in Azure.
+          </RecordNotice>
         )}
-      </SheetContent>
-    </Sheet>
+      <RecordSection title="What Azure Monitor reports">
+        <p className="whitespace-pre-wrap">
+          {a.description ?? (
+            <span className="text-muted-foreground">Microsoft gave no description.</span>
+          )}
+        </p>
+      </RecordSection>
+      <Facts>
+        <Fact label="Started">{time(a.startedAt)}</Fact>
+        <Fact label="Condition resolved">{time(a.conditionResolvedAt)}</Fact>
+        <Fact label="Last read from Azure">{time(a.observedAt)}</Fact>
+        <Fact label="Monitor service">
+          <MsValue value={a.monitorService} />
+        </Fact>
+        <Fact label="Signal type">
+          <MsValue value={a.signalType} />
+        </Fact>
+        <Fact label="Subscription">{subscriptionName}</Fact>
+      </Facts>
+    </RecordPanel>
   );
 }

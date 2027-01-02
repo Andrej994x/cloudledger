@@ -261,6 +261,7 @@ describe("C2–C6 synchronization", () => {
         provider: "azure",
         display_name: `C2C6 ${randomUUID().slice(0, 6)}`,
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: opts.tenantId ?? TENANT,
         application_id: opts.applicationId ?? randomUUID(),
         status: "active",

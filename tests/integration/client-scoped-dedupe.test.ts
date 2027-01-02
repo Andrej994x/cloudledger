@@ -60,6 +60,7 @@ describe("N-01: one Azure estate under two clients of one organization", () => {
         provider: "azure",
         display_name: name,
         auth_method: "service_principal",
+        new_subscriptions: "include",
         external_tenant_id: TENANT,
         application_id: randomUUID(),
         status: "pending",

@@ -18,17 +18,55 @@ const fakeDb = (rpc: Rpc) =>
   }) as unknown as Parameters<typeof runMaintenance>[0];
 
 describe("runMaintenance", () => {
-  it("reports organizations skipped by retention", async () => {
+  /** A database from before 20261230000200 does not know the newer functions. */
+  const olderDb = (rpc: Rpc) =>
+    fakeDb(async (name) =>
+      /_maintenance_turns?$/.test(name)
+        ? {
+            data: null,
+            error: { message: "Could not find the function", code: "PGRST202" } as never,
+          }
+        : rpc(name),
+    );
+  const names = (db: unknown) =>
+    (db as { rpc: { mock: { calls: string[][] } } }).rpc.mock.calls.map((c) => c[0]);
+
+  it("reports organizations skipped by retention on an older database", async () => {
+    const log = vi.fn();
+    const db = olderDb(async (name) =>
+      name === "apply_retention"
+        ? { data: { metrics: 0, failed_organizations: ["org-1", "org-2"] }, error: null }
+        : { data: name === "notify_expiring_credentials" ? 3 : 0, error: null },
+    );
+    await runMaintenance(db, log);
+    expect(log.mock.calls.flat()).toEqual([
+      "created 3 credential notice(s)",
+      "apply_retention skipped 2 organization(s): org-1, org-2",
+    ]);
+    expect(names(db)).toEqual([
+      "recover_stale_sync_jobs",
+      "enqueue_scheduled_syncs",
+      "schedule_pending_sync_follow_ups",
+      "refresh_maintenance_turns",
+      "notify_expiring_credentials",
+      "apply_retention",
+      "avatar_orphans",
+    ]);
+  });
+
+  it("a failure on an older database is logged by code only", async () => {
     const log = vi.fn();
     await runMaintenance(
-      fakeDb(async (name) =>
-        name === "apply_retention"
-          ? { data: { metrics: 0, failed_organizations: ["org-1", "org-2"] }, error: null }
-          : { data: 0, error: null },
-      ),
+      olderDb(async () => ({
+        data: null,
+        error: { message: "TEST_ONLY_CANARY detail", code: "XX000" } as never,
+      })),
       log,
     );
-    expect(log).toHaveBeenCalledWith("apply_retention skipped 2 organization(s): org-1, org-2");
+    const text = log.mock.calls.flat().join(" ");
+    expect(text).not.toContain("TEST_ONLY_CANARY");
+    expect(text).toContain("apply_retention failed (XX000)");
+    expect(text).toContain("notify_expiring_credentials failed (XX000)");
   });
 
   it("a failing step does not stop the following steps", async () => {
@@ -36,16 +74,15 @@ describe("runMaintenance", () => {
     const db = fakeDb(async (name) =>
       name === "enqueue_scheduled_syncs"
         ? { data: null, error: { message: "boom" } }
-        : { data: name === "apply_retention" ? { failed_organizations: [] } : 0, error: null },
+        : { data: name === "claim_maintenance_turn" ? null : 0, error: null },
     );
     await runMaintenance(db, log);
-    expect(
-      (db as unknown as { rpc: { mock: { calls: string[][] } } }).rpc.mock.calls.map((c) => c[0]),
-    ).toEqual([
+    expect(names(db)).toEqual([
       "recover_stale_sync_jobs",
       "enqueue_scheduled_syncs",
       "schedule_pending_sync_follow_ups",
-      "apply_retention",
+      "refresh_maintenance_turns",
+      "claim_maintenance_turn",
       "avatar_orphans",
     ]);
     expect(log).toHaveBeenCalledWith("enqueue_scheduled_syncs failed (unknown)");
@@ -63,7 +100,8 @@ describe("runMaintenance", () => {
     );
     const text = log.mock.calls.flat().join(" ");
     expect(text).not.toContain("TEST_ONLY_CANARY");
-    expect(text).toContain("apply_retention failed (XX000)");
+    for (const name of ["refresh_maintenance_turns", "claim_maintenance_turn"])
+      expect(text).toContain(`${name} failed (XX000)`);
   });
 
   it("removes orphaned profile pictures past the upload grace period (OD-10)", async () => {

@@ -250,6 +250,8 @@ export async function seedEstate(
         provider: "azure",
         display_name: `${clientName} Azure`,
         auth_method: synthetic ? "synthetic" : "service_principal",
+        // The column is not there yet when an upgrade test seeds the earlier database.
+        ...(process.env.UPGRADE_PHASE === "seed" ? {} : { new_subscriptions: "include" }),
         is_synthetic: synthetic,
         external_tenant_id: randomUUID(),
         application_id: randomUUID(),

@@ -18,6 +18,7 @@ import type {
   ProviderRecord,
   ProviderRecordSource,
 } from "@/lib/domain/types";
+import { cn } from "@/lib/utils";
 import {
   reportConnections,
   reportRead,
@@ -213,7 +214,12 @@ export function RecordCounts({
   const at = useReadAt();
   return (
     <Section title={title} note={note}>
-      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <dl
+        className={cn(
+          "grid grid-cols-2 gap-3",
+          counts.length === 5 ? "sm:grid-cols-3 lg:grid-cols-5" : "sm:grid-cols-4",
+        )}
+      >
         {counts.map((c) => {
           const n = c.count(data.records, data.alerts);
           const shown = reportRead(data.connections, c.cap, at).count(n, c.hint);
@@ -312,7 +318,7 @@ export const GOVERNANCE_COUNTS: Count[] = [
     hint: "Azure Policy, per subscription",
   },
   {
-    label: "NonCompliant records",
+    label: "Non-compliant records",
     source: "policy_state",
     cap: "policy",
     count: (r) => r.filter((x) => x.source === "policy_state" && x.state === "NonCompliant").length,
