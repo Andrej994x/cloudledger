@@ -817,7 +817,7 @@ Checked in both parts and in both directions:
 | Notices of expiring credentials, Action Center                                                              | Only for members who can see that client                                             |
 | Synchronization, then disconnecting, of one side                                                            | The other side's rows, stored secret, status and jobs are identical before and after |
 | Part 2 only: the owner                                                                                      | Sees both clients, each with its own tenant, never mixed                             |
-| Part 2 only: access to a client taken away                                                                  | Nothing of it after the page is loaded again (a page that is already open: CX-J-01)  |
+| Part 2 only: access to a client taken away                                                                  | Nothing of it, also on a page that was already open (CX-J-01, within 30 seconds)     |
 
 **One row of the other side that is visible anywhere is a security defect: the test stops and no further tenant is connected.**
 Known and expected in part 2: an administrator limited to some clients can conclude from a refusal that an application is in use

@@ -350,8 +350,8 @@ describe("role permissions", () => {
 });
 
 describe("access taken away while a member is signed in", () => {
-  // The next request of the same session. What an open page already shows is CX-J-01
-  // (docs/progress/UI_UX_BACKLOG.md).
+  // The next request of the same session. What an open page already shows:
+  // tests/e2e/access-changes.spec.ts.
   it("a role, a client and the membership stop counting with the next read", async () => {
     const member = await createTestUser("access-changes");
     await addMember(orgA, member, "cloud_engineer", "restricted", [a1.clientId, a2.clientId]);

@@ -26,7 +26,7 @@ C7 is not accepted until each of them meets it:
 
 This extends the [integrity contract](../DATA_INTEGRITY_CONTRACT.md) and does not replace it.
 
-CX-J-01 is a task for the whole application and has [its own section](#application-wide-task-data-already-on-an-open-page-cx-j-01).
+CX-J-01 was a task for the whole application (done 2027-01-02) and has [its own section](#application-wide-task-data-already-on-an-open-page-cx-j-01).
 
 ## Items
 
@@ -212,40 +212,42 @@ provider, role or report as the pages do, with the stored code in its details.
 
 ## Application-wide task: data already on an open page (CX-J-01)
 
-Recorded 2026-12-25 by decision of the owner, after the independent review of Microsoft Graph Core. **Not started; it needs its
-own approval.** It concerns all modules and is older than Microsoft Graph Core.
+Recorded 2026-12-25 by decision of the owner, after the independent review of Microsoft Graph Core. **Done 2027-01-02**, approved as
+the security correction before hosting. No migration and no change of the authorization rules.
 
-**What happens.** An owner changes a member's role, takes a client away or removes the member while that member has CloudLedger
-open:
+**What happened before.** The database refused every new request of a member whose role, client or membership was taken away, but what
+was already loaded stayed on the open page, in open details and prepared reports, and in the memory of the tab until a reload.
 
-- **New requests are refused.** The database checks the current role and clients on every request and returns an error or no
-  rows. Nothing that was not already loaded can be read. This works today and is tested in
-  `tests/integration/rls.test.ts` ("access taken away while a member is signed in").
-- **Data already loaded can stay on the screen.** The browser is not told about the change. Names, amounts and findings stay
-  on the open page until it is reloaded or asks again, and data of pages visited shortly before is still in the memory of the
-  tab. The menu and buttons keep the old role until a reload; using them is refused.
+**What happens now.** All modules, dialogs and reports are drawn inside one place, `src/features/live/live-root.tsx`, and read through
+its repository. An open page reads the member's own access again:
 
-**Why it matters.** Someone who lost access can go on reading what is on their screen. It is not a way to new data, and no
-change can take back what a person has already seen or copied.
+- every 30 seconds while it is visible, every 2 minutes in a background tab;
+- at once when the tab is shown again, the network returns, another page is opened, a request fails or another tab noticed a change.
 
-**Cause in the code.** `src/features/live/live-root.tsx` keeps the role and permissions until the page is loaded again
-(`staleTime: Infinity`). `src/components/providers.tsx` keeps loaded data and does not ask again when the window gets the focus.
-No part of the cache key in `src/lib/data/hooks.ts` changes with the member's access.
+| The answer                                       | The open page                                                                                                                                                                                                                         |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The same access                                  | Nothing changes                                                                                                                                                                                                                       |
+| More access                                      | Stays, with what was typed, and reads its data again                                                                                                                                                                                  |
+| Less: a permission or a client was taken away    | The page, open dialogs, details, search results and reports are removed, all loaded data is dropped, requests still running get no answer, and the page opens again with the current access and the message "Your access has changed" |
+| No membership any more                           | All loaded data is dropped and the browser leaves the page: another organization or the start page, which explains it once                                                                                                            |
+| Signed out, another person, or the session ended | All loaded data is dropped and the browser goes to the sign-in                                                                                                                                                                        |
+| No answer for 5 minutes                          | The page is covered and hidden, also for print and screen readers, until an answer arrives. What was typed is still there                                                                                                             |
 
-**What the task should achieve**
+- **"Back" and the browser's own copy.** A page that the browser brings back from its memory is hidden until a check that began
+  afterwards confirms the access. After a sign-out or removal "Back" loads nothing.
+- **Restored tabs** are loaded from the server with the access of that moment. A chosen client that was taken away is forgotten.
+- **The next person in the same tab** starts with empty memory, also without a reload in between.
 
-1. An open page learns within a short, stated time that the member's role, clients or membership changed, also after the
-   computer slept or was offline.
-2. It then drops all loaded data of the organization, open details, search results and prepared reports included, and loads
-   again with the current access. A refused request never leaves the earlier data beside its error.
-3. A removed member leaves the organization's pages.
-4. Unsaved input is not lost without a message when the access did not change.
-5. The same behavior in all modules, reports and print views, from one shared place.
+**Limits**
 
-**To decide first:** how the page learns of it (asking at intervals and on focus, or a message from the server), how long is
-acceptable, and what it costs in requests.
+- Up to 30 seconds (2 minutes in a background tab) pass before an unused page notices. Browsers may slow down or freeze background
+  tabs; such a tab asks when it is shown.
+- What a person already saw, copied, printed or downloaded cannot be taken back.
+- What was typed and not saved is lost when access is taken away. The message says so. It is kept in every other case.
+- The check costs three small reads each time.
+- Chromium currently does not keep our pages in its memory for "Back", because they are marked `no-store`. The test removes the mark to
+  prove the protection for browsers and versions that do keep them.
+- Row level security stays the protection; this never replaces it.
 
-**Tests it needs:** in the browser with two sessions, a member with an open page and an owner who changes the role, takes the
-client away and removes the member; for at least Identity, Costs, Microsoft security, a report and an open detail.
-
-**Limits:** row level security stays the protection; this task never replaces it.
+**Tests:** `tests/unit/components/live-access.test.tsx`, `tests/unit/data/access.test.ts` and, in real pages with synthetic data,
+`tests/e2e/access-changes.spec.ts`. The refusal by the database: `tests/integration/rls.test.ts`.

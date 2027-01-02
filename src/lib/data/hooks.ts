@@ -14,6 +14,7 @@ import type { Client, GraphConnection, SyncStateOverview } from "@/lib/domain/ty
 import { usePage } from "@/lib/use-page";
 import { StepUpCancelledError, withStepUp } from "@/lib/mfa/step-up";
 import { fetchResourcesById } from "./fetch-all";
+import { AccessChangedError } from "./leased-repository";
 import type { EstateRepository } from "./repository";
 import { DemoActionUnavailableError } from "./repository";
 import { useScope } from "./scope-context";
@@ -30,12 +31,12 @@ export function useWorkspaceKey(): readonly unknown[] {
 }
 
 /**
- * The last part of every key: what was read with one role is not shown after the role changed,
- * also where the page asks for the permission only before the request (C-16).
+ * The last part of every key: what was read by one person or with one role is not shown to
+ * another, also where the page asks for the permission only before the request (C-16).
  */
 function useAccessKey(): string {
-  const { role, clientAccess } = useWorkspace();
-  return `${role}:${clientAccess}`;
+  const { user, role, clientAccess } = useWorkspace();
+  return `${user.id}:${role}:${clientAccess}`;
 }
 
 export function useRepoQuery<T>(
@@ -127,6 +128,9 @@ export function useRepoMutation<TInput, TResult = unknown>(
         toast.info("Not changed", { description: error.message });
       } else if (error instanceof DemoActionUnavailableError) {
         toast.info("Not available in the public demo", { description: error.message });
+      } else if (error instanceof AccessChangedError) {
+        // The database may have accepted the change before the access ended.
+        toast.info(error.message, { description: "Check whether your last change was saved." });
       } else {
         toast.error("Action failed", { description: error.message });
       }

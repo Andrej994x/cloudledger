@@ -14,8 +14,12 @@ This tracker is updated as work lands. Requirement-level evidence lives in
 | M6 Public experience  | Landing page, public demo, dataset, tour, screenshots, SEO                 | Complete                                                                                                                        |
 | M7 Quality            | Tests, security review, performance, visual QA, a11y, docs, CI             | Complete except automated accessibility (F-16), page-by-page visual review (G-08) and load testing (F-530)                      |
 
-## Current state (2027-01-01)
+## Current state (2027-01-02)
 
+- **Access taken away while a page is open (2027-01-02, CX-J-01):** an open page now notices within about 30 seconds that a role, a
+  client or the membership was taken away, and removes what it had loaded from the page, its dialogs and the browser's memory, in every
+  tab. Covers "Back", restored tabs, sign-out and the next person in the same tab. No migration, no change of the authorization rules.
+  [How it works, its limits and tests](./progress/UI_UX_BACKLOG.md#application-wide-task-data-already-on-an-open-page-cx-j-01).
 - **Corrections after the first real reads of two directories (2027-01-01):** on the same branch and draft pull request. Group members are
   complete only when no group has a limit; a request Microsoft always refused is not sent any more; Azure and Microsoft Graph connections
   with one name can be told apart; Microsoft's applications are recognized by published IDs; Connections says when a data set is incomplete.

@@ -158,6 +158,36 @@ export async function createOrganizationMember(
   return { ...user, totpSecret: await enrollAuthenticator(user.email, user.password) };
 }
 
+/** What an owner does to a member while that member has CloudLedger open (local admin API). */
+export async function changeAccess(
+  organizationId: string,
+  userId: string,
+  change: { role: Role } | { withoutClient: string } | "removed",
+) {
+  const db = admin();
+  const member = { organization_id: organizationId, user_id: userId };
+  const { error } =
+    change === "removed"
+      ? await db.from("organization_members").delete().match(member)
+      : "role" in change
+        ? await db.from("organization_members").update(change).match(member)
+        : await db
+            .from("client_members")
+            .delete()
+            .match({ ...member, client_id: change.withoutClient });
+  if (error) throw error;
+}
+
+/** Ids of the organization's clients by name (local admin API). */
+export async function clientIds(organizationId: string): Promise<Record<string, string>> {
+  const { data, error } = await admin()
+    .from("clients")
+    .select("id, name")
+    .eq("organization_id", organizationId);
+  if (error) throw error;
+  return Object.fromEntries(data.map((c) => [c.name, c.id]));
+}
+
 /**
  * A synthetic-free Azure connection row with the given capability statuses, inserted directly:
  * no credential, no synchronization job and no worker (C1-13 freshness at read time).

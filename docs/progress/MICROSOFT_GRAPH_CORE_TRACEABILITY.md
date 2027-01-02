@@ -338,13 +338,13 @@ their tests exist (pgTAP `035` 8b; `print.spec.ts`, Letter sideways).
 
 ### Not a defect, or a risk
 
-| Id      | Codex  | Assessment                                                                                                                                                                                                                                                      |
-| ------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| CX-B-01 | High   | **Decided by the owner and done after the review.** There was no warning when a client the member cannot see uses the same tenant. See "The shared tenant" below                                                                                                |
-| CX-J-01 | High   | **Decided by the owner: a separate task for the whole application**, not part of this phase. New requests are refused, but names already loaded can stay on an open page. [Task](./UI_UX_BACKLOG.md#application-wide-task-data-already-on-an-open-page-cx-j-01) |
-| CX-L-02 | Medium | Risk, not observed: a second API named "Microsoft Graph". Its reads are now "could not tell"                                                                                                                                                                    |
-| CX-H-03 | Medium | A paging link without a selection is followed. Microsoft documents that the link carries the original parameters and must be used unchanged. Part of the live test                                                                                              |
-| CX-B-03 | Low    | The CSV of role assignments has ids without a reason. Deliberate: [PRIVACY.md](../PRIVACY.md) says that it contains ids, not names                                                                                                                              |
+| Id      | Codex  | Assessment                                                                                                                                                                                                                                                          |
+| ------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CX-B-01 | High   | **Decided by the owner and done after the review.** There was no warning when a client the member cannot see uses the same tenant. See "The shared tenant" below                                                                                                    |
+| CX-J-01 | High   | **Decided by the owner: a separate task for the whole application.** New requests were refused, but names already loaded could stay on an open page. Done 2027-01-02. [How it works](./UI_UX_BACKLOG.md#application-wide-task-data-already-on-an-open-page-cx-j-01) |
+| CX-L-02 | Medium | Risk, not observed: a second API named "Microsoft Graph". Its reads are now "could not tell"                                                                                                                                                                        |
+| CX-H-03 | Medium | A paging link without a selection is followed. Microsoft documents that the link carries the original parameters and must be used unchanged. Part of the live test                                                                                                  |
+| CX-B-03 | Low    | The CSV of role assignments has ids without a reason. Deliberate: [PRIVACY.md](../PRIVACY.md) says that it contains ids, not names                                                                                                                                  |
 
 ### The shared tenant (CX-B-01, decided 2026-12-25)
 

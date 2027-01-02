@@ -63,27 +63,15 @@ export function ScopeProvider({
   children,
 }: {
   storageKey: string;
-  /** When known, a stored id that is no longer accessible is discarded. */
+  /**
+   * When known, a stored client that is not one of them is discarded. Read once: a page whose
+   * clients were taken away is drawn again with a new provider (`src/features/live`).
+   */
   validClientIds?: readonly string[];
   children: ReactNode;
 }) {
   const [scope, setScope] = useState<Scope>(EMPTY);
-
-  useEffect(() => {
-    try {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- hydrate from storage after mount
-      setScope(parseStoredScope(window.localStorage.getItem(storageKey)));
-    } catch {
-      // storage unavailable
-    }
-  }, [storageKey]);
-
-  useEffect(() => {
-    if (scope.clientId && validClientIds && !validClientIds.includes(scope.clientId)) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- drop a stale scope
-      setScope((s) => ({ ...EMPTY, environmentId: s.environmentId }));
-    }
-  }, [scope.clientId, validClientIds]);
+  const [allowed] = useState(validClientIds);
 
   const persist = useCallback(
     (next: Scope) => {
@@ -97,6 +85,20 @@ export function ScopeProvider({
     },
     [storageKey],
   );
+
+  useEffect(() => {
+    try {
+      let stored = parseStoredScope(window.localStorage.getItem(storageKey));
+      if (stored.clientId && allowed && !allowed.includes(stored.clientId)) {
+        stored = { ...EMPTY, environmentId: stored.environmentId };
+        persist(stored);
+      }
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- hydrate from storage after mount
+      setScope(stored);
+    } catch {
+      // storage unavailable
+    }
+  }, [storageKey, allowed, persist]);
 
   const setClientId = useCallback(
     (id: string | null) =>

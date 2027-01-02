@@ -2,11 +2,11 @@
 
 | Suite               | Location                             | Runs against                       | Command                 | Count (2027-01-01)                                                         |
 | ------------------- | ------------------------------------ | ---------------------------------- | ----------------------- | -------------------------------------------------------------------------- |
-| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 1,653 in 118 files                                                         |
-| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 623 in 54 files                                                            |
+| Unit                | `tests/unit/**/*.test.ts`            | Node, no I/O                       | `pnpm test`             | 1,661 in 119 files                                                         |
+| Component           | `tests/unit/**/*.test.tsx`           | jsdom + React Testing Library      | `pnpm test`             | 656 in 55 files                                                            |
 | Database invariants | `supabase/tests/database/*.test.sql` | Local Postgres (pgTAP)             | `npx supabase test db`  | 1,138 assertions in 40 files                                               |
 | Integration         | `tests/integration/*.test.ts`        | Local Supabase with real user JWTs | `pnpm test:integration` | 813 in 72 files; 48 need a run of their own (upgrade, scale, mock sign-in) |
-| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 591 in 31 files, with the responsive part                                  |
+| End-to-end          | `tests/e2e/*.spec.ts`                | Production build + local Supabase  | `pnpm test:e2e`         | 600 in 32 files, with the responsive part                                  |
 | Responsive          | `tests/e2e/responsive/*.spec.ts`     | Production build + local Supabase  | `pnpm test:responsive`  | 587 per browser                                                            |
 
 Counts are what the suites reported on the date shown; `pnpm test` and the CI logs are the
@@ -356,6 +356,12 @@ refuses `E2E_BASE_URL`, and an already running server is never reused. Playwrigh
   minutes, public demo and onboarding without MFA, Settings → Security (add and remove an
   authenticator, sessions, sign out other sessions ends the other browser's access).
   All signed-in specs sign in with a TOTP code (`tests/e2e/support/sign-in.ts`).
+- `access-changes.spec.ts` (CX-J-01): access taken away while pages are open. A client taken away in
+  seven open tabs with details and a report, a role with fewer permissions, a removed member, sign-out
+  in one tab, the next person in the same tab without a new document, tabs restored with the browser,
+  five minutes without a connection (cover, print, keyboard, nothing typed is lost), and "Back" from
+  the browser's own memory. The last one removes `no-store` from the answers, because Chromium keeps
+  none of our pages otherwise.
 - `auth-hardening.spec.ts` (Phase 6): nonce CSP on six pages with every served script carrying
   the request's nonce and no CSP or Permissions-Policy console errors; an injected script and
   event handler blocked; `no-store`, `no-referrer`, HSTS and API headers; the real Turnstile

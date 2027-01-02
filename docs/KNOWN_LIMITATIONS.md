@@ -216,10 +216,11 @@ do yet, so nothing is mistaken for a feature.
   Microsoft's published reference of 2026-12-24, so a newer permission is shown as unknown until the
   reference is updated. The reference covers Microsoft Graph only: permissions of any other API are
   "could not tell".
-- **An open page keeps what it already shows.** If a role or a client is taken from a member, the database
-  refuses the next request, but names already loaded stay on the open page until it is reloaded or asks
-  again. This applies to every module and is not new with Microsoft Graph. It is a separate task for the
-  whole application: [CX-J-01](./progress/UI_UX_BACKLOG.md#application-wide-task-data-already-on-an-open-page-cx-j-01).
+- **An open page notices lost access with a delay.** If a role, a client or the membership is taken from a
+  member, the database refuses the next request at once. What is already on an open page disappears
+  within about 30 seconds, in a background tab within about 2 minutes or when it is shown again, and
+  after 5 minutes at most without a connection. What was already seen, copied or downloaded cannot be
+  taken back. This applies to every module: [CX-J-01](./progress/UI_UX_BACKLOG.md#application-wide-task-data-already-on-an-open-page-cx-j-01).
 - **The warning about a shared tenant can be incomplete.** It names only clients the member can see. An
   administrator limited to some clients is told so for every tenant, and not whether a hidden client
   uses this one. Nobody is told about another organization.

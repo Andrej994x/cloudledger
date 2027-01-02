@@ -91,6 +91,12 @@ flowchart LR
   (demo organizations excepted). An `aal1` session of any role — Viewer included — reads
   nothing and changes nothing; sensitive changes additionally need a TOTP verification within
   10 minutes. See [MFA_AND_SESSIONS.md](./MFA_AND_SESSIONS.md).
+- **An open page drops what it loaded when access is taken away** (`src/features/live`). It asks for
+  the member's own role, clients and membership at least every 30 seconds while visible; then it
+  clears the page, its dialogs and the browser's memory, and it hides everything when access could
+  not be confirmed for 5 minutes. This limits how long loaded data stays on a screen. It is not
+  authorization: that is the row level security above
+  ([how it works and its limits](./progress/UI_UX_BACKLOG.md#application-wide-task-data-already-on-an-open-page-cx-j-01)).
 - The permission matrix lives in SQL (`private.role_permissions`); the TypeScript copy
   (`src/lib/permissions`) only drives the UI. `tests/integration/permissions.test.ts` proves
   the two are identical. See [ROLE_PERMISSIONS.md](./ROLE_PERMISSIONS.md).

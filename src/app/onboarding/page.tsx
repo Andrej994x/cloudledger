@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { AuthCard } from "@/components/layout/auth-card";
+import { AccessLostNotice } from "@/features/live/access-lost-notice";
 import { OnboardingChoices } from "@/features/onboarding/onboarding-choices";
 import { isSessionEnded, SESSION_ENDED_PATH } from "@/lib/supabase/session-ended";
 import { getMfaStatus, mfaPath, needsMfa } from "@/server/mfa";
@@ -55,6 +56,7 @@ export default async function OnboardingPage() {
       }
     >
       <OnboardingChoices hasDemo={hasDemo} />
+      <AccessLostNotice />
     </AuthCard>
   );
 }
